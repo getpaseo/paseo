@@ -273,7 +273,7 @@ function ActionOptionRow({
 }
 
 export interface HostPickerProps {
-  hosts: HostPickerHost[];
+  hosts: readonly HostPickerHost[];
   value: string;
   onSelect: (id: string) => void;
   open: boolean;

@@ -61,9 +61,23 @@ describe("selectWorkspaceMetaFacts", () => {
 
   it("has no branch for a detached head or a folder that is not a git repository", () => {
     expect(
-      selectWorkspaceMetaFacts(workspace({ gitRuntime: { currentBranch: "HEAD" } })).currentBranch,
+      selectWorkspaceMetaFacts(
+        workspace({ branch: "stale-persisted", gitRuntime: { currentBranch: "HEAD" } }),
+      ).currentBranch,
+    ).toBeNull();
+    expect(
+      selectWorkspaceMetaFacts(
+        workspace({ branch: "stale-persisted", gitRuntime: { currentBranch: null } }),
+      ).currentBranch,
     ).toBeNull();
     expect(selectWorkspaceMetaFacts(workspace()).currentBranch).toBeNull();
+  });
+
+  it("falls back to persisted workspace.branch when live gitRuntime is absent", () => {
+    expect(
+      selectWorkspaceMetaFacts(workspace({ branch: " feature/cold-start ", gitRuntime: undefined }))
+        .currentBranch,
+    ).toBe("feature/cold-start");
   });
 
   it("reports no diff when nothing changed, so callers never draw +0 -0", () => {

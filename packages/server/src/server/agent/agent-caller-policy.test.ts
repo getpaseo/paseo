@@ -19,11 +19,12 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "./agent-sdk-types.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createHostResolver } from "./host-operations/index.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
 import { createPaseoToolCatalog } from "./tools/paseo-tools.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { PaseoToolInputError } from "./tools/types.js";
 
 const CAPS: AgentCapabilityFlags = {
@@ -308,6 +309,7 @@ async function createHarness(
       agentManager,
       agentStorage,
       providerSnapshotManager: providerStub.manager,
+      projectConfigStore: createTestProjectConfigStore(),
       callerAgentId,
       serverId: extra?.serverId,
       scheduleService: extra?.scheduleService,

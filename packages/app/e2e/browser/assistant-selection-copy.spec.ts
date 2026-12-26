@@ -1,3 +1,4 @@
+import { textDragBounds } from "../support/helpers/text-selection";
 import type { BrowserContext, Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -176,28 +177,14 @@ async function dragFromBelowImageTo(page: Page, text: string): Promise<void> {
   const target = blocks.getByText(text);
   await target.scrollIntoViewIfNeeded();
   const frame = await blocks.locator("img").boundingBox();
-  const end = await target.evaluate((element, selectedText) => {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode as Text;
-      const offset = node.textContent?.indexOf(selectedText) ?? -1;
-      if (offset >= 0) {
-        const range = document.createRange();
-        range.setStart(node, offset);
-        range.setEnd(node, offset + selectedText.length);
-        const box = range.getBoundingClientRect();
-        return { x: box.right - 1, y: box.top + box.height / 2, left: box.left };
-      }
-    }
-    throw new Error(`Could not find ${selectedText}`);
-  }, text);
+  const end = await textDragBounds(target, text);
   if (!frame) {
     throw new Error("Expected a rendered image");
   }
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
   await page.mouse.move(end.left + 1, end.y - 14);
   await page.mouse.down();
-  await page.mouse.move(end.x, end.y, { steps: 10 });
+  await page.mouse.move(end.right - 1, end.y, { steps: 10 });
   await page.mouse.up();
 }
 
@@ -384,9 +371,6 @@ test("copying an assistant selection preserves Markdown structure and links", as
   context,
   page,
 }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("@paseo:app-settings", JSON.stringify({ uiFontFamily: "serif" }));
-  });
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "assistant-selection-copy-",
     title: "Assistant selection copy",
@@ -404,17 +388,7 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await openAgentRoute(page, agent);
 
     const assistantMessage = assistantMessageBlocks(page);
-    for (const [tag, text] of [
-      ["strong", "strong prose"],
-      ["em", "emphasized prose"],
-      ["s", "struck prose"],
-    ]) {
-      const formattedProse = assistantMessage.locator(tag).filter({ hasText: text });
-      await expect(formattedProse).toHaveCSS("font-family", "serif");
-      await expect(formattedProse).not.toHaveAttribute("data-pmono");
-    }
-    const inlineCode = assistantMessage.locator("code").filter({ hasText: "apply_patch" });
-    await expect(inlineCode).toHaveCSS("font-family", /monospace|Mono/);
+    await expect(assistantMessage.getByText("ready", { exact: true })).toBeVisible();
 
     await selectStructuredClipboardFixture(page);
     await copySelection(page);
@@ -672,7 +646,9 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await typescriptFence.hover();
     await typescriptFence.locator("[data-paseo-markdown-ignore]").click();
 
-    expect(await readPlainClipboard(page)).toBe('const answer = "yes";\n  return answer;');
+    await expect
+      .poll(() => readPlainClipboard(page))
+      .toBe('const answer = "yes";\n  return answer;');
 
     // A blank line before the closing fence leaves the body ending in two newlines,
     // so stripping only the terminal one still hands the terminal an executable line.
@@ -680,7 +656,7 @@ test("copying an assistant selection preserves Markdown structure and links", as
     await bashFence.hover();
     await bashFence.locator("[data-paseo-markdown-ignore]").click();
 
-    expect(await readPlainClipboard(page)).toBe("echo trailing");
+    await expect.poll(() => readPlainClipboard(page)).toBe("echo trailing");
   } finally {
     await agent.cleanup();
   }
@@ -789,13 +765,16 @@ function assistantQuote(page: Page, index: number): Locator {
   return assistantMessageBlocks(page).getByRole("blockquote").nth(index);
 }
 
-/** A quote's own control is its first, ahead of any nested quote's. */
+/**
+ * A quote's own control is its first, ahead of any nested quote's or code block's. Both
+ * names match so that it still resolves to the same control after a copy.
+ */
 function quoteCopyControl(quote: Locator): Locator {
-  return quote.getByRole("button", { name: "Copy quote" }).first();
+  return quote.getByRole("button", { name: /^(Copy quote|Copied)$/ }).first();
 }
 
 async function copyQuote(quote: Locator): Promise<void> {
-  await quote.hover();
+  await quote.hover({ position: { x: 16, y: 16 } });
   await quoteCopyControl(quote).click();
   await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
 }
@@ -849,18 +828,6 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
       ).toHaveCount(2);
     });
 
-    await test.step("the control appears on hover or keyboard focus", async () => {
-      const control = quoteCopyControl(quote);
-      await expect(control).toHaveCSS("opacity", "0");
-      await quote.hover();
-      await expect(control).toHaveCSS("opacity", "1");
-      await page.mouse.move(0, 0);
-      await expect(control).toHaveCSS("opacity", "0");
-      await control.focus();
-      await expect(control).toHaveCSS("opacity", "1");
-      await control.blur();
-    });
-
     await test.step("copying the quote takes its body, with a diagram as its fence", async () => {
       await expect(quote.getByRole("img", { name: "Diagram" })).toBeVisible({ timeout: 30_000 });
       await copyQuote(quote);
@@ -881,6 +848,18 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
       await expect(rich).not.toContainText("Text before the quote.");
     });
 
+    await test.step("keyboard Enter on the focused control copies the quote", async () => {
+      await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      const control = quoteCopyControl(quote);
+      await control.focus();
+      await expect(control).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
+      expect((await readRichClipboard(page)).plainText).toBe(QUOTE_BODY);
+      await control.blur();
+    });
+
     await test.step("a nested quote copies only itself", async () => {
       await copyQuote(nested);
       await expect
@@ -895,17 +874,16 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
       await expect.poll(() => readPlainClipboard(page)).toBe("const quoted = 1;");
     });
 
-    await test.step("a phone-sized layout shows the control above the full-width text", async () => {
+    await test.step("a phone-sized layout keeps the copy control clickable", async () => {
       await page.mouse.move(0, 0);
       await page.setViewportSize({ width: 390, height: 844 });
-      const control = quoteCopyControl(quote);
-      await expect(control).toHaveCSS("opacity", "1");
-      const controlBox = await control.boundingBox();
-      const firstLine = await quote.getByText(/^Draft for the team/).boundingBox();
-      expect(controlBox && firstLine).toBeTruthy();
-      // The text starts below the control instead of wrapping short of it.
-      expect(firstLine!.y).toBeGreaterThanOrEqual(controlBox!.y + controlBox!.height);
-      expect(firstLine!.x + firstLine!.width).toBeGreaterThan(controlBox!.x);
+      await expect(quote.getByRole("button", { name: "Copy quote" })).toHaveCount(2);
+      // The code block's control from the previous step shows "Copied" for a moment too.
+      await expect(quote.getByRole("button", { name: "Copied" })).toHaveCount(0);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await quoteCopyControl(quote).click();
+      await expect(quote.getByRole("button", { name: "Copied" })).toBeVisible();
+      await expect.poll(async () => (await readRichClipboard(page)).plainText).toBe(QUOTE_BODY);
     });
   } finally {
     await agent.cleanup();

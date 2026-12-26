@@ -1,0 +1,4 @@
+- Workspaces without a project: Start a task without picking a repository, and find, pin, archive, or restore standalone workspaces under No project in the sidebar.
+- External MCP server: Connect external MCP clients and cloud apps to Paseo's tools using per-app tokens or OAuth sign-in approved from your connected devices.
+
+Full notes: https://paseo.sh/changelog

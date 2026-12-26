@@ -67,15 +67,19 @@ export function parseHexColor(hex: string): [number, number, number] | null {
   ];
 }
 
-/** Adds alpha to a theme-owned hex color in a format accepted by Canvas and Skia. */
+/**
+ * Adds or scales alpha on a theme-owned hex color (`#rgb`, `#rrggbb`, `#rgba`, `#rrggbbaa`)
+ * in a format accepted by Canvas, Skia, and GPUI gradients.
+ */
 export function hexColorWithAlpha(hex: string, alpha: number): string {
-  const rgb = parseHexColor(hex);
-  if (!rgb) throw new TypeError(`Expected a hex color, received ${hex}`);
+  const rgb = requireRgb(hex);
   if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
     throw new RangeError(`Color alpha must be between 0 and 1, received ${alpha}`);
   }
+  const baseAlpha = hexAlpha(hex);
+  const combinedAlpha = baseAlpha < 1 ? Number((baseAlpha * alpha).toFixed(3)) : alpha;
   const [r, g, b] = rgb.map((channel) => Math.round(channel * 255));
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  return `rgba(${r}, ${g}, ${b}, ${combinedAlpha})`;
 }
 
 function toHexChannel(channel: number): string {

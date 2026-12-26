@@ -2,12 +2,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type pino from "pino";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   type NotificationPreferences,
 } from "@getpaseo/protocol/notification-preferences";
 
+import type { PushPayload } from "./index.js";
 import { createPushNotifications } from "./index.js";
 
 function createLogger(): pino.Logger {
@@ -160,5 +161,131 @@ describe("push notifications", () => {
       { kind: "plugin", pluginId: "muted-on-a" },
     );
     expect(deliveries).toEqual([["ExponentPushToken[phone-a]"], ["ExponentPushToken[phone-b]"]]);
+  });
+
+  test("delivers full and redacted payloads to mixed devices concurrently in one send", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    const deliveries: Array<{ tokens: string[]; payload: PushPayload }> = [];
+    let releaseDeliveries!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseDeliveries = resolve;
+    });
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      now: () => Date.parse("2026-08-10T00:00:00.000Z"),
+      deliver: async (tokens, payload) => {
+        deliveries.push({ tokens, payload });
+        await gate;
+      },
+    });
+    pushNotifications.renew("ExponentPushToken[legacy]");
+    pushNotifications.renew("ExponentPushToken[full]", {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      hidePreviews: false,
+    });
+    pushNotifications.renew("ExponentPushToken[private]", {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      hidePreviews: true,
+    });
+    const payload: PushPayload = {
+      title: "Agent needs permission",
+      body: "cat ~/.ssh/id_rsa",
+      data: { serverId: "host-a", workspaceId: "workspace-b", agentId: "agent-c" },
+    };
+
+    const pendingSend = pushNotifications.send(payload, { kind: "agent", reason: "permission" });
+
+    // Both deliveries must start while the gate is closed, so neither waits on the other.
+    await vi.waitFor(() => expect(deliveries).toHaveLength(2));
+    expect(deliveries).toContainEqual({
+      tokens: ["ExponentPushToken[legacy]", "ExponentPushToken[full]"],
+      payload: {
+        title: "Agent needs permission",
+        body: "cat ~/.ssh/id_rsa",
+        data: { serverId: "host-a", workspaceId: "workspace-b", agentId: "agent-c" },
+      },
+    });
+    expect(deliveries).toContainEqual({
+      tokens: ["ExponentPushToken[private]"],
+      payload: {
+        title: "Agent needs permission",
+        body: "Open Paseo to view.",
+        data: { serverId: "host-a", agentId: "agent-c" },
+      },
+    });
+    releaseDeliveries();
+    await pendingSend;
+  });
+
+  test.each([
+    {
+      name: "agent",
+      kind: { kind: "agent", reason: "finished" } as const,
+      data: { serverId: "host-a", workspaceId: "ws-secret", agentId: "agent-1" },
+      expected: {
+        title: "Agent finished",
+        data: { serverId: "host-a", agentId: "agent-1" },
+      },
+    },
+    {
+      name: "terminal",
+      kind: { kind: "terminal", reason: "needs_input" } as const,
+      data: { serverId: "host-a", workspaceId: "ws-1", terminalId: "t-1", cwd: "/secret/cwd" },
+      expected: {
+        title: "Terminal needs input",
+        data: { serverId: "host-a", workspaceId: "ws-1", terminalId: "t-1" },
+      },
+    },
+    {
+      name: "plugin",
+      kind: { kind: "plugin", pluginId: "ci" } as const,
+      data: {
+        kind: "plugin",
+        serverId: "host-a",
+        pluginId: "ci",
+        notificationId: "n-1",
+        open: { type: "screen", screenId: "report", params: { repo: "secret/repo" } },
+        data: { token: "secret-data" },
+      },
+      expected: {
+        title: "Plugin notification",
+        data: {
+          kind: "plugin",
+          serverId: "host-a",
+          pluginId: "ci",
+          notificationId: "n-1",
+          open: { type: "screen", screenId: "report" },
+        },
+      },
+    },
+    {
+      name: "untyped",
+      kind: undefined,
+      data: { serverId: "host-a", extra: "secret-extra" },
+      expected: { title: "New notification", data: { serverId: "host-a" } },
+    },
+  ])("redacts $name payloads without leaking previews", async ({ kind, data, expected }) => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    const delivered: PushPayload[] = [];
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      now: () => Date.parse("2026-08-10T00:00:00.000Z"),
+      deliver: async (_tokens, payload) => {
+        delivered.push(payload);
+      },
+    });
+    pushNotifications.renew("ExponentPushToken[private]", {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      hidePreviews: true,
+      events: { ...DEFAULT_NOTIFICATION_PREFERENCES.events, agentFinished: true },
+    });
+
+    await pushNotifications.send({ title: "secret-title", body: "secret-body", data }, kind);
+
+    expect(delivered).toEqual([{ ...expected, body: "Open Paseo to view." }]);
   });
 });

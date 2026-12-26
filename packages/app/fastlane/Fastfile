@@ -134,6 +134,43 @@ platform :ios do
     )
   end
 
+  desc "Wait for an already-uploaded 0.999.0 Nightly build to finish processing and distribute it to Paseo Beta"
+  lane :distribute_existing_nightly_build do
+    api_key = app_store_connect_api_key(
+      key_id: ENV.fetch("ASC_KEY_ID"),
+      issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+      key_filepath: ENV.fetch("ASC_KEY_P8"),
+    )
+
+    client, app = connect_ios_review_client
+
+    IosReview.distribute_existing_nightly_build(
+      client: client,
+      app: app,
+      ui: UI,
+      build_number: ENV["APP_BUILD_VERSION"],
+      changelog: ENV["TESTFLIGHT_CHANGELOG"],
+      pilot_runner: lambda do |app_version:, build_number:, groups:, changelog:, wait_processing_timeout_duration:|
+        pilot_options = {
+          api_key: api_key,
+          app_identifier: APP_IDENTIFIER,
+          app_version: app_version,
+          build_number: build_number.to_s,
+          distribute_only: true,
+          distribute_external: true,
+          groups: groups,
+          submit_beta_review: true,
+          reject_build_waiting_for_review: false,
+          skip_waiting_for_build_processing: false,
+          wait_processing_timeout_duration: wait_processing_timeout_duration,
+          uses_non_exempt_encryption: false,
+        }
+        pilot_options[:changelog] = changelog unless changelog.nil?
+        upload_to_testflight(pilot_options)
+      end,
+    )
+  end
+
   desc "Verify whether the submitted 0.999.0 Nightly TestFlight build is available or pending Beta App Review"
   lane :verify_nightly_beta_state do
     client, app = connect_ios_review_client

@@ -152,8 +152,17 @@ export function writtenDuringThisBoot(stamp: {
  * however alive its PID looks.
  */
 export function isPidLockOwnerRunning(lock: PidLockInfo): boolean {
-  if (!writtenDuringThisBoot(lock)) return false;
-  return isPidRunning(lock.pid);
+  return isStampedProcessRunning(lock);
+}
+
+/** Whether the process that stamped a record with its PID during this boot is still running. */
+export function isStampedProcessRunning(stamp: {
+  pid: number;
+  startedAt: string;
+  bootId?: string | null;
+}): boolean {
+  if (!writtenDuringThisBoot(stamp)) return false;
+  return isPidRunning(stamp.pid);
 }
 
 function getPidFilePath(paseoHome: string): string {

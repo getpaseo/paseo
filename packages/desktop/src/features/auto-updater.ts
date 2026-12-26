@@ -21,11 +21,8 @@ import {
 } from "./app-update-service.js";
 import { configureAppUpdateFeed } from "./app-update-feed.js";
 import { createAppUpdatePacing } from "./app-update-pacing.js";
-import {
-  rolloutBucket,
-  type AppReleaseChannel,
-  type AppUpdateCheckIntent,
-} from "./app-update-rollout.js";
+import { rolloutBucket } from "./app-update-rollout.js";
+import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-types.js";
 
 export {
   type AppReleaseChannel,
@@ -37,7 +34,10 @@ export {
 
 let cachedStagingUserIdPromise: Promise<string> | null = null;
 
-const UPDATE_CHANNEL_NOT_PUBLISHED_CODE = "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
+const UPDATE_CHANNEL_NOT_PUBLISHED_CODES = new Set([
+  "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+  "ERR_UPDATER_NO_PUBLISHED_VERSIONS",
+]);
 
 interface AppUpdateLogSink {
   info(message: string, details: object): void;
@@ -81,13 +81,13 @@ export function createAppUpdateLifecycleLogger(logger: AppUpdateLogSink) {
 
 const updateLifecycleLog = createAppUpdateLifecycleLogger(log);
 
-function isUpdateChannelNotPublished(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === UPDATE_CHANNEL_NOT_PUBLISHED_CODE
-  );
+export function isUpdateChannelNotPublished(error: unknown): boolean {
+  const isErrorObject = typeof error === "object" && error !== null;
+  if (!isErrorObject || !("code" in error)) {
+    return false;
+  }
+  const { code } = error;
+  return typeof code === "string" && UPDATE_CHANNEL_NOT_PUBLISHED_CODES.has(code);
 }
 
 export async function resolveStagingUserId(filePath: string): Promise<string> {

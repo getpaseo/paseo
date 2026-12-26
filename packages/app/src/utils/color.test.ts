@@ -29,6 +29,13 @@ describe("parseHexColor", () => {
 describe("hexColorWithAlpha", () => {
   it("creates a cross-platform rgba color from an owned theme color", () => {
     expect(hexColorWithAlpha("#3e704a", 0.15)).toBe("rgba(62, 112, 74, 0.15)");
+    expect(hexColorWithAlpha("#fff", 0.5)).toBe("rgba(255, 255, 255, 0.5)");
+  });
+
+  it("multiplies alpha when the hex color already carries an alpha channel", () => {
+    expect(hexColorWithAlpha("#1a1a1e80", 0.5)).toBe("rgba(26, 26, 30, 0.251)");
+    expect(hexColorWithAlpha("#1a1a1eff", 0.5)).toBe("rgba(26, 26, 30, 0.5)");
+    expect(hexColorWithAlpha("#fff8", 0.5)).toBe("rgba(255, 255, 255, 0.267)");
   });
 
   it("rejects colors and alpha values outside its contract", () => {

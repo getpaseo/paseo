@@ -1,3 +1,4 @@
+import { AnimatePresence, motion } from "framer-motion";
 import {
   ChevronDown,
   Columns2,
@@ -14,7 +15,7 @@ import type * as React from "react";
 import finderIconUrl from "../../../../app/assets/images/editor-apps/finder.png";
 import { TABBAR_H, TITLEBAR_H } from "./geometry";
 import { ClaudeIcon, CodexIcon, GithubGlyph } from "./icons";
-import { hasRightPanel, type MockupStateId } from "./states";
+import type { MockupStateId } from "./states";
 
 const TITLEBAR_STYLE = { height: TITLEBAR_H };
 const TABBAR_STYLE = { height: TABBAR_H };
@@ -42,7 +43,12 @@ function FinderSplitButton() {
   );
 }
 
-export function TitleBar({ state }: { state: MockupStateId }) {
+// The button that opens the right panel leaves as the panel opens. It takes its gap with it, so the
+// buttons beside it slide with the panel's edge.
+const TOGGLE_SHOWN = { width: 36, opacity: 1 };
+const TOGGLE_GONE = { width: 0, opacity: 0 };
+
+export function TitleBar({ state, panelOpen }: { state: MockupStateId; panelOpen: boolean }) {
   const shipping = state === "ship";
   return (
     <div
@@ -64,21 +70,30 @@ export function TitleBar({ state }: { state: MockupStateId }) {
         {shipping ? (
           <>
             <GithubGlyph size={13} />
-            Merge PR
+            <span>Merge PR</span>
           </>
         ) : (
           <>
             <GitCommitHorizontal size={14} className="text-mock-fg-muted" />
-            Commit
+            <span>Commit</span>
           </>
         )}
         <ChevronDown size={12} className="text-mock-fg-muted" />
       </HeaderButton>
-      {!hasRightPanel(state) ? (
-        <span className="flex size-[26px] items-center justify-center text-mock-fg-muted">
-          <PanelRight size={14} />
-        </span>
-      ) : null}
+      <AnimatePresence initial={false}>
+        {panelOpen ? null : (
+          <motion.span
+            initial={TOGGLE_GONE}
+            animate={TOGGLE_SHOWN}
+            exit={TOGGLE_GONE}
+            className="-ml-[10px] flex h-[26px] items-center justify-end overflow-hidden text-mock-fg-muted"
+          >
+            <span className="flex w-[26px] shrink-0 justify-center">
+              <PanelRight size={14} />
+            </span>
+          </motion.span>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

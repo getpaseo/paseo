@@ -44,6 +44,10 @@ vi.mock("@gorhom/portal", () => ({
 /** Every `waitFor` Gorhom received, in render order. Gorhom rebuilds its content pan per value. */
 const sheetWaitFor = vi.hoisted(() => [] as unknown[]);
 const sheetSimultaneousHandlers = vi.hoisted(() => [] as unknown[]);
+/** How each `present()` reached its open detent: how long it travelled, and whether it reported. */
+const presentations = vi.hoisted(
+  () => [] as { travelMs: number | "default"; reportedOpen: boolean }[],
+);
 
 vi.mock("@gorhom/bottom-sheet", async () => {
   const { Portal } = await import("@gorhom/portal");
@@ -55,16 +59,38 @@ vi.mock("@gorhom/bottom-sheet", async () => {
         {
           children,
           stackBehavior,
+          animateOnMount,
+          animationConfigs,
+          onChange,
           waitFor,
           simultaneousHandlers,
         }: {
           children?: React.ReactNode;
           stackBehavior?: string;
+          animateOnMount?: boolean;
+          animationConfigs?: { duration?: number };
+          onChange?: (index: number) => void;
           waitFor?: unknown;
           simultaneousHandlers?: unknown;
         },
-        _ref,
+        ref,
       ) => {
+        // Gorhom 5.2.14 starts a sheet that skips its mount animation already at the open index, so
+        // it never reports that index. Any other open animation ends with `onChange(0)`.
+        React.useImperativeHandle(
+          ref,
+          () => ({
+            present: () => {
+              const reportedOpen = animateOnMount !== false;
+              presentations.push({
+                travelMs: animationConfigs?.duration ?? "default",
+                reportedOpen,
+              });
+              if (reportedOpen) onChange?.(0);
+            },
+          }),
+          [animateOnMount, animationConfigs, onChange],
+        );
         sheetWaitFor.push(waitFor);
         sheetSimultaneousHandlers.push(simultaneousHandlers);
         return React.createElement(
@@ -77,7 +103,7 @@ vi.mock("@gorhom/bottom-sheet", async () => {
   };
 });
 
-import { IsolatedBottomSheetModal, type ContextBridge } from ".";
+import { IsolatedBottomSheetModal, type ContextBridge, type IsolatedBottomSheetModalRef } from ".";
 import { useAnimatedLayout } from "@gorhom/bottom-sheet/src/hooks/useAnimatedLayout";
 import {
   useAttachSheetContentDrag,
@@ -158,6 +184,61 @@ describe("IsolatedBottomSheetModal presentation", () => {
     });
 
     expect(stackBehaviors()).toEqual(["replace"]);
+  });
+});
+
+describe("IsolatedBottomSheetModal motion", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    presentations.length = 0;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    portalStore.reset();
+  });
+
+  /** Presents a sheet the way the visibility tracker does and returns the indexes it reported. */
+  function presentSheet(motion?: "slide" | "none") {
+    const onChange = vi.fn<(index: number) => void>();
+    const ref = React.createRef<IsolatedBottomSheetModalRef>();
+    act(() => {
+      root.render(
+        <>
+          <IsolatedBottomSheetModal
+            ref={ref}
+            contextBridge={null}
+            motion={motion}
+            onChange={onChange}
+          >
+            Dialog
+          </IsolatedBottomSheetModal>
+          <PortalHostProbe />
+        </>,
+      );
+    });
+    act(() => ref.current?.present());
+    return onChange.mock.calls.map(([index]) => index);
+  }
+
+  it("a motionless dialog still reports that it opened, which Android Back depends on", () => {
+    expect(presentSheet("none")).toEqual([0]);
+  });
+
+  it("a motionless dialog does not travel to its open position", () => {
+    presentSheet("none");
+    expect(presentations).toEqual([{ travelMs: 0, reportedOpen: true }]);
+  });
+
+  it("a sliding sheet keeps Gorhom's own travel", () => {
+    expect(presentSheet()).toEqual([0]);
+    expect(presentations).toEqual([{ travelMs: "default", reportedOpen: true }]);
   });
 });
 

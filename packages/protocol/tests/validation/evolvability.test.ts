@@ -483,3 +483,91 @@ describe("plugin.notification open target evolvability", () => {
     expect(validateWSOutboundMessage(malformed).success).toBe(false);
   });
 });
+
+describe("authentication protocol evolvability (Phase 1B)", () => {
+  it("accepts login-only sources and links without credentialType, plus env_override status", () => {
+    const sourcesEnvelope = session({
+      type: "authentication.list_sources.response",
+      payload: {
+        requestId: "req-1",
+        sources: [
+          {
+            id: "login-only",
+            label: "Login only",
+            methods: [{ id: "browser", label: "Browser" }],
+            supportsRevoke: false,
+            status: { status: "connected", via: "env_override", envKey: "VENDOR_API_KEY" },
+          },
+        ],
+      },
+    });
+    const snapshotEnvelope = session({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-2",
+        cwd: "/tmp",
+        generatedAt: "2026-12-15T12:00:00.000Z",
+        entries: [
+          {
+            provider: "custom-login",
+            status: "ready",
+            enabled: true,
+            authentication: { sourceId: "login-only" },
+          },
+        ],
+      },
+    });
+
+    expect(WSOutboundMessageSchema.safeParse(sourcesEnvelope).success).toBe(true);
+    expect(validateWSOutboundMessage(sourcesEnvelope).success).toBe(true);
+    expect(WSOutboundMessageSchema.safeParse(snapshotEnvelope).success).toBe(true);
+    expect(validateWSOutboundMessage(snapshotEnvelope).success).toBe(true);
+  });
+
+  it("accepts copy_command and skips unknown future AuthAction variants without dropping the attempt", () => {
+    const attemptEnvelope = session({
+      type: "authentication.attempt.update",
+      payload: {
+        subscriptionId: "sub-1",
+        attempt: {
+          id: "att-1",
+          sourceId: "login-only",
+          methodId: "browser",
+          state: "waiting",
+          deadline: "2026-12-15T12:00:00.000Z",
+          step: {
+            message: "Follow steps",
+            actions: [
+              { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
+              { type: "future_action", payload: 42 },
+            ],
+          },
+        },
+      },
+    });
+
+    const parsed = validateWSOutboundMessage(attemptEnvelope);
+    expect(parsed.success).toBe(true);
+    if (
+      parsed.success &&
+      parsed.data.type === "session" &&
+      parsed.data.message.type === "authentication.attempt.update"
+    ) {
+      expect(parsed.data.message.payload.attempt.step?.actions).toEqual([
+        { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
+      ]);
+    }
+  });
+
+  it("accepts optional isLocalClient on authentication.start.request", () => {
+    const request = {
+      type: "authentication.start.request",
+      requestId: "req-1",
+      sourceId: "login-only",
+      methodId: "browser",
+      isLocalClient: false,
+    };
+
+    expect(SessionInboundMessageSchema.safeParse(request).success).toBe(true);
+  });
+});

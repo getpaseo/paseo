@@ -1,4 +1,9 @@
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  continuesTimelineTurn,
+  findTimelineTurnFooter,
+  continuesMetricTurn,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type {
   AgentMetric,
   AgentProvider,
@@ -8,6 +13,13 @@ import type {
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import {
+  STREAMED_TEXT_TRUNCATED,
+  appendStreamedTextState,
+  extractStreamedText,
+  jsonStringContentBytes,
+  limitAgentTimelineItemContent,
+} from "./agent-timeline-content.js";
 import { continuesAssistantMessage, lastAssistantMessageText } from "./assistant-message.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
@@ -188,6 +200,9 @@ function mergeIdentityEntries(existing: WorkingEntry, entry: WorkingEntry): Work
     case "plugin":
       if (existing.item.type !== "plugin") return null;
       return {
+        ...(existing.turnId === entry.turnId && existing.turnMetrics
+          ? { turnMetrics: existing.turnMetrics }
+          : {}),
         ...entry,
         seqStart: existing.seqStart,
         ...mergeIdentityMetadata(existing, entry, "identity"),
@@ -261,6 +276,7 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
       },
       timestamp: entry.timestamp,
       seqEnd: entry.seqEnd,
+      ...(entry.turnMetrics ? { turnMetrics: entry.turnMetrics } : {}),
       sourceSeqRanges: mergeSeqRanges(previous.sourceSeqRanges, entry.sourceSeqRanges),
       collapsed: Array.from(collapsedKinds),
     };
@@ -272,9 +288,8 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
 /**
  * The index of the row in `rows` that `entry` continues, or null when `entry` starts a new
  * row. A chunk continues the assistant message right before it. A chunk that carries a
- * provider message id also continues its message across user rows recorded mid-stream, as
- * a steer is, and across notification/plugin rows that land between chunks. Any other row in
- * between, such as a tool call, keeps the provider's order.
+ * provider message id also continues its message across notification/plugin rows that land
+ * between chunks, but never crosses a user_message or tool_call boundary.
  */
 function assistantContinuationIndex(
   rows: readonly WorkingEntry[],
@@ -283,20 +298,19 @@ function assistantContinuationIndex(
   if (entry.item.type !== "assistant_message") return null;
   let index = rows.length - 1;
   let coveredThrough = rows[index]?.seqEnd ?? Number.NEGATIVE_INFINITY;
-  let skipsNonUserRow = false;
   while (index >= 0 && isAssistantStreamInterruption(rows[index].item)) {
-    if (rows[index].item.type !== "user_message") skipsNonUserRow = true;
     index -= 1;
     coveredThrough = Math.max(coveredThrough, rows[index]?.seqEnd ?? coveredThrough);
   }
   const previous = rows[index];
   if (!previous || !continuesAssistantMessage(previous, entry)) return null;
   const skipsRow = index < rows.length - 1;
-  if (skipsRow && entry.item.messageId === undefined) return null;
   // A notice can interrupt a stream, but only the same provider message can join across it.
   if (
-    skipsNonUserRow &&
-    (previous.item.type !== "assistant_message" || previous.item.messageId !== entry.item.messageId)
+    skipsRow &&
+    (entry.item.messageId === undefined ||
+      previous.item.type !== "assistant_message" ||
+      previous.item.messageId !== entry.item.messageId)
   ) {
     return null;
   }
@@ -304,7 +318,7 @@ function assistantContinuationIndex(
 }
 
 function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
-  return item.type === "user_message" || item.type === "notification" || item.type === "plugin";
+  return item.type === "notification" || item.type === "plugin";
 }
 
 export function mergeAssistantEntries(
@@ -388,7 +402,12 @@ export function foldTimelineRow(input: {
 }): TimelineRowFold {
   const entry = makeCanonicalEntries([input.row])[0];
   const merged = input.identityRow ? mergeIdentityEntries(input.identityRow, entry) : null;
-  if (merged) return { kind: "identity", row: { ...merged, seq: merged.seqEnd } };
+  if (merged) {
+    return {
+      kind: "identity",
+      row: { ...merged, item: limitAgentTimelineItemContent(merged.item), seq: merged.seqEnd },
+    };
+  }
   const previous = input.lastRow;
   const adjacent = previous
     ? mergeReasoningChunks(mergeAssistantChunks([previous, entry]))
@@ -436,6 +455,9 @@ export class TimelineProjection {
   private readonly retirements: TimelineRetirement[] = [];
   private readonly retiredIdentities = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
+  // Tracks retained JSON content bytes per chunk (matching SQLite; STREAMED_TEXT_TRUNCATED when
+  // truncated) so streaming is O(1) per chunk and split surrogate pairs truncate identically.
+  private readonly textContentBytes = new Map<number, number>();
   private activeSegmentStartSeq = 0;
 
   constructor(rows: readonly AgentTimelineRow[] = []) {
@@ -460,41 +482,114 @@ export class TimelineProjection {
   private appendProjected(row: AgentTimelineRow): number {
     const identity = timelineItemIdentity(row.item);
     const index = identity === null ? undefined : this.identities.get(identity);
+    const last = this.rows.at(-1);
+    const isTextRow = row.item.type === "assistant_message" || row.item.type === "reasoning";
+    // Pass an empty-text placeholder when folding text rows so already-truncated or large
+    // accumulated text is never re-concatenated before checking the byte budget.
+    const lastForFold =
+      isTextRow &&
+      last &&
+      (last.item.type === "assistant_message" || last.item.type === "reasoning")
+        ? { ...last, item: { ...last.item, text: "" } }
+        : last;
     const fold = foldTimelineRow({
       row,
       identityRow: index === undefined ? undefined : this.rows[index],
-      lastRow: this.rows.at(-1),
+      lastRow: lastForFold,
     });
     if (fold.kind === "identity" && index !== undefined) {
       this.rows[index] = fold.row;
       this.extendSpan(index);
       return index;
     }
-    if (fold.kind === "adjacent") {
-      this.rows[this.rows.length - 1] = fold.row;
+    if (fold.kind === "adjacent" && last) {
+      this.rows[this.rows.length - 1] = this.boundMergedText(
+        last,
+        fold.row,
+        extractStreamedText(row.item),
+      );
       this.extendSpan(this.rows.length - 1);
       return this.rows.length - 1;
     }
     const entry = fold.row;
     const continued = assistantContinuationIndex(this.rows, entry);
     if (continued !== null) {
-      const mergedText = mergeAssistantEntries(this.rows[continued], entry);
-      this.rows[continued] = { ...mergedText, seq: mergedText.seqEnd };
+      const previous = this.rows[continued];
+      const mergedText = mergeAssistantEntries(
+        previous.item.type === "assistant_message"
+          ? { ...previous, item: { ...previous.item, text: "" } }
+          : previous,
+        entry,
+      );
+      this.rows[continued] = this.boundMergedText(
+        previous,
+        { ...mergedText, seq: mergedText.seqEnd },
+        extractStreamedText(entry.item),
+      );
       this.extendSpan(continued);
       return continued;
     }
     if (entry.item.type === "provider_switch") {
       this.resetProviderSegment(entry.seqStart);
     }
+    const boundedEntry = this.boundNewTextRow(entry);
     if (identity !== null) this.identities.set(identity, this.rows.length);
-    this.rows.push(entry);
-    const last = this.spans.at(-1);
-    if (last && last.endSeq >= entry.seqStart) {
-      last.endSeq = Math.max(last.endSeq, entry.seqEnd);
+    this.rows.push(boundedEntry);
+    const lastSpan = this.spans.at(-1);
+    if (lastSpan && lastSpan.endSeq >= boundedEntry.seqStart) {
+      lastSpan.endSeq = Math.max(lastSpan.endSeq, boundedEntry.seqEnd);
     } else {
-      this.spans.push({ start: this.rows.length - 1, endSeq: entry.seqEnd });
+      this.spans.push({ start: this.rows.length - 1, endSeq: boundedEntry.seqEnd });
     }
     return this.rows.length - 1;
+  }
+
+  private boundNewTextRow(entry: ProjectedTimelineRow): ProjectedTimelineRow {
+    if (entry.item.type !== "assistant_message" && entry.item.type !== "reasoning") {
+      return entry;
+    }
+    const state = appendStreamedTextState({
+      item: entry.item,
+      chunk: entry.item.text,
+      previousBytes: 0,
+    });
+    this.textContentBytes.set(entry.seqStart, state.nextBytes);
+    if (!state.truncated) return entry;
+    return {
+      ...entry,
+      item: { ...entry.item, text: `${state.text}${state.marker}` },
+    };
+  }
+
+  private boundMergedText(
+    previous: ProjectedTimelineRow,
+    merged: ProjectedTimelineRow,
+    incomingText: string,
+  ): ProjectedTimelineRow {
+    if (
+      (previous.item.type !== "assistant_message" && previous.item.type !== "reasoning") ||
+      (merged.item.type !== "assistant_message" && merged.item.type !== "reasoning")
+    ) {
+      return merged;
+    }
+    const previousBytes =
+      this.textContentBytes.get(previous.seqStart) ?? jsonStringContentBytes(previous.item.text);
+    const state = appendStreamedTextState({
+      item: merged.item,
+      chunk: incomingText,
+      previousBytes,
+    });
+    this.textContentBytes.set(previous.seqStart, state.nextBytes);
+    if (previousBytes === STREAMED_TEXT_TRUNCATED) {
+      return { ...merged, item: { ...previous.item } };
+    }
+    return {
+      ...merged,
+      item: {
+        ...merged.item,
+        text: `${previous.item.text}${state.text}${state.marker}`,
+      },
+    };
   }
 
   private spanIndex(rowIndex: number): number {
@@ -566,6 +661,7 @@ export class TimelineProjection {
       this.rows.filter((row) => row.seqStart > this.activeSegmentStartSeq).map((row) => row.turnId),
     );
     for (const row of retired) {
+      this.textContentBytes.delete(row.seqStart);
       if (row.item.type === "tool_call") {
         const identity = timelineItemIdentity(row.item);
         if (identity !== null) this.retiredIdentities.add(identity);
@@ -855,22 +951,25 @@ export class TimelineProjection {
    * Returns null when the turn has no such row.
    */
   stampTurnMetrics(metrics: AgentMetric[], turnId?: string): ProjectedTimelineRow | null {
-    const index = this.turnFooterRowIndex(turnId);
+    let last = this.lastRowIndexOfTurn(turnId);
+    if (last === null) return null;
+    const origin = this.rows[last];
+    while (last + 1 < this.rows.length) {
+      const row = this.rows[last + 1];
+      if (!continuesMetricTurn(origin.turnId, row.turnId, isTimelineTurnTrigger(row.item))) break;
+      last++;
+    }
+    const index = findTimelineTurnFooter(this.rowsEndingAt(last));
     if (index === null) return null;
     this.rows[index] = { ...this.rows[index], turnMetrics: metrics };
     return { ...this.rows[index] };
   }
 
-  // Mirrors the app's footer anchor: the turn's last assistant message, else its
-  // last row when that row is a tool call.
-  private turnFooterRowIndex(turnId: string | undefined): number | null {
-    const last = this.lastRowIndexOfTurn(turnId);
-    if (last === null) return null;
-    for (let index = last; index >= 0; index--) {
-      if (index < last && !continuesProjectedTurn(this.rows[index], this.rows[index + 1])) break;
-      if (this.rows[index].item.type === "assistant_message") return index;
+  private *rowsEndingAt(last: number) {
+    for (let position = last; position >= 0; position--) {
+      const { item, turnId } = this.rows[position];
+      yield { position, type: item.type, turnId, isTrigger: isTimelineTurnTrigger(item) };
     }
-    return this.rows[last].item.type === "tool_call" ? last : null;
   }
 
   private lastRowIndexOfTurn(turnId: string | undefined): number | null {

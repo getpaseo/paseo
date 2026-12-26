@@ -8,7 +8,7 @@ import {
   type RenderedDiagram,
 } from "./render-model";
 import { containsUnsafeMermaidSource } from "./source-policy";
-import type { MarkdownPhase } from "./types";
+import type { CodeFencePhase } from "../registry";
 
 const renderCache = new Map<string, RenderedDiagram>();
 const RENDER_CACHE_LIMIT = 50;
@@ -37,7 +37,7 @@ export function useMermaidRenderModel({
   colorScheme,
 }: {
   source: string;
-  phase: MarkdownPhase;
+  phase: CodeFencePhase;
   colorScheme: DiagramColorScheme;
 }) {
   const renderInput = useMemo(

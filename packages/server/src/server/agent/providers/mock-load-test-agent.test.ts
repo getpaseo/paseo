@@ -405,6 +405,41 @@ describe("MockLoadTestAgentClient", () => {
     ).toEqual(["turn_started", "timeline:user_message"]);
   });
 
+  test("reports a tool permission result", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const result = session.run("Emit a synthetic permission with long options.");
+    await vi.advanceTimersByTimeAsync(0);
+    const [request] = session.getPendingPermissions();
+    expect(request?.kind).toBe("tool");
+    await session.respondToPermission(request.id, { behavior: "allow" });
+    await expect(result).resolves.toMatchObject({
+      finalText: "Synthetic tool permission resolved",
+    });
+  });
+
+  test("drops interrupted permissions before the next turn", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const result = session.run("Emit a synthetic permission with long options.");
+    await vi.advanceTimersByTimeAsync(0);
+    const [request] = session.getPendingPermissions();
+    expect(request?.kind).toBe("tool");
+    await session.interrupt();
+    await expect(result).resolves.toMatchObject({ canceled: true });
+    expect(session.getPendingPermissions()).toEqual([]);
+  });
+
   test("emits the free-write question scenario selected by prompt", async () => {
     vi.useFakeTimers();
     const client = new MockLoadTestAgentClient();

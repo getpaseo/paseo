@@ -3,14 +3,11 @@ import type { RefObject } from "react";
 import type { SharedValue } from "react-native-reanimated";
 import type { ImageAttachment } from "@/composer/types";
 import { getDesktopHost } from "@/desktop/host";
-import { persistAttachmentFromBlob, persistAttachmentFromFileUri } from "@/attachments/service";
-import {
-  isRasterImageFile,
-  isRasterImagePath,
-  resolveRasterImageMimeType,
-} from "@/attachments/file-types";
+import { persistAttachmentFromBlob } from "@/attachments/service";
+import { isRasterImageFile, resolveRasterImageMimeType } from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
-import type { DroppedItem, DroppedPathItem, FileDropSink } from "./types";
+import { deliverDroppedPaths, normalizeDroppedPaths } from "./deliver-dropped-paths";
+import type { DroppedItem, FileDropSink } from "./types";
 import {
   parseWorkspaceFileDragPayload,
   WORKSPACE_FILE_DRAG_MIME,
@@ -26,14 +23,6 @@ interface DesktopDragDropEvent {
   payload: DesktopDragDropPayload;
 }
 
-async function filePathToImageAttachment(path: string): Promise<ImageAttachment> {
-  const mimeType = resolveRasterImageMimeType({ path });
-  if (!mimeType) {
-    throw new Error(`Unsupported image type for '${path}'.`);
-  }
-  return await persistAttachmentFromFileUri({ uri: path, mimeType });
-}
-
 async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
   const mimeType = resolveRasterImageMimeType({ mimeType: file.type, path: file.name });
   if (!mimeType) {
@@ -46,40 +35,38 @@ async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
   });
 }
 
+function acceptsDomTransfer(types: ReadonlySet<string>, sink: FileDropSink): boolean {
+  return (
+    types.has("Files") || (types.has(WORKSPACE_FILE_DRAG_MIME) && Boolean(sink.onWorkspaceFile))
+  );
+}
+
 interface UseDropListenersOptions {
   isDragging: SharedValue<boolean>;
-  /** Active sink can't accept right now: reject drops without showing acceptance. */
-  suppressed: SharedValue<boolean>;
-  /** Whether a consumer is mounted: with none, don't advertise or accept drops. */
-  hasSink: SharedValue<boolean>;
-  /** Stable getter for the currently registered sink. */
-  getSink: () => FileDropSink | null;
+  /** Returns the currently eligible sink, or null when disabled, suppressed, or sinkless. */
+  getEligibleSink: () => FileDropSink | null;
   disabled: boolean;
 }
 
 /**
  * Attaches web/desktop drag-and-drop listeners to the returned element ref. Drag state is
- * written to a shared value (no React renders); dropped files are routed to the active sink.
+ * written to a shared value (no React renders); dropped files are routed to the eligible sink.
  */
 export function useDropListeners({
   isDragging,
-  suppressed,
-  hasSink,
-  getSink,
+  getEligibleSink,
   disabled,
 }: UseDropListenersOptions): RefObject<HTMLElement | null> {
   const containerRef = useRef<HTMLElement | null>(null);
   const dragCounter = useRef(0);
-  const disabledRef = useRef(disabled);
-  disabledRef.current = disabled;
 
-  // Clear an in-progress drag when the zone becomes disabled.
+  // Reset the DOM nested-enter counter when the zone becomes disabled (the shared controller
+  // owns resetting `isDragging` and checking eligibility).
   useEffect(() => {
     if (disabled) {
-      isDragging.value = false;
       dragCounter.current = 0;
     }
-  }, [disabled, isDragging]);
+  }, [disabled]);
 
   useEffect(() => {
     if (!isWeb) return;
@@ -125,7 +112,7 @@ export function useDropListeners({
           }
 
           if (payload.type === "enter" || payload.type === "over") {
-            if (!disabledRef.current) {
+            if (getEligibleSink()) {
               isDragging.value = true;
             }
             return;
@@ -134,41 +121,11 @@ export function useDropListeners({
           // Drop always ends the current drag operation.
           isDragging.value = false;
 
-          if (disabledRef.current || suppressed.value) return;
-
-          const sink = getSink();
+          const sink = getEligibleSink();
           if (!sink) return;
 
-          const items: DroppedPathItem[] = payload.paths.map((path) => ({
-            kind: "desktop-path",
-            path,
-          }));
-
-          if (sink.onGenericFiles && items.length > 0) {
-            sink.onGenericFiles(items);
-          }
-
-          const onFiles = sink.onFiles;
-          const imagePaths = onFiles ? payload.paths.filter(isRasterImagePath) : [];
-          if (!onFiles || imagePaths.length === 0) {
-            return;
-          }
-
-          void Promise.all(imagePaths.map(filePathToImageAttachment))
-            .then((attachments) => {
-              if (attachments.length === 0) {
-                return;
-              }
-              // Use the sink captured at drop time, not a fresh getSink() — routing belongs to the
-              // composer the user dropped on (matches the web path below). No post-persist busy
-              // re-check: a mixed drop's own generic upload flips the busy flag, and re-checking
-              // would discard the image from the same drop.
-              onFiles(attachments);
-              return;
-            })
-            .catch((error) => {
-              console.error("[useDropListeners] Failed to persist dropped files:", error);
-            });
+          const items = normalizeDroppedPaths(payload.paths.map((path) => ({ path })));
+          void deliverDroppedPaths({ items, sink });
         });
 
         if (disposed) {
@@ -194,14 +151,12 @@ export function useDropListeners({
         e.preventDefault();
         e.stopPropagation();
 
-        if (disabledRef.current) return;
+        const sink = getEligibleSink();
+        if (!sink) return;
 
         dragCounter.current++;
-        if (suppressed.value || !hasSink.value) return;
         const types = new Set(e.dataTransfer?.types ?? []);
-        const acceptsWorkspaceFile =
-          types.has(WORKSPACE_FILE_DRAG_MIME) && Boolean(getSink()?.onWorkspaceFile);
-        if (types.has("Files") || acceptsWorkspaceFile) {
+        if (acceptsDomTransfer(types, sink)) {
           isDragging.value = true;
         }
       }
@@ -213,11 +168,9 @@ export function useDropListeners({
         if (!e.dataTransfer) return;
         // Only advertise "copy" when the drop would actually be accepted, so the cursor doesn't
         // promise a drop that the handler then discards (suppressed/archived/no consumer mounted).
+        const sink = getEligibleSink();
         const types = new Set(e.dataTransfer.types);
-        const acceptsWorkspaceFile =
-          types.has(WORKSPACE_FILE_DRAG_MIME) && Boolean(getSink()?.onWorkspaceFile);
-        const acceptsDrop = types.has("Files") || acceptsWorkspaceFile;
-        const canAccept = acceptsDrop && !disabledRef.current && !suppressed.value && hasSink.value;
+        const canAccept = sink !== null && acceptsDomTransfer(types, sink);
         e.dataTransfer.dropEffect = canAccept ? "copy" : "none";
       }
 
@@ -225,7 +178,7 @@ export function useDropListeners({
         e.preventDefault();
         e.stopPropagation();
 
-        if (disabledRef.current) return;
+        if (dragCounter.current === 0) return;
 
         dragCounter.current--;
         if (dragCounter.current === 0) {
@@ -240,9 +193,7 @@ export function useDropListeners({
         isDragging.value = false;
         dragCounter.current = 0;
 
-        if (disabledRef.current || suppressed.value) return;
-
-        const sink = getSink();
+        const sink = getEligibleSink();
         if (!sink) return;
 
         const serializedWorkspaceFile = e.dataTransfer?.getData(WORKSPACE_FILE_DRAG_MIME);
@@ -304,7 +255,7 @@ export function useDropListeners({
       disposed = true;
       runCleanup();
     };
-  }, [isDragging, suppressed, hasSink, getSink]);
+  }, [isDragging, getEligibleSink]);
 
   return containerRef;
 }

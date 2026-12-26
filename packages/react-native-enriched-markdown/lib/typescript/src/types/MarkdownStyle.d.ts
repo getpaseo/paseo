@@ -73,28 +73,35 @@ interface ListStyle extends BaseBlockStyle {
     itemSpacing?: number;
 }
 /**
- * Per-token syntax highlight colors for fenced code blocks, keyed on the
- * tree-sitter highlight token types. Any key omitted falls back to the default
- * palette (Operator/Punctuation/Variable/Embedded inherit the code block's
- * base `color`). Colors only take visible effect when the optional syntax
+ * Per-role syntax highlight colors for fenced code blocks, keyed on
+ * `CODE_HIGHLIGHT_ROLES`. Any key omitted falls back to the default palette
+ * (operator, punctuation and variable inherit the code block's base `color`). Colors only take visible effect when the optional syntax
  * highlighting module is compiled in; otherwise code blocks render uncolored.
  */
 interface CodeBlockSyntaxColors {
     keyword?: string;
+    comment?: string;
+    string?: string;
+    number?: string;
+    literal?: string;
+    function?: string;
+    definition?: string;
+    class?: string;
+    type?: string;
+    tag?: string;
+    attribute?: string;
+    property?: string;
+    variable?: string;
     /** Color for operator tokens (e.g. `+`, `=>`). */
     operator?: string;
     punctuation?: string;
-    string?: string;
-    number?: string;
-    constant?: string;
-    comment?: string;
-    function?: string;
-    type?: string;
-    variable?: string;
-    property?: string;
-    tag?: string;
-    attribute?: string;
-    embedded?: string;
+    regexp?: string;
+    escape?: string;
+    meta?: string;
+    heading?: string;
+    link?: string;
+    diffAddition?: string;
+    diffDeletion?: string;
 }
 interface CodeBlockStyle extends BaseBlockStyle {
     backgroundColor?: string;
@@ -350,8 +357,10 @@ export interface MarkdownStyle {
     link?: LinkStyle;
     /**
      * Per-URL-pattern link style overrides. Each key is a regex string tested
-     * against the full URL. Patterns are normalized longest-first so more
-     * specific patterns take precedence.
+     * against the full URL. Patterns are tried in the order they are declared and
+     * the first match wins, so declare specific patterns before general ones.
+     * JavaScript lists integer-like keys (`'404'`) before all others; write such a
+     * pattern as `'(?:404)'` to keep its place.
      *
      * `color` and `underline` inherit from the base `link` style when omitted.
      * `backgroundColor` defaults to `transparent`.
@@ -408,7 +417,7 @@ export interface Md4cFlags {
     /**
      * Enable subscript span parsing (~text~).
      * When enabled, single tildes are treated as subscript markers.
-     * When disabled, single and double tildes are treated as strikethrough markers.
+     * When disabled, single tildes stay literal and double tildes are treated as strikethrough markers.
      * @default false
      */
     subscript?: boolean;

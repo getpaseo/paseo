@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, type ReactNode, type Ref } from "react";
-import { Animated, useAnimatedValue, View, type ViewProps } from "react-native";
+import { Animated, StyleSheet, useAnimatedValue, View, type ViewProps } from "react-native";
 import { useKeyboardAnimation } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { KeyboardTargetShiftContext, KeyboardTranslationContext } from "./context";
@@ -19,11 +19,11 @@ interface KeyboardTranslateViewProps extends ViewProps {
 }
 
 /**
- * The view the native driver moves. Animated renders a driven transform from its JS-side
- * value, and the keyboard's values never reach JS, so React would commit an unlifted view.
- * This commits where the view rests instead, which is what Fabric paints when it creates
- * or resizes the view, and what Pressability measures. The driver paints the frames in
- * between.
+ * Fabric repaints the committed transform on resize, even while the native driver
+ * owns it. React Native diffs style arrays entry by entry, so a change to Animated's
+ * lagging JS value can resend an unchanged resting lift as Send shrinks the view.
+ * Give React a single transform to diff so that resize leaves the driver's position
+ * alone. Real changes to the resting lift still land with the layout.
  */
 function RestingFrame({
   restingTranslateY,
@@ -31,10 +31,10 @@ function RestingFrame({
   ...props
 }: ViewProps & { restingTranslateY: number; ref?: Ref<View> }) {
   const resting = useMemo(
-    () => ({ transform: [{ translateY: restingTranslateY }] }),
-    [restingTranslateY],
+    () => ({ ...StyleSheet.flatten(style), transform: [{ translateY: restingTranslateY }] }),
+    [restingTranslateY, style],
   );
-  return <View {...props} style={[style, resting]} />;
+  return <View {...props} style={resting} />;
 }
 
 const DrivenFrame = Animated.createAnimatedComponent(RestingFrame);

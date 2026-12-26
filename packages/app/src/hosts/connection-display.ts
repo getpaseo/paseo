@@ -1,12 +1,40 @@
 import type { ActiveConnection } from "@/runtime/host-runtime";
-import type { HostConnection } from "@/types/host-connection";
+import type { HostConnection, HostProfile } from "@/types/host-connection";
 
+/** Compact surfaces (host picker, list rows, badges) name every local route "Local". */
 export type HostConnectionKind = "local" | "relay" | "tailscale" | "ssh" | "direct" | "routed";
 
+/** The detail surface tells the three local transports apart. */
+export type HostConnectionDetailKind =
+  | HostConnectionKind
+  | "localSocket"
+  | "localPipe"
+  | "localhost";
+
+/** Plain "Local" says it all, so it is the only compact kind without an address. */
+export type CompactConnectionFacet =
+  | { kind: "local" }
+  | { kind: Exclude<HostConnectionKind, "local">; endpoint: string };
+
+export interface DetailConnectionFacet {
+  kind: HostConnectionDetailKind;
+  endpoint: string;
+}
+
+/**
+ * One route, described for both kinds of surface. Callers pick `compact` or `detail`
+ * by where they render, never by looking at the transport.
+ */
 export interface HostConnectionDisplay {
-  kind: HostConnectionKind;
-  /** Address shown beside the connection kind. Omitted for local transports. */
-  endpoint?: string;
+  compact: CompactConnectionFacet;
+  detail: DetailConnectionFacet;
+}
+
+export interface DescribeConnectionOptions {
+  /** The route belongs to the daemon running on this machine. */
+  isLocalHost?: boolean;
+  /** Known hosts, used to name the origin of a routed connection. */
+  hosts?: readonly HostProfile[];
 }
 
 // Standard secure/plain web ports carry no information in the host display, so
@@ -67,54 +95,140 @@ export function isLoopbackEndpoint(endpoint: string): boolean {
   return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
 
-export function describeActiveConnection(
-  connection: ActiveConnection,
-  options?: { isLocalHost?: boolean },
+const WINDOWS_PIPE_PREFIX = /^\\\\\.\\pipe\\/i;
+
+// Socket paths live in a per-user temp directory, so only the last two segments identify the
+// route: "/var/folders/.../T/paseo-501/owner-a1b2.sock" reads as "…/paseo-501/owner-a1b2.sock".
+function shortenSocketPath(path: string): string {
+  const segments = path.split(/[\\/]/).filter(Boolean);
+  if (segments.length <= 2) return path;
+  return `…/${segments.slice(-2).join("/")}`;
+}
+
+function shortenPipeName(path: string): string {
+  return path.replace(WINDOWS_PIPE_PREFIX, "");
+}
+
+function sameDisplay(
+  kind: Exclude<HostConnectionKind, "local">,
+  endpoint: string,
 ): HostConnectionDisplay {
+  return { compact: { kind, endpoint }, detail: { kind, endpoint } };
+}
+
+function describeTcp(endpoint: string, isLocalHost: boolean): HostConnectionDisplay {
+  const formatted = formatConnectionEndpoint(endpoint);
+  if (isLocalHost && isLoopbackEndpoint(endpoint)) {
+    return {
+      compact: { kind: "local" },
+      detail: { kind: "localhost", endpoint: formatted },
+    };
+  }
+  if (isTailscaleEndpoint(endpoint)) {
+    return sameDisplay("tailscale", formatted);
+  }
+  return sameDisplay("direct", formatted);
+}
+
+// Active connections and saved connections name their address differently. This is the one
+// place that knows both, so the display rules below exist once.
+type Route =
+  | { type: "directSocket"; path: string }
+  | { type: "directPipe"; path: string }
+  | { type: "directTcp"; endpoint: string }
+  | { type: "relay"; endpoint: string }
+  | { type: "remoteSsh"; endpoint: string }
+  | { type: "routed"; originServerId: string };
+
+function routeOfHostConnection(connection: HostConnection): Route {
   switch (connection.type) {
     case "directSocket":
     case "directPipe":
-      return { kind: "local" };
+      return { type: connection.type, path: connection.path };
+    case "directTcp":
+      return { type: "directTcp", endpoint: connection.endpoint };
     case "relay":
-      return { kind: "relay", endpoint: formatConnectionEndpoint(connection.endpoint) };
+      return { type: "relay", endpoint: connection.relayEndpoint };
     case "remoteSsh":
-      return { kind: "ssh", endpoint: connection.endpoint };
+      return { type: "remoteSsh", endpoint: connection.host };
     case "routed":
-      return { kind: "routed", endpoint: connection.endpoint };
-    case "directTcp": {
-      if (options?.isLocalHost && isLoopbackEndpoint(connection.endpoint)) {
-        return { kind: "local" };
-      }
-      if (isTailscaleEndpoint(connection.endpoint)) {
-        return { kind: "tailscale", endpoint: formatConnectionEndpoint(connection.endpoint) };
-      }
-      return { kind: "direct", endpoint: formatConnectionEndpoint(connection.endpoint) };
+      return { type: "routed", originServerId: connection.originServerId };
+  }
+}
+
+function routeOfActiveConnection(connection: ActiveConnection): Route {
+  switch (connection.type) {
+    case "directSocket":
+    case "directPipe":
+      return { type: connection.type, path: connection.endpoint };
+    case "routed":
+      return { type: "routed", originServerId: connection.endpoint };
+    case "directTcp":
+    case "relay":
+    case "remoteSsh":
+      return { type: connection.type, endpoint: connection.endpoint };
+  }
+}
+
+function describeRoute(route: Route, options: DescribeConnectionOptions): HostConnectionDisplay {
+  switch (route.type) {
+    case "directSocket":
+      return {
+        compact: { kind: "local" },
+        detail: { kind: "localSocket", endpoint: shortenSocketPath(route.path) },
+      };
+    case "directPipe":
+      return {
+        compact: { kind: "local" },
+        detail: { kind: "localPipe", endpoint: shortenPipeName(route.path) },
+      };
+    case "directTcp":
+      return describeTcp(route.endpoint, options.isLocalHost === true);
+    case "relay":
+      return sameDisplay("relay", formatConnectionEndpoint(route.endpoint));
+    case "remoteSsh":
+      return sameDisplay("ssh", route.endpoint);
+    case "routed": {
+      const origin = options.hosts?.find((host) => host.serverId === route.originServerId);
+      return sameDisplay("routed", origin?.label ?? route.originServerId);
     }
   }
 }
 
+/** Describes one saved route, such as a row under "How this device connects". */
 export function describeHostConnection(
   connection: HostConnection,
-  options?: { isLocalHost?: boolean },
+  options: DescribeConnectionOptions = {},
 ): HostConnectionDisplay {
-  switch (connection.type) {
-    case "directSocket":
-    case "directPipe":
-      return { kind: "local" };
-    case "relay":
-      return { kind: "relay", endpoint: formatConnectionEndpoint(connection.relayEndpoint) };
-    case "remoteSsh":
-      return { kind: "ssh", endpoint: connection.host };
-    case "routed":
-      return { kind: "routed", endpoint: connection.originServerId };
-    case "directTcp": {
-      if (options?.isLocalHost && isLoopbackEndpoint(connection.endpoint)) {
-        return { kind: "local" };
-      }
-      if (isTailscaleEndpoint(connection.endpoint)) {
-        return { kind: "tailscale", endpoint: formatConnectionEndpoint(connection.endpoint) };
-      }
-      return { kind: "direct", endpoint: formatConnectionEndpoint(connection.endpoint) };
-    }
+  return describeRoute(routeOfHostConnection(connection), options);
+}
+
+/** Describes the active connection of a host that is up. */
+export function describeActiveConnection(
+  connection: ActiveConnection,
+  options: DescribeConnectionOptions = {},
+): HostConnectionDisplay {
+  return describeRoute(routeOfActiveConnection(connection), options);
+}
+
+/**
+ * Describes the route a host is reached by: the active connection while one is up, otherwise
+ * the preferred saved route, otherwise the first. Null when the host has no routes.
+ */
+export function describeDisplayedConnection({
+  host,
+  activeConnection,
+  ...options
+}: DescribeConnectionOptions & {
+  host: HostProfile | undefined;
+  activeConnection: ActiveConnection | null;
+}): HostConnectionDisplay | null {
+  if (activeConnection) {
+    return describeActiveConnection(activeConnection, options);
   }
+  const preferred = host?.connections.find(
+    (connection) => connection.id === host.preferredConnectionId,
+  );
+  const connection = preferred ?? host?.connections[0];
+  return connection ? describeHostConnection(connection, options) : null;
 }

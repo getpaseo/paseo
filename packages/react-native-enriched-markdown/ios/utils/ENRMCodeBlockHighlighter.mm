@@ -10,19 +10,19 @@ BOOL ENRMApplyHighlightTokens(NSMutableAttributedString *output, NSRange range, 
     return NO;
   }
 
-  std::vector<Markdown::HighlightToken> tokens;
+  std::optional<std::vector<Markdown::HighlightToken>> tokens;
   try {
     tokens = Markdown::highlightCode(code.UTF8String ?: "", language.UTF8String ?: "");
   } catch (...) {
     return NO;
   }
-  if (tokens.empty()) {
+  if (!tokens) {
     return NO;
   }
 
   NSUInteger cap = MIN(NSMaxRange(range), output.length);
   BOOL applied = NO;
-  for (const auto &token : tokens) {
+  for (const auto &token : *tokens) {
     RCTUIColor *color = [config codeBlockSyntaxColorForToken:(NSInteger)token.type];
     if (!color || token.end <= token.start) {
       continue;

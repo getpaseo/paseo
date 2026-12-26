@@ -625,3 +625,33 @@ test("Hub treats missing and foreign executions as already controlled without ex
   ]);
   expect(await hub.agentRemainsAvailable(foreignAgentId)).toBe(true);
 });
+
+test("Hub archive control leaves a dirty execution worktree active and returns the warning summary", async () => {
+  const { writeFileSync, existsSync } = await import("node:fs");
+  const path = await import("node:path");
+  const hub = await launchRelationship();
+  hub.beginOwnedCreate("dirty-worktree-create", "execution-dirty-worktree", {
+    worktree: { mode: "branch-off", newBranch: "hub-dirty-worktree", base: "main" },
+    prompt: "sleep 30",
+  });
+  const created = await hub.ownedCreateResult("dirty-worktree-create");
+  const workspaceId = created.payload.agent?.workspaceId;
+  const worktreeCwd = hub.latestCreatedCwd()!;
+  await hub.ownedRunningUpdate(created.payload.agentId!);
+  const dirtyFile = path.join(worktreeCwd, "uncommitted.txt");
+  writeFileSync(dirtyFile, "keep uncommitted work\n");
+
+  const response = await hub.archiveExecution("execution-dirty-worktree", "archive-dirty-worktree");
+
+  expect(response).toEqual({
+    requestId: "archive-dirty-worktree",
+    executionId: "execution-dirty-worktree",
+    action: "archive",
+    success: false,
+    error: "1 file has uncommitted changes that will be deleted.",
+  });
+  expect(workspaceId).toEqual(expect.any(String));
+  expect(await hub.archivedWorkspaceAt(workspaceId!)).toBeNull();
+  expect(await hub.worktreeState(worktreeCwd)).toEqual({ exists: true, listed: true });
+  expect(existsSync(dirtyFile)).toBe(true);
+});

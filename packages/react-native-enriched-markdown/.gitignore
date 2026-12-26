@@ -8,3 +8,6 @@
 # Android build output when Gradle builds this library from source.
 /android/.cxx/
 /android/.gradle/
+
+# Per-app grammar registry the iOS podspec generates for a custom language set.
+/cpp/highlight/vendor/generated-*/

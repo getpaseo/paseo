@@ -35,9 +35,10 @@ import { useRetainedPullRequestData } from "./data";
 import { useWorkspacePullRequestDiscovery } from "./discovery";
 import { useSessionStore } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { workspaceRef } from "@/workspace/ref";
 const serverId = "pr-demand",
   workspaceId = "workspace",
-  workspaceKey = `${serverId}:${workspaceId}`,
+  workspaceKey = workspaceRef(serverId, workspaceId).key,
   cwd = "/repo";
 function Content() {
   const data = useRetainedPullRequestData({ serverId, cwd }, "content");

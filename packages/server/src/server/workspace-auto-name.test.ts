@@ -2,6 +2,7 @@ import pino from "pino";
 import { expect, test } from "vitest";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createPersistedWorkspaceRecord, type WorkspaceRegistry } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
@@ -39,6 +40,7 @@ test("auto-name preserves workspace archival that lands during its metadata writ
     agentManager: {} as AgentManager,
     workspaceRegistry,
     workspaceGitService: {} as WorkspaceGitService,
+    projectConfigStore: createTestProjectConfigStore(),
     providerSnapshotManager: {} as ProviderSnapshotManager,
     readDaemonConfig: () => ({}),
     gitMutation: { notifyGitMutation: async () => {} },

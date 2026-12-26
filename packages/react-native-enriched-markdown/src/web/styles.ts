@@ -300,7 +300,6 @@ function codeStyle(style: MarkdownStyleInternal): CSSProperties {
     borderRadius: 3,
     padding: '1px 4px',
     direction: 'ltr',
-    unicodeBidi: 'embed',
   };
 }
 
@@ -558,6 +557,7 @@ export const parseErrorFallbackStyle: CSSProperties = {
 export interface Styles {
   paragraph: CSSProperties;
   paragraphInBlockquote: CSSProperties;
+  paragraphInListItem: CSSProperties;
   h1: CSSProperties;
   h2: CSSProperties;
   h3: CSSProperties;
@@ -605,6 +605,7 @@ export function buildStyles(style: MarkdownStyleInternal): Styles {
   const result: Styles = {
     paragraph: paragraphStyle(style),
     paragraphInBlockquote: paragraphInBlockquoteStyle(style),
+    paragraphInListItem: { margin: 0, marginTop: Math.max(0, style.list.itemSpacing) },
     h1: headingStyle(style, '1'),
     h2: headingStyle(style, '2'),
     h3: headingStyle(style, '3'),

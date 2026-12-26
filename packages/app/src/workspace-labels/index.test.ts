@@ -3,34 +3,87 @@ import {
   buildWorkspaceLabelPickerRows,
   createWorkspaceLabelManagerModel,
   createWorkspaceLabelPickerModel,
-  hasAuthoritativeWorkspaceLabelCatalog,
   mergeWorkspaceLabelCatalogs,
   projectWorkspaceLabels,
   selectWorkspaceLabelDefinitions,
+  useWorkspaceLabels,
   type WorkspaceLabelHostSnapshot,
 } from "./index";
+import { HostWorkspaceLabelReplica } from "./internal/host-replica";
 // A label's color is no longer a table of its own: `swatch.tsx` hands every surface the
 // identity color of the same name, and `identityForeground` typechecking against
 // `WorkspaceLabelColor` is what keeps the protocol's ten names and the identity table's ten in
 // step. There is nothing left here to assert that the compiler does not.
 
 describe("workspace label projection", () => {
-  test("does not treat a failed online catalog as authoritative", () => {
-    expect(
-      hasAuthoritativeWorkspaceLabelCatalog([
-        { serverId: "host-a", status: "online", error: "request failed", labels: [] },
-      ]),
-    ).toBe(false);
-    expect(
-      hasAuthoritativeWorkspaceLabelCatalog([
-        {
-          serverId: "host-a",
-          status: "online",
-          error: null,
-          labels: [{ name: "Urgent", color: "red" }],
-        },
-      ]),
-    ).toBe(true);
+  test("keeps catalog identity through an empty catch-up and republishes a changed definition", () => {
+    const replica = new HostWorkspaceLabelReplica();
+    const sync = { generation: "generation", headSeq: 1, removals: [] };
+    replica.applyList({
+      requestId: "initial",
+      labels: [{ name: "Urgent", color: "red" }],
+      sync: { ...sync, mode: "snapshot" },
+    });
+    const labels = replica.readLabels();
+    replica.applyList({
+      requestId: "empty",
+      labels: [],
+      sync: { ...sync, mode: "changes", headSeq: 2 },
+    });
+    expect(replica.readLabels()).toBe(labels);
+    expect(replica.readCursor()).toEqual({ generation: sync.generation, afterSeq: 2 });
+    replica.applyList({
+      requestId: "updated",
+      labels: [{ name: "Urgent", color: "sky" }],
+      sync: { ...sync, mode: "changes", headSeq: 3 },
+    });
+    expect(replica.readLabels()).toEqual([{ name: "Urgent", color: "sky" }]);
+    expect(labels).toEqual([{ name: "Urgent", color: "red" }]);
+  });
+
+  test("publishes a live rename and removal after the catalog has been read", () => {
+    const replica = new HostWorkspaceLabelReplica();
+    const generation = "generation";
+    const original = { name: "Urgent", color: "red" } as const;
+    const renamed = { ...original, name: "Today" };
+    replica.applyList({
+      requestId: "initial",
+      labels: [original],
+      sync: { generation, mode: "snapshot", headSeq: 1, removals: [] },
+    });
+    expect(replica.readLabels()).toEqual([original]);
+    replica.applyUpdate({
+      type: "workspace.label.update",
+      payload: { generation, seq: 2, kind: "upsert", previousName: original.name, label: renamed },
+    });
+    expect(replica.readLabels()).toEqual([renamed]);
+    replica.applyUpdate({
+      type: "workspace.label.update",
+      payload: { generation, seq: 3, kind: "remove", name: renamed.name },
+    });
+    expect(replica.readLabels()).toEqual([]);
+  });
+
+  test("publishes host status changes while suppressing identical replica publications", () => {
+    const state = useWorkspaceLabels.getState();
+    try {
+      const host = {
+        serverId: "test-catalog-host",
+        status: "online",
+        labels: [],
+        error: null,
+      } as const;
+      state.setHost({ ...host, error: "Refresh failed" });
+      state.setHost(host);
+      expect(useWorkspaceLabels.getState().hosts[host.serverId]?.error).toBeNull();
+      const online = useWorkspaceLabels.getState();
+      state.setHost({ ...host });
+      expect(useWorkspaceLabels.getState()).toBe(online);
+      state.setHost({ ...host, status: "offline" });
+      expect(useWorkspaceLabels.getState().hosts[host.serverId]?.status).toBe("offline");
+    } finally {
+      useWorkspaceLabels.setState(state);
+    }
   });
 
   test("merges normalized names deterministically and lets the target host definition win", () => {
@@ -140,6 +193,16 @@ describe("workspace label projection", () => {
     ]);
   });
 
+  test("picker shows a catalog color change with unchanged assignments", () => {
+    const model = createWorkspaceLabelPickerModel({ mutate: async () => {} });
+    const assigned = ["urgent"];
+    model.sync({ labels: [{ name: "Urgent", color: "red" }], assigned, online: true });
+    expect(model.snapshot().rows[0]?.color).toBe("red");
+
+    model.sync({ labels: [{ name: "Urgent", color: "sky" }], assigned, online: true });
+    expect(model.snapshot().rows).toEqual([{ name: "Urgent", color: "sky", assigned: true }]);
+  });
+
   test("picker holds one mutation per label and keeps the failure on the page", async () => {
     let resolveMutation!: () => void;
     let mutationCount = 0;
@@ -153,20 +216,24 @@ describe("workspace label projection", () => {
         if (fail) throw new Error("disk full");
       },
     });
+    const labels = [{ name: "Urgent", color: "red" }] as const;
     model.sync({
-      labels: [{ name: "Urgent", color: "red" }],
+      labels,
       assigned: [],
       online: true,
     });
+    const rows = model.snapshot().rows;
 
     // A double tap is one mutation, not an add racing a remove.
     const first = model.toggle({ name: "Urgent", color: "red" }, true);
     const repeated = model.toggle({ name: "Urgent", color: "red" }, false);
     expect(model.snapshot().pendingNames).toEqual(["urgent"]);
+    expect(model.snapshot().rows).toBe(rows);
     expect(mutationCount).toBe(1);
     resolveMutation();
     await Promise.all([first, repeated]);
     expect(model.snapshot()).toMatchObject({ pendingNames: [], error: null });
+    expect(model.snapshot().rows).toBe(rows);
 
     fail = true;
     const failed = model.toggle({ name: "Urgent", color: "red" }, true);
@@ -177,6 +244,9 @@ describe("workspace label projection", () => {
       pendingNames: [],
       rows: [{ name: "Urgent", color: "red", assigned: false }],
     });
+    model.sync({ labels, assigned: ["urgent"], online: true });
+    expect(model.snapshot().rows).not.toBe(rows);
+    expect(model.snapshot().rows[0]?.assigned).toBe(true);
   });
 
   test("manager sends one update for both fields and closes the edit only once it lands", async () => {

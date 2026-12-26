@@ -1,13 +1,16 @@
 import { create } from "zustand";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 /** What is typed in each workspace's Files filter. Not persisted. */
 interface FileFilterState {
-  queryByStateKey: Record<string, string>;
-  setQuery: (stateKey: string, query: string) => void;
+  queryByWorkspaceKey: Record<string, string>;
+  setQuery: (workspace: WorkspaceRef, query: string) => void;
 }
 
 export const useFileFilterStore = create<FileFilterState>()((set) => ({
-  queryByStateKey: {},
-  setQuery: (stateKey, query) =>
-    set((state) => ({ queryByStateKey: { ...state.queryByStateKey, [stateKey]: query } })),
+  queryByWorkspaceKey: {},
+  setQuery: (workspace, query) =>
+    set((state) => ({
+      queryByWorkspaceKey: { ...state.queryByWorkspaceKey, [workspace.key]: query },
+    })),
 }));

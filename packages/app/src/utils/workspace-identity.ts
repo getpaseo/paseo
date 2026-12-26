@@ -12,7 +12,7 @@ export function normalizeWorkspaceOpaqueId(value: string | null | undefined): st
   return trimNonEmpty(value);
 }
 
-function isWindowsPath(value: string): boolean {
+export function isWindowsPath(value: string): boolean {
   return (
     /^[A-Za-z]:[\\/]/.test(value) ||
     /^[\\/]{2}\?[\\/]/.test(value) ||
@@ -60,6 +60,22 @@ export function normalizeWorkspacePath(value: string | null | undefined): string
   }
   const withoutTrailingSlash = value.replace(/\/+$/, "");
   return withoutTrailingSlash.length > 0 ? withoutTrailingSlash : "/";
+}
+
+/** Windows paths differ only by case on a case-insensitive filesystem, so they fold it. */
+export function isSameWorkspacePath(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const normalizedLeft = normalizeWorkspacePath(left);
+  const normalizedRight = normalizeWorkspacePath(right);
+  if (normalizedLeft === null || normalizedRight === null) {
+    return false;
+  }
+  if (isWindowsPath(left!) || isWindowsPath(right!)) {
+    return normalizedLeft.toLowerCase() === normalizedRight.toLowerCase();
+  }
+  return normalizedLeft === normalizedRight;
 }
 
 export function resolveWorkspaceRouteId(input: {

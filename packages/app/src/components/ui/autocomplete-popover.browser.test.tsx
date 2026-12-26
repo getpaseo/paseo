@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RetainedPanel } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { WindowLayoutProvider, WindowLayoutSurface } from "@/window-layout";
-import type { AutocompleteOption } from "./autocomplete";
+import type { AutocompleteOption, AutocompleteStatus } from "./autocomplete";
 import { AutocompletePopover } from "./autocomplete-popover";
 import { FloatingPanelPortalHost } from "./floating-panel-portal";
 
@@ -87,6 +87,7 @@ interface ScreenProps {
   inputHeight?: number;
   composerWidth?: number;
   options?: AutocompleteOption[];
+  status?: AutocompleteStatus;
   /** Counted up from the best match, which is the last option. */
   selectedFromBest?: number;
 }
@@ -97,6 +98,7 @@ function Screen({
   inputHeight = 120,
   composerWidth = 358,
   options = OPTIONS,
+  status,
   selectedFromBest = 0,
 }: ScreenProps): ReactNode {
   return (
@@ -107,6 +109,7 @@ function Screen({
             <AutocompletePopover
               visible={visible}
               options={options}
+              status={status}
               selectedIndex={options.length - 1 - selectedFromBest}
               onSelect={ignoreSelection}
             >
@@ -633,4 +636,17 @@ it("keeps its top below the status bar when it portals out of a wide layout surf
   expect(popover.getBoundingClientRect().top - screenTop).toBeGreaterThanOrEqual(
     STATUS_BAR_INSETS.top,
   );
+});
+
+it("names the status row in every status", async () => {
+  const statuses: AutocompleteStatus[] = [
+    { kind: "loading", message: "Searching" },
+    { kind: "empty", message: "No files" },
+    { kind: "error", title: "Couldn't search files" },
+  ];
+  for (const status of statuses) {
+    render(<Screen visible options={[]} status={status} />);
+    await waitForPopover();
+    expect(rectOf(`composer-autocomplete-${status.kind}`)).not.toBeNull();
+  }
 });

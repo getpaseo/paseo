@@ -12,6 +12,7 @@ import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import type { ProviderSubagentInputEvent } from "../../../provider-subagents/store.js";
 
 import { syncTailMessagesByIds } from "./history.js";
+import { isOpenCodeLocationNotFound } from "../http-error.js";
 import { buildOpenCodeSubagentSubtitle } from "../subagent-presentation.js";
 
 import type { V2Api } from "./api.js";
@@ -152,8 +153,8 @@ export class SessionChildren {
       try {
         await adoptChild(id);
       } catch (error) {
-        if (!isSessionNotFoundError(error)) throw error;
-        this.remove(id);
+        if (isSessionNotFoundError(error)) this.remove(id);
+        else if (!isOpenCodeLocationNotFound(error)) throw error;
       }
     }
   }
@@ -501,10 +502,16 @@ export class SessionChildren {
       return "unchanged";
     }
 
-    await this.options.reconcilePermissions(info.id);
-    if (this.closed) return "unchanged";
-
-    const child = await this.ensureAdoptedChild(info.id, parentID);
+    let child: Child | null;
+    try {
+      await this.options.reconcilePermissions(info.id);
+      if (this.closed) return "unchanged";
+      child = await this.ensureAdoptedChild(info.id, parentID);
+    } catch (error) {
+      // A child can outlive its worktree. Its runtime cannot be restored until the location returns.
+      if (isOpenCodeLocationNotFound(error)) return "unchanged";
+      throw error;
+    }
     if (!child) return "unchanged";
 
     if (child.signature !== signature) {

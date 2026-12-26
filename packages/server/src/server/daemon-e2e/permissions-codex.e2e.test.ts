@@ -1,12 +1,12 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, existsSync, rmSync, readFileSync } from "fs";
-import { tmpdir } from "os";
+import { existsSync, readFileSync } from "fs";
 import path from "path";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  return createTempDirSync("daemon-e2e-");
 }
 
 // Use gpt-5.4-mini with low thinking preset for faster test execution
@@ -94,8 +94,6 @@ describe("permission flow: Codex", () => {
         return false;
       });
     await expect.poll(hasPermissionResolved).toBe(true);
-
-    rmSync(cwd, { recursive: true, force: true });
   }, 30_000);
 
   test("denies permission and prevents execution", async () => {
@@ -160,8 +158,6 @@ describe("permission flow: Codex", () => {
         return false;
       });
     await expect.poll(hasPermissionDenied).toBe(true);
-
-    rmSync(cwd, { recursive: true, force: true });
   }, 30_000);
 
   test("Codex agent can complete a new turn after interrupt", async () => {
@@ -219,8 +215,6 @@ describe("permission flow: Codex", () => {
         m.payload.event.item.type === "assistant_message",
     );
     expect(hasAssistantMessage).toBe(true);
-
-    rmSync(cwd, { recursive: true, force: true });
   }, 30_000);
 
   test("aborting Codex actually stops execution (sleep + write test)", async () => {
@@ -259,8 +253,6 @@ describe("permission flow: Codex", () => {
     // Assert the file was NOT created (proving Codex actually stopped)
     const fileExists = existsSync(filePath);
     expect(fileExists).toBe(false);
-
-    rmSync(cwd, { recursive: true, force: true });
   }, 30_000);
 
   test("switching from auto to full-access mode allows writes without permission", async () => {
@@ -362,7 +354,5 @@ describe("permission flow: Codex", () => {
       (m) => m.type === "agent_permission_request" && m.payload.agentId === agent.id,
     );
     expect(hasPermissionRequest).toBe(false);
-
-    rmSync(cwd, { recursive: true, force: true });
   }, 30_000);
 });

@@ -37,11 +37,24 @@ import {
   saveSkillSelection,
 } from "../support/helpers/agent-skills";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import {
+  createCustomCommandButton,
+  echoAgentCommand,
+  fillCustomCommand,
+  openCustomCommand,
+} from "../support/helpers/custom-command";
+import { openDuplicateProvider, submitDuplicate } from "../support/helpers/provider-instances";
+import {
+  chooseProviderAction,
+  expectProviderActionEnabled,
+} from "../support/helpers/provider-header";
 import { enableRelayAndExpectOffer } from "../support/helpers/pair-device";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
   installAcpCatalogProvider,
+  closeAddProvider,
   openAddProvider,
+  openProviderRegistry,
   openSettingsHostSection,
 } from "../support/helpers/settings";
 import { createTempDirectory, createTempGitRepo } from "../support/helpers/workspace";
@@ -82,28 +95,52 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
       await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
       await expect(detail).toHaveCount(0);
 
-      await setupModal(page).getByTestId("provider-list-add").click();
+      await openAddProvider(page, "list");
       const add = setupSheet(page, "add-provider-sheet");
       await expectSheetCoversSetupCard(page, add);
-      await page.keyboard.press("Escape");
-      await expect(add).toHaveCount(0);
+      await closeAddProvider(page);
       await expectSetupStep(page, "Your providers");
     });
 
     await test.step("a removed provider can be added back with Remove enabled", async () => {
       const detail = setupSheet(page, "provider-settings-sheet");
-      const remove = detail.getByRole("button", { name: "Remove", exact: true });
-
-      await openAddProvider(page);
+      await openProviderRegistry(page, "list");
       await installAcpCatalogProvider(page, "Junie");
       page.once("dialog", (dialog) => void dialog.accept());
-      await remove.click();
+      await chooseProviderAction(page, "Remove");
       await expect(detail).toHaveCount(0);
 
-      await openAddProvider(page);
+      await openProviderRegistry(page, "list");
       await installAcpCatalogProvider(page, "Junie");
-      await expect(remove).toHaveText("Remove");
-      await expect(remove).toBeEnabled();
+      await expectProviderActionEnabled(page, "Remove");
+      await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
+      await expect(detail).toHaveCount(0);
+    });
+
+    await test.step("a provider is duplicated from setup", async () => {
+      const detail = setupSheet(page, "provider-settings-sheet");
+      await openDuplicateProvider(page, "list");
+      await expectSheetCoversSetupCard(page, setupSheet(page, "add-provider-sheet"));
+      await submitDuplicate(page, { name: "Second" });
+      await expect(detail.getByText("Second", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
+      await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
+      await expect(detail).toHaveCount(0);
+    });
+
+    await test.step("a custom command provider is added from setup", async () => {
+      const detail = setupSheet(page, "provider-settings-sheet");
+      await openCustomCommand(page, "list");
+      await expectSheetCoversSetupCard(page, setupSheet(page, "add-provider-sheet"));
+      await fillCustomCommand(page, {
+        name: "Setup agent",
+        command: echoAgentCommand(path.join(repo.path, "runs.log")).typed,
+      });
+      await createCustomCommandButton(page).click();
+      await expect(detail.getByText("Setup agent", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
       await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
       await expect(detail).toHaveCount(0);
     });
@@ -144,6 +181,34 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
   } finally {
     await host.close();
     await repo.cleanup();
+  }
+});
+
+test("a new user follows the OS between Light and pure black", async ({ page }, testInfo) => {
+  const host = await startSetupHost("system-theme");
+
+  try {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await openAppAsNewUser(page, host);
+    await expectSetupStep(page, "Welcome to Paseo");
+    const shell = page.getByTestId("wide-shell");
+    const systemTile = setupModal(page).getByRole("radio", { name: "System", exact: true });
+
+    await expect(systemTile).toBeChecked();
+    await expect(shell).toHaveCSS("background-color", "rgb(0, 0, 0)");
+    await page.screenshot({ path: testInfo.outputPath("new-user-dark-os.png") });
+
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(shell).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await page.screenshot({ path: testInfo.outputPath("new-user-light-os.png") });
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.reload();
+    await expectSetupStep(page, "Welcome to Paseo");
+    await expect(systemTile).toBeChecked();
+    await expect(shell).toHaveCSS("background-color", "rgb(0, 0, 0)");
+  } finally {
+    await host.close();
   }
 });
 

@@ -7,7 +7,7 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { getE2EDaemonPort, wsRoutePatternForPort } from "./daemon-port";
+import { getE2EDaemonPort } from "./daemon-port";
 import { getServerId } from "./server-id";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
@@ -56,9 +56,27 @@ export async function captureMcpScreenshot(
 ): Promise<void> {
   if (!ARTIFACT_DIR) return;
   await mkdir(ARTIFACT_DIR, { recursive: true });
-  await focus?.scrollIntoViewIfNeeded();
+  if (focus) {
+    // A theme switch re-renders the settings, which can detach the row mid-scroll.
+    await expect(async () => {
+      await focus.scrollIntoViewIfNeeded({ timeout: 1_000 });
+    }).toPass();
+  }
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(ARTIFACT_DIR, `${name}.png`), fullPage: true });
+}
+
+/** Saves `<name>-dark` and `<name>-light`, then leaves the page in the light scheme. */
+export async function captureMcpScreenshotInBothThemes(
+  page: Page,
+  name: string,
+  focus?: Locator,
+): Promise<void> {
+  if (!ARTIFACT_DIR) return;
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await captureMcpScreenshot(page, `${name}-${colorScheme}`, focus);
+  }
 }
 
 /** Restores the worker daemon's MCP Server config and clears credentials before a scenario. */
@@ -107,10 +125,15 @@ export async function setSwitchRow(
   await expect(toggle).toHaveAttribute("aria-checked", String(expectedChecked));
 }
 
-/** Opens a setup guide in the Connect an app sheet. */
-export async function openSetupGuide(page: Page, appId: string): Promise<void> {
+/** Opens the Connect a client sheet on its list of clients. */
+export async function openConnectSheet(page: Page): Promise<void> {
   await page.getByTestId("mcp-server-connect-app").click();
   await expect(page.getByTestId("mcp-server-connect")).toBeVisible();
+}
+
+/** Opens a client's setup guide in the Connect a client sheet. */
+export async function openSetupGuide(page: Page, appId: string): Promise<void> {
+  await openConnectSheet(page);
   await page.getByTestId(`mcp-server-connect-${appId}`).click();
 }
 
@@ -173,42 +196,33 @@ export async function fetchMcpTools(
   };
 }
 
-/** Strips `features.mcpServer` from a daemon's `server_info` frame to simulate an older host. */
-export async function stripMcpServerFeature(page: Page, endpoint: string): Promise<void> {
-  const port = endpoint.split(":").pop();
-  if (!port) {
-    throw new Error(`Unexpected daemon endpoint: ${endpoint}`);
-  }
-  await page.routeWebSocket(wsRoutePatternForPort(port), (browser) => {
-    const server = browser.connectToServer();
-    browser.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      if (typeof message !== "string") {
-        browser.send(message);
-        return;
-      }
-      const envelope = JSON.parse(message);
-      if (
-        envelope.message?.type === "status" &&
-        envelope.message.payload?.status === "server_info" &&
-        envelope.message.payload.features
-      ) {
-        delete envelope.message.payload.features.mcpServer;
-      }
-      browser.send(JSON.stringify(envelope));
-    });
-  });
+export const FAKE_TUNNEL_LABEL = "E2E Tunnel";
+export const SLOW_TUNNEL_LABEL = "E2E Slow Tunnel";
+export const BROKEN_TUNNEL_LABEL = "E2E Broken Tunnel";
+export const MISSING_TUNNEL_LABEL = "E2E Missing Tunnel";
+export const FAKE_TUNNEL_ORIGIN = "https://mcp.e2e-tunnel.test";
+export const BROKEN_TUNNEL_ERROR = "e2e-tunnel exited before it was ready";
+
+export interface FakeTunnels {
+  /** Lets the slow tunnel report its URL. Until then it stays connecting. */
+  releaseSlowTunnel(): Promise<void>;
+  /** Lets the broken tunnel open on its next attempt. Until then it fails. */
+  repairBrokenTunnel(): Promise<void>;
+  cleanup(): Promise<void>;
 }
 
-export const FAKE_TUNNEL_LABEL = "E2E Tunnel";
-export const FAKE_TUNNEL_ORIGIN = "https://mcp.e2e-tunnel.test";
-
 /**
- * Installs a directory plugin whose tunnel provider reports a fixed HTTPS URL without opening
- * anything, so the daemon runs its real tunnel listener and sign-in addresses.
+ * Installs a directory plugin with four tunnel providers that open nothing, so the daemon runs its
+ * real tunnel listener and sign-in addresses:
+ * - `E2E Tunnel` reports a fixed HTTPS URL at once.
+ * - `E2E Slow Tunnel` reports the same URL once the test releases it.
+ * - `E2E Broken Tunnel` fails to open until the test repairs it, then reports the same URL.
+ * - `E2E Missing Tunnel` cannot run on this host.
  */
-export async function installFakeTunnel(): Promise<{ cleanup(): Promise<void> }> {
+export async function installFakeTunnel(): Promise<FakeTunnels> {
   const directory = await mkdtemp(path.join(tmpdir(), "mcp-server-tunnel-"));
+  const gate = path.join(directory, "release-slow-tunnel");
+  const repair = path.join(directory, "repair-broken-tunnel");
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previous = await client.getDaemonConfig();
   const cleanup = async () => {
@@ -228,36 +242,118 @@ export async function installFakeTunnel(): Promise<{ cleanup(): Promise<void> }>
     await writeFile(
       path.join(directory, "index.server.ts"),
       `
+import { existsSync } from "node:fs";
+
+const URL = ${JSON.stringify(FAKE_TUNNEL_ORIGIN)};
+
+async function available() {
+  return { status: "available" };
+}
+
+async function holdUntilClosed(report, signal) {
+  await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+  report({ type: "closed", reason: "aborted" });
+}
+
+async function waitForRelease(signal) {
+  while (!existsSync(${JSON.stringify(gate)}) && !signal.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 export default function contribute(server) {
-  return server.registerTunnelProvider({
-    id: "mcp-e2e-tunnel",
-    label: ${JSON.stringify(FAKE_TUNNEL_LABEL)},
-    description: "Reports a fixed URL for MCP Server end-to-end tests.",
-    docsUrl: "https://example.test/docs/tunnel",
-    async status() {
-      return { status: "available" };
-    },
-    async open(_target, { report, signal }) {
-      report({ type: "ready", url: ${JSON.stringify(FAKE_TUNNEL_ORIGIN)}, stability: "ephemeral" });
-      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
-      report({ type: "closed", reason: "aborted" });
-    },
-  });
+  const disposers = [
+    server.registerTunnelProvider({
+      id: "mcp-e2e-tunnel",
+      label: ${JSON.stringify(FAKE_TUNNEL_LABEL)},
+      status: available,
+      async open(_target, { report, signal }) {
+        report({ type: "ready", url: URL, stability: "ephemeral" });
+        await holdUntilClosed(report, signal);
+      },
+    }),
+    server.registerTunnelProvider({
+      id: "mcp-e2e-slow-tunnel",
+      label: ${JSON.stringify(SLOW_TUNNEL_LABEL)},
+      status: available,
+      async open(_target, { report, signal }) {
+        report({ type: "connecting" });
+        await waitForRelease(signal);
+        report({ type: "ready", url: URL, stability: "ephemeral" });
+        await holdUntilClosed(report, signal);
+      },
+    }),
+    server.registerTunnelProvider({
+      id: "mcp-e2e-broken-tunnel",
+      label: ${JSON.stringify(BROKEN_TUNNEL_LABEL)},
+      status: available,
+      async open(_target, { report, signal }) {
+        if (!existsSync(${JSON.stringify(repair)})) {
+          throw new Error(${JSON.stringify(BROKEN_TUNNEL_ERROR)});
+        }
+        report({ type: "ready", url: URL, stability: "ephemeral" });
+        await holdUntilClosed(report, signal);
+      },
+    }),
+    server.registerTunnelProvider({
+      id: "mcp-e2e-missing-tunnel",
+      label: ${JSON.stringify(MISSING_TUNNEL_LABEL)},
+      async status() {
+        return {
+          status: "unavailable",
+          reason: "e2e-tunnel is not installed.",
+          fixHint: "Install e2e-tunnel and retry.",
+        };
+      },
+      async open() {
+        throw new Error("e2e-tunnel is not installed.");
+      },
+    }),
+  ];
+  return () => {
+    for (const dispose of disposers) dispose();
+  };
 }`,
     );
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installPluginSource({ source: directory });
-    return { cleanup };
+    return {
+      releaseSlowTunnel: () => writeFile(gate, ""),
+      repairBrokenTunnel: () => writeFile(repair, ""),
+      cleanup,
+    };
   } catch (error) {
     await cleanup();
     throw error;
   }
 }
 
+/** Opens the Add tunnel menu on the Tunnel row. */
+export async function openTunnelPicker(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Add tunnel", exact: true }).click();
+}
+
+/** The menu item for a tunnel provider, in the open Add tunnel menu. */
+export function tunnelProviderOption(page: Page, label: string): Locator {
+  return page.getByRole("menuitem", { name: new RegExp(`^${label}`) });
+}
+
 /** Picks a tunnel provider from the Tunnel row. */
 export async function chooseTunnel(page: Page, label: string): Promise<void> {
-  await page.getByTestId("mcp-server-tunnel").getByRole("button").click();
-  await page.getByRole("menuitem", { name: label, exact: true }).click();
+  await openTunnelPicker(page);
+  await tunnelProviderOption(page, label).click();
+}
+
+/** Stops the tunnel from the Tunnel row's menu. */
+export async function stopTunnel(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Tunnel actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Stop tunnel", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add tunnel", exact: true })).toBeVisible();
+}
+
+/** Opens the OAuth row's menu, which holds Create approval code. */
+export async function openOAuthMenu(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "OAuth actions", exact: true }).click();
 }
 
 type Preset = "read" | "orchestrate" | "full";
@@ -359,10 +455,8 @@ export async function approveSignInPrompt(page: Page, preset: Preset): Promise<v
 
 /** Creates a one-time approval code with the chosen access and returns it. Leaves the sheet open. */
 export async function createApprovalCode(page: Page, preset: Preset): Promise<string> {
-  await page
-    .getByTestId("mcp-server-create-code")
-    .getByRole("button", { name: "Create code", exact: true })
-    .click();
+  await openOAuthMenu(page);
+  await page.getByRole("menuitem", { name: /^Create approval code/ }).click();
   await page.getByTestId(`mcp-server-code-preset-${preset}`).click();
   await page.getByTestId("mcp-server-code-create").click();
   const value = page.getByTestId("mcp-server-code-value");

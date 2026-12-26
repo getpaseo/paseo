@@ -14,7 +14,8 @@ data class StrongStyle(
     ): StrongStyle {
       val fontFamily = parser.parseString(map, "fontFamily")
       val fontWeight = parser.parseString(map, "fontWeight")
-      val color = parser.parseOptionalColor(map, "color")
+      // Codegen serializes an unset SharedColor as HostPlatformColor::UndefinedColor (0).
+      val color = parser.parseOptionalColor(map, "color")?.takeIf { it != 0 }
       return StrongStyle(fontFamily, fontWeight, color)
     }
   }

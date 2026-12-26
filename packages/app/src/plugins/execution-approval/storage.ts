@@ -7,9 +7,20 @@ export const PLUGIN_EXECUTION_BYPASS_STORAGE_KEY = "@paseo:plugin-execution-appr
 export const PluginExecutionDecisionSchema = z.enum(["approved", "declined"]);
 export type PluginExecutionDecision = z.infer<typeof PluginExecutionDecisionSchema>;
 
+/**
+ * `"approved"` on its own means no code has been recorded for the approval yet; the object form
+ * covers exactly one client bundle. App versions that predate the object form delete the whole
+ * key when they read it.
+ */
+const StoredPluginExecutionApprovalSchema = z.union([
+  PluginExecutionDecisionSchema,
+  z.object({ decision: z.literal("approved"), clientBundleHash: z.string().min(1) }),
+]);
+export type StoredPluginExecutionApproval = z.infer<typeof StoredPluginExecutionApprovalSchema>;
+
 const StoredPluginExecutionApprovalsSchema = z.record(
   z.string().min(1),
-  z.record(z.string().min(1), PluginExecutionDecisionSchema),
+  z.record(z.string().min(1), StoredPluginExecutionApprovalSchema),
 );
 const StoredPluginExecutionBypassSchema = z.boolean();
 

@@ -2,6 +2,73 @@ import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  schedules: {
+    title: "Schedules",
+    active: "Active",
+    ended: "Ended",
+    empty: "No active schedules",
+    emptyHint: "Schedules run agents on a cadence.",
+    noEnded: "No ended schedules",
+    loadFailed: "Unable to load schedules",
+    connecting: "Still connecting",
+    docs: "See docs",
+    new: "New schedule",
+    edit: "Edit schedule",
+    editHeartbeat: "Edit heartbeat",
+    create: "Create schedule",
+    save: "Save changes",
+    name: "Name",
+    nameLabel: "Schedule name",
+    optional: "Optional",
+    prompt: "Prompt",
+    promptHint: "What should the agent do each run?",
+    maxRuns: "Max runs",
+    unlimited: "Unlimited",
+    archive: "Archive on finish",
+    cadence: "Cadence",
+    selectCadence: "Select cadence",
+    cron: "Cron expression",
+    custom: "Custom cron",
+    minute: "Every minute",
+    hour: "Every hour",
+    hourAt: "Every hour at :{{minute}}",
+    dailyAtNine: "Daily 9:00",
+    weekdaysAtNine: "Weekdays 9:00",
+    mondaysAtNine: "Mondays 9:00",
+    at: "{{day}} at {{time}} {{timezone}}",
+    daily: "Daily",
+    weekdays: "Weekdays",
+    weekends: "Weekends",
+    sunday: "Sundays",
+    monday: "Mondays",
+    tuesday: "Tuesdays",
+    wednesday: "Wednesdays",
+    thursday: "Thursdays",
+    friday: "Fridays",
+    saturday: "Saturdays",
+    selectHost: "Select host",
+    selectProject: "Select project",
+    hostFirst: "Choose a host first.",
+    searchProjects: "Search projects...",
+    thinking: "Thinking",
+    selectThinking: "Select thinking",
+    mode: "Mode",
+    selectMode: "Select mode",
+    defaultMode: "Default mode",
+    noModes: "No modes are available for this model.",
+    selectIsolation: "Select isolation",
+    target: "Target",
+    agentUnavailable: "Agent unavailable",
+    untitledAgent: "Untitled agent",
+    noHosts: "No hosts found",
+    noProjects: "No projects found",
+    noThinking: "No thinking options found",
+    noModeOptions: "No modes found",
+    noIsolation: "No isolation options found",
+    noCadences: "No cadences found",
+    retry: "Try again",
+    hostLoadFailed: "Could not load schedules",
+  },
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",
@@ -237,6 +304,7 @@ export const en = {
     errors: {
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
+      sendConnectionLost: "Connection lost. Paseo could not confirm that your message was sent.",
       failedToCreateAgent: "Failed to create agent",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",
@@ -245,6 +313,8 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} is over the {{size}} relay upload limit. Use a direct or Tailscale connection for larger uploads.",
     },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",
@@ -420,6 +490,10 @@ export const en = {
       insertAndSend: "Insert transcription and send",
       failed: "Dictation failed: {{error}}",
       failedRetry: "Dictation failed. Tap retry.",
+      empty: {
+        noAudio: "No audio was recorded. Is another app using the microphone?",
+        noTranscript: "No transcription was returned. Tap retry to try again.",
+      },
     },
     question: {
       responseFailed: "Could not send your response. Try again.",
@@ -924,14 +998,10 @@ export const en = {
         openUrl: "Open tunnel URL",
         copyUrl: "Copy tunnel URL",
         stop: "Stop tunnel",
-        loadingProviders: "Checking tunnel providers...",
-        noProviders: "No tunnel providers available.",
         providersLoadFailed: "Failed to load tunnel providers.",
-        retry: "Retry",
         openFailed: "Failed to open tunnel for {{scriptName}}",
         stopFailed: "Failed to stop tunnel for {{scriptName}}",
         errorFallback: "Tunnel failed.",
-        unavailable: "Unavailable",
       },
       states: {
         exitCode: "exit {{code}}",
@@ -1098,6 +1168,13 @@ export const en = {
             "{{count}} running agent will be stopped (Undo cannot resume a stopped turn)",
           runningAgents:
             "{{count}} running agents will be stopped (Undo cannot resume a stopped turn)",
+          uncommittedFileDeleted: "{{count}} uncommitted file will be permanently deleted",
+          uncommittedFilesDeleted: "{{count}} uncommitted files will be permanently deleted",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "{{count}} item in the folder will be permanently deleted",
+          folderItemsDeleted: "{{count}} items in the folder will be permanently deleted",
+          checkFailed: "Couldn't check this workspace: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1426,6 +1503,9 @@ export const en = {
     plugins: {
       title: "Plugins",
     },
+    workspaces: {
+      title: "Workspaces",
+    },
     host: {
       noHost: "No host",
       switchTitle: "Switch host",
@@ -1485,6 +1565,11 @@ export const en = {
           'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, and close terminals. Files on disk will not be changed.',
         removeMessageWithRunningAgents:
           'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and stop {{runningAgents}} (archiving {{agents}} and closing terminals). Files on disk will not be changed.',
+        removeMessageDisposingWorktrees:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}}, close terminals, and remove Paseo worktrees. Your project folder will not be changed.',
+        removeMessageDisposingWorktreesWithAgents:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, close terminals, and remove Paseo worktrees. Your project folder will not be changed.',
+        removeMessageWithWarnings: 'Remove "{{projectName}}"?\n\n{{warnings}}',
         workspaceCount_one: "{{count}} workspace",
         workspaceCount_other: "{{count}} workspaces",
         agentCount_one: "{{count}} agent",
@@ -1568,6 +1653,7 @@ export const en = {
         archivedCount: "{{count}} workspaces archived",
         undoArchive: "Undo",
         undoArchiveFailed: "Couldn't undo the archive",
+        archivedDirectoryLeftBehind: "Workspace archived. Its folder is still on disk: {{path}}",
       },
     },
   },
@@ -1978,6 +2064,28 @@ export const en = {
     actions: {
       settings: "Settings",
     },
+    install: {
+      npm: {
+        install: "Install Paseo on your computer",
+        start: "Start it",
+        getPairingLink: "Enable the relay to get a pairing link",
+        getQrCode: "Enable the relay to get a QR code",
+      },
+      docker: {
+        run: "Set your own password, then run",
+        connect: "Use {{label}} with that password",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Desktop",
+        install: "Install the app on your computer",
+        download: "Download",
+        openSettings: "Open Settings",
+        selectHost: "Select your host",
+        pairDevice: "Choose {{label}}",
+      },
+    },
+    alreadyRunning: "Already running Paseo?",
   },
   modelSelector: {
     title: "Select provider",
@@ -2053,6 +2161,19 @@ export const en = {
       hostDisconnected: "Host is not connected",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Edit",
+      title: "Edit profile",
+      name: "Name",
+      avatar: "Avatar",
+      chooseImage: "Choose image",
+      useInitials: "Use initials",
+      save: "Save changes",
+      saved: "Profile updated",
+      imageTooLarge: "Image is too large",
+    },
+  },
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",
@@ -2080,34 +2201,166 @@ export const en = {
         "This device is connected through Tailscale and will lose its connection to the host.",
       confirmAction: "Turn off",
     },
+    invite: {
+      title: "Pair or invite",
+      addDeviceTitle: "Add device for {{name}}",
+      shareTitle: "Invite {{name}}",
+      myDevice: "My device",
+      someoneElse: "Someone else",
+      name: "Name",
+      role: "Role",
+      roleHint: "Owners can invite people and manage access",
+      openRouteWarning:
+        "Access control is off. Anyone with this address can connect as an owner until you enable access control.",
+      connection: "Connection",
+      direct: "Direct",
+      create: "Create invite",
+      creating: "Creating...",
+      done: "Done",
+      nameRequired: "Enter a name",
+      nameTooLong: "Use {{max}} characters or fewer",
+      relayOff: "Relay is off on this host",
+      noAddress: "This host has no address to share",
+      connectionLost: "{{connection}} is no longer available. Choose another connection.",
+      shareHint: "Scan this with Paseo or open the link",
+      shareHintNamed: "{{name}} can scan this with Paseo or open the link",
+      shareHintAddress: "Scan this with Paseo or paste the link into Add host",
+      shareHintAddressNamed: "{{name}} can scan this with Paseo or paste the link into Add host",
+      expiresMinutes: "Single-use · Expires in {{count}}m",
+      expiresHours: "Single-use · Expires in {{count}}h",
+      expiresDays: "Single-use · Expires in {{count}}d",
+      expired: "Invite expired",
+      createNew: "Create new invite",
+      joined: "{{name}} joined",
+      devicePaired: "Device paired",
+      noLongerActive: "Invite no longer active",
+      createFailed: "Could not create the invite",
+      noLink: "The host's address changed while the invite was created. Try again.",
+    },
+    signIn: {
+      notRequired: "No sign-in required",
+      notRequiredHint: "Anyone who can reach this host can connect",
+      notRequiredOnDirect: "No sign-in required on direct connections",
+      notRequiredOnDirectHint: "Invite required over the relay",
+      inviteRequired: "Invite required",
+      inviteRequiredHint: "Only people you invite can connect",
+      passwordOrInviteRequired: "Host password or invite required",
+      passwordOrInviteRequiredHint: "Anyone with either can connect",
+      afterChange: "After this change",
+      toConnectAgain: "To connect again",
+    },
     access: {
       title: "Access",
-      passwordLabel: "Password",
-      passwordNotSetSummary: "Not set",
+      passwordLabel: "Host password",
+      passwordOff: "Off",
       passwordNotSetHint: "Anyone with a pairing link can connect",
-      passwordSetSummary: "Set",
+      passwordOn: "On",
       passwordSetHint: "Required for remote connections",
-      passwordEnvSummary: "Set by environment",
-      passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
+      passwordEnvHint: "Set by PASEO_PASSWORD",
+      yourAccountTitle: "Your account",
+      sharedTitle: "Shared access",
+      enableLabel: "Access control",
+      enableHint: "Devices must sign in to connect",
+      enableWithPasswordHint: "Invite people to this host",
+      enableLockedHint: "Always on while this host has a password",
+      relayUpgradeLabel: "Old relay links still connect without an invite.",
+      relayUpgradeAction: "Require invites over relay",
+      relayLatchWarning:
+        "If you turn access control off later, relay connections will still need an invite.",
+      roleOwner: "Owner",
+      roleCollaborator: "Collaborator",
+      deviceCountNone: "No devices",
+      deviceCount_one: "{{count}} device",
+      deviceCount_other: "{{count}} devices",
+      online: "Online",
+      revoke: "Revoke",
+      signOut: "Sign out",
+      signOutTitle: "Sign out {{name}}",
+      remove: "Remove",
+      removeTitle: "Remove {{name}}",
+      addDevice: "Add device",
+      inviteExpiresMinutes: "Invite expires in {{count}}m",
+      inviteExpiresHours: "Invite expires in {{count}}h",
+      inviteExpiresDays: "Invite expires in {{count}}d",
+      inviteeUnnamed: "Invited account",
+      loading: "Loading access...",
+      loadError: "Could not load access",
+      otherConnectionsTitle: "Other connections",
+      revokeDeviceMessage: "This device disconnects and loses its access.",
+      revokeAccountMessage: "All of their devices disconnect and lose their access.",
+      revokeInviteTitle: "Revoke invite for {{name}}?",
+      revokeInviteMessage: "The invite link stops working.",
+      revokePasswordNote: "Anyone with the host password can still connect.",
+      changeError: "Unable to change access control",
+      changeBusy: "Another change is still being saved. Try again.",
+      changeConnectionLost: "Connection lost. Paseo could not confirm that the change was made.",
+      revokeError: "Unable to revoke",
+    },
+    accessControl: {
+      turnOnTitle: "Turn on access control",
+      turnOn: "Turn on",
+      turningOn: "Turning on...",
+      turnOffTitle: "Turn off access control",
+      turnOff: "Turn off",
+      turningOff: "Turning off...",
+      relayTitle: "Require invites over relay",
+      relayConfirm: "Require invites",
+      relayConfirming: "Updating...",
+      intro: {
+        turnOnSignsIn: "This device signs in as {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "This device signs in as {{name}}. If you turn access control off later, relay connections will still need an invite.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "This device signs in as {{name}}. If you turn access control off and remove the host password later, relay connections will still need an invite.",
+        turnOnStaysSignedIn: "You stay signed in.",
+        turnOnStaysSignedInAndClosesRelay:
+          "You stay signed in. If you turn access control off later, relay connections will still need an invite.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "You stay signed in. If you turn access control off and remove the host password later, relay connections will still need an invite.",
+        turnOff: "Everyone stays signed in.",
+        relaySignsIn: "This can't be undone. This device signs in as {{name}}.",
+        relayStaysSignedIn: "This can't be undone. You stay signed in.",
+      },
+      staysSignedIn: "Stays signed in",
+      signedInAs: "Signed in as {{name}}",
+      usesHostPassword: "Using the host password",
+      inviteVersion: "Devices need Paseo {{version}} or later to use an invite.",
+      clientsLoading: "Checking who is connected...",
+      clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
     password: {
-      setTitle: "Set password",
-      changeTitle: "Change password",
-      removeTitle: "Remove password",
+      setTitle: "Set host password",
+      changeTitle: "Change host password",
+      removeTitle: "Remove host password",
       setAction: "Set password",
       setting: "Setting...",
-      saveAction: "Save password",
-      saving: "Saving...",
+      changeAction: "Change password",
+      changing: "Changing...",
       removeAction: "Remove password",
       removing: "Removing...",
       show: "Show password",
       hide: "Hide password",
-      setInfo:
-        "Other remote devices disconnect immediately and will need this password. This device stays connected.",
-      changeInfo:
-        "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      intro: {
+        set: "Anyone with this password gets full control. You stay signed in.",
+        setHoldsAccessControl:
+          "Anyone with this password gets full control. A password keeps access control on. You stay signed in.",
+        change: "Everyone using the current password is signed out. You stay signed in.",
+        changeKeepsSignedInDevices:
+          "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
+        removeSignsOut: "Everyone using the password is signed out. You stay signed in.",
+        removeSignsOutAndIn:
+          "Everyone using the password is signed out. This device signs in as {{name}}.",
+        removeSignsOutRelay:
+          "Everyone using the password over the relay is signed out. You stay signed in.",
+        removeSignsOutRelayAndIn:
+          "Everyone using the password over the relay is signed out. This device signs in as {{name}}.",
+        removeKeepsAccessControl: "Access control stays on. New devices will need an invite.",
+        removeKeepsAccessControlAndSignsIn:
+          "Access control stays on. New devices will need an invite. This device signs in as {{name}}.",
+      },
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
+      disconnected: "Disconnected until signed in",
       fields: {
         current: "Current password",
         new: "New password",
@@ -2116,7 +2369,7 @@ export const en = {
       },
       errors: {
         currentRequired: "Enter the current password.",
-        currentIncorrect: "Current password is incorrect.",
+        currentIncorrect: "Host password is incorrect.",
         tooShort: "Use at least 8 characters.",
         tooLong: "Password must be 72 bytes or fewer.",
         mismatch: "Passwords do not match.",
@@ -2125,10 +2378,10 @@ export const en = {
         set: "Password set.",
         setDisconnectedOne: "Password set. Disconnected 1 other device.",
         setDisconnectedOther: "Password set. Disconnected {{count}} other devices.",
-        updated: "Password updated.",
-        updatedDisconnectedOne: "Password updated. Disconnected 1 other device.",
-        updatedDisconnectedOther: "Password updated. Disconnected {{count}} other devices.",
-        removed: "Password removed.",
+        changed: "Password changed.",
+        changedSignedOutOne: "Password changed. 1 other signed out.",
+        changedSignedOutOther: "Password changed. {{count}} others signed out.",
+        removed: "Host password removed",
       },
     },
     connected: {
@@ -2229,6 +2482,36 @@ export const en = {
       title: "Pairing required",
       description: "Pair this device with the host again to connect.",
     },
+    inviteRequired: {
+      title: "Invite required",
+      description: "Only invited accounts can use {{hostName}}. Ask an owner for an invite.",
+    },
+    accessRevoked: {
+      title: "Access revoked",
+      description: "An owner removed your access to this host. Ask them for a new invite.",
+    },
+    deviceRevoked: {
+      title: "Device access revoked",
+      description:
+        "This device no longer has access to {{hostName}}. Ask an owner for a new invite.",
+    },
+    deviceNotVerified: {
+      title: "Device verification failed",
+      description:
+        "This device could not be verified by {{hostName}}. Ask an owner for a new invite.",
+    },
+    inviteUsed: {
+      title: "Invite already used",
+      description: "This invite was already used or cancelled. Ask an owner for a new one.",
+    },
+    inviteExpired: {
+      title: "Invite expired",
+      description: "This invite is no longer valid. Ask an owner for a new invite.",
+    },
+    invalidInvite: {
+      title: "Invalid invite link",
+      description: "This invite link cannot be used. Ask an owner for a new invite.",
+    },
     refusedByHost: {
       title: "Connection refused by {{hostName}}",
       description: "Check this host's settings and try again.",
@@ -2238,13 +2521,16 @@ export const en = {
       passwordRequired: "Password required",
       updateRequired: "Update required",
       pairingRequired: "Pairing required",
+      inviteRequired: "Invite required",
+      accessRevoked: "Access revoked",
       refused: "Refused",
     },
     actions: {
       enterPassword: "Enter password",
-      pairLink: "Paste pairing link",
+      pairLink: "Paste invite link",
       scanQr: "Scan QR code",
       checkForUpdates: "Check for updates",
+      openSignIn: "Sign in",
     },
     passwordSheet: {
       title: "Password for {{hostName}}",
@@ -2256,6 +2542,7 @@ export const en = {
     },
   },
   pairing: {
+    unknownHost: "this host",
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",
@@ -2269,8 +2556,15 @@ export const en = {
       hostLabel: "Host",
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
+      addressLabel: "Address",
       connect: "Connect",
       savedHostLabel: "Saved host",
+      replaceLogin: {
+        title: "Replace your login?",
+        description:
+          "This link has its own login for “{{label}}”. Using it replaces the login saved on this device, and you could lose access you have now.",
+        replace: "Replace login",
+      },
       keyChanged: {
         title: "Host identity changed",
         description:
@@ -2284,6 +2578,9 @@ export const en = {
     },
     connectionMethods: {
       title: "Add connection",
+      manual: {
+        title: "Connect manually",
+      },
       direct: {
         title: "Direct connection",
         description: "Local network or VPN.",
@@ -2329,6 +2626,7 @@ export const en = {
         hostRequired: "Host is required",
         invalidPort: "Port must be between 1 and 65535",
         invalidConnection: "Invalid connection",
+        emptyInvite: "The invite link has no invite in it",
         failedTitle: "Connection failed",
         failedToConnect: "We failed to connect to {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (no additional details provided)",
@@ -2394,7 +2692,6 @@ export const en = {
       cameraPermissionTitle: "Camera permission",
       cameraPermissionBody: "Allow camera access to scan the pairing QR code from your daemon.",
       grantPermission: "Grant permission",
-      pairing: "Pairing...",
       unableToPair: "Unable to pair host",
       errorTitle: "Error",
     },
@@ -2444,6 +2741,7 @@ export const en = {
       both: "Rewind conversation and files",
     },
     errors: {
+      missingImages: "Some images could not be restored.",
       failed: "Failed to rewind agent",
     },
   },
@@ -2739,6 +3037,7 @@ export const en = {
   settings: {
     title: "Settings",
     loading: "Loading settings...",
+    loadFailed: "Unable to load settings",
     groups: {
       app: "This device",
       host: "Host",
@@ -2844,6 +3143,11 @@ export const en = {
         description: "Receive notifications from agents, terminals, and plugins on this device",
         pausedDescription: "All notifications, including plugins, are paused on this device",
       },
+      hidePreviews: {
+        label: "Hide notification previews",
+        description: "Send generic push alerts without message or command text",
+        info: "Mobile push notifications travel through Expo and Google or Apple push servers unencrypted. Turn this on to keep code, prompts, paths, and plugin details on your device.",
+      },
       events: {
         title: "Events",
         agentPermission: {
@@ -2878,6 +3182,9 @@ export const en = {
       legacyHostTitle: "Update host for push preferences",
       legacyHostHint:
         "Update connected hosts to sync custom push notification preferences from this device",
+      legacyHidePreviewsHostTitle: "Update host to hide previews",
+      legacyHidePreviewsHostHint:
+        "Update connected hosts so push notifications strip previews before leaving your machine",
       desktop: {
         title: "System",
       },
@@ -2924,6 +3231,9 @@ export const en = {
         promptTitle: "Allow plugin in this app?",
         promptDescription:
           "This plugin runs unsandboxed code in Paseo and can reach your connected hosts. Only allow plugins you trust.",
+        changedPromptTitle: "Allow changed plugin code in this app?",
+        changedPromptDescription:
+          "The app code this host sends for this plugin is different from what you allowed. This happens when the plugin is updated, and sometimes when Paseo is updated on the host.",
         pluginLabel: "Plugin",
         hostLabel: "Host",
         queueProgress: "{{step}} of {{total}}",
@@ -2959,7 +3269,8 @@ export const en = {
       },
       status: { running: "running", disabled: "disabled", failed: "failed", required: "required" },
       required: {
-        label: "Required",
+        mark: "Mark required",
+        unmark: "Unmark required",
         description: "Stop daemon if this plugin fails",
         saving: "Saving…",
       },
@@ -2991,7 +3302,6 @@ export const en = {
       removeConfirmMessage: "Its download and settings on this host are deleted.",
       removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
       states: {
-        offlineTitle: "Plugin host is offline",
         offlineDescription: "Reconnect to this host to manage its plugins.",
         updateTitle: "Update this host to manage plugins",
         sourceUpdateTitle: "Update this host to install plugins",
@@ -3302,7 +3612,7 @@ export const en = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "Pure black",
-          auto: "System",
+          system: "System",
         },
       },
       detailLevel: {
@@ -3427,6 +3737,7 @@ export const en = {
         moveTabRight: "Move tab right",
         moveTabUp: "Move tab up",
         moveTabDown: "Move tab down",
+        toggleMaximizePane: "Toggle maximize pane",
         closePane: "Close pane",
         newTerminal: "New terminal",
         searchFiles: "Search files",
@@ -3540,9 +3851,13 @@ export const en = {
         relay: "Relay",
         local: "Local",
         remoteSsh: "Remote SSH",
+        routedVia: "Via {{origin}}",
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Local socket",
+        localPipe: "Local pipe",
+        localhost: "Localhost",
         relay: "Relay",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3664,7 +3979,20 @@ export const en = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Archive merged PR workspaces",
+          description:
+            "Automatically archive clean Paseo workspaces after their pull request is merged",
+        },
         unavailable: "Connect to this host to manage workspaces",
+      },
+      terminalAgents: {
+        title: "Terminal agents",
+        hooks: {
+          label: "Enable terminal agent hooks",
+          description:
+            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
@@ -3696,6 +4024,7 @@ export const en = {
           "Save agent settings that you can pick quickly and that agents can use to delegate work",
         unavailable: "Connect to this host to manage agent profiles",
         unsupported: "This host runs a daemon that does not support agent profiles yet",
+        notFound: "This profile no longer exists",
         emptyState: "No profiles yet. Add one to start agents from a saved provider and model.",
         addProfileTitle: "Add agent profile",
         newProfile: "New profile",
@@ -3830,38 +4159,104 @@ export const en = {
           errorMessage: "Unable to remove host",
           localErrorMessage: "Unable to remove localhost connection",
         },
+        leave: {
+          title: "Leave host",
+          hint: "Revokes this device's access and removes its saved connections",
+          confirmMessage:
+            "Leave {{name}}? This revokes this device's access and deletes its saved connections.",
+        },
       },
     },
     providers: {
       title: "Providers",
       addProvider: "Add provider",
+      addKind: {
+        registry: "From the registry",
+        duplicate: "Duplicate one of your providers",
+        duplicateHint: "The same CLI with its own name and settings, for example a second account.",
+        customCommand: "Custom command",
+        customCommandHint: "Any agent that speaks ACP",
+      },
+      customCommand: {
+        namePlaceholder: "My agent",
+        commandHint: "Starts an agent that speaks ACP",
+        problems: {
+          unclosedQuote: "Close the quote",
+          emptyArgument: "Remove the empty quotes",
+          homePath: "Use the full path. ~ is not expanded",
+          assignment: "Start with the program, not NAME=value",
+        },
+      },
       list: {
-        add: "Provider",
         updatingTo: "Updating to {{version}}...",
       },
       detail: {
         backToProviders: "Back to providers",
         notOnHost: "This provider isn't on this host",
-        enabled: "Enabled",
         unavailableTitle: "{{name}} isn't available",
-        troubleshooting: "Troubleshooting",
-        status: "Provider status",
         checked: "Checked {{time}}",
         diagnosticReport: "Diagnostic report",
         docs: "Docs",
-        dangerZone: "Danger zone",
-        removeHint: "Deletes this provider from config.json",
       },
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
+      reorderProvider: "Reorder {{name}}",
       unavailable: "Connect to this host to see providers",
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "Unable to update provider",
+      instance: {
+        saveField: "Save {{label}}",
+        clear: "Clear",
+        clearField: "Clear {{label}}",
+        notSet: "Not set",
+        settings: "Settings",
+        name: "Name",
+        description: "Description for agents",
+        renameProvider: "Rename provider",
+        optional: "Optional",
+        namePlaceholder: "e.g. {{baseLabel}} (Work)",
+        defaultMode: "Default",
+        managedMode: "Managed",
+        customMode: "Custom",
+        managedHint: "Paseo manages this folder and removes it with the provider.",
+        folderPath: "Folder path",
+        copyField: "Copy {{label}}",
+        customHint: "Folders outside Paseo’s managed folder are kept.",
+        removeDirectory:
+          "Deletes the provider, its saved keys and any folder Paseo manages for it. Other folders are kept.",
+        signInTitle: "Sign in from a terminal",
+        command: "command",
+        copySignInCommand: "Copy sign-in command",
+        duplicate: "Duplicate",
+        duplicateProvider: "Duplicate a provider",
+        base: "Provider",
+        create: "Create",
+        advanced: "Advanced",
+        launchCommand: "Launch command",
+        defaultValue: "Default",
+        environment: "Environment variables",
+        variables: {
+          add: "Add variable",
+          edit: "Edit variable",
+          value: "Value",
+          nameTaken: "A variable with this name already exists",
+          nameHasEquals: "A name can't contain =",
+          empty: "Empty",
+          editItem: "Edit",
+          removeMessage: "New agents won't get this variable",
+        },
+        needsField: "Needs {{field}}",
+        removeMessageWithoutFolder:
+          "This deletes the provider and its saved keys. It cannot be undone.",
+      },
       actions: {
         menu: "{{name}} actions",
-        remove: "Remove provider",
+        checkAgain: "Check again",
         removing: "Removing...",
+        rename: "Rename",
+        renameNamed: "Rename {{name}}",
+        editCommand: "Edit command",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",
@@ -4031,6 +4426,9 @@ export const en = {
       },
       dangerZone: "Danger zone",
       removeHint: "Removes this project from Paseo without deleting files on disk",
+      discardTitle: "Discard changes?",
+      discardMessage: "You have unsaved changes to this project.",
+      discardConfirm: "Discard",
     },
   },
   externalProtocolPrompt: {
@@ -4052,6 +4450,12 @@ export const en = {
       cancel: "cancel",
     },
   },
+  tunnels: {
+    unavailable: "Unavailable",
+    loadingProviders: "Checking tunnel providers...",
+    noProviders: "No tunnel providers available.",
+    retry: "Retry",
+  },
   mcpServer: mcpServer.en,
 } as const;
 
@@ -4068,6 +4472,9 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
+type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
+type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -4091,4 +4498,22 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  devices: TranslationResourcesBase["devices"] & {
+    access: TranslationResourcesBase["devices"]["access"] &
+      Partial<Record<DeviceCountPluralKey, string>>;
+  };
+  workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
+    manage: TranslationResourcesBase["workspaceLabels"]["manage"] &
+      Partial<Record<LabelDeletePluralKey, string>>;
+  };
+  onboarding: TranslationResourcesBase["onboarding"] & {
+    setup: TranslationResourcesBase["onboarding"]["setup"] & {
+      steps: TranslationResourcesBase["onboarding"]["setup"]["steps"] & {
+        projects: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"] & {
+          suggestions: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"]["suggestions"] &
+            Partial<Record<ProjectSuggestionsPluralKey, string>>;
+        };
+      };
+    };
+  };
 };

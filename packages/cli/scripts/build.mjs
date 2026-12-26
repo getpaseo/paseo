@@ -9,8 +9,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
-const outDir = path.join(packageRoot, "dist");
-const pkg = JSON.parse(await readFile(path.join(packageRoot, "package.json"), "utf8"));
+const defaultOutDir = path.join(packageRoot, "dist");
 
 const externalServerExceptDaemonFiles = {
   name: "external-server-except-daemon-files",
@@ -24,34 +23,57 @@ const externalServerExceptDaemonFiles = {
   },
 };
 
-await rm(outDir, { recursive: true, force: true });
+/**
+ * Bundles `@getpaseo/cli` into thin ESM entrypoints and shared lazy command chunks.
+ */
+export async function buildCli(options = {}) {
+  const outDir = options.outDir ?? defaultOutDir;
+  const minify = options.minify ?? true;
+  const clean = options.clean ?? true;
+  const pkg = JSON.parse(await readFile(path.join(packageRoot, "package.json"), "utf8"));
 
-await build({
-  entryPoints: {
-    index: path.join(packageRoot, "src/index.ts"),
-    // Electron imports runCli to supply its own argv and handle the exit code.
-    run: path.join(packageRoot, "src/run.ts"),
-  },
-  outdir: outDir,
-  bundle: true,
-  splitting: true,
-  format: "esm",
-  minify: true,
-  platform: "node",
-  target: "node22",
-  chunkNames: "chunks/[name]-[hash]",
-  define: {
-    __PASEO_CLI_VERSION__: JSON.stringify(pkg.version),
-  },
-  external: [
-    // Optional native addons probed by `ws` at runtime.
-    "bufferutil",
-    "utf-8-validate",
-  ],
-  plugins: [externalServerExceptDaemonFiles],
-  // Bundled CommonJS dependencies (`commander`, `ws`) call require() for Node built-ins.
-  banner: {
-    js: 'import { createRequire as __paseoCliCreateRequire } from "node:module"; const require = __paseoCliCreateRequire(import.meta.url);',
-  },
-  logLevel: "warning",
-});
+  if (clean) {
+    await rm(outDir, { recursive: true, force: true });
+  }
+
+  await build({
+    entryPoints: {
+      index: path.join(packageRoot, "src/index.ts"),
+      // Electron imports runCli to supply its own argv and handle the exit code.
+      run: path.join(packageRoot, "src/run.ts"),
+    },
+    outdir: outDir,
+    bundle: true,
+    splitting: true,
+    format: "esm",
+    minify,
+    platform: "node",
+    target: "node22",
+    ...(options.conditions ? { conditions: options.conditions } : {}),
+    chunkNames: "chunks/[name]-[hash]",
+    define: {
+      __PASEO_CLI_VERSION__: JSON.stringify(pkg.version),
+    },
+    external: [
+      // Optional native addons probed by `ws` at runtime.
+      "bufferutil",
+      "utf-8-validate",
+    ],
+    plugins: [externalServerExceptDaemonFiles],
+    // Bundled CommonJS dependencies (`commander`, `ws`) call require() for Node built-ins.
+    banner: {
+      js: 'import { createRequire as __paseoCliCreateRequire } from "node:module"; const require = __paseoCliCreateRequire(import.meta.url);',
+    },
+    logLevel: "warning",
+  });
+
+  return { entrypoint: path.join(outDir, "index.js"), outDir };
+}
+
+const isMain =
+  typeof process.argv[1] === "string" &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  await buildCli();
+}

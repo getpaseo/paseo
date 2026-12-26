@@ -1,4 +1,5 @@
 import { expect, test } from "../support/fixtures";
+import { openAgentChat, openAgentRoute } from "../support/helpers/mock-agent";
 import {
   withSpokenTimeline,
   captureSpokenTimeline,
@@ -15,7 +16,6 @@ import {
   holdDaemonHydration,
   holdOlderHistoryPages,
   makeLoadedTimelineFitViewport,
-  openAgentTimeline,
   rememberTimelineViewport,
   rememberTimelinePromptPosition,
   reloadAgentTimelineFromPersistedReplica,
@@ -42,7 +42,7 @@ test.describe("Agent timeline pagination", () => {
     const historyText = "Please check the voice history.";
     const liveText = "Now check the live voice message.";
     await withSpokenTimeline(historyText, async (agent) => {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectSpokenTimelinePrompt(page, historyText);
       await sendSpokenTimelinePrompt(agent, liveText);
       await expectSpokenTimelinePrompt(page, liveText);
@@ -60,7 +60,7 @@ test.describe("Agent timeline pagination", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 40 });
     try {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectStableHistoryStartGutter(page);
 
       await userScrollsTimelineToHistoryStart(page);
@@ -82,7 +82,7 @@ test.describe("Agent timeline pagination", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 80 });
     try {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await expectTimelinePromptCentered(page, agent.newestPrompt);
       await expectTimelinePromptNotMounted(page, agent.oldestPrompt);
@@ -115,7 +115,7 @@ test.describe("Agent timeline pagination", () => {
     const agent = await seedItemPagedToolGroupTimeline();
     try {
       const history = await holdOlderHistoryPages(page, agent, { itemPagedHost: true });
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
 
       await userScrollsTimelineToHistoryStart(page);
@@ -136,7 +136,7 @@ test.describe("Agent timeline pagination", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 40 });
     try {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
 
       await userNavigatesTimelineToHistoryStartWithKeyboard(page);
       await history.expectRequestedPages(1);
@@ -150,7 +150,7 @@ test.describe("Agent timeline pagination", () => {
     const agent = await seedRealisticOlderTimeline();
     try {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
 
       await scrollThroughOlderHistoryPages(page, 3, history);
@@ -167,7 +167,7 @@ test.describe("Agent timeline pagination", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 80 });
     try {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await userScrollsTimelineToHistoryStart(page);
       await history.expectRequestedPages(1);
       const position = await rememberTimelinePromptPosition(page, agent.initialTailOldestPrompt);
@@ -191,7 +191,7 @@ test.describe("Agent timeline pagination", () => {
     const agent = await seedLongMockAgentTimeline({ turns: 40, liveTurns: "thirty-minute-stream" });
     try {
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await userScrollsTimelineToHistoryStart(page);
       await history.expectRequestedPages(1);
 
@@ -221,7 +221,8 @@ test.describe("Agent timeline pagination", () => {
     try {
       await makeLoadedTimelineFitViewport(page);
       const history = await holdOlderHistoryPages(page, agent);
-      await openAgentTimeline(page, agent);
+      // The chat stays covered until its history fills the viewport.
+      await openAgentRoute(page, agent);
       await scrollTimelineToOldestLoadedEdge(page);
       await history.expectRequestedPages(1);
       await expect(page.getByTestId("load-older-history-spinner")).toBeVisible();
@@ -239,7 +240,7 @@ test.describe("Agent timeline pagination", () => {
     test.setTimeout(120_000);
     const agent = await seedLongMockAgentTimeline({ turns: 80 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await scrollTimelineUntilOlderHistoryIsReachable(page, agent.oldestPrompt);
       await expectTimelinePromptVisible(page, agent.oldestPrompt);
 
@@ -258,7 +259,7 @@ test.describe("Agent timeline pagination", () => {
     test.setTimeout(120_000);
     const agent = await seedLongMockAgentTimeline({ turns: 80 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await scrollTimelineUntilOlderHistoryIsReachable(page, agent.oldestPrompt);
 
       const hydration = await holdBootstrapTimelinePage(page, agent);

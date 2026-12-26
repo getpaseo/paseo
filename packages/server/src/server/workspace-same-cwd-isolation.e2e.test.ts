@@ -5,8 +5,7 @@ import path from "node:path";
 
 import { DaemonClient } from "./test-utils/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
-import { createTestLogger } from "../test-utils/test-logger.js";
-import { AgentStorage } from "./agent/agent-storage.js";
+import { withHomeAgentStorage } from "./test-utils/agent-storage.js";
 import { getAskModeConfig } from "./daemon-e2e/agent-configs.js";
 import { MockLoadTestAgentClient } from "./agent/providers/mock-load-test-agent.js";
 import type {
@@ -224,25 +223,25 @@ async function seedWorkspaceWithLegacyAgent(): Promise<{ paseoHomeRoot: string; 
   writeFileSync(path.join(projectsDir, "projects.json"), JSON.stringify([project]));
   writeFileSync(path.join(projectsDir, "workspaces.json"), JSON.stringify([workspace]));
 
-  const agentStorage = new AgentStorage(path.join(paseoHome, "agents"), createTestLogger());
-  await agentStorage.initialize();
-  await agentStorage.upsert({
-    id: "legacy-cwd-only-agent",
-    provider: "codex",
-    cwd,
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
-    lastActivityAt: "2026-03-01T12:00:00.000Z",
-    lastUserMessageAt: null,
-    title: "Legacy cwd-only agent",
-    labels: {},
-    lastStatus: "running",
-    lastModeId: null,
-    config: null,
-    runtimeInfo: { provider: "codex", sessionId: null },
-    persistence: null,
-    archivedAt: null,
-  });
+  await withHomeAgentStorage(paseoHome, (agentStorage) =>
+    agentStorage.upsert({
+      id: "legacy-cwd-only-agent",
+      provider: "codex",
+      cwd,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      lastActivityAt: "2026-03-01T12:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Legacy cwd-only agent",
+      labels: {},
+      lastStatus: "running",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+    }),
+  );
 
   return { paseoHomeRoot, cwd };
 }

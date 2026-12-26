@@ -247,7 +247,11 @@ describe("mutable provider config owner", () => {
       await vi.waitFor(() => expect(catalogResolvers).toHaveLength(1));
       expect(events).toEqual([]);
 
-      await store.patch({ providers: { codex: { enabled: true, label: "Reloaded Codex" } } });
+      await store.patch({
+        providers: {
+          codex: { enabled: true, label: "Reloaded Codex", env: { CODEX_ENV: "reloaded" } },
+        },
+      });
       expect(events).toEqual(["loading:none"]);
       await vi.waitFor(() => expect(catalogResolvers).toHaveLength(2));
 

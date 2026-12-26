@@ -1,17 +1,12 @@
 import { expect, it } from "vitest";
 import { normalizeProjectDescriptor, normalizeWorkspaceDescriptor } from "@/stores/session-store";
-import { ReplicaCache } from ".";
-import { createIndexedDbReplicaRowStore } from "./row-store.web";
+import { openBrowserReplicaCache } from "./row-store-web.test-fixture";
 
 const SERVER_ID = "shared-host";
-const noLegacyCleanup = { clearLegacyCache: async () => undefined };
 
 // Each browser tab opens its own ReplicaCache over the same IndexedDB database.
-function openTab(databaseName: string, maxBytes?: number): ReplicaCache {
-  const store = createIndexedDbReplicaRowStore({ databaseName, schemaVersion: 1 });
-  const cache = new ReplicaCache(store, { ...noLegacyCleanup, ...(maxBytes ? { maxBytes } : {}) });
-  cache.setHosts([SERVER_ID]);
-  return cache;
+function openTab(databaseName: string, maxBytes?: number) {
+  return openBrowserReplicaCache(databaseName, SERVER_ID, { maxBytes });
 }
 
 function workspace(name: string) {

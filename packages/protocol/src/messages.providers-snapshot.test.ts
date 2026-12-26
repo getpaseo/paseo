@@ -5,6 +5,7 @@ import {
   ProviderSnapshotEntrySchema,
   ProvidersSnapshotUpdateMessageSchema,
 } from "./messages.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 describe("provider snapshot message schemas", () => {
   test("defaults missing provider snapshot entry enabled state to true", () => {
@@ -57,6 +58,14 @@ describe("provider snapshot message schemas", () => {
     expect(ProviderSnapshotEntrySchema.parse(entry)).not.toHaveProperty("launchWrap");
   });
 
+  test("preserves optional extends and leaves it absent when omitted", () => {
+    const entry = { provider: "claude-work", status: "loading", label: "Claude (Work)" };
+    expect(ProviderSnapshotEntrySchema.parse({ ...entry, extends: "claude" }).extends).toBe(
+      "claude",
+    );
+    expect(ProviderSnapshotEntrySchema.parse(entry)).not.toHaveProperty("extends");
+  });
+
   test("defaults missing enabled state in providers snapshot response entries", () => {
     const parsed = GetProvidersSnapshotResponseMessageSchema.parse({
       type: "get_providers_snapshot_response",
@@ -102,8 +111,7 @@ describe("provider snapshot message schemas", () => {
   });
 });
 
-test("accepts a bodyless announcement with separate discovery freshness", async () => {
-  const { validateWSOutboundMessage } = await import("./validation/ws-outbound.js");
+test("accepts a bodyless announcement with separate discovery freshness", () => {
   const message = {
     type: "providers_snapshot_update",
     payload: {

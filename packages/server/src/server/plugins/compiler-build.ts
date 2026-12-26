@@ -1,6 +1,5 @@
 import { stat } from "node:fs/promises";
-import { readPluginManifest } from "./manifest.js";
-import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
+import { readDaemonPluginManifest } from "./manifest.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
@@ -269,7 +268,11 @@ function fixHermesInteropLoopBinding(code: string): string {
   // the final loop binding, so every named import can resolve to the last export.
   // Bind each key in its own closure while keeping host module getters lazy so
   // enumerating a host namespace (such as react-native) never triggers unrelated getters.
-  return code.replaceAll("get: () => from[key]", "get: ((k) => () => from[k])(key)");
+  // esbuild suffixes both bindings when plugin globals collide. Match only its helper.
+  return code.replace(
+    /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/m,
+    "$1((k) => () => $3[k])($2)",
+  );
 }
 
 async function minifyClientBundle(code: string): Promise<string> {
@@ -460,11 +463,7 @@ export async function compileDirectoryPlugin(
   version: string,
   builtinId?: string,
 ) {
-  const manifest = await readPluginManifest(directory);
-  if (builtinId !== undefined && manifest.id !== builtinId) {
-    throw new Error(`Built-in plugin ${builtinId} has manifest ID ${manifest.id}`);
-  }
-  assertPluginCompatibility({ ...manifest, version, runtime: "daemon" });
+  const manifest = await readDaemonPluginManifest({ directory, version, builtinId });
   const bundles = await compilePlugin(await resolveEntryPaths(directory));
   return { ...bundles, manifest };
 }

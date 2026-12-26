@@ -1,6 +1,11 @@
 import { isTurnTrigger, isTurnBoundary } from "@/agent-stream/turn-membership";
 import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
-import type { StreamItem, ToolCallItem, ThoughtItem } from "@/types/stream";
+import {
+  advanceTimelinePosition,
+  type StreamItem,
+  type ToolCallItem,
+  type ThoughtItem,
+} from "@/types/stream";
 
 export interface ToolCallDescriptor {
   detail: ToolCallDetail;
@@ -92,7 +97,12 @@ function createHost(run: ToolCallRun): GroupableItem {
   if (run.calls.length === 1) {
     return run.latest;
   }
-  return { ...run.latest, id: run.id };
+  // The group starts at the first row but Fork needs the last row's sequence.
+  const host = { ...run.latest, id: run.id };
+  const cursor = run.latest.timelineCursor;
+  if (!cursor) return host;
+  const position = advanceTimelinePosition(run.calls[0].timelineCursor, cursor);
+  return { ...host, ...position };
 }
 
 function isRunning(call: GroupableItem): boolean {
@@ -168,6 +178,7 @@ export function groupLiveToolCalls<TGroup>(input: {
   buildGroup: (run: ToolCallRun) => TGroup;
   autoExpandReasoning?: boolean;
 }): GroupedToolCalls<TGroup> {
+  let tail = input.history.tail;
   const head: StreamItem[] = [];
   const liveGroups = new Map<string, TGroup>();
   let pending = [...input.history.pendingCalls];
@@ -181,6 +192,10 @@ export function groupLiveToolCalls<TGroup>(input: {
     const run = createRun(pending, isSealed);
     if (hostPlacement === "head") {
       head.push(createHost(run));
+    } else if (isSealed && pendingIncludesHead) {
+      // Keep history stable while streaming, then publish the closing cursor and timing.
+      tail = tail.slice();
+      tail[tail.length - 1] = createHost(run);
     }
     const needsLiveGroup = hostPlacement === "head" || pendingIncludesHead || !isSealed;
     if (run.calls.length > 1 && needsLiveGroup) {
@@ -192,7 +207,9 @@ export function groupLiveToolCalls<TGroup>(input: {
   };
 
   for (const item of input.head) {
-    if (isTurnBoundary(pending.at(-1) ?? null, item)) flush(true);
+    if (isTurnBoundary(pending.at(-1) ?? null, item)) {
+      flush(true);
+    }
     if (isGroupableToolCall(item, input.autoExpandReasoning)) {
       if (pending.length === 0) {
         hostPlacement = "head";
@@ -214,7 +231,7 @@ export function groupLiveToolCalls<TGroup>(input: {
 
   if (liveGroups.size === 0) {
     return {
-      tail: input.history.tail,
+      tail,
       head: input.head,
       groupsByHostId: input.history.groupsByHostId,
       historyGroupUpdatesByHostId: EMPTY_GROUPS,
@@ -232,7 +249,7 @@ export function groupLiveToolCalls<TGroup>(input: {
     }
   }
   return {
-    tail: input.history.tail,
+    tail,
     head,
     groupsByHostId,
     historyGroupUpdatesByHostId: historyGroupUpdatesByHostId ?? EMPTY_GROUPS,

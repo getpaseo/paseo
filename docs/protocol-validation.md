@@ -10,7 +10,7 @@ The reason is mobile performance. A captured 353 KB provider snapshot cost about
 
 Keep one generated function per message type. zod-aot inlines every nested schema into the function it compiles, so compiling `WSOutboundMessageSchema` as a whole produced one 11 MB function. On V8 (daemon clients, plugin hosts, the CLI, and Electron), the Maglev tier compiled that function once it was hot, allocating about 800 MB and stalling for seconds, and compiled it again after each deoptimization. Hermes has no JIT, so mobile never showed it. `packages/protocol/tests/validation/ws-outbound.test.ts` fails if a generated function grows past 1 MB.
 
-Generated validators preserve unknown keys where Zod object parsing strips them. The client dispatch path uses known `type` and payload fields, so this passthrough behavior is accepted for inbound messages. The wire format is unchanged.
+Generated validators match Zod's object key policy: plain `z.object()` schemas strip unknown keys, and `z.looseObject()` / `.passthrough()` schemas preserve them. The wire format is unchanged.
 
 Provider model normalization is a parser-side compatibility shim in the client consumers that need it. Newer daemons normalize at the provider registry source.
 
@@ -18,8 +18,8 @@ Provider model normalization is a parser-side compatibility shim in the client c
 
 The protocol package owns generation.
 
-- `packages/protocol/src/validation/ws-outbound-envelope.ts` defines the tag-only envelope schema and exposes the session message schemas that get their own validators.
-- `packages/protocol/scripts/generate-validation-aot.mjs` writes the zod-aot discovery entry and the runtime schema metadata, runs the exact-pinned compiler, and applies the small local compiler patches before generation. It also emits the `type` → validator map the boundary dispatches through.
+- `packages/protocol/src/validation/ws-outbound-envelope.ts` defines the tag-only envelope schema (using `z.looseObject()` for session message stubs so payloads pass through to per-message validators) and exposes the session message schemas that get their own validators.
+- `packages/protocol/scripts/generate-validation-aot.mjs` writes the zod-aot discovery entry and the runtime schema metadata and runs the exact-pinned compiler. It also emits the `type` → validator map the boundary dispatches through.
 - `packages/protocol/scripts/watch-validation-aot.mjs` reruns generation while editing protocol sources.
 - `packages/protocol/codegen/generated/ws-outbound.compile.ts`, `packages/protocol/src/generated/validation/ws-outbound.aot.ts`, `packages/protocol/src/generated/validation/ws-outbound-schema-metadata.ts`, and `packages/protocol/src/generated/validation/message-defaults.ts` are generated and gitignored. The metadata module lets generated code reach schema fallback/default values, and `message-defaults.ts` lets zero-Zod clients (`packages/protocol/src/validation/message-defaults.ts`) apply every schema `.default()` without loading Zod or `ws-outbound.aot.ts`.
 
@@ -27,12 +27,15 @@ Generation runs from protocol-owned lifecycle hooks: `prebuild`, `pretypecheck`,
 
 ## Regression Tests
 
-zod-aot is exact-pinned and young enough that compiler patches are treated as part of this package. `packages/protocol/tests/validation/ws-outbound.test.ts` keeps small regression tests for the patched cases:
+zod-aot is exact-pinned because it is a young compiler. `packages/protocol/tests/validation/ws-outbound.test.ts` pins the compiler behaviors behind this boundary:
 
 - discriminated-union branch output must propagate `.default()` fields
 - current sequential item routing must accept `tool_call`-like status branches
 - generated runtime imports must keep `.js` extensions for packaged Node ESM
+- plain `z.object()` schemas strip unknown keys to match Zod while `z.looseObject()` / `.passthrough()` keep them
 - the generated WebSocket envelope accepts a minimal valid message and rejects a corrupted one
+
+`packages/protocol/tests/published-declarations.test.ts` keeps zod-aot out of the published package. zod-aot is a devDependency, but its emitter annotates every export with its own `CompiledSchema` type, so `compile-validation-aot.mjs` swaps that import for an identical local declaration. Without the swap, a consumer that checks the generated `.d.ts` fails with `TS2307: Cannot find module 'zod-aot'`. The test builds the declarations and type-checks them in a consumer that has no devDependencies.
 
 ## Schema Purity
 

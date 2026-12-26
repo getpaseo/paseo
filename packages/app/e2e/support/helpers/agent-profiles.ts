@@ -1,8 +1,9 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Dialog, type Locator, type Page } from "@playwright/test";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { openSettingsHost } from "./settings";
@@ -44,6 +45,39 @@ export async function seedAgentProfiles(profiles: AgentProfile[]): Promise<HostS
       await client.close().catch(() => undefined);
     },
   };
+}
+
+/** Changes the host's profiles the way a second client would, over its own connection. */
+async function changeAgentProfilesElsewhere(
+  change: (current: AgentProfile[]) => AgentProfile[],
+): Promise<void> {
+  const client = await connectAgentProfilesClient();
+  try {
+    const current = (await client.getDaemonConfig()).config.agentProfiles ?? [];
+    await client.patchDaemonConfig({ agentProfiles: change(current) });
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+export async function removeAgentProfileElsewhere(profileId: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.filter((profile) => profile.id !== profileId),
+  );
+}
+
+export async function renameAgentProfileElsewhere(profileId: string, name: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.map((profile) => (profile.id === profileId ? { ...profile, name } : profile)),
+  );
+}
+
+/** Keeps every host config write unanswered until released. Install the gate before navigating. */
+export function holdHostConfigWrites(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "set_daemon_config_request" ? "hold" : null),
+    "Config write held",
+  );
 }
 
 export async function stageLegacyFavoritesForHostMigration(
@@ -354,7 +388,7 @@ async function fillAgentProfileForm(page: Page, draft: AgentProfileDraft): Promi
 }
 
 async function saveAgentProfile(page: Page): Promise<void> {
-  await page.getByTestId("agent-profile-save-button").click();
+  await pressSaveAgentProfile(page);
   await expect(editSurface(page)).toHaveCount(0, { timeout: 30_000 });
 }
 
@@ -423,22 +457,69 @@ export async function saveOpenAgentProfile(page: Page): Promise<void> {
   await saveAgentProfile(page);
 }
 
+export async function pressSaveAgentProfile(page: Page): Promise<void> {
+  await page.getByTestId("agent-profile-save-button").click();
+}
+
+/** Duplicates from the open drawer when it holds no unsaved changes, so nothing is asked. */
+export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
+  await page.getByTestId("agent-profile-drawer-more").click();
+  await page.getByTestId("agent-profile-drawer-duplicate").click();
+}
+
+/** Answers the one question `ask` raises and resolves with what it said. */
+async function answerDialog(
+  page: Page,
+  decision: "accept" | "dismiss",
+  ask: () => Promise<unknown>,
+): Promise<string> {
+  const asked = page.waitForEvent("dialog").then(async (dialog) => {
+    const message = dialog.message();
+    await dialog[decision]();
+    return message;
+  });
+  await ask();
+  return asked;
+}
+
+/** Answers the drawer's Remove question and resolves with what it asked. */
+export async function removeOpenDrawerAgentProfileWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<string> {
+  return answerDialog(page, decision, async () => {
+    await page.getByTestId("agent-profile-drawer-more").click();
+    await page.getByTestId("agent-profile-drawer-remove").click();
+  });
+}
+
+/** The open editor, drawer or sheet, shows why its last write failed and stays open. */
+export async function expectOpenAgentProfileError(page: Page, message: string): Promise<void> {
+  await expect(editSurface(page).getByTestId("agent-profile-submit-error")).toHaveText(message, {
+    timeout: 30_000,
+  });
+}
+
+export async function expectDrawerWritesOpen(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeEnabled();
+  await expect(page.getByTestId("agent-profile-drawer-more")).toBeEnabled();
+}
+
+export async function expectDrawerWritesLocked(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(page.getByTestId("agent-profile-drawer-more")).toBeDisabled();
+}
+
+export async function expectModalWritesLocked(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(page.getByTestId("agent-profile-modal-remove-button")).toBeDisabled();
+}
+
 export async function duplicateOpenAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByTestId("agent-profile-drawer-more").click();
-  await page.getByTestId("agent-profile-drawer-duplicate").click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () => duplicateOpenAgentProfile(page));
 }
 
 export async function openEditProfileFromModelRow(
@@ -459,17 +540,10 @@ export async function removeOpenModalAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByTestId("agent-profile-modal-remove-button").click();
-  expect(await dialogMessage).toMatch(/remove/i);
+  const asked = await answerDialog(page, decision, () =>
+    page.getByTestId("agent-profile-modal-remove-button").click(),
+  );
+  expect(asked).toMatch(/remove/i);
 }
 
 export async function switchSettingsSectionWithConfirm(
@@ -477,34 +551,16 @@ export async function switchSettingsSectionWithConfirm(
   sectionName: string,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByRole("button", { name: sectionName, exact: true }).click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.getByRole("button", { name: sectionName, exact: true }).click(),
+  );
 }
 
 export async function browserBackWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.goBack();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () => page.goBack());
 }
 
 export async function browserHistoryJumpWithConfirm(
@@ -512,17 +568,44 @@ export async function browserHistoryJumpWithConfirm(
   delta: number,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.evaluate((step) => window.history.go(step), delta);
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.evaluate((step) => window.history.go(step), delta),
+  );
+}
+
+/**
+ * Collects the questions asked from now until the returned function is called, so a journey can
+ * prove it asked exactly once.
+ */
+export function recordDiscardQuestions(page: Page): () => string[] {
+  const questions: string[] = [];
+  const record = (dialog: Dialog) => questions.push(dialog.message());
+  page.on("dialog", record);
+  return () => {
+    page.off("dialog", record);
+    return questions;
+  };
+}
+
+export async function answerDiscardQuestion(
+  page: Page,
+  decision: "accept" | "dismiss",
+  attempt: () => Promise<unknown>,
+): Promise<void> {
+  const asked: string[] = [];
+  // An extra question is dismissed, so the click that raised it returns and the assertion reports it.
+  const answer = (dialog: Dialog) => {
+    asked.push(dialog.message());
+    void (asked.length === 1 ? dialog[decision]() : dialog.dismiss());
+  };
+  page.on("dialog", answer);
+  try {
+    await attempt();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+  } finally {
+    page.off("dialog", answer);
+  }
+  expect(asked).toEqual([expect.stringMatching(/discard|unsaved/i)]);
 }
 
 /** Opens the inspector for a profile purely to read back what it stored. */
@@ -585,6 +668,15 @@ function pickerViewport(page: Page): Locator {
 export async function openModelPicker(page: Page): Promise<void> {
   await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
   await expect(pickerViewport(page)).toBeVisible({ timeout: 30_000 });
+}
+
+/** Compact reaches the model list through the model sheet's Model row. */
+export async function openCompactModelPage(page: Page): Promise<Locator> {
+  await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+  await page.getByTestId("agent-controls-model").click();
+  const modelPage = page.getByTestId("mobile-model-page");
+  await expect(modelPage).toBeVisible({ timeout: 30_000 });
+  return modelPage;
 }
 
 /** Escape clears a typed query first; the next Escape closes the picker. */

@@ -30,7 +30,7 @@ function AgentsPage() {
   const localize = useLocalizePath();
   const introLinks = React.useMemo(
     () => ({
-      acp: <a href={localize("/docs/custom-providers#acp-providers")} className={LINK_CLASS} />,
+      acp: <a href={localize("/docs/providers/custom#acp-providers")} className={LINK_CLASS} />,
       plugins: <a href={localize("/docs/plugins/providers")} className={LINK_CLASS} />,
     }),
     [localize],
@@ -42,7 +42,7 @@ function AgentsPage() {
         <Trans i18nKey="agents.intro" components={introLinks} />
       </p>
       <a
-        href={localize("/docs/supported-providers")}
+        href={localize("/docs/providers")}
         target="_blank"
         rel="noopener noreferrer"
         className="mt-3 inline-flex items-center gap-1 text-xs text-extra-muted-foreground transition-colors hover:text-muted-foreground"

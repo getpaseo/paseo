@@ -273,7 +273,8 @@ function useNewTabDescriptor() {
 
 const NewTabPanel = memo(function NewTabPanel(): ReactElement {
   const { t } = useTranslation();
-  const { host, serverId, workspaceId, tabId } = usePaneContext();
+  const { host, workspace, tabId } = usePaneContext();
+  const { serverId } = workspace;
   const { isInteractive, focusPane } = usePaneFocus();
   const containerRef = useRef<View | null>(null);
   const [scrollViewportHeight, setScrollViewportHeight] = useState<number | null>(null);
@@ -285,11 +286,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     surface: "panel",
   });
   const showArchivedAgents = host === "main";
-  const archivedWorkspace = useMemo(
-    () => (showArchivedAgents && serverId && workspaceId ? { serverId, workspaceId } : null),
-    [serverId, showArchivedAgents, workspaceId],
-  );
-  const archived = useArchivedAgentsLauncher(archivedWorkspace);
+  const archived = useArchivedAgentsLauncher(showArchivedAgents ? workspace : null);
   const showArchivedGroup = showArchivedAgents && archived.agents.length > 0;
   const itemsById = useMemo(
     () => new Map(groups.flatMap((group) => group.items).map((item) => [item.id, item])),

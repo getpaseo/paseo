@@ -1,16 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import type { BarcodeScanningResult, BarcodeSettings } from "expo-camera";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { openPairScan, type PairScanState } from "./pair-scan-model";
-import { getIsElectron, isWeb } from "@/constants/platform";
-import { resolveHostRefusal } from "@/hosts/host-refusal";
-import { HostRefusalBody } from "@/hosts/host-refusal-body";
-import { PairLinkModal } from "./pair-link-modal";
+import { isWeb } from "@/constants/platform";
 import { Button } from "@/components/ui/button";
 
 const styles = StyleSheet.create((theme) => ({
@@ -74,21 +69,6 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: 4,
     borderBottomRightRadius: 12,
   },
-  scanAgainButton: {
-    marginTop: theme.spacing[6],
-  },
-  helperText: {
-    marginTop: theme.spacing[6],
-    color: theme.colors.foregroundMuted,
-    textAlign: "center",
-    fontSize: theme.fontSize.base,
-  },
-  refusalBox: {
-    marginTop: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
   permissionCard: {
     marginTop: theme.spacing[6],
     padding: theme.spacing[6],
@@ -119,24 +99,16 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 export function PairScanContent({
-  onConnected,
+  onScan,
   onClose,
 }: {
-  onConnected: (serverId: string) => void;
+  /** Data from a QR code, on every frame the camera shows one. */
+  onScan: (data: string) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
-
-  const [scan] = useState(() =>
-    openPairScan({
-      importConnectionLink: (link) => getHostRuntimeStore().importConnectionLink(link, "hostRoot"),
-      onConnected,
-    }),
-  );
-  const scanState = useSyncExternalStore(scan.subscribe, scan.getState, scan.getState);
-  useEffect(() => () => scan.close(), [scan]);
 
   useEffect(() => {
     if (isWeb) return;
@@ -144,16 +116,8 @@ export function PairScanContent({
     void requestPermission().catch(() => undefined);
   }, [permission, requestPermission]);
 
-  const handleScan = useCallback(
-    (result: BarcodeScanningResult) =>
-      scan.scan(typeof result.data === "string" ? result.data : ""),
-    [scan],
-  );
+  const handleScan = useCallback((result: BarcodeScanningResult) => onScan(result.data), [onScan]);
 
-  const savePasswordPairing = useCallback(
-    ({ serverId }: { serverId: string }) => onConnected(serverId),
-    [onConnected],
-  );
   const handleRequestPermission = useCallback(() => {
     void requestPermission();
   }, [requestPermission]);
@@ -207,64 +171,12 @@ export function PairScanContent({
                 <View style={[styles.corner, styles.cornerBL]} />
                 <View style={[styles.corner, styles.cornerBR]} />
               </View>
-              {scanState.status === "pairing" ? (
-                <Text style={styles.helperText}>{t("pairing.scan.pairing")}</Text>
-              ) : null}
-              <PairScanStoppedError scanState={scanState} />
-              {scanState.status === "stopped" ? (
-                <Button
-                  style={styles.scanAgainButton}
-                  onPress={scan.scanAgain}
-                  testID="pair-scan-again"
-                >
-                  {t("pairing.connectionMethods.scanQr.title")}
-                </Button>
-              ) : null}
             </View>
           </View>
         )}
       </View>
-      <PairLinkModal
-        visible={scanState.status === "passwordRequired"}
-        passwordRequired={
-          scanState.status === "passwordRequired" ? scanState.passwordRequired : undefined
-        }
-        onClose={scan.closePassword}
-        onSaved={savePasswordPairing}
-      />
     </View>
   );
 }
 
 const BARCODE_SCANNER_SETTINGS: BarcodeSettings = { barcodeTypes: ["qr"] };
-
-function PairScanStoppedError({ scanState }: { scanState: PairScanState }) {
-  const { t } = useTranslation();
-  if (scanState.status !== "stopped") return null;
-  if (scanState.helloRejection) {
-    const presentation = resolveHostRefusal({
-      rejection: scanState.helloRejection,
-      hostName: scanState.hostName ?? "host",
-      t,
-      canUpdateApp: getIsElectron(),
-      canScanQr: !isWeb,
-    });
-    return (
-      <View style={styles.refusalBox} testID="pair-scan-refusal">
-        <Text style={styles.helperText}>{presentation.title}</Text>
-        <HostRefusalBody
-          presentation={presentation}
-          centered
-          numberOfLines={3}
-          testIDPrefix="pair-scan-refusal"
-        />
-      </View>
-    );
-  }
-  if (!scanState.error) return null;
-  return (
-    <Text style={styles.helperText} dataDetectorType="none">
-      {scanState.error}
-    </Text>
-  );
-}

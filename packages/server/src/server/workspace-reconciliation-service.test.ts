@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import {
 } from "./test-fixtures/reconciliation-registries.js";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type pino from "pino";
-import { afterAll, beforeAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, afterEach, describe, expect, test, vi } from "vitest";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -906,6 +906,79 @@ describe("WorkspaceReconciliationService", () => {
     expect(reads.map((read) => read.cwd).sort()).toEqual([projectRoot, ...siblingCwds].sort());
     expect(new Set(reads.map((read) => read.priority))).toEqual(new Set(["background"]));
     expect(maxInFlight).toBe(4);
+  });
+
+  test("dispose cancels queued Git reads and waits for every one under way", async () => {
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const root = "/reconcile/dispose";
+    projects.set(
+      "p1",
+      createPersistedProjectRecord({
+        projectId: "p1",
+        rootPath: root,
+        kind: "non_git",
+        displayName: "project",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    // More sibling checkouts than reconciliation reads at once, so some are left queued.
+    const siblingCount = 20;
+    for (let index = 0; index < siblingCount; index++) {
+      workspaces.set(
+        `w${index}`,
+        createPersistedWorkspaceRecord({
+          workspaceId: `w${index}`,
+          projectId: "p1",
+          cwd: `${root}/worktree-${index}`,
+          kind: "directory",
+          displayName: `worktree-${index}`,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+    const heldReads: Array<ReturnType<typeof deferred> & { signal?: AbortSignal }> = [];
+    const { logger, warnRecords } = createCapturingLogger();
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger,
+      inspectDirectory: async () => "directory",
+      workspaceGitService: {
+        async getCheckout(cwd, options) {
+          if (cwd === root) return createCheckout(cwd);
+          const read = { ...deferred(), signal: options?.signal };
+          heldReads.push(read);
+          await read.promise;
+          return createCheckout(cwd);
+        },
+      },
+    });
+    const pass = service.reconcileNow();
+    await vi.waitFor(() => expect(heldReads).not.toHaveLength(0));
+    await new Promise((resolve) => setImmediate(resolve));
+    const held = heldReads.length;
+    expect(held).toBeGreaterThan(1);
+    expect(held).toBeLessThan(siblingCount);
+
+    let disposed = false;
+    const disposal = service.dispose().then(() => {
+      disposed = true;
+      return;
+    });
+    expect(heldReads.filter((read) => !read.signal?.aborted)).toEqual([]);
+    // The freed slot goes to a queued read, which is refused and fails its group early.
+    heldReads[0].resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(disposed).toBe(false);
+    expect(heldReads).toHaveLength(held);
+    for (const read of heldReads) read.resolve();
+    await disposal;
+
+    expect(heldReads).toHaveLength(held);
+    expect(warnRecords).toEqual([]);
+    await pass;
   });
 
   test("deduplicates equivalent project and workspace paths across legacy duplicate projects", async () => {
@@ -2248,7 +2321,7 @@ describe("WorkspaceReconciliationService", () => {
     expect(workspaces.get("wks_3333333333333333")?.archivedAt).toEqual(expect.any(String));
   });
 
-  test("reconciling managed directories inside an enclosing Paseo worktree does not adopt it or delete it on archive, while detecting local git init", async () => {
+  test("reconciling managed directories inside an enclosing Paseo worktree does not adopt it or delete it on archive, which removes only the empty managed folder, while detecting local git init", async () => {
     const tempRoot = realpathSync(
       mkdtempSync(path.join(tmpdir(), "reconcile-enclosing-worktree-")),
     );
@@ -2359,7 +2432,10 @@ describe("WorkspaceReconciliationService", () => {
           requestId: "archive-first",
         },
       );
-      expect(archiveResult.removedDirectory).toBe(false);
+      expect(archiveResult.removedDirectory).toBe(true);
+      expect(existsSync(firstDir)).toBe(false);
+      expect(existsSync(siblingDir)).toBe(true);
+      expect(existsSync(path.join(enclosingWorktree.worktreePath, "README.md"))).toBe(true);
       expect(await workspaceRegistry.get("wks_4444444444444444")).toMatchObject({
         archivedAt: expect.any(String),
       });

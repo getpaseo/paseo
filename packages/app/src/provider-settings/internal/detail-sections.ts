@@ -1,36 +1,20 @@
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationState } from "@/components/provider-installation-section";
 
-export interface DetailSections {
-  /** The failure the page leads with, or null. Empty when the provider gave no message. */
-  error: string | null;
-  /**
-   * Which models the page lists. The provider reports its own only while it runs; custom models
-   * live in config, so they stay manageable while it fails.
-   */
-  models: "all" | "custom" | null;
-}
+/**
+ * Which models the page lists. The provider reports its own only while it runs; custom models
+ * live in config, so they stay manageable while it fails.
+ */
+export type ShownModels = "all" | "custom" | null;
 
-/** Which of the detail's state-dependent parts show, so each fact is said once. */
-export function readDetailSections(
+export function readShownModels(
   entry: ProviderSnapshotEntry,
   installation: ProviderInstallationState,
-): DetailSections {
+): ShownModels {
   const notInstalled =
     entry.status === "unavailable" ||
     (installation.status === "ready" &&
       installation.installation?.inspection?.status === "not_installed");
-  const failing = entry.enabled && entry.status === "error" && !notInstalled;
-  return {
-    error: failing ? (entry.error?.trim() ?? "") : null,
-    models: readShownModels(entry, notInstalled),
-  };
-}
-
-function readShownModels(
-  entry: ProviderSnapshotEntry,
-  notInstalled: boolean,
-): DetailSections["models"] {
   if (!entry.enabled || notInstalled) return null;
   return entry.status === "error" ? "custom" : "all";
 }
@@ -75,15 +59,15 @@ export type DetailPresence =
 
 /**
  * Whether the page has a provider to show. A page opened from its URL renders before the host's
- * providers arrive, and its id may name a provider the host no longer has. A provider this page is
- * removing leaves the list before the removal answers; the page keeps showing it until it closes.
+ * providers arrive, and its id may name a provider the host no longer has. A provider being
+ * removed leaves the list before the removal answers; the page keeps showing it until it closes.
  */
 export function readDetailPresence(input: {
   provider: string;
   connected: boolean;
   entries: ProviderSnapshotEntry[] | undefined;
   error: string | null;
-  /** The provider this page's own Remove is deleting, as it was when the user confirmed. */
+  /** The provider a Remove is deleting, as it was when the user confirmed. */
   removing: ProviderSnapshotEntry | null;
 }): DetailPresence {
   const entry =

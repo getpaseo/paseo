@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -83,6 +84,31 @@ export function stageLinuxDesktopAssets(pkgDir, resourceDir, repoRoot = root) {
   writeFileSync(desktopEntryPath, renderLinuxDesktopEntry());
 }
 
+/**
+ * V8 can zero-copy mmap a JS bundle as an external one-byte string only when
+ * every byte is 7-bit ASCII. Any byte >= 0x80 forces a two-byte copy into V8
+ * old space (~2x bundle size in dirty heap).
+ */
+export function verifyAsciiBundle(bundlePath) {
+  assert.ok(existsSync(bundlePath), `Missing GPUI JS bundle: ${bundlePath}`);
+  const buffer = readFileSync(bundlePath);
+  for (let offset = 0; offset < buffer.length; offset++) {
+    const byte = buffer[offset];
+    if (byte >= 0x80) {
+      const start = Math.max(0, offset - 32);
+      const end = Math.min(buffer.length, offset + 32);
+      const snippet = buffer
+        .subarray(start, end)
+        .toString("utf8")
+        .replace(/[\r\n\t]/g, " ");
+      assert.fail(
+        `GPUI JS bundle must be pure ASCII for zero-copy V8 mmap; found byte 0x${byte.toString(16).toUpperCase()} at offset ${offset} in ${bundlePath}: ${JSON.stringify(snippet)}`,
+      );
+    }
+  }
+  return buffer.length;
+}
+
 export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = root) {
   const assetsDir = path.join(repoRoot, "packages/desktop/assets");
   const desktopEntryPath = path.join(extractedDir, "share/applications", LINUX_DESKTOP_ENTRY_NAME);
@@ -122,7 +148,7 @@ export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = ro
   }
 }
 
-export async function resolveConfiguredAppIcon(projectRoot = project, platform = process.platform) {
+async function loadGpuiDesktopConfig(projectRoot, platform) {
   const cliConfigPath = path.join(
     projectRoot,
     "node_modules/@react-native-gpui/cli/src/desktop-config.js",
@@ -133,7 +159,11 @@ export async function resolveConfiguredAppIcon(projectRoot = project, platform =
     );
   }
   const { loadDesktopConfig } = await import(pathToFileURL(cliConfigPath).href);
-  const { icon } = loadDesktopConfig(projectRoot, platform);
+  return loadDesktopConfig(projectRoot, platform);
+}
+
+export async function resolveConfiguredAppIcon(projectRoot = project, platform = process.platform) {
+  const { icon } = await loadGpuiDesktopConfig(projectRoot, platform);
   if (!icon) {
     throw new Error(`desktop.json does not configure an icon for ${platform}`);
   }
@@ -142,6 +172,50 @@ export async function resolveConfiguredAppIcon(projectRoot = project, platform =
     throw new Error(`desktop.json names an icon that does not exist: ${resolved}`);
   }
   return resolved;
+}
+
+function adhocResignMacosApp(resolvedApp) {
+  execFileSync(
+    "codesign",
+    [
+      "--force",
+      "--sign",
+      "-",
+      "--options",
+      "runtime",
+      "--entitlements",
+      path.join(project, "desktop/entitlements.mac.adhoc.plist"),
+      resolvedApp,
+    ],
+    { stdio: "inherit" },
+  );
+}
+
+// The CLI parses `bundle.macos.infoPlist` from desktop.json but does not forward it to the
+// packager (@react-native-gpui/cli 0.87.0-alpha.5), so the keys never reach the bundle. Merge them
+// here, before the app is signed. Delete this once the CLI applies `infoPlist` itself.
+export async function applyMacosInfoPlist(
+  appPath,
+  { adhocResign = false, projectRoot = project } = {},
+) {
+  if (process.platform !== "darwin") {
+    throw new Error("gpui apply-macos-info-plist only runs on macOS");
+  }
+  const resolvedApp = path.resolve(appPath);
+  const plistPath = path.join(resolvedApp, "Contents", "Info.plist");
+  if (!existsSync(plistPath)) {
+    throw new Error(`Missing Info.plist in bundle: ${plistPath}`);
+  }
+  const { bundle } = await loadGpuiDesktopConfig(projectRoot, "darwin");
+  for (const [key, value] of Object.entries(bundle.macos.infoPlist)) {
+    if (typeof value !== "string") {
+      throw new Error(`desktop.json bundle.macos.infoPlist.${key} must be a string`);
+    }
+    execFileSync("plutil", ["-replace", key, "-string", value, plistPath], { stdio: "inherit" });
+  }
+  if (adhocResign) {
+    adhocResignMacosApp(resolvedApp);
+  }
 }
 
 function parseActoolMajorVersion(output) {
@@ -384,20 +458,7 @@ function applyMacosAssetCatalogIcon(appPath, { adhocResign = false } = {}) {
     });
 
     if (adhocResign) {
-      execFileSync(
-        "codesign",
-        [
-          "--force",
-          "--sign",
-          "-",
-          "--options",
-          "runtime",
-          "--entitlements",
-          path.join(project, "desktop/entitlements.mac.adhoc.plist"),
-          resolvedApp,
-        ],
-        { stdio: "inherit" },
-      );
+      adhocResignMacosApp(resolvedApp);
     }
     process.stdout.write(`Compiled Liquid Glass Assets.car into ${resolvedApp}\n`);
     return true;
@@ -565,6 +626,9 @@ function bundleApp(artifacts, sourceBundle, extra) {
     if (!sources.some((source) => source.endsWith(route)))
       throw new Error(`GPUI bundle is missing Paseo route: ${route}`);
   }
+  if (isProductionBundle(extra)) {
+    verifyAsciiBundle(sourceBundle);
+  }
   compileBundle(artifacts, sourceBundle, extra);
 }
 
@@ -614,6 +678,7 @@ function verifyExtractedLinuxArchive(archivePath, verifyRoot, packageName, binar
       throw new Error(`Extracted Linux package missing required file: ${required}`);
     }
   }
+  verifyAsciiBundle(path.join(extracted, "lib", binaryName, "index.bundle"));
   verifyLinuxDesktopAssets(extracted, binaryName);
 
   // Verify symlinked PATH invocation (e.g. ~/.local/bin/paseo-gpui -> <extracted>/paseo-gpui).
@@ -765,6 +830,11 @@ async function main() {
     const appPath = extra.find((arg) => !arg.startsWith("-"));
     if (!appPath) throw new Error("apply-macos-icon requires an .app bundle path");
     applyMacosAssetCatalogIcon(appPath, { adhocResign });
+  } else if (action === "apply-macos-info-plist") {
+    const adhocResign = extra.includes("--adhoc-resign");
+    const appPath = extra.find((arg) => !arg.startsWith("-"));
+    if (!appPath) throw new Error("apply-macos-info-plist requires an .app bundle path");
+    await applyMacosInfoPlist(appPath, { adhocResign });
   } else if (action === "package-macos-dmg") {
     const [appPath, outDir] = extra;
     if (!appPath || !outDir) {

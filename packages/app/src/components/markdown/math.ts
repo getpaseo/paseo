@@ -382,7 +382,8 @@ function failsLeadingNumberCurrencyGuard(body: string, isPartial: boolean): bool
   ) {
     k++;
   }
-  if (k === body.length) return !isPartial;
+  // A closed `$<number>$` is never currency notation; `$3$4` is caught by the alnum-after-close check.
+  if (k === body.length) return false;
   const ch = body[k];
   if (ch === " " || ch === "\t") {
     let afterSpace = k;

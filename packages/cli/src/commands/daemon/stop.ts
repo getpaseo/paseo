@@ -19,13 +19,14 @@ export function daemonStopCommand(): Command {
       "Leave terminals running; the next daemon started for this home takes them back",
     )
     .option("--kill-timeout <seconds>", "Forced exit deadline (default: 3)")
+    .allowExcessArguments(false)
     .action(withOutput(runStopCommand));
 }
 
 // The daemon connection stop needs; stop.test.ts passes an in-memory adapter.
 export type StopDaemonConnection = Pick<
   DaemonClient,
-  "getLastServerInfoMessage" | "shutdownServer" | "close"
+  "hostFeatures" | "getLastServerInfoMessage" | "shutdownServer" | "close"
 >;
 
 export interface StopCommandDeps {

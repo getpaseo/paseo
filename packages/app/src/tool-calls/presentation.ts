@@ -12,7 +12,7 @@ import {
 type ToolCallStatus = "executing" | "running" | "completed" | "failed" | "canceled";
 export type ToolCallPresentationIcon = ComponentType<{ size?: number; color?: string }>;
 
-interface BuildToolCallPresentationInput {
+export interface BuildToolCallPresentationInput {
   toolName: string;
   mcp?: McpToolIdentity;
   status: ToolCallStatus;

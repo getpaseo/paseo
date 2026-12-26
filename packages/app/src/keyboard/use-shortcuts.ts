@@ -11,7 +11,7 @@ import { hasActiveOverlay } from "./internal/overlay-dispatch";
 import type { KeybindingDispatchResult, RegistryChordState } from "./internal/keybinding-registry";
 import { useKeybindingRegistry, useKeybindings } from "./internal/react";
 import { useEffect, useMemo, useRef } from "react";
-import { usePathname } from "expo-router";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { shouldPublishBrowserShortcutPolicy } from "@/keyboard/internal/sources/electron-browser";
 import { getShortcutOs } from "@/utils/shortcut-platform";
@@ -43,7 +43,7 @@ export function useKeyboardShortcuts(options: KeyboardShortcutsOptions) {
   const keybindings = useKeybindingRegistry();
   const scopes = useActionScopeStore();
   const bindings = useKeybindings();
-  const pathname = usePathname();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const resetModifiers = useKeyboardShortcutsStore((s) => s.resetModifiers);
   const isMac = getShortcutOs() === "mac";
   const lastInputWasBrowserRef = useRef(false);
@@ -95,7 +95,7 @@ export function useKeyboardShortcuts(options: KeyboardShortcutsOptions) {
   const beforeResolve = useStableEvent((input: KeyboardSourceInput) => {
     const event = input.event;
     const key = event.key ?? "";
-    if (key === "Escape" && pathname.startsWith("/settings") && !isMobile && hasActiveOverlay()) {
+    if (key === "Escape" && getRouteLocation().isSettingsRoute && !isMobile && hasActiveOverlay()) {
       return false;
     }
     if (key === badgeModifierKey && !event.shiftKey) {

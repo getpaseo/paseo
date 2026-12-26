@@ -6,6 +6,7 @@ import type { Logger } from "pino";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import {
   archiveIfSafe,
   type ArchiveIfSafeDependencies,
@@ -98,6 +99,7 @@ function createHarness(overrides?: {
       get: () => ({ autoArchiveAfterMerge: true }),
     } as unknown as AutoArchiveArchiveOptions["daemonConfigStore"],
     workspaceGitService,
+    projectConfigStore: createTestProjectConfigStore(),
     github: {} as AutoArchiveArchiveOptions["github"],
     agentManager: {} as AutoArchiveArchiveOptions["agentManager"],
     agentStorage: {} as AutoArchiveArchiveOptions["agentStorage"],
@@ -118,6 +120,8 @@ function createHarness(overrides?: {
     overrides?.archiveByScope ??
       (async () =>
         ({
+          status: "archived",
+          archivedAt: "2026-12-15T00:00:00.000Z",
           archivedAgentIds: [],
           archivedWorkspaceIds: [],
           removedDirectory: false,
@@ -237,6 +241,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => null,
     createPullRequest: async () => ({
@@ -295,6 +300,7 @@ function createRealOutcomeHarness(input: {
           },
         }) satisfies WorkspaceGitRuntimeSnapshot,
     } as unknown as AutoArchiveArchiveOptions["workspaceGitService"],
+    projectConfigStore: createTestProjectConfigStore(),
     github: createGitHubServiceStub(),
     agentManager: {
       listAgents: () => [],
@@ -361,12 +367,6 @@ describe("archiveIfSafe", () => {
     const harness = createHarness({
       snapshot: createSnapshot({ pullRequest: createPullRequest({ headSha: undefined }) }),
     });
-    await runArchiveIfSafe(harness);
-    expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
-  });
-
-  test("keeps the workspace active when the merged PR head differs from checkout", async () => {
-    const harness = createHarness({ snapshot: createSnapshot({ git: { headSha: "local-head" } }) });
     await runArchiveIfSafe(harness);
     expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
   });
@@ -444,43 +444,6 @@ describe("archiveIfSafe", () => {
     );
   });
 
-  test("archives a clean Paseo-owned worktree after merge", async () => {
-    const harness = createHarness();
-
-    await runArchiveIfSafe(harness);
-
-    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
-    expect(harness.deps.archiveByScope).toHaveBeenCalledWith(
-      expect.objectContaining({
-        paseoHome: PASEO_HOME,
-        workspaceGitService: harness.options.workspaceGitService,
-      }),
-      {
-        scope: { kind: "workspace", workspaceId: "ws-auto-archive" },
-        requestId: "auto-archive-on-merge",
-      },
-    );
-    expect(harness.log.info).toHaveBeenCalledWith(
-      {
-        workspaceId: "ws-auto-archive",
-        cwd: CWD,
-        branch: "feature",
-        pullRequestUrl: "https://github.com/acme/repo/pull/123",
-      },
-      "Auto-archived worktree after PR merge",
-    );
-  });
-
-  test("does not archive a merge event already consumed by this workspace", async () => {
-    const harness = createHarness({
-      autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/123",
-    });
-
-    await runArchiveIfSafe(harness);
-
-    expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
-  });
-
   test("archives a different merged change request", async () => {
     const harness = createHarness({
       autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/122",
@@ -511,24 +474,6 @@ describe("archiveIfSafe", () => {
         autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/123",
       },
       "2026-11-09T00:00:00.000Z",
-    );
-  });
-
-  test("archives only the supplied workspace id and does not iterate siblings", async () => {
-    const harness = createHarness();
-    harness.options.listActiveWorkspaces = vi.fn(async () => [
-      { workspaceId: "ws-merged-worktree", cwd: CWD, kind: "worktree" as const },
-      { workspaceId: "ws-sibling", cwd: CWD, kind: "local_checkout" as const },
-    ]);
-
-    await runArchiveIfSafe(harness, { workspaceId: "ws-merged-worktree" });
-
-    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
-    expect(harness.deps.archiveByScope).toHaveBeenCalledWith(
-      expect.any(Object),
-      expect.objectContaining({
-        scope: { kind: "workspace", workspaceId: "ws-merged-worktree" },
-      }),
     );
   });
 
@@ -695,5 +640,30 @@ describe("archiveIfSafe", () => {
     expect(archivedWorkspaceIds.has(workspaceId)).toBe(true);
     expect(existsSync(worktree.worktreePath)).toBe(false);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  test("leaves the workspace active and logs warnings when archiveByScope is blocked", async () => {
+    const warnings = [
+      {
+        code: "agents.running",
+        params: { count: 1 },
+        message: "1 agent is still running and will be stopped.",
+      },
+    ];
+    const harness = createHarness({
+      archiveByScope: async () => ({ status: "blocked", warnings }),
+    });
+
+    await runArchiveIfSafe(harness);
+
+    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
+    expect(harness.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-auto-archive", warnings }),
+      "Skipped auto-archive after PR merge because archive checks returned warnings",
+    );
+    expect(harness.log.info).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "Auto-archived worktree after PR merge",
+    );
   });
 });

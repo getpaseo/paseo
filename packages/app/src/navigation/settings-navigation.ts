@@ -62,12 +62,11 @@ export function openSettingsFromSidebar(
 }
 
 export type SettingsView =
-  | { kind: "plugin"; serverId: string; pluginId: string; screenId?: string }
-  | { kind: "pluginListing"; serverId: string; listingId: string }
   | { kind: "root" }
   | { kind: "section"; section: SettingsSectionSlug }
   | { kind: "clientHost"; serverId: string }
-  | { kind: "host"; serverId: string; section: HostSectionSlug }
+  /** Plugins has its own screen outside Settings. */
+  | { kind: "host"; serverId: string; section: Exclude<HostSectionSlug, "plugins"> }
   | { kind: "project"; serverId: string; projectId: string }
   | { kind: "provider"; serverId: string; providerId: string };
 
@@ -79,12 +78,51 @@ export function openClientHostSettings(serverId: string): void {
   router.push(buildClientHostSettingsRoute(serverId));
 }
 
-export function openProjectSettings(serverId: string, projectId: string): void {
-  router.push(buildProjectSettingsRoute(serverId, projectId));
+export interface SettingsItemOptions {
+  /**
+   * For switching items while the list is beside the page: the switch takes the current history
+   * step, so Back still returns to where the user was before the first one.
+   */
+  replacesOpenItem?: boolean;
 }
 
-export function openProviderSettings(serverId: string, providerId: string): void {
-  router.push(buildProviderSettingsRoute(serverId, providerId));
+/** `params` are the route's own, for changing the item without adding a history step. */
+function openSettingsItem(
+  route: Href,
+  params: Record<string, string>,
+  { replacesOpenItem = false }: SettingsItemOptions,
+): void {
+  if (replacesOpenItem) {
+    router.setParams(params);
+    return;
+  }
+  router.push(route);
+}
+
+export function openProjectSettings(
+  serverId: string,
+  projectId: string,
+  options: SettingsItemOptions = {},
+): void {
+  openSettingsItem(buildProjectSettingsRoute(serverId, projectId), { projectId }, options);
+}
+
+export function openProviderSettings(
+  serverId: string,
+  providerId: string,
+  options: SettingsItemOptions = {},
+): void {
+  openSettingsItem(buildProviderSettingsRoute(serverId, providerId), { providerId }, options);
+}
+
+/** Leaves a settings page about a removed host for the list of hosts. */
+export function leaveRemovedHostSettings({ isCompact }: { isCompact: boolean }): void {
+  const target = buildSettingsSectionRoute("hosts");
+  if (isCompact) {
+    router.dismissTo(target);
+  } else {
+    router.replace(target);
+  }
 }
 
 export interface ReturnFromSettingsDeps {
@@ -111,9 +149,6 @@ function resolveSettingsParentRoute(view: Exclude<SettingsView, { kind: "root" }
   switch (view.kind) {
     case "clientHost":
       return buildSettingsSectionRoute("hosts");
-    case "plugin":
-    case "pluginListing":
-      return buildSettingsHostSectionRoute(view.serverId, "plugins");
     case "project":
       return buildProjectsSettingsRoute(view.serverId);
     case "provider":
@@ -136,7 +171,7 @@ export function returnFromSettings(
       return;
     }
     if (!resolved.navigateToLastWorkspace()) {
-      // Detail pages such as a plugin's page are pushed onto Settings; replacing only the top
+      // Detail pages such as a provider's page are pushed onto Settings; replacing only the top
       // entry would leave the rest of Settings mounted underneath.
       if (resolved.canDismiss()) resolved.dismissAll();
       resolved.replace(buildNewWorkspaceRoute());

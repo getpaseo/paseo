@@ -1,18 +1,20 @@
 import { describe, expect, it } from "vitest";
+import { PREVIEW_STORAGE_SHIM } from "@/file-panels/html-preview-storage";
 import { buildHtmlFrameDocument } from "./document";
 
 const build = (html: string, platform: "ios" | "android" | "web" = "web", csp?: object) =>
   buildHtmlFrameDocument({ html, platform, csp });
 
 describe("buildHtmlFrameDocument", () => {
-  it("puts doctype, then the policy, then viewport, style and bootstrap, then the page", () => {
+  it("puts doctype, then the policy, then the storage stand-in, then viewport, style and bootstrap, then the page", () => {
     const { document } = build("<h1>hi</h1>");
     const order = [
       "<!doctype html>",
       '<meta http-equiv="Content-Security-Policy"',
+      PREVIEW_STORAGE_SHIM,
       '<meta name="viewport"',
       "<style>html{-webkit-text-size-adjust:100%}</style>",
-      "<script>",
+      "var PLATFORM",
       "<h1>hi</h1>",
     ].map((part) => document.indexOf(part));
     expect(order.every((index) => index >= 0)).toBe(true);

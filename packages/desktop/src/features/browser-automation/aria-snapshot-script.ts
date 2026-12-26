@@ -180,6 +180,7 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
 
   function stateAttributes(element, role) {
     const attrs = [];
+    if (element.matches('input[type=file]')) attrs.push('type=file');
     if (role === 'heading') {
       const tag = element.tagName.toLowerCase();
       const level = /^h[1-6]$/.test(tag) ? Number(tag.slice(1)) : Number(element.getAttribute('aria-level') || 0);
@@ -239,6 +240,20 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
     return capped;
   }
 
+  function assignRef(element, node) {
+    if (refCount >= MAX_REFS) {
+      truncated = true;
+      return;
+    }
+    const ref = '@e' + (++refCount);
+    runtime.refs.set(ref, element);
+    node.ref = ref;
+    node.fingerprint = fingerprintFor(element, node.role, node.name);
+  }
+
+  // Upload can target file inputs even when the visible tree skips their entire subtree.
+  const fileInputs = new Set(document.querySelectorAll('input[type=file]:enabled'));
+
   function visitNode(domNode, depth) {
     if (!countNode(depth)) return null;
     if (domNode.nodeType === Node.TEXT_NODE) {
@@ -270,16 +285,8 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
     if (!role && children.length === 0) return null;
     const snapshotNode = role ? elementNode(domNode, role, name) : { kind: 'group', children: [] };
     snapshotNode.children = children;
-    if (role && isActionable(domNode, role) && refCount < MAX_REFS) {
-      const ref = '@e' + (refCount + 1);
-      const fingerprint = fingerprintFor(domNode, role, name);
-      refCount += 1;
-      runtime.refs.set(ref, domNode);
-      snapshotNode.ref = ref;
-      snapshotNode.fingerprint = fingerprint;
-    } else if (role && isActionable(domNode, role)) {
-      truncated = true;
-    }
+    fileInputs.delete(domNode);
+    if (role && isActionable(domNode, role)) assignRef(domNode, snapshotNode);
     return snapshotNode;
   }
 
@@ -295,6 +302,16 @@ export const ARIA_SNAPSHOT_SCRIPT = String.raw`(() => {
     const childSnapshot = visitNode(child, 1);
     if (childSnapshot) root.children.push(childSnapshot);
     if (truncated) break;
+  }
+
+  for (const input of fileInputs) {
+    if (truncated || !countNode(1)) break;
+    if (inheritedDisabled(input)) continue;
+    const role = roleFor(input);
+    const node = elementNode(input, role, nameFor(input, role));
+    node.attributes.push('hidden');
+    assignRef(input, node);
+    root.children.push(node);
   }
 
   return JSON.stringify({

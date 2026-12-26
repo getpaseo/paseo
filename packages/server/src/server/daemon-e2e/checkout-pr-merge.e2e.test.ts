@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { execSync } from "child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { existsSync, writeFileSync } from "fs";
 import path from "path";
 import { z } from "zod";
+
+import { createGitFixture } from "../../test-utils/git-fixture.js";
 
 import {
   createDaemonTestContext,
@@ -23,10 +24,6 @@ type GhPrView = z.infer<typeof GhPrViewSchema>;
 
 const CODEX_TEST_MODEL = "gpt-5.4-mini";
 const CODEX_TEST_THINKING_OPTION_ID = "low";
-
-function tmpCwd(prefix: string): string {
-  return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
-}
 
 function hasGitHubCliAuth(): boolean {
   try {
@@ -57,24 +54,6 @@ function hasGitHubCliDeleteRepoScope(): boolean {
 
 const hasRequiredGitHubCliAuth = hasGitHubCliAuth() && hasGitHubCliDeleteRepoScope();
 const testWithGitHubCliAuth = hasRequiredGitHubCliAuth ? test : test.skip;
-
-function initGitRepo(repoDir: string): void {
-  execSync("git init -b main", { cwd: repoDir, stdio: "pipe" });
-  execSync("git config user.email 'paseo-test@example.com'", {
-    cwd: repoDir,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Paseo Test'", {
-    cwd: repoDir,
-    stdio: "pipe",
-  });
-  writeFileSync(path.join(repoDir, "README.md"), "init\n");
-  execSync("git add README.md", { cwd: repoDir, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd: repoDir,
-    stdio: "pipe",
-  });
-}
 
 function getGhLogin(): string {
   return execSync("gh api user --jq .login", { stdio: "pipe" }).toString().trim();
@@ -183,15 +162,14 @@ describe("daemon checkout PR merge loop", () => {
   testWithGitHubCliAuth(
     "squash-merges a GitHub PR via checkout RPCs",
     async () => {
-      const repoDir = tmpCwd("checkout-pr-merge-");
+      const fixture = await createGitFixture();
+      const repoDir = fixture.dir;
       let repoFullName: string | null = null;
       let agentId: string | null = null;
       let worktreePath: string | null = null;
 
       let repoCleanupError: unknown;
       try {
-        initGitRepo(repoDir);
-
         const owner = getGhLogin();
         const repoName = createTempGithubRepoName("checkout-pr-merge");
         repoFullName = `${owner}/${repoName}`;
@@ -307,7 +285,6 @@ describe("daemon checkout PR merge loop", () => {
         } catch (error) {
           repoCleanupError = error;
         }
-        rmSync(repoDir, { recursive: true, force: true });
       }
       if (repoCleanupError) {
         throw repoCleanupError;

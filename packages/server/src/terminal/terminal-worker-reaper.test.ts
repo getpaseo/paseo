@@ -11,11 +11,11 @@ import {
   createTerminalWorkerProcessInspector,
   type TerminalWorkerProcessInspector,
 } from "./terminal-worker-processes.js";
+import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import {
   readUnconfirmedTerminalCleanup,
   reapTerminalWorkers,
   retryUnconfirmedTerminalCleanup,
-  TerminalCleanupNotConfirmedError,
 } from "./terminal-worker-reaper.js";
 import {
   readTerminalWorkerRecord,

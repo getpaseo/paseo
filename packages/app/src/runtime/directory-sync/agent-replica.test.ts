@@ -5,6 +5,7 @@ import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
   useSessionStore,
+  type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
@@ -58,7 +59,104 @@ function entry(agent: AgentSnapshotPayload): FetchAgentsEntry {
   };
 }
 
+class CountingWorkspaces extends Map<string, WorkspaceDescriptor> {
+  reads = 0;
+
+  override *entries(): MapIterator<[string, WorkspaceDescriptor]> {
+    for (const row of super.entries()) {
+      this.reads++;
+      yield row;
+    }
+  }
+
+  override [Symbol.iterator]() {
+    return this.entries();
+  }
+
+  override *values(): MapIterator<WorkspaceDescriptor> {
+    for (const [, workspace] of this) yield workspace;
+  }
+
+  override *keys(): MapIterator<string> {
+    for (const [id] of this) yield id;
+  }
+
+  override forEach(
+    callback: (value: WorkspaceDescriptor, key: string, map: this) => void,
+    thisArg?: unknown,
+  ) {
+    for (const [id, workspace] of this) callback.call(thisArg, workspace, id, this);
+  }
+}
+
+function seedCountingWorkspaces(serverId: string): CountingWorkspaces {
+  const workspaces = new CountingWorkspaces();
+  for (const id of ["matching", "later"]) {
+    workspaces.set(id, {
+      id,
+      name: id,
+      workspaceDirectory: "/repo",
+      workspaceKind: "worktree",
+      projectId: "project",
+      projectDisplayName: "project",
+      projectRootPath: "/repo",
+      projectKind: "git",
+      createdAt: null,
+      lastUserMessageAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+  }
+  // setWorkspaces copies entries into a plain Map, so seed the counting fixture directly.
+  useSessionStore.setState(({ sessions }) => ({
+    sessions: { ...sessions, [serverId]: { ...sessions[serverId]!, workspaces } },
+  }));
+  return workspaces;
+}
+
 describe("AgentDirectoryReplica", () => {
+  it.each([
+    { scenario: "explicit ID", modern: false, explicit: "given", expected: "given", reads: 0 },
+    { scenario: "known ID", modern: false, previous: "known", expected: "known", reads: 0 },
+    { scenario: "modern daemon", modern: true, expected: undefined, reads: 0 },
+    { scenario: "legacy first match", modern: false, expected: "matching", reads: 1 },
+  ])(
+    "reads $reads workspace entries for $scenario",
+    ({ scenario, modern, explicit, previous, expected, reads }) => {
+      const serverId = `agent-replica-workspace-fallback-${scenario}`;
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, null);
+      try {
+        store.updateSessionServerInfo(serverId, {
+          serverId,
+          hostname: null,
+          version: "test",
+          features: { workspaceMultiplicity: modern },
+        });
+        const workspaces = seedCountingWorkspaces(serverId);
+        const replica = new AgentDirectoryReplica(serverId, () => undefined);
+        if (previous) {
+          replica.applyDelta({
+            kind: "upsert",
+            ...entry({ ...payload("Initial"), workspaceId: previous }),
+          });
+          workspaces.reads = 0;
+        }
+        replica.applyDelta({
+          kind: "upsert",
+          ...entry({ ...payload("Update"), workspaceId: explicit }),
+        });
+        expect(workspaces.reads).toBe(reads);
+        expect(replica.snapshot().get("agent")?.workspaceId).toBe(expected);
+      } finally {
+        store.clearSession(serverId);
+      }
+    },
+  );
+
   it.each(["delta", "snapshot"] as const)(
     "preserves history and unsent drafts when the active directory removes an agent by %s",
     (removal) => {
@@ -501,6 +599,79 @@ describe("AgentDirectoryReplica", () => {
       expect(agent?.labels).toBe(before?.labels);
       expect(agent?.projectPlacement).toBe(before?.projectPlacement);
     }
+    store.clearSession(serverId);
+  });
+
+  it("projects effective overlays over observed state without flashing Archived or persisting overlays", () => {
+    const serverId = "agent-replica-observed-effective";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const commits: DirectoryReplicaMutation[][] = [];
+    const observedChanges: string[][] = [];
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      (mutations) => commits.push([...mutations]),
+      (agentIds) => observedChanges.push([...agentIds]),
+    );
+    replica.commitSnapshot([entry(payload("agent"))], []);
+    const activeSnapshot = replica.snapshot().get("agent")!;
+    commits.length = 0;
+    observedChanges.length = 0;
+
+    // 1. Apply optimistic "archived" overlay: effective becomes archived, observed stays active, 0 persists.
+    const optimisticDate = new Date("2026-10-01T00:00:00.000Z");
+    replica.setArchiveOverlay("agent", {
+      desired: "archived",
+      archivedAt: optimisticDate,
+      optimisticProjection: true,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toEqual(optimisticDate);
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(commits).toEqual([]);
+
+    // Stale live active upsert only updates observed; effective stays archived.
+    replica.applyDelta({
+      kind: "upsert",
+      agent: { ...payload("stale active"), updatedAt: "2026-07-17T00:02:00.000Z" },
+      project: entry(payload("agent")).project,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toEqual(optimisticDate);
+    expect(store.getSession(serverId)?.agents.get("agent")?.title).toBe("stale active");
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(observedChanges).toContainEqual(["agent"]);
+
+    // 2. Toggle to optimistic "active" overlay (reopen) with fallbackAgent; stale remove or archived upsert cannot collapse/flash.
+    replica.setArchiveOverlay("agent", {
+      desired: "active",
+      fallbackAgent: activeSnapshot,
+      optimisticProjection: true,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+
+    // Daemon emits archived upsert then remove while reopen is in flight.
+    replica.applyDelta({
+      kind: "upsert",
+      agent: {
+        ...payload("archived on daemon"),
+        archivedAt: "2026-10-01T00:00:01.000Z",
+        updatedAt: "2026-07-17T00:03:00.000Z",
+      },
+      project: entry(payload("agent")).project,
+    });
+    replica.applyDelta({ kind: "remove", agentId: "agent" });
+    replica.commitSnapshot([], []);
+
+    // Effective remains active in session.agents (zero Archived flash, zero tab collapse), while observed is absent.
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+    expect(store.getSession(serverId)?.agentDetails.has("agent")).toBe(false);
+    expect(replica.snapshot().has("agent")).toBe(false);
+    expect(replica.getObservedArchiveState("agent")).toBe("archived");
+
+    // Once confirmed active and overlay clears, observed and effective both hold the active agent.
+    replica.commitObservedActive("agent", activeSnapshot);
+    replica.setArchiveOverlay("agent", null);
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
     store.clearSession(serverId);
   });
 });

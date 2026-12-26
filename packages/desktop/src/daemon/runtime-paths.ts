@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { sourceLoaderExecArgv } from "@getpaseo/server/source-loader";
 import { app } from "electron";
 import {
   createNodeEntrypointInvocation as createSharedNodeEntrypointInvocation,
@@ -65,13 +66,11 @@ export function resolveDaemonRunnerEntrypoint(): NodeEntrypointSpec {
     };
   }
 
-  return {
-    entryPath: assertPathExists({
-      label: "Daemon runner source",
-      filePath: path.join(serverPackage.root, "scripts", "supervisor-entrypoint.ts"),
-    }),
-    execArgv: ["--import", "tsx"],
-  };
+  const sourceRunner = assertPathExists({
+    label: "Daemon runner source",
+    filePath: path.join(serverPackage.root, "scripts", "supervisor-entrypoint.ts"),
+  });
+  return { entryPath: sourceRunner, execArgv: sourceLoaderExecArgv(sourceRunner) };
 }
 
 export function resolveNodeExecPath(): string {

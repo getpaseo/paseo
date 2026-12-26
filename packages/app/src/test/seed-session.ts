@@ -1,3 +1,4 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
@@ -78,4 +79,14 @@ export function seedRuntimeWorkspaces(
     if (project) runtime.acceptProjectSnapshot(serverId, project);
   }
   runtime.acceptWorkspaceSnapshots(serverId, [...workspaces.values()]);
+}
+
+export async function seedSessionHostClient(serverId: string, client: DaemonClient): Promise<void> {
+  const runtime = getHostRuntimeStore();
+  await runtime.upsertDirectConnection({
+    serverId,
+    endpoint: "127.0.0.1:6767",
+    existingClient: client,
+  });
+  useSessionStore.getState().updateSessionClient(serverId, client);
 }

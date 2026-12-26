@@ -15,7 +15,7 @@ import { AccessSection } from "./access-section";
 import { ConnectAppSheet } from "./connect-app-sheet";
 import { mcpServerModelFor, useMcpServer } from "./host";
 import type { McpServerModel } from "./model";
-import { NetworkSection, ServerSection } from "./server-section";
+import { ServerSection, UrlsSection } from "./server-section";
 
 /** Settings → MCP Server for one host. */
 export function McpServerSettings({
@@ -59,7 +59,7 @@ export function McpServerSettings({
   return (
     <View>
       <ServerSection model={resolvedModel} status={status} />
-      <NetworkSection serverId={serverId} model={resolvedModel} status={status} />
+      <UrlsSection serverId={serverId} model={resolvedModel} status={status} />
       <AccessSection
         model={resolvedModel}
         status={status}
@@ -92,8 +92,8 @@ function SetupGuidesSection({
           <SettingsRow hint={t("mcpServer.guides.none")} />
         ) : (
           <SettingsDetailRow
-            label={t("mcpServer.urls.connect")}
-            hint={t("mcpServer.urls.connectHint")}
+            label={t("mcpServer.guides.connect")}
+            hint={t("mcpServer.guides.connectHint")}
             onPress={openConnect}
             testID="mcp-server-connect-app"
           />

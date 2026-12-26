@@ -1,3 +1,4 @@
+import { sha256Hex } from "./sha256";
 import { createPluginClientBundleStore } from "./store";
 
 const DATABASE_NAME = "paseo-plugin-client-bundles";
@@ -52,11 +53,6 @@ export function createHostPluginClientBundleStore(serverId: string) {
         await run("readwrite", (store) => store.delete(`${prefix}${name}`));
       },
     },
-    async (contents) => {
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(contents));
-      return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
-        "",
-      );
-    },
+    sha256Hex,
   );
 }

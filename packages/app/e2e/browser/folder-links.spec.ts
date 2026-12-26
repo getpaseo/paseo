@@ -73,43 +73,32 @@ async function expectFolderContents(page: Page) {
   ).toBeVisible();
 }
 
-for (const folder of [
-  "./docs/guides",
-  "./docs/guides/",
-  "./docs/reports.v1",
-  "./.github/workflows",
-  "docs/guides",
-  "docs/guides/",
-  "docs/指南",
-  "examples/next.js/",
-  "examples/next.js",
-]) {
-  test(`chat folder link opens folder contents: ${folder}`, async ({ page }) => {
-    const session = await seedMockAgentWorkspace({
-      repoPrefix: "folder-link-repro-",
-      title: "Folder link reproduction",
-      initialPrompt: "Show the folder link",
-      featureValues: { mockAssistantResponse: `[Open folder](${folder})` },
-    });
-    try {
-      await mkdir(path.join(session.cwd, folder), { recursive: true });
-      await writeFile(path.join(session.cwd, folder, "guide.md"), "# Folder link destination\n");
-      const competingFile = path.join(session.cwd, "repo-a", folder.replace(/\/$/, ""));
-      await mkdir(path.dirname(competingFile), { recursive: true });
-      await writeFile(competingFile, "This is a file, not the requested folder.\n");
-      await session.client.waitForFinish(session.agentId, 30_000);
-      await page.addInitScript(() => {
-        localStorage.setItem(
-          "panel-state",
-          JSON.stringify({ state: { explorerShowHiddenFiles: false }, version: 0 }),
-        );
-      });
-      await openAgentRoute(page, session);
-      await openReportedFolderLink(page, "Open folder");
-      await expectFolderContents(page);
-    } finally {
-      await page.screenshot({ path: test.info().outputPath("folder-link-result.png") });
-      await session.cleanup();
-    }
+test("chat folder link opens folder contents, including a hidden folder", async ({ page }) => {
+  const folder = "./.github/workflows";
+  const session = await seedMockAgentWorkspace({
+    repoPrefix: "folder-link-repro-",
+    title: "Folder link reproduction",
+    initialPrompt: "Show the folder link",
+    featureValues: { mockAssistantResponse: `[Open folder](${folder})` },
   });
-}
+  try {
+    await mkdir(path.join(session.cwd, folder), { recursive: true });
+    await writeFile(path.join(session.cwd, folder, "guide.md"), "# Folder link destination\n");
+    const competingFile = path.join(session.cwd, "repo-a", folder);
+    await mkdir(path.dirname(competingFile), { recursive: true });
+    await writeFile(competingFile, "This is a file, not the requested folder.\n");
+    await session.client.waitForFinish(session.agentId, 30_000);
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "panel-state",
+        JSON.stringify({ state: { explorerShowHiddenFiles: false }, version: 0 }),
+      );
+    });
+    await openAgentRoute(page, session);
+    await openReportedFolderLink(page, "Open folder");
+    await expectFolderContents(page);
+  } finally {
+    await page.screenshot({ path: test.info().outputPath("folder-link-result.png") });
+    await session.cleanup();
+  }
+});

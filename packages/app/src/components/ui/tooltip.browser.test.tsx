@@ -187,3 +187,32 @@ it("positions content that mounts after the tooltip opened against the trigger's
   await expect.element(tooltip).toBeVisible();
   await expect.poll(gap).toBeCloseTo(offset, 0);
 });
+
+function renderTooltip(enabled: boolean, recordChange: (open: boolean) => void) {
+  act(() => {
+    root.render(
+      <Tooltip enabledOnDesktop={enabled} onOpenChange={recordChange}>
+        <TooltipTrigger accessibilityRole="button">
+          <Text>Send</Text>
+        </TooltipTrigger>
+        <TooltipContent>
+          <Text>Send message</Text>
+        </TooltipContent>
+      </Tooltip>,
+    );
+  });
+}
+
+it("keeps a tooltip closed after disabling and re-enabling it under the pointer", async () => {
+  const changes: boolean[] = [];
+  const recordChange = (open: boolean) => changes.push(open);
+  renderTooltip(true, recordChange);
+  await page.getByRole("button", { name: "Send" }).hover();
+  const tooltip = page.getByRole("tooltip");
+  await expect.element(tooltip).toBeVisible();
+  renderTooltip(false, recordChange);
+  expect(changes.at(-1)).toBe(false);
+  await expect.element(tooltip).not.toBeInTheDocument();
+  renderTooltip(true, recordChange);
+  await expect.element(tooltip).not.toBeInTheDocument();
+});

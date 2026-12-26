@@ -1,9 +1,20 @@
+import { opensSupportingViewsInWorkspace } from "@/constants/presentation";
+
+export function supportingViewsBelongInExplorer(input: {
+  isCompact: boolean;
+  opensSupportingViewsInWorkspace?: boolean;
+}): boolean {
+  return (
+    input.isCompact || !(input.opensSupportingViewsInWorkspace ?? opensSupportingViewsInWorkspace)
+  );
+}
+
 export function resolveChangesPresentation(input: {
   isTree: boolean;
   inlineDiff: boolean;
   isCompact: boolean;
-  isNative: boolean;
+  opensSupportingViewsInWorkspace: boolean;
 }): "tree" | "diff" | "combined" {
   if (!input.isTree) return "diff";
-  return input.isCompact || input.isNative || input.inlineDiff ? "combined" : "tree";
+  return supportingViewsBelongInExplorer(input) || input.inlineDiff ? "combined" : "tree";
 }

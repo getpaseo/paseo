@@ -164,9 +164,10 @@ export interface MenuSurfaceProps {
  */
 export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   const { presentation, open, setOpen, path, prunePages } = useMenuContext("MenuSurface");
-  const active = useRetainedPanelActive();
   const isSheet = presentation === "sheet";
-  const [sheetMounted, setSheetMounted] = useState(active && isSheet && open);
+  const [sheetMounted, setSheetMounted] = useState(isSheet && open);
+  // Keep listening through dismissal. A closed sheet has no portal to remove.
+  const active = useRetainedPanelActive({ subscribe: !isSheet || open || sheetMounted });
 
   if (active && isSheet && open && !sheetMounted) {
     setSheetMounted(true);
@@ -903,7 +904,14 @@ function MenuSheetCanvasBody({
             <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
           </View>
         ) : null}
-        <View ref={bodyRef} onLayout={handleBodyLayout} style={bodyContainerStyle}>
+        {/* The style changes when a plugin mounts a scroller. Unless the native view stays, that moves
+        a focused field to another parent, and the field loses its focus. */}
+        <View
+          ref={bodyRef}
+          collapsable={false}
+          onLayout={handleBodyLayout}
+          style={bodyContainerStyle}
+        >
           <View
             onLayout={useIntrinsicMeasure ? handleStaticLayout : undefined}
             style={staticMeasureStyle}

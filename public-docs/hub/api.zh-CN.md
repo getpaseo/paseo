@@ -108,7 +108,7 @@ API 错误返回 RFC 9457 `application/problem+json` 格式并带有 `X-Request-
 
 `POST /api/v1/manual-runs`（`runs:dispatch`）启动一个已配置的 `manual.run` 触发器。`actor` 必须匹配该触发器的 `filters.from_users` 白名单（省略时为 `*`）。
 
-在终端或 CI 中，请使用 [`paseo hub run`](/docs/cli#hub)，不必自己调用该端点：
+在终端或 CI 中，请使用 [`paseo hub run`](/docs/reference/cli#paseo-hub)，不必自己调用该端点：
 
 ```bash
 paseo hub run manual-task "investigate the failed sync"

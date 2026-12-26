@@ -45,12 +45,16 @@ function encodeSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-function decodeSegment(value: string): string {
+export function decodeHostRouteSegment(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function decodeSegment(value: string): string {
+  return decodeHostRouteSegment(value);
 }
 
 function toBase64UrlNoPad(input: string): string {
@@ -412,6 +416,10 @@ export function buildSchedulesRoute() {
   return "/schedules" as const;
 }
 
+export function buildPluginsRoute() {
+  return "/plugins" as const;
+}
+
 interface NewWorkspaceRouteOptions {
   serverId?: string;
   sourceDirectory?: string;
@@ -536,6 +544,14 @@ export function normalizeHostSectionSlug(value: string): HostSectionSlug | null 
   return LEGACY_HOST_SECTION_SLUGS[value] ?? null;
 }
 
+export function isPluginsPathname(pathname: string): boolean {
+  return pathname === "/plugins" || pathname.startsWith("/plugins/");
+}
+
+export function isSettingsPathname(pathname: string | null | undefined): boolean {
+  return pathname === "/settings" || Boolean(pathname?.startsWith("/settings/"));
+}
+
 export function buildSettingsRoute() {
   return "/settings" as const;
 }
@@ -550,6 +566,14 @@ export function buildClientHostSettingsRoute(serverId: string) {
     throw new Error("buildClientHostSettingsRoute requires a non-empty serverId");
   }
   return `/settings/device-hosts/${encodeSegment(normalized)}` as const;
+}
+
+/** Whether the path is one of the settings pages about this host. */
+export function isHostSettingsPathname(pathname: string, serverId: string): boolean {
+  return (
+    pathname === buildClientHostSettingsRoute(serverId) ||
+    pathname.startsWith(`${buildSettingsHostRoute(serverId)}/`)
+  );
 }
 
 export function buildSettingsHostRoute(serverId: string) {

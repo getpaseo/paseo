@@ -114,6 +114,10 @@
          (0, 1, 0) so component-level Unistyles overrides (e.g. outlineWidth: 0
          on custom-ringed inputs or outlineOffset: -2 on inset header buttons)
          win by source order. */
+      /* The composer toolbar clips overflow at the height of its controls. */
+      [data-agent-controls-toolbar="true"] {
+        --focus-outline-offset: -2px;
+      }
       :where(*:focus) {
         outline: none;
       }
@@ -133,7 +137,7 @@
         [role="slider"]:not([aria-disabled="true"])
       ):focus-visible {
         outline: 2px solid var(--colors-ring, #20744a);
-        outline-offset: 2px;
+        outline-offset: var(--focus-outline-offset, 2px);
       }
       :where([role="switch"]:not([aria-disabled="true"]):focus-visible) [data-switch-track="true"] {
         outline: 2px solid var(--colors-ring, #20744a);

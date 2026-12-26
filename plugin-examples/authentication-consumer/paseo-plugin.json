@@ -1,0 +1,1 @@
+{ "id": "authentication-consumer", "requirements": { "paseo": ">=0.11.1" } }

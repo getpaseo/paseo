@@ -1,16 +1,13 @@
-import { z } from "zod";
 import {
   classifyLink,
   normalizePersistedExternalProtocol,
   type LinkClassification,
 } from "./link-classification.js";
 
-export const PersistedExternalProtocolsSchema = z.strictObject({
-  version: z.literal(1),
-  allowedProtocols: z.array(z.string()),
-});
-
-export type PersistedExternalProtocols = z.infer<typeof PersistedExternalProtocolsSchema>;
+export interface PersistedExternalProtocols {
+  version: 1;
+  allowedProtocols: string[];
+}
 
 export interface ExternalProtocolPromptRequest<TContext = undefined> {
   /** Normalized lowercase protocol including trailing colon, e.g. `"vscode:"`. */
@@ -41,8 +38,31 @@ export interface ExternalProtocolPolicy<TContext = undefined> {
   resetAllowedProtocols(): Promise<void>;
 }
 
+function assertPersistedExternalProtocols(value: unknown): PersistedExternalProtocols {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid persisted external protocols payload");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "version" && key !== "allowedProtocols") {
+      throw new Error(`Unrecognized key in persisted external protocols: ${key}`);
+    }
+  }
+  if (record.version !== 1 || !Array.isArray(record.allowedProtocols)) {
+    throw new Error("Invalid persisted external protocols schema");
+  }
+  const allowedProtocols: string[] = [];
+  for (const entry of record.allowedProtocols) {
+    if (typeof entry !== "string") {
+      throw new Error("Persisted external protocol entries must be strings");
+    }
+    allowedProtocols.push(entry);
+  }
+  return { version: 1, allowedProtocols };
+}
+
 export function parsePersistedExternalProtocols(rawJson: string): string[] {
-  const parsed = PersistedExternalProtocolsSchema.parse(JSON.parse(rawJson));
+  const parsed = assertPersistedExternalProtocols(JSON.parse(rawJson));
   const allowed = new Set<string>();
   for (const entry of parsed.allowedProtocols) {
     const normalized = normalizePersistedExternalProtocol(entry);
