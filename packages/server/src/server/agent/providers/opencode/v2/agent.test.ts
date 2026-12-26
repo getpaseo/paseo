@@ -2734,7 +2734,7 @@ test("OpenCode v2 runtime safety skips a missing location and still checks survi
     cursor: {},
   });
   let missingResponse = Response.json({ _tag: "LocationNotFoundError" }, { status: 404 });
-  let awaitingResult = true;
+  let childRunning = true;
   harness.api.shell.list = async (input) => {
     const directory = input?.location?.directory ?? "";
     if (directory === harness.info.location.directory) {
@@ -2742,7 +2742,7 @@ test("OpenCode v2 runtime safety skips a missing location and still checks survi
     }
     return {
       location: { directory },
-      data: awaitingResult
+      data: childRunning
         ? [
             {
               id: "child-shell",
@@ -2760,7 +2760,7 @@ test("OpenCode v2 runtime safety skips a missing location and still checks survi
   };
   try {
     expect(await session.canStopRuntime!()).toBe(false);
-    awaitingResult = false;
+    childRunning = false;
     expect(await session.canStopRuntime!()).toBe(true);
     missingResponse = Response.json({}, { status: 404 });
     await expect(session.canStopRuntime!()).rejects.toThrow("HTTP 404");
