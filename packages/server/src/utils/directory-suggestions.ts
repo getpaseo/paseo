@@ -238,7 +238,7 @@ async function runSearch({
 
 function collectResults({ input, exact }: SearchProgress): DirectorySuggestionEntry[] {
   if (!input) return [];
-  const results = sortAndFormat(input.found, input.root, input.pathFormat).slice(0, input.limit);
+  const results = input.found.map((entry) => formatEntry(entry, input.root, input.pathFormat));
   return exact
     ? [exact, ...results.filter((entry) => !sameEntry(entry, exact))].slice(0, input.limit)
     : results;
@@ -412,7 +412,7 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
       depth: 1,
     };
     const scored = rankSuggestion(candidate, input);
-    if (scored) ranked.push(scored);
+    if (scored) insertRankedEntry(ranked, scored, input.limit);
   }
   return ranked;
 }
@@ -697,20 +697,6 @@ function rankSegmentMatch(input: {
     };
   }
   return null;
-}
-
-function sortAndFormat(
-  entries: RankedEntry[],
-  root: string,
-  format: DirectorySuggestionPathFormat,
-): DirectorySuggestionEntry[] {
-  const unique = new Map<string, RankedEntry>();
-  for (const entry of entries) {
-    const key = `${entry.kind}:${entry.path}`;
-    const existing = unique.get(key);
-    if (!existing || compareRank(entry, existing) < 0) unique.set(key, entry);
-  }
-  return [...unique.values()].sort(compareRank).map((entry) => formatEntry(entry, root, format));
 }
 
 function formatEntry(

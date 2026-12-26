@@ -620,12 +620,13 @@ describe("absolute directory-path configuration", () => {
     expect(results).toContain(visibleProjectPath);
   });
 
-  it("limits the ordered results to distinct paths when a listing repeats a file", async () => {
+  it.each(["file", ""])("limits repeated files to distinct paths for query %j", async (query) => {
     const root = path.join(tempRoot, "distinct-limit");
     mkdirSync(root);
     const results = await searchDirectoryEntries({
       root,
-      query: "file",
+      query,
+      blankQueryBehavior: "children",
       pathFormat: "relative",
       includeFiles: true,
       limit: 2,
@@ -648,7 +649,7 @@ describe("absolute directory-path configuration", () => {
       mkdirSync(path.join(root, name), { recursive: true });
     }
 
-    const results = await searchDirectoryEntries({
+    const options = {
       root,
       query: "p/s",
       pathFormat: "relative",
@@ -657,8 +658,10 @@ describe("absolute directory-path configuration", () => {
       includeDirectories: true,
       limit: 1,
       maxDepth: 3,
-      confidentResultScanThreshold: 2,
-    });
+    } as const;
+
+    expect(await searchDirectoryEntries(options)).toEqual([{ path: "z/p/s", kind: "directory" }]);
+    const results = await searchDirectoryEntries({ ...options, confidentResultScanThreshold: 2 });
 
     expect(results).toEqual([{ path: "paaaaaaaaaas", kind: "directory" }]);
   });
