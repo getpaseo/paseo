@@ -37,7 +37,7 @@ interface GitActionMenuItemProps {
   closeOnSelect?: boolean;
 }
 
-function GitActionMenuItem({
+export function GitActionMenuItem({
   action,
   onSelect,
   archiveShortcutKeys,

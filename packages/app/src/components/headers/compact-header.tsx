@@ -25,6 +25,7 @@ import {
   useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
 import {
+  resolveWideTouchTopRowPadding,
   ToolbarCapsule,
   ToolbarChrome,
   ToolbarPill,
@@ -40,7 +41,10 @@ import {
 import { usesCompactHeaderTitlebarHeight } from "@/shell-layout/solver";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
-import { WindowChromeSafeArea } from "@/utils/desktop-window";
+import {
+  useOwnedTopBandTrailingObstructionWidth,
+  WindowChromeSafeArea,
+} from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   filterPresentVerticalBarGroups,
@@ -131,7 +135,7 @@ function InlineBarGroups({ groups }: { groups: readonly VerticalBarGroupSpec<Rea
   );
 }
 
-/** Renders `barGroups` inline as bare controls inside wide `ScreenHeader` right slots. */
+/** Renders `barGroups` inline as 48pt capsules on wide touch, or bare controls on pointer. */
 export function WideHeaderBarGroups({
   rightContent,
   barGroups,
@@ -139,6 +143,7 @@ export function WideHeaderBarGroups({
   rightContent?: ReactNode;
   barGroups?: readonly VerticalBarGroupSpec<ReactNode>[];
 }) {
+  const toolbarStyle = useToolbarStyle();
   const presentGroups = useMemo(
     () => (barGroups ? filterPresentVerticalBarGroups(barGroups) : EMPTY_BAR_GROUPS),
     [barGroups],
@@ -147,13 +152,17 @@ export function WideHeaderBarGroups({
   return (
     <>
       {rightContent}
-      {presentGroups.map((group) => (
-        <Fragment key={group.id}>
-          {group.triggers.map((trigger) => (
-            <Fragment key={trigger.id}>{trigger.node}</Fragment>
-          ))}
-        </Fragment>
-      ))}
+      {toolbarStyle === "pill" ? (
+        <InlineBarGroups groups={presentGroups} />
+      ) : (
+        presentGroups.map((group) => (
+          <Fragment key={group.id}>
+            {group.triggers.map((trigger) => (
+              <Fragment key={trigger.id}>{trigger.node}</Fragment>
+            ))}
+          </Fragment>
+        ))
+      )}
     </>
   );
 }
@@ -203,7 +212,9 @@ export function CompactHeader({
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
   const { fontScale } = useViewportSnapshot();
+  const isCompactFormFactor = useIsCompactFormFactor();
   const inTopBand = useTopBand() !== null;
+  const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
   const barUse = useVerticalBarUse("center");
   const toolbarStyle = useToolbarStyle();
   const navigationInBar = barUse === "everything";
@@ -214,21 +225,43 @@ export function CompactHeader({
     barUse,
   });
   const usesPillRail = toolbarStyle === "pill" || actionsInBar;
+  const usesWideTouchClearance =
+    !isCompactFormFactor && toolbarStyle === "pill" && usesTitlebarHeight;
   const titlebarHeight = toolbarStyle === "pill" ? BAR_HEIGHT.touch : BAR_HEIGHT.pointer;
-  const rootStyle = useMemo(
-    () => [
+  const rootStyle = useMemo(() => {
+    const padding = usesWideTouchClearance
+      ? resolveWideTouchTopRowPadding(insets.top)
+      : { paddingTop: insets.top + (usesTitlebarHeight ? 0 : HEADER_TOP_PADDING_MOBILE) };
+    return [
       styles.root,
       usesPillRail && styles.pillRoot,
-      {
-        paddingTop: insets.top + (usesTitlebarHeight ? 0 : HEADER_TOP_PADDING_MOBILE),
-      },
-    ],
-    [usesPillRail, usesTitlebarHeight, insets.top],
-  );
+      usesPillRail && topBandTrailingObstructionWidth > 0 && styles.pillRootFlushTrailing,
+      padding,
+    ];
+  }, [
+    insets.top,
+    topBandTrailingObstructionWidth,
+    usesPillRail,
+    usesTitlebarHeight,
+    usesWideTouchClearance,
+  ]);
   const navigationNode = useMemo(
     () => (navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />),
     [navigation, onBack],
   );
+  const inlineNavigationNode = useMemo(() => {
+    if (navigationInBar) return null;
+    if (navigation === "menu") {
+      return <SidebarMenuToggle pill pillTestID="compact-header-navigation" />;
+    }
+    return (
+      <View style={styles.island}>
+        <ToolbarPill floating={false} testID="compact-header-navigation">
+          {navigationNode}
+        </ToolbarPill>
+      </View>
+    );
+  }, [navigation, navigationInBar, navigationNode]);
   const resolvedBarGroups = barGroups ?? EMPTY_BAR_GROUPS;
 
   const rowStyle = useMemo(
@@ -246,13 +279,7 @@ export function CompactHeader({
       <CompactHeaderChrome>
         <View style={rootStyle} testID={testID}>
           <View style={rowStyle}>
-            {navigationInBar ? null : (
-              <View style={styles.island}>
-                <ToolbarPill floating={false} testID="compact-header-navigation">
-                  {navigationNode}
-                </ToolbarPill>
-              </View>
-            )}
+            {inlineNavigationNode}
             <View style={styles.titleGroup}>
               <CompactHeaderTitle
                 loading={loading}
@@ -354,6 +381,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   pillRoot: {
     paddingHorizontal: FLOATING_RAIL,
+  },
+  pillRootFlushTrailing: {
+    paddingRight: 0,
   },
   row: {
     flexDirection: "row",

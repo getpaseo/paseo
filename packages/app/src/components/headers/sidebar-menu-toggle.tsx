@@ -12,15 +12,20 @@ import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/util
 import { useEffectiveOverlay, useLeadingPresentation } from "@/shell-layout/provider";
 import {
   extraMutedIconColorMapping,
-  iconButtonChromeGlyphSize,
   mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeScope,
 } from "@/components/ui/icon-button-chrome";
+import { ToolbarPill } from "@/components/ui/toolbar-chrome";
 
 const ThemedPanelLeft = withUnistyles(PanelLeft);
 
 interface SidebarMenuToggleProps {
   style?: StyleProp<ViewStyle>;
   tooltipSide?: "left" | "right" | "top" | "bottom";
+  /** Wraps the rendered wide toggle in a 48pt `ToolbarPill` on touch (omits the pill when hidden). */
+  pill?: boolean;
+  pillTestID?: string;
   testID?: string;
   nativeID?: string;
 }
@@ -60,6 +65,8 @@ function SidebarMenuToggleButton({
   dataSet?: Record<string, string>;
 }) {
   const { t } = useTranslation();
+  const chromeScope = useIconButtonChromeScope();
+  const glyphSize = useIconButtonChromeGlyphSize("large");
   const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
   const toggleAgentListForLayout = usePanelStore((state) => state.toggleAgentListForLayout);
   const toggleShortcutKeys = useMemo(
@@ -72,6 +79,7 @@ function SidebarMenuToggleButton({
   }, [toggleAgentListForLayout, isMobile]);
 
   const accessibilityState = useMemo(() => ({ expanded: isOpen }), [isOpen]);
+  const useExtraMuted = extraMutedIdleIcon && chromeScope !== "pill";
 
   return (
     <HeaderToggleButton
@@ -89,26 +97,33 @@ function SidebarMenuToggleButton({
       accessibilityState={accessibilityState}
     >
       {isMobile ? (
-        <MobileMenuIcon extraMuted={extraMutedIdleIcon} />
+        <MobileMenuIcon extraMuted={useExtraMuted} />
       ) : (
         <ThemedPanelLeft
-          size={iconButtonChromeGlyphSize("large")}
-          uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
+          size={glyphSize}
+          uniProps={useExtraMuted ? extraMutedIconColorMapping : mutedIconColorMapping}
         />
       )}
     </HeaderToggleButton>
   );
 }
 
-export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
+export function SidebarMenuToggle({
+  style,
+  pill = false,
+  pillTestID = "header-sidebar-pill",
+  ...props
+}: SidebarMenuToggleProps = {}) {
   const isMobile = useIsCompactFormFactor();
+  const chromeScope = useIconButtonChromeScope();
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
   const leftSidebarPresentation = useLeadingPresentation();
   const isOverlayOpen = useEffectiveOverlay() === "leading";
+  const inPill = pill || chromeScope === "pill";
   const resolvedStyle = useMemo(
-    () => [isMobile ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
-    [isMobile, style],
+    () => [isMobile || inPill ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
+    [inPill, isMobile, style],
   );
   const placeholderStyle = useMemo(
     () => [headerIconSlotStyle.slot, resolvedStyle],
@@ -135,11 +150,25 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
     );
   }
 
-  return <SidebarMenuToggleButton {...props} isMobile={isMobile} resolvedStyle={resolvedStyle} />;
+  const button = (
+    <SidebarMenuToggleButton {...props} isMobile={isMobile} resolvedStyle={resolvedStyle} />
+  );
+  if (pill) {
+    return (
+      <ToolbarPill floating={false} testID={pillTestID}>
+        {button}
+      </ToolbarPill>
+    );
+  }
+  return button;
 }
 
 export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
-  const resolvedStyle = useMemo(() => [styles.leadingToggleWide, style], [style]);
+  const chromeScope = useIconButtonChromeScope();
+  const resolvedStyle = useMemo(
+    () => [chromeScope === "pill" ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
+    [chromeScope, style],
+  );
   return (
     <SidebarMenuToggleButton
       {...props}

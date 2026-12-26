@@ -11,7 +11,9 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/contexts/toast-context";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
@@ -83,13 +85,19 @@ function OpenTargetMenuItem({ target, isPreferred, onSelect }: OpenTargetMenuIte
   );
 }
 
-export function WorkspaceOpenInEditorButton({
+const OPEN_IN_EDITOR_PAGE_ID = "workspace-open-in-editor";
+
+function useWorkspaceOpenInEditorModel({
   serverId,
   cwd,
   projectId,
   activeFile,
-  hideLabels,
-}: WorkspaceOpenInEditorButtonProps) {
+}: {
+  serverId: string;
+  cwd: string;
+  projectId: string | null;
+  activeFile?: WorkspaceFileLocation | null;
+}) {
   const { t } = useTranslation();
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -196,6 +204,139 @@ export function WorkspaceOpenInEditorButton({
     },
     [updatePreferredEditor, toast, t],
   );
+
+  return {
+    t,
+    canResolveWorkspace,
+    activeFileName,
+    targets,
+    effectivePreferredEditorId,
+    primaryOption,
+    openMutation,
+    handleOpenTarget,
+    handleSelectTarget,
+  };
+}
+
+export interface WorkspaceOpenInEditorMenuPage {
+  trigger: ReactElement | null;
+  pages: MenuPageDefinition[];
+}
+
+/**
+ * Web-only Open in editor targets as a row or submenu inside the workspace `⋯` menu when narrow
+ * wide-touch top rows fold labelled accessories.
+ */
+export function useWorkspaceOpenInEditorMenuPage({
+  serverId,
+  cwd,
+  projectId,
+  activeFile,
+}: {
+  serverId: string;
+  cwd: string | null;
+  projectId: string | null;
+  activeFile?: WorkspaceFileLocation | null;
+}): WorkspaceOpenInEditorMenuPage {
+  const {
+    t,
+    canResolveWorkspace,
+    targets,
+    effectivePreferredEditorId,
+    primaryOption,
+    handleOpenTarget,
+  } = useWorkspaceOpenInEditorModel({
+    serverId,
+    cwd: cwd ?? "",
+    projectId,
+    activeFile,
+  });
+
+  const handleOpenPrimary = useCallback(() => {
+    if (primaryOption) {
+      handleOpenTarget(primaryOption);
+    }
+  }, [handleOpenTarget, primaryOption]);
+
+  return useMemo(() => {
+    if (!canResolveWorkspace || !primaryOption || targets.length === 0) {
+      return { trigger: null, pages: [] };
+    }
+    if (targets.length === 1) {
+      return {
+        trigger: (
+          <DropdownMenuItem
+            testID="workspace-header-collapsed-open-in-editor"
+            leading={primaryOption.icon}
+            onSelect={handleOpenPrimary}
+          >
+            {t("workspace.git.openInEditor.openIn", { target: primaryOption.label })}
+          </DropdownMenuItem>
+        ),
+        pages: [],
+      };
+    }
+    const label = t("workspace.git.openInEditor.open");
+    return {
+      trigger: (
+        <DropdownMenuSubTrigger
+          id={OPEN_IN_EDITOR_PAGE_ID}
+          testID="workspace-header-collapsed-open-in-editor"
+          leading={primaryOption.icon}
+        >
+          {label}
+        </DropdownMenuSubTrigger>
+      ),
+      pages: [
+        {
+          id: OPEN_IN_EDITOR_PAGE_ID,
+          title: t("workspace.git.openInEditor.chooseEditor"),
+          scrollable: true,
+          content: targets.map((target) => (
+            <OpenTargetMenuItem
+              key={target.id}
+              target={target}
+              isPreferred={target.id === effectivePreferredEditorId}
+              onSelect={handleOpenTarget}
+            />
+          )),
+        },
+      ],
+    };
+  }, [
+    canResolveWorkspace,
+    effectivePreferredEditorId,
+    handleOpenPrimary,
+    handleOpenTarget,
+    primaryOption,
+    t,
+    targets,
+  ]);
+}
+
+export function WorkspaceOpenInEditorButton({
+  serverId,
+  cwd,
+  projectId,
+  activeFile,
+  hideLabels,
+}: WorkspaceOpenInEditorButtonProps) {
+  const {
+    t,
+    canResolveWorkspace,
+    activeFileName,
+    targets,
+    effectivePreferredEditorId,
+    primaryOption,
+    openMutation,
+    handleOpenTarget,
+    handleSelectTarget,
+  } = useWorkspaceOpenInEditorModel({
+    serverId,
+    cwd,
+    projectId,
+    activeFile,
+  });
 
   const isCompact = useIsCompactFormFactor();
   const primaryPressableStyle = useCallback(
