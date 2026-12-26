@@ -1,19 +1,28 @@
+import { NavigationContainer } from "expo-router/react-navigation";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, useCallback } from "react";
-import { expect, it, onTestFinished } from "vitest";
-import { page } from "vitest/browser";
+import { act, useCallback, useState } from "react";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import { SettingsLeaveGuard } from "@/components/settings/unsaved-changes";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
+import { KeyboardRoot } from "@/keyboard";
+import { createRealStack } from "@/navigation/route-location/testing";
 import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore } from "@/stores/session-store";
 import { ProviderCommandSheet } from "./provider-command-sheet";
 import { ProviderEditSheet, useProviderEdit } from "./provider-edit-sheet";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
+import { ProviderDetailPage } from "./provider-detail-page";
+import { ProviderDetailSheet } from "./provider-detail-sheet";
 import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
 import { ProviderRenameSheet } from "./provider-rename-sheet";
 import { ProviderStatusLine } from "./provider-status-line";
@@ -646,21 +655,26 @@ const AWAITING_HOST = [
   "provider-custom-models",
 ];
 
-it("drops what needs a key as soon as a source without a saved one is chosen", async () => {
+it("drops what needs a key once Save submits a source without a saved one", async () => {
   renderClaudeWork({ source: "cli_login", keyStored: false });
   await expect.poll(shownSections).toEqual(RUNNING);
 
   await chooseSource("CLI login", "API key");
+  // Choosing without clicking Save keeps live host sections untouched.
+  await expect.poll(shownSections).toEqual(RUNNING);
 
+  await page.getByTestId("provider-settings-save").click();
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 });
 
-it("holds Installation's place as soon as the chosen source needs no key", async () => {
+it("holds Installation's place once Save submits a source that needs no key", async () => {
   renderClaudeWork({ source: "api_key", keyStored: false });
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 
   await chooseSource("API key", "CLI login");
+  await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 
+  await page.getByTestId("provider-settings-save").click();
   await expect.poll(shownSections).toEqual(AWAITING_HOST);
   await expect.element(page.getByTestId("provider-installation")).toHaveTextContent("Checking");
 });
@@ -670,7 +684,7 @@ it("holds Installation's place while the first key is being saved", async () => 
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
 
   await page.getByLabelText("API key", { exact: true }).fill("sk-test");
-  await page.getByRole("button", { name: "Save API key" }).click();
+  await page.getByTestId("provider-settings-save").click();
 
   await expect.poll(shownSections).toEqual(AWAITING_HOST);
 });
@@ -678,22 +692,153 @@ it("holds Installation's place while the first key is being saved", async () => 
 const statusLine = () => page.getByTestId("provider-status");
 const modelList = () => page.getByTestId("provider-model-list");
 
-it("says when the provider was last checked in one place, as the model list goes", async () => {
+it("says when the provider was last checked in one place, as the model list goes on Save", async () => {
   renderClaudeWork({ source: "cli_login", keyStored: false });
   await expect.element(modelList()).toHaveTextContent("Checked");
   await expect.element(statusLine()).not.toHaveTextContent("Checked");
 
   await chooseSource("CLI login", "API key");
+  await page.getByTestId("provider-settings-save").click();
 
   await expect.element(statusLine()).toHaveTextContent("Checked");
   await expect.element(modelList()).not.toBeInTheDocument();
 });
 
-it("drops what needs a key while a saved one is being cleared", async () => {
+it("drops what needs a key while a saved one is being cleared on Save", async () => {
   renderClaudeWork({ source: "api_key", keyStored: true });
   await expect.poll(shownSections).toEqual(RUNNING);
 
   await page.getByRole("button", { name: "Clear API key" }).click();
+  await expect.poll(shownSections).toEqual(RUNNING);
 
+  await page.getByTestId("provider-settings-save").click();
   await expect.poll(shownSections).toEqual(WITHOUT_A_KEY);
+});
+
+const SAFE_AREA = {
+  frame: { x: 0, y: 0, width: 1024, height: 768 },
+  insets: { top: 0, right: 0, bottom: 0, left: 0 },
+};
+const GuardStack = createRealStack();
+let sheetCloseCount = 0;
+
+function installConfirmSpy() {
+  const prompts: { title: string; answer: (discard: boolean) => void }[] = [];
+  const prev = window.paseoDesktop;
+  window.paseoDesktop = {
+    dialog: {
+      ask: (_m: string, o?: { title?: string }) =>
+        new Promise<boolean>((r) => void prompts.push({ title: o?.title ?? "", answer: r })),
+    },
+  } as unknown as typeof window.paseoDesktop;
+  onTestFinished(() => void (window.paseoDesktop = prev));
+  return prompts;
+}
+
+function GuardedPage() {
+  return (
+    <SettingsLeaveGuard>
+      <ProviderDetailPage serverId="host" provider="claude" onBack={stay} onOpenProvider={stay} />
+    </SettingsLeaveGuard>
+  );
+}
+
+function GuardedSurface({ surface }: { surface: "sheet" | "page" }) {
+  const [queryClient] = useState(() => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    connectHost(qc, "host", true);
+    qc.setQueryData(providersSnapshotQueryKey("host"), {
+      requestId: "s",
+      generatedAt: "2026-01-01T00:00:00Z",
+      entries: [
+        {
+          provider: "claude",
+          label: "Claude",
+          status: "ready",
+          enabled: true,
+          instanceSettings: {
+            fields: credentialFields,
+            values: { credentialSource: "cli_login" },
+            secretStatus: { apiKey: false },
+          },
+        },
+      ],
+    });
+    return qc;
+  });
+  const [visible, setVisible] = useState(true);
+  const onClose = useCallback(() => {
+    sheetCloseCount += 1;
+    setVisible(false);
+  }, []);
+  const inner =
+    surface === "sheet" ? (
+      <ProviderDetailSheet
+        serverId="host"
+        provider="claude"
+        visible={visible}
+        onClose={onClose}
+        onOpenProvider={stay}
+      />
+    ) : (
+      <NavigationContainer>
+        <GuardStack.Navigator>
+          <GuardStack.Screen name="provider" component={GuardedPage} />
+        </GuardStack.Navigator>
+      </NavigationContainer>
+    );
+  return (
+    <SafeAreaProvider initialMetrics={SAFE_AREA}>
+      <ViewportProvider>
+        <QueryClientProvider client={queryClient}>
+          <ToastApiProvider api={toast}>
+            <KeyboardRoot>{inner}</KeyboardRoot>
+          </ToastApiProvider>
+        </QueryClientProvider>
+      </ViewportProvider>
+    </SafeAreaProvider>
+  );
+}
+
+describe("unsaved-changes and Duplicate guards", () => {
+  it("keeps ProviderDetailSheet open on Cancel and closes on Discard", async () => {
+    await page.viewport(1024, 768);
+    const prompts = installConfirmSpy();
+    sheetCloseCount = 0;
+    renderInHost(<GuardedSurface surface="sheet" />);
+    await chooseSource("CLI login", "API key");
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(() => prompts.length).toBe(1);
+    await act(async () => prompts[0]?.answer(false));
+    expect(sheetCloseCount).toBe(0);
+    await page.getByLabelText("API key", { exact: true }).fill("sk-still-works");
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => prompts.length).toBe(2);
+    await act(async () => prompts[1]?.answer(true));
+    await expect.poll(() => sheetCloseCount).toBe(1);
+  });
+
+  it.each(["sheet", "page"] as const)(
+    "guards Duplicate before opening InstanceSheet on %s",
+    async (surface) => {
+      await page.viewport(1024, 768);
+      const prompts = installConfirmSpy();
+      const clickDuplicate = async () => {
+        await page.getByTestId("provider-menu").click();
+        await page.getByTestId("provider-duplicate").click();
+      };
+      renderInHost(<GuardedSurface surface={surface} />);
+      await chooseSource("CLI login", "API key");
+      await clickDuplicate();
+      await expect.poll(() => prompts.length).toBe(1);
+      expect(prompts[0]?.title).toBe("Discard changes?");
+      expect(page.getByTestId("duplicate-provider-form").elements()).toHaveLength(0);
+      await act(async () => prompts[0]?.answer(false));
+      expect(page.getByTestId("duplicate-provider-form").elements()).toHaveLength(0);
+      await clickDuplicate();
+      await expect.poll(() => prompts.length).toBe(2);
+      await act(async () => prompts[1]?.answer(true));
+      await expect.element(page.getByTestId("duplicate-provider-form")).toBeVisible();
+    },
+  );
 });
