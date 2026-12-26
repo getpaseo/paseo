@@ -40,11 +40,15 @@ function parseNonNegativeNumber(value: string | undefined): number | null {
 }
 
 function parseDictationInputRate(format: string): number | null {
-  const match = /(?:^|[;,\s])rate\s*=\s*([^;,\s]+)/i.exec(format);
+  const match = /(?:^|[;,\s])rate\s*=\s*([^;,\s]*)/i.exec(format);
   if (!match) {
     return 16000;
   }
-  const rate = Number(match[1]);
+  const raw = match[1];
+  if (raw.length === 0) {
+    return null;
+  }
+  const rate = Number(raw);
   if (!Number.isInteger(rate) || rate <= 0) {
     return null;
   }

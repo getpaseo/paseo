@@ -587,8 +587,11 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
   });
 });
 
+const flushTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 class GatedRealtimeSession extends FakeRealtimeSession {
   readonly connectGate = Promise.withResolvers<void>();
+  private readonly connectPromise: Promise<void>;
   closeCalls = 0;
 
   constructor(
@@ -598,17 +601,26 @@ class GatedRealtimeSession extends FakeRealtimeSession {
     } = {},
   ) {
     super();
+    this.connectPromise = this.connectGate.promise.then(() => {
+      if (this.options.connectError) {
+        throw this.options.connectError;
+      }
+      if (this.options.resolvedSampleRate !== undefined) {
+        this.requiredSampleRate = this.options.resolvedSampleRate;
+      }
+      this.connected = true;
+      return undefined;
+    });
   }
 
-  override async connect(): Promise<void> {
-    await this.connectGate.promise;
-    if (this.options.connectError) {
-      throw this.options.connectError;
-    }
-    if (this.options.resolvedSampleRate !== undefined) {
-      this.requiredSampleRate = this.options.resolvedSampleRate;
-    }
-    this.connected = true;
+  override connect(): Promise<void> {
+    return this.connectPromise;
+  }
+
+  async resolveAndFlush(): Promise<void> {
+    this.connectGate.resolve();
+    await this.connectPromise.catch(() => undefined);
+    await flushTurn();
   }
 
   override close(): void {
@@ -627,12 +639,19 @@ it("cancellation during STT bootstrap closes the producer and emits no late ack 
     stt: new FakeSttProvider(session),
   });
   await manager.handleStart("dictation", "audio/pcm;rate=24000;bits=16");
+  await manager.handleChunk({
+    dictationId: "dictation",
+    seq: 0,
+    audioBase64: buildPcmBase64(2000, 120),
+    format: "audio/pcm;rate=24000;bits=16",
+  });
   manager.handleCancel("dictation");
   expect(session.closed).toBe(true);
   expect(session.closeCalls).toBe(1);
-  session.connectGate.resolve();
-  await session.connectGate.promise;
+  await session.resolveAndFlush();
+  expect(session.appended).toEqual([]);
   expect(messages).toEqual([
+    { type: "dictation_stream_ack", payload: { dictationId: "dictation", ackSeq: -1 } },
     { type: "dictation_stream_ack", payload: { dictationId: "dictation", ackSeq: -1 } },
   ]);
   expect(session.closeCalls).toBe(1);
@@ -683,6 +702,7 @@ describe("DictationStreamManager (non-blocking start)", () => {
     });
 
     for (const format of [
+      "audio/pcm;rate=;bits=16",
       "audio/pcm;rate=0;bits=16",
       "audio/pcm;rate=-16000;bits=16",
       "audio/pcm;rate=abc;bits=16",
@@ -692,6 +712,14 @@ describe("DictationStreamManager (non-blocking start)", () => {
 
     expect(createCalls).toBe(0);
     expect(emitted).toEqual([
+      {
+        type: "dictation_stream_error",
+        payload: {
+          dictationId: "d-audio/pcm;rate=;bits=16",
+          error: "Invalid dictation input rate in format: audio/pcm;rate=;bits=16",
+          retryable: false,
+        },
+      },
       {
         type: "dictation_stream_error",
         payload: {
@@ -718,6 +746,15 @@ describe("DictationStreamManager (non-blocking start)", () => {
       },
     ]);
     expect(manager.hasDemand).toBe(false);
+
+    // An omitted rate parameter still defaults to 16 kHz.
+    await manager.handleStart("d-omitted", "audio/pcm;bits=16");
+    expect(createCalls).toBe(1);
+    expect(emitted.at(-1)).toEqual({
+      type: "dictation_stream_ack",
+      payload: { dictationId: "d-omitted", ackSeq: -1 },
+    });
+    manager.cleanupAll();
   });
 
   it("emits dictation_stream_ack(-1) immediately before a slow stt.connect() resolves", async () => {
@@ -902,11 +939,9 @@ describe("DictationStreamManager (non-blocking start)", () => {
     manager.handleCancel("d-cancel-finish");
     await finishPromise;
 
-    session.connectGate.resolve();
-    await vi.waitFor(() => {
-      expect(session.closed).toBe(true);
-    });
+    await session.resolveAndFlush();
 
+    expect(session.appended).toEqual([]);
     expect(session.closeCalls).toBe(1);
     expect(session.commitCalls).toBe(0);
     expect(emitted.filter((msg) => msg.type !== "dictation_stream_ack")).toEqual([]);
@@ -966,12 +1001,16 @@ describe("DictationStreamManager (non-blocking start)", () => {
     });
 
     await manager.handleStart("d-same", "audio/pcm;rate=24000;bits=16");
-    await manager.handleStart("d-same", "audio/pcm;rate=24000;bits=16");
-    first.connectGate.resolve();
-    await vi.waitFor(() => {
-      expect(first.closed).toBe(true);
+    await manager.handleChunk({
+      dictationId: "d-same",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 120),
+      format: "audio/pcm;rate=24000;bits=16",
     });
+    await manager.handleStart("d-same", "audio/pcm;rate=24000;bits=16");
+    await first.resolveAndFlush();
 
+    expect(first.appended).toEqual([]);
     expect(first.closeCalls).toBe(1);
     expect(second.closed).toBe(false);
     expect(manager.hasDemand).toBe(true);
