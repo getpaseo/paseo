@@ -13,7 +13,7 @@ import {
   createStoredAgentTimeline,
   TimelineRewindSegmentBoundaryError,
 } from "../timeline/index.js";
-import { openTestTimelineDatabase } from "../timeline/testing.js";
+import { openTestTimelineDatabase, readAllTimelineRows } from "../timeline/testing.js";
 import type {
   AgentClient,
   AgentPersistenceHandle,
@@ -349,7 +349,7 @@ describe("AgentManager provider switching", () => {
     expect(claude.createdSessions[0]!.closed).toBe(true);
 
     // Marker persisted with toSessionId: null (since codex had null persistence before turn 1)
-    const rowsBeforeTurn1 = await timeline.readRows({ agentId });
+    const rowsBeforeTurn1 = await readAllTimelineRows(timeline, { agentId });
     const marker = rowsBeforeTurn1.find((r) => r.item.type === "provider_switch");
     expect(marker?.item).toMatchObject({
       type: "provider_switch",
@@ -368,7 +368,7 @@ describe("AgentManager provider switching", () => {
     expect(renderProviderPromptText(codexPrompt1)).toContain("Analyze auth.ts");
 
     // Stored timeline rows: earlier rows keep provider "claude", switch prompt keeps clean item.text!
-    const allRows = await timeline.readRows({ agentId });
+    const allRows = await readAllTimelineRows(timeline, { agentId });
     const claudePrompt = allRows.find(
       (r) => r.item.type === "user_message" && r.item.messageId === "msg-c1",
     );
@@ -643,7 +643,7 @@ describe("AgentManager provider switching", () => {
     expect(retryDelivered).toContain("Claude context turn");
 
     // Early echo race MUST NOT leak <chat-history-summary> into item.text!
-    const rowsAfterRetry = await timeline.readRows({ agentId: created.id });
+    const rowsAfterRetry = await readAllTimelineRows(timeline, { agentId: created.id });
     const retryRow = rowsAfterRetry.find(
       (r) => r.item.type === "user_message" && r.item.messageId === "msg-sw2",
     );
@@ -655,7 +655,7 @@ describe("AgentManager provider switching", () => {
 
     // Now rewind Attempt 2 (first accepted post-switch turn) -> pre-switch history & marker stay!
     await manager.rewind(created.id, "msg-sw2", "conversation");
-    const rowsAfterRewind = await timeline.readRows({ agentId: created.id });
+    const rowsAfterRewind = await readAllTimelineRows(timeline, { agentId: created.id });
     expect(rowsAfterRewind.some((r) => r.item.type === "provider_switch")).toBe(true);
     expect(
       rowsAfterRewind.some((r) => r.item.type === "user_message" && r.item.messageId === "msg-c1"),

@@ -15,6 +15,7 @@ import type { AgentClient, AgentProvider, AgentSessionConfig } from "./agent-sdk
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { parseAgentMessage } from "./agent-messages/index.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 interface StructuredContent {
   [key: string]: unknown;
@@ -600,7 +601,7 @@ describe("Suite A: Core Fixes", () => {
         timeoutMs: 10000,
         label: "finish after reload",
         check: async () => {
-          for (const item of await manager.getTimeline(parentAgentId)) {
+          for (const item of await readAllAgentTimelineItems(manager, parentAgentId)) {
             if (
               item.type === "tool_call" &&
               item.name === "agent_finished" &&
@@ -648,7 +649,7 @@ describe("Suite A: Core Fixes", () => {
           label: `${outcome} notification`,
           check: async () => {
             const items = (
-              await daemonHandle.daemon.agentManager.getTimeline(parentAgentId)
+              await readAllAgentTimelineItems(daemonHandle.daemon.agentManager, parentAgentId)
             ).filter(
               (item) =>
                 item.type === "tool_call" &&

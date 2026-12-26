@@ -1,4 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 import {
   createAgentSubscriptions,
@@ -280,7 +281,6 @@ function buildAgentManagerSpies() {
     getAgentLocalWaitingOn: vi.fn().mockReturnValue(0),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
-    getTimeline: vi.fn().mockReturnValue([]),
     describeTimeline: vi.fn().mockResolvedValue({
       epoch: "epoch-test",
       seq: 0,
@@ -6000,7 +6000,7 @@ describe("message order for one recipient", () => {
 
       expect(recipient.session.prompts).toHaveLength(2);
       expect(recipient.session.prompts[1]).toBe("Pause the release");
-      const rows = await recipient.agentManager.getTimeline(recipient.recipientId);
+      const rows = await readAllAgentTimelineItems(recipient.agentManager, recipient.recipientId);
       expect(rows.flatMap((row) => (row.type === "user_message" ? [row.text] : []))).toEqual([
         "Pause the release",
       ]);
@@ -9551,14 +9551,14 @@ describe("agent snapshot MCP serialization", () => {
 
   it.each([
     {
-      name: "get_agent_activity defaults to the newest 200 entries with Showing 200 of N without calling getTimeline",
+      name: "get_agent_activity defaults to the newest 200 entries with Showing 200 of N via bounded backward batches",
       agentId: "activity-default-200",
       total: 250,
       limit: undefined,
       expectedCount: 200,
     },
     {
-      name: "get_agent_activity honors explicit limit > 200 via bounded backward batches without calling getTimeline",
+      name: "get_agent_activity honors explicit limit > 200 via bounded backward batches",
       agentId: "activity-explicit-250",
       total: 350,
       limit: 250,
@@ -9568,9 +9568,6 @@ describe("agent snapshot MCP serialization", () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const snapshot = createManagedAgent({ id: agentId, currentModeId: "default" });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
-    spies.agentManager.getTimeline.mockImplementation(() => {
-      throw new Error("must not call getTimeline");
-    });
 
     const { batchSizes, getYieldedCount } = stubActivityTimeline(
       spies.agentManager,
@@ -9589,7 +9586,6 @@ describe("agent snapshot MCP serialization", () => {
     const tool = registeredTool(server, "get_agent_activity");
     const response = await tool.handler(limit === undefined ? { agentId } : { agentId, limit });
 
-    expect(spies.agentManager.getTimeline).not.toHaveBeenCalled();
     expect(spies.agentManager.describeTimeline).toHaveBeenCalledWith(agentId);
     expect(spies.agentManager.walkTimelineBack).toHaveBeenCalledTimes(1);
     expect(batchSizes[0]).toBeLessThanOrEqual(200);

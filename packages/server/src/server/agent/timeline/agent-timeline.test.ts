@@ -6,7 +6,13 @@ import type { AgentTimelineItem, ConversationRewindCut } from "../agent-sdk-type
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
 import type { AgentTimelineFetchResult, AgentTimelineRow } from "../agent-timeline-store-types.js";
-import { DeferredTimelineBackend, switchProvider, TIMELINE_CONTRACT_BACKENDS } from "./testing.js";
+import {
+  DeferredTimelineBackend,
+  readAllBackendRows,
+  readAllTimelineRows,
+  switchProvider,
+  TIMELINE_CONTRACT_BACKENDS,
+} from "./testing.js";
 import {
   AgentTimeline,
   TimelineHistoryChangedError,
@@ -19,6 +25,7 @@ import {
   type TimelineRewindCompletion,
   type TimelineScope,
 } from "./index.js";
+import { MemoryTimelineBackend } from "./internal/memory-backend.js";
 import { UnknownTimelineError } from "./internal/backend.js";
 
 const root = (agentId: string): TimelineScope => ({ agentId });
@@ -87,7 +94,7 @@ describe.each(
         { publish: ({ row }) => published.push(row.seq) },
       );
     }
-    const rows = await timeline.readRows(root("a"));
+    const rows = await readAllTimelineRows(timeline, root("a"));
     expect(rows.map((row) => row.item)).toEqual([
       { type: "user_message", text: "one" },
       { type: "user_message", text: "two" },
@@ -209,7 +216,9 @@ describe.each(
       kind: "duplicate",
       row: { seq: 1 },
     });
-    expect((await timeline.readRows(root("a"))).map((row) => row.seq)).toEqual([1, 2, 3]);
+    expect((await readAllTimelineRows(timeline, root("a"))).map((row) => row.seq)).toEqual([
+      1, 2, 3,
+    ]);
   });
 
   it("reads only the newest assistant message and joins its chunks", async () => {
@@ -313,7 +322,7 @@ describe.each(
       await timeline.append(scope, entries);
 
       expect(await timeline.lastAssistantMessage(scope)).toBe(expected);
-      expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual(
+      expect((await readAllTimelineRows(timeline, scope)).map(({ item }) => item)).toEqual(
         merges
           ? [
               {
@@ -355,7 +364,7 @@ describe.each(
       { turnId: "turn", item: { type: "assistant_message", text: " second", messageId: "m1" } },
     ]);
 
-    expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual([
+    expect((await readAllTimelineRows(timeline, scope)).map(({ item }) => item)).toEqual([
       { type: "assistant_message", text: "First second", messageId: "m1" },
       {
         type: "plugin",
@@ -378,7 +387,7 @@ describe.each(
       { turnId: "turn", item: { type: "assistant_message", text: "B", messageId: "m1" } },
     ]);
 
-    expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual([
+    expect((await readAllTimelineRows(timeline, scope)).map(({ item }) => item)).toEqual([
       { type: "assistant_message", text: "A", messageId: "m1" },
       { type: "reasoning", text: "thinking" },
       { type: "assistant_message", text: "B", messageId: "m1" },
@@ -392,7 +401,7 @@ describe.each(
     await timeline.open(child);
     await append(timeline, "a", { type: "assistant_message", text: "parent" });
     await timeline.append(child, [{ item: { type: "assistant_message", text: "child" } }]);
-    expect((await timeline.readRows(child)).map((row) => [row.seq, row.item])).toEqual([
+    expect((await readAllTimelineRows(timeline, child)).map((row) => [row.seq, row.item])).toEqual([
       [1, { type: "assistant_message", text: "child" }],
     ]);
     await timeline.delete(child);
@@ -406,7 +415,7 @@ describe.each(
       rewind: null,
       providerSwitch: null,
     });
-    await expect(timeline.readRows(child)).rejects.toBeInstanceOf(UnknownTimelineError);
+    await expect(readAllTimelineRows(timeline, child)).rejects.toBeInstanceOf(UnknownTimelineError);
   });
 
   it("gives a recreated history a new identity", async () => {
@@ -631,7 +640,8 @@ describe("projected timeline retention", () => {
   });
 
   it("serves a merged assistant message within the item budget", async () => {
-    const timeline = new AgentTimeline();
+    const backend = new MemoryTimelineBackend();
+    const timeline = new AgentTimeline(backend);
     await timeline.create(root("agent"), { epoch: "e" });
     const chunk = "a".repeat(200 * 1024);
     for (let index = 0; index < 10; index++) {
@@ -642,7 +652,7 @@ describe("projected timeline retention", () => {
     expect(row.item).toMatchObject({ type: "assistant_message", messageId: "m" });
     expect(Buffer.byteLength(JSON.stringify(row.item))).toBeLessThanOrEqual(256 * 1024);
     // The resident projection bounds the merged message at write time as well as on fetch.
-    const [resident] = await timeline.readRows(root("agent"));
+    const [resident] = readAllBackendRows(backend, root("agent"));
     expect(Buffer.byteLength(JSON.stringify(resident.item), "utf8")).toBeLessThanOrEqual(
       256 * 1024,
     );
@@ -684,12 +694,12 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       await append(timeline, "a", { ...tool, status: "running" });
       await append(timeline, "a", { type: "assistant_message", text: "Answer" });
       await append(timeline, "a", { ...tool, status: "completed" });
-      await timeline.create(root("b"), { rows: await timeline.readRows(root("a")) });
+      await timeline.create(root("b"), { rows: await readAllTimelineRows(timeline, root("a")) });
       expect(await timeline.lastItem(root("b"))).toMatchObject({
         type: "tool_call",
         status: "completed",
       });
-      expect((await timeline.readRows(root("b")))[1]?.item).toEqual({
+      expect((await readAllTimelineRows(timeline, root("b")))[1]?.item).toEqual({
         type: "assistant_message",
         text: "Answer",
       });
@@ -704,7 +714,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       await append(timeline, "a", { type: "assistant_message", messageId: "first", text: "First" });
       await append(timeline, "a", { type: "assistant_message", messageId: "second", text: "Sec" });
       await append(timeline, "a", { type: "assistant_message", messageId: "second", text: "ond" });
-      expect((await timeline.readRows(root("a"))).map((row) => row.item)).toEqual([
+      expect((await readAllTimelineRows(timeline, root("a"))).map((row) => row.item)).toEqual([
         { type: "assistant_message", messageId: "first", text: "First" },
         { type: "assistant_message", messageId: "second", text: "Second" },
       ]);
@@ -913,7 +923,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       expect(published.map((commit) => texts(commit.retiredRows))).toEqual([
         ["b", "tool_call", "B"],
       ]);
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "c", "C"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A", "c", "C"]);
       expect(texts(backend.retiredRows(scope))).toEqual(["b", "tool_call", "B"]);
       expect(await timeline.describe(scope)).toEqual({
         epoch: "e",
@@ -1024,7 +1034,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
 
       expect(await timeline.completeRewind(scope, intent.id)).toEqual({ kind: "absent" });
       expect(await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" })).toBeNull();
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "c", "C"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A", "c", "C"]);
       expect((await timeline.describe(scope))?.retirementCount).toBe(1);
     });
 
@@ -1050,7 +1060,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
         "dropped",
       ]);
       expect(active.kind).toBe("recorded");
-      const rows = await timeline.readRows(scope);
+      const rows = await readAllTimelineRows(timeline, scope);
       expect(rows.map((row) => row.item)).toEqual([
         { type: "user_message", text: "a", messageId: "a" },
         expect.objectContaining({ type: "tool_call", callId: "call-a", status: "completed" }),
@@ -1079,7 +1089,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       const replaced = await timeline.ingest(scope, { item: pluginItem(3) });
       expect(replaced.kind).toBe("recorded");
 
-      expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
+      expect((await readAllTimelineRows(timeline, scope)).map((row) => row.item)).toEqual([
         { type: "user_message", text: "a", messageId: "a" },
         pluginItem(3),
       ]);
@@ -1097,7 +1107,13 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       );
       await timeline.abandonRewind(scope, intent.id);
       expect((await timeline.describe(scope))?.rewind).toBeNull();
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "b", "tool_call", "B"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+        "a",
+        "A",
+        "b",
+        "tool_call",
+        "B",
+      ]);
       await expect(timeline.beginRewind(scope, "missing")).rejects.toBeInstanceOf(
         TimelineRewindTargetError,
       );
@@ -1111,7 +1127,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       const completion = await rewind(timeline, "c", { kind: "after", retainedMessageId: "a" });
 
       expect(completion).toMatchObject({ kind: "retired", retirement: { retireFromSeq: 3 } });
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A"]);
     });
 
     it("keeps all rows and the reply of a retained provider batch and judges it once", async () => {
@@ -1140,7 +1156,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       });
       await timeline.recordRewindCut(scope, intent.id, cut);
       await timeline.completeRewind(scope, intent.id);
-      expect(texts(await timeline.readRows(scope))).toEqual(["before", "a", "b", "AB"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["before", "a", "b", "AB"]);
       const inside = await timeline.beginRewind(scope, "b");
       expect(await timeline.judgeRewind(scope, inside.id, ["before"])).toEqual({
         kind: "applied",
@@ -1159,10 +1175,10 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       await timeline.append(scope, [reply("A", "t1"), prompt("b", "t2"), prompt("c", "t3")]);
 
       await rewind(timeline, "c", { kind: "after", retainedMessageId: "provider-a" });
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A"]);
 
       await rewind(timeline, "a", { kind: "after", retainedMessageId: null });
-      expect(await timeline.readRows(scope)).toEqual([]);
+      expect(await readAllTimelineRows(timeline, scope)).toEqual([]);
     });
 
     it("keeps the rewind open when the provider's boundary is after the target", async () => {
@@ -1174,7 +1190,13 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
         TimelineRewindBoundaryError,
       );
       expect((await timeline.describe(scope))?.rewind).toMatchObject({ id: intent.id });
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "b", "tool_call", "B"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+        "a",
+        "A",
+        "b",
+        "tool_call",
+        "B",
+      ]);
     });
 
     it("keeps active history and the open rewind when the retirement fails to commit", async () => {
@@ -1184,7 +1206,13 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       backend.failNextRetire = true;
 
       await expect(timeline.completeRewind(scope, intent.id)).rejects.toThrow("disk full");
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "b", "tool_call", "B"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+        "a",
+        "A",
+        "b",
+        "tool_call",
+        "B",
+      ]);
       expect(await timeline.describe(scope)).toMatchObject({ retirementCount: 0 });
 
       expect(await timeline.completeRewind(scope, intent.id)).toMatchObject({
@@ -1218,7 +1246,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
         reason: "The provider history has no prompts",
       });
       expect(await timeline.judgeRewind(scope, "other", ["a"])).toEqual({ kind: "absent" });
-      expect(texts(await timeline.readRows(scope))).toEqual([
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
         "a",
         "A",
         "b",
@@ -1252,7 +1280,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       if (verdict.kind !== "applied") throw new Error("expected an applied verdict");
       await timeline.recordRewindCut(scope, intent.id, verdict.cut);
       await timeline.completeRewind(scope, intent.id);
-      expect(texts(await timeline.readRows(scope))).toEqual(["a"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a"]);
     });
 
     it("bounds pages across a thousand rewinds", async () => {
@@ -1367,7 +1395,13 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
 
       await expect(timeline.completeRewind(scope, intent.id)).rejects.toThrow("disk full");
 
-      expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "b", "tool_call", "B"]);
+      expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+        "a",
+        "A",
+        "b",
+        "tool_call",
+        "B",
+      ]);
       expect(await children(timeline)).toEqual([
         ["grandchild", false],
         ["kept", false],
@@ -1445,7 +1479,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
 
     expect(first).toMatchObject({ kind: "imported", head: { size: 4, retirementCount: 0 } });
     expect(repeat).toEqual({ kind: "present", head: first.head });
-    expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "b", "B"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A", "b", "B"]);
     const tail = await timeline.fetch(scope);
     expect(tail).toMatchObject({ epoch: first.head.epoch, startSeq: 1, endSeq: 4 });
   });
@@ -1466,14 +1500,14 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     expect(await timeline.reconcileProviderHistory(scope, continued)).toEqual({
       kind: "unchanged",
     });
-    expect((await timeline.readRows(scope))[4]).toMatchObject({
+    expect((await readAllTimelineRows(timeline, scope))[4]).toMatchObject({
       item: { messageId: "c", clientMessageId: "client-c" },
       providerMessageId: "c",
     });
 
     const appended = await timeline.append(scope, [steer("d"), reply("D")]);
     expect(appended.kind).toBe("recorded");
-    expect((await timeline.readRows(scope))[6]).toMatchObject({
+    expect((await readAllTimelineRows(timeline, scope))[6]).toMatchObject({
       item: { messageId: "d", clientMessageId: "client-d" },
       providerMessageId: "d",
     });
@@ -1502,7 +1536,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     const result = await timeline.importHistory(scope, [prompt("x"), reply("X")]);
 
     expect(result).toMatchObject({ kind: "present", head: { epoch: "e", size: 2 } });
-    expect(texts(await timeline.readRows(scope))).toEqual(["a", "A"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A"]);
   });
 
   it("syncs whole new turns despite different output under matching prompts", async () => {
@@ -1514,7 +1548,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       reply("The answer is"),
     ];
     const { timeline } = await owned(initial);
-    const before = await timeline.readRows(scope);
+    const before = await readAllTimelineRows(timeline, scope);
     const replay = [
       prompt("a"),
       reply("A"),
@@ -1531,7 +1565,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     ]);
 
     expect(result).toMatchObject({ kind: "appended" });
-    const after = await timeline.readRows(scope);
+    const after = await readAllTimelineRows(timeline, scope);
     expect(after.slice(0, before.length)).toEqual(before);
     expect(texts(after.slice(before.length))).toEqual(["c", "C"]);
   });
@@ -1549,7 +1583,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     expect(result).toMatchObject({ kind: "appended" });
     expect(published.map(committedTexts)).toEqual([["b", "B"]]);
     expect(published[0].map((commit) => commit.row.seq)).toEqual([3, 4]);
-    expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "b", "B"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A", "b", "B"]);
     expect(await timeline.describe(scope)).toMatchObject({ epoch: "e", retirementCount: 0 });
   });
 
@@ -1566,13 +1600,13 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     },
   ])("keeps the owned history when $case", async (example) => {
     const { backend, timeline } = await owned([prompt("a"), reply("A"), prompt("b"), reply("B")]);
-    const before = await timeline.readRows(scope);
+    const before = await readAllTimelineRows(timeline, scope);
     const appendsBefore = backend.appends.length;
 
     const result = await timeline.reconcileProviderHistory(scope, example.provider);
 
     expect(result).toEqual({ kind: "diverged", reason: example.reason });
-    expect(await timeline.readRows(scope)).toEqual(before);
+    expect(await readAllTimelineRows(timeline, scope)).toEqual(before);
     expect(backend.appends.length).toBe(appendsBefore);
     expect(await timeline.describe(scope)).toMatchObject({ epoch: "e", retirementCount: 0 });
   });
@@ -1603,7 +1637,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     const { backend, timeline } = await owned(
       example.owned ?? [prompt("a"), reply("A"), prompt("b"), reply("B")],
     );
-    const before = await timeline.readRows(scope);
+    const before = await readAllTimelineRows(timeline, scope);
     const appendsBefore = backend.appends.length;
 
     const result = await timeline.reconcileProviderHistory(scope, example.provider);
@@ -1612,7 +1646,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       kind: "diverged",
       reason: "The provider history has different prompts",
     });
-    expect(await timeline.readRows(scope)).toEqual(before);
+    expect(await readAllTimelineRows(timeline, scope)).toEqual(before);
     expect(backend.appends.length).toBe(appendsBefore);
   });
 
@@ -1632,7 +1666,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     ]);
 
     expect(result).toMatchObject({ kind: "appended" });
-    expect(texts(await timeline.readRows(scope))).toEqual([typed, "Done.", "b", "B"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([typed, "Done.", "b", "B"]);
   });
 
   it("reads a prompt the provider repeats unchanged as one turn", async () => {
@@ -1676,7 +1710,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     ]);
 
     expect(appended).toMatchObject({ kind: "appended" });
-    expect(texts(await timeline.readRows(scope))).toEqual([
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
       "ping",
       "ping",
       "Bundled reply",
@@ -1699,7 +1733,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       kind: "diverged",
       reason: "The provider history has two prompts with one id",
     });
-    expect(texts(await timeline.readRows(scope))).toEqual(["a"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a"]);
     expect(backend.appends.length).toBe(appendsBefore);
   });
 
@@ -1717,7 +1751,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       kind: "diverged",
       reason: "A prompt the provider did not receive is last",
     });
-    expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "refused"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A", "refused"]);
   });
 
   it("keeps a rewound turn retired while appending what the provider added after it", async () => {
@@ -1749,7 +1783,14 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
       reason: "The provider history has different prompts",
     });
     expect(continued).toMatchObject({ kind: "appended" });
-    expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "c", "C", "d", "D"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "a",
+      "A",
+      "c",
+      "C",
+      "d",
+      "D",
+    ]);
     expect(await timeline.describe(scope)).toMatchObject({ epoch: "e", retirementCount: 1 });
   });
 
@@ -1760,7 +1801,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     const result = await timeline.reconcileProviderHistory(scope, [prompt("a"), reply("A")]);
 
     expect(result).toEqual({ kind: "rewind_open" });
-    expect(texts(await timeline.readRows(scope))).toEqual(["a", "A", "b", "B"]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["a", "A", "b", "B"]);
   });
 });
 
@@ -1996,7 +2037,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
       item: { type: "assistant_message", text: "ted changes.", messageId: "msg-1" },
     });
 
-    expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
+    expect((await readAllTimelineRows(timeline, scope)).map((row) => row.item)).toEqual([
       { type: "assistant_message", text: "with the uncommit", messageId: "msg-1" },
       { type: "user_message", text: "keep going" },
       { type: "assistant_message", text: "ted changes.", messageId: "msg-1" },
@@ -2023,7 +2064,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
       item: { type: "assistant_message", text: "Found it.", messageId: "m1" },
     });
 
-    expect((await timeline.readRows(scope)).map((row) => row.item.type)).toEqual([
+    expect((await readAllTimelineRows(timeline, scope)).map((row) => row.item.type)).toEqual([
       "assistant_message",
       "tool_call",
       "assistant_message",
@@ -2037,7 +2078,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     await timeline.ingest(scope, { item: { type: "user_message", text: "keep going" } });
     await timeline.ingest(scope, { item: { type: "assistant_message", text: "Second." } });
 
-    expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
+    expect((await readAllTimelineRows(timeline, scope)).map((row) => row.item)).toEqual([
       { type: "assistant_message", text: "First." },
       { type: "user_message", text: "keep going" },
       { type: "assistant_message", text: "Second." },

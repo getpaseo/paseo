@@ -12,6 +12,14 @@ import { openDaemonDatabase } from "../../database/index.js";
 import { AgentStorage, agentStorageSchema } from "../agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 
+async function readAllTimelineRows(timeline: AgentTimeline, scope: { agentId: string }) {
+  const rows = [];
+  for await (const row of timeline.walkBack(scope)) {
+    rows.push(row);
+  }
+  return rows.toReversed();
+}
+
 if (!global.gc) throw new Error("Run with --expose-gc");
 const logger = pino({ level: "silent" });
 const plugins = new PluginAgentClientRegistry(logger);
@@ -150,7 +158,9 @@ global.gc();
 const retained = process.memoryUsage().heapUsed - before;
 assert(retained < 24 * 1024 * 1024, `Retained heap exceeded 24 MiB: ${retained} bytes`);
 for (let index = 0; index < sessions.length; index++) {
-  const items = (await timeline.readRows({ agentId: agents[index]!.id })).map((row) => row.item);
+  const items = (await readAllTimelineRows(timeline, { agentId: agents[index]!.id })).map(
+    (row) => row.item,
+  );
   assert.equal(items.length, steps * 2);
   for (let step = 0; step < steps; step++) {
     const item = items[step * 2]!;
@@ -172,7 +182,10 @@ for (let index = 0; index < sessions.length; index++) {
     false,
   );
   // An archived chat reads its history and provider children without its provider.
-  assert.equal((await timeline.readRows({ agentId: agents[index]!.id })).length, steps * 2);
+  assert.equal(
+    (await readAllTimelineRows(timeline, { agentId: agents[index]!.id })).length,
+    steps * 2,
+  );
   assert.equal((await timeline.listChildren(agents[index]!.id)).length, 1);
 }
 global.gc();

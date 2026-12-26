@@ -6,7 +6,7 @@ import path from "node:path";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
 import { createStoredAgentTimeline } from "../timeline/index.js";
-import { openTestTimelineDatabase } from "../timeline/testing.js";
+import { openTestTimelineDatabase, readAllAgentTimelineItems } from "../timeline/testing.js";
 import type { Event as OpenCodeEvent } from "@opencode-ai/sdk/v2/client";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 import type { OpenCodeEventSource } from "./opencode/event-consumer.js";
@@ -2593,7 +2593,7 @@ describe("OpenCode adapter startTurn error handling", () => {
       await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
 
       expect(await manager.hasStoredHistory(agentId)).toBe(true);
-      expect(await manager.getTimeline(agentId)).toEqual([
+      expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([
         { type: "user_message", text: "hello opencode", messageId: "msg_user" },
         { type: "assistant_message", text: "recovered reply", messageId: "msg_assistant" },
       ]);

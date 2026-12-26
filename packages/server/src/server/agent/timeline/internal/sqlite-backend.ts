@@ -641,10 +641,6 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  readRows(scope: TimelineScope): ProjectedTimelineRow[] {
-    return this.database.read((sql) => readActiveRows(sql, requireScope(sql, scope).id, {}));
-  }
-
   lastItem(scope: TimelineScope): AgentTimelineItem | null {
     return this.database.read((sql) => {
       const record = requireScope(sql, scope);

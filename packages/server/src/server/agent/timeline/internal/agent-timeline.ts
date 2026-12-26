@@ -599,10 +599,6 @@ export class AgentTimeline {
     };
   }
 
-  readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
-    return this.run(scope, () => this.backendFor(scope).readRows(scope));
-  }
-
   /** The active user prompt rows and the head they belong to, without replies or tool output. */
   readPrompts(scope: TimelineScope): Promise<TimelinePrompts> {
     return this.run(scope, async () => ({
