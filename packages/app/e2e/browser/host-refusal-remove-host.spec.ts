@@ -25,7 +25,7 @@ import {
   submitHostRefusalPassword,
 } from "../support/helpers/settings";
 
-test("a revoked device removes the host from the refusal sheet and can join it again", async ({
+test("a device that lost its access removes the host from the refusal sheet and can join it again", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("refusal-remove-host");
@@ -40,19 +40,19 @@ test("a revoked device removes the host from the refusal sheet and can join it a
         await joinHostWithInviteLink(page, await owner.inviteMember("Teammate"));
         await openClientHostSettings(page, daemon.serverId);
         await owner.revokeMember("Teammate");
-        await expectRefusedAs(page, "Access revoked");
+        await expectRefusedAs(page, "Invite required");
         await expectNoRetryOffered(page);
       });
 
       await test.step("keeps the host when the removal is cancelled", async () => {
         await cancelRemovingRefusedHost(page);
-        await expectRefusedAs(page, "Access revoked");
+        await expectRefusedAs(page, "Invite required");
       });
 
       // A fresh load is refused before this run ever connected to the host.
       await test.step("removes a host that refused it at startup", async () => {
         await reloadPreservingHostRegistry(page);
-        await expectRefusedAs(page, "Access revoked");
+        await expectRefusedAs(page, "Invite required");
         await removeRefusedHost(page);
 
         await expectAppRoute(page, buildSettingsSectionRoute("hosts"));
@@ -75,10 +75,10 @@ test("a revoked device removes the host from the refusal sheet and can join it a
         await expectNoHostRefusalSheet(page);
       });
 
-      await test.step("is offered no retry once only this device is revoked", async () => {
+      await test.step("is offered no retry once only this device is signed out", async () => {
         await openClientHostSettings(page, daemon.serverId);
         await owner.revokeMemberDevice("Returning teammate");
-        await expectRefusedAs(page, "Device access revoked");
+        await expectRefusedAs(page, "Invite required");
         await expectNoRetryOffered(page);
       });
     } finally {

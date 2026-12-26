@@ -812,7 +812,7 @@ describe("AccessService", () => {
     expect(reset.avatarRevision).toBeNull();
     expect(await listAvatarFiles(dir)).toEqual([]);
 
-    // Upload again, then revoke account removes avatar file and blocks auth
+    // Upload again, then revoke account removes avatar file and ends the device's sign-in
     await service.setAccountAvatar(aliceCaller, {
       source: { type: "upload", data: PNG_1X1.toString("base64") },
     });
@@ -836,7 +836,11 @@ describe("AccessService", () => {
         clientType: "browser",
       }),
     });
-    expect(afterRevoke).toMatchObject({ kind: "rejected", reason: "account_revoked" });
+    // The host asks nothing of a new device, so this one is let in as one.
+    expect(afterRevoke).toMatchObject({
+      kind: "admitted",
+      admission: { accountId: "owner", credentialId: null, authMethod: "unprotected" },
+    });
   });
   test("emits account_revoked as soon as the revocation commits, before avatar cleanup, and survives cleanup failure", async () => {
     const { dir, service } = await createHarness();
@@ -1397,6 +1401,63 @@ describe("AccessService", () => {
     ).toMatchObject({ kind: "rejected", reason: "invalid_credential" });
     expect(asked).toBe(0);
   });
+
+  test.each([
+    { host: "no sign-in required", sends: undefined },
+    { host: "an invite required", sends: undefined, invitesRequired: true },
+    { host: "a password and none sent", password: "host-pass", sends: undefined },
+    { host: "a password and a wrong one sent", password: "host-pass", sends: "wrong-pass" },
+    { host: "a password and the right one sent", password: "host-pass", sends: "host-pass" },
+  ])(
+    "on a host with $host, a removed saved sign-in is answered, and asks the plugins, as a new key does",
+    async ({ password, sends, invitesRequired }) => {
+      const { service } = await createHarness({ password });
+      if (invitesRequired) service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+      const signedOut = await admitNewAccount(service, "Alice", [...OWNER_PERMISSIONS]);
+      service.revokeCredential(LOCAL_OWNER, signedOut.credentialId);
+      const removed = await admitNewAccount(service, "Bob", [...OWNER_PERMISSIONS]);
+      await service.revokeAccount(LOCAL_OWNER, removed.accountId);
+
+      const connect = async (device: ProvenDeviceIdentity) => {
+        const asked: unknown[] = [];
+        const answer = await service.resolveHello({
+          hello: {
+            type: "hello",
+            protocolVersion: 1,
+            clientId: "cid-browser",
+            clientType: "browser",
+            capabilities: { device_auth: true },
+            ...(sends ? { auth: { kind: "password", password: sends } } : {}),
+          },
+          proof: proofOf(device),
+          signInPlugins: {
+            areInstalled: async () => true,
+            authenticate: async (options) => {
+              asked.push(options);
+              return { kind: "abstain" };
+            },
+          },
+        });
+        const got =
+          answer.kind === "admitted"
+            ? {
+                accountId: answer.admission.accountId,
+                authMethod: answer.admission.authMethod,
+                savedSignIn: Boolean(answer.admission.credentialId),
+              }
+            : answer;
+        return { got, asked };
+      };
+
+      const newKey = await connect({
+        ...signedOut.provenDevice,
+        publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      });
+
+      expect(await connect(signedOut.provenDevice)).toEqual(newKey);
+      expect(await connect(removed.provenDevice)).toEqual(newKey);
+    },
+  );
 
   test.each([
     {
