@@ -84,7 +84,9 @@ paseo daemon pair --relay
 
 如果该主机已通过中继配对，Paseo 会把 Tailscale 直连添加到同一主机配置中。
 
-如需在 tailnet 或公网域名上通过 HTTPS 使用浏览器访问 Paseo，请配置[自托管 Web UI](/docs/server/web-ui)。
+> **iOS 文件下载需要 HTTPS。** 关闭 **使用 SSL** 的 Tailscale 直连使用明文 `http://`，iOS 会因 App Transport Security 策略拦截此类文件下载并报 `NSURLErrorDomain Code=-1022`（Android 允许明文 HTTP）。要在 iOS 上下载文件，或在 tailnet 内通过 HTTPS 使用浏览器访问 Paseo，请让 daemon 继续监听 `127.0.0.1:6767`，通过 [Tailscale Serve](/docs/server/web-ui#tunnels) 提供代理，并在客户端使用 `*.ts.net` 主机名、端口 `443` 且开启 **使用 SSL** 进行连接。请同时从该主机配置中移除明文 HTTP 直连；否则 Paseo 会选择延迟更低的网络连接，可能继续走 `http://`。
+
+如需在公网域名或通过其他反向代理以 HTTPS 暴露 Paseo，请配置[自托管 Web UI](/docs/server/web-ui)。
 
 ## 故障排查 {#troubleshooting}
 
