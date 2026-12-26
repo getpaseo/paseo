@@ -600,6 +600,60 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const limit = Math.max(0, Math.floor(options.limit));
+      if (limit === 0) return [];
+      const records =
+        options.beforeSeq === undefined
+          ? sql.all<RowRecord>(
+              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+                "ORDER BY seq_start DESC LIMIT ?",
+              id,
+              limit,
+            )
+          : sql.all<RowRecord>(
+              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+                "AND seq_start < ? ORDER BY seq_start DESC LIMIT ?",
+              id,
+              options.beforeSeq,
+              limit,
+            );
+      return records.map((record) => withText(sql, id, parseRow(record)));
+    });
+  }
+
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const limit = Math.max(0, Math.floor(options.limit));
+      if (limit === 0) return [];
+      const records =
+        options.afterSeq === undefined
+          ? sql.all<RowRecord>(
+              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+                "ORDER BY seq_start ASC LIMIT ?",
+              id,
+              limit,
+            )
+          : sql.all<RowRecord>(
+              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+                "AND seq_start > ? ORDER BY seq_start ASC LIMIT ?",
+              id,
+              options.afterSeq,
+              limit,
+            );
+      return records.map((record) => withText(sql, id, parseRow(record)));
+    });
+  }
+
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.database.read((sql) => readActiveRows(sql, requireScope(sql, scope).id, {}));
   }

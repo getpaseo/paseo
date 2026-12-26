@@ -1,4 +1,5 @@
 import { buildAgentForkContextAttachment } from "../../activity-curator.js";
+import { AgentTimeline } from "../../timeline/index.js";
 import { readPiTranscript } from "./transcript.js";
 import { describe, expect, test } from "vitest";
 
@@ -615,8 +616,11 @@ test("Fork chat stops at a restored pre-compaction reply on the active branch", 
       timestamp: "2026-10-31T00:00:00.000Z",
       item: event.item,
     }));
-  const fork = buildAgentForkContextAttachment({
-    rows,
+  const timeline = new AgentTimeline();
+  const scope = { agentId: "pi-fork-test" };
+  await timeline.create(scope, { epoch: "test", rows });
+  const fork = await buildAgentForkContextAttachment({
+    rows: timeline.walkBack(scope, { beforeSeq: 3 }),
     cursorBoundary: { cursor: { epoch: "test", seq: 2 }, timelineEpoch: "test" },
   });
   expect(fork.attachment.text).toContain("retained question");

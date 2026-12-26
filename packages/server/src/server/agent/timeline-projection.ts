@@ -620,6 +620,51 @@ export class TimelineProjection {
   }
 
   /**
+   * Active projected rows anchored strictly before `beforeSeq` (or from the newest row when
+   * omitted), newest first, without copying the full history.
+   */
+  rowsBefore(options: { beforeSeq?: number; limit: number }): ProjectedTimelineRow[] {
+    const limit = Math.max(0, Math.floor(options.limit));
+    if (limit === 0 || this.rows.length === 0) return [];
+    const end =
+      options.beforeSeq === undefined
+        ? this.rows.length
+        : this.firstRowAnchoredAtOrAfter(options.beforeSeq);
+    const start = Math.max(0, end - limit);
+    const result: ProjectedTimelineRow[] = [];
+    for (let index = end - 1; index >= start; index -= 1) {
+      result.push({ ...this.rows[index] });
+    }
+    return result;
+  }
+
+  /**
+   * Active projected rows anchored strictly after `afterSeq` (or from the oldest row when omitted),
+   * oldest first, without copying the full history.
+   */
+  rowsAfter(options: { afterSeq?: number; limit: number }): ProjectedTimelineRow[] {
+    const limit = Math.max(0, Math.floor(options.limit));
+    if (limit === 0 || this.rows.length === 0) return [];
+    let start = 0;
+    if (options.afterSeq !== undefined) {
+      let low = 0;
+      let high = this.rows.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (this.rows[middle].seqStart <= options.afterSeq) low = middle + 1;
+        else high = middle;
+      }
+      start = low;
+    }
+    const end = Math.min(this.rows.length, start + limit);
+    const result: ProjectedTimelineRow[] = [];
+    for (let index = start; index < end; index += 1) {
+      result.push({ ...this.rows[index] });
+    }
+    return result;
+  }
+
+  /**
    * Whether a new source row belongs to retired history: late output of a turn with no active
    * rows left, or a late update to a retired tool call. An update to an active item is never
    * retired, and plugin rows may reuse stable ids in later turns.

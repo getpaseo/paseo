@@ -232,6 +232,18 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     if (options.limit === 0) this.fullHistoryReads += 1;
     return this.defer(() => this.inner.fetch(scope, options));
   }
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): Promise<ProjectedTimelineRow[]> {
+    return this.defer(() => this.inner.rowsBefore(scope, options));
+  }
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): Promise<ProjectedTimelineRow[]> {
+    return this.defer(() => this.inner.rowsAfter(scope, options));
+  }
   readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
     this.fullHistoryReads += 1;
     return this.defer(() => this.inner.readRows(scope));

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { TimelineProjection } from "../timeline-projection.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js";
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
@@ -995,5 +996,84 @@ describe("timeline write byte bounds", () => {
       text: "hello …[truncated] world",
     });
     database.close();
+  });
+
+  it("uses the timeline_rows_active index and reads bounded slices for rowsBefore and rowsAfter", async () => {
+    const raw = openTestTimelineDatabase();
+    const counting = new CountingDatabase(raw);
+    const sqlite = new SqliteTimelineBackend(counting);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      backend.create(scope, { epoch: "e-walk" });
+      for (let i = 1; i <= 50; i += 1) {
+        backend.append(scope, [entry({ type: "user_message", text: `msg-${i}` })]);
+      }
+    }
+
+    expect(sqlite.rowsBefore(scope, { limit: 5 })).toEqual(memory.rowsBefore(scope, { limit: 5 }));
+    expect(sqlite.rowsBefore(scope, { beforeSeq: 20, limit: 5 })).toEqual(
+      memory.rowsBefore(scope, { beforeSeq: 20, limit: 5 }),
+    );
+    expect(sqlite.rowsAfter(scope, { limit: 5 })).toEqual(memory.rowsAfter(scope, { limit: 5 }));
+    expect(sqlite.rowsAfter(scope, { afterSeq: 20, limit: 5 })).toEqual(
+      memory.rowsAfter(scope, { afterSeq: 20, limit: 5 }),
+    );
+    expect(sqlite.rowsBefore(scope, { limit: 0 })).toEqual([]);
+    expect(memory.rowsBefore(scope, { limit: 0 })).toEqual([]);
+
+    counting.rowsRead = 0;
+    const beforeSlice = sqlite.rowsBefore(scope, { beforeSeq: 40, limit: 3 });
+    expect(beforeSlice.map((row) => row.seqStart)).toEqual([39, 38, 37]);
+    // 1 scope lookup + 3 active rows.
+    expect(counting.rowsRead).toBeLessThanOrEqual(4);
+
+    counting.rowsRead = 0;
+    const afterSlice = sqlite.rowsAfter(scope, { afterSeq: 40, limit: 3 });
+    expect(afterSlice.map((row) => row.seqStart)).toEqual([41, 42, 43]);
+    expect(counting.rowsRead).toBeLessThanOrEqual(4);
+
+    const beforePlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(
+        "EXPLAIN QUERY PLAN SELECT seq_start, item_type, row FROM timeline_rows " +
+          "WHERE scope_id = ? AND retired_by IS NULL AND seq_start < ? ORDER BY seq_start DESC LIMIT ?",
+        1,
+        40,
+        3,
+      ),
+    );
+    expect(beforePlan.map((row) => row.detail).join("\n")).toContain("timeline_rows_active");
+
+    const afterPlan = raw.read((sql) =>
+      sql.all<{ detail: string }>(
+        "EXPLAIN QUERY PLAN SELECT seq_start, item_type, row FROM timeline_rows " +
+          "WHERE scope_id = ? AND retired_by IS NULL AND seq_start > ? ORDER BY seq_start ASC LIMIT ?",
+        1,
+        40,
+        3,
+      ),
+    );
+    expect(afterPlan.map((row) => row.detail).join("\n")).toContain("timeline_rows_active");
+
+    raw.close();
+  });
+
+  it("slices directly in MemoryTimelineBackend without copying the full history per batch", () => {
+    const memory = new MemoryTimelineBackend();
+    memory.create(scope, { epoch: "e-mem" });
+    for (let i = 1; i <= 500; i += 1) {
+      memory.append(scope, [entry({ type: "user_message", text: `row-${i}` })]);
+    }
+
+    const getRowsSpy = vi.spyOn(TimelineProjection.prototype, "getRows");
+    try {
+      const back = memory.rowsBefore(scope, { beforeSeq: 250, limit: 5 });
+      const forward = memory.rowsAfter(scope, { afterSeq: 250, limit: 5 });
+      expect(back.map((row) => row.seqStart)).toEqual([249, 248, 247, 246, 245]);
+      expect(forward.map((row) => row.seqStart)).toEqual([251, 252, 253, 254, 255]);
+      expect(getRowsSpy).not.toHaveBeenCalled();
+    } finally {
+      getRowsSpy.mockRestore();
+    }
   });
 });

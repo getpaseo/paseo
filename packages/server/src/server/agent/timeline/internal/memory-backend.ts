@@ -294,6 +294,20 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     });
   }
 
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): ProjectedTimelineRow[] {
+    return this.requireState(scope).projection.rowsBefore(options);
+  }
+
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): ProjectedTimelineRow[] {
+    return this.requireState(scope).projection.rowsAfter(options);
+  }
+
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.requireState(scope).projection.getRows().map(cloneRow);
   }
