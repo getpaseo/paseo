@@ -374,6 +374,7 @@ async function assertUsableWorkingDirectory(cwd: string): Promise<void> {
 interface ResumeAgentOptions {
   createdAt?: Date;
   updatedAt?: Date;
+  lastActivityAt?: string;
   lastUserMessageAt?: Date | null;
   labels?: Record<string, string>;
   metadata?: AgentMetadata;
@@ -1034,6 +1035,7 @@ interface ManagedAgentBase {
   runtimeInfo?: AgentRuntimeInfo;
   createdAt: Date;
   updatedAt: Date;
+  lastActivityAt?: string;
   availableModes: AgentMode[];
   /** Whether `availableModes` was loaded from an interactive session (or received via `mode_changed`). */
   availableModesLoaded?: boolean;
@@ -1494,10 +1496,18 @@ function resolveResumeConfigAndHandle(
   return { mergedConfig, resumeHandle };
 }
 
+function resolveResumeLastActivityAt(
+  record: StoredAgentRecord,
+  options: ResumeAgentOptions | undefined,
+): string | undefined {
+  return record.lastActivityAt ?? options?.lastActivityAt;
+}
+
 function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
   return {
     createdAt: new Date(storedRecord.createdAt),
     updatedAt: new Date(resolveStoredAgentUpdatedAt(storedRecord)),
+    lastActivityAt: storedRecord.lastActivityAt,
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
@@ -1557,6 +1567,7 @@ function extractSwitchSourceFromLive(
     background: live.background,
     launchEnv: live.launchEnv,
     createdAt: live.createdAt,
+    lastActivityAt: live.lastActivityAt,
     lastUserMessageAt: live.lastUserMessageAt,
     baseConfig: live.config as Partial<AgentSessionConfig>,
     internal: Boolean(live.internal || storedRecord?.internal),
@@ -1580,6 +1591,7 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
     background: storedRecord.background ?? false,
     launchEnv: storedRecord.launchEnv,
     createdAt: new Date(storedRecord.createdAt),
+    lastActivityAt: storedRecord.lastActivityAt,
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
@@ -2147,6 +2159,7 @@ export class AgentManager {
     const nextMs = nowMs > previousMs ? nowMs : previousMs + 1;
     const next = new Date(nextMs);
     agent.updatedAt = next;
+    agent.lastActivityAt = next.toISOString();
     return next;
   }
 
@@ -3344,6 +3357,7 @@ export class AgentManager {
       // read metadata and attention before a queued write updated the stored record.
       ...(record
         ? {
+            lastActivityAt: resolveResumeLastActivityAt(record, options),
             metadata: record.metadata,
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
@@ -3990,6 +4004,7 @@ export class AgentManager {
         launchEnv: source.launchEnv,
         createdAt: source.createdAt,
         updatedAt: new Date(),
+        lastActivityAt: source.lastActivityAt,
         lastUserMessageAt: source.lastUserMessageAt,
         initialTitle: source.persistedTitle,
         previousSessions,
@@ -4190,6 +4205,7 @@ export class AgentManager {
         launchEnv: existing.launchEnv,
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt,
+        lastActivityAt: existing.lastActivityAt,
         lastUserMessageAt: existing.lastUserMessageAt,
         lastUsage: preservedLastUsage,
         sessionMetrics: preservedSessionMetrics,
@@ -7979,6 +7995,7 @@ export class AgentManager {
     options: {
       createdAt?: Date;
       updatedAt?: Date;
+      lastActivityAt?: string;
       lastUserMessageAt?: Date | null;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
@@ -8324,6 +8341,7 @@ export class AgentManager {
       | {
           createdAt?: Date;
           updatedAt?: Date;
+          lastActivityAt?: string;
           lastUserMessageAt?: Date | null;
           labels?: Record<string, string>;
           metadata?: AgentMetadata;
@@ -8358,6 +8376,7 @@ export class AgentManager {
       lifecycle: "initializing",
       createdAt: options.createdAt ?? now,
       updatedAt: options.updatedAt ?? now,
+      lastActivityAt: options.lastActivityAt,
       availableModes: [],
       availableModesLoaded: false,
       commands: undefined,

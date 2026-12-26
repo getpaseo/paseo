@@ -76,6 +76,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
+    lastActivityAt: agent.lastActivityAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
     backgroundWork: agent.backgroundWork,
@@ -130,7 +131,9 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     createdAt,
     updatedAt,
     lastUserMessageAt,
-    lastActivityAt: updatedAt,
+    // COMPAT(lastActivityAt): added in v0.22.0, remove after 2027-06-16 once daemon floor >= v0.22.0.
+    // Older daemons omit it; fall back to updatedAt.
+    lastActivityAt: snapshot.lastActivityAt ? new Date(snapshot.lastActivityAt) : updatedAt,
     capabilities: snapshot.capabilities,
     currentModeId: snapshot.currentModeId,
     availableModes: snapshot.availableModes ?? [],

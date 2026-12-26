@@ -810,6 +810,57 @@ describe("AgentManager provider switching", () => {
     const done = await manager.waitForAgentEvent(created.id);
     expect(done.status).toBe("idle");
   });
+
+  it("switching providers preserves the preserved last-activity time", async () => {
+    const { cwd, manager, storage, claude, codex } = createHarness();
+    void codex;
+    const agentId = randomUUID();
+    const created = await manager.createAgent({ provider: "claude", cwd }, agentId, {
+      workspaceId: "ws-1",
+    });
+    await runAndWaitIdle(manager, created.id, "Old turn", "msg-old-1");
+    await manager.closeAgent(created.id);
+    const lastActive = "2026-01-02T03:04:05.000Z";
+    const stored = await storage.get(agentId);
+    if (!stored) throw new Error("expected a stored agent");
+    await storage.upsert({
+      ...stored,
+      updatedAt: lastActive,
+      lastActivityAt: lastActive,
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: lastActive,
+    });
+    await manager.clearAgentAttention(agentId);
+    await storage.flush();
+    await ensureAgentLoaded(agentId, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+    });
+    expect(manager.getAgent(agentId)?.lastActivityAt).toBe(lastActive);
+
+    const switched = await manager.switchAgentProvider(agentId, {
+      toProvider: "codex",
+      prompt: "Continue on Codex",
+      messageId: "msg-sw-last1",
+    });
+    expect(switched.agent.lastActivityAt).toBe(lastActive);
+    expect(manager.getAgent(agentId)?.lastActivityAt).toBe(lastActive);
+    await manager.flush();
+    await storage.flush();
+    expect((await storage.get(agentId))?.lastActivityAt).toBe(lastActive);
+
+    await manager.closeAgent(agentId);
+    const switchedBack = await manager.switchAgentProvider(agentId, {
+      toProvider: "claude",
+      prompt: "Continue on Claude",
+      messageId: "msg-sw-last2",
+    });
+    expect(switchedBack.agent.lastActivityAt).toBe(lastActive);
+    expect(manager.getAgent(agentId)?.lastActivityAt).toBe(lastActive);
+    void claude;
+  });
 });
 
 // Touch AgentProviderSwitchStartError to verify export
