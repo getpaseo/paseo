@@ -1,30 +1,53 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { within } from "@testing-library/dom";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { I18nextProvider } from "react-i18next";
 import { Text, View, type LayoutChangeEvent } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import {
   unstable_ImmediatePriority as ImmediatePriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { UserMessage } from "@/components/message";
+import { createUserMessageExpansion } from "@/components/user-message/expansion";
+import { UserMessageExpansionContext } from "@/components/user-message/expansion-context";
 import { TailEllipsisText } from "@/components/ui/tail-ellipsis-text";
+import { composerToolbarGeometry } from "@/composer/agent-controls/layout";
+import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
+import type { AgentSheetControls } from "@/composer/agent-controls/sheet-home";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useCombinedMeasuredWidthSelection, useMeasuredWidth } from "@/hooks/use-measured-width";
+import { i18n } from "@/i18n/i18next";
+import { KeyboardRoot } from "@/keyboard";
 import { useWorkspaceExplorerGestureEnabled } from "@/mobile-panels/explorer-open-gesture";
 import {
   createMemoryRouteLocationStore,
   RouteLocationProvider,
   useDeferredActiveWorkspaceSelection,
 } from "@/navigation/route-location";
+import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 
-beforeEach(() => vi.stubGlobal("React", React));
+beforeEach(async () => {
+  vi.stubGlobal("React", React);
+  await i18n.changeLanguage("en");
+});
 
 let root: Root;
 let host: HTMLDivElement;
@@ -96,6 +119,63 @@ const LABEL_TEXT_STYLE = { fontSize: 16, fontFamily: "monospace" };
 const FRAME_STYLE = { width: 120 };
 const PILL_FIT_STYLE = { width: 60 };
 const PILL_OVERFLOW_STYLE = { width: 180 };
+const MESSAGE_COLUMN_STYLE = { width: 390 };
+const MODEL_BOX_STYLE = { width: 220 };
+const GESTURE_ROOT_STYLE = { flex: 1 } as const;
+const TEST_SAFE_AREA = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 0, right: 0, bottom: 0, left: 0 },
+};
+const TEST_GLYPHS = composerToolbarGeometry("touch").glyphs;
+const TEST_NOOP = () => {};
+const TEST_TOAST = {
+  show: () => TEST_NOOP,
+  copied: TEST_NOOP,
+  error: TEST_NOOP,
+  info: TEST_NOOP,
+} as unknown as Parameters<typeof ToastApiProvider>[0]["api"];
+const EMPTY_SHEET_CONTROLS: AgentSheetControls = {
+  thinkingItems: [],
+  featureItems: [],
+  modeControl: null,
+};
+
+function ModelSheetOuterProviders({
+  client,
+  children,
+}: {
+  client: QueryClient;
+  children: React.ReactNode;
+}) {
+  return (
+    <GestureHandlerRootView style={GESTURE_ROOT_STYLE}>
+      <QueryClientProvider client={client}>
+        <ToastApiProvider api={TEST_TOAST}>
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaProvider initialMetrics={TEST_SAFE_AREA}>{children}</SafeAreaProvider>
+          </I18nextProvider>
+        </ToastApiProvider>
+      </QueryClientProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+function ModelSheetInnerProviders({ children }: { children: React.ReactNode }) {
+  return (
+    <ViewportProvider>
+      <CoreRegistriesProvider>
+        <KeyboardRoot>
+          <PortalProvider>
+            <BottomSheetModalProvider>
+              {children}
+              <PortalHost name="modal" />
+            </BottomSheetModalProvider>
+          </PortalProvider>
+        </KeyboardRoot>
+      </CoreRegistriesProvider>
+    </ViewportProvider>
+  );
+}
 
 function LeakProbe({
   workspace,
@@ -270,6 +350,291 @@ describe("useDeckWorkspace", () => {
     expect(labelEl?.textContent).toContain("…");
     const fitEl = host.querySelector<HTMLElement>('[data-testid="measured-fit"]');
     expect(fitEl?.getAttribute("aria-label")).toBe("compact");
+  });
+
+  it("renders Show more and collapsed attachment summary on the very first commit of a workspace switch without leaking passive effects", async () => {
+    const events: string[] = [];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const expansionA = createUserMessageExpansion();
+    const expansionB = createUserMessageExpansion();
+    const longPrompt = Array.from(
+      { length: 28 },
+      (_, idx) => `Paragraph ${idx + 1}: Reload plan and orchestrate rules before spawning tasks.`,
+    ).join("\n");
+    const manyFiles: AgentAttachment[] = Array.from({ length: 6 }, (_, i) => ({
+      type: "uploaded_file",
+      id: `file-${i}`,
+      fileName: `data_cached_2026-12-10T07-30-0${i}.csv`,
+      mimeType: "text/csv",
+      size: 10,
+      path: `/tmp/file-${i}.csv`,
+    }));
+
+    let firstCommitHasShowMore: boolean | null = null;
+    let firstCommitHasControl: boolean | null = null;
+    let firstCommitShortHasShowMore: boolean | null = null;
+    let firstCommitHasAttachmentSummary: boolean | null = null;
+
+    function WorkspaceMessages({ workspace }: { workspace: WorkspaceRef }) {
+      const isB = workspace.workspaceId === "ws-b";
+      const expansion = isB ? expansionB : expansionA;
+
+      useLayoutEffect(() => {
+        events.push(`layout:${workspace.workspaceId}`);
+        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
+        if (isB) {
+          const longBox = host.querySelector<HTMLElement>('[data-testid="long-msg-box"]');
+          const shortBox = host.querySelector<HTMLElement>('[data-testid="short-msg-box"]');
+          const attBox = host.querySelector<HTMLElement>('[data-testid="att-msg-box"]');
+          firstCommitHasShowMore =
+            longBox !== null &&
+            within(longBox).queryByRole("button", { name: "Show more" }) !== null;
+          firstCommitHasControl =
+            longBox !== null &&
+            longBox.querySelector('[data-testid="user-message-preview-control"]') !== null;
+          firstCommitShortHasShowMore =
+            shortBox !== null &&
+            within(shortBox).queryByRole("button", { name: "Show more" }) !== null;
+          firstCommitHasAttachmentSummary =
+            attBox !== null && attBox.querySelector('[data-testid="attachment-summary"]') !== null;
+        }
+      }, [isB, workspace.workspaceId]);
+
+      useEffect(() => {
+        events.push(`passive-mount:${workspace.workspaceId}`);
+        return () => {
+          events.push(`passive-unmount:${workspace.workspaceId}`);
+        };
+      }, [workspace.workspaceId]);
+
+      return (
+        <UserMessageExpansionContext.Provider value={expansion}>
+          {isB ? (
+            <View style={MESSAGE_COLUMN_STYLE}>
+              <View testID="long-msg-box">
+                <UserMessage
+                  itemId="msg-long-b"
+                  serverId="srv"
+                  message={longPrompt}
+                  timestamp={1000}
+                />
+              </View>
+              <View testID="short-msg-box">
+                <UserMessage
+                  itemId="msg-short-b"
+                  serverId="srv"
+                  message="Short prompt"
+                  timestamp={2000}
+                />
+              </View>
+              <View testID="att-msg-box">
+                <UserMessage
+                  itemId="msg-att-b"
+                  serverId="srv"
+                  message="See attached"
+                  attachments={manyFiles}
+                  timestamp={3000}
+                />
+              </View>
+            </View>
+          ) : (
+            <View style={MESSAGE_COLUMN_STYLE}>
+              <UserMessage
+                itemId="msg-short-a"
+                serverId="srv"
+                message="Workspace A"
+                timestamp={500}
+              />
+            </View>
+          )}
+        </UserMessageExpansionContext.Provider>
+      );
+    }
+
+    function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
+      const deckWorkspace = useDeckWorkspace(routeWorkspace);
+      return (
+        <ViewportProvider>
+          <QueryClientProvider client={queryClient}>
+            <ToastApiProvider api={TEST_TOAST}>
+              <CoreRegistriesProvider>
+                <LayoutCommitDeferralProvider value={deckWorkspace?.key ?? null}>
+                  {deckWorkspace ? <WorkspaceMessages workspace={deckWorkspace} /> : null}
+                </LayoutCommitDeferralProvider>
+              </CoreRegistriesProvider>
+            </ToastApiProvider>
+          </QueryClientProvider>
+        </ViewportProvider>
+      );
+    }
+
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_A} />);
+    });
+    await flushScheduler();
+    events.length = 0;
+
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_B} />);
+    });
+    await flushScheduler();
+
+    // Very first commit must already render "Show more" + collapsed scrim control for long
+    // messages, omit it for short messages, and collapse overflowing attachments into the summary.
+    expect(firstCommitHasShowMore).toBe(true);
+    expect(firstCommitHasControl).toBe(true);
+    expect(firstCommitShortHasShowMore).toBe(false);
+    expect(firstCommitHasAttachmentSummary).toBe(true);
+
+    // Passive effects must stay out of ws-b's commit task (0 split leaks).
+    const taskEndIdx = events.indexOf("task-end:ws-b");
+    const unmountIdx = events.indexOf("passive-unmount:ws-a");
+    const mountIdx = events.indexOf("passive-mount:ws-b");
+    expect(taskEndIdx).toBeGreaterThanOrEqual(0);
+    expect(unmountIdx).toBeGreaterThan(taskEndIdx);
+    expect(mountIdx).toBeGreaterThan(taskEndIdx);
+    queryClient.clear();
+  });
+
+  it("renders folded model trigger labels and revisited TailEllipsisText accurately on the first commit without leaking passive effects", async () => {
+    const events: string[] = [];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const providersFor = (modelLabel: string): ProviderSelectorProvider[] => [
+      {
+        id: "claude",
+        label: "Claude",
+        modelSelection: {
+          kind: "models",
+          rows: [
+            {
+              favoriteKey: "claude:m1",
+              provider: "claude",
+              providerLabel: "Claude",
+              modelId: "m1",
+              modelLabel,
+            },
+          ],
+        },
+      },
+    ];
+    const shortProviders = providersFor("Fits");
+    const longProviders = providersFor(
+      "Reasoning Preview With A Name Much Longer Than The Toolbar Has Room For",
+    );
+
+    const firstCommitObservations: Array<{
+      ws: string;
+      thinkingShown: boolean;
+      modelText: string;
+    }> = [];
+
+    function ModelTriggerSwitchProbe({ workspace }: { workspace: WorkspaceRef }) {
+      const isB = workspace.workspaceId === "ws-b";
+      const providers = isB ? longProviders : shortProviders;
+
+      useLayoutEffect(() => {
+        events.push(`layout:${workspace.workspaceId}`);
+        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
+        const thinkingEl = host.querySelector<HTMLElement>(
+          '[data-testid="combined-model-selector-thinking-label"]',
+        );
+        const modelEl = host.querySelector<HTMLElement>(
+          '[data-testid="combined-model-selector-model-label"]',
+        );
+        firstCommitObservations.push({
+          ws: workspace.workspaceId,
+          thinkingShown: thinkingEl !== null,
+          modelText: modelEl?.textContent ?? "",
+        });
+      }, [workspace.workspaceId]);
+
+      useEffect(() => {
+        events.push(`passive-mount:${workspace.workspaceId}`);
+        return () => {
+          events.push(`passive-unmount:${workspace.workspaceId}`);
+        };
+      }, [workspace.workspaceId]);
+
+      return (
+        <View style={MODEL_BOX_STYLE}>
+          <CompactModelSheet
+            targetKey={workspace.key}
+            providers={providers}
+            selectedProvider="claude"
+            selectedModel="m1"
+            thinkingLabel="Extra high"
+            effortKeys={null}
+            onSelect={TEST_NOOP}
+            isLoading={false}
+            glyphs={TEST_GLYPHS}
+            showLabels
+            canSwitchProvider
+            controls={EMPTY_SHEET_CONTROLS}
+            pluginItems={null}
+          />
+        </View>
+      );
+    }
+
+    function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
+      const deckWorkspace = useDeckWorkspace(routeWorkspace);
+      return (
+        <ModelSheetOuterProviders client={queryClient}>
+          <ModelSheetInnerProviders>
+            <LayoutCommitDeferralProvider value={deckWorkspace?.key ?? null}>
+              {deckWorkspace ? <ModelTriggerSwitchProbe workspace={deckWorkspace} /> : null}
+            </LayoutCommitDeferralProvider>
+          </ModelSheetInnerProviders>
+        </ModelSheetOuterProviders>
+      );
+    }
+
+    // 1. Mount WS_A ("Fits" + "Extra high" -> fits)
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_A} />);
+    });
+    await flushScheduler();
+    events.length = 0;
+    firstCommitObservations.length = 0;
+
+    // 2. Switch WS_A -> WS_B (long model + "Extra high" -> thinking must be hidden on first commit!)
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_B} />);
+    });
+    await flushScheduler();
+
+    expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
+    expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
+    expect(events.indexOf("passive-unmount:ws-a")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
+    expect(events.indexOf("passive-mount:ws-b")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
+
+    // 3. Switch back WS_B -> WS_A ("Fits" + "Extra high" -> thinking must be shown on first commit!)
+    events.length = 0;
+    firstCommitObservations.length = 0;
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_A} />);
+    });
+    await flushScheduler();
+
+    expect(firstCommitObservations.at(-1)?.ws).toBe("ws-a");
+    expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(true);
+    expect(events.indexOf("passive-unmount:ws-b")).toBeGreaterThan(events.indexOf("task-end:ws-a"));
+    expect(events.indexOf("passive-mount:ws-a")).toBeGreaterThan(events.indexOf("task-end:ws-a"));
+
+    // 4. Revisit WS_A -> WS_B: TailEllipsisText must already be word-truncated on first commit!
+    events.length = 0;
+    firstCommitObservations.length = 0;
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_B} />);
+    });
+    await flushScheduler();
+
+    expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
+    expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
+    expect(firstCommitObservations.at(-1)?.modelText).toContain("…");
+    expect(events.indexOf("passive-unmount:ws-a")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
+    expect(events.indexOf("passive-mount:ws-b")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
+    queryClient.clear();
   });
 
   it("cancels the first pending workspace on double-tap within the split window and jumps straight to the second", async () => {

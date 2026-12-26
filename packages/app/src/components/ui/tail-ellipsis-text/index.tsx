@@ -2,8 +2,32 @@ import { createRef, useCallback, useLayoutEffect, useMemo, useRef, useState } fr
 import { Text, View, type StyleProp, type TextStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { readLayoutWidth } from "@/hooks/use-measured-width";
+import { readCurrentViewportSnapshot } from "@/shell-layout/viewport-context";
 import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
+import { LRUCache } from "@/utils/lru-cache";
 import { resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
+
+const rememberedTailEllipsis = new LRUCache<string, string>(128);
+
+function ellipsisCacheKey(text: string, boxWidth: number): string {
+  const fontScaleBucket = Math.round((readCurrentViewportSnapshot().fontScale || 1) * 100);
+  return `${fontScaleBucket}:${Math.round(boxWidth)}:${text}`;
+}
+
+function resolveInitialTailEllipsis(
+  text: string,
+  fitted: { text: string; shown: string },
+  lastResolved: { text: string; shown: string } | null,
+  lastBoxWidth: number | null,
+): string {
+  if (fitted.text === text) return fitted.shown;
+  if (lastResolved?.text === text) return lastResolved.shown;
+  if (lastBoxWidth !== null) {
+    const cached = rememberedTailEllipsis.peek(ellipsisCacheKey(text, lastBoxWidth));
+    if (cached !== undefined) return cached;
+  }
+  return text;
+}
 
 /**
  * One line of text that shrinks with its row and, when it does not fit, ends on a whole word
@@ -23,9 +47,16 @@ export function TailEllipsisText({
   const candidates = useMemo(() => tailEllipsisCandidates(text), [text]);
   const box = useRef<View>(null);
   const fullText = useRef<Text>(null);
+  const lastBoxWidthRef = useRef<number | null>(null);
+  const lastResolvedRef = useRef<{ text: string; shown: string } | null>(null);
   const candidateTexts = useMemo(() => candidates.map(() => createRef<Text>()), [candidates]);
   const [fitted, setFitted] = useState({ text, shown: text });
-  const showing = fitted.text === text ? fitted.shown : text;
+  const showing = resolveInitialTailEllipsis(
+    text,
+    fitted,
+    lastResolvedRef.current,
+    lastBoxWidthRef.current,
+  );
   const deferral = useLayoutCommitDeferral();
 
   const fit = useCallback(
@@ -42,6 +73,9 @@ export function TailEllipsisText({
         measurements: { boxWidth, fullWidth, candidateWidths },
       });
       const shown = decision.kind === "truncated" ? decision.text : text;
+      lastBoxWidthRef.current = boxWidth;
+      lastResolvedRef.current = { text, shown };
+      rememberedTailEllipsis.set(ellipsisCacheKey(text, boxWidth), shown);
       // Only a change to what is shown is a state update. Setting the same state again is not free:
       // React keeps the update queued at the urgency of this measurement, and a later render that is
       // less urgent has to be followed by another one in the same task just to drop it.
