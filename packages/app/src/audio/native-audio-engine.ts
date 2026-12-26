@@ -18,6 +18,15 @@ interface MicrophonePermission {
   granted: boolean;
 }
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
 /** The surface of `@getpaseo/expo-two-way-audio` the engine drives. */
 export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
@@ -41,6 +50,10 @@ export interface TwoWayAudioModule {
   addExpoTwoWayAudioEventListener(
     event: "onAudioInterruption",
     listener: (event: { data: string }) => void,
+  ): NativeSubscription;
+  addExpoTwoWayAudioEventListener(
+    event: "onRecordingChange",
+    listener: (event: { data: boolean }) => void,
   ): NativeSubscription;
 }
 
@@ -91,7 +104,25 @@ export function createNativeAudioEngine(
     destroyed: false,
   };
 
+  let resolveStopDrain: (() => void) | null = null;
+  function completeStopDrain(): void {
+    const resolve = resolveStopDrain;
+    if (!resolve) {
+      return;
+    }
+    resolveStopDrain = null;
+    resolve();
+  }
+
   const isCaptureActive = (): boolean => refs.captureState === "active";
+  const recordingChangeSubscription = native.addExpoTwoWayAudioEventListener(
+    "onRecordingChange",
+    (event: { data: boolean }) => {
+      if (!event.data) {
+        completeStopDrain();
+      }
+    },
+  );
   const microphoneSubscription = native.addExpoTwoWayAudioEventListener(
     "onMicrophoneData",
     (event: { data: Uint8Array }) => {
@@ -220,6 +251,7 @@ export function createNativeAudioEngine(
         return;
       }
       refs.destroyed = true;
+      completeStopDrain();
       try {
         playback.destroy();
         if (refs.stoppingPromise) {
@@ -234,6 +266,7 @@ export function createNativeAudioEngine(
         microphoneSubscription.remove();
         volumeSubscription.remove();
         interruptionSubscription.remove();
+        recordingChangeSubscription.remove();
         if (refs.initialized) {
           refs.initialized = false;
           releaseNativeEngine();
@@ -287,8 +320,21 @@ export function createNativeAudioEngine(
       callbacks.onCaptureAvailabilityChange?.(true);
       const stopPromise = (async () => {
         try {
-          await native.toggleRecording(false);
+          const stopDrainPromise = new Promise<void>((resolve) => {
+            resolveStopDrain = resolve;
+          });
+          const result = native.toggleRecording(false);
+          if (isPromiseLike(result)) {
+            // Async bridges (GPUI, held test stops) settle directly after native drain finishes.
+            resolveStopDrain = null;
+            await result;
+          } else {
+            // iOS/Android Expo toggleRecording(false) returns synchronously while queued
+            // onMicrophoneData events sit ahead of onRecordingChange(false) on the same FIFO queue.
+            await stopDrainPromise;
+          }
         } finally {
+          resolveStopDrain = null;
           if (refs.captureState === "stopping") {
             refs.captureState = "idle";
           }

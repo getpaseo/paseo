@@ -175,6 +175,8 @@ describe("createDictationAudioSource (web)", () => {
 
     // Non-discard stop drains an already-queued onaudioprocess frame arriving before close settles.
     await source.start();
+    const sampleRate = mic.openedContexts.at(-1)!.sampleRate;
+    const framesPastChunkThreshold = Math.ceil(16000 / Math.floor((4096 * 16000) / sampleRate)) + 1;
     const heldClose = mic.holdNextClose();
     const stopA = source.stop();
     await heldClose.started;
@@ -185,41 +187,32 @@ describe("createDictationAudioSource (web)", () => {
     expect(segments).toHaveLength(1);
     expect(segments[0].byteLength).toBeGreaterThan(0);
 
-    // Discard during in-flight non-discard stop drops late onaudioprocess frames too.
+    // Discard during in-flight non-discard stop drops enough stale frames to cross CHUNK_SAMPLES.
     segments.length = 0;
     await source.start();
     const discardClose = mic.holdNextClose();
     const stopDiscard = source.stop();
     await discardClose.started;
     await source.stop({ discard: true });
-    mic.deliverPcmFrame();
+    for (let i = 0; i < framesPastChunkThreshold; i += 1) {
+      mic.deliverPcmFrame();
+    }
+    expect(segments).toEqual([]);
     discardClose.release();
     await Promise.all([discardClose.settled, stopDiscard]);
     expect(segments).toEqual([]);
 
-    // Starting Recording B while A's close is held suppresses late onaudioprocess frames from A.
-    const proto = Object.getPrototypeOf(
-      window.AudioContext.prototype,
-    ) as typeof AudioContext.prototype;
-    const origCreateScriptProcessor = proto.createScriptProcessor;
-    let processorA: ScriptProcessorNode | null = null;
-    proto.createScriptProcessor = function (...args) {
-      const node = origCreateScriptProcessor.apply(this, args);
-      processorA ??= node;
-      return node;
-    };
-    onTestFinished(() => {
-      proto.createScriptProcessor = origCreateScriptProcessor;
-    });
-
+    // Starting Recording B while A's close is held suppresses stale frames crossing CHUNK_SAMPLES from A.
     await source.start();
+    const processorA = mic.latestProcessor();
     const restartClose = mic.holdNextClose();
     const stopRestart = source.stop();
     await restartClose.started;
     await source.start();
-    const staleBuffer = mic.openedContexts.at(-1)!.createBuffer(1, 4096, 48000);
-    staleBuffer.getChannelData(0).fill(0.5);
-    processorA!.onaudioprocess?.({ inputBuffer: staleBuffer } as AudioProcessingEvent);
+    for (let i = 0; i < framesPastChunkThreshold; i += 1) {
+      mic.deliverPcmFrame(processorA);
+    }
+    expect(segments).toEqual([]);
     restartClose.release();
     await Promise.all([restartClose.settled, stopRestart]);
     expect(segments).toEqual([]);

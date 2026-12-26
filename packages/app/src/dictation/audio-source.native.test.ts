@@ -164,6 +164,34 @@ describe("createDictationAudioSource (native)", () => {
     await source.destroy();
   });
 
+  it("keeps non-discard stop open until queued FIFO frame and onRecordingChange(false) arrive", async () => {
+    const fake = fakeTwoWayAudio();
+    const origToggleRecording = fake.native.toggleRecording;
+    const native: NativeAudioEngineDeps["native"] = {
+      ...fake.native,
+      toggleRecording(value) {
+        if (value) {
+          return origToggleRecording(true);
+        }
+        setTimeout(() => {
+          fake.emitChunk(new Uint8Array([0x21, 0x22]));
+          fake.emitRecordingChange(false);
+        }, 0);
+        return false;
+      },
+    };
+    const segments: Uint8Array[] = [];
+    const { source } = createNativeHarness(native, {
+      onPcmSegment: (pcm16) => segments.push(pcm16),
+    });
+
+    await source.start();
+    await source.stop();
+
+    expect(segments.map((chunk) => Array.from(chunk))).toEqual([[0x21, 0x22]]);
+    await source.destroy();
+  });
+
   it("rejects cancelled start() with AttemptCancelledError on both discard and non-discard stop()", async () => {
     for (const discard of [false, true]) {
       const fake = fakeTwoWayAudio({ holdStart: true });

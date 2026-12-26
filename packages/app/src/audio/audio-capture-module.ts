@@ -92,6 +92,10 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
     event: "onAudioInterruption",
     listener: (event: { data: string }) => void,
   ): Subscription;
+  function addListener(
+    event: "onRecordingChange",
+    listener: (event: { data: boolean }) => void,
+  ): Subscription;
   function addListener(event: string, listener: (event: never) => void): Subscription {
     switch (event) {
       case "onMicrophoneData":
@@ -109,6 +113,9 @@ export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoW
           device.holders.clear();
           (listener as (event: { data: string }) => void)({ data: "blocked" });
         });
+      case "onRecordingChange":
+        // GPUI's toggleRecording(false) is async and settles after stop completes.
+        return { remove() {} };
       default:
         throw new Error(`Unsupported audio capture event: ${event}`);
     }

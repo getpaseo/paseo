@@ -260,3 +260,59 @@ test("destroy during stopCapture suppresses further frames and waits for the in-
   expect(fake.hasEngine()).toBe(false);
   expect(fake.log.filter((entry) => entry === "stop:begin")).toHaveLength(1);
 });
+
+test("synchronous native toggleRecording(false) waits for queued onMicrophoneData before onRecordingChange(false)", async () => {
+  const fake = fakeTwoWayAudio();
+  const chunks: Uint8Array[] = [];
+  const origToggleRecording = fake.native.toggleRecording;
+  const native: NativeAudioEngineDeps["native"] = {
+    ...fake.native,
+    toggleRecording(value) {
+      if (value) {
+        return origToggleRecording(true);
+      }
+      // Match iOS/Android Expo modules: toggleRecording(false) returns synchronously while
+      // onMicrophoneData and onRecordingChange(false) are queued FIFO onto the JS event loop.
+      setTimeout(() => {
+        fake.emitChunk(new Uint8Array([0x11, 0x22]));
+        fake.emitRecordingChange(false);
+      }, 0);
+      return false;
+    },
+  };
+  const engine = createNativeAudioEngine(deps(native), {
+    onCaptureData: (pcm) => chunks.push(pcm),
+    onVolumeLevel() {},
+  });
+
+  await engine.startCapture();
+  await engine.stopCapture();
+
+  expect(chunks.map((c) => Array.from(c))).toEqual([[0x11, 0x22]]);
+  await engine.destroy();
+});
+
+test("destroy unblocks a synchronous stopCapture waiting for onRecordingChange(false)", async () => {
+  const fake = fakeTwoWayAudio();
+  const origToggleRecording = fake.native.toggleRecording;
+  const native: NativeAudioEngineDeps["native"] = {
+    ...fake.native,
+    toggleRecording(value) {
+      return value ? origToggleRecording(true) : false;
+    },
+  };
+  const chunks: Uint8Array[] = [];
+  const engine = createNativeAudioEngine(deps(native), {
+    onCaptureData: (pcm) => chunks.push(pcm),
+    onVolumeLevel() {},
+  });
+
+  await engine.startCapture();
+  const stopping = engine.stopCapture();
+  await engine.destroy();
+  await stopping;
+
+  fake.emitChunk(new Uint8Array([0x99, 0x88]));
+  expect(chunks).toEqual([]);
+  expect(fake.hasEngine()).toBe(false);
+});

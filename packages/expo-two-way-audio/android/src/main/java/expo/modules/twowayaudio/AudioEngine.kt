@@ -365,7 +365,10 @@ class AudioEngine (context: Context) {
         if (captureSilenced == silenced) return
         captureSilenced = silenced
         if (silenced) onInputVolumeCallback?.invoke(0.0F)
-        onAudioInterruptionCallback?.invoke(if (silenced) "capture_paused" else "capture_resumed")
+        // Skip stop-time notifications so onRecordingChange(false) cannot beat final queued PCM.
+        if (isRecording) {
+            onAudioInterruptionCallback?.invoke(if (silenced) "capture_paused" else "capture_resumed")
+        }
     }
 
     private fun startMicSampleTap(recorder: AudioRecord) {

@@ -23,7 +23,8 @@ export interface SyntheticMicrophone {
   readonly openedContexts: readonly AudioContext[];
   holdNextPermission(): PermissionHandle;
   holdNextClose(): CloseHandle;
-  deliverPcmFrame(): void;
+  latestProcessor(): ScriptProcessorNode;
+  deliverPcmFrame(target?: ScriptProcessorNode): void;
   endLatestTrack(): void;
 }
 
@@ -136,13 +137,20 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
         settled: entry.settled.promise,
       };
     },
-    deliverPcmFrame() {
-      if (!latestProcessor?.onaudioprocess) {
+    latestProcessor(): ScriptProcessorNode {
+      if (!latestProcessor) {
+        throw new Error("Expected active ScriptProcessorNode");
+      }
+      return latestProcessor;
+    },
+    deliverPcmFrame(target?: ScriptProcessorNode) {
+      const processor = target ?? latestProcessor;
+      if (!processor?.onaudioprocess) {
         throw new Error("Expected active ScriptProcessorNode");
       }
       const inputBuffer = fixtureContext.createBuffer(1, 4096, fixtureContext.sampleRate);
       inputBuffer.getChannelData(0).fill(0.25);
-      latestProcessor.onaudioprocess({ inputBuffer } as AudioProcessingEvent);
+      processor.onaudioprocess({ inputBuffer } as AudioProcessingEvent);
     },
     endLatestTrack() {
       tracks.at(-1)?.dispatchEvent(new Event("ended"));

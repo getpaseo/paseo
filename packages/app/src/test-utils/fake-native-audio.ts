@@ -154,6 +154,7 @@ interface TwoWayAudioEvents {
   onMicrophoneData: { data: Uint8Array };
   onInputVolumeLevelData: { data: number };
   onAudioInterruption: { data: string };
+  onRecordingChange: { data: boolean };
 }
 
 export interface FakeTwoWayAudioOptions {
@@ -185,6 +186,7 @@ export function fakeTwoWayAudio({
     onMicrophoneData: new Set(),
     onInputVolumeLevelData: new Set(),
     onAudioInterruption: new Set(),
+    onRecordingChange: new Set(),
   };
 
   function addExpoTwoWayAudioEventListener<K extends keyof TwoWayAudioEvents>(
@@ -197,6 +199,12 @@ export function fakeTwoWayAudio({
     return subscribe(listeners[event], listener);
   }
 
+  function emitRecordingChange(recording: boolean): void {
+    for (const listener of listeners.onRecordingChange) {
+      listener({ data: recording });
+    }
+  }
+
   function completeStart(): boolean {
     if (!engine) {
       return false;
@@ -204,6 +212,7 @@ export function fakeTwoWayAudio({
     engine.recording = true;
     engine.sessionActive = true;
     log.push("start:end");
+    emitRecordingChange(true);
     return true;
   }
 
@@ -213,6 +222,7 @@ export function fakeTwoWayAudio({
     }
     engine.recording = false;
     log.push("stop");
+    emitRecordingChange(false);
     return false;
   }
 
@@ -283,7 +293,8 @@ export function fakeTwoWayAudio({
     listenerCount: () =>
       listeners.onMicrophoneData.size +
       listeners.onInputVolumeLevelData.size +
-      listeners.onAudioInterruption.size,
+      listeners.onAudioInterruption.size +
+      listeners.onRecordingChange.size,
     /** Settles when the native module next begins opening the device. */
     nextStartBegins: () => startGate.nextBegins(),
     /** Settles when the native module next begins closing the device. */
@@ -305,5 +316,6 @@ export function fakeTwoWayAudio({
         listener({ data });
       }
     },
+    emitRecordingChange,
   };
 }
