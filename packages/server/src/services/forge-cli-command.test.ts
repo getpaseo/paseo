@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createCachedCliPathResolver,
   createForgeCliRunner,
+  ForgeCommandError,
   probeHostViaCliAuthStatus,
 } from "./forge-cli-command.js";
 import { isPlatform } from "../test-utils/platform.js";
@@ -518,5 +519,48 @@ describe("createCachedCliPathResolver", () => {
     resolveCliPath.invalidate("/first/bin/forge-cli");
     await expect(resolveCliPath()).resolves.toBe("/second/bin/forge-cli");
     expect(calls).toBe(2);
+  });
+});
+
+describe("ForgeCommandError", () => {
+  it("keeps a large GraphQL query and response body out of what gets logged", () => {
+    const query = `query=query Batch {\n${'  t0: repository(owner: "acme", name: "widgets") { name }\n'.repeat(600)}}`;
+    const stdout = JSON.stringify({
+      data: { t0: { name: "widgets" } },
+      padding: "x".repeat(20_000),
+    });
+    const error = new ForgeCommandError(
+      { brand: "GitHub", binary: "gh" },
+      {
+        args: ["api", "graphql", "-f", query],
+        cwd: "/repo",
+        exitCode: 1,
+        stderr: "GraphQL: Something went wrong\n".repeat(1_000),
+        stdout,
+      },
+    );
+
+    expect(error.message).toBe(
+      `GitHub CLI command failed: gh api graphql -f query=<${query.length - "query=".length} chars>`,
+    );
+    expect(error.args).toEqual(["api", "graphql", "-f", `query=<${query.length - 6} chars>`]);
+    expect(error.stderr.length).toBeLessThan(4_100);
+    expect(error.stderr).toMatch(/more chars\)$/);
+    // Batch callers still read partial results back.
+    expect(error.stdout).toBe(stdout);
+    // A logger serializes the enumerable fields and the message.
+    const logged = JSON.stringify({ ...error, message: error.message });
+    expect(logged.length).toBeLessThan(5_000);
+  });
+
+  it("leaves short arguments and stderr as they are", () => {
+    const error = new ForgeCommandError(
+      { brand: "GitHub", binary: "gh" },
+      { args: ["pr", "view", "42"], cwd: "/repo", exitCode: 1, stderr: "no pull requests found" },
+    );
+    expect(error.message).toBe("GitHub CLI command failed: gh pr view 42");
+    expect(error.args).toEqual(["pr", "view", "42"]);
+    expect(error.stderr).toBe("no pull requests found");
+    expect(error.stdout).toBeUndefined();
   });
 });
