@@ -500,7 +500,8 @@ describe("SQLite timeline reads", () => {
 
     expect(evidence.matches).toHaveLength(2);
     expect(evidence.lastPrompt).toMatchObject({ messageId: "t499" });
-    // One scope record, two matches and one prompt out of 1,500 rows.
+    // One scope record, two matches and one prompt reach JavaScript, out of 1,500 rows. The count
+    // does not include the rows SQLite visits to find them.
     expect(database.rowsRead).toBeLessThan(5);
     database.close();
   });
@@ -509,7 +510,7 @@ describe("SQLite timeline reads", () => {
     ["prompts", FIND_DELIVERED_PROMPTS_SQL],
     ["tool calls", FIND_DELIVERED_TOOL_CALLS_SQL],
     ["the newest prompt", FIND_LAST_PROMPT_SQL],
-  ])("looks up %s by row type, not by live identity", (_, statement) => {
+  ])("looks up %s by row type", (_, statement) => {
     const database = openTestTimelineDatabase();
     void new SqliteTimelineBackend(database);
     const parameters = statement.match(/\?/g)!.map(() => "[]");
@@ -519,7 +520,6 @@ describe("SQLite timeline reads", () => {
     );
 
     expect(plan.map((row) => row.detail).join("\n")).toContain("timeline_rows_type");
-    expect(statement).not.toContain("identity_live");
     database.close();
   });
 

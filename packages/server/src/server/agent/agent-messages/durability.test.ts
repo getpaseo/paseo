@@ -12,7 +12,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import { AgentTimeline, createStoredAgentTimeline, type DeliveryKeys } from "../timeline/index.js";
-import { openTestTimelineDatabase } from "../timeline/testing.js";
+import { openTestTimelineDatabase, switchProvider } from "../timeline/testing.js";
 import {
   agentMessageQueueSchema,
   createAgentMessageDelivery,
@@ -82,31 +82,6 @@ async function recordHistory(
     items.map((item) => ({ item })),
   );
   return timeline;
-}
-
-async function switchProvider(timeline: AgentTimeline, recipientId: string): Promise<void> {
-  const scope = { agentId: recipientId };
-  const context = { includedItems: 1, truncated: false, charCount: 1, budgetChars: 100 };
-  const intent = await timeline.beginProviderSwitch(scope, {
-    messageId: "switching",
-    fromProvider: "claude",
-    fromPersistence: null,
-    toProvider: "codex",
-    toConfig: {},
-    context,
-  });
-  await timeline.commitProviderSwitch(scope, intent.id, {
-    markerEntry: {
-      item: {
-        type: "provider_switch",
-        fromProvider: "claude",
-        toProvider: "codex",
-        fromSessionId: null,
-        toSessionId: null,
-        context,
-      },
-    },
-  });
 }
 
 /** The real store, with a way to wait until every write the delivery asked for has finished. */
@@ -373,12 +348,12 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   expect(await crashed.saved("lost")).toMatchObject([{ id: "unseen", state: "dispatching" }]);
 
   const received = crashed.sent.find((dispatch) => dispatch.ids[0] === "seen")!;
-  const restarted = openDaemon(home, {
-    timeline: await recordHistory(
-      "received",
-      projectAgentMessages({ type: "user_message", text: String(received.prompt) }),
-    ),
-  });
+  const timeline = await recordHistory(
+    "received",
+    projectAgentMessages({ type: "user_message", text: String(received.prompt) }),
+  );
+  await timeline.create({ agentId: "lost" });
+  const restarted = openDaemon(home, { timeline });
   await restarted.delivery.start();
   await restarted.settle();
   await restarted.tick();
@@ -433,7 +408,7 @@ test.each(deliveredSources)(
       ...(source ? {} : { clientMessageId: "seen" }),
     };
     const timeline = await recordHistory("parent", projectAgentMessages(echo));
-    await switchProvider(timeline, "parent");
+    await switchProvider(timeline, { agentId: "parent" });
     await timeline.append({ agentId: "parent" }, [
       { item: { type: "user_message", text: "Carry on", clientMessageId: "later" } },
     ]);

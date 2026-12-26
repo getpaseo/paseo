@@ -692,29 +692,11 @@ test("a message the saved timeline holds is not sent again after a crash mid-dis
     await stopFixture(first.child, false);
     // What a daemon leaves when it dies after the provider took a queued message.
     expect(existsSync(path.join(first.paseoHome, "agent-queues"))).toBe(false);
-    const database = openDaemonDatabase({
-      path: path.join(first.paseoHome, "paseo.db"),
-      modules: [agentMessageQueueSchema],
-      logger: createTestLogger(),
+    await saveInterruptedDispatch(first.paseoHome, {
+      recipientId: agent.id,
+      id: "crashed-delivery",
+      text,
     });
-    try {
-      const store = createSqliteAgentMessageQueueStore(database);
-      await store.enqueue({
-        id: "crashed-delivery",
-        recipientId: agent.id,
-        enqueuedAt: new Date().toISOString(),
-        text,
-        attachments: [],
-        source: null,
-        unarchive: true,
-        clearPendingPermissions: false,
-        urgency: null,
-        held: false,
-      });
-      await store.markDispatching(agent.id, ["crashed-delivery"], new Date().toISOString());
-    } finally {
-      database.close();
-    }
 
     const second = await start();
     const restarted = await connect(second.port);

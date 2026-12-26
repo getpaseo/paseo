@@ -6,7 +6,7 @@ import type { AgentTimelineItem, ConversationRewindCut } from "../agent-sdk-type
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
 import type { AgentTimelineFetchResult, AgentTimelineRow } from "../agent-timeline-store-types.js";
-import { DeferredTimelineBackend, TIMELINE_CONTRACT_BACKENDS } from "./testing.js";
+import { DeferredTimelineBackend, switchProvider, TIMELINE_CONTRACT_BACKENDS } from "./testing.js";
 import { selectReferenceProjectedTimelinePage } from "../test-utils/timeline-page-reference.js";
 import {
   AgentTimeline,
@@ -2197,26 +2197,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       const sent = prompt("before", { clientMessageId: "sent-1" });
       const agentMessage = delivered("paseo-agent-message:sent-2");
       await record(timeline, [sent, agentMessage]);
-      const intent = await timeline.beginProviderSwitch(scope, {
-        messageId: "switching",
-        fromProvider: "claude",
-        fromPersistence: null,
-        toProvider: "codex",
-        toConfig: {},
-        context: { includedItems: 2, truncated: false, charCount: 1, budgetChars: 100 },
-      });
-      await timeline.commitProviderSwitch(scope, intent.id, {
-        markerEntry: {
-          item: {
-            type: "provider_switch",
-            fromProvider: "claude",
-            toProvider: "codex",
-            fromSessionId: null,
-            toSessionId: null,
-            context: { includedItems: 2, truncated: false, charCount: 1, budgetChars: 100 },
-          },
-        },
-      });
+      await switchProvider(timeline, scope);
 
       const keys = { messageIds: ["sent-1"], callIds: ["paseo-agent-message:sent-2"] };
       expect(await timeline.findDeliveryEvidence(scope, keys)).toEqual({
