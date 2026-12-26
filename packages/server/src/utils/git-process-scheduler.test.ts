@@ -211,6 +211,157 @@ describe("GitProcessScheduler", () => {
     expect(startedAt).toHaveLength(4);
     expect(startedAt[2]! - startedAt[0]!).toBeGreaterThanOrEqual(1_000);
   });
+
+  test("preserves exact priority and FIFO order across large mixed-priority bursts past compaction thresholds", async () => {
+    const scheduler = new GitProcessScheduler({
+      maxProcessesPerSecond: 100_000,
+      maxProcessConcurrency: 1,
+    });
+    let releaseBlocker!: () => void;
+    const blockerDone = new Promise<void>((resolve) => {
+      releaseBlocker = resolve;
+    });
+    const started: string[] = [];
+
+    const blocker = scheduler.run(
+      () => {
+        started.push("blocker");
+        return { result: blockerDone, exited: blockerDone };
+      },
+      { priority: "background" },
+    );
+    expect(started).toEqual(["blocker"]);
+
+    const priorities = ["background", "normal", "high"] as const;
+    const expectedHigh: string[] = [];
+    const expectedNormal: string[] = [];
+    const expectedBackground: string[] = [];
+    const tasks: Array<Promise<string>> = [];
+    const resolvedVoid = Promise.resolve();
+
+    // 450 queued jobs (150 per lane) crosses the 64-slot compaction threshold multiple times per lane.
+    for (let i = 0; i < 450; i += 1) {
+      const priority = priorities[i % priorities.length]!;
+      const id = `${priority}-${i}`;
+      if (priority === "high") {
+        expectedHigh.push(id);
+      } else if (priority === "normal") {
+        expectedNormal.push(id);
+      } else {
+        expectedBackground.push(id);
+      }
+      tasks.push(
+        scheduler.run(
+          () => {
+            started.push(id);
+            return { result: Promise.resolve(id), exited: resolvedVoid };
+          },
+          { priority },
+        ),
+      );
+    }
+
+    expect(scheduler.activeCount).toBe(1);
+    expect(scheduler.pendingCount).toBe(450);
+
+    releaseBlocker();
+    const results = await Promise.all(tasks);
+    await blocker;
+
+    expect(started).toEqual(["blocker", ...expectedHigh, ...expectedNormal, ...expectedBackground]);
+    expect(results).toHaveLength(450);
+    expect(scheduler.activeCount).toBe(0);
+    expect(scheduler.pendingCount).toBe(0);
+  });
+
+  test("drains and refills cleanly across repeated mixed-priority waves and errors", async () => {
+    const scheduler = new GitProcessScheduler({
+      maxProcessesPerSecond: 100_000,
+      maxProcessConcurrency: 1,
+    });
+    const priorities = ["background", "normal", "high"] as const;
+    const started: string[] = [];
+    const resolvedVoid = Promise.resolve();
+    const swallowRejection = () => undefined;
+
+    for (let wave = 0; wave < 3; wave += 1) {
+      let releaseWaveBlocker!: () => void;
+      const blockerDone = new Promise<void>((resolve) => {
+        releaseWaveBlocker = resolve;
+      });
+      const waveStarted: string[] = [];
+      const blockerId = `w${wave}-blocker`;
+      const blocker = scheduler.run(
+        () => {
+          started.push(blockerId);
+          waveStarted.push(blockerId);
+          return { result: blockerDone, exited: blockerDone };
+        },
+        { priority: "normal" },
+      );
+
+      const expectedHigh: string[] = [];
+      const expectedNormal: string[] = [];
+      const expectedBackground: string[] = [];
+      const settled: Array<Promise<PromiseSettledResult<string>>> = [];
+
+      for (let i = 0; i < 210; i += 1) {
+        const priority = priorities[i % priorities.length]!;
+        const id = `w${wave}-${priority}-${i}`;
+        if (priority === "high") {
+          expectedHigh.push(id);
+        } else if (priority === "normal") {
+          expectedNormal.push(id);
+        } else {
+          expectedBackground.push(id);
+        }
+
+        const shouldThrowSync = i === 17 || i === 131;
+        const shouldRejectResult = i === 73;
+        const promise = scheduler.run(
+          () => {
+            started.push(id);
+            waveStarted.push(id);
+            if (shouldThrowSync) {
+              throw new Error(`sync-fail-${id}`);
+            }
+            if (shouldRejectResult) {
+              const result = Promise.reject(new Error(`async-fail-${id}`));
+              const exited = result.catch(swallowRejection);
+              return { result, exited };
+            }
+            return { result: Promise.resolve(id), exited: resolvedVoid };
+          },
+          { priority },
+        );
+        settled.push(
+          promise.then(
+            (value) => ({ status: "fulfilled" as const, value }),
+            (reason: unknown) => ({ status: "rejected" as const, reason }),
+          ),
+        );
+      }
+
+      releaseWaveBlocker();
+      const outcomes = await Promise.all(settled);
+      await blocker;
+
+      expect(waveStarted).toEqual([
+        blockerId,
+        ...expectedHigh,
+        ...expectedNormal,
+        ...expectedBackground,
+      ]);
+      expect(outcomes[17]?.status).toBe("rejected");
+      expect(outcomes[73]?.status).toBe("rejected");
+      expect(outcomes[131]?.status).toBe("rejected");
+      expect(outcomes[0]).toEqual({ status: "fulfilled", value: `w${wave}-background-0` });
+      expect(scheduler.activeCount).toBe(0);
+      expect(scheduler.pendingCount).toBe(0);
+    }
+
+    expect(started).toHaveLength(3 * 211);
+  });
 });
 
 describe("resolveGitProcessPolicy", () => {

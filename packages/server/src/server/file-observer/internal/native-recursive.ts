@@ -63,10 +63,14 @@ class NativeRecursiveBackend implements ObservationBackend {
   private directories = new Set<string>();
   private entries = new Map<string, DirectoryEntry>();
   private readonly classifications = new Set<Promise<void>>();
-  private readonly classificationQueue: Array<{
-    path: string;
-    onPresent: (isDirectory: boolean) => void;
-  }> = [];
+  private readonly classificationQueue: Array<
+    | {
+        path: string;
+        onPresent: (isDirectory: boolean) => void;
+      }
+    | undefined
+  > = [];
+  private classificationQueueHead = 0;
   private readonly localScopes = new Set<string>();
   private readonly changeScopes = new Set<string>();
   private readonly recursiveScopes = new Set<string>();
@@ -122,6 +126,7 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   getDiagnostics(): BackendDiagnostics {
+    const queuedClassifications = this.classificationQueue.length - this.classificationQueueHead;
     return {
       nativeHandleCount: this.watcher ? 1 : 0,
       nativeTrackedFileCount: this.files.size,
@@ -130,10 +135,10 @@ class NativeRecursiveBackend implements ObservationBackend {
         this.changeScopes.size +
         this.recursiveScopes.size +
         this.classifications.size +
-        this.classificationQueue.length +
+        queuedClassifications +
         this.queueDepth +
         Number(this.auditTimer !== null || this.auditQueued || this.auditDirty),
-      pendingClassificationCount: this.classifications.size + this.classificationQueue.length,
+      pendingClassificationCount: this.classifications.size + queuedClassifications,
       reconciliationInFlight: this.inFlight,
     };
   }
@@ -141,6 +146,7 @@ class NativeRecursiveBackend implements ObservationBackend {
   private async finishClose(): Promise<void> {
     await this.reconcileTail;
     this.classificationQueue.length = 0;
+    this.classificationQueueHead = 0;
     await Promise.allSettled(this.classifications);
     this.watcher?.close();
     this.watcher = null;
@@ -721,7 +727,10 @@ class NativeRecursiveBackend implements ObservationBackend {
   }
 
   private classify(path: string, onPresent: (isDirectory: boolean) => void): void {
-    if (this.classificationQueue.length >= MAX_QUEUED_CLASSIFICATIONS) {
+    if (
+      this.classificationQueue.length - this.classificationQueueHead >=
+      MAX_QUEUED_CLASSIFICATIONS
+    ) {
       // Shed load onto the scoped audit, which reads the directory once instead
       // of stat-ing every entry in it.
       this.requestAudit(dirname(path));
@@ -733,22 +742,41 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   private discardIgnoredClassifications(): void {
     let kept = 0;
-    for (const classification of this.classificationQueue) {
-      if (!this.host.isIgnored(classification.path)) {
+    for (
+      let index = this.classificationQueueHead;
+      index < this.classificationQueue.length;
+      index += 1
+    ) {
+      const classification = this.classificationQueue[index];
+      if (classification && !this.host.isIgnored(classification.path)) {
         this.classificationQueue[kept++] = classification;
       }
     }
     this.classificationQueue.length = kept;
+    this.classificationQueueHead = 0;
   }
 
   private pumpClassifications(): void {
     while (
       this.classifications.size < MAX_CONCURRENT_CLASSIFICATIONS &&
-      this.classificationQueue.length > 0
+      this.classificationQueueHead < this.classificationQueue.length
     ) {
-      const next = this.classificationQueue.shift();
-      if (!next) return;
+      const next = this.classificationQueue[this.classificationQueueHead];
+      this.classificationQueue[this.classificationQueueHead] = undefined;
+      this.classificationQueueHead += 1;
+      if (!next) continue;
       this.startClassification(next.path, next.onPresent);
+    }
+    if (this.classificationQueueHead === this.classificationQueue.length) {
+      this.classificationQueue.length = 0;
+      this.classificationQueueHead = 0;
+    } else if (
+      this.classificationQueueHead >= 64 &&
+      this.classificationQueueHead * 2 >= this.classificationQueue.length
+    ) {
+      this.classificationQueue.copyWithin(0, this.classificationQueueHead);
+      this.classificationQueue.length -= this.classificationQueueHead;
+      this.classificationQueueHead = 0;
     }
   }
 
