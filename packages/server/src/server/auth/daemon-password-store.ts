@@ -143,12 +143,17 @@ export class DaemonPasswordStore {
 
   constructor(options: DaemonPasswordStoreOptions = {}) {
     const seed = options.envSeed;
-    const seedMaterial = seed ? SEED_MATERIAL.get(seed) : undefined;
-    if (seed && seedMaterial) {
+    if (seed) {
       this.passwordHash = normalizeHash(seed.hash);
       this.managedByEnv = true;
-      this.hmacKey = Buffer.from(seedMaterial.hmacKey);
-      this.verifiedDigest = Buffer.from(seedMaterial.verifiedDigest);
+      const seedMaterial = SEED_MATERIAL.get(seed);
+      if (seedMaterial) {
+        this.hmacKey = Buffer.from(seedMaterial.hmacKey);
+        this.verifiedDigest = Buffer.from(seedMaterial.verifiedDigest);
+      } else {
+        this.hmacKey = randomBytes(32);
+        this.verifiedDigest = null;
+      }
     } else {
       this.passwordHash = normalizeHash(options.initialHash);
       this.managedByEnv = options.managedByEnv === true;

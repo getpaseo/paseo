@@ -10,6 +10,7 @@ import {
   createEnvironmentPasswordSeed,
   DaemonPasswordError,
   DaemonPasswordStore,
+  resolveDaemonPasswordStore,
 } from "./daemon-password-store.js";
 import { PasswordAttemptLimiter } from "./password-attempt-limiter.js";
 
@@ -648,6 +649,15 @@ describe("DaemonPasswordStore", () => {
 
       gateA.release();
       await sleepingA;
+
+      // A shallow-copied seed through the shared factory still enforces the bcrypt hash and managedByEnv.
+      const copiedStore = resolveDaemonPasswordStore(
+        { envSeed: { ...config.auth!.envSeed! } },
+        async () => undefined,
+      );
+      expect(copiedStore.getStatus()).toEqual({ configured: true, managedByEnv: true });
+      expect(await copiedStore.verify("wrong")).toEqual({ ok: false, throttled: false });
+      expect(await copiedStore.verify("env-shared-secret")).toEqual({ ok: true, throttled: false });
     } finally {
       await removeTempDir(root);
     }
