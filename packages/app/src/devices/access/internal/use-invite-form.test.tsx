@@ -111,6 +111,37 @@ describe("useInviteForm", () => {
     });
   });
 
+  it("invites the account signed in after a reconnect, not the earlier one", async () => {
+    const host = { accountId: "account-a", answering: Promise.resolve() };
+    const { connection, result, createAccessInvitation } = await openFormOnHost({
+      answers: {
+        getDaemonStatus: async () =>
+          ({ requestId: "status", listen: "192.168.1.4:6767" }) as DaemonStatus,
+        getAccessStatus: async () => {
+          await host.answering;
+          return { requestId: "access", currentAccount: { id: host.accountId } } as AccessStatus;
+        },
+      },
+    });
+
+    await connection.disconnect();
+    host.accountId = "account-b";
+    const access = heldReply();
+    host.answering = access.answering;
+    await connection.reconnect();
+    // Everything but the held access status has answered.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    await act(() => result.current.model.submit());
+    expect(createAccessInvitation).not.toHaveBeenCalled();
+
+    access.answer();
+    await waitFor(() => expect(result.current.state.canSubmit).toBe(true));
+    await act(() => result.current.model.submit());
+    expect(createAccessInvitation).toHaveBeenCalledWith(
+      expect.objectContaining({ targetAccountId: "account-b" }),
+    );
+  });
+
   it("stays ready while the host rereads its access rules on the same connection", async () => {
     const host = { answering: Promise.resolve() };
     const { result } = await openFormOnHost({
