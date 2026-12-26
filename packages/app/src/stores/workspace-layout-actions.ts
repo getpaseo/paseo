@@ -1235,7 +1235,7 @@ export function normalizeLayout(layout: unknown): WorkspaceLayout {
   };
   const parentTabIdByTabId = normalizeParentTabMap({
     raw: rawLayout.parentTabIdByTabId,
-    openTabIds: new Set(collectAllTabs(root).map((tab) => tab.tabId)),
+    root,
   });
 
   if (parentTabIdByTabId) {
@@ -1780,23 +1780,25 @@ export function closeTabInLayout(input: CloseTabInLayoutInput): WorkspaceLayout 
       : null;
 
   const paneKeepsOtherTabs = pane.tabIds.length > 1;
-  const closeSuccessorTabId = resolveTabDepartureSuccessor(
-    paneKeepsOtherTabs ? "close" : "close-last-tab",
-    {
-      pane,
-      departingTabId: input.tabId,
-      openTabIds: new Set(collectAllTabs(internalLayout.root).map((tab) => tab.tabId)),
-      parentTabIdByTabId: input.layout.parentTabIdByTabId,
-    },
-  );
+  const context = {
+    pane,
+    departingTabId: input.tabId,
+    parentTabIdByTabId: input.layout.parentTabIdByTabId,
+  };
+  const closeSuccessorTabId = paneKeepsOtherTabs
+    ? resolveTabDepartureSuccessor("close", context)
+    : resolveTabDepartureSuccessor("close-last-tab", {
+        ...context,
+        openTabIds: { has: (tabId) => findPaneContainingTab(internalLayout.root, tabId) !== null },
+      });
   const fallbackPaneId = findNearestSiblingPaneId(internalLayout.root, pane.id);
   const nextRoot = detachTabFromTree(internalLayout.root, {
     tabId: input.tabId,
     preserveEmptyPaneId,
   }).root;
-  const parentTabIdByTabId = normalizeParentTabMap({
-    raw: input.layout.parentTabIdByTabId,
-    openTabIds: new Set(collectAllTabs(nextRoot).map((tab) => tab.tabId)),
+  const parentTabIdByTabId = normalizeLayoutParentTabMap({
+    ...input.layout,
+    root: nextRoot,
   });
   const nextFocusedPaneId = getFocusedPaneIdAfterTabClose({
     root: nextRoot,
@@ -2169,7 +2171,7 @@ export function splitPaneInLayout(input: SplitPaneInLayoutInput): SplitPaneInLay
   if (!findPaneById(layout.root, input.targetPaneId)) {
     return null;
   }
-  const sourcePane = findPaneContainingTab(layout.root, input.tabId);
+  const sourcePane = findInternalPaneContainingTab(layout.root, input.tabId);
   if (!sourcePane) {
     return null;
   }
@@ -2177,7 +2179,6 @@ export function splitPaneInLayout(input: SplitPaneInLayoutInput): SplitPaneInLay
   const replacementFocusedTabId = resolveTabDepartureSuccessor("relocate", {
     pane: sourcePane,
     departingTabId: input.tabId,
-    openTabIds: new Set(collectAllTabs(layout.root).map((tab) => tab.tabId)),
     parentTabIdByTabId: input.layout.parentTabIdByTabId,
     paneFocusHistory: input.paneFocusHistory,
   });
@@ -2269,11 +2270,8 @@ export function moveTabToPaneInLayout(input: MoveTabToPaneInLayoutInput): Worksp
     return null;
   }
 
-  const { pane: sourcePane, tab: sourceTab } = source;
-  const isMovingSoleNewTab =
-    sourcePane.id !== input.toPaneId &&
-    sourcePane.tabIds.length === 1 &&
-    sourceTab.target.kind === "new_tab";
+  const { pane: sourcePane } = source;
+  const isMovingSoleNewTab = sourcePane.id !== input.toPaneId && isSoleNewTabPane(sourcePane);
   if (isMovingSoleNewTab && input.toPaneId !== input.explorerSidebarPaneId) {
     return sourcePane.id === input.explorerSidebarPaneId
       ? setPaneHiddenInLayout({ layout, paneId: sourcePane.id, hidden: true })
@@ -2290,7 +2288,6 @@ export function moveTabToPaneInLayout(input: MoveTabToPaneInLayoutInput): Worksp
       : resolveTabDepartureSuccessor("relocate", {
           pane: sourcePane,
           departingTabId: input.tabId,
-          openTabIds: new Set(collectAllTabs(layout.root).map((tab) => tab.tabId)),
           parentTabIdByTabId: input.layout.parentTabIdByTabId,
           paneFocusHistory: input.paneFocusHistory,
         });
@@ -2420,37 +2417,53 @@ function normalizeStringSet(values: Iterable<string>): Set<string> {
   return next;
 }
 
+function findMissingParentEndpoints(
+  root: SplitNode,
+  links: readonly (readonly [string, string])[],
+): ReadonlySet<string> {
+  const missing = new Set<string>();
+  for (const [childId, parentId] of links) {
+    missing.add(childId);
+    missing.add(parentId);
+  }
+  for (const pane of collectAllPanesIncludingHidden(root)) {
+    for (const tabId of pane.tabIds) {
+      if (missing.delete(tabId) && missing.size === 0) return missing;
+    }
+  }
+  return missing;
+}
+
 function normalizeParentTabMap(input: {
   raw: unknown;
-  openTabIds: ReadonlySet<string>;
+  root: SplitNode;
 }): Record<string, string> | undefined {
   if (!input.raw || typeof input.raw !== "object" || Array.isArray(input.raw)) {
     return undefined;
   }
 
-  const next: Record<string, string> = {};
+  const links: [string, string][] = [];
   for (const [rawChildId, rawParentId] of Object.entries(input.raw)) {
     const childId = trimNonEmpty(rawChildId);
     const parentId = trimNonEmpty(typeof rawParentId === "string" ? rawParentId : null);
-    if (
-      !childId ||
-      !parentId ||
-      childId === parentId ||
-      !input.openTabIds.has(childId) ||
-      !input.openTabIds.has(parentId)
-    ) {
-      continue;
-    }
-    next[childId] = parentId;
+    if (childId && parentId && childId !== parentId) links.push([childId, parentId]);
+  }
+
+  if (links.length === 0) return undefined;
+  const missing = findMissingParentEndpoints(input.root, links);
+  const next: Record<string, string> = {};
+  for (const [childId, parentId] of links) {
+    if (!missing.has(childId) && !missing.has(parentId)) next[childId] = parentId;
   }
 
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
 function normalizeLayoutParentTabMap(layout: WorkspaceLayout): Record<string, string> | undefined {
+  if (!layout.parentTabIdByTabId) return undefined;
   return normalizeParentTabMap({
     raw: layout.parentTabIdByTabId,
-    openTabIds: new Set(collectAllTabs(layout.root).map((tab) => tab.tabId)),
+    root: layout.root,
   });
 }
 

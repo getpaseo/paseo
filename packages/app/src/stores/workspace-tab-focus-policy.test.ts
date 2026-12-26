@@ -9,7 +9,6 @@ describe("workspace tab departure focus policy", () => {
     const successor = resolveTabDepartureSuccessor("relocate", {
       pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "file" },
       departingTabId: "file",
-      openTabIds: new Set(["a", "b", "file"]),
       parentTabIdByTabId: { file: "b" },
       paneFocusHistory: { main: ["file", "a", "b"] },
     });
@@ -21,7 +20,6 @@ describe("workspace tab departure focus policy", () => {
     const successor = resolveTabDepartureSuccessor("relocate", {
       pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "file" },
       departingTabId: "file",
-      openTabIds: new Set(["a", "b", "file"]),
       parentTabIdByTabId: { file: "a" },
     });
 
@@ -32,7 +30,6 @@ describe("workspace tab departure focus policy", () => {
     const successor = resolveTabDepartureSuccessor("relocate", {
       pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "file" },
       departingTabId: "file",
-      openTabIds: new Set(["other-pane-parent", "a", "b", "file"]),
       parentTabIdByTabId: { file: "other-pane-parent" },
     });
 
@@ -44,7 +41,6 @@ describe("workspace tab departure focus policy", () => {
       resolveTabDepartureSuccessor("close", {
         pane: { id: "main", tabIds: ["a", "parent", "file", "b"], focusedTabId: "file" },
         departingTabId: "file",
-        openTabIds: new Set(["a", "parent", "file", "b"]),
         parentTabIdByTabId: { file: "parent" },
       }),
     ).toBe("parent");
@@ -53,7 +49,6 @@ describe("workspace tab departure focus policy", () => {
       resolveTabDepartureSuccessor("close", {
         pane: { id: "main", tabIds: ["a", "file", "b"], focusedTabId: "file" },
         departingTabId: "file",
-        openTabIds: new Set(["a", "file", "b"]),
         paneFocusHistory: { main: ["file", "a", "b"] },
       }),
     ).toBe("b");
@@ -62,7 +57,6 @@ describe("workspace tab departure focus policy", () => {
       resolveTabDepartureSuccessor("close", {
         pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "file" },
         departingTabId: "file",
-        openTabIds: new Set(["a", "b", "file"]),
         paneFocusHistory: { main: ["file", "a", "b"] },
       }),
     ).toBe("b");
@@ -72,7 +66,6 @@ describe("workspace tab departure focus policy", () => {
     const successor = resolveTabDepartureSuccessor("close", {
       pane: { id: "right", tabIds: ["notes", "report"], focusedTabId: "notes" },
       departingTabId: "notes",
-      openTabIds: new Set(["agent", "notes", "report"]),
       parentTabIdByTabId: { notes: "agent" },
     });
 
@@ -98,7 +91,6 @@ describe("workspace tab departure focus policy", () => {
       resolveTabDepartureSuccessor("relocate", {
         pane: { id: "main", tabIds: ["a", "b", "file"], focusedTabId: "a" },
         departingTabId: "file",
-        openTabIds: new Set(["a", "b", "file"]),
       }),
     ).toBeNull();
   });
