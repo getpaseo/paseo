@@ -549,9 +549,9 @@ describe("DaemonPasswordStore", () => {
     expect(await store.verify("changed-by-b")).toEqual({ ok: true, throttled: false });
   });
 
-  test("rejects stale remote setPassword queued while initial password was being set without running verify in mutationQueue", async () => {
+  test("restarts verification outside mutationQueue when a remote setPassword was queued on an empty store", async () => {
     const hashGate = createGate();
-    let compareCalls = 0;
+    const compareGate = createGate();
     const store = new DaemonPasswordStore({
       hashPassword: async (password) => {
         if (password === "first-secret") {
@@ -559,20 +559,24 @@ describe("DaemonPasswordStore", () => {
         }
         return hashDaemonPassword(password);
       },
-      comparePassword: async () => {
-        compareCalls += 1;
-        return false;
+      comparePassword: async (candidate, storedHash) => {
+        if (candidate === "wrong-password") {
+          await compareGate.pass();
+          return false;
+        }
+        return compare(candidate, storedHash);
       },
     });
 
     const first = store.setPassword({ password: "first-secret", isLocalCredential: false });
     await hashGate.entered;
 
-    // Second remote change arrives while store is still empty (carries currentPassword) -> must reject stale without verifying inside mutationQueue.
-    const staleSecond = store.setPassword({
+    // Second remote change arrives while store is empty; once first commits, it must verify outside mutationQueue.
+    const second = store.setPassword({
       password: "second-secret",
       currentPassword: "wrong-password",
       isLocalCredential: false,
+      sourceKey: "session:second",
     });
     hashGate.release();
 
@@ -581,8 +585,21 @@ describe("DaemonPasswordStore", () => {
       passwordConfigured: true,
       action: "set",
     });
-    await expect(staleSecond).rejects.toMatchObject({ code: "incorrect_password" });
-    expect(compareCalls).toBe(0);
+    await compareGate.entered;
+
+    // While second's slow compare is held, a third Owner's valid change finishes immediately without waiting for second.
+    await expect(
+      store.setPassword({
+        password: "third-secret",
+        currentPassword: "first-secret",
+        isLocalCredential: false,
+        sourceKey: "session:third",
+      }),
+    ).resolves.toEqual({ changed: true, passwordConfigured: true, action: "changed" });
+
+    compareGate.release();
+    await expect(second).rejects.toMatchObject({ code: "incorrect_password" });
+    expect(await store.verify("third-secret")).toEqual({ ok: true, throttled: false });
   });
 
   test("keeps loadConfig() pure data so two DaemonPasswordStore instances from one config stay isolated", async () => {

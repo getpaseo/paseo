@@ -215,21 +215,38 @@ export class DaemonPasswordStore {
   async setPassword(input: SetDaemonPasswordInput): Promise<SetDaemonPasswordResult> {
     this.assertMutableAndValidNewPassword(input.password);
 
-    // Capture version and verify currentPassword outside mutationQueue so no queued
-    // password change ever blocks other Owners behind backoff or bcrypt work.
-    let remoteVersionBefore: number | undefined;
-    if (!input.isLocalCredential) {
-      remoteVersionBefore = this.version;
-      if (Boolean(this.passwordHash) && input.currentPassword) {
-        await this.verifyCurrentPassword(input.currentPassword, input.sourceKey);
+    const runQueued = (verifiedVersion: number | undefined) => {
+      const operation = this.mutationQueue.then(() =>
+        this.applySetPassword(input, verifiedVersion),
+      );
+      this.mutationQueue = operation.catch(() => undefined);
+      return operation;
+    };
+
+    const verifyIfConfigured = async (): Promise<number | undefined> => {
+      if (input.isLocalCredential || !this.passwordHash || !input.currentPassword) {
+        return undefined;
       }
+      const versionBefore = this.version;
+      await this.verifyCurrentPassword(input.currentPassword, input.sourceKey);
+      return versionBefore;
+    };
+
+    const firstOutcome = await runQueued(await verifyIfConfigured());
+    if (firstOutcome.kind === "done") {
+      return firstOutcome.result;
     }
 
-    const operation = this.mutationQueue.then(() =>
-      this.applySetPassword(input, remoteVersionBefore),
+    // Store transitioned from empty to configured while queued: verify outside mutationQueue once.
+    const verifiedVersion = await verifyIfConfigured();
+    const secondOutcome = await runQueued(verifiedVersion);
+    if (secondOutcome.kind === "done") {
+      return secondOutcome.result;
+    }
+    throw new DaemonPasswordError(
+      "incorrect_password",
+      "Daemon password changed while request was in progress",
     );
-    this.mutationQueue = operation.catch(() => undefined);
-    return operation;
   }
 
   reloadFromPersisted(persistedHash: string | undefined): {
@@ -324,15 +341,15 @@ export class DaemonPasswordStore {
 
   private async applySetPassword(
     input: SetDaemonPasswordInput,
-    remoteVersionBefore: number | undefined,
-  ): Promise<SetDaemonPasswordResult> {
+    verifiedVersion: number | undefined,
+  ): Promise<{ kind: "done"; result: SetDaemonPasswordResult } | { kind: "needs_verification" }> {
     this.assertMutableAndValidNewPassword(input.password);
 
-    const versionBefore = remoteVersionBefore ?? this.version;
+    const versionBefore = verifiedVersion ?? this.version;
     const previousConfigured = Boolean(this.passwordHash);
-    if (remoteVersionBefore !== undefined && this.version !== remoteVersionBefore) {
+    if (verifiedVersion !== undefined && this.version !== verifiedVersion) {
       if (input.password === null && !previousConfigured) {
-        return { changed: false, passwordConfigured: false };
+        return { kind: "done", result: { changed: false, passwordConfigured: false } };
       }
       throw new DaemonPasswordError(
         "incorrect_password",
@@ -340,13 +357,18 @@ export class DaemonPasswordStore {
       );
     }
 
-    if (previousConfigured && !input.isLocalCredential && !input.currentPassword) {
-      throw new DaemonPasswordError("current_password_required", "Current password is required");
+    if (previousConfigured && !input.isLocalCredential) {
+      if (!input.currentPassword) {
+        throw new DaemonPasswordError("current_password_required", "Current password is required");
+      }
+      if (verifiedVersion === undefined) {
+        return { kind: "needs_verification" };
+      }
     }
 
     if (input.password === null) {
       if (!previousConfigured) {
-        return { changed: false, passwordConfigured: false };
+        return { kind: "done", result: { changed: false, passwordConfigured: false } };
       }
       if (this.version !== versionBefore) {
         throw new DaemonPasswordError(
@@ -368,7 +390,10 @@ export class DaemonPasswordStore {
         previousConfigured: true,
         source: "mutation",
       });
-      return { changed: true, passwordConfigured: false, action: "removed" };
+      return {
+        kind: "done",
+        result: { changed: true, passwordConfigured: false, action: "removed" },
+      };
     }
 
     const nextHash = await this.hashPassword(input.password);
@@ -382,7 +407,7 @@ export class DaemonPasswordStore {
     this.commitPasswordHash(nextHash, input.password);
     const action = previousConfigured ? "changed" : "set";
     this.notify({ action, configured: true, previousConfigured, source: "mutation" });
-    return { changed: true, passwordConfigured: true, action };
+    return { kind: "done", result: { changed: true, passwordConfigured: true, action } };
   }
 
   private notify(event: DaemonPasswordChangeEvent): void {
