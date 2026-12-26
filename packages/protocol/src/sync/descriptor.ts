@@ -75,6 +75,9 @@ export interface SyncRequest<TArgs, TPage = SyncPageRequest> {
   page?: TPage;
 }
 
+/** Why the host refuses a partition. A client discards what it cached for it. */
+export type SyncErrorCode = "not_found" | "forbidden";
+
 export interface SyncResponsePayload<TSnapshot, TDelta> {
   requestId: string;
   subscriptionId?: string;
@@ -82,6 +85,8 @@ export interface SyncResponsePayload<TSnapshot, TDelta> {
   snapshot?: TSnapshot;
   delta?: TDelta;
   error: string | null;
+  /** Set on a refusal. An error without it is worth retrying. */
+  errorCode?: SyncErrorCode;
 }
 
 export interface SyncUpdatePayload<TLive> {

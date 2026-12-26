@@ -7831,6 +7831,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
         expect(findByType(messages, "agent.queue.sync.response")?.payload).toEqual({
           requestId: `bad-${index}`,
           error: expect.any(String),
+          errorCode: "not_found",
         });
       }
     } finally {
@@ -8071,6 +8072,71 @@ describe("agent.queue RPCs and live updates in Session", () => {
     }
   });
 
+  test("ends a sync subscription as forbidden when the session loses the permission to read it", async () => {
+    const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-revoke-"));
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome: receiptDir,
+      isRunning: () => true,
+      dispatch: async () => "turn_started",
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const agentQueue = createAgentQueueBackend({ agentMessages });
+    const messages: SessionOutboundMessage[] = [];
+    const source = {};
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      agentQueue,
+      agentManager: { getAgent: () => undefined },
+      agentStorage: {
+        get: async () => createStoredAgentRecord({ id: "agent-1", cwd: "/tmp/repo" }),
+      },
+    });
+    session.updateClientCapabilities({ owned_subscriptions: true }, source);
+
+    try {
+      await session.handleMessage(
+        {
+          type: "agent.queue.sync.request",
+          requestId: "sub-queue",
+          args: { agentId: "agent-1" },
+          subscribe: {},
+        },
+        source,
+      );
+      const subscriptionId = findByType(messages, "agent.queue.sync.response")!.payload
+        .subscriptionId!;
+      messages.length = 0;
+
+      session.setPermissions(["daemon.read"]);
+
+      await expect
+        .poll(() => findByType(messages, "agent.queue.sync.response")?.payload)
+        .toEqual({
+          requestId: "sub-queue",
+          subscriptionId,
+          error: expect.any(String),
+          errorCode: "forbidden",
+        });
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "m-after",
+        text: "Later",
+        activeTurnBehavior: "queue",
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(messages.some((m) => m.type === "agent.queue.update")).toBe(false);
+    } finally {
+      await session.cleanup();
+      agentQueue.close();
+      await agentMessages.close();
+      rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
   test("pushes agent.queue.update only to owned subscribers, never for internal agents, and catches reconnects up with changes", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-push-"));
     const agentMessages = createAgentMessageDelivery({
@@ -8161,6 +8227,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       expect(findByType(subscribedMessages, "agent.queue.sync.response")?.payload).toEqual({
         requestId: "sub-internal",
         error: "Unknown agent 'internal-1'",
+        errorCode: "not_found",
       });
       await agentMessages.enqueue({
         recipientId: "internal-1",

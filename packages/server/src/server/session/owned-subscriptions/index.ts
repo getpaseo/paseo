@@ -17,6 +17,12 @@ interface DeliveryOwner {
   active: boolean;
   allow?: () => boolean;
 }
+/** Live authorization of one subscription. */
+export interface SubscriptionAccess {
+  allow?: () => boolean;
+  /** Told to the client when `releaseDisallowed` ends the subscription. */
+  revoked?: (subscriptionId: string) => SessionOutboundMessage;
+}
 interface RequestOwner extends DeliveryOwner {
   scope: object;
   request: SessionInboundMessage;
@@ -36,6 +42,7 @@ interface SubscriptionOwner extends RetainedOwner {
   family: string;
   legacySlot: string;
   responseId: string;
+  revoked?: SubscriptionAccess["revoked"];
 }
 
 export interface OwnedOperation {
@@ -168,44 +175,24 @@ export class SessionDelivery {
     await this.releaseMatching((owner) => owner.family === family);
   }
 
-  async releaseDisallowed(options?: {
-    family?: string;
-    onRevoke?: (owner: {
-      family: string;
-      responseId: string;
-      emitTerminal: (
-        message: Extract<SessionOutboundMessage, { type: "plugin.rpc.closed" }>,
-      ) => void;
-    }) => void;
-  }): Promise<void> {
-    const family = options?.family;
-    const onRevoke = options?.onRevoke;
+  /** Ends every subscription whose `allow` no longer holds. */
+  async releaseDisallowed(): Promise<void> {
     await this.releaseMatching((owner) => {
-      if (
-        (family !== undefined && owner.family !== family) ||
-        owner.allow === undefined ||
-        owner.allow()
-      ) {
-        return false;
-      }
-      if (owner.active && owner.source.active && onRevoke) {
-        onRevoke({
-          family: owner.family,
-          responseId: owner.responseId,
-          emitTerminal: (message) => {
-            if (!owner.active || !owner.source.active) return;
-            // Terminal close frames must bypass the revoked allow() predicate so clients stop waiting.
-            const terminalOwner: DeliveryOwner = { source: owner.source, active: true };
-            try {
-              this.sendOwned(terminalOwner, message, { bypassProjection: true });
-            } finally {
-              terminalOwner.active = false;
-            }
-          },
-        });
-      }
+      if (owner.allow === undefined || owner.allow()) return false;
+      if (owner.active && owner.source.active && owner.revoked)
+        this.sendRevocation(owner.source, owner.revoked(owner.responseId));
       return true;
     });
+  }
+
+  /** Bypasses the revoked `allow` predicate and projection, so the client stops waiting. */
+  private sendRevocation(source: Source, message: SessionOutboundMessage): void {
+    const owner: DeliveryOwner = { source, active: true };
+    try {
+      this.sendOwned(owner, message, { bypassProjection: true });
+    } finally {
+      owner.active = false;
+    }
   }
 
   private async releaseMatching(predicate: (owner: SubscriptionOwner) => boolean): Promise<void> {
@@ -333,21 +320,21 @@ export class SessionDelivery {
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot: string | undefined,
-    options: { allow: () => boolean },
+    access: SubscriptionAccess & { allow: () => boolean },
   ): OwnedSubscription;
   begin<F extends string>(
     family: F extends "plugin-rpc" ? never : F,
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot?: string,
-    options?: { allow?: () => boolean },
+    access?: SubscriptionAccess,
   ): OwnedSubscription;
   begin(
     family: string,
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot = family,
-    options?: { allow?: () => boolean },
+    access?: SubscriptionAccess,
   ): OwnedSubscription {
     const request = this.currentRequest;
     if (!request?.active || !request.source.active)
@@ -373,7 +360,8 @@ export class SessionDelivery {
       family,
       legacySlot,
       active: true,
-      allow: options?.allow,
+      allow: access?.allow,
+      revoked: access?.revoked,
       cancellation: new AbortController(),
       stop: () => stop(id),
       forget: () => {

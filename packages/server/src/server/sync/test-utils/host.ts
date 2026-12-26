@@ -23,6 +23,8 @@ export function syncRoute<TSession, TArgs, TSnapshot, TDelta, TLive, TPage>(opti
   resource: SyncResource<string, TArgs, TSnapshot, TDelta, TLive, TPage>;
   backend: SyncBackend<TArgs, TSnapshot, TDelta, TLive, TPage>;
   authorize?: (args: TArgs, session: TSession) => void | Promise<void>;
+  /** The live permission check; `revalidate()` on a connection ends what it no longer allows. */
+  allow?: (args: TArgs, session: TSession) => boolean;
   project?: (session: TSession) => {
     projectResponse?: (
       result: SyncReadResult<TSnapshot, TDelta>,
@@ -41,6 +43,7 @@ export function syncRoute<TSession, TArgs, TSnapshot, TDelta, TLive, TPage>(opti
         request: request as unknown as SyncRequest<TArgs, TPage>,
         sourceSocket: socket,
         authorize: (args) => options.authorize?.(args, session),
+        ...(options.allow ? { allow: (args: TArgs) => options.allow!(args, session) } : {}),
         ...options.project?.(session),
       }),
   };
@@ -65,6 +68,8 @@ export interface SyncTestConnection {
   readonly sent: SessionOutboundMessage[];
   /** Rewrites the next outbound message `matches` accepts. Returning `null` drops it. */
   rewriteNext(matches: (message: SessionOutboundMessage) => boolean, rewrite: Rewrite): void;
+  /** The session's permissions changed: ends the subscriptions it may no longer keep. */
+  revalidate(): Promise<void>;
   /** The network drops: the session ends and the client sees the socket close. */
   drop(): Promise<void>;
   readonly closed: boolean;
@@ -160,7 +165,7 @@ export function createSyncTestHost<TSession = undefined>(options: {
               serverId: "sync-test-host",
               hostname: null,
               version: null,
-              features: { ownedSubscriptions: true, ...options.features },
+              features: { ownedSubscriptions: true, syncErrorCodes: true, ...options.features },
             },
           } as SessionOutboundMessage);
         } else if (frame.type === "ping") {
@@ -196,6 +201,7 @@ export function createSyncTestHost<TSession = undefined>(options: {
       rewriteNext(matches: (message: SessionOutboundMessage) => boolean, rewrite: Rewrite) {
         rewrites.push({ matches, rewrite });
       },
+      revalidate: () => delivery.releaseDisallowed(),
       drop: () => end(true),
       get closed() {
         return closed;

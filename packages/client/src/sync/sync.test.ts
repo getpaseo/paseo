@@ -21,6 +21,7 @@ import {
   directoryProjection,
   TestDirectory,
 } from "../../../server/src/server/sync/test-utils/directory.js";
+import { SyncRefusedError } from "../../../server/src/server/sync/index.js";
 import {
   createSyncTestHost,
   type SyncTestConnection,
@@ -109,6 +110,26 @@ function watch<T>(store: SyncStore<T>) {
   };
 }
 
+/** Persistence that keeps rows as JSON, as the app's does, and records what it deletes. */
+function jsonPersistence() {
+  const rows = new Map<string, string>();
+  const deleted: string[] = [];
+  const persistence: SyncPersistence = {
+    load: (key) => {
+      const row = rows.get(key);
+      return row === undefined ? null : JSON.parse(row);
+    },
+    save: (key, value) => {
+      rows.set(key, JSON.stringify(value));
+    },
+    delete: (key) => {
+      deleted.push(key);
+      rows.delete(key);
+    },
+  };
+  return { persistence, rows, deleted };
+}
+
 type AnyResponse = SyncResponsePayload<unknown, unknown>;
 
 /** Matches messages by type, including the test resources the daemon's union does not name. */
@@ -181,13 +202,183 @@ describe("agent queue", () => {
     };
   }
 
-  function startQueueHost(source: ReturnType<typeof createQueueSource>) {
+  function startQueueHost(
+    source: ReturnType<typeof createQueueSource>,
+    options: {
+      /** Stands in for the message store failing the next reads. */
+      readFailures?: Error[];
+      authorize?: () => void;
+      allow?: () => boolean;
+      features?: Record<string, boolean>;
+    } = {},
+  ) {
     const backend = createAgentQueueBackend({ agentMessages: source.agentMessages });
     cleanups.push(() => backend.close());
-    return startHost([syncRoute({ resource: AgentQueueCollection, backend })], {
-      agentMessageQueue: true,
+    const route = syncRoute({
+      resource: AgentQueueCollection,
+      backend: {
+        ...backend,
+        read: (...input) => {
+          const failure = options.readFailures?.shift();
+          return failure ? Promise.reject(failure) : backend.read(...input);
+        },
+      },
+      ...(options.authorize ? { authorize: options.authorize } : {}),
+      ...(options.allow ? { allow: options.allow } : {}),
     });
+    return startHost([route], { agentMessageQueue: true, ...options.features });
   }
+
+  /** A queue with one item, synced and saved. */
+  async function openQueue(options: Parameters<typeof startQueueHost>[1] = {}) {
+    const source = createQueueSource();
+    source.enqueue("m1", "first");
+    const host = startQueueHost(source, options);
+    const storage = jsonPersistence();
+    const client = await connect(host, undefined, { persistence: storage.persistence });
+    const queue = watch(client.agentQueue("agent-1"));
+    await queue.ready();
+    await expect.poll(() => storage.rows.size).toBe(1);
+    const ids = () => queue.snapshot().data?.items.map((item) => item.id);
+    return { source, host, storage, client, queue, ids };
+  }
+
+  test("keeps its items through a daemon error on reconnect and catches up on a retry", async () => {
+    const readFailures: Error[] = [];
+    const { source, host, storage, queue, ids } = await openQueue({ readFailures });
+    const failed: Array<{ status: SyncStatus; ids?: string[]; error: string }> = [];
+    cleanups.push(
+      queue.store.subscribe(() => {
+        const { status, error } = queue.snapshot();
+        if (error) failed.push({ status, ids: ids(), error: error.message });
+      }),
+    );
+
+    const busy = "SQLITE_BUSY: database is locked";
+    readFailures.push(new Error(busy), new Error(busy));
+    await host.connections[0]!.drop();
+    source.enqueue("m2", "second");
+
+    await expect.poll(ids).toEqual(["m1", "m2"]);
+    await queue.ready();
+    expect(failed).toEqual([
+      { status: "retrying", ids: ["m1"], error: busy },
+      { status: "retrying", ids: ["m1"], error: busy },
+    ]);
+    expect(queue.snapshot().error).toBeNull();
+    expect(storage.deleted).toEqual([]);
+    const reread = responses(currentConnection(host), "agent.queue.sync.response").at(-1);
+    expect(reread?.sync).toMatchObject({ mode: "changes" });
+  });
+
+  test.each(["not_found", "forbidden"] as const)(
+    "drops its items and stops asking when the daemon refuses with %s",
+    async (code) => {
+      let refused = false;
+      const { host, storage, queue } = await openQueue({
+        authorize: () => {
+          if (refused) throw new SyncRefusedError(code, "Unknown agent 'agent-1'");
+        },
+      });
+
+      refused = true;
+      await host.connections[0]!.drop();
+
+      await expect.poll(() => queue.snapshot().status).toBe("error");
+      expect(queue.snapshot().data).toBeNull();
+      expect(storage.rows.size).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(host.received("agent.queue.sync.request")).toHaveLength(2);
+    },
+  );
+
+  test("drops its items when the session loses the permission to watch them", async () => {
+    let allowed = true;
+    const { source, host, storage, queue } = await openQueue({ allow: () => allowed });
+
+    allowed = false;
+    await currentConnection(host).revalidate();
+
+    await expect.poll(() => queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().data).toBeNull();
+    expect(storage.rows.size).toBe(0);
+    const sent = currentConnection(host).sent.length;
+    source.enqueue("m2", "second");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(currentConnection(host).sent).toHaveLength(sent);
+  });
+
+  test("treats a request the daemon does not permit as a refusal", async () => {
+    const { host, storage, client } = await openQueue();
+    await client.close();
+    const returning = await connect(host, undefined, { persistence: storage.persistence });
+    currentConnection(host).rewriteNext(ofType("agent.queue.sync.response"), (message) => ({
+      type: "rpc_error",
+      payload: {
+        requestId: (message as { payload: { requestId: string } }).payload.requestId,
+        requestType: "agent.queue.sync.request",
+        error: "Not permitted",
+        code: "access_denied",
+      },
+    }));
+
+    const queue = watch(returning.agentQueue("agent-1"));
+
+    await expect.poll(() => queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().data).toBeNull();
+    expect(storage.rows.size).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(host.received("agent.queue.sync.request")).toHaveLength(2);
+  });
+
+  test.each([
+    {
+      how: "subscribing",
+      open: async (client: DaemonClientCore) => {
+        const queue = watch(client.agentQueue("agent-1"));
+        await queue.ready();
+        return queue.snapshot().data?.items;
+      },
+    },
+    {
+      how: "reading once",
+      open: async (client: DaemonClientCore) => (await client.listAgentQueue("agent-1")).items,
+    },
+  ])(
+    "replaces a saved queue it can no longer fold onto with a fresh snapshot when $how",
+    async ({ open }) => {
+      const { host, storage, client } = await openQueue();
+      await client.close();
+      // JSON keeps no Map, so the saved state cannot take the changes the daemon sends next.
+      const returning = await connect(host, undefined, { persistence: storage.persistence });
+
+      const items = await open(returning);
+
+      expect(items?.map((item) => item.id)).toEqual(["m1"]);
+      expect(storage.deleted).toHaveLength(1);
+      const cursors = host
+        .received("agent.queue.sync.request")
+        .map((request) => "sync" in request && request.sync !== undefined);
+      expect(cursors).toEqual([false, true, false]);
+    },
+  );
+
+  test("an older daemon's error still drops the items, since it cannot say why", async () => {
+    const readFailures: Error[] = [];
+    const { host, storage, queue } = await openQueue({
+      readFailures,
+      features: { syncErrorCodes: false },
+    });
+
+    readFailures.push(new Error("Unknown agent 'agent-1'"));
+    await host.connections[0]!.drop();
+
+    await expect.poll(() => queue.snapshot().status).toBe("error");
+    expect(queue.snapshot().data).toBeNull();
+    expect(storage.rows.size).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(host.received("agent.queue.sync.request")).toHaveLength(2);
+  });
 
   test("keeps FIFO order and held state live, and catches up with changes after a reconnect", async () => {
     const source = createQueueSource();
@@ -513,7 +704,7 @@ describe("agent directory", () => {
         resource: TestDirectory,
         backend,
         authorize: () => {
-          if (!allowed) throw new Error("Not allowed");
+          if (!allowed) throw new SyncRefusedError("forbidden", "Not allowed");
         },
       }),
     ]);
@@ -719,6 +910,7 @@ function createDeferredHost({ updateType: boundUpdateType }: { updateType: strin
       new Promise<SyncResponse>((resolve) => {
         requests.push({ message, resolve });
       }),
+    isRefusal: () => false,
     observe: (request) => subscriptions.observe(request),
   };
   return {
@@ -999,7 +1191,7 @@ describe("pending hold bound", () => {
         id: `flood-${MAX_PENDING_FRAMES}`,
       }),
     );
-    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().status).toBe("retrying");
     expect(store.getSnapshot().error?.message).toContain("pending");
     return { firstCatchUp };
   }
@@ -1051,7 +1243,7 @@ describe("pending hold bound", () => {
       liveItemsFrame("e2", 100, 101, { id: "big-0", text: "x".repeat(MAX_PENDING_BYTES + 1) }),
     );
 
-    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().status).toBe("retrying");
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(ids()).toEqual(["seed"]);
     expect(fake.requestCount).toBe(1);
@@ -1075,7 +1267,7 @@ describe("pending hold bound", () => {
     // Any further frame exceeds the budget by its whole JSON envelope, not by one
     // byte; the exact +1-byte case is covered by the following test.
     fake.emitLive(liveItemsFrame("e2", 16, 17, { id: "over", text: "x" }));
-    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().status).toBe("retrying");
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(ids()).toEqual(["seed"]);
 
@@ -1096,7 +1288,7 @@ describe("pending hold bound", () => {
     expect(store.getSnapshot().status).toBe("ready");
 
     fake.emitLive(frames.at(-1)!);
-    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().status).toBe("retrying");
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(ids()).toEqual(["seed"]);
 
@@ -1161,7 +1353,7 @@ describe("pending hold bound", () => {
 
     // The hold is now exactly full again, so any further frame breaches it.
     fake.emitLive(liveItemsFrame("e2", 202, 203, { id: "held-3", text: "x" }));
-    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().status).toBe("retrying");
     expect(store.getSnapshot().error?.message).toContain("pending");
   });
 
@@ -1232,6 +1424,46 @@ describe("pending hold bound", () => {
 });
 
 describe("catch-up races against a deferred host", () => {
+  test("rebuilds from a snapshot when a live frame cannot fold onto the saved view", async () => {
+    const deleted: string[] = [];
+    const persistence: SyncPersistence = {
+      // A row some other version wrote: the cursor is fine, the state is not.
+      load: () => ({
+        cursor: { epoch: "e1", afterSeq: 1 },
+        state: { rows: null },
+        hasOlder: false,
+      }),
+      save: () => {},
+      delete: (key) => {
+        deleted.push(key);
+      },
+    };
+    const fake = createDeferredHost({ updateType: TestTimeline.updateType });
+    const registry = new SyncedStoreRegistry({
+      host: fake.host,
+      persistence,
+      backoff: { initialMs: 5, maxMs: 5 },
+    });
+    const store = registry.store(
+      TestTimeline,
+      { agentId: "agent-1" },
+      { reducer: timelineReducer },
+    );
+    cleanups.push(store.subscribe(() => {}));
+    cleanups.push(() => registry.clear());
+    (await fake.request(1)).resolve(changesResponse("e1", 1, []));
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+
+    fake.emitLive(liveFrame("e1", 1, row(2)));
+
+    const rebuild = await fake.request(2);
+    expect(rebuild.message.sync).toBeUndefined();
+    expect(deleted).toHaveLength(1);
+    rebuild.resolve(snapshotResponse("e1", 2, [row(1), row(2)]));
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(store.getSnapshot().data?.rows.map((entry) => entry.id)).toEqual(["r1", "r2"]);
+  });
+
   test("replays a held frame from the new epoch after a second catch-up realigns the cursor", async () => {
     const { fake, store, ids } = await startStore();
     expect(ids()).toEqual(["r1"]);

@@ -224,7 +224,8 @@ describe("agent queue through useSyncCollection", () => {
     await act(() => daemon.disconnect());
     await act(() => daemon.reconnect());
     await flush();
-    expect(queue.result.current.status).toBe("error");
+    expect(queue.result.current.status).toBe("retrying");
+    expect(queue.rows()).toBe("a:queued b:queued");
 
     await act(() => daemon.disconnect());
     await act(() => daemon.reconnect());

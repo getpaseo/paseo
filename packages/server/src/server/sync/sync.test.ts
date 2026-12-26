@@ -10,7 +10,7 @@ import {
   type SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
 import { afterEach, describe, expect, test } from "vitest";
-import type { SyncBackend, SyncLiveFrame } from "./handler.js";
+import { type SyncBackend, type SyncLiveFrame, SyncRefusedError } from "./handler.js";
 import { createMemoryCollectionBackend } from "./memory-collection.js";
 import {
   createDirectoryBackend,
@@ -386,6 +386,83 @@ describe("handleSyncRequest", () => {
     expect(response).toEqual({ requestId: expect.any(String), error: "Unknown counter 'x'" });
     expect(counter.reads).toBe(0);
     expect(counter.subscribers).toBe(0);
+  });
+
+  test("names a refusal in the response and leaves any other failure unnamed", async () => {
+    const counter = createGatedCounter();
+    let failure: Error = new SyncRefusedError("not_found", "Unknown counter 'x'");
+    const { connect } = hostWith<undefined>([
+      syncRoute({
+        resource: Counter,
+        backend: counter.backend,
+        authorize: () => {
+          throw failure;
+        },
+      }),
+    ]);
+    const wire = await connect(undefined);
+    const ask = () => wire.request("test.counter.sync.request", { args: { id: "x" } });
+
+    await expect(ask()).resolves.toEqual({
+      requestId: expect.any(String),
+      error: "Unknown counter 'x'",
+      errorCode: "not_found",
+    });
+
+    failure = new Error("SQLITE_BUSY: database is locked");
+    await expect(ask()).resolves.toEqual({
+      requestId: expect.any(String),
+      error: "SQLITE_BUSY: database is locked",
+    });
+  });
+
+  test("tells a subscriber it lost access when the subscription is revoked", async () => {
+    const counter = createGatedCounter();
+    counter.release();
+    let allowed = true;
+    const { host, connect } = hostWith<undefined>([
+      syncRoute({ resource: Counter, backend: counter.backend, allow: () => allowed }),
+    ]);
+    const wire = await connect(undefined);
+    const { subscriptionId } = await wire.request("test.counter.sync.request", {
+      args: { id: "x" },
+      subscribe: {},
+    });
+
+    allowed = false;
+    await host.connections[0]!.revalidate();
+
+    await expect
+      .poll(() => wire.messages.at(-1)?.payload)
+      .toEqual({
+        requestId: "req-1",
+        subscriptionId,
+        error: expect.any(String),
+        errorCode: "forbidden",
+      });
+    expect(counter.subscribers).toBe(0);
+  });
+
+  test("answers a request whose subscription is revoked during the read as forbidden", async () => {
+    const counter = createGatedCounter();
+    let allowed = true;
+    const { host, connect } = hostWith<undefined>([
+      syncRoute({ resource: Counter, backend: counter.backend, allow: () => allowed }),
+    ]);
+    const wire = await connect(undefined);
+    const pending = wire.request("test.counter.sync.request", {
+      args: { id: "x" },
+      subscribe: {},
+    });
+    await expect.poll(() => counter.reads).toBe(1);
+
+    allowed = false;
+    await host.connections[0]!.revalidate();
+    counter.release();
+
+    await expect(pending).resolves.toMatchObject({ errorCode: "forbidden" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wire.messages.filter((m) => m.type === "test.counter.sync.response")).toHaveLength(1);
   });
 
   test("holds live frames during the read and relays only those after the response", async () => {

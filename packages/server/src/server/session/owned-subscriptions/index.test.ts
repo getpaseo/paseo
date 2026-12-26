@@ -261,7 +261,7 @@ test("releaseDisallowed stops disallowed watches and blocks further emits withou
   expect(sent).toEqual(["fs.file.update"]);
 
   allowed = false;
-  await delivery.releaseDisallowed({ family: "files" });
+  await delivery.releaseDisallowed();
   expect(stopped).toBe(1);
   expect(owner.signal.aborted).toBe(true);
 

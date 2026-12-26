@@ -77,7 +77,7 @@ import {
   toQueuedAgentMessagePayload,
   type AgentQueueBackend,
 } from "./session/agent-queue-source.js";
-import { handleSyncRequest } from "./sync/index.js";
+import { handleSyncRequest, SyncRefusedError } from "./sync/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -3350,12 +3350,9 @@ export class Session {
     }
     // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
     void this.delivery
-      .releaseDisallowed({
-        family: "plugin-rpc",
-        onRevoke: (owner) => this.emitRevokedSubscription(owner),
-      })
+      .releaseDisallowed()
       .catch((error) =>
-        this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
+        this.sessionLogger.error({ err: error }, "Failed to release revoked subscriptions"),
       );
   }
 
@@ -3372,25 +3369,7 @@ export class Session {
     if (this.authorization.hasScope()) {
       await this.scopeResolver.refresh();
     }
-    await this.delivery.releaseDisallowed({
-      onRevoke: (owner) => this.emitRevokedSubscription(owner),
-    });
-  }
-
-  private emitRevokedSubscription(owner: {
-    family: string;
-    responseId: string;
-    emitTerminal: (message: Extract<SessionOutboundMessage, { type: "plugin.rpc.closed" }>) => void;
-  }): void {
-    if (owner.family === "plugin-rpc") {
-      owner.emitTerminal({
-        type: "plugin.rpc.closed",
-        payload: {
-          subscriptionId: owner.responseId,
-          error: "Session is no longer authorized for this plugin subscription",
-        },
-      });
-    }
+    await this.delivery.releaseDisallowed();
   }
 
   public getScope(): SessionScope | undefined {
@@ -4026,7 +4005,16 @@ export class Session {
       undefined,
       () => subscription.release(),
       undefined,
-      { allow },
+      {
+        allow,
+        revoked: (subscriptionId) => ({
+          type: "plugin.rpc.closed",
+          payload: {
+            subscriptionId,
+            error: "Session is no longer authorized for this plugin subscription",
+          },
+        }),
+      },
     );
     try {
       await subscription.ready;
@@ -11354,10 +11342,11 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ agentId }) => {
         const target = await this.resolveVisibleAgent(agentId);
-        if ("error" in target) throw new Error(target.error);
+        if ("error" in target) throw new SyncRefusedError("not_found", target.error);
       },
       allow: ({ agentId }) =>
-        !this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(agentId),
+        this.authorization.allowsInbound(msg) &&
+        (!this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(agentId)),
     });
   }
 
@@ -11396,6 +11385,7 @@ export class Session {
       request: msg,
       sourceSocket: source,
       authorize: () => {},
+      allow: () => this.authorization.allowsInbound(msg),
       projectResponse: (result) => {
         if (!this.authorization.hasScope()) return result;
         if (result.mode === "snapshot") {
@@ -11437,11 +11427,12 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ workspaceId }) => {
         if (!(await this.workspaceRegistry.get(workspaceId))) {
-          throw new Error("Workspace not found");
+          throw new SyncRefusedError("not_found", "Workspace not found");
         }
       },
       allow: ({ workspaceId }) =>
-        !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(workspaceId),
+        this.authorization.allowsInbound(msg) &&
+        (!this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(workspaceId)),
     });
   }
 

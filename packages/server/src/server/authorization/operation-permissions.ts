@@ -639,6 +639,14 @@ export function requiredPermissionForInbound(operation: InboundOperation): Permi
 export function requiredPermissionForOutbound(
   message: SessionOutboundMessage,
 ): PermissionRequirement {
+  // A sync refusal carries no state, and must reach a session whose permission was just withdrawn.
+  if (
+    message.type.endsWith(".sync.response") &&
+    "payload" in message &&
+    "errorCode" in message.payload &&
+    message.payload.errorCode === "forbidden"
+  )
+    return null;
   // The legacy status envelope carries both agent RPC results and daemon configuration.
   if (
     message.type === "status" &&
