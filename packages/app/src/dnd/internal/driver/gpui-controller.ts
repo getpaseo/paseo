@@ -3,45 +3,19 @@ import { WEB_MOUSE_THRESHOLD_PX, type DragSourceConfig } from "./controllers";
 
 export const GPUI_DRAG_THRESHOLD_PX = WEB_MOUSE_THRESHOLD_PX;
 
-export type GpuiPointerDragCancelReason = "escape" | "blur" | "lost" | "replaced";
-
-export interface GpuiPointerDragEvent {
-  sessionId: number;
-  windowId: number;
-  tag: number | null;
+export interface GpuiCapturePoint {
   x: number;
   y: number;
-  shiftKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  metaKey: boolean;
 }
 
-export interface GpuiPointerDragCancelEvent extends GpuiPointerDragEvent {
-  reason: GpuiPointerDragCancelReason;
+export interface GpuiCaptureHandlers {
+  onMove: (point: GpuiCapturePoint) => void;
+  onUp: (point: GpuiCapturePoint) => void;
+  onCancel: () => void;
 }
 
-export interface GpuiPointerDragHandlers {
-  onMove?: (event: GpuiPointerDragEvent) => void;
-  onUp?: (event: GpuiPointerDragEvent) => void;
-  onCancel?: (event: GpuiPointerDragCancelEvent) => void;
-}
-
-export interface GpuiPointerDragStartOptions {
-  tag?: number | null;
-  windowId?: number;
-}
-
-export interface GpuiPointerDragHandle {
-  readonly sessionId: number;
+export interface GpuiCaptureHandle {
   stop(): void;
-}
-
-export interface GpuiPointerDragApi {
-  start(
-    handlers: GpuiPointerDragHandlers,
-    options?: GpuiPointerDragStartOptions,
-  ): GpuiPointerDragHandle | null;
 }
 
 export interface GpuiPointerSample {
@@ -53,8 +27,7 @@ export interface GpuiPointerSample {
 }
 
 export interface GpuiPointerHost {
-  startPointerDrag: GpuiPointerDragApi["start"];
-  resolveTag: () => number | null;
+  startCapture: (handlers: GpuiCaptureHandlers) => GpuiCaptureHandle | null;
 }
 
 export function createGpuiPointerController(
@@ -68,7 +41,7 @@ export function createGpuiPointerController(
   let dragId: number | null = null;
   let captureSeq = 0;
   let captureToken = 0;
-  let captureHandle: GpuiPointerDragHandle | null = null;
+  let captureHandle: GpuiCaptureHandle | null = null;
   let start = { x: 0, y: 0 };
 
   const reset = () => {
@@ -93,31 +66,28 @@ export function createGpuiPointerController(
     captureToken = token;
     phase = "active";
 
-    let handle: GpuiPointerDragHandle | null = null;
+    let handle: GpuiCaptureHandle | null = null;
     try {
-      handle = host.startPointerDrag(
-        {
-          onMove: (event) => {
-            if (captureToken !== token || dragId === null) return;
-            session.move(dragId, event.x, event.y);
-          },
-          onUp: (event) => {
-            if (captureToken !== token) return;
-            const ownedDragId = dragId;
-            // Native PointerDrag auto-cleans listeners on up.
-            captureHandle = null;
-            reset();
-            if (ownedDragId !== null) session.drop(ownedDragId, { x: event.x, y: event.y });
-          },
-          onCancel: () => {
-            if (captureToken !== token) return;
-            // Native PointerDrag auto-cleans listeners on cancel.
-            captureHandle = null;
-            cancel();
-          },
+      handle = host.startCapture({
+        onMove: (point) => {
+          if (captureToken !== token || dragId === null) return;
+          session.move(dragId, point.x, point.y);
         },
-        { tag: host.resolveTag() },
-      );
+        onUp: (point) => {
+          if (captureToken !== token) return;
+          const ownedDragId = dragId;
+          // Native PointerDrag auto-cleans listeners on up.
+          captureHandle = null;
+          reset();
+          if (ownedDragId !== null) session.drop(ownedDragId, { x: point.x, y: point.y });
+        },
+        onCancel: () => {
+          if (captureToken !== token) return;
+          // Native PointerDrag auto-cleans listeners on cancel.
+          captureHandle = null;
+          cancel();
+        },
+      });
     } catch {
       reset();
       return;
@@ -159,7 +129,7 @@ export function createGpuiPointerController(
       start = { x: sample.pageX, y: sample.pageY };
     },
     onPointerMove: (sample: GpuiPointerSample) => {
-      // Once active, PointerDrag owns move/up/cancel; ignore View events (including takeover cancel).
+      // Once active, native capture owns move/up/cancel; ignore View events (including takeover cancel).
       if (phase !== "pending" || sample.pointerId !== pid) return;
       if ((sample.buttons & 1) === 0) {
         reset();

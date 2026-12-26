@@ -13,20 +13,32 @@ import type { DragHandleProps } from "../../types";
 import type { PointerDriverHostProps } from "./controllers";
 import {
   createGpuiPointerController,
+  type GpuiCaptureHandle,
+  type GpuiCapturePoint,
   type GpuiPointerController,
-  type GpuiPointerDragApi,
   type GpuiPointerSample,
 } from "./gpui-controller";
 
 const GpuiHandleContext = createContext<GpuiPointerController | null>(null);
 
-let cachedPointerDrag: GpuiPointerDragApi | null | undefined;
+interface NativePointerDrag {
+  start(
+    handlers: {
+      onMove?: (event: GpuiCapturePoint) => void;
+      onUp?: (event: GpuiCapturePoint) => void;
+      onCancel?: () => void;
+    },
+    options?: { tag?: number | null },
+  ): GpuiCaptureHandle | null;
+}
 
-function getGpuiPointerDrag(): GpuiPointerDragApi | null {
+let cachedPointerDrag: NativePointerDrag | null | undefined;
+
+function getGpuiPointerDrag(): NativePointerDrag | null {
   if (cachedPointerDrag !== undefined) return cachedPointerDrag;
   try {
     const desktop = require("@react-native-gpui/core/desktop") as {
-      PointerDrag?: GpuiPointerDragApi;
+      PointerDrag?: NativePointerDrag;
     };
     cachedPointerDrag =
       typeof desktop?.PointerDrag?.start === "function" ? desktop.PointerDrag : null;
@@ -55,15 +67,20 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
     createGpuiPointerController(
       session,
       {
-        startPointerDrag: (handlers, options) => {
+        startCapture: (handlers) => {
           const pointerDrag = getGpuiPointerDrag();
-          return pointerDrag ? pointerDrag.start(handlers, options) : null;
-        },
-        resolveTag: () => {
+          if (!pointerDrag) return null;
           const node = viewRef.current;
-          if (!node) return null;
-          const tag = findNodeHandle(node);
-          return typeof tag === "number" ? tag : null;
+          const rawTag = node ? findNodeHandle(node) : null;
+          const tag = typeof rawTag === "number" ? rawTag : null;
+          return pointerDrag.start(
+            {
+              onMove: (event) => handlers.onMove({ x: event.x, y: event.y }),
+              onUp: (event) => handlers.onUp({ x: event.x, y: event.y }),
+              onCancel: () => handlers.onCancel(),
+            },
+            { tag },
+          );
         },
       },
       source,

@@ -15,11 +15,16 @@ interface Box {
   height: number;
 }
 
+interface Point {
+  x: number;
+  y: number;
+}
+
 interface Telemetry {
   drops: Array<{
     zone: string;
     payload: Record<string, unknown>;
-    localPoint: { x: number; y: number };
+    localPoint: Point;
   }>;
   cancels: number;
   handlePresses: number;
@@ -53,7 +58,27 @@ async function boxOf(testID: string): Promise<Box> {
   );
 }
 
-const center = (box: Box) => ({
+/** Reads a node's window-space frame from the driver even when clipped outside a scroll viewport. */
+async function rawBoxOf(testID: string): Promise<Box> {
+  return vi.waitFor(
+    async () => {
+      const matches = await driver.request<Array<{ frame?: Box }>>("query", {
+        by: "testID",
+        value: testID,
+        exact: true,
+      });
+      for (const match of matches) {
+        if (match.frame && match.frame.width > 0 && match.frame.height > 0) {
+          return match.frame;
+        }
+      }
+      throw new Error(`${testID} has no laid-out window frame yet`);
+    },
+    { timeout: 5_000 },
+  );
+}
+
+const center = (box: Box): Point => ({
   x: Math.round(box.x + box.width / 2),
   y: Math.round(box.y + box.height / 2),
 });
@@ -66,6 +91,13 @@ async function readTelemetry(): Promise<Telemetry> {
 
 async function hasView(testID: string): Promise<boolean> {
   return (await driver.query("testID", testID, { exact: true })).length > 0;
+}
+
+async function startTabDrag(from: Point): Promise<void> {
+  await driver.request("mouseMove", { ...from });
+  await driver.request("mouseDown", { ...from });
+  await driver.request("mouseMove", { x: from.x + 10, y: from.y, button: "left" });
+  await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(true);
 }
 
 test.skipIf(!endpoint || !dndScene)(
@@ -150,16 +182,15 @@ test.skipIf(!endpoint || !dndScene)(
   async () => {
     const tab = await boxOf("dnd-tab-source");
     const inner = await boxOf("dnd-inner-drop");
+    const scroller = await boxOf("dnd-scroll-container");
     const scrollVisible = await boxOf("dnd-scroll-visible");
+    const scrollClipped = await rawBoxOf("dnd-scroll-clipped");
     const before = await readTelemetry();
+    const tabStart = center(tab);
 
     // 1. Drag tab onto nested inner-tab DropZone (suppresses Pressable onPress).
-    const tabStart = center(tab);
     const innerTarget = center(inner);
-    await driver.request("mouseMove", { ...tabStart });
-    await driver.request("mouseDown", { ...tabStart });
-    await driver.request("mouseMove", { x: tabStart.x + 10, y: tabStart.y, button: "left" });
-    await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(true);
+    await startTabDrag(tabStart);
     await driver.request("mouseMove", { ...innerTarget, button: "left" });
     await driver.request("mouseUp", { ...innerTarget });
 
@@ -178,13 +209,9 @@ test.skipIf(!endpoint || !dndScene)(
     expect(Math.abs(innerDrop.localPoint.y - (innerTarget.y - inner.y))).toBeLessThanOrEqual(2);
     expect(afterInner.tabPresses).toBe(before.tabPresses);
 
-    // 2. Drag tab onto DropZone inside ScrollScope, and verify clipped ScrollScope child rejects drops.
-    const scroller = await boxOf("dnd-scroll-container");
+    // 2. Drag tab onto visible ScrollScope DropZone, then verify clipped child center rejects drops.
     const scrollTarget = center(scrollVisible);
-    await driver.request("mouseMove", { ...tabStart });
-    await driver.request("mouseDown", { ...tabStart });
-    await driver.request("mouseMove", { x: tabStart.x + 10, y: tabStart.y, button: "left" });
-    await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(true);
+    await startTabDrag(tabStart);
     await driver.request("mouseMove", { ...scrollTarget, button: "left" });
     await driver.request("mouseUp", { ...scrollTarget });
 
@@ -193,15 +220,10 @@ test.skipIf(!endpoint || !dndScene)(
       .toBe(before.drops.length + 2);
     expect((await readTelemetry()).drops.at(-1)?.zone).toBe("scroll-visible");
 
-    const clippedPoint = {
-      x: Math.round(scroller.x + scroller.width / 2),
-      y: Math.round(scroller.y + scroller.height + 160),
-    };
+    const clippedPoint = center(scrollClipped);
+    expect(clippedPoint.y).toBeGreaterThan(scroller.y + scroller.height);
     const cancelsBeforeClip = (await readTelemetry()).cancels;
-    await driver.request("mouseMove", { ...tabStart });
-    await driver.request("mouseDown", { ...tabStart });
-    await driver.request("mouseMove", { x: tabStart.x + 10, y: tabStart.y, button: "left" });
-    await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(true);
+    await startTabDrag(tabStart);
     await driver.request("mouseMove", { ...clippedPoint, button: "left" });
     await driver.request("mouseUp", { ...clippedPoint });
     await expect
@@ -210,11 +232,8 @@ test.skipIf(!endpoint || !dndScene)(
     expect((await readTelemetry()).drops.length).toBe(before.drops.length + 2);
 
     // 3. Escape mid-drag cancels without calling onDrop.
-    const cancelsBefore = (await readTelemetry()).cancels;
-    await driver.request("mouseMove", { ...tabStart });
-    await driver.request("mouseDown", { ...tabStart });
-    await driver.request("mouseMove", { x: tabStart.x + 10, y: tabStart.y, button: "left" });
-    await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(true);
+    const cancelsBeforeEscape = (await readTelemetry()).cancels;
+    await startTabDrag(tabStart);
     await driver.request("mouseMove", { ...innerTarget, button: "left" });
     await driver.pressKey("escape");
     await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(false);
@@ -222,7 +241,7 @@ test.skipIf(!endpoint || !dndScene)(
 
     await expect
       .poll(async () => (await readTelemetry()).cancels, { timeout: 5_000 })
-      .toBe(cancelsBefore + 1);
+      .toBe(cancelsBeforeEscape + 1);
     const afterEscape = await readTelemetry();
     expect(afterEscape.drops.length).toBe(before.drops.length + 2);
     expect(afterEscape.tabPresses).toBe(before.tabPresses);
