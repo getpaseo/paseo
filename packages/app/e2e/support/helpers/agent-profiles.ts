@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import type { DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { openSettingsHost } from "./settings";
@@ -54,6 +55,41 @@ export async function writeHostAgentProfiles(profiles: AgentProfile[]): Promise<
   } finally {
     await client.close().catch(() => undefined);
   }
+}
+
+/** Resolves once the page has had two frames to act on messages already sent to it. */
+async function waitForTwoFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+}
+
+export async function deliverHeldDaemonMessage(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  type: string,
+): Promise<void> {
+  await gate.waitForHeldServerMessage(type);
+  gate.releaseHeldServerMessage(type);
+  await waitForTwoFrames(page);
+}
+
+/** Another client rewrites the profile list; resolves once this app has the new one. */
+export async function changeHostAgentProfilesElsewhere(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  profiles: AgentProfile[],
+): Promise<void> {
+  const announced = new Promise<void>((resolve) => {
+    gate.setServerMessageTransformer((message) => {
+      const payload = message.payload as { status?: unknown } | undefined;
+      if (message.type === "status" && payload?.status === "daemon_config_changed") resolve();
+      return false;
+    });
+  });
+  await writeHostAgentProfiles(profiles);
+  await announced;
+  await waitForTwoFrames(page);
 }
 
 export async function stageLegacyFavoritesForHostMigration(
@@ -184,13 +220,6 @@ export function agentProfileRow(page: Page, name: string): Locator {
     .locator('[data-testid^="agent-profile-row-"]')
     .filter({ has: page.getByText(name, { exact: true }) })
     .filter({ visible: true });
-}
-
-/** Rows of a profile anywhere in the document, the list's under an open page included. */
-export function mountedAgentProfileRows(page: Page, name: string): Locator {
-  return page
-    .locator('[data-testid^="agent-profile-row-"]')
-    .filter({ has: page.getByText(name, { exact: true }) });
 }
 
 export async function expectAgentProfile(

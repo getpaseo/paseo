@@ -6,8 +6,10 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSessionStore } from "@/stores/session-store";
 import { supportsAgentProfiles } from "./capabilities";
+import type { AgentProfileValue } from "./profile-form-model";
 import {
   createAgentProfileWriteQueue,
+  createOrReplaceAgentProfile,
   removeAgentProfileById,
   type AgentProfileListUpdater,
 } from "./profile-write-queue";
@@ -22,8 +24,14 @@ export interface UseAgentProfilesResult {
   profiles: AgentProfile[] | null;
   /** False on daemons that predate agent profiles, or while disconnected. */
   isSupported: boolean;
-  /** Writes the whole list; there is no per-profile RPC. */
-  saveProfiles: (next: AgentProfile[]) => Promise<void>;
+  /**
+   * Saves what an editor holds: a new profile when `profileId` is null, otherwise over that one.
+   * Rejects when that profile is gone, so the editor keeps what was typed.
+   */
+  saveProfile: (
+    profileId: string | null,
+    value: AgentProfileValue,
+  ) => Promise<AgentProfile[] | null>;
   /**
    * Applies a serialized mutation against the latest host profile list so
    * overlapping writes compose instead of overwriting each other.
@@ -63,17 +71,23 @@ export function useAgentProfiles(serverId: string | null): UseAgentProfilesResul
     [patchConfig, queryClient, queryKey, serverId, t],
   );
 
-  const saveProfiles = useCallback(
-    async (next: AgentProfile[]) => {
-      await mutateProfiles(() => next);
-    },
-    [mutateProfiles],
+  // There is no per-profile RPC: every write sends the whole list.
+  const saveProfile = useCallback(
+    (profileId: string | null, value: AgentProfileValue) =>
+      mutateProfiles((current) => {
+        const next = createOrReplaceAgentProfile(current, profileId, value);
+        if (!next) {
+          throw new Error(t("settings.host.agentProfiles.notFound"));
+        }
+        return next;
+      }),
+    [mutateProfiles, t],
   );
 
   return {
     profiles: config ? (config.agentProfiles ?? []) : null,
     isSupported,
-    saveProfiles,
+    saveProfile,
     mutateProfiles,
   };
 }

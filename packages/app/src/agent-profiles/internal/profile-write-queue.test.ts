@@ -1,6 +1,6 @@
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
-import { createAgentProfileWriteQueue } from "./profile-write-queue";
+import { createAgentProfileWriteQueue, createOrReplaceAgentProfile } from "./profile-write-queue";
 
 function profile(id: string, name = id): AgentProfile {
   return { id, name, provider: "claude", model: "claude-opus-5" };
@@ -167,5 +167,31 @@ describe("createAgentProfileWriteQueue", () => {
     expect(writeB).toEqual([profile("b1")]);
     hostAGate.resolve();
     await expect(writeA).resolves.toEqual([profile("a1")]);
+  });
+});
+
+describe("createOrReplaceAgentProfile", () => {
+  const value = { name: "Renamed", provider: "claude", model: "claude-opus-5" };
+
+  it("appends a new profile under a fresh id", () => {
+    const next = createOrReplaceAgentProfile([profile("p0")], null, value);
+
+    expect(next).toEqual([
+      profile("p0"),
+      { id: expect.stringMatching(/^agent_profile_/), ...value },
+    ]);
+  });
+
+  it("replaces the edited profile in place, dropping fields the editor cleared", () => {
+    const current = [{ ...profile("p0"), notes: "cleared in the editor" }, profile("p1")];
+
+    expect(createOrReplaceAgentProfile(current, "p0", value)).toEqual([
+      { id: "p0", ...value },
+      profile("p1"),
+    ]);
+  });
+
+  it("reports a profile that is gone instead of writing the list back without it", () => {
+    expect(createOrReplaceAgentProfile([profile("p1")], "p0", value)).toBeNull();
   });
 });

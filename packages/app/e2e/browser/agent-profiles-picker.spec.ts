@@ -1,6 +1,7 @@
 import { expect, test } from "../support/fixtures";
 import {
   applyProfileFromPicker,
+  changeHostAgentProfilesElsewhere,
   closeModelPicker,
   expectAgentProfileNameDraft,
   expectComposerDoesNotName,
@@ -29,6 +30,7 @@ import {
   expectWorkspaceAgentConfiguration,
   openCommandCenterForAgent,
 } from "../support/helpers/command-center-agent-controls";
+import { getOrInstallDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openSettingsWithShortcut } from "../support/helpers/app";
 import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { expectComposerVisible } from "../support/helpers/composer";
@@ -310,6 +312,7 @@ test.describe("Agent profiles in the model picker", () => {
     const model = { provider: PROFILE.provider, modelId: PROFILE.model };
 
     try {
+      const gate = await getOrInstallDaemonWebSocketGate(page);
       await openAgentRoute(page, workspace);
       await expectComposerVisible(page);
       await openModelPicker(page);
@@ -321,6 +324,17 @@ test.describe("Agent profiles in the model picker", () => {
       await openModelPicker(page);
       await openEditProfileFromModelRow(page, model);
       await expectAgentProfileNameDraft(page, PROFILE.name);
+
+      await test.step("saving a profile that was removed elsewhere keeps the draft", async () => {
+        await fillAgentProfileName(page, "Draft of a removed profile");
+        await changeHostAgentProfilesElsewhere(page, gate, []);
+        await page.getByTestId("agent-profile-save-button").click();
+        await expect(page.getByTestId("agent-profile-submit-error")).toHaveText(
+          "This profile no longer exists",
+        );
+        await expectAgentProfileNameDraft(page, "Draft of a removed profile");
+        await expectHostAgentProfiles([]);
+      });
     } finally {
       await workspace.cleanup();
       await seed.restore();

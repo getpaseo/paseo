@@ -17,7 +17,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { generateAgentProfileId } from "../internal/profile-id";
 import type { AgentProfileValue } from "../internal/profile-form-model";
 import { useAgentProfiles } from "../internal/use-agent-profiles";
 import { useAgentProfileFormSession } from "../internal/use-profile-form-model";
@@ -127,7 +126,7 @@ function ProfileForm({
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const { mutateProfiles } = useAgentProfiles(serverId);
+  const { saveProfile, mutateProfiles } = useAgentProfiles(serverId);
   const actions = useAgentProfileActions(mutateProfiles);
   const { confirmAction, leaveWithoutAsking } = useSettingsLeave();
   const isShown = useCommittedKeyGuard(serverId);
@@ -152,19 +151,9 @@ function ProfileForm({
 
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
-      await mutateProfiles((current) => {
-        if (!profile) return [...current, { id: generateAgentProfileId(), ...value }];
-        // Removed by another client while this page was open: keep the draft and say so.
-        if (!current.some((entry) => entry.id === profile.id)) {
-          throw new Error(t("settings.host.agentProfiles.notFound"));
-        }
-        // Replaced, not merged: `value` omits cleared fields.
-        return current.map((entry) =>
-          entry.id === profile.id ? { id: entry.id, ...value } : entry,
-        );
-      });
+      await saveProfile(profile?.id ?? null, value);
     },
-    [mutateProfiles, profile, t],
+    [profile, saveProfile],
   );
   const handleSaved = useCallback(() => leaveWhenInFront(onBack), [leaveWhenInFront, onBack]);
 

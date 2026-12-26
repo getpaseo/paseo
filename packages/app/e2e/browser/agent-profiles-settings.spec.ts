@@ -12,6 +12,8 @@ import {
   agentProfileBackControl,
   agentProfileRow,
   answerDiscardQuestion,
+  changeHostAgentProfilesElsewhere,
+  deliverHeldDaemonMessage,
   browserHistoryJumpWithConfirm,
   createAgentProfile,
   createAgentProfileFromEmptyState,
@@ -33,7 +35,6 @@ import {
   fillAgentProfileNotes,
   gotoAgentProfilePage,
   leaveAgentProfilePage,
-  mountedAgentProfileRows,
   moveAgentProfileUp,
   openAgentProfileEditor,
   openAgentProfileSettings,
@@ -49,7 +50,6 @@ import {
   switchSettingsSectionWithConfirm,
   toggleAgentProfileCustomize,
   fillAgentProfileForm,
-  writeHostAgentProfiles,
 } from "../support/helpers/agent-profiles";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
@@ -257,13 +257,11 @@ test.describe("Agent profiles settings", () => {
       await test.step("a save that lands behind Schedules leaves Schedules open", async () => {
         await openAgentProfileEditor(page, "Deeper review");
         await fillAgentProfileName(page, "Saved late");
-        gate.holdNextClientRequest("set_daemon_config_request");
+        gate.holdNextServerMessage("set_daemon_config_response");
         await page.getByTestId("agent-profile-save-button").click();
-        await gate.waitForHeldClientRequest();
         await runCommandCenterItem(page, "Schedules");
         await expect(page).toHaveURL(/\/schedules/, { timeout: 30_000 });
-        gate.releaseHeldClientRequest();
-        await expect(mountedAgentProfileRows(page, "Saved late")).not.toHaveCount(0);
+        await deliverHeldDaemonMessage(page, gate, "set_daemon_config_response");
         await expect(page).toHaveURL(/\/schedules/);
         await page.goBack();
         await expectAgentProfileList(page);
@@ -272,9 +270,7 @@ test.describe("Agent profiles settings", () => {
       await test.step("saving a profile that was removed elsewhere keeps the draft", async () => {
         await openAgentProfileEditor(page, "Saved late");
         await fillAgentProfileName(page, "Draft of a removed profile");
-        await expect(mountedAgentProfileRows(page, "Saved late")).not.toHaveCount(0);
-        await writeHostAgentProfiles([legacy]);
-        await expect(mountedAgentProfileRows(page, "Saved late")).toHaveCount(0);
+        await changeHostAgentProfilesElsewhere(page, gate, [legacy]);
         await page.getByTestId("agent-profile-save-button").click();
         await expect(page.getByTestId("agent-profile-submit-error")).toHaveText(
           "This profile no longer exists",

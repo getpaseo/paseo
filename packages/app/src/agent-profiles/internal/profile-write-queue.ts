@@ -1,4 +1,6 @@
 import type { AgentProfile } from "@getpaseo/protocol/messages";
+import type { AgentProfileValue } from "./profile-form-model";
+import { generateAgentProfileId } from "./profile-id";
 
 export type AgentProfileListUpdater = (current: readonly AgentProfile[]) => AgentProfile[] | null;
 
@@ -19,6 +21,25 @@ export function removeAgentProfileById(
 ): AgentProfile[] | null {
   const next = current.filter((entry) => entry.id !== profileId);
   return next.length === current.length ? null : next;
+}
+
+/**
+ * The list with one editor's profile in it: appended when `replacedId` is null, otherwise in
+ * that profile's place. `null` when that profile is gone.
+ */
+export function createOrReplaceAgentProfile(
+  current: readonly AgentProfile[],
+  replacedId: string | null,
+  value: AgentProfileValue,
+): AgentProfile[] | null {
+  if (replacedId === null) {
+    return [...current, { id: generateAgentProfileId(), ...value }];
+  }
+  if (!current.some((entry) => entry.id === replacedId)) {
+    return null;
+  }
+  // Replaced, not merged: `value` omits cleared fields.
+  return current.map((entry) => (entry.id === replacedId ? { id: entry.id, ...value } : entry));
 }
 
 async function runQueuedWrite(

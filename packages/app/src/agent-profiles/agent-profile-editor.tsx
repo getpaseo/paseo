@@ -87,7 +87,7 @@ type EditorRequest =
 
 /**
  * The model chooser's create/edit surface. Owns the write path so call sites
- * never see `saveProfiles` or construct profile records themselves.
+ * never write the list or construct profile records themselves.
  *
  * The sheet and the saved toast belong to the composer target that opened them. The target key
  * names the host too, so an editor opened for one host cannot save into another.
@@ -98,7 +98,7 @@ export function useAgentProfileEditor(
 ): AgentProfileEditorControls {
   const { t } = useTranslation();
   const toast = useToast();
-  const { profiles, mutateProfiles } = useAgentProfiles(serverId);
+  const { profiles, saveProfile, mutateProfiles } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const [request, setRequest] = useKeyedState<EditorRequest | null>(composerTargetKey, null);
   const isTargetShown = useCommittedKeyGuard(composerTargetKey);
@@ -192,17 +192,13 @@ export function useAgentProfileEditor(
     async (value: AgentProfileValue) => {
       const savedRequest = request;
       const editing = savedRequest?.mode === "edit" ? savedRequest.profile : undefined;
-      const written = await mutateProfiles((current) =>
-        editing
-          ? current.map((entry) => (entry.id === editing.id ? { id: entry.id, ...value } : entry))
-          : [...current, { id: generateAgentProfileId(), ...value }],
-      );
+      const written = await saveProfile(editing?.id ?? null, value);
       if (!written) {
         return;
       }
       setRequest((current) => (current === savedRequest ? null : current));
     },
-    [mutateProfiles, request, setRequest],
+    [request, saveProfile, setRequest],
   );
 
   const handleRemove = useCallback(
