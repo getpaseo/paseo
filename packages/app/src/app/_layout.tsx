@@ -547,6 +547,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const surface = (
     <View style={layoutStyles.surfaceFill}>
       {workspaceChrome}
+      <WindowLayoutActionsHost />
       <AddHostFlowHost />
       <HostRefusalSheetHost />
       <WorkspaceArchiveShortcutHandler />
@@ -920,7 +921,6 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
       <PortalProvider>
         <BottomSheetModalProvider>
           {children}
-          <WindowLayoutActionsHost />
           <WorkspaceTabCloseErrorToasts />
         </BottomSheetModalProvider>
       </PortalProvider>

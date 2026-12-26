@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { View, StyleSheet } from "react-native";
 import { KEYBOARD_STATUS, useBottomSheetInternal } from "@gorhom/bottom-sheet";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useContentAreaPadding } from "@/shell-layout";
 import {
   getBottomSheetSafeAreaPaddingBottom,
   getBottomSheetVisibleContentHeight,
@@ -35,6 +36,11 @@ export function useBottomSheetSafeAreaPaddingStyle(enabled = true) {
  * Fixed-detent sheet content. The footer shares the sheet's translation below its lowest snap,
  * and frame height + bottom safe-area clearance update together in one UI-thread commit so the
  * footer never flashes behind the system navigation bar on keyboard show/hide.
+ *
+ * The sheet background spans the window's full width, so this frame also owns horizontal
+ * `contentArea` clearance (for example, keeping controls clear of the folded iPhone Duo's system
+ * column). It pads both sides once and zeroes `left`/`right` in `SafeAreaInsetsContext` for
+ * descendants so nested inset-aware views never pad twice.
  */
 export function SheetVisibleFrame({
   children,
@@ -51,7 +57,17 @@ export function SheetVisibleFrame({
    */
   safeAreaInset?: "footer" | "frame" | "none";
 }) {
-  const { bottom: safeAreaBottom } = useSafeAreaInsets();
+  const insets = useSafeAreaInsets();
+  const safeAreaBottom = insets.bottom;
+  const sidePadding = useContentAreaPadding();
+  const sideInsetStyle = useMemo(
+    () => ({ paddingLeft: sidePadding.left, paddingRight: sidePadding.right }),
+    [sidePadding.left, sidePadding.right],
+  );
+  const contentInsets = useMemo(
+    () => ({ top: insets.top, bottom: insets.bottom, left: 0, right: 0 }),
+    [insets.top, insets.bottom],
+  );
   const { animatedDetentsState, animatedKeyboardState, animatedLayoutState, animatedPosition } =
     useBottomSheetInternal();
   const padFrame = safeAreaInset === "frame" || (safeAreaInset === "footer" && Boolean(footer));
@@ -85,9 +101,11 @@ export function SheetVisibleFrame({
     safeAreaBottom,
   ]);
   return (
-    <Animated.View style={[styles.frame, visibleStyle]}>
-      <View style={styles.body}>{children}</View>
-      {footer}
+    <Animated.View style={[styles.frame, sideInsetStyle, visibleStyle]}>
+      <SafeAreaInsetsContext.Provider value={contentInsets}>
+        <View style={styles.body}>{children}</View>
+        {footer}
+      </SafeAreaInsetsContext.Provider>
     </Animated.View>
   );
 }

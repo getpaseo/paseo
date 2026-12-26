@@ -1,7 +1,9 @@
-import React, { act, useCallback, useEffect, useState, type ReactNode } from "react";
+import React, { act, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, Text, View, type ViewStyle } from "react-native";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
@@ -42,6 +44,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "../context-menu";
+import { AnchoredSurface, MenuOverlay } from "./menu-overlay";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -759,5 +762,121 @@ describe("closed menu popover", () => {
     } finally {
       row.removeEventListener("focusin", onRowFocusIn);
     }
+  });
+});
+
+const DUO_MENU_CASES = [
+  {
+    name: "folded portrait (466x678, right inset 84)",
+    width: 466,
+    height: 678,
+    insets: { top: 26, right: 84, bottom: 26, left: 0 },
+    contentArea: { x: 0, width: 382 },
+    triggerRect: { x: 396, y: 580, width: 44, height: 48 },
+  },
+  {
+    name: "folded landscape (678x466, left inset 84)",
+    width: 678,
+    height: 466,
+    insets: { top: 26, right: 0, bottom: 26, left: 84 },
+    contentArea: { x: 84, width: 594 },
+    triggerRect: { x: 26, y: 340, width: 44, height: 48 },
+  },
+  {
+    name: "unfolded landscape (951x669, right inset 84)",
+    width: 951,
+    height: 669,
+    insets: { top: 26, right: 84, bottom: 26, left: 0 },
+    contentArea: { x: 0, width: 867 },
+    triggerRect: { x: 881, y: 540, width: 44, height: 48 },
+  },
+] as const;
+
+const MENU_NOOP = () => {};
+const FULL_WIDTH_MENU_BODY_STYLE: ViewStyle = { padding: 12 };
+const FIXED_MENU_BODY_STYLE: ViewStyle = { width: 220, padding: 12 };
+const getMenuWindowWidth = () => window.innerWidth;
+
+function BarMenuHarness({
+  triggerRect,
+  fullWidth = false,
+}: {
+  triggerRect: { x: number; y: number; width: number; height: number };
+  fullWidth?: boolean;
+}) {
+  const anchorRef = useRef<View | null>(null);
+  return (
+    <MenuOverlay visible onClose={MENU_NOOP}>
+      <AnchoredSurface
+        open
+        onClose={MENU_NOOP}
+        anchorRect={triggerRect}
+        anchorRef={anchorRef}
+        side="bottom"
+        align="end"
+        minWidth={220}
+        fullWidth={fullWidth}
+        horizontalPadding={16}
+        testID="bar-anchored-menu"
+      >
+        <View style={fullWidth ? FULL_WIDTH_MENU_BODY_STYLE : FIXED_MENU_BODY_STYLE}>
+          <Text>Workspace actions</Text>
+        </View>
+      </AnchoredSurface>
+    </MenuOverlay>
+  );
+}
+
+describe("MenuOverlay contentArea clamping", () => {
+  for (const pose of DUO_MENU_CASES) {
+    it(`clamps bar-anchored popover inside contentArea on ${pose.name}`, async () => {
+      await page.viewport(pose.width, pose.height);
+      mount(
+        <SafeAreaInsetsContext.Provider value={pose.insets}>
+          <ViewportProvider>
+            <BarMenuHarness triggerRect={pose.triggerRect} />
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>,
+      );
+
+      await expect
+        .poll(() => {
+          const found = document.querySelector('[data-testid="bar-anchored-menu"]');
+          return found instanceof HTMLElement && found.getBoundingClientRect().left >= -1000;
+        })
+        .toBe(true);
+
+      const rect = element("bar-anchored-menu").getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+      expect(rect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+    });
+  }
+
+  it("fits a fullWidth menu inside contentArea on folded landscape", async () => {
+    const pose = DUO_MENU_CASES[1];
+    await page.viewport(pose.width, pose.height);
+    await expect.poll(getMenuWindowWidth).toBe(pose.width);
+    mount(
+      <SafeAreaInsetsContext.Provider value={pose.insets}>
+        <ViewportProvider>
+          <BarMenuHarness triggerRect={pose.triggerRect} fullWidth />
+        </ViewportProvider>
+      </SafeAreaInsetsContext.Provider>,
+    );
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="bar-anchored-menu"]');
+        return (
+          found instanceof HTMLElement &&
+          Math.round(found.getBoundingClientRect().width) === pose.contentArea.width - 32
+        );
+      })
+      .toBe(true);
+
+    const rect = element("bar-anchored-menu").getBoundingClientRect();
+    expect(rect.left).toBeGreaterThanOrEqual(pose.contentArea.x);
+    expect(rect.right).toBeLessThanOrEqual(pose.contentArea.x + pose.contentArea.width);
+    expect(Math.round(rect.width)).toBe(pose.contentArea.width - 32);
   });
 });

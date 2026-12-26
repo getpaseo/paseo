@@ -12,6 +12,7 @@ export {
   useCenterChromeLayout,
   useCenterRegionLayout,
   useContentArea,
+  useContentAreaPadding,
   useEffectiveOverlay,
   useGetLeadingPresentation,
   useIsLeadingDocked,
@@ -63,4 +64,6 @@ export {
   isPhoneShell,
   MIN_DESKTOP_CENTER_WIDTH,
   resolveContentArea,
+  resolveContentAreaPadding,
+  type HorizontalPadding,
 } from "./viewport-model";

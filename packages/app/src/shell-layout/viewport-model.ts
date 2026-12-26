@@ -35,12 +35,27 @@ export function isCompactViewportWidth(width: number): boolean {
   return width < COMPACT_VIEWPORT_MAX_WIDTH;
 }
 
+export interface HorizontalPadding {
+  readonly left: number;
+  readonly right: number;
+}
+
 export function resolveContentArea(
   viewport: Pick<ViewportSnapshot, "width" | "safeArea">,
 ): ContentArea {
   return {
     x: viewport.safeArea.left,
     width: Math.max(0, viewport.width - viewport.safeArea.left - viewport.safeArea.right),
+  };
+}
+
+export function resolveContentAreaPadding(
+  viewport: Pick<ViewportSnapshot, "width" | "safeArea">,
+): HorizontalPadding {
+  const contentArea = resolveContentArea(viewport);
+  return {
+    left: contentArea.x,
+    right: Math.max(0, viewport.width - contentArea.x - contentArea.width),
   };
 }
 

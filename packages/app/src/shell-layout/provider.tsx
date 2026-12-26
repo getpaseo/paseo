@@ -24,6 +24,7 @@ import {
 } from "@/stores/panel-store";
 import type { DesktopDivisionLayout } from "@/window-layout/model";
 import { solveShellLayout } from "./solver";
+import { resolveContentAreaPadding, type HorizontalPadding } from "./viewport-model";
 import type {
   ActiveShellOverlay,
   CenterChromeGeometry,
@@ -788,6 +789,16 @@ export function useContentArea(): ContentArea {
     contentArea !== null ? () => contentArea : () => readFallbackShellLayout().contentArea,
     contentArea !== null ? () => contentArea : () => readFallbackShellLayout().contentArea,
   );
+}
+
+/**
+ * Horizontal padding derived from `ViewportContext` so full-width overlays — including root
+ * bottom-sheet portals mounted outside `ShellLayoutProvider` — stay clear of system columns.
+ */
+export function useContentAreaPadding(): HorizontalPadding {
+  const viewport = useViewportSnapshot();
+  const { left, right } = resolveContentAreaPadding(viewport);
+  return useMemo(() => ({ left, right }), [left, right]);
 }
 
 /** Subscribes strictly to leading region geometry (width, placement, insets, footer actions). */
