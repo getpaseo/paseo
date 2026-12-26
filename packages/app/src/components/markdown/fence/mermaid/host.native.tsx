@@ -1,4 +1,7 @@
 import { Modal } from "@/components/ui/modal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useOverlayRegistration } from "@/keyboard";
+import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Pressable,
@@ -190,9 +193,31 @@ function MermaidDiagramViewer({
     [safeArea.top],
   );
 
+  // Same contract as AttachmentLightbox: the diagram closes for good when its chat leaves the
+  // screen. A hidden native chat stays mounted, so its overlay would keep claiming Escape.
+  const panelActive = useRetainedPanelActive();
+  useEffect(() => {
+    if (!panelActive) onClose();
+  }, [onClose, panelActive]);
+
+  const modalLayer = useGlobalOverlayLayer("modal", panelActive);
+  const overlay = useOverlayRegistration({
+    active: panelActive,
+    keys: ["Escape"],
+    layer: modalLayer,
+    onKeyDown(event) {
+      if (event.key !== "Escape") return false;
+      event.preventDefault();
+      onClose();
+      return true;
+    },
+  });
+
+  if (!panelActive) return null;
+
   return (
     <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
-      <View style={viewerStyles.backdrop}>
+      <View ref={overlay.ref} style={viewerStyles.backdrop}>
         <View style={webViewStyle}>
           <MermaidWebView
             request={request}

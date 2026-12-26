@@ -74,6 +74,7 @@ interface AgentAutocompleteResult {
   status: AutocompleteStatus | null;
   onSelectOption: (option: AutocompleteOption, input?: AgentAutocompleteInputSnapshot) => void;
   onKeyPress: (event: AgentAutocompleteKeyPressEvent) => boolean;
+  dismissSuggestions: (() => void) | undefined;
 }
 
 interface AgentAutocompleteSnapshot {
@@ -470,6 +471,14 @@ function useCommandCatalog(input: CommandCatalogInput) {
   return { isDraftContext, queryDraftConfig, canListCommands, canLoadCommands, commandsQuery };
 }
 
+/** Hides the suggestions for the draft as it stands; the next edit offers them again. */
+function useAutocompleteDismissal(targetKey: string, draft: string) {
+  const [dismissedDraft, setDismissedDraft] = useKeyedState<string | null>(targetKey, null);
+  if (dismissedDraft !== null && dismissedDraft !== draft) setDismissedDraft(null);
+  const dismiss = useCallback(() => setDismissedDraft(draft), [draft, setDismissedDraft]);
+  return { isDismissed: dismissedDraft === draft, dismiss };
+}
+
 export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAutocompleteResult {
   const { t } = useTranslation();
   const {
@@ -489,11 +498,12 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     () => promptCompletion(userInput, cursorIndex),
     [cursorIndex, userInput],
   );
-  const mode = resolveAutocompleteMode(completion);
-  const fileFilterQuery = mode === "file" ? (completion?.query ?? "") : "";
-  // A composer can move to another agent while mounted: the delayed query and the highlighted
-  // choice belong to the agent they were made for.
+  // A composer can move to another agent while mounted: the dismissed draft, the delayed query and
+  // the highlighted choice belong to the agent they were made for.
   const targetKey = buildComposerTargetKey(serverId, agentId);
+  const { isDismissed, dismiss } = useAutocompleteDismissal(targetKey, userInput);
+  const mode = isDismissed ? null : resolveAutocompleteMode(completion);
+  const fileFilterQuery = mode === "file" ? (completion?.query ?? "") : "";
   const [debouncedFileFilterQuery, setDebouncedFileFilterQuery] = useKeyedState(
     targetKey,
     fileFilterQuery,
@@ -724,10 +734,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     query: completion?.query ?? "",
     scope: targetKey,
     onSelectOption: selectOptionFromKeyPress,
-    onEscape:
-      completion?.kind === "slash" && completion.position === "start"
-        ? () => setUserInput("")
-        : undefined,
   });
 
   return {
@@ -737,6 +743,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     status,
     onSelectOption,
     onKeyPress,
+    dismissSuggestions: isVisible ? dismiss : undefined,
   };
 }
 

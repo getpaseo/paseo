@@ -8,7 +8,8 @@ import { WindowLayoutProvider } from "@/window-layout";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { RetainedChatContent as NativeChatContent } from "@/panels/retained-chat-content.native";
 import { RetainedChatContent as WebChatContent } from "@/panels/retained-chat-content.web";
-import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { CoreRegistriesProvider, createRecordingCoreRegistries } from "@/core-actions/testing";
+import { useKeyboardShortcuts } from "@/keyboard/use-shortcuts";
 import { AttachmentLightbox, type ImageLightboxSource } from "./attachment-lightbox";
 
 interface FrameSample {
@@ -166,6 +167,65 @@ function ThreadWithImage({ uri }: { uri: string }) {
 function isLightboxShown(): boolean {
   return document.querySelector('[data-testid="attachment-lightbox-backdrop"]') !== null;
 }
+
+function ChatShortcuts() {
+  useKeyboardShortcuts({
+    enabled: true,
+    isMobile: false,
+    badgeModifierKey: null,
+    claimKeyDown: () => false,
+    keyUp: noop,
+    blur: noop,
+    handled: noop,
+  });
+  return null;
+}
+
+function pressEscape(repeat = false) {
+  const target = document.activeElement ?? document.body;
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Escape",
+      code: "Escape",
+      bubbles: true,
+      cancelable: true,
+      repeat,
+    }),
+  );
+}
+
+it("keeps the agent running when the Escape press that closed the image repeats", async () => {
+  const registries = createRecordingCoreRegistries();
+  const uri = URL.createObjectURL(await createPng(400, 300));
+  try {
+    await act(async () => {
+      root.render(
+        <CoreRegistriesProvider registries={registries}>
+          <SafeAreaProvider>
+            <WindowLayoutProvider>
+              <ChatShortcuts />
+              <ThreadWithImage uri={uri} />
+            </WindowLayoutProvider>
+          </SafeAreaProvider>
+        </CoreRegistriesProvider>,
+      );
+    });
+    await act(async () => openImage?.());
+    expect(isLightboxShown()).toBe(true);
+
+    act(() => pressEscape());
+    expect(isLightboxShown()).toBe(false);
+    expect(registries.ranIds()).toEqual([]);
+
+    act(() => pressEscape(true));
+    expect(registries.ranIds()).toEqual([]);
+
+    act(() => pressEscape());
+    expect(registries.ranIds()).toEqual(["paseo/agent.interrupt"]);
+  } finally {
+    URL.revokeObjectURL(uri);
+  }
+});
 
 describe("AttachmentLightbox when its chat leaves the screen", () => {
   for (const [platform, ChatContent] of [
