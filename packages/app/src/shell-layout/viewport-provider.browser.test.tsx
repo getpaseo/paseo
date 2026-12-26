@@ -1,4 +1,4 @@
-import React, { act, Profiler, useLayoutEffect } from "react";
+import React, { act, Profiler, useLayoutEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Dimensions, Text, View } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -72,6 +72,17 @@ function CommittedLayoutProbe({
 const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
 const INITIAL_SAFE_AREA_DUPLICATE = { top: 20, right: 0, bottom: 10, left: 0 };
 const LANDSCAPE_HORIZONTAL_INSETS = { top: 20, right: 20, bottom: 10, left: 20 };
+
+function SyncedSafeAreaProvider({ children }: { children: ReactNode }) {
+  const [insets, setInsets] = useState(INITIAL_SAFE_AREA);
+  useLayoutEffect(() => {
+    const subscription = Dimensions.addEventListener("change", ({ window }) => {
+      setInsets(window.width === 620 ? LANDSCAPE_HORIZONTAL_INSETS : INITIAL_SAFE_AREA);
+    });
+    return () => subscription.remove();
+  }, []);
+  return <SafeAreaInsetsContext.Provider value={insets}>{children}</SafeAreaInsetsContext.Provider>;
+}
 const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
 const SURFACE_STYLE = { flex: 1 } as const;
 const DUO_LANDSCAPE_ROOT_STYLE = { width: 678, height: 466, flexDirection: "row" } as const;
@@ -511,42 +522,38 @@ describe("NativeViewportProviderView", () => {
 
     const commits: CommittedLayoutSnapshot[] = [];
 
+    const snapshots: ViewportSnapshot[] = [];
+    function SnapshotRecorder() {
+      snapshots.push(useViewportSnapshot());
+      return null;
+    }
+
+    // Pair width 620pt with 40pt horizontal insets (= 580pt usable, < 600pt) in the same
+    // Dimensions change batch so both updates commit together with no stale-inset promotion.
     await page.viewport(466, 678);
     await expect.poll(() => Dimensions.get("window").width).toBe(466);
 
     await act(async () => {
       root.render(
-        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+        <SyncedSafeAreaProvider>
           <ViewportProvider onCanDockSidebarsChange={syncWorkspaceLayoutMode}>
+            <SnapshotRecorder />
             <CommittedLayoutProbe
               workspaceKey={workspaceKey}
               sheetTabId={sheetTabId}
               commits={commits}
             />
           </ViewportProvider>
-        </SafeAreaInsetsContext.Provider>,
+        </SyncedSafeAreaProvider>,
       );
     });
 
     commits.length = 0;
 
-    // 620pt window minus 40pt horizontal insets = 580pt usable (< 600pt): stays compact and keeps sheet.
-    await act(async () => {
-      await page.viewport(620, 678);
-      root.render(
-        <SafeAreaInsetsContext.Provider value={LANDSCAPE_HORIZONTAL_INSETS}>
-          <ViewportProvider onCanDockSidebarsChange={syncWorkspaceLayoutMode}>
-            <CommittedLayoutProbe
-              workspaceKey={workspaceKey}
-              sheetTabId={sheetTabId}
-              commits={commits}
-            />
-          </ViewportProvider>
-        </SafeAreaInsetsContext.Provider>,
-      );
-    });
+    await page.viewport(620, 678);
+    await expect.poll(() => snapshots.at(-1)?.width).toBe(620);
+    await expect.poll(() => snapshots.at(-1)?.safeArea.left).toBe(20);
 
-    await expect.poll(() => Dimensions.get("window").width).toBe(620);
     expect(useWorkspaceLayoutStore.getState().layoutMode).toBe("compact");
     expect(useWorkspaceLayoutStore.getState().sheetsByWorkspace[workspaceKey]).toHaveLength(1);
     expect(commits.every((entry) => entry.isCompact && entry.layoutMode === "compact")).toBe(true);

@@ -466,11 +466,17 @@ export function Tooltip(props: TooltipProps): ReactNode {
   // just opened.
   const { finePointer: opensOnHover } = usePointerCapabilities();
   const enabledOnMobile = props.enabledOnMobile ?? false;
+  const needsEnabled = opensOnHover || enabledOnMobile;
 
-  // Short-circuit disabled tooltips only when the pointer cannot hover (touch/native).
-  // Fine-pointer desktop windows keep EnabledTooltip mounted across 600pt resizes so focused
-  // triggers never unmount and toggling enabledOnDesktop still closes open tooltips.
-  if (!opensOnHover && !enabledOnMobile) {
+  // Short-circuit disabled tooltips when the pointer cannot hover (touch/native), and latch once
+  // EnabledTooltip has mounted so resizing across 600pt or switching fine -> coarse never unmounts
+  // the trigger (preserving focus, DOM node identity, and closing any open tooltip).
+  const [keepEnabledMounted, setKeepEnabledMounted] = useState(needsEnabled);
+  if (needsEnabled && !keepEnabledMounted) {
+    setKeepEnabledMounted(true);
+  }
+
+  if (!keepEnabledMounted) {
     return unwrapDisabledTooltipChildren(props.children);
   }
 
