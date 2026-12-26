@@ -1,3 +1,5 @@
+import type { WindowRect } from "../types";
+import { pointInRect } from "./hit-test";
 import type { SnapshottedScrollContainer } from "./types";
 
 const NOMINAL_FRAME_MS = 1000 / 60;
@@ -6,12 +8,6 @@ const MAX_FRAME_DELTA_MS = 50;
 export interface AutoScrollScheduler {
   requestFrame: (callback: (timestampMs: number) => void) => number;
   cancelFrame: (handle: number) => void;
-}
-
-export interface AutoScrollDelta {
-  readonly containerId: string;
-  readonly deltaX: number;
-  readonly deltaY: number;
 }
 
 export interface AutoScroller {
@@ -26,13 +22,18 @@ const DEFAULT_SCHEDULER: AutoScrollScheduler = {
 };
 
 export function computeContainerEdgeVelocity(
-  container: Pick<SnapshottedScrollContainer, "axis" | "rect" | "edgePx" | "maxSpeedPx">,
+  container: {
+    readonly axis: "vertical" | "horizontal";
+    readonly rect: WindowRect;
+    readonly edgePx: number;
+    readonly maxSpeedPx: number;
+  },
   x: number,
   y: number,
 ): number {
   const { rect, axis, edgePx, maxSpeedPx } = container;
   if (edgePx <= 0 || maxSpeedPx <= 0) return 0;
-  if (x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height) return 0;
+  if (!pointInRect(x, y, rect)) return 0;
 
   const coord = axis === "vertical" ? y : x;
   const start = axis === "vertical" ? rect.y : rect.x;
@@ -58,7 +59,10 @@ export function clampScrollOffset(
 
 export function createAutoScroller(options: {
   readonly getContainers: () => readonly SnapshottedScrollContainer[];
-  readonly onScrollDelta: (delta: AutoScrollDelta) => void;
+  readonly onApplyScrollOffset: (
+    container: SnapshottedScrollContainer,
+    nextOffset: number,
+  ) => boolean;
   readonly scheduler?: AutoScrollScheduler;
 }): AutoScroller {
   const scheduler = options.scheduler ?? DEFAULT_SCHEDULER;
@@ -68,20 +72,29 @@ export function createAutoScroller(options: {
   let pointerY = 0;
   let hasPointer = false;
 
-  function pendingStep(c: SnapshottedScrollContainer, scale: number) {
-    const velocity = computeContainerEdgeVelocity(c, pointerX, pointerY);
+  function pendingOffset(c: SnapshottedScrollContainer, scale: number): number | null {
+    if (c.registration.disabled) return null;
+    const velocity = computeContainerEdgeVelocity(
+      {
+        axis: c.registration.axis,
+        rect: c.rect,
+        edgePx: c.registration.edgePx,
+        maxSpeedPx: c.registration.maxSpeedPx,
+      },
+      pointerX,
+      pointerY,
+    );
     if (velocity === 0) return null;
     const nextOffset = clampScrollOffset(
       c.scrollOffset + velocity * scale,
       c.viewportSize,
       c.contentSize,
     );
-    const actualDelta = nextOffset - c.scrollOffset;
-    return actualDelta === 0 ? null : { nextOffset, actualDelta };
+    return nextOffset === c.scrollOffset ? null : nextOffset;
   }
 
   function canScrollAny(): boolean {
-    return hasPointer && options.getContainers().some((c) => pendingStep(c, 1) !== null);
+    return hasPointer && options.getContainers().some((c) => pendingOffset(c, 1) !== null);
   }
 
   function schedule(): void {
@@ -100,16 +113,11 @@ export function createAutoScroller(options: {
 
     let scrolledAny = false;
     for (const c of options.getContainers()) {
-      const step = pendingStep(c, scale);
-      if (!step) continue;
-      c.scrollOffset = step.nextOffset;
-      c.registration.scrollTo(step.nextOffset);
-      scrolledAny = true;
-      options.onScrollDelta({
-        containerId: c.id,
-        deltaX: c.axis === "horizontal" ? step.actualDelta : 0,
-        deltaY: c.axis === "vertical" ? step.actualDelta : 0,
-      });
+      const nextOffset = pendingOffset(c, scale);
+      if (nextOffset === null) continue;
+      if (options.onApplyScrollOffset(c, nextOffset)) {
+        scrolledAny = true;
+      }
     }
 
     if ((scrolledAny || scale === 0) && canScrollAny()) {

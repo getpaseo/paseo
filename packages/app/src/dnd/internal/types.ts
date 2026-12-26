@@ -11,6 +11,7 @@ export interface DropTargetRegistration {
   readonly priority: number;
   readonly disabled: boolean;
   readonly sequence: number;
+  readonly token: symbol;
   readonly accepts: (payload: DragPayload) => boolean;
   readonly getNode: () => unknown;
   readonly scrollContainerId?: string;
@@ -20,15 +21,7 @@ export interface DropTargetRegistration {
   readonly onDrop: (ctx: DropContext) => void;
 }
 
-export interface SnapshottedDropTarget {
-  readonly id: string;
-  readonly priority: number;
-  readonly depth: number;
-  readonly sequence: number;
-  readonly scrollContainerIds: readonly string[];
-  rect: WindowRect;
-  readonly registration: DropTargetRegistration;
-}
+export type DropTargetRegistrationInput = Omit<DropTargetRegistration, "sequence" | "token">;
 
 export interface ScrollContainerMetrics {
   scrollOffset: number;
@@ -38,6 +31,7 @@ export interface ScrollContainerMetrics {
 
 export interface ScrollContainerRegistration {
   readonly id: string;
+  readonly token: symbol;
   readonly axis: "vertical" | "horizontal";
   readonly edgePx: number;
   readonly maxSpeedPx: number;
@@ -47,16 +41,30 @@ export interface ScrollContainerRegistration {
   readonly scrollTo: (offset: number) => void;
 }
 
+export type ScrollContainerRegistrationInput = Omit<ScrollContainerRegistration, "token">;
+
 export interface SnapshottedScrollContainer {
   readonly id: string;
-  readonly axis: "vertical" | "horizontal";
-  readonly edgePx: number;
-  readonly maxSpeedPx: number;
+  readonly token: symbol;
   rect: WindowRect;
   scrollOffset: number;
   viewportSize: number;
   contentSize: number;
-  readonly registration: ScrollContainerRegistration;
+  registration: ScrollContainerRegistration;
+}
+
+export interface SnapshottedDropTarget {
+  readonly id: string;
+  readonly token: symbol;
+  readonly depth: number;
+  scrollContainers: SnapshottedScrollContainer[];
+  rect: WindowRect;
+  registration: DropTargetRegistration;
+}
+
+export interface RegistrationHandle<TInput> {
+  update: (next: TInput) => void;
+  unregister: () => void;
 }
 
 export interface OverlayPositionSink {

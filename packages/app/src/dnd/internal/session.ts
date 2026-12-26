@@ -7,7 +7,10 @@ import type {
   DragActivationInput,
   DragPreviewSnapshot,
   DragSessionState,
+  DropTargetRegistrationInput,
   OverlayPositionSink,
+  RegistrationHandle,
+  ScrollContainerRegistrationInput,
   SnapshottedDropTarget,
 } from "./types";
 
@@ -32,6 +35,7 @@ export function createDragSession(options: DragSessionOptions = {}) {
   let overlaySink: OverlayPositionSink | null = options.overlaySink ?? null;
   let nextDragId = 1;
   let pointer: DragPointer = { x: 0, y: 0, dx: 0, dy: 0 };
+  let pendingCleanup: (() => void) | null = null;
   let activeCleanup: (() => void) | null = null;
   let activeOnDragEnd: ((result: DragEndResult) => void) | null = null;
   let activeHovered: SnapshottedDropTarget | null = null;
@@ -39,6 +43,12 @@ export function createDragSession(options: DragSessionOptions = {}) {
 
   function emit(): void {
     for (const listener of listeners) listener();
+  }
+
+  function releasePendingCleanup(): void {
+    const cleanup = pendingCleanup;
+    pendingCleanup = null;
+    cleanup?.();
   }
 
   function evaluateHitTest(): void {
@@ -63,18 +73,14 @@ export function createDragSession(options: DragSessionOptions = {}) {
   const autoScroller = createAutoScroller({
     getContainers: () => registry.getSnapshottedScrollContainers(),
     scheduler: options.scheduler,
-    onScrollDelta({ containerId, deltaX, deltaY }) {
-      if (state.status !== "active") return;
-      registry.shiftTargetsInScrollContainer(containerId, deltaX, deltaY);
+    onApplyScrollOffset(container, nextOffset) {
+      if (state.status !== "active") return false;
+      if (!registry.applyScrollOffset(container.id, nextOffset)) return false;
+      container.registration.scrollTo(nextOffset);
       evaluateHitTest();
+      return true;
     },
   });
-
-  function clearPendingCleanup(): void {
-    const prev = activeCleanup;
-    activeCleanup = null;
-    prev?.();
-  }
 
   function resetActive() {
     const previousHovered = activeHovered;
@@ -94,7 +100,44 @@ export function createDragSession(options: DragSessionOptions = {}) {
   }
 
   return {
-    registry,
+    registerTarget(
+      input: DropTargetRegistrationInput,
+    ): RegistrationHandle<DropTargetRegistrationInput> {
+      const handle = registry.registerTarget(input);
+      return {
+        update(next) {
+          handle.update(next);
+          if (state.status === "active") evaluateHitTest();
+        },
+        unregister() {
+          const wasHovered = activeHovered?.id === input.id;
+          handle.unregister();
+          if (wasHovered && state.status === "active") {
+            activeHovered = null;
+            state = { ...state, hoveredTargetId: null };
+            emit();
+            evaluateHitTest();
+          }
+        },
+      };
+    },
+
+    registerScrollContainer(
+      input: ScrollContainerRegistrationInput,
+    ): RegistrationHandle<ScrollContainerRegistrationInput> {
+      const handle = registry.registerScrollContainer(input);
+      return {
+        update(next) {
+          handle.update(next);
+          if (state.status === "active") autoScroller.updatePointer(pointer.x, pointer.y);
+        },
+        unregister() {
+          handle.unregister();
+          if (state.status === "active") autoScroller.updatePointer(pointer.x, pointer.y);
+        },
+      };
+    },
+
     getState: (): DragSessionState => state,
     getPointer: (): DragPointer => pointer,
     getPreviewSnapshot: (): DragPreviewSnapshot | null => previewSnapshot,
@@ -105,6 +148,7 @@ export function createDragSession(options: DragSessionOptions = {}) {
     setOverlaySink(sink: OverlayPositionSink | null) {
       overlaySink = sink;
     },
+
     beginPending(input: {
       sourceId: string;
       startX: number;
@@ -112,24 +156,29 @@ export function createDragSession(options: DragSessionOptions = {}) {
       cleanup?: () => void;
     }): boolean {
       if (state.status === "active") return false;
-      if (state.status === "pending") clearPendingCleanup();
+      if (state.status === "pending") releasePendingCleanup();
       state = {
         status: "pending",
         sourceId: input.sourceId,
         startX: input.startX,
         startY: input.startY,
       };
-      activeCleanup = input.cleanup ?? null;
+      pendingCleanup = input.cleanup ?? null;
       return true;
     },
+
     cancelPending(sourceId: string): void {
       if (state.status !== "pending" || state.sourceId !== sourceId) return;
       state = IDLE_STATE;
-      clearPendingCleanup();
+      releasePendingCleanup();
     },
+
     activate(input: DragActivationInput): boolean {
       if (state.status === "active") return false;
-      if (state.status === "pending" && state.sourceId !== input.sourceId) clearPendingCleanup();
+      // Pending phase always ends on activation; release any pending-only listeners before
+      // installing active-drag resources.
+      if (state.status === "pending") releasePendingCleanup();
+
       const dragId = nextDragId++;
       pointer = { x: input.startX, y: input.startY, dx: 0, dy: 0 };
       activeCleanup = input.cleanup ?? null;
@@ -149,7 +198,8 @@ export function createDragSession(options: DragSessionOptions = {}) {
         hoveredTargetId: null,
         renderPreview: input.renderPreview,
       };
-      registry.snapshotForDrag({
+
+      void registry.snapshotForDrag({
         dragId,
         payload: input.payload,
         onAsyncSnapshotReady(readyDragId) {
@@ -168,6 +218,7 @@ export function createDragSession(options: DragSessionOptions = {}) {
       }
       return true;
     },
+
     move(rawX: number, rawY: number): void {
       if (state.status !== "active") return;
       pointer = applyAxis(state.axis, state.startX, state.startY, rawX, rawY);
@@ -175,14 +226,16 @@ export function createDragSession(options: DragSessionOptions = {}) {
       autoScroller.updatePointer(pointer.x, pointer.y);
       evaluateHitTest();
     },
+
     drop(): boolean {
       if (state.status !== "active") return false;
       const activePayload: DragPayload = state.payload;
       const finalPointer: DragPointer = { ...pointer };
       const hit = hitTestTargets(registry.getSnapshottedTargets(), finalPointer, activePayload);
       const { previousHovered, onDragEnd } = resetActive();
-      if (previousHovered && (!hit || hit.id !== previousHovered.id))
+      if (previousHovered && (!hit || hit.id !== previousHovered.id)) {
         previousHovered.registration.onLeave?.();
+      }
       if (hit) {
         hit.registration.onDrop(buildDropContext(hit, activePayload, finalPointer));
         hit.registration.onLeave?.();
@@ -190,11 +243,12 @@ export function createDragSession(options: DragSessionOptions = {}) {
       onDragEnd?.({ payload: activePayload, dropped: hit !== null });
       return hit !== null;
     },
+
     cancel(): void {
       if (state.status === "idle") return;
       if (state.status === "pending") {
         state = IDLE_STATE;
-        clearPendingCleanup();
+        releasePendingCleanup();
         return;
       }
       const activePayload: DragPayload = state.payload;
@@ -202,12 +256,15 @@ export function createDragSession(options: DragSessionOptions = {}) {
       previousHovered?.registration.onLeave?.();
       onDragEnd?.({ payload: activePayload, dropped: false });
     },
+
     cancelSource(sourceId: string): void {
       if (state.status !== "idle" && state.sourceId === sourceId) this.cancel();
     },
+
     notifyExternalScroll(containerId: string, nextOffset: number): void {
-      if (state.status === "active" && registry.syncExternalScrollOffset(containerId, nextOffset))
+      if (state.status === "active" && registry.applyScrollOffset(containerId, nextOffset)) {
         evaluateHitTest();
+      }
     },
   };
 }

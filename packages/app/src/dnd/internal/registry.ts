@@ -1,5 +1,5 @@
 import type { DragPayload, WindowRect } from "../types";
-import { rectContainsRect } from "./hit-test";
+import { pointInRect, rectContainsRect } from "./hit-test";
 import {
   measureNodeInWindow,
   nodeContainsNode,
@@ -8,14 +8,40 @@ import {
 } from "./measure";
 import type {
   DropTargetRegistration,
+  DropTargetRegistrationInput,
   MeasuredTargetRect,
+  RegistrationHandle,
   ScrollContainerRegistration,
+  ScrollContainerRegistrationInput,
   SnapshottedDropTarget,
   SnapshottedScrollContainer,
 } from "./types";
 
 function isPromise<T>(v: T | Promise<T>): v is Promise<T> {
   return typeof v === "object" && v !== null && "then" in v;
+}
+
+/**
+ * Computes the window-coordinate bounding box covering a container's full scrollable content so
+ * mounted offscreen rows on native/GPUI (where DOM `.contains()` is absent) are still associated
+ * with their enclosing scroll container before scrolling brings them into the viewport.
+ */
+function scrollableContentBounds(c: SnapshottedScrollContainer): WindowRect {
+  const { rect, scrollOffset, contentSize } = c;
+  if (c.registration.axis === "vertical") {
+    return {
+      x: rect.x,
+      y: rect.y - scrollOffset,
+      width: rect.width,
+      height: Math.max(rect.height, contentSize),
+    };
+  }
+  return {
+    x: rect.x - scrollOffset,
+    y: rect.y,
+    width: Math.max(rect.width, contentSize),
+    height: rect.height,
+  };
 }
 
 function insideContainer(
@@ -29,12 +55,7 @@ function insideContainer(
   if (rectContainsRect(r, c.rect)) return false;
   const cx = r.x + r.width / 2;
   const cy = r.y + r.height / 2;
-  return (
-    cx >= c.rect.x &&
-    cx <= c.rect.x + c.rect.width &&
-    cy >= c.rect.y &&
-    cy <= c.rect.y + c.rect.height
-  );
+  return pointInRect(cx, cy, scrollableContentBounds(c));
 }
 
 export function createDragRegistry(options: { readonly measureNode?: MeasureNodeFn } = {}) {
@@ -48,31 +69,33 @@ export function createDragRegistry(options: { readonly measureNode?: MeasureNode
   const deltas = new Map<string, { dx: number; dy: number }>();
 
   function addContainer(reg: ScrollContainerRegistration, m: MeasuredTargetRect): void {
-    const dom = readDomScrollMetrics(reg.getNode(), reg.axis);
-    const tr = reg.getMetrics();
-    const fallbackVp = reg.axis === "vertical" ? m.rect.height : m.rect.width;
+    const live = containers.get(reg.id);
+    if (!live || live.token !== reg.token) return;
+    const dom = readDomScrollMetrics(live.getNode(), live.axis);
+    const tr = live.getMetrics();
+    const fallbackVp = live.axis === "vertical" ? m.rect.height : m.rect.width;
     const viewportSize = tr.viewportSize > 0 ? tr.viewportSize : (dom?.viewportSize ?? fallbackVp);
     const contentSize = tr.contentSize > 0 ? tr.contentSize : (dom?.contentSize ?? viewportSize);
     const scrollOffset = tr.contentSize > 0 ? tr.scrollOffset : (dom?.scrollOffset ?? 0);
     snapContainers.push({
-      id: reg.id,
-      axis: reg.axis,
-      edgePx: reg.edgePx,
-      maxSpeedPx: reg.maxSpeedPx,
+      id: live.id,
+      token: live.token,
       rect: { ...m.rect },
       scrollOffset,
       viewportSize,
       contentSize,
-      registration: reg,
+      registration: live,
     });
   }
 
   function addTarget(reg: DropTargetRegistration, m: MeasuredTargetRect): void {
+    const live = targets.get(reg.id);
+    if (!live || live.token !== reg.token) return;
     const rect: WindowRect = { ...m.rect };
-    const ids: string[] = [];
+    const matchedContainers: SnapshottedScrollContainer[] = [];
     for (const c of snapContainers) {
-      if (!insideContainer(reg, rect, c)) continue;
-      ids.push(c.id);
+      if (!insideContainer(live, rect, c)) continue;
+      matchedContainers.push(c);
       const d = deltas.get(c.id);
       if (d) {
         rect.x -= d.dx;
@@ -80,42 +103,18 @@ export function createDragRegistry(options: { readonly measureNode?: MeasureNode
       }
     }
     snapTargets.push({
-      id: reg.id,
-      priority: reg.priority,
+      id: live.id,
+      token: live.token,
       depth: m.depth,
-      sequence: reg.sequence,
-      scrollContainerIds: ids,
+      scrollContainers: matchedContainers,
       rect,
-      registration: reg,
+      registration: live,
     });
   }
 
-  function upsertTarget(input: Omit<DropTargetRegistration, "sequence">): DropTargetRegistration {
-    const existing = targets.get(input.id);
-    const reg: DropTargetRegistration = {
-      ...input,
-      sequence: existing ? existing.sequence : seq++,
-    };
-    targets.set(input.id, reg);
-    for (let i = 0; i < snapTargets.length; i += 1) {
-      if (snapTargets[i].id === input.id)
-        snapTargets[i] = { ...snapTargets[i], priority: reg.priority, registration: reg };
-    }
-    return reg;
-  }
-
-  function upsertContainer(reg: ScrollContainerRegistration): void {
-    containers.set(reg.id, reg);
-    for (let i = 0; i < snapContainers.length; i += 1) {
-      if (snapContainers[i].id === reg.id) {
-        snapContainers[i] = {
-          ...snapContainers[i],
-          axis: reg.axis,
-          edgePx: reg.edgePx,
-          maxSpeedPx: reg.maxSpeedPx,
-          registration: reg,
-        };
-      }
+  function recomputeTargetContainers(): void {
+    for (const t of snapTargets) {
+      t.scrollContainers = snapContainers.filter((c) => insideContainer(t.registration, t.rect, c));
     }
   }
 
@@ -142,94 +141,141 @@ export function createDragRegistry(options: { readonly measureNode?: MeasureNode
     }
   }
 
+  function shiftTargetsInContainer(
+    container: SnapshottedScrollContainer,
+    dx: number,
+    dy: number,
+  ): void {
+    const acc = deltas.get(container.id);
+    if (acc) {
+      acc.dx += dx;
+      acc.dy += dy;
+    } else {
+      deltas.set(container.id, { dx, dy });
+    }
+    for (const t of snapTargets) {
+      if (!t.scrollContainers.includes(container)) continue;
+      t.rect = {
+        x: t.rect.x - dx,
+        y: t.rect.y - dy,
+        width: t.rect.width,
+        height: t.rect.height,
+      };
+    }
+  }
+
   return {
-    registerTarget(input: Omit<DropTargetRegistration, "sequence">) {
-      const reg = upsertTarget(input);
-      return () => {
-        if (targets.get(input.id) === reg) targets.delete(input.id);
-        snapTargets = snapTargets.filter((e) => e.id !== input.id);
+    registerTarget(
+      input: DropTargetRegistrationInput,
+    ): RegistrationHandle<DropTargetRegistrationInput> {
+      const token = Symbol(input.id);
+      const sequence = seq++;
+      const initial: DropTargetRegistration = { ...input, sequence, token };
+      targets.set(input.id, initial);
+
+      return {
+        update(next) {
+          const current = targets.get(input.id);
+          if (!current || current.token !== token) return;
+          const updated: DropTargetRegistration = { ...next, sequence, token };
+          targets.set(input.id, updated);
+          for (const snap of snapTargets) {
+            if (snap.token === token) snap.registration = updated;
+          }
+        },
+        unregister() {
+          const current = targets.get(input.id);
+          if (current?.token === token) {
+            targets.delete(input.id);
+          }
+          snapTargets = snapTargets.filter((snap) => snap.token !== token);
+        },
       };
     },
-    updateTarget(input: Omit<DropTargetRegistration, "sequence">): void {
-      upsertTarget(input);
-    },
-    registerScrollContainer(reg: ScrollContainerRegistration) {
-      upsertContainer(reg);
-      return () => {
-        if (containers.get(reg.id) === reg) containers.delete(reg.id);
-        snapContainers = snapContainers.filter((e) => e.id !== reg.id);
+
+    registerScrollContainer(
+      input: ScrollContainerRegistrationInput,
+    ): RegistrationHandle<ScrollContainerRegistrationInput> {
+      const token = Symbol(input.id);
+      const initial: ScrollContainerRegistration = { ...input, token };
+      containers.set(input.id, initial);
+
+      return {
+        update(next) {
+          const current = containers.get(input.id);
+          if (!current || current.token !== token) return;
+          const updated: ScrollContainerRegistration = { ...next, token };
+          containers.set(input.id, updated);
+          for (const snap of snapContainers) {
+            if (snap.token === token) snap.registration = updated;
+          }
+        },
+        unregister() {
+          const current = containers.get(input.id);
+          if (current?.token === token) {
+            containers.delete(input.id);
+          }
+          snapContainers = snapContainers.filter((snap) => snap.token !== token);
+          for (const t of snapTargets) {
+            t.scrollContainers = t.scrollContainers.filter((c) => c.token !== token);
+          }
+        },
       };
     },
-    updateScrollContainer: upsertContainer,
+
     snapshotForDrag(input: {
       dragId: number;
       payload: DragPayload;
       onAsyncSnapshotReady: (dragId: number) => void;
-    }) {
+    }): Promise<void> | null {
       activeDragId = input.dragId;
       snapTargets = [];
       snapContainers = [];
       deltas.clear();
       const pending: Promise<void>[] = [];
+
       const enabledContainers = Array.from(containers.values()).filter((c) => !c.disabled);
       const matchingTargets = Array.from(targets.values()).filter(
         (t) => !t.disabled && t.accepts(input.payload),
       );
+
       collect(
         enabledContainers,
         (c) => c.getNode(),
         (c, m) => {
           addContainer(c, m);
-          snapTargets = snapTargets.map((t) => ({
-            ...t,
-            scrollContainerIds: snapContainers
-              .filter((sc) => insideContainer(t.registration, t.rect, sc))
-              .map((sc) => sc.id),
-          }));
+          recomputeTargetContainers();
         },
         input.dragId,
         pending,
       );
       collect(matchingTargets, (t) => t.getNode(), addTarget, input.dragId, pending);
-      if (pending.length > 0) {
-        void Promise.all(pending).then(() => {
-          if (activeDragId === input.dragId) input.onAsyncSnapshotReady(input.dragId);
-          return;
-        });
-      }
+
+      if (pending.length === 0) return null;
+      return Promise.all(pending).then(() => {
+        if (activeDragId === input.dragId) input.onAsyncSnapshotReady(input.dragId);
+        return;
+      });
     },
+
     getSnapshottedTargets: (): readonly SnapshottedDropTarget[] => snapTargets,
     getSnapshottedScrollContainers: (): readonly SnapshottedScrollContainer[] => snapContainers,
-    shiftTargetsInScrollContainer(id: string, dx: number, dy: number) {
-      if (dx === 0 && dy === 0) return;
-      const acc = deltas.get(id);
-      if (acc) {
-        acc.dx += dx;
-        acc.dy += dy;
-      } else deltas.set(id, { dx, dy });
-      for (const t of snapTargets) {
-        if (t.scrollContainerIds.includes(id)) {
-          t.rect = {
-            x: t.rect.x - dx,
-            y: t.rect.y - dy,
-            width: t.rect.width,
-            height: t.rect.height,
-          };
-        }
-      }
-    },
-    syncExternalScrollOffset(id: string, nextOffset: number): boolean {
-      const c = snapContainers.find((e) => e.id === id);
+
+    /**
+     * Single reconciliation path for both auto-scroll frames and external scroll events:
+     * updates the container's tracked offset and shifts cached target rects inside that container.
+     */
+    applyScrollOffset(containerId: string, nextOffset: number): boolean {
+      const c = snapContainers.find((e) => e.id === containerId);
       if (!c || nextOffset === c.scrollOffset) return false;
-      const d = nextOffset - c.scrollOffset;
+      const delta = nextOffset - c.scrollOffset;
       c.scrollOffset = nextOffset;
-      this.shiftTargetsInScrollContainer(
-        id,
-        c.axis === "horizontal" ? d : 0,
-        c.axis === "vertical" ? d : 0,
-      );
+      const dx = c.registration.axis === "horizontal" ? delta : 0;
+      const dy = c.registration.axis === "vertical" ? delta : 0;
+      shiftTargetsInContainer(c, dx, dy);
       return true;
     },
+
     clearSnapshots() {
       activeDragId = -1;
       snapTargets = [];
