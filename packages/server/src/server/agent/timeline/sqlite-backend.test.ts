@@ -519,7 +519,9 @@ describe("SQLite timeline reads", () => {
       sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement}`, ...parameters),
     );
 
-    expect(plan.map((row) => row.detail).join("\n")).toContain("timeline_rows_type");
+    // The search itself has to be narrowed by row type; naming an index does not show that it is.
+    const searches = plan.map((row) => row.detail).filter((step) => /\btimeline_rows\b/.test(step));
+    expect(searches).toEqual([expect.stringContaining("(scope_id=? AND item_type=?")]);
     database.close();
   });
 

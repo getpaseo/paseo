@@ -367,24 +367,6 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   await expect(unseenEnqueue).resolves.toMatchObject({ status: "queued" });
 });
 
-test("a person's lone prompt counts as received when the history ends with its exact text", async () => {
-  const home = await createHome();
-  const crashed = openDaemon(home, { neverAnswers: true });
-  await queue(crashed.delivery, "decision", { source: undefined, text: "Approve D4" });
-  await crashed.settle();
-
-  const restarted = openDaemon(home, {
-    timeline: await recordHistory("parent", [{ type: "user_message", text: "Approve D4" }]),
-  });
-  await restarted.delivery.start();
-  await restarted.settle();
-  await restarted.tick();
-
-  expect(restarted.ids()).toEqual([]);
-  expect(await restarted.saved("parent")).toEqual([]);
-  await restarted.delivery.close();
-});
-
 const deliveredSources: Array<[string, AgentPromptSource | undefined]> = [
   ["a person's prompt", undefined],
   ["an agent's message", peer],
@@ -424,23 +406,33 @@ test.each(deliveredSources)(
   },
 );
 
-test("a person's lone prompt is sent again when the history has a newer prompt", async () => {
+const lonePromptHistories: Array<[string, string[], string[][]]> = [
+  ["counts as received when the history ends with its exact text", ["Approve D4"], []],
+  [
+    "is sent again when the history has a newer prompt",
+    ["Approve D4", "Something else"],
+    [["decision"]],
+  ],
+];
+
+test.each(lonePromptHistories)("a person's lone prompt %s", async (_, prompts, sentAgain) => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });
   await queue(crashed.delivery, "decision", { source: undefined, text: "Approve D4" });
   await crashed.settle();
 
   const restarted = openDaemon(home, {
-    timeline: await recordHistory("parent", [
-      { type: "user_message", text: "Approve D4" },
-      { type: "user_message", text: "Something else" },
-    ]),
+    timeline: await recordHistory(
+      "parent",
+      prompts.map((text) => ({ type: "user_message" as const, text })),
+    ),
   });
   await restarted.delivery.start();
   await restarted.settle();
   await restarted.tick();
 
-  expect(restarted.ids()).toEqual([["decision"]]);
+  expect(restarted.ids()).toEqual(sentAgain);
+  expect(await restarted.saved("parent")).toEqual([]);
   await restarted.delivery.close();
 });
 
