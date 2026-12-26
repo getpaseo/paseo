@@ -80,6 +80,25 @@ import {
   renamePencil,
   saveRename,
 } from "../support/helpers/provider-header";
+import {
+  dragHandle,
+  dragHandles,
+  dragProvider,
+  expectDragHandleHidden,
+  expectConfigWrites,
+  expectDragHandleShown,
+  expectListedOrder,
+  expectPickerProviderOrder,
+  listedLast,
+  listedProviderNames,
+  movedTo,
+  placesOf,
+  recordConfigWrites,
+  refuseNextConfigWrite,
+  seedReorderableProviders,
+  touchDragProvider,
+  withPluginProvider,
+} from "../support/helpers/provider-order";
 import { scrollOwner } from "../support/helpers/scroll-owner";
 import {
   addVariable,
@@ -130,6 +149,7 @@ import {
   SPLIT_WINDOW,
   expectProviderBesideList,
   expectProvidersListAlone,
+  leaveSettings,
   openProviders,
 } from "../support/helpers/settings-list-and-item";
 import { expectPencilTouchTarget, pressTextBelowPencil } from "../support/helpers/title-pencil";
@@ -173,6 +193,13 @@ const PLUGIN_PROVIDER = {
   pluginId: "provider-direct-example",
 } as const;
 
+const DRAGGABLE = [
+  { id: "drag-alpha", name: "Drag Alpha" },
+  { id: "drag-bravo", name: "Drag Bravo" },
+  { id: "drag-charlie", name: "Drag Charlie" },
+] as const;
+// A plugin may register an ID with a dot; config.json refuses one.
+const DOTTED_PROVIDER = { id: "vendor.agent", name: "Vendor agent" } as const;
 const INSTANCE_ID = "claude-work";
 const CUSTOM_COMMAND_ID = "my-agent";
 const INSTANCE_SECRET = "sk-e2e-instance-secret";
@@ -1047,8 +1074,13 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
 
       await providerListRow(page, "Codex").focus();
       await page.keyboard.press("Tab");
+      await expect(dragHandle(page, "Codex")).toBeFocused();
+      await expectDragHandleShown(page, "Codex");
+      await page.keyboard.press("Tab");
       await expect(rowMenuButton(page, "Codex")).toBeFocused();
       await expectRowMenuShown(page, "Codex");
+      await page.keyboard.press("Shift+Tab");
+      await expect(dragHandle(page, "Codex")).toBeFocused();
       await page.keyboard.press("Shift+Tab");
       await expect(providerListRow(page, "Codex")).toBeFocused();
       await expectRowMenuShown(page, "Codex");
@@ -1184,6 +1216,182 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       .catch(() => undefined);
     await client.close().catch(() => undefined);
   }
+});
+
+test.describe("reordering providers by dragging their rows", () => {
+  let seeded: Awaited<ReturnType<typeof seedReorderableProviders>>;
+
+  test.beforeEach(async () => {
+    seeded = await seedReorderableProviders([...DRAGGABLE]);
+  });
+
+  test.afterEach(async () => {
+    await seeded.restore();
+  });
+
+  test("moves a provider up and down, one write a drop, everywhere providers are listed", async ({
+    page,
+    withWorkspace,
+  }) => {
+    test.setTimeout(180_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const writes = recordConfigWrites(gate);
+    await page.setViewportSize(PAGES_WINDOW);
+    const workspace = await withWorkspace({ prefix: "provider-order-" });
+    await gotoWorkspace(page, workspace.workspaceId);
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await openModelPicker(page);
+    await expectPickerProviderOrder(page, [...DRAGGABLE]);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("model-picker")).toHaveCount(0);
+
+    await openSettings(page);
+    await openSettingsHostSection(page, getServerId(), "providers");
+    const [alpha, , charlie] = DRAGGABLE;
+    await expect(providerListRow(page, charlie.name)).toBeVisible();
+    const registered = await listedProviderNames(page);
+    const top = registered[0]!;
+    const raised = movedTo(registered, charlie.name, top);
+
+    await test.step("shows the handle on the row pointed at", async () => {
+      await expectDragHandleHidden(page, charlie.name);
+      await providerListRow(page, charlie.name).hover();
+      await expectDragHandleShown(page, charlie.name);
+      await expectDragHandleHidden(page, alpha.name);
+    });
+
+    await test.step("shows the new order on drop, before the host answers", async () => {
+      gate.holdNextClientRequest("set_daemon_config_request");
+      await dragProvider(page, charlie.name, top);
+      await gate.waitForHeldClientRequest();
+      await expectListedOrder(page, raised);
+      gate.releaseHeldClientRequest();
+      await seeded.expectSavedPlace(charlie.id, raised.indexOf(charlie.name));
+      await expectListedOrder(page, raised);
+    });
+
+    await test.step("writes every provider's place in one write", async () => {
+      const ids = await readListedProviders(page);
+      expect(writes).toEqual([placesOf(ids)]);
+    });
+
+    const lowered = movedTo(raised, charlie.name, alpha.name);
+    await test.step("drags it back down", async () => {
+      await dragProvider(page, charlie.name, alpha.name);
+      await expectListedOrder(page, lowered);
+      await expectConfigWrites(writes, 2);
+    });
+
+    await test.step("lists the model picker in the same order", async () => {
+      await dragProvider(page, charlie.name, top);
+      await expectConfigWrites(writes, 3);
+      await leaveSettings(page);
+      await openModelPicker(page);
+      await expectPickerProviderOrder(page, [charlie, DRAGGABLE[0], DRAGGABLE[1]]);
+      await page.keyboard.press("Escape");
+    });
+
+    await test.step("keeps the order through a reload", async () => {
+      await page.reload();
+      await openProviders(page);
+      await expectListedOrder(page, raised);
+    });
+  });
+
+  test("keeps the open provider page and its selection through a drag", async ({ page }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+    const codex = { id: "codex", name: "Codex" };
+    await providerListRow(page, codex.name).click();
+    await expectProviderBesideList(page, codex);
+    const registered = await listedProviderNames(page);
+
+    await dragProvider(page, "Claude", codex.name);
+    const passed = movedTo(registered, "Claude", codex.name);
+    await expectListedOrder(page, passed);
+    await expectProviderBesideList(page, codex);
+
+    await dragProvider(page, codex.name, DRAGGABLE[2].name);
+    const lowered = movedTo(passed, codex.name, DRAGGABLE[2].name);
+    await expectListedOrder(page, lowered);
+    await expectProviderBesideList(page, codex);
+    await seeded.expectSavedPlace(codex.id, lowered.indexOf(codex.name));
+  });
+
+  test("offers no handle on a host that does not apply a provider order", async ({ page }) => {
+    await stripServerFeature(page, { port: getE2EDaemonPort(), feature: "providerOrder" });
+    await openProviders(page);
+    await providerListRow(page, "Claude").hover();
+    await expectRowMenuShown(page, "Claude");
+    await expect(dragHandles(page)).toHaveCount(0);
+  });
+
+  test("puts the list back and says why when the host refuses the write", async ({ page }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    await openProviders(page);
+    await expect(providerListRow(page, DRAGGABLE[2].name)).toBeVisible();
+    const registered = await listedProviderNames(page);
+
+    refuseNextConfigWrite(gate, "The config file is read-only");
+    await dragProvider(page, DRAGGABLE[2].name, "Claude");
+    await expect(page.getByText("The config file is read-only")).toBeVisible();
+    await expectListedOrder(page, registered);
+
+    await dragProvider(page, DRAGGABLE[2].name, "Claude");
+    const raised = movedTo(registered, DRAGGABLE[2].name, "Claude");
+    await expectListedOrder(page, raised);
+    await seeded.expectSavedPlace(DRAGGABLE[2].id, raised.indexOf(DRAGGABLE[2].name));
+  });
+
+  test("reorders the others around a provider whose ID the config cannot hold", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await withPluginProvider(DOTTED_PROVIDER, async () => {
+      const gate = await installDaemonWebSocketGate(page);
+      const writes = recordConfigWrites(gate);
+      await openProviders(page);
+      await expect(providerListRow(page, DOTTED_PROVIDER.name)).toBeVisible();
+      const registered = await listedProviderNames(page);
+      const raised = movedTo(registered, DRAGGABLE[2].name, "Claude");
+
+      await dragProvider(page, DRAGGABLE[2].name, "Claude");
+      await expectConfigWrites(writes, 1);
+      expect(Object.keys(writes[0]!)).not.toContain(DOTTED_PROVIDER.id);
+
+      // The host lists it after every provider that has a place.
+      const kept = listedLast(raised, DOTTED_PROVIDER.name);
+      await expectListedOrder(page, kept);
+      await page.reload();
+      await openProviders(page);
+      await expectListedOrder(page, kept);
+    });
+  });
+});
+
+test.describe("reordering providers by touch at 390", () => {
+  test.use({ viewport: MOBILE_VIEWPORT, hasTouch: true, isMobile: true });
+
+  test("shows the handle on every row and drags by it", async ({ page }) => {
+    const seeded = await seedReorderableProviders([...DRAGGABLE]);
+    try {
+      await gotoAppShell(page);
+      await page.goto(buildSettingsHostSectionRoute(getServerId(), "providers"));
+      await expectDragHandleShown(page, "Claude");
+      await expectRowMenuShown(page, "Claude");
+      const registered = await listedProviderNames(page);
+
+      await touchDragProvider(page, "Claude", "Codex");
+
+      const passed = movedTo(registered, "Claude", "Codex");
+      await expectListedOrder(page, passed);
+      await expectProvidersListAlone(page);
+      await seeded.expectSavedPlace("claude", passed.indexOf("Claude"));
+    } finally {
+      await seeded.restore();
+    }
+  });
 });
 
 test.describe("the menu on a provider's row, by touch at 390", () => {

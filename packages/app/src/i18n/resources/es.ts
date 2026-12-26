@@ -4107,6 +4107,7 @@ export const es: TranslationResources = {
       },
       providerDetails: "Detalles del proveedor{{name}}",
       enableProvider: "Habilitar{{name}}",
+      reorderProvider: "Reordenar {{name}}",
       unavailable: "Conéctese a este host para ver proveedores",
       loading: "Cargando...",
       addErrorTitle: "Unable to add provider",

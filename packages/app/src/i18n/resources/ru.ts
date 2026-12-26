@@ -4160,6 +4160,7 @@ export const ru: TranslationResources = {
       },
       providerDetails: "Сведения о провайдере {{name}}",
       enableProvider: "Включить {{name}}",
+      reorderProvider: "Изменить порядок {{name}}",
       unavailable: "Подключитесь к этому хосту, чтобы увидеть провайдеров",
       loading: "Загрузка...",
       addErrorTitle: "Не удалось добавить провайдера",

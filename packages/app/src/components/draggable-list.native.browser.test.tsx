@@ -1,9 +1,10 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DraggableList } from "./draggable-list.native";
+import { cdp } from "vitest/browser";
+import { DraggableList, DraggableListHandle } from "./draggable-list.native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { RetainedPanelActivity } from "./retained-panel";
 import { layoutDelivery, nextFrames } from "@/test/resize";
@@ -30,11 +31,19 @@ afterEach(() => {
 const ROWS = ["first", "second", "third"];
 const keyOfRow = (row: string) => row;
 const ignoreDrop = () => {};
+const ROW_STYLE = { height: 48 };
 const drawn: string[] = [];
 const renderRow = ({ item }: DraggableRenderItemInfo<string>) => {
   drawn.push(item);
   return <Text>{item}</Text>;
 };
+const renderHandleRow = ({ item }: DraggableRenderItemInfo<string>) => (
+  <View testID={`row-${item}`} style={ROW_STYLE}>
+    <DraggableListHandle testID={`handle-${item}`} accessibilityLabel={`Move ${item}`}>
+      <Text>{item}</Text>
+    </DraggableListHandle>
+  </View>
+);
 
 it("follows its retained host through hide, show and hide without redrawing rows", async () => {
   const list = (
@@ -77,4 +86,57 @@ it("follows its retained host through hide, show and hide without redrawing rows
   expect(lastHandlerTag()).toBeGreaterThan(0);
 
   expect(drawn).toEqual([]);
+});
+
+// Real touches, so gesture handler decides who gets them.
+function fingerOn(element: Element) {
+  // The runner scales the test frame to fit its window, and touches are placed in the window.
+  const frame = window.frameElement?.getBoundingClientRect();
+  const scale = frame ? frame.width / window.innerWidth : 1;
+  const box = element.getBoundingClientRect();
+  const x = (frame?.left ?? 0) + (box.left + box.width / 2) * scale;
+  const y = (frame?.top ?? 0) + (box.top + box.height / 2) * scale;
+  const send = async (type: "touchStart" | "touchEnd", touchPoints: { x: number; y: number }[]) => {
+    await cdp().send("Input.dispatchTouchEvent", { type, touchPoints });
+    await act(() => nextFrames());
+  };
+  return {
+    down: () => send("touchStart", [{ x, y }]),
+    up: () => send("touchEnd", []),
+  };
+}
+
+/** A list that leaves scrolling to its page. */
+async function renderPageHostedList() {
+  const onDragBegin = vi.fn();
+  await act(() =>
+    root.render(
+      <GestureHandlerRootView>
+        <DraggableList
+          data={ROWS}
+          keyExtractor={keyOfRow}
+          renderItem={renderHandleRow}
+          onDragBegin={onDragBegin}
+          onDragEnd={ignoreDrop}
+          scrollEnabled={false}
+          useDragHandle
+        />
+      </GestureHandlerRootView>,
+    ),
+  );
+  // In a browser the detector attaches its handlers on the frame after it mounts.
+  await act(() => nextFrames());
+  await act(() => nextFrames());
+  const element = (testID: string) => host.querySelector(`[data-testid="${testID}"]`)!;
+  return { element, onDragBegin };
+}
+
+// The drop is checked on a device: in a browser the pan stops hearing the finger once a drag begins.
+it("starts a drag when a row's handle is held", async () => {
+  const { element, onDragBegin } = await renderPageHostedList();
+  const finger = fingerOn(element("handle-first"));
+
+  await finger.down();
+  await vi.waitFor(() => expect(onDragBegin).toHaveBeenCalledTimes(1));
+  await finger.up();
 });

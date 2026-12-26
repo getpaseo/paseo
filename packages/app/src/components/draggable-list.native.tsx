@@ -140,6 +140,10 @@ export function DraggableList<T>({
   const dragGestureRef = useRef<GestureType | undefined>(undefined);
   // Passive effects run after the list's gesture detector has attached and filled the ref.
   useEffect(() => attachContentDrag?.(dragGestureRef), [attachContentDrag]);
+  // Given this ref, the list's pan fails on a move unless a row is armed. A list that does not
+  // scroll itself needs that too: activating on movement, the pan takes a quick flick before the
+  // page's scroll view does.
+  const panWaitsForRow = Boolean(attachContentDrag) || !scrollEnabled;
 
   // Pass the ref directly to DraggableFlatList - it handles gesture
   // coordination internally for nestable lists.
@@ -226,7 +230,7 @@ export function DraggableList<T>({
         extraData={extraData}
         simultaneousHandlers={simultaneousHandlers}
         dragGestureHostContext={DragHostActiveContext}
-        dragGestureRef={attachContentDrag ? dragGestureRef : undefined}
+        dragGestureRef={panWaitsForRow ? dragGestureRef : undefined}
         // Higher activation distance reduces accidental drag capture while nested
         // lists are inside a scroll container.
         activationDistance={20}

@@ -4092,6 +4092,7 @@ export const ar: TranslationResources = {
       },
       providerDetails: "تفاصيل مزود{{name}}",
       enableProvider: "تمكين{{name}}",
+      reorderProvider: "إعادة ترتيب {{name}}",
       unavailable: "اتصل بهذا المضيف لرؤية مقدمي الخدمة",
       loading: "تحميل...",
       addErrorTitle: "Unable to add provider",

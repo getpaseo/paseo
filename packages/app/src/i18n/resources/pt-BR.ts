@@ -4088,6 +4088,7 @@ export const ptBR: TranslationResources = {
       },
       providerDetails: "Detalhes do provedor {{name}}",
       enableProvider: "Ativar {{name}}",
+      reorderProvider: "Reordenar {{name}}",
       unavailable: "Conecte-se a este host para ver provedores",
       loading: "Carregando...",
       addErrorTitle: "Não foi possível adicionar provedor",

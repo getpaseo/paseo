@@ -1,11 +1,13 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
+import GripVertical from "lucide-react-native/icons/grip-vertical";
 import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { View, type AccessibilityState, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
+import { DraggableListHandle } from "@/components/draggable-list";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
-import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { isDrawnWithin } from "@/components/ui/pointer-target";
 import { PressRow } from "@/components/ui/press-row";
@@ -17,6 +19,7 @@ import { SettingsRowTitle } from "./row-label";
 import { SettingsSelectionMark } from "./selection-mark";
 
 const ThemedChevron = withUnistyles(ChevronRight);
+const ThemedGripVertical = withUnistyles(GripVertical);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const hoveredIconColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 
@@ -25,6 +28,15 @@ const hoveredIconColorMapping = (theme: Theme) => ({ color: theme.colors.foregro
  * red dot and red text), or a value still loading (a placeholder the height of the line).
  */
 export type SettingsRowHintStatus = "busy" | "error" | "pending";
+
+/** The grip a row of a `DraggableList` is dragged by. It shows when the row's ⋮ does. */
+export interface SettingsRowHandle {
+  /** Names the grip for assistive tech. */
+  label: string;
+  /** The row is being dragged. */
+  dragging: boolean;
+  testID?: string;
+}
 
 export interface SettingsRowHeaderProps {
   label: string;
@@ -57,6 +69,8 @@ export interface SettingsRowHeaderProps {
   control?: ReactNode;
   /** Further actions on the row's subject, before the control; see `useRowHeaderMenu`. */
   menu?: SettingsRowHeaderMenu;
+  /** Hangs in the row's leading padding, so it moves nothing in the row. */
+  handle?: SettingsRowHandle;
   /** Names the row for assistive tech when the label alone does not say where it leads. */
   accessibilityLabel?: string;
   accessibilityState?: AccessibilityState;
@@ -96,22 +110,17 @@ export function SettingsRowHeader({
   external = false,
   control,
   menu,
+  handle,
   accessibilityLabel,
   accessibilityState,
   webAccessibilityProps,
   testID,
 }: SettingsRowHeaderProps) {
   const layout = useSettingsRowLayout();
-  const [pointerOver, setPointerOver] = useState(false);
-  const handlePointerEnter = useCallback(() => setPointerOver(true), []);
-  const handlePointerLeave = useCallback(() => setPointerOver(false), []);
-  // Leaving for the row's own open menu is not a leave to React; see `isDrawnWithin`.
-  const handlePointerMove = useCallback<NonNullable<ViewProps["onPointerMove"]>>(
-    (event) => setPointerOver(isDrawnWithin(event.currentTarget, event.target)),
-    [],
-  );
-  const hovered = pointerOver && !disabled;
-  const rowMenu = useRowHeaderMenu(menu, pointerOver);
+  // A dragged row stays as it was under the pointer; the hover fill also covers the rows it passes.
+  const pointer = useRowPointer(handle?.dragging);
+  const hovered = pointer.engaged && !disabled;
+  const rowMenu = useRowHeaderMenu(menu, pointer.engaged);
   const rowStyle = useMemo(
     () => [layout.row, hovered && styles.hovered, selected && styles.selected],
     [hovered, layout, selected],
@@ -143,9 +152,7 @@ export function SettingsRowHeader({
       {...selection.webProps}
       decoration={selection.mark}
       style={rowStyle}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
-      onPointerMove={handlePointerMove}
+      {...pointer.handlers}
       onFocusWithin={rowMenu.onFocus}
       onBlurWithin={rowMenu.onBlur}
       testID={testID}
@@ -159,6 +166,7 @@ export function SettingsRowHeader({
       contentStyle={contentStyle}
       actions={
         <>
+          <RowGrip handle={handle} shown={rowMenu.shown} />
           {rowMenu.button}
           {controlSlot}
         </>
@@ -206,6 +214,33 @@ export function SettingsRowHeader({
         <RowHint hint={hint} status={hintStatus} style={layout.hint} oneLine={oneLine} />
       </View>
     </PressRow>
+  );
+}
+
+/** Whether the row is pointed at or dragged, and the handlers that track the pointer. */
+function useRowPointer(dragging = false) {
+  const [pointerOver, setPointerOver] = useState(false);
+  const onPointerEnter = useCallback(() => setPointerOver(true), []);
+  const onPointerLeave = useCallback(() => setPointerOver(false), []);
+  // Leaving for the row's own open menu is not a leave to React; see `isDrawnWithin`.
+  const onPointerMove = useCallback<NonNullable<ViewProps["onPointerMove"]>>(
+    (event) => setPointerOver(isDrawnWithin(event.currentTarget, event.target)),
+    [],
+  );
+  const handlers = useMemo(
+    () => ({ onPointerEnter, onPointerLeave, onPointerMove }),
+    [onPointerEnter, onPointerLeave, onPointerMove],
+  );
+  return { engaged: pointerOver || dragging, handlers };
+}
+
+function RowGrip({ handle, shown }: { handle: SettingsRowHandle | undefined; shown: boolean }) {
+  const style = useMemo(() => [styles.grip, !shown && styles.gripHidden], [shown]);
+  if (!handle) return null;
+  return (
+    <DraggableListHandle accessibilityLabel={handle.label} style={style} testID={handle.testID}>
+      <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
+    </DraggableListHandle>
   );
 }
 
@@ -351,6 +386,19 @@ const styles = StyleSheet.create((theme) => ({
   control: {
     flexShrink: 0,
     marginRight: theme.spacing[3],
+  },
+  // As wide as the row's leading padding and as tall as the row, so a finger finds it.
+  grip: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: theme.spacing[4],
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  gripHidden: {
+    opacity: 0,
   },
   trailingAccessory: {
     marginRight: theme.spacing[2],

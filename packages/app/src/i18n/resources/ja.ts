@@ -4070,6 +4070,7 @@ export const ja: TranslationResources = {
       },
       providerDetails: "{{name}}プロバイダーの詳細",
       enableProvider: "{{name}}を有効にする",
+      reorderProvider: "{{name}} を並べ替え",
       unavailable: "プロバイダーを見るにはこのホストに接続してください",
       loading: "読み込み中...",
       addErrorTitle: "プロバイダーを追加できません",
