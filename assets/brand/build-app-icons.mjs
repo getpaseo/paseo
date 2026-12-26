@@ -30,9 +30,9 @@ const brandMarkPath = path.join(brandDir, "marks/paseo-white.svg");
 
 const CANVAS = 1024;
 const MACOS_TILE_ON_CANVAS = 824 / CANVAS;
-// Windows and Linux have no icon grid, and a tile with the macOS margin looks small next to their
-// other icons.
-const WINDOWS_LINUX_TILE_ON_CANVAS = 928 / CANVAS;
+// Windows and Linux pad icons in their own taskbar/dock slots, so the rounded tile fills the full
+// canvas to match other apps instead of carrying an extra outer margin.
+const WINDOWS_LINUX_TILE_ON_CANVAS = 1;
 
 // Artwork is drawn in the brand mark's own 700-unit box, which the tile fills.
 const TILE = 700;
