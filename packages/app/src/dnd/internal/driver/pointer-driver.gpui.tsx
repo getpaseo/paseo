@@ -73,8 +73,12 @@ const toSample = (event: PointerEvent): GpuiPointerSample => {
 };
 
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, style, testID, session, children } = props;
+  const { source, keyboard, style, testID, session, children } = props;
   const viewRef = useRef<View>(null);
+  const keyboardRef = useRef(keyboard ?? null);
+  useLayoutEffect(() => {
+    keyboardRef.current = keyboard ?? null;
+  }, [keyboard]);
 
   const [ctrl] = useState(() =>
     createGpuiPointerController(
@@ -120,6 +124,31 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
     [ctrl],
   );
 
+  const hasKeyboard = Boolean(keyboard);
+  const gpuiKeyProps = useMemo(() => {
+    if (!hasKeyboard) return undefined;
+    return {
+      onKeyDown: (event: {
+        nativeEvent?: GpuiKeyDownNativeEvent;
+        preventDefault?: () => void;
+        stopPropagation?: () => void;
+      }) => {
+        const key = event.nativeEvent?.key;
+        if (!key) return;
+        const handled = keyboardRef.current?.onKeyDown({
+          key,
+          preventDefault: () => event.preventDefault?.(),
+        });
+        if (handled) {
+          event.stopPropagation?.();
+        }
+      },
+      onBlur: () => {
+        keyboardRef.current?.onBlur?.();
+      },
+    } as ViewProps;
+  }, [hasKeyboard]);
+
   return (
     <GpuiHandleContext.Provider value={ctrl}>
       <View
@@ -129,6 +158,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
+        {...gpuiKeyProps}
         style={style}
         testID={testID}
       >

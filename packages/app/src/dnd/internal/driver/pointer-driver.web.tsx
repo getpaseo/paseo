@@ -111,9 +111,13 @@ const isEl = (v: unknown): v is HTMLElement =>
   typeof HTMLElement !== "undefined" && v instanceof HTMLElement;
 
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, style, testID, session, children } = props;
+  const { source, keyboard, style, testID, session, children } = props;
   const ref = useRef<View>(null);
   const detachRef = useRef<(() => void) | null>(null);
+  const keyboardRef = useRef(keyboard ?? null);
+  useLayoutEffect(() => {
+    keyboardRef.current = keyboard ?? null;
+  }, [keyboard]);
   const [ctrl] = useState(() => {
     const c = createWebPointerController(
       session,
@@ -172,7 +176,18 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
             ],
             [window, "blur", c.onBlur],
           ];
-          if (isEl(el)) pairs.push([el, "lostpointercapture", onCancel]);
+          if (isEl(el)) {
+            pairs.push([
+              el,
+              "lostpointercapture",
+              (e) => {
+                // lostpointercapture bubbles: taking capture from a child (e.g. an ancestor
+                // GestureDetector's PointerEventManager capturing event.target on pointerdown)
+                // fires lostpointercapture on that child, which must not cancel our capture.
+                if (e.target === el) onCancel(e);
+              },
+            ]);
+          }
           for (const [t, k, fn] of pairs) t.addEventListener(k, fn);
           detachRef.current = () => pairs.forEach(([t, k, fn]) => t.removeEventListener(k, fn));
         },
@@ -186,9 +201,33 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   useEffect(() => {
     const el = ref.current;
     const onDown = (e: PointerEvent) => ctrl.onPointerDown(toSample(e), false);
-    if (isEl(el)) el.addEventListener("pointerdown", onDown);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const kb = keyboardRef.current;
+      if (!kb || !isEl(el) || isTextInputDescendant(el, e.target)) return;
+      const handled = kb.onKeyDown({
+        key: e.key,
+        preventDefault: () => e.preventDefault(),
+      });
+      if (handled) {
+        e.stopPropagation();
+      }
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      if (!isEl(el)) return;
+      if (e.relatedTarget instanceof Node && el.contains(e.relatedTarget)) return;
+      keyboardRef.current?.onBlur?.();
+    };
+    if (isEl(el)) {
+      el.addEventListener("pointerdown", onDown);
+      el.addEventListener("keydown", onKeyDown);
+      el.addEventListener("focusout", onFocusOut);
+    }
     return () => {
-      if (isEl(el)) el.removeEventListener("pointerdown", onDown);
+      if (isEl(el)) {
+        el.removeEventListener("pointerdown", onDown);
+        el.removeEventListener("keydown", onKeyDown);
+        el.removeEventListener("focusout", onFocusOut);
+      }
       ctrl.dispose();
     };
   }, [ctrl]);
@@ -202,8 +241,17 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   );
 }
 
-const INTERACTIVE_DESCENDANT_SELECTOR =
-  "input, textarea, select, button, [contenteditable='true'], [contenteditable='']";
+const TEXT_INPUT_DESCENDANT_SELECTOR =
+  "input, textarea, select, [contenteditable='true'], [contenteditable='']";
+
+const INTERACTIVE_DESCENDANT_SELECTOR = `${TEXT_INPUT_DESCENDANT_SELECTOR}, button`;
+
+function isTextInputDescendant(hostEl: Element, target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement) || target === hostEl) return false;
+  if (target.isContentEditable) return true;
+  const input = target.closest(TEXT_INPUT_DESCENDANT_SELECTOR);
+  return Boolean(input && input !== hostEl);
+}
 
 export function isInteractiveHandleDescendant(
   handleEl: Element,

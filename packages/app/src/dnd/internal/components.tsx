@@ -190,6 +190,7 @@ export function Draggable<P extends DragPayload>({
   children,
 }: DraggableProps<P>): ReactElement {
   const { session, overlayX, overlayY } = useDragRuntime();
+  const keyboard = useContext(DragHandleKeyboardContext);
   const getDragging = useCallback(() => session.isDraggingSource(id), [id, session]);
   const isDragging = useSyncExternalStore(session.subscribeState, getDragging, getDragging);
   const source = useMemo<DragSourceConfig>(
@@ -208,6 +209,7 @@ export function Draggable<P extends DragPayload>({
   return (
     <PointerDriverHost
       source={source}
+      keyboard={handleOnly ? null : keyboard}
       simultaneousGestureRef={simultaneousGestureRef}
       style={style}
       testID={testID}
@@ -225,7 +227,7 @@ export const DragHandle = (props: DragHandleProps): ReactElement => {
   return <PointerDragHandle {...props} keyboard={keyboard} />;
 };
 
-const matchesAccepts = <K extends keyof DragPayloadMap>(
+export const matchesAccepts = <K extends keyof DragPayloadMap>(
   accepts: DropAccepts<K>,
   p: DragPayload,
 ): p is Extract<DragPayload, { kind: K }> =>

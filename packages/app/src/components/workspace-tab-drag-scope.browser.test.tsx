@@ -1,17 +1,18 @@
 import React, { act } from "react";
-import { useDraggable } from "@dnd-kit/core";
 import { createRoot, type Root } from "react-dom/client";
+import { Text } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearResidentBrowserWebviewsForTests,
   presentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
-import { WorkspaceTabDragScope } from "./workspace-tab-drag-scope.web";
+import { Draggable, DragProvider } from "@/dnd";
 import { workspaceRef } from "@/workspace/ref";
+import { WorkspaceTabDragScope } from "./workspace-tab-drag-scope";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const TAB_DRAG_DATA = { kind: "workspace-tab", paneId: "pane-a", tabId: "tab-a" };
+const TAB_PAYLOAD = { kind: "workspace-tab" as const, paneId: "pane-a", tabId: "tab-a" };
 const NO_TABS: never[] = [];
 function noop() {}
 
@@ -19,11 +20,10 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 function DraggableTab() {
-  const { setNodeRef, listeners } = useDraggable({ id: "tab-a", data: TAB_DRAG_DATA });
   return (
-    <button ref={setNodeRef} type="button" data-testid="tab" {...listeners}>
-      Tab
-    </button>
+    <Draggable id="tab-a" payload={TAB_PAYLOAD} testID="tab">
+      <Text>Tab</Text>
+    </Draggable>
   );
 }
 
@@ -33,18 +33,20 @@ beforeEach(() => {
   root = createRoot(container);
   act(() => {
     root?.render(
-      <WorkspaceTabDragScope
-        layout={null}
-        explorerSidebarPaneId={null}
-        allowCrossPane
-        workspace={workspaceRef("server-a", "workspace-a")}
-        uiTabs={NO_TABS}
-        onMoveTabToPane={noop}
-        onReorderTabsInPane={noop}
-        onSplitPane={noop}
-      >
-        <DraggableTab />
-      </WorkspaceTabDragScope>,
+      <DragProvider>
+        <WorkspaceTabDragScope
+          layout={null}
+          explorerSidebarPaneId={null}
+          allowCrossPane
+          workspace={workspaceRef("server-a", "workspace-a")}
+          uiTabs={NO_TABS}
+          onMoveTabToPane={noop}
+          onReorderTabsInPane={noop}
+          onSplitPane={noop}
+        >
+          <DraggableTab />
+        </WorkspaceTabDragScope>
+      </DragProvider>,
     );
   });
 });
@@ -74,39 +76,47 @@ function presentBrowser(): HTMLElement {
   return webview.parentElement;
 }
 
-function pointer(target: EventTarget, type: string, x: number) {
+function pointer(target: EventTarget, type: string, x: number, pointerId = 1) {
   act(() => {
     target.dispatchEvent(
-      new PointerEvent(type, { bubbles: true, isPrimary: true, button: 0, clientX: x, clientY: 5 }),
+      new PointerEvent(type, {
+        bubbles: true,
+        isPrimary: true,
+        pointerId,
+        pointerType: "mouse",
+        button: 0,
+        clientX: x,
+        clientY: 5,
+      }),
     );
   });
 }
 
-function startDrag() {
+function startDrag(pointerId = 1) {
   const tab = container?.querySelector('[data-testid="tab"]');
   if (!tab) throw new Error("Expected a draggable tab");
-  pointer(tab, "pointerdown", 5);
-  pointer(document, "pointermove", 40);
+  pointer(tab, "pointerdown", 5, pointerId);
+  pointer(window, "pointermove", 40, pointerId);
 }
 
 describe("workspace tab drag over browser surfaces", () => {
   it("keeps the pointer until the tab is dropped", () => {
     const surface = presentBrowser();
 
-    startDrag();
+    startDrag(1);
     expect(surface.style.pointerEvents).toBe("none");
 
-    pointer(document, "pointerup", 40);
+    pointer(window, "pointerup", 40, 1);
     expect(surface.style.pointerEvents).toBe("auto");
   });
 
   it("gives the pointer back when the drag is cancelled", () => {
     const surface = presentBrowser();
 
-    startDrag();
+    startDrag(2);
     expect(surface.style.pointerEvents).toBe("none");
     act(() => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
 
     expect(surface.style.pointerEvents).toBe("auto");
@@ -115,7 +125,7 @@ describe("workspace tab drag over browser surfaces", () => {
   it("gives the pointer back when the workspace unmounts mid-drag", () => {
     const surface = presentBrowser();
 
-    startDrag();
+    startDrag(3);
     expect(surface.style.pointerEvents).toBe("none");
     act(() => root?.render(null));
 

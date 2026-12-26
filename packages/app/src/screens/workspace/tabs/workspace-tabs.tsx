@@ -26,9 +26,6 @@ export interface WorkspaceTabsProps extends Pick<
   TabStripProps,
   | "paneId"
   | "isFocused"
-  | "externalDndContext"
-  | "activeDragTabId"
-  | "tabDropPreviewIndex"
   | "showPaneSplitActions"
   | "showPaneMaximizeAction"
   | "paneMaximized"
