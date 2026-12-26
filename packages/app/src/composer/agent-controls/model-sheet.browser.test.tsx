@@ -28,7 +28,7 @@ import { createConnectedHostClient } from "@/test/connected-host";
 import { seedSessionHosts } from "@/test/seed-session";
 import { createSwitchDriver } from "@/test/workspace-switch";
 import { workspaceRef } from "@/workspace/ref";
-import { AgentControls } from "./index";
+import { AgentControls, DraftAgentControls } from "./index";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -517,6 +517,28 @@ function rerender(node: ReactNode) {
   });
 }
 
+const DRAFT_PROVIDER_DEFINITIONS = [
+  {
+    id: "claude",
+    label: "Claude",
+    defaultModeId: "default",
+    modes: [{ id: "default", label: "Default", description: "" }],
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    defaultModeId: "default",
+    modes: [{ id: "default", label: "Default", description: "" }],
+  },
+] as unknown as Parameters<typeof DraftAgentControls>[0]["providerDefinitions"];
+const DRAFT_MODELS = [
+  { provider: "claude" as const, id: "claude-sonnet-4-6", label: "Sonnet 4.6", isDefault: true },
+];
+const DRAFT_MODE_OPTIONS = [{ id: "default", label: "Default", description: "" }];
+const DRAFT_THINKING_OPTIONS = [{ id: "high", label: "High" }];
+const EMPTY_DRAFT_OPTIONS = {};
+const SELECT_PROVIDER_AND_MODEL = () => true;
+
 describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
   afterEach(() => {
     act(() => seedSessionHosts([]));
@@ -525,6 +547,7 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
 
   it("keeps AgentSettingsDrawer unmounted while closed and resets cleanly across target switches", async () => {
     await page.viewport(820, 1180);
+    const driver = createSwitchDriver(workspaceRef("srv-draft-lazy", "ws-draft"));
     let secondaryCatalogReads = 0;
     const lazyProbedProviders: ProviderSelectorProvider[] = [
       PROVIDERS[0],
@@ -537,19 +560,60 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
         },
       },
     ];
+    const renderDraft = (draftId: string) => (
+      <driver.Provider>
+        <CommandCenterProvider>
+          <ComposerKeyboardScopeProvider
+            isPaneFocused
+            isActiveComposer
+            isCommandCenterTarget={false}
+          >
+            <DraftAgentControls
+              showToolbar
+              isCompactLayout
+              draftId={draftId}
+              serverId="srv-draft-lazy"
+              providerDefinitions={DRAFT_PROVIDER_DEFINITIONS}
+              selectedProvider="claude"
+              modeOptions={DRAFT_MODE_OPTIONS}
+              selectedMode="default"
+              onSelectMode={NOOP}
+              models={DRAFT_MODELS}
+              selectedModel="claude-sonnet-4-6"
+              effectiveModelId="claude-sonnet-4-6"
+              onSelectModel={NOOP}
+              isModelLoading={false}
+              modelSelectorProviders={lazyProbedProviders}
+              isAllModelsLoading={false}
+              onSelectProviderAndModel={SELECT_PROVIDER_AND_MODEL}
+              thinkingOptions={DRAFT_THINKING_OPTIONS}
+              selectedThinkingOptionId="high"
+              onSelectThinkingOption={NOOP}
+              onApplyAgentProfile={NOOP}
+              options={EMPTY_DRAFT_OPTIONS}
+              onSetOption={NOOP}
+              metadata={EMPTY_DRAFT_OPTIONS}
+              onSetMetadata={NOOP}
+            />
+          </ComposerKeyboardScopeProvider>
+        </CommandCenterProvider>
+      </driver.Provider>
+    );
 
-    mount(<FoldedHarness targetKey="agent-a" providers={lazyProbedProviders} />);
+    mount(<driver.Provider>{null}</driver.Provider>);
+    await driver.begin();
+    rerender(renderDraft("draft-a"));
     await nextPaint();
-    // Closed trigger resolves only the selected provider; drawer catalog hooks stay unmounted.
+    // Closed trigger resolves only the selected provider; SheetAgentControlsContent keeps the drawer unmounted.
     expect(secondaryCatalogReads).toBe(0);
     expect(queryTestId("agent-controls-model-sheet")).toBeNull();
 
     // Switching targets while closed still never mounts the drawer.
-    rerender(<FoldedHarness targetKey="agent-b" providers={lazyProbedProviders} />);
+    rerender(renderDraft("draft-b"));
     await nextPaint();
     expect(secondaryCatalogReads).toBe(0);
 
-    // Opening mounts the drawer and evaluates the full catalog.
+    // Opening mounts AgentSettingsSheetDrawer and evaluates the full catalog.
     act(() => requireTestId("combined-model-selector").click());
     await nextPaint();
     expect(secondaryCatalogReads).toBeGreaterThan(0);
@@ -557,7 +621,7 @@ describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
 
     // Switching targetKey while open immediately closes and unmounts the drawer.
     const readsWhileOpen = secondaryCatalogReads;
-    rerender(<FoldedHarness targetKey="agent-c" providers={lazyProbedProviders} />);
+    rerender(renderDraft("draft-c"));
     await nextPaint();
     expect(queryTestId("agent-controls-model-sheet")).toBeNull();
     expect(secondaryCatalogReads).toBe(readsWhileOpen);
