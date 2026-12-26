@@ -4,15 +4,23 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { OutputMute } from "@/audio/output-mute";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
+import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
+import type { DictationAudioSource } from "@/hooks/use-dictation-audio-source.types";
 import type { DictationClient } from "@/hooks/use-dictation.shared";
 import { i18n } from "@/i18n/i18next";
 import { createDeferred, type Deferred } from "@/test-utils/deferred";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 
 const latestHandle: { current: UseDictationResult | null } = { current: null };
+const latestAudioSource: { current: DictationAudioSource | null; segments: string[] } = {
+  current: null,
+  segments: [],
+};
 
 afterEach(() => {
   latestHandle.current = null;
+  latestAudioSource.current = null;
+  latestAudioSource.segments = [];
   cleanup();
 });
 
@@ -87,6 +95,7 @@ function installSyntheticMicrophone() {
       unheldCloses.push(closed);
       return closed;
     }
+    heldCloses.push(pending);
     pending.started.resolve();
     return (async () => {
       await pending.gate.promise;
@@ -96,6 +105,9 @@ function installSyntheticMicrophone() {
   };
 
   onTestFinished(async () => {
+    for (const pending of closeQueue) {
+      pending.gate.resolve();
+    }
     for (const pending of heldCloses) {
       pending.gate.resolve();
     }
@@ -124,7 +136,6 @@ function installSyntheticMicrophone() {
         settled: createDeferred<void>(),
       };
       closeQueue.push(entry);
-      heldCloses.push(entry);
       return {
         started: entry.started.promise,
         release: () => entry.gate.resolve(),
@@ -384,5 +395,61 @@ describe("useDictation", () => {
       await latestHandle.current!.cancelDictation();
     });
     expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
+  });
+});
+
+function recordAudioSegment(segment: string) {
+  latestAudioSource.segments.push(segment);
+}
+
+function AudioSourceProbe() {
+  latestAudioSource.current = useDictationAudioSource({ onPcmSegment: recordAudioSegment });
+  return null;
+}
+
+describe("useDictationAudioSource", () => {
+  it("flushes buffered PCM on normal stop and stays silent when discarded during an in-flight stop", async () => {
+    const mic = installSyntheticMicrophone();
+    render(<AudioSourceProbe />);
+
+    // Control: non-discard stop flushes buffered PCM once close settles.
+    await act(async () => {
+      await latestAudioSource.current!.start();
+      mic.deliverPcmFrame();
+    });
+    const normalClose = mic.holdNextClose();
+    let normalStop!: Promise<void>;
+    act(() => {
+      normalStop = latestAudioSource.current!.stop();
+    });
+    await normalClose.started;
+    normalClose.release();
+    await act(async () => {
+      await normalClose.settled;
+      await normalStop;
+    });
+    expect(latestAudioSource.segments).toHaveLength(1);
+
+    // Discard during an in-flight non-discard stop invalidates the pending flush.
+    latestAudioSource.segments.length = 0;
+    await act(async () => {
+      await latestAudioSource.current!.start();
+      mic.deliverPcmFrame();
+    });
+    const discardedClose = mic.holdNextClose();
+    let inFlightStop!: Promise<void>;
+    act(() => {
+      inFlightStop = latestAudioSource.current!.stop();
+    });
+    await discardedClose.started;
+    await act(async () => {
+      await latestAudioSource.current!.stop({ discard: true });
+    });
+    discardedClose.release();
+    await act(async () => {
+      await discardedClose.settled;
+      await inFlightStop;
+    });
+    expect(latestAudioSource.segments).toEqual([]);
   });
 });
