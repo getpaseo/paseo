@@ -82,7 +82,7 @@ test("keeps listing agents, with no load error, while a failed refresh is retrie
   expect(result.current.error).toBeNull();
 });
 
-test("never reads as empty while retrying a host that has answered nothing", async () => {
+test("stays pending, with no load error, while retrying a host that has answered nothing", async () => {
   const { daemon, render, seen } = await openWorkspace("never-answered");
   daemon.failAgentHeadReads("SQLITE_BUSY: database is locked");
   const { result } = render();
@@ -93,9 +93,7 @@ test("never reads as empty while retrying a host that has answered nothing", asy
   );
   await flush();
 
-  const readsAsEmpty = (list: LatestArchivedAgents) =>
-    list.agents.length === 0 && !list.pending && !list.error;
-  expect(seen.filter(readsAsEmpty)).toEqual([]);
+  expect(seen.filter((list) => !list.pending || list.error)).toEqual([]);
 
   daemon.failAgentHeadReads(null);
   await act(() => vi.waitFor(() => expect(result.current.agents).toHaveLength(2)));

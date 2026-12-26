@@ -23,8 +23,6 @@ export function syncRoute<TSession, TArgs, TSnapshot, TDelta, TLive, TPage>(opti
   resource: SyncResource<string, TArgs, TSnapshot, TDelta, TLive, TPage>;
   backend: SyncBackend<TArgs, TSnapshot, TDelta, TLive, TPage>;
   authorize?: (args: TArgs, session: TSession) => void | Promise<void>;
-  /** The live permission check; `revalidate()` on a connection ends what it no longer allows. */
-  allow?: (args: TArgs, session: TSession) => boolean;
   project?: (session: TSession) => {
     projectResponse?: (
       result: SyncReadResult<TSnapshot, TDelta>,
@@ -43,7 +41,6 @@ export function syncRoute<TSession, TArgs, TSnapshot, TDelta, TLive, TPage>(opti
         request: request as unknown as SyncRequest<TArgs, TPage>,
         sourceSocket: socket,
         authorize: (args) => options.authorize?.(args, session),
-        ...(options.allow ? { allow: (args: TArgs) => options.allow!(args, session) } : {}),
         ...options.project?.(session),
       }),
   };
@@ -68,10 +65,6 @@ export interface SyncTestConnection {
   readonly sent: SessionOutboundMessage[];
   /** Rewrites the next outbound message `matches` accepts. Returning `null` drops it. */
   rewriteNext(matches: (message: SessionOutboundMessage) => boolean, rewrite: Rewrite): void;
-  /** Resolves once every request received has been handled, so `sent` holds its answers. */
-  handled(): Promise<void>;
-  /** The session's permissions changed: ends the subscriptions it may no longer keep. */
-  revalidate(): Promise<void>;
   /** The network drops: the session ends and the client sees the socket close. */
   drop(): Promise<void>;
   readonly closed: boolean;
@@ -100,7 +93,6 @@ export function createSyncTestHost<TSession = undefined>(options: {
       close: new Set<(event?: unknown) => void>(),
     };
     const socket = {};
-    const handling: Promise<unknown>[] = [];
     const rewrites: Array<{
       matches: (message: SessionOutboundMessage) => boolean;
       rewrite: Rewrite;
@@ -151,10 +143,8 @@ export function createSyncTestHost<TSession = undefined>(options: {
       }
       const route = routes.get(message.type);
       if (!route) return;
-      handling.push(
-        delivery.request(socket, message, () =>
-          route.handle({ request: message, session, delivery, socket, respond: deliver }),
-        ),
+      void delivery.request(socket, message, () =>
+        route.handle({ request: message, session, delivery, socket, respond: deliver }),
       );
     };
 
@@ -206,10 +196,6 @@ export function createSyncTestHost<TSession = undefined>(options: {
       rewriteNext(matches: (message: SessionOutboundMessage) => boolean, rewrite: Rewrite) {
         rewrites.push({ matches, rewrite });
       },
-      handled: async () => {
-        await Promise.all(handling);
-      },
-      revalidate: () => delivery.releaseDisallowed(),
       drop: () => end(true),
       get closed() {
         return closed;

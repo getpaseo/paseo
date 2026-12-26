@@ -2101,7 +2101,6 @@ export class DaemonClientCore {
             message: message as unknown as SessionInboundMessage,
             responseType: responseType as CorrelatedResponseType,
           }) as unknown as Promise<SyncResponse>,
-        isRefusal: (error) => this.isSyncRefusal(error),
         observe: (request) => this.observeSync(request),
       },
       persistence: config.syncPersistence,
@@ -5162,15 +5161,18 @@ export class DaemonClientCore {
     return this.sync(AgentQueueCollection, { agentId });
   }
 
-  private isSyncRefusal(error: Error): boolean {
-    // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26. An older host marks
-    // no refusal, so every error it answers a sync request with counts as one.
-    if (this.lastServerInfoMessage?.features?.syncErrorCodes !== true) {
-      return error instanceof SyncRpcError;
-    }
-    if (error instanceof SyncRpcError) return error.code !== undefined;
+  /** The refusal a current host would name, when that is what the answer to a subscribe means. */
+  private syncAnswerError(error: unknown): unknown {
     // The host's permission gate answers before the sync handler runs.
-    return error instanceof DaemonRpcError && error.code === "access_denied";
+    if (error instanceof DaemonRpcError && error.code === "access_denied") {
+      return new SyncRpcError(error.message, "forbidden", { cause: error });
+    }
+    // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26. An older host marks
+    // no refusal, so any error it answers with has to count as one.
+    if (error instanceof SyncRpcError && this.hostFeatures()?.syncErrorCodes !== true) {
+      return new SyncRpcError(error.message, "not_found", { cause: error });
+    }
+    return error;
   }
 
   // A failed subscription request that is not a host answer means the connection is unusable.
@@ -5188,7 +5190,7 @@ export class DaemonClientCore {
             !(error instanceof DaemonRpcError) &&
             !(error instanceof SyncRpcError) &&
             this.isConnected;
-          throw error;
+          throw this.syncAnswerError(error);
         }
       },
       undefined,

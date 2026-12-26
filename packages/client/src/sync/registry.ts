@@ -1,7 +1,7 @@
+import { isSyncErrorCode, type SyncErrorCode } from "@getpaseo/protocol/sync/descriptor";
 import type {
   SyncCollectionDescriptor,
   SyncCursor,
-  SyncErrorCode,
   SyncDescriptor,
   SyncPageRequest,
   SyncResponseMeta,
@@ -11,7 +11,6 @@ import type {
 } from "@getpaseo/protocol/sync/descriptor";
 import type { OwnedSubscription } from "../connection/owned.js";
 import { type CollectionState, createCollectionReducer } from "./collection-reducer.js";
-import { orderPersistence } from "./ordered-persistence.js";
 import type { SyncReducer } from "./reducer.js";
 
 export type SyncStatus = "loading" | "stale" | "ready" | "retrying" | "error";
@@ -19,13 +18,14 @@ export type SyncStatus = "loading" | "stale" | "ready" | "retrying" | "error";
 export interface SyncSnapshot<TState> {
   /**
    * `loading`: no data yet. `stale`: data from a cache or an interrupted connection. `ready`:
-   * current. `retrying`: a retry is scheduled or in flight. `error`: the last attempt failed and
-   * left no data; the host refusing the partition also discards what was cached.
+   * current. `retrying`: the last attempt failed and another is scheduled or in flight; `data` is
+   * what was there before. `error`: the host refused the partition, so nothing is retried or kept.
    */
   readonly status: SyncStatus;
   readonly data: TState | null;
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
+  /** The last failure, until the host next answers. */
   readonly error: Error | null;
   /** Keys of active optimistic overlays on this partition. */
   readonly pending: ReadonlySet<string>;
@@ -121,8 +121,6 @@ export interface SyncHost {
     responseType: string,
     options?: SyncRequestOptions,
   ): Promise<SyncResponse>;
-  /** Whether a failed request says the partition is gone or off limits, so retrying is pointless. */
-  isRefusal(error: Error): boolean;
   observe<T extends { subscriptionId: string }>(
     request: (accept: (value: T) => void) => Promise<T>,
   ): OwnedSubscription<T>;
@@ -135,13 +133,14 @@ export interface SyncedStoreRegistryOptions {
   backoff?: Partial<SyncBackoff>;
 }
 
-/** The host answered with an error. `code` is set when it refuses the partition. */
+/** The host answered with an error. With a `code` it refuses the partition; without, retry. */
 export class SyncRpcError extends Error {
   constructor(
     message: string,
     public readonly code?: SyncErrorCode,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "SyncRpcError";
   }
 }
@@ -149,7 +148,7 @@ export class SyncRpcError extends Error {
 /** The reducer could not apply the host's changes to the view held. Only a new snapshot can. */
 class UnfoldableViewError extends Error {
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause));
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "UnfoldableViewError";
   }
 }
@@ -191,6 +190,8 @@ interface Entry extends Partition {
   listeners: Set<() => void>;
   snapshot: SyncSnapshot<unknown>;
   view: SyncView | null;
+  /** The view started from a saved copy, and no bad fold has discarded it since. */
+  hydrated: boolean;
   sub: OwnedSubscription<SubscribedResponse> | null;
   unobserve: (() => void) | null;
   /**
@@ -299,9 +300,7 @@ export class SyncedStoreRegistry {
 
   constructor(options: SyncedStoreRegistryOptions) {
     this.host = options.host;
-    this.persistence = orderPersistence(
-      options.persistence ?? createMemorySyncPersistence(DEFAULT_CACHE_ENTRIES),
-    );
+    this.persistence = options.persistence ?? createMemorySyncPersistence(DEFAULT_CACHE_ENTRIES);
     this.backoff = { ...DEFAULT_BACKOFF, ...options.backoff };
   }
 
@@ -393,7 +392,7 @@ export class SyncedStoreRegistry {
       entry.backoffMs = this.backoff.initialMs;
       if (entry.sub) continue;
       this.clearRetry(entry);
-      this.setSnapshot(entry, { status: "retrying", error: null });
+      this.setSnapshot(entry, { status: "retrying" });
       this.start(entry);
     }
   }
@@ -447,6 +446,7 @@ export class SyncedStoreRegistry {
       listeners: new Set(),
       snapshot,
       view: null,
+      hydrated: false,
       sub: null,
       unobserve: null,
       pending: null,
@@ -479,6 +479,7 @@ export class SyncedStoreRegistry {
   private hydrate(entry: Entry, persisted: PersistedSyncState<unknown> | null): void {
     if (!persisted) return;
     entry.view = { ...persisted };
+    entry.hydrated = true;
     this.reproject(entry, { status: "stale", hasOlder: persisted.hasOlder });
   }
 
@@ -502,13 +503,11 @@ export class SyncedStoreRegistry {
         if (entry.sub === sub) this.receiveResponse(entry, payload, subscribeRequestSeq);
       },
       update: (message) => {
-        if (entry.sub !== sub) return;
-        if (message.type === entry.resource.updateType) {
+        if (entry.sub !== sub || message.type !== entry.resource.updateType) return;
+        try {
           this.receiveFrame(entry, message.payload as SyncUpdatePayload<unknown>);
-        } else if (message.type === entry.resource.responseType) {
-          // A response after the first one is the host ending the subscription.
-          const { error, errorCode } = message.payload as SyncResponse;
-          if (error) this.fail(entry, new SyncRpcError(error, errorCode));
+        } catch (error) {
+          if (entry.sub === sub) this.fail(entry, error);
         }
       },
       error: (error) => {
@@ -549,23 +548,20 @@ export class SyncedStoreRegistry {
     entry: Entry,
     frame: SyncUpdatePayload<unknown>,
     commitInSync = true,
-  ): "applied" | "obsolete" | "blocked" | "failed" {
+  ): "applied" | "obsolete" | "blocked" {
     const view = entry.view;
     if (!view) return "blocked";
     const { cursor } = view;
     if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return "obsolete";
     if (frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq) return "blocked";
     if (!commitInSync) return "blocked";
-    let state: unknown;
-    try {
-      state = entry.reducer.applyLive(view.state, frame.event, frame);
-    } catch (error) {
-      this.fail(entry, new UnfoldableViewError(error));
-      return "failed";
-    }
     this.commit(
       entry,
-      { ...view, cursor: { epoch: cursor.epoch, afterSeq: frame.seq }, state },
+      {
+        ...view,
+        cursor: { epoch: cursor.epoch, afterSeq: frame.seq },
+        state: foldOnto(() => entry.reducer.applyLive(view.state, frame.event, frame)),
+      },
       {},
     );
     return "applied";
@@ -585,7 +581,7 @@ export class SyncedStoreRegistry {
     // view under it, so it is held instead. `commitInSync` carries that decision into
     // the single applyFrame call; an obsolete frame is still consumed without a hold.
     const result = this.applyFrame(entry, frame, entry.catchUpInFlight === null);
-    if (result !== "blocked") return;
+    if (result === "obsolete" || result === "applied") return;
     if (this.admitToHold(entry, frame) === "held") this.triggerCatchUp(entry, "queued-frame");
   }
 
@@ -711,8 +707,7 @@ export class SyncedStoreRegistry {
       if (generation !== entry.generation) return false;
       const frame = queue.peekHead();
       if (!frame) break;
-      const outcome = this.applyFrame(entry, frame);
-      if (outcome === "blocked" || outcome === "failed") break;
+      if (this.applyFrame(entry, frame) === "blocked") break;
       queue.consumeHead();
     }
     return true;
@@ -781,66 +776,26 @@ export class SyncedStoreRegistry {
     }
   }
 
+  /** One request apart from any subscription: it leaves the cache and other callers as they were. */
   private async readPartition(
     partition: Partition,
     options?: SyncRequestOptions,
   ): Promise<unknown> {
     const active = this.entries.get(partition.key);
     if (active?.snapshot.status === "ready" && active.view) return active.view.state;
-    const saved = (await this.persistence.load(partition.key)) ?? null;
-    let view: SyncView;
-    try {
-      view = await this.readDiscardingUnfoldable(partition, saved, options);
-    } catch (error) {
-      if (this.host.isRefusal(error as Error)) await this.discardRefused(partition.key, error);
-      throw error;
-    }
-    await this.persistence.save(partition.key, view);
-    return view.state;
-  }
-
-  /** What the host refuses is not ours to show again, from the cache or to a waiting subscriber. */
-  private async discardRefused(key: string, refusal: unknown): Promise<void> {
-    const entry = this.entries.get(key);
-    // A subscription that has become current since the read was sent has the newer answer.
-    if (entry?.snapshot.status === "ready") return;
-    if (entry) this.fail(entry, refusal);
-    // Behind the delete `fail` asked for, so the read rejects once the saved copy is gone.
-    await this.persistence.delete(key);
-  }
-
-  private async readDiscardingUnfoldable(
-    partition: Partition,
-    saved: SyncView | null,
-    options?: SyncRequestOptions,
-  ): Promise<SyncView> {
-    try {
-      return await this.readFrom(partition, saved, options);
-    } catch (error) {
-      if (!(error instanceof UnfoldableViewError)) throw error;
-      await this.persistence.delete(partition.key);
-      return this.readFrom(partition, null, options);
-    }
-  }
-
-  /** Requests until the host has nothing newer than `base`. */
-  private async readFrom(
-    partition: Partition,
-    base: SyncView | null,
-    options?: SyncRequestOptions,
-  ): Promise<SyncView> {
-    let view = base;
-    for (;;) {
-      const payload = await this.request(partition, view, {}, options);
+    let view: SyncView | null = null;
+    let payload: SyncResponse;
+    do {
+      payload = await this.request(partition, view, {}, options);
       view = fold(partition, view, payload);
-      if (!payload.sync?.hasNewer) return view;
-    }
+    } while (payload.sync?.hasNewer);
+    return view.state;
   }
 
   private retry(entry: Entry): void {
     if (entry.sub) return;
     this.clearRetry(entry);
-    this.setSnapshot(entry, { status: "retrying", error: null });
+    this.setSnapshot(entry, { status: "retrying" });
     this.start(entry);
   }
 
@@ -854,24 +809,33 @@ export class SyncedStoreRegistry {
     entry.generation += 1;
     void sub?.release().catch(() => undefined);
     const failure = error instanceof Error ? error : new Error(String(error));
-    const refused = this.host.isRefusal(failure);
-    // A refused partition is no longer ours to show. A view that cannot take the host's changes
-    // would fail the same way on every retry.
-    if (refused || failure instanceof UnfoldableViewError) {
-      entry.view = null;
-      void Promise.resolve(this.persistence.delete(entry.key)).catch(() => undefined);
+    if (error instanceof SyncRpcError && error.code) {
+      // The host refused this partition; whatever was cached no longer describes it.
+      this.discardView(entry);
+      this.dropCommitted(entry.key);
+      this.reproject(entry, { status: "error", error: failure, loadingOlder: false });
+      return;
     }
-    if (refused) this.dropCommitted(entry.key);
-    const status = entry.view ? "retrying" : "error";
-    this.reproject(entry, { status, error: failure, loadingOlder: false });
+    let delay = entry.backoffMs;
+    if (error instanceof UnfoldableViewError) {
+      this.discardView(entry);
+      // A saved copy can be from another version, so ask for a snapshot at once. A view the host
+      // itself sent would only fail again, so that one waits like any other failure.
+      if (entry.hydrated) delay = 0;
+      entry.hydrated = false;
+    }
+    this.reproject(entry, { status: "retrying", error: failure, loadingOlder: false });
     this.clearRetry(entry);
-    if (refused) return;
-    const delay = entry.backoffMs;
-    entry.backoffMs = Math.min(entry.backoffMs * 2, this.backoff.maxMs);
+    if (delay > 0) entry.backoffMs = Math.min(delay * 2, this.backoff.maxMs);
     entry.retryTimer = setTimeout(() => {
       entry.retryTimer = null;
       this.retry(entry);
     }, delay);
+  }
+
+  private discardView(entry: Entry): void {
+    entry.view = null;
+    void Promise.resolve(this.persistence.delete(entry.key)).catch(() => undefined);
   }
 
   private teardown(entry: Entry): void {
@@ -911,7 +875,10 @@ export class SyncedStoreRegistry {
     return this.host
       .request(message, partition.resource.responseType, requestOptions)
       .then((payload) => {
-        if (payload.error) throw new SyncRpcError(payload.error, payload.errorCode);
+        if (payload.error) {
+          const { errorCode } = payload;
+          throw new SyncRpcError(payload.error, isSyncErrorCode(errorCode) ? errorCode : undefined);
+        }
         return payload;
       });
   }
@@ -1112,12 +1079,14 @@ function fold(partition: Partition, view: SyncView | null, payload: SyncResponse
   if (!view || payload.delta === undefined) {
     throw new Error(`Unexpected changes in ${partition.resource.responseType}`);
   }
+  const { delta } = payload;
+  const state = foldOnto(() => partition.reducer.applyDelta(view.state, delta, meta));
+  return { ...view, cursor, state };
+}
+
+function foldOnto(apply: () => unknown): unknown {
   try {
-    return {
-      ...view,
-      cursor,
-      state: partition.reducer.applyDelta(view.state, payload.delta, meta),
-    };
+    return apply();
   } catch (error) {
     throw new UnfoldableViewError(error);
   }

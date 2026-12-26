@@ -77,12 +77,7 @@ import {
   toQueuedAgentMessagePayload,
   type AgentQueueBackend,
 } from "./session/agent-queue-source.js";
-import {
-  handleSyncRequest,
-  type HandleSyncRequestOptions,
-  SyncRefusedError,
-} from "./sync/index.js";
-import type { SyncRequest } from "@getpaseo/protocol/sync/descriptor";
+import { handleSyncRequest, SyncRefusedError } from "./sync/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -3355,9 +3350,12 @@ export class Session {
     }
     // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
     void this.delivery
-      .releaseDisallowed()
+      .releaseDisallowed({
+        family: "plugin-rpc",
+        onRevoke: (owner) => this.emitRevokedSubscription(owner),
+      })
       .catch((error) =>
-        this.sessionLogger.error({ err: error }, "Failed to release revoked subscriptions"),
+        this.sessionLogger.error({ err: error }, "Failed to release revoked plugin subscriptions"),
       );
   }
 
@@ -3374,7 +3372,25 @@ export class Session {
     if (this.authorization.hasScope()) {
       await this.scopeResolver.refresh();
     }
-    await this.delivery.releaseDisallowed();
+    await this.delivery.releaseDisallowed({
+      onRevoke: (owner) => this.emitRevokedSubscription(owner),
+    });
+  }
+
+  private emitRevokedSubscription(owner: {
+    family: string;
+    responseId: string;
+    emitTerminal: (message: Extract<SessionOutboundMessage, { type: "plugin.rpc.closed" }>) => void;
+  }): void {
+    if (owner.family === "plugin-rpc") {
+      owner.emitTerminal({
+        type: "plugin.rpc.closed",
+        payload: {
+          subscriptionId: owner.responseId,
+          error: "Session is no longer authorized for this plugin subscription",
+        },
+      });
+    }
   }
 
   public getScope(): SessionScope | undefined {
@@ -4010,16 +4026,7 @@ export class Session {
       undefined,
       () => subscription.release(),
       undefined,
-      {
-        allow,
-        revoked: (subscriptionId) => ({
-          type: "plugin.rpc.closed",
-          payload: {
-            subscriptionId,
-            error: "Session is no longer authorized for this plugin subscription",
-          },
-        }),
-      },
+      { allow },
     );
     try {
       await subscription.ready;
@@ -11334,45 +11341,23 @@ export class Session {
     });
   }
 
-  /**
-   * Serves a synced resource to this session. A live subscription lasts while the session may
-   * send its request and, for a scoped session, while `inScope` holds.
-   */
-  private serveSync<TArgs, TSnapshot, TDelta, TLive, TPage>(
-    msg: SessionInboundMessage & SyncRequest<TArgs, TPage>,
-    source: object | undefined,
-    {
-      inScope,
-      ...options
-    }: Pick<
-      HandleSyncRequestOptions<TArgs, TSnapshot, TDelta, TLive, TPage>,
-      "resource" | "backend" | "authorize" | "projectResponse" | "projectLive"
-    > & { inScope?: (args: TArgs) => boolean },
-  ): Promise<void> {
-    return handleSyncRequest({
-      ...options,
-      delivery: this.delivery,
-      emitForSource: (message, target) => this.emitForSource(message, target),
-      request: msg,
-      sourceSocket: source,
-      allow: (args) =>
-        this.authorization.allowsInbound(msg) &&
-        (!inScope || !this.authorization.hasScope() || inScope(args)),
-    });
-  }
-
   private handleAgentQueueSyncRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.queue.sync.request" }>,
     source?: object,
   ): Promise<void> {
-    return this.serveSync(msg, source, {
+    return handleSyncRequest({
       resource: AgentQueueCollection,
       backend: this.agentQueue,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request: msg,
+      sourceSocket: source,
       authorize: async ({ agentId }) => {
         const target = await this.resolveVisibleAgent(agentId);
         if ("error" in target) throw new SyncRefusedError("not_found", target.error);
       },
-      inScope: ({ agentId }) => this.scopeResolver.allowsAgentIdSync(agentId),
+      allow: ({ agentId }) =>
+        !this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(agentId),
     });
   }
 
@@ -11400,12 +11385,16 @@ export class Session {
         (entry) => !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(entry.id),
       ),
     });
-    return this.serveSync(msg, source, {
+    return handleSyncRequest({
       resource: ArchivedWorkspaceHead,
       // A client that cannot show a projectless workspace reads a head that never holds one.
       backend: showsProjectless
         ? this.archiveHeads.workspaces
         : this.archiveHeads.workspacesWithProject,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request: msg,
+      sourceSocket: source,
       authorize: () => {},
       projectResponse: (result) => {
         if (!this.authorization.hasScope()) return result;
@@ -11439,15 +11428,20 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.archive.sync.request" }>,
     source?: object,
   ): Promise<void> {
-    return this.serveSync(msg, source, {
+    return handleSyncRequest({
       resource: ArchivedAgentHead,
       backend: this.archiveHeads.agents,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request: msg,
+      sourceSocket: source,
       authorize: async ({ workspaceId }) => {
         if (!(await this.workspaceRegistry.get(workspaceId))) {
           throw new SyncRefusedError("not_found", "Workspace not found");
         }
       },
-      inScope: ({ workspaceId }) => this.scopeResolver.allowsWorkspaceId(workspaceId),
+      allow: ({ workspaceId }) =>
+        !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(workspaceId),
     });
   }
 

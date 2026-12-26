@@ -9,11 +9,7 @@ import type {
   SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type {
-  OwnedSubscription,
-  RevocationNotice,
-  SessionDelivery,
-} from "../session/owned-subscriptions/index.js";
+import type { OwnedSubscription, SessionDelivery } from "../session/owned-subscriptions/index.js";
 
 /** `authorize` throws this to refuse a partition. A client retries any other failure. */
 export class SyncRefusedError extends Error {
@@ -60,10 +56,7 @@ export interface HandleSyncRequestOptions<TArgs, TSnapshot, TDelta, TLive, TPage
    * Throw `SyncRefusedError` for a refusal, so the client discards what it cached.
    */
   authorize: (args: TArgs) => void | Promise<void>;
-  /**
-   * Live authorization predicate checked for delivery and subscription revocation. A revoked
-   * subscription ends with a `forbidden` response.
-   */
+  /** Live authorization predicate checked for delivery and subscription revocation. */
   allow?: (args: TArgs) => boolean;
   /** Hides what this session may not see from a read result. Sequences stay unchanged. */
   projectResponse?: (
@@ -90,7 +83,6 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
       options.sourceSocket,
     );
   };
-  const allow = options.allow;
   let owner: OwnedSubscription | undefined;
 
   try {
@@ -108,17 +100,7 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
       request.subscribe.subscriptionId,
       () => detach?.(),
       `${resource.prefix}:${resource.key(request.args)}`,
-      allow && {
-        allow: () => allow(request.args),
-        // The request's own ID settles it when it is still waiting on the read.
-        revoked: (subscriptionId) =>
-          outbound(resource.responseType, {
-            requestId: request.requestId,
-            subscriptionId,
-            error: "Session is no longer authorized for this subscription",
-            errorCode: "forbidden",
-          }) as RevocationNotice,
-      },
+      options.allow ? { allow: () => options.allow!(request.args) } : undefined,
     );
     const relay = createLiveRelay(owner, resource.updateType, options.projectLive);
     detach = backend.subscribe(request.args, relay.receive);

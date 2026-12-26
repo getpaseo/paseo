@@ -85,7 +85,8 @@ function buildSyncSchemas<
         snapshot: snapshot.optional(),
         delta: delta.optional(),
         error: z.string().nullable(),
-        errorCode: z.enum(["not_found", "forbidden"]).optional(),
+        // Open, so a code added later does not make an older client reject the response.
+        errorCode: z.string().optional(),
       }),
     }),
     update: z.object({

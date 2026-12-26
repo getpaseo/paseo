@@ -416,58 +416,6 @@ describe("handleSyncRequest", () => {
     });
   });
 
-  test("tells a subscriber it lost access when the subscription is revoked", async () => {
-    const counter = createGatedCounter();
-    counter.release();
-    let allowed = true;
-    const { host, connect } = hostWith<undefined>([
-      syncRoute({ resource: Counter, backend: counter.backend, allow: () => allowed }),
-    ]);
-    const wire = await connect(undefined);
-    const { subscriptionId } = await wire.request("test.counter.sync.request", {
-      args: { id: "x" },
-      subscribe: {},
-    });
-
-    allowed = false;
-    await host.connections[0]!.revalidate();
-
-    await expect
-      .poll(() => wire.messages.at(-1)?.payload)
-      .toEqual({
-        requestId: "req-1",
-        subscriptionId,
-        error: expect.any(String),
-        errorCode: "forbidden",
-      });
-    expect(counter.subscribers).toBe(0);
-  });
-
-  test("answers a request whose subscription is revoked during the read as forbidden", async () => {
-    const counter = createGatedCounter();
-    let allowed = true;
-    const { host, connect } = hostWith<undefined>([
-      syncRoute({ resource: Counter, backend: counter.backend, allow: () => allowed }),
-    ]);
-    const wire = await connect(undefined);
-    const pending = wire.request("test.counter.sync.request", {
-      args: { id: "x" },
-      subscribe: {},
-    });
-    await expect.poll(() => counter.reads).toBe(1);
-
-    allowed = false;
-    await host.connections[0]!.revalidate();
-    counter.release();
-
-    await expect(pending).resolves.toMatchObject({ errorCode: "forbidden" });
-    const connection = host.connections[0]!;
-    await connection.handled();
-    expect(
-      connection.sent.filter((m) => String(m.type) === "test.counter.sync.response"),
-    ).toHaveLength(1);
-  });
-
   test("holds live frames during the read and relays only those after the response", async () => {
     const counter = createGatedCounter();
     const { connect } = hostWith<undefined>([

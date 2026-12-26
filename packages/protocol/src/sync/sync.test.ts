@@ -135,6 +135,8 @@ describe("sync schemas", () => {
       payload: { requestId: "r4", error: "Agent not found", errorCode: "not_found" },
     };
     expect(TimelineSchemas.response.parse(refusal)).toEqual(refusal);
+    const laterCode = { ...refusal, payload: { ...refusal.payload, errorCode: "added_later" } };
+    expect(TimelineSchemas.response.parse(laterCode)).toEqual(laterCode);
     expect(
       TimelineSchemas.response.safeParse({
         ...changes,

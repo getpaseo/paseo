@@ -182,7 +182,7 @@ describe("agent queue through useSyncCollection", () => {
     daemon.failNextSync("queue unavailable");
     const queue = renderQueue();
     await flush();
-    expect(queue.result.current.status).toBe("error");
+    expect(queue.result.current.status).toBe("retrying");
     expect(queue.result.current.error?.message).toBe("queue unavailable");
 
     act(() => queue.result.current.retry());

@@ -636,18 +636,9 @@ export function requiredPermissionForInbound(operation: InboundOperation): Permi
   return INBOUND_PERMISSION[operation];
 }
 
-/** Must reach a session whose permission was just withdrawn, so it may carry no state. */
-function isStatelessSyncRefusal(message: SessionOutboundMessage): boolean {
-  if (!message.type.endsWith(".sync.response") || !("payload" in message)) return false;
-  const { payload } = message;
-  if (!("errorCode" in payload) || payload.errorCode !== "forbidden") return false;
-  return !["sync", "snapshot", "delta"].some((field) => field in payload);
-}
-
 export function requiredPermissionForOutbound(
   message: SessionOutboundMessage,
 ): PermissionRequirement {
-  if (isStatelessSyncRefusal(message)) return null;
   // The legacy status envelope carries both agent RPC results and daemon configuration.
   if (
     message.type === "status" &&

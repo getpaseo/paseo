@@ -14,7 +14,6 @@ import {
   type ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
-import { ArchivedWorkspaceHead } from "@getpaseo/protocol/sync/resources";
 import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildDeviceAuthTranscript } from "./access/index.js";
@@ -1110,42 +1109,6 @@ describe("daemon accounts & admission integration", () => {
       await expect(outsider.listPlugins()).rejects.toMatchObject({ code: "access_denied" });
     } finally {
       await Promise.all(clients.map((client) => client.close()));
-    }
-  });
-
-  test("taking workspace.read from an account ends its synced partitions as forbidden", async () => {
-    const version = resolveDaemonVersion(import.meta.url);
-    const daemon = await bootDaemon({ daemonVersion: version });
-    const owner = makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner");
-    let collaborator: DaemonClient | null = null;
-    try {
-      await owner.connect();
-      const { token } = await owner.createAccessInvitation({
-        targetKind: "new_account",
-        targetLabel: "Collaborator",
-        targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
-      });
-      collaborator = makeTestDaemonClient(`ws://127.0.0.1:${daemon.port}/ws`, version, "sync", {
-        deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
-        invite: token,
-      });
-      await collaborator.connect();
-      const archive = collaborator.sync(ArchivedWorkspaceHead, {});
-      archive.subscribe(() => {});
-      await expect.poll(() => archive.getSnapshot().status, { timeout: 10_000 }).toBe("ready");
-
-      const { currentAccount } = await collaborator.getAccessStatus();
-      await owner.updateAccessAccount({
-        accountId: currentAccount.id,
-        permissions: ["daemon.read"],
-      });
-
-      await expect
-        .poll(() => archive.getSnapshot(), { timeout: 10_000 })
-        .toMatchObject({ status: "error", data: null, error: { code: "forbidden" } });
-    } finally {
-      await collaborator?.close();
-      await owner.close();
     }
   });
 

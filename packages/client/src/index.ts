@@ -1799,8 +1799,8 @@ function createAgentHandleFactory(
           let lastReportedError: Error | null = null;
           const deliver = () => {
             const snapshot = store.getSnapshot();
-            if (snapshot.status === "error") {
-              if (snapshot.error && snapshot.error !== lastReportedError) {
+            if (snapshot.error) {
+              if (snapshot.error !== lastReportedError) {
                 lastReportedError = snapshot.error;
                 if (options?.onError) options.onError(snapshot.error);
                 else console.error("Agent queue subscription failed", snapshot.error);
