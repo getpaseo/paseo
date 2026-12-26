@@ -220,6 +220,24 @@ class FakeTerminalWorker extends EventEmitter {
   emitWorkerMessage(message: TerminalWorkerToParentMessage): void {
     this.emit("message", message);
   }
+
+  /** Answers the latest create the way a worker that started the terminal does. */
+  completeCreate() {
+    const request = this.sentMessages.findLast((message) => message.type === "createTerminal");
+    if (!request) throw new Error("createTerminal request not sent");
+    const { id, cwd, workspaceId } = request.options;
+    if (!id || !workspaceId) throw new Error("createTerminal request has no id or workspace");
+    const terminal = { id, name: "Shell", cwd, workspaceId, activity: null };
+    const state = createTerminalState();
+    this.emitWorkerMessage({ type: "terminalCreated", terminal, state });
+    this.emitWorkerMessage({
+      type: "response",
+      requestId: request.requestId,
+      ok: true,
+      result: { terminal, state },
+    });
+    return request;
+  }
 }
 
 let manager: DaemonTerminalManager | null = null;
@@ -1531,29 +1549,10 @@ it("does not resurrect a terminal that exited before its create response was han
     cwd: "/workspace",
     workspaceId: "ws-test",
   });
-  const request = worker.sentMessages.find((message) => message.type === "createTerminal");
-  if (!request) {
-    throw new Error("createTerminal request not sent");
-  }
-
+  const exitInfo = { exitCode: 0, signal: null, lastOutputLines: [] };
   // The worker delivers all three messages in one tick, so the awaiting
   // createTerminal continuation resumes only after the exit was processed.
-  const terminal = {
-    id: "terminal-a",
-    name: "Shell",
-    cwd: "/workspace",
-    workspaceId: "ws-test",
-    activity: null,
-  };
-  const state = createTerminalState();
-  const exitInfo = { exitCode: 0, signal: null, lastOutputLines: [] };
-  worker.emitWorkerMessage({ type: "terminalCreated", terminal, state });
-  worker.emitWorkerMessage({
-    type: "response",
-    requestId: request.requestId,
-    ok: true,
-    result: { terminal, state },
-  });
+  worker.completeCreate();
   worker.emitWorkerMessage({ type: "terminalExit", terminalId: "terminal-a", info: exitInfo });
 
   const session = await created;
@@ -1579,27 +1578,8 @@ it("replays the exit to a listener attached after a create that lost the race", 
     cwd: "/workspace",
     workspaceId: "ws-test",
   });
-  const request = worker.sentMessages.find((message) => message.type === "createTerminal");
-  if (!request) {
-    throw new Error("createTerminal request not sent");
-  }
-
-  const terminal = {
-    id: "terminal-a",
-    name: "Shell",
-    cwd: "/workspace",
-    workspaceId: "ws-test",
-    activity: null,
-  };
-  const state = createTerminalState();
   const exitInfo = { exitCode: 0, signal: null, lastOutputLines: [] };
-  worker.emitWorkerMessage({ type: "terminalCreated", terminal, state });
-  worker.emitWorkerMessage({
-    type: "response",
-    requestId: request.requestId,
-    ok: true,
-    result: { terminal, state },
-  });
+  worker.completeCreate();
   worker.emitWorkerMessage({ type: "terminalExit", terminalId: "terminal-a", info: exitInfo });
 
   const session = await created;
@@ -1660,23 +1640,7 @@ it("refuses a create for an id in use without asking the worker", async () => {
   await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
 
   expect(worker.sentMessages).toHaveLength(1);
-  const request = worker.sentMessages.find((message) => message.type === "createTerminal");
-  if (!request) throw new Error("createTerminal request not sent");
-  const terminal = {
-    id: "terminal-a",
-    name: "Shell",
-    cwd: "/workspace",
-    workspaceId: "ws-test",
-    activity: null,
-  };
-  const state = createTerminalState();
-  worker.emitWorkerMessage({ type: "terminalCreated", terminal, state });
-  worker.emitWorkerMessage({
-    type: "response",
-    requestId: request.requestId,
-    ok: true,
-    result: { terminal, state },
-  });
+  const request = worker.completeCreate();
   const session = await created;
 
   await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
@@ -1686,6 +1650,41 @@ it("refuses a create for an id in use without asking the worker", async () => {
   expect(
     manager.validateTerminalActivityToken("terminal-a", request.options.activityToken ?? ""),
   ).toBe("valid");
+});
+
+it("keeps the id of a timed-out create until the worker answers for it", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ requestTimeoutMs: 20, worker });
+  const options = { id: "terminal-a", cwd: "/workspace", workspaceId: "ws-test" };
+  await expect(manager.createTerminal(options)).rejects.toThrow("request timed out");
+
+  await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
+  expect(worker.sentMessages).toHaveLength(1);
+
+  const request = worker.completeCreate();
+
+  expect(manager.getTerminal("terminal-a")).toBeDefined();
+  expect(
+    manager.validateTerminalActivityToken("terminal-a", request.options.activityToken ?? ""),
+  ).toBe("valid");
+});
+
+it("frees the id of a timed-out create once the worker reports that it failed", async () => {
+  const worker = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({ requestTimeoutMs: 20, worker });
+  const options = { id: "terminal-a", cwd: "/workspace", workspaceId: "ws-test" };
+  await expect(manager.createTerminal(options)).rejects.toThrow("request timed out");
+  worker.emitWorkerMessage({
+    type: "response",
+    requestId: worker.sentMessages[0]!.requestId,
+    ok: false,
+    error: "command not found",
+  });
+
+  const retried = manager.createTerminal(options);
+  worker.completeCreate();
+
+  await expect(retried).resolves.toMatchObject({ id: "terminal-a" });
 });
 
 it("refuses an id that a draining worker's terminal holds", async () => {
