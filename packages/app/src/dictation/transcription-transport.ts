@@ -29,6 +29,7 @@ export type TransportState =
 
 export type DictationTransportStreamEvent =
   | { type: "ack"; dictationId: string; ackSeq: number }
+  | { type: "partial"; dictationId: string; text: string }
   | { type: "error"; dictationId: string; error: DictationStreamError };
 
 export interface DictationTransportClient {
@@ -129,6 +130,7 @@ export class DictationTranscriptionTransport {
 
   private state: TransportState = { kind: "idle" };
   private readonly listeners = new Set<(state: TransportState) => void>();
+  private readonly partialListeners = new Set<(text: string) => void>();
 
   private streamEpoch = 0;
   private activeDictationId: string | null = null;
@@ -137,6 +139,7 @@ export class DictationTranscriptionTransport {
   private highestProgressSeq = -1;
   private retryAttempt = 0;
   private finalizeRequested = false;
+  private latestPartialText = "";
 
   private cancelRetryTimer: (() => void) | null = null;
   private cancelFlushYield: (() => void) | null = null;
@@ -159,10 +162,21 @@ export class DictationTranscriptionTransport {
     return this.activeDictationId;
   }
 
+  getLatestPartialText(): string {
+    return this.latestPartialText;
+  }
+
   subscribe(listener: (state: TransportState) => void): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  subscribePartial(listener: (text: string) => void): () => void {
+    this.partialListeners.add(listener);
+    return () => {
+      this.partialListeners.delete(listener);
     };
   }
 
@@ -236,6 +250,35 @@ export class DictationTranscriptionTransport {
     void this.startStream();
   }
 
+  failCapture(reason: string, fallbackReader?: AudioBufferReader): boolean {
+    this.clearRetryTimer();
+    this.invalidateActiveStream({ cancelOnServer: true });
+
+    if (this.reader === null && fallbackReader !== undefined) {
+      this.reader = fallbackReader;
+      this.unsubscribeReader = fallbackReader.subscribe(() => this.handleReaderUpdate());
+    }
+
+    if (this.reader === null || this.reader.getChunkCount() === 0) {
+      this.detachReader();
+      this.retryAttempt = 0;
+      this.highestProgressSeq = -1;
+      this.finalizeRequested = false;
+      this.setState({ kind: "idle" });
+      return false;
+    }
+
+    const trimmed = reason.trim();
+    this.finalizeRequested = true;
+    this.retryAttempt = 0;
+    this.setState({
+      kind: "failed",
+      reason: trimmed.length > 0 ? trimmed : FALLBACK_ERROR_REASON,
+      retryable: true,
+    });
+    return true;
+  }
+
   cancel(): void {
     this.clearRetryTimer();
     this.invalidateActiveStream({ cancelOnServer: true });
@@ -255,6 +298,7 @@ export class DictationTranscriptionTransport {
     this.detachClientSubscriptions();
     this.client = null;
     this.listeners.clear();
+    this.partialListeners.clear();
   }
 
   private detachClientSubscriptions(): void {
@@ -294,6 +338,7 @@ export class DictationTranscriptionTransport {
     this.activeDictationId = null;
     this.streamStarted = false;
     this.nextSeq = 0;
+    this.latestPartialText = "";
     this.flushingEpoch = null;
     this.flushPromise = null;
     if (this.cancelFlushYield !== null) {
@@ -367,6 +412,14 @@ export class DictationTranscriptionTransport {
       if (event.ackSeq >= 0 && event.ackSeq > this.highestProgressSeq) {
         this.highestProgressSeq = event.ackSeq;
         this.retryAttempt = 0;
+      }
+      return;
+    }
+
+    if (event.type === "partial") {
+      this.latestPartialText = event.text;
+      for (const listener of this.partialListeners) {
+        listener(event.text);
       }
       return;
     }
@@ -561,8 +614,9 @@ export class DictationTranscriptionTransport {
       return;
     }
 
+    const fallbackPartial = this.latestPartialText;
     this.invalidateActiveStream({ cancelOnServer: false });
-    const trimmed = result.text.trim();
+    const trimmed = result.text.trim() || fallbackPartial.trim();
     if (trimmed.length === 0) {
       this.setState({ kind: "empty", reason: "no-transcript" });
       return;

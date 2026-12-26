@@ -10,10 +10,10 @@ import {
 } from "react";
 import { View } from "react-native";
 import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
-import type { DragHandleProps } from "../../types";
 import {
   createWebPointerController,
   type PointerDragGroupProps,
+  type PointerDragHandleProps,
   type PointerDriverHostProps,
   type WebPointerController,
   type WebPointerSample,
@@ -202,18 +202,60 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   );
 }
 
-export function PointerDragHandle(props: DragHandleProps): ReactElement {
+const INTERACTIVE_DESCENDANT_SELECTOR =
+  "input, textarea, select, button, [contenteditable='true'], [contenteditable='']";
+
+export function isInteractiveHandleDescendant(
+  handleEl: Element,
+  target: EventTarget | null,
+): boolean {
+  if (!(target instanceof HTMLElement) || target === handleEl) return false;
+  if (target.isContentEditable) return true;
+  const interactive = target.closest(INTERACTIVE_DESCENDANT_SELECTOR);
+  return Boolean(interactive && interactive !== handleEl);
+}
+
+export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const ctrl = useContext(WebHandleContext);
   const ref = useRef<View>(null);
+  const keyboardRef = useRef(props.keyboard ?? null);
+  useLayoutEffect(() => {
+    keyboardRef.current = props.keyboard ?? null;
+  }, [props.keyboard]);
+
   useEffect(() => {
     const el = ref.current;
-    if (!ctrl || !isEl(el)) return undefined;
-    const onDown = (e: PointerEvent) => (
-      e.stopPropagation(), ctrl.onPointerDown(toSample(e), true)
-    );
+    if (!isEl(el)) return undefined;
+    const onDown = (e: PointerEvent) => {
+      if (!ctrl) return;
+      e.stopPropagation();
+      ctrl.onPointerDown(toSample(e), true);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const keyboard = keyboardRef.current;
+      if (!keyboard || isInteractiveHandleDescendant(el, e.target)) return;
+      const handled = keyboard.onKeyDown({
+        key: e.key,
+        preventDefault: () => e.preventDefault(),
+      });
+      if (handled) {
+        e.stopPropagation();
+      }
+    };
+    const onBlur = () => {
+      keyboardRef.current?.onBlur?.();
+    };
     el.addEventListener("pointerdown", onDown);
-    return () => el.removeEventListener("pointerdown", onDown);
+    el.addEventListener("keydown", onKeyDown);
+    el.addEventListener("blur", onBlur);
+    return () => {
+      el.removeEventListener("pointerdown", onDown);
+      el.removeEventListener("keydown", onKeyDown);
+      el.removeEventListener("blur", onBlur);
+    };
   }, [ctrl]);
+
+  const tabIndex = props.keyboard?.focusable ? 0 : undefined;
   return (
     <View
       ref={ref}
@@ -221,6 +263,7 @@ export function PointerDragHandle(props: DragHandleProps): ReactElement {
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       collapsable={false}
+      tabIndex={tabIndex}
       style={props.style}
       testID={props.testID}
     >

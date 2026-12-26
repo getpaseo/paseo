@@ -1,17 +1,14 @@
-import { Buffer } from "buffer";
-
 const WAV_HEADER_BYTES = 44;
 
 /**
- * Builds a mono PCM16 WAV file from the base64 PCM segments a dictation recorded, so a failed
- * recording can be saved and transcribed elsewhere.
+ * Builds a mono PCM16 WAV file from the PCM chunks a dictation recorded, so a failed recording
+ * can be saved and transcribed elsewhere. The chunks are copied, never changed.
  */
 export function buildDictationRecordingWav(
-  segments: readonly string[],
+  chunks: readonly Uint8Array[],
   sampleRate = 16000,
 ): Uint8Array {
-  const chunks = segments.map((segment) => Buffer.from(segment, "base64"));
-  const dataBytes = chunks.reduce((total, chunk) => total + chunk.length, 0);
+  const dataBytes = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
   const wav = new Uint8Array(WAV_HEADER_BYTES + dataBytes);
   const view = new DataView(wav.buffer);
   const writeAscii = (offset: number, text: string) => {
@@ -35,7 +32,7 @@ export function buildDictationRecordingWav(
   let offset = WAV_HEADER_BYTES;
   for (const chunk of chunks) {
     wav.set(chunk, offset);
-    offset += chunk.length;
+    offset += chunk.byteLength;
   }
   return wav;
 }

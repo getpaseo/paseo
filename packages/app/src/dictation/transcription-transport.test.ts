@@ -11,6 +11,7 @@ import {
   DictationTranscriptionTransport,
   LocalAudioRecording,
   createDaemonDictationTransportClient,
+  failDictationCapture,
   type DaemonDictationClientSource,
   type DictationTransportClient,
   type DictationTransportStreamEvent,
@@ -149,6 +150,12 @@ class FakeTransportClient implements DictationTransportClient {
   emitAck(dictationId: string, ackSeq: number): void {
     for (const listener of this.eventListeners) {
       listener({ type: "ack", dictationId, ackSeq });
+    }
+  }
+
+  emitPartial(dictationId: string, text: string): void {
+    for (const listener of this.eventListeners) {
+      listener({ type: "partial", dictationId, text });
     }
   }
 
@@ -302,6 +309,10 @@ describe("createDaemonDictationTransportClient", () => {
     for (const listener of rawListeners) {
       listener({ type: "dictation_stream_ack", payload: { dictationId: "d1", ackSeq: 2 } });
       listener({
+        type: "dictation_stream_partial",
+        payload: { dictationId: "d1", text: "partial words" },
+      });
+      listener({
         type: "dictation_stream_error",
         payload: {
           dictationId: "d1",
@@ -314,13 +325,14 @@ describe("createDaemonDictationTransportClient", () => {
     }
 
     expect(events[0]).toEqual({ type: "ack", dictationId: "d1", ackSeq: 2 });
-    expect(events[1]?.type).toBe("error");
-    if (events[1]?.type === "error") {
-      expect(events[1].error).toBeInstanceOf(DictationStreamError);
-      expect(events[1].error.message).toBe("Missing model");
-      expect(events[1].error.retryable).toBe(false);
-      expect(events[1].error.reasonCode).toBe("missing_model");
-      expect(events[1].error.missingModelIds).toEqual(["sherpa-en"]);
+    expect(events[1]).toEqual({ type: "partial", dictationId: "d1", text: "partial words" });
+    expect(events[2]?.type).toBe("error");
+    if (events[2]?.type === "error") {
+      expect(events[2].error).toBeInstanceOf(DictationStreamError);
+      expect(events[2].error.message).toBe("Missing model");
+      expect(events[2].error.retryable).toBe(false);
+      expect(events[2].error.reasonCode).toBe("missing_model");
+      expect(events[2].error.missingModelIds).toEqual(["sherpa-en"]);
     }
 
     const lost = new DaemonConnectionError("Socket closed", "DAEMON_CONNECTION_LOST");
@@ -815,5 +827,113 @@ describe("DictationTranscriptionTransport", () => {
     expect(harness.client.listenerCounts).toEqual({ connection: 1, events: 1 });
     harness.transport.dispose();
     expect(harness.client.listenerCounts).toEqual({ connection: 0, events: 0 });
+  });
+
+  it("keeps usable partial text on empty final response and isolates partials across stream generations", async () => {
+    const partialFallback = createHarness();
+    const partials: string[] = [];
+    partialFallback.transport.subscribePartial((text) => partials.push(text));
+    partialFallback.client.finishHandler = async (id) => ({ dictationId: id, text: "" });
+
+    partialFallback.startAndAttach([new Uint8Array([1, 2])]);
+    await partialFallback.waitForState((s) => s.kind === "streaming");
+    partialFallback.client.emitPartial("d1", " recognized words ");
+    expect(partials).toEqual([" recognized words "]);
+
+    partialFallback.confirm();
+    await partialFallback.waitForState((s) => s.kind === "completed");
+    expect(partialFallback.transport.getState()).toEqual({
+      kind: "completed",
+      text: "recognized words",
+    });
+
+    // Generation scoping: a partial from failed stream d1 must never leak into an empty stream d2.
+    const scoped = createHarness();
+    const scopedPartials: string[] = [];
+    scoped.transport.subscribePartial((text) => scopedPartials.push(text));
+    scoped.client.finishHandler = async (id) => ({ dictationId: id, text: "   " });
+
+    scoped.startAndAttach([new Uint8Array([3, 4]), new Uint8Array([5, 6])]);
+    await scoped.waitForState((s) => s.kind === "streaming");
+    scoped.client.emitPartial("d1", "stale partial from d1");
+    scoped.client.emitStreamError("d1", "Transient failure", true);
+    await scoped.waitForState((s) => s.kind === "retrying");
+
+    scoped.clock.advanceBy(1000);
+    await scoped.waitForState((s) => s.kind === "streaming");
+    // Late partial carrying old stream d1's id must be ignored while d2 is active.
+    scoped.client.emitPartial("d1", "late stale partial from d1");
+    expect(scopedPartials).toEqual(["stale partial from d1"]);
+
+    scoped.confirm();
+    await scoped.waitForState((s) => s.kind === "empty");
+    expect(scoped.transport.getState()).toEqual({ kind: "empty", reason: "no-transcript" });
+    expect(scoped.recording.getChunkCount()).toBe(2);
+
+    // Repeated empty retries keep the recording intact until a retry finally returns text.
+    scoped.transport.requestFinalizeWithFreshRetryBudget();
+    await scoped.waitForState((s) => s.kind === "finalizing");
+    await scoped.waitForState((s) => s.kind === "empty");
+    expect(scoped.recording.getChunkCount()).toBe(2);
+
+    scoped.client.finishHandler = async (id) => ({ dictationId: id, text: " recovered " });
+    scoped.transport.requestFinalizeWithFreshRetryBudget();
+    await scoped.waitForState((s) => s.kind === "completed");
+    expect(scoped.transport.getState()).toEqual({ kind: "completed", text: "recovered" });
+  });
+
+  it("handles capture interruption with buffered audio via failCapture and retries on one unified path", async () => {
+    const withAudio = createHarness();
+    withAudio.client.finishHandler = async (id) => ({
+      dictationId: id,
+      text: "recovered after interruption",
+    });
+
+    withAudio.startAndAttach([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
+    await withAudio.waitForState((s) => s.kind === "streaming");
+
+    const outcomeWithAudio = failDictationCapture(
+      withAudio.recording,
+      withAudio.transport,
+      "Dictation was interrupted by another audio source.",
+    );
+
+    expect(outcomeWithAudio).toBe("failed");
+    expect(withAudio.recording.getPhase()).toBe("stopped");
+    expect(withAudio.client.cancels).toEqual(["d1"]);
+    expect(withAudio.transport.getState()).toEqual({
+      kind: "failed",
+      reason: "Dictation was interrupted by another audio source.",
+      retryable: true,
+    });
+    expect(withAudio.recording.getChunkCount()).toBe(2);
+
+    // Reconnect does not auto-retry an explicit capture failure; user Retry drives it.
+    withAudio.client.setConnectionState({ status: "disconnected" });
+    withAudio.client.setConnectionState({ status: "connected" });
+    expect(withAudio.client.starts).toHaveLength(1);
+    expect(withAudio.transport.getState().kind).toBe("failed");
+
+    withAudio.transport.requestFinalizeWithFreshRetryBudget();
+    await withAudio.waitForState((s) => s.kind === "completed");
+    expect(withAudio.transport.getState()).toEqual({
+      kind: "completed",
+      text: "recovered after interruption",
+    });
+    expect(withAudio.client.chunksFor("d2").map((c) => c.seq)).toEqual([0, 1]);
+
+    // Capture interruption with zero buffered chunks cancels active stream, discards recording, and returns to idle.
+    const withoutAudio = createHarness();
+    withoutAudio.startAndAttach([]);
+    await withoutAudio.waitForState((s) => s.kind === "streaming");
+    const outcomeWithoutAudio = failDictationCapture(
+      withoutAudio.recording,
+      withoutAudio.transport,
+      "Dictation was interrupted by another audio source.",
+    );
+    expect(outcomeWithoutAudio).toBe("discarded");
+    expect(withoutAudio.recording.getPhase()).toBe("idle");
+    expect(withoutAudio.client.cancels).toEqual(["d1"]);
+    expect(withoutAudio.transport.getState()).toEqual({ kind: "idle" });
   });
 });

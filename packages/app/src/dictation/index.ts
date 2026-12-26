@@ -4,6 +4,7 @@ export type {
   DictationAudioSourceController,
   DictationAudioSourceStopOptions,
 } from "./audio-source.types";
+export { failDictationCapture, type CaptureFailureOutcome } from "./capture-recovery";
 export {
   createDaemonDictationTransportClient,
   type DaemonDictationClientSource,

@@ -184,7 +184,7 @@ export interface MessageInputProps {
   onPasteFiles?: (files: File[]) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
-  /** Dictation start gate from host runtime (socket connected + directory ready). */
+  /** Whether dictation is allowed by host config (false only when explicitly disabled). */
   isReadyForDictation?: boolean;
   placeholder?: string;
   autoFocus?: boolean;
@@ -1116,10 +1116,9 @@ function computeShouldShowDictationOverlay(
 
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
-  isConnected: boolean,
   disabled: boolean,
 ): boolean {
-  return (isReadyForDictation ?? isConnected) && !disabled;
+  return isReadyForDictation !== false && !disabled;
 }
 
 function resolveMaxInputHeight(windowHeight: number, compact: boolean): number {
@@ -1493,8 +1492,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       runKeyboardAction: (action) =>
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
-          discardEmptyResult: hasEmptyResult ? discardFailedDictation : null,
+          dictationDecision: awaitsDecision
+            ? {
+                retry: () => {
+                  sendAfterTranscriptRef.current = false;
+                  return retryFailedDictation();
+                },
+                discard: discardFailedDictation,
+              }
+            : null,
           isDictationRecording: isDictationActive,
+          isDictationProcessing: isDictationProcessingActive,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
           },
@@ -1598,21 +1606,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const canStartDictation = useCallback(
       () =>
         computeCanStartDictation({
-          client,
           isReadyForDictation,
           disabled,
           dictationUnavailableMessage,
         }),
-      [client, disabled, dictationUnavailableMessage, isReadyForDictation],
+      [disabled, dictationUnavailableMessage, isReadyForDictation],
     );
 
-    const canConfirmDictation = useCallback(() => client?.isConnected ?? false, [client]);
     const isConnected = client?.isConnected ?? false;
-    const isDictationStartEnabled = computeIsDictationStartEnabled(
-      isReadyForDictation,
-      isConnected,
-      disabled,
-    );
+    const isDictationStartEnabled = computeIsDictationStartEnabled(isReadyForDictation, disabled);
 
     const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
     useLayoutEffect(() => {
@@ -1623,6 +1625,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
       isProcessing: isDictationProcessing,
+      isProcessingActive: isDictationProcessingActive,
       partialTranscript: _dictationPartialTranscript,
       volume: dictationVolume,
       duration: dictationDuration,
@@ -1642,7 +1645,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
       canStart: canStartDictation,
-      canConfirm: canConfirmDictation,
       enableDuration: true,
       muteAudioWhileDictating,
     });
@@ -1653,6 +1655,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voiceAgentId,
     );
     const hasEmptyResult = dictationStatus.kind === "empty";
+    const awaitsDecision = awaitsDictationDecision(dictationStatus);
     const showDictationOverlay = computeShouldShowDictationOverlay(
       isDictating,
       isDictationProcessing,

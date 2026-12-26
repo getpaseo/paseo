@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
-import type { TimelineProjectionModule } from "../../../server/src/server/test-utils/timeline-projection-contract";
 import {
   createSetAgentInitializing,
   fetchWithAgentInitialization,
@@ -10,6 +9,7 @@ import {
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { createTestTimelineOwner } from "@/test/timeline-owner";
+import { answerTimelineRead, createTestTimelineProjection } from "@/test/timeline-page";
 import type { StreamItem } from "@/types/stream";
 import { type AgentStreamReducerEvent, MAX_WAITING_STREAM_EVENTS } from "./session-stream-reducers";
 import {
@@ -50,12 +50,6 @@ const tool = (callId: string): AgentTimelineItem => ({
   detail: { type: "read", filePath: "/tmp/file.ts" },
 });
 
-// The daemon's own rules decide which rows a page holds and how they merge. A plain import would
-// typecheck most of the server under the app's settings, which it does not pass.
-const { createTestTimelineProjection } = await vi.importActual<TimelineProjectionModule>(
-  "../../../server/src/server/test-utils/timeline-projection",
-);
-
 /** The daemon's side: every row it stored, and the page it answers a read with at that moment. */
 class DaemonHistory {
   private readonly projection = createTestTimelineProjection("claude");
@@ -92,31 +86,15 @@ class DaemonHistory {
   }
 
   page(request: ProjectedTimelineForwardFetchPlan, limit = request.limit): TimelineResponsePayload {
-    const maxSeq = this.events.length;
-    const minSeq = Math.min(1, maxSeq);
-    const cursorSeq = request.direction === "after" ? request.cursor.seq : undefined;
-    const { startSeq, endSeq, ...page } = this.projection.selectPage({
-      ...request,
+    return answerTimelineRead({
+      history: this.projection,
+      head: this.events.length,
+      request,
       limit,
-      cursorSeq,
-      bounds: { minSeq, maxSeq },
-    });
-    return {
-      ...page,
-      requestId: "read",
+      epoch: EPOCH,
       agentId: AGENT_ID,
       agent: null,
-      direction: request.direction,
-      projection: "projected",
-      reset: false,
-      epoch: EPOCH,
-      window: { minSeq, maxSeq, nextSeq: maxSeq + 1 },
-      startCursor: startSeq === null ? null : { epoch: EPOCH, seq: startSeq },
-      endCursor: endSeq === null ? null : { epoch: EPOCH, seq: endSeq },
-      error: null,
-      staleCursor: false,
-      gap: false,
-    };
+    });
   }
 }
 
@@ -517,6 +495,26 @@ describe("a long absence", () => {
     expectChat(["prompt: again", "reply(m2): two"], 4);
     expect(device.timeline()).toMatchObject({ status: "synced", older: "available" });
     expect(device.saved?.hasOlder).toBe(true);
+  });
+});
+
+describe("a page that starts right after a row still queued", () => {
+  it("keeps the queued row", async () => {
+    const daemon = new DaemonHistory();
+    await openCurrentChat(daemon);
+    device.reconnect();
+    const latest = await device.nextRead();
+    daemon.record(prompt("first"), reply("one", "m1"));
+    device.live(...daemon.live(1));
+    device.receive(...daemon.live(2));
+    daemon.startTurn("turn-2");
+    daemon.record(prompt("second"));
+
+    // The newest turn alone: the page starts at seq 3, and only the queued row leads up to it.
+    latest.deliver(daemon.page(latest.request, 1));
+    await device.settle(daemon);
+
+    expectChat(["prompt: first", "reply(m1): one", "prompt: second"], 3);
   });
 });
 

@@ -1,5 +1,6 @@
 import { useCallback } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { getIsElectron } from "@/constants/platform";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
 import {
@@ -61,10 +62,12 @@ export function useDesktopSettings(): {
     data,
     isPending,
     error: loadError,
-  } = useQuery<DesktopSettings, Error>({
+  } = useLocalQuery<DesktopSettings, Error>({
     queryKey: DESKTOP_SETTINGS_QUERY_KEY,
     queryFn: loadDesktopSettings,
-    staleTime: Infinity,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     gcTime: Infinity,
     retry: false,
   });

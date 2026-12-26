@@ -1,16 +1,13 @@
-import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { AudioCaptureStartFailure } from "@/audio";
-import type { DictationStreamClient } from "@/dictation/dictation-stream-sender";
-import type { DictationResult } from "@/dictation/result";
+import type {
+  DaemonDictationClientSource,
+  RecordingPhase,
+  TransportEmptyReason,
+  TransportState,
+} from "@/dictation";
 import { i18n } from "@/i18n/i18next";
 
-export interface DictationClient extends DictationStreamClient {
-  subscribeConnectionStatus(listener: (status: { status: string }) => void): () => void;
-  on<TType extends SessionOutboundMessage["type"]>(
-    type: TType,
-    handler: (message: Extract<SessionOutboundMessage, { type: TType }>) => void,
-  ): () => void;
-}
+export type DictationClient = DaemonDictationClientSource;
 
 export type DictationStatus =
   | { kind: "idle" }
@@ -19,7 +16,7 @@ export type DictationStatus =
   | { kind: "uploading" }
   | { kind: "failed" }
   // Finished without text; captured audio remains available for retry.
-  | Extract<DictationResult, { kind: "empty" }>;
+  | { kind: "empty"; reason: TransportEmptyReason };
 
 export interface UseDictationOptions {
   /** What is being dictated to. Changing it abandons the recording or transcription in flight. */
@@ -39,6 +36,10 @@ export interface UseDictationResult {
   isRecording: boolean;
   isRecordingActive: () => boolean;
   isProcessing: boolean;
+  isProcessingActive: () => boolean;
+  recordingPhase: RecordingPhase;
+  transportState: TransportState;
+  hasBufferedAudio: boolean;
   partialTranscript: string;
   volume: number;
   duration: number;
@@ -57,7 +58,6 @@ export interface UseDictationResult {
 }
 
 export const DURATION_TICK_MS = 1000;
-export const PCM_DICTATION_FORMAT = "audio/pcm;rate=16000;bits=16";
 
 export const toError = (error: unknown): Error => {
   if (error instanceof Error) {

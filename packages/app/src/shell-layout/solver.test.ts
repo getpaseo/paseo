@@ -86,7 +86,7 @@ describe("solveShellLayout", () => {
     expect(landscape.center.chrome.showsTabRail).toBe(true);
     expect(landscape.center.chrome.tabRailWidth).toBe(640);
     expect(landscape.leading.footerRowWidth).toBe(319);
-    expect(landscape.leading.footerControlSize).toBe(44);
+    expect(landscape.leading.footerSizing).toBe("touch");
 
     const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
     expect(portrait.canDockSidebars).toBe(true);
@@ -372,8 +372,8 @@ describe("solveShellLayout", () => {
     expect(compactFocused.effectiveOverlay).toBe("leading");
   });
 
-  it("solves footer row width and control size synchronously from leading width and pointer mode", () => {
-    // 200pt leading sidebar on touch (44pt controls, 1px right border -> 199pt)
+  it("solves footer row width and sizing synchronously from leading width and pointer mode", () => {
+    // 200pt leading sidebar on touch (1px right border -> 199pt)
     const narrowTouch = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
       makeIntent({
@@ -383,7 +383,7 @@ describe("solveShellLayout", () => {
     );
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
-    expect(narrowTouch.leading.footerControlSize).toBe(44);
+    expect(narrowTouch.leading.footerSizing).toBe("touch");
 
     const pointer = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
@@ -393,7 +393,7 @@ describe("solveShellLayout", () => {
       }),
     );
     expect(pointer.leading.footerRowWidth).toBe(199);
-    expect(pointer.leading.footerControlSize).toBe(28);
+    expect(pointer.leading.footerSizing).toBe("pointer");
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {

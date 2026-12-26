@@ -39,7 +39,16 @@ export interface ClientRequest {
   activeTurnBehavior?: unknown;
 }
 
+export interface ClientRequestRouteReply {
+  type: string;
+  payload: Record<string, unknown>;
+}
+
 export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
+
+export type ClientRequestRouteAction =
+  | ClientRequestRouteDecision
+  | { reply: ClientRequestRouteReply };
 
 interface ClientRequestReply {
   type: "session";
@@ -1375,10 +1384,21 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         .toBeGreaterThanOrEqual(count);
     },
     routeClientRequests(
-      decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
+      decide: (request: ClientRequest) => ClientRequestRouteAction | null,
       error: string,
     ): ClientRequestRouteHandle {
-      return addClientRequestRoute(decide, error);
+      return addClientRequestRoute((request) => {
+        const decision = decide(request);
+        if (decision && typeof decision === "object" && "reply" in decision) {
+          return {
+            reply: {
+              type: "session",
+              message: decision.reply,
+            },
+          };
+        }
+        return decision;
+      }, error);
     },
     replyToNextClientRequest(
       matches: (request: ClientRequest) => boolean,

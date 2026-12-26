@@ -83,7 +83,6 @@ export interface LeadingRegionGeometry extends RegionGeometry {
   readonly resizable: boolean;
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
-  readonly footerControlSize: number;
   readonly footerSizing: ControlSizing;
 }
 

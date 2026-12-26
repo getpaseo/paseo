@@ -7,7 +7,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRpc } from "@getpaseo/plugin/client";
 import { type SettingsDefinition } from "@getpaseo/plugin";
 import { settingsRpc } from "@getpaseo/plugin";
-import { useReplicaQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { z, type ZodType } from "zod";
 import { pluginSettingsKey } from "./query";
 
@@ -36,10 +36,13 @@ export function useSettings<Schema extends ZodType>(
     () => deviceSettings(installationId, definition),
     [installationId, definition],
   );
-  const query = useReplicaQuery(
+  const query = useLocalQuery(
     {
       queryKey: key,
       queryFn: () => (device ? local.read() : read({})),
+      dataShape: "value",
+      staleTimeMs: "untilInvalidated",
+      gcTime: Infinity,
       retry: false,
     },
     client,

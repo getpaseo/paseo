@@ -1,21 +1,29 @@
-import { Buffer } from "buffer";
 import { describe, expect, it } from "vitest";
 
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
+import { LocalAudioRecording } from "./local-audio-recording";
 import { buildDictationRecordingWav, dictationRecordingFileName } from "./recording-wav";
 
-function pcmSegment(samples: number[]): string {
-  return Buffer.from(new Int16Array(samples).buffer).toString("base64");
+function pcmChunk(samples: number[]): Uint8Array {
+  return new Uint8Array(new Int16Array(samples).buffer);
 }
 
 describe("buildDictationRecordingWav", () => {
-  it("joins the recorded segments in order into a 16 kHz mono PCM16 WAV", () => {
-    const wav = buildDictationRecordingWav([pcmSegment([1, -2, 3]), pcmSegment([400, -500])]);
+  it("joins the recorded chunks in order into a 16 kHz mono PCM16 WAV", () => {
+    const recording = new LocalAudioRecording();
+    recording.start();
+    recording.append(pcmChunk([1, -2, 3]));
+    recording.append(pcmChunk([400, -500]));
+    recording.stopAndSeal();
+
+    const wav = buildDictationRecordingWav(recording.getChunks());
 
     const parsed = parsePcm16Wav(wav.buffer as ArrayBuffer);
     expect(parsed?.sampleRate).toBe(16000);
     expect(Array.from(parsed?.samples ?? [])).toEqual([1, -2, 3, 400, -500]);
     expect(wav.byteLength).toBe(44 + 5 * 2);
+    // Retry still has the whole recording.
+    expect(recording.getChunks()).toEqual([pcmChunk([1, -2, 3]), pcmChunk([400, -500])]);
   });
 
   it("writes a valid empty WAV when nothing was recorded", () => {

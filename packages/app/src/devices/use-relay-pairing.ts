@@ -3,9 +3,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { canManageDaemon } from "@/devices/can-manage-access";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { patchDaemonConfig } from "@/data/daemon-config";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 
 /**
@@ -34,7 +34,6 @@ export interface RelayEnabling {
 export function useRelayPairing(serverId: string) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const queryClient = useQueryClient();
   const lastServerInfo = serverInfo ?? client?.getLastServerInfoMessage();
@@ -43,13 +42,11 @@ export function useRelayPairing(serverId: string) {
   const supportsPairingRpc = features?.daemonStatusRpc === true;
   const canConfigureRelay = supportsPairingRpc && features?.relayConfig === true && mayManageDaemon;
 
-  const pairingQuery = useFetchQuery({
+  const pairingQuery = useHostQuery({
+    serverId,
     queryKey: daemonPairingOfferQueryKey(serverId),
-    queryFn: async () => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      return client.getDaemonPairingOffer();
-    },
-    enabled: supportsPairingRpc && Boolean(client && isConnected),
+    read: (hostClient) => hostClient.getDaemonPairingOffer(),
+    enabled: supportsPairingRpc,
     dataShape: "value",
     staleTimeMs: 5 * 60 * 1000,
     retry: 1,

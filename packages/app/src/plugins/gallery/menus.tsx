@@ -46,9 +46,8 @@ import {
 import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { InstallPluginSheet } from "./install-sheet";
@@ -378,15 +377,11 @@ export function PluginLogsSheet({
   onClose(): void;
 }) {
   const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
   const pluginId = plugin.id;
-  const logs = useFetchQuery({
+  const logs = useHostQuery({
+    serverId,
     queryKey: ["plugin-logs", serverId, pluginId],
-    queryFn: () => {
-      if (!client) throw new Error("Plugin host is offline");
-      return client.getPluginLogs(pluginId);
-    },
-    enabled: Boolean(client),
+    read: (hostClient) => hostClient.getPluginLogs(pluginId),
     dataShape: "list",
     staleTimeMs: 0,
   });

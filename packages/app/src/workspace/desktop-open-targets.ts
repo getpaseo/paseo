@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { getDesktopHost, type DesktopEditorBridge } from "@/desktop/host";
 
 export type DesktopOpenTargetKind = "editor" | "file-manager";
@@ -99,10 +99,12 @@ export function useDesktopOpenTargets(input: {
   const hasBridge = hasDesktopOpenTargetsBridge();
   const canListTargets = hasBridge && input.isLocalExecution;
   const workspacePath = input.workspacePath?.trim() ?? "";
-  const query = useQuery({
+  const query = useLocalQuery({
     queryKey: ["desktop-open-targets", workspacePath],
     enabled: canListTargets,
-    staleTime: 60_000,
+    dataShape: "value",
+    staleTimeMs: 60_000,
+    refetchOnMount: false,
     retry: false,
     queryFn: () => listDesktopOpenTargets(workspacePath ? { workspacePath } : {}),
   });

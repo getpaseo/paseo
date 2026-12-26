@@ -13,6 +13,7 @@ import {
   extractWsBearerToken,
   hashDaemonPassword,
   isBearerTokenValidAsync,
+  passwordSourceKeyForIp,
   resolveAgentMcpCaller,
   separateUpgradePassword,
   shouldBypassBearerAuth,
@@ -119,6 +120,13 @@ describe("daemon bearer validator", () => {
     await settled;
     expect(statusCode).toBe(429);
     expect(body).toEqual({ error: "Too many authentication attempts" });
+  });
+
+  test("normalizes IPv4, IPv4-mapped IPv6, and upper-case IPv6 into source keys", () => {
+    expect(passwordSourceKeyForIp("::ffff:192.0.2.10", "http")).toBe("ip:192.0.2.10");
+    expect(passwordSourceKeyForIp("[2001:DB8::1%eth0]", "direct")).toBe("ip:2001:db8::1");
+    expect(passwordSourceKeyForIp(undefined, "direct")).toBe("direct");
+    expect(passwordSourceKeyForIp("not-an-ip", "http")).toBe("http");
   });
 });
 

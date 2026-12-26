@@ -1,12 +1,10 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useFetchQuery } from "@/data/query";
-import { useTranslation } from "react-i18next";
+import { useHostQuery } from "@/data/host-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useSessionStore } from "@/stores/session-store";
 import { useShallow } from "zustand/shallow";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   agentCommandsQueryKey,
   agentCommandQueryPolicy,
@@ -78,11 +76,8 @@ export function useAgentCommandsQuery({
   enabled = true,
   draftConfig,
 }: UseAgentCommandsQueryOptions) {
-  const { t } = useTranslation();
   const retainedPanelActive = useRetainedPanelActive();
   const queryEnabled = enabled && retainedPanelActive;
-  const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const { provider, cwd } = useSessionStore(
     useShallow((state) => {
       const agent =
@@ -93,15 +88,11 @@ export function useAgentCommandsQuery({
   );
 
   const queryClient = useQueryClient();
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey: agentCommandsQueryKey({ serverId, agentId, draftConfig }),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      return fetchAgentCommands({ client, agentId, draftConfig });
-    },
-    enabled: queryEnabled && !!client && isConnected && (!!agentId || !!draftConfig),
+    read: async (hostClient) => fetchAgentCommands({ client: hostClient, agentId, draftConfig }),
+    enabled: queryEnabled && (Boolean(agentId) || Boolean(draftConfig)),
     dataShape: "value",
     meta: {
       agentCommandProvider: draftConfig?.provider ?? provider,

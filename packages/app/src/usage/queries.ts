@@ -10,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
 import { useHostQuery, type HostQueryInput } from "@/data/host-query";
-import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -336,12 +335,12 @@ export function useAgentUsage(serverId: string, agentId: string): AgentUsageView
   const canReport = useHostReportsUsage(serverId);
   const usageScopeKey = useAgentUsageScopeKey(serverId, agentId);
   const queryKey = agentUsageQueryKey(serverId, agentId, usageScopeKey);
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey,
     // Consuming the signal cancels the request when the details close, so a report still on its
     // way cannot land under a scope the agent has since left.
-    queryFn: ({ signal }) =>
-      streamReports({ client: requireClient(serverId), queryClient, queryKey, agentId, signal }),
+    read: (client, { signal }) => streamReports({ client, queryClient, queryKey, agentId, signal }),
     enabled: canReport,
     // Another agent's reports never stand in while this one's load.
     dataShape: "value",

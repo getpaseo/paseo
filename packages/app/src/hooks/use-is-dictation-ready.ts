@@ -1,26 +1,9 @@
 import { useCallback } from "react";
 
-import type { HostRuntimeAgentDirectoryStatus } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { getVoiceReadinessState } from "@/utils/server-info-capabilities";
 
-function isLegacyDictationReady(agentDirectoryStatus: HostRuntimeAgentDirectoryStatus): boolean {
-  return (
-    agentDirectoryStatus === "ready" ||
-    agentDirectoryStatus === "revalidating" ||
-    agentDirectoryStatus === "error_after_ready"
-  );
-}
-
-export function useIsDictationReady({
-  serverId,
-  isConnected,
-  agentDirectoryStatus,
-}: {
-  serverId: string;
-  isConnected: boolean;
-  agentDirectoryStatus: HostRuntimeAgentDirectoryStatus;
-}): boolean {
+export function useIsDictationReady({ serverId }: { serverId: string }): boolean {
   const dictationCapabilityEnabled = useSessionStore(
     useCallback(
       (state) => {
@@ -36,9 +19,6 @@ export function useIsDictationReady({
     ),
   );
 
-  if (!isConnected) {
-    return false;
-  }
-
-  return dictationCapabilityEnabled ?? isLegacyDictationReady(agentDirectoryStatus);
+  // Offline local capture stays allowed unless host config explicitly disables dictation.
+  return dictationCapabilityEnabled !== false;
 }

@@ -710,17 +710,27 @@ test.each([
 test("the authenticator is not asked about a device that sent the host password", async () => {
   const host = await startGatedHost("password");
   const right = HOST_PASSWORD;
-  const notAsked = { outcome: SAVED_SIGN_IN, asked: [], checks: 1 };
+  const notAsked = { outcome: SAVED_SIGN_IN, asked: [] };
 
-  expect(await host.signIn("reject", "relay", { password: right })).toEqual(notAsked);
-  expect(await host.signIn("reject", "direct", { password: right })).toEqual(notAsked);
-  expect(await host.signIn("reject", "direct", { upgradePassword: right })).toEqual(notAsked);
+  // First valid login runs one slow comparison and warms the verified-password fast path.
+  expect(await host.signIn("reject", "relay", { password: right })).toEqual({
+    ...notAsked,
+    checks: 1,
+  });
+  expect(await host.signIn("reject", "direct", { password: right })).toEqual({
+    ...notAsked,
+    checks: 0,
+  });
+  expect(await host.signIn("reject", "direct", { upgradePassword: right })).toEqual({
+    ...notAsked,
+    checks: 0,
+  });
   expect(await host.signIn("reject", "direct", { upgradePassword: right, pluginAuth: {} })).toEqual(
-    notAsked,
+    { ...notAsked, checks: 0 },
   );
-  // A right password counts wherever it was sent, whatever the other one is.
+  // A right password counts wherever it was sent, whatever the other one is (JUNK runs 1 slow compare, right hits fast path).
   expect(await host.signIn("reject", "direct", { upgradePassword: right, password: JUNK })).toEqual(
-    { ...notAsked, checks: 2 },
+    { ...notAsked, checks: 1 },
   );
 }, 60_000);
 
