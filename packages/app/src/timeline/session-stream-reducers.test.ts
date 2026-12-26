@@ -6355,3 +6355,126 @@ describe("compaction pairing", () => {
     ]);
   });
 });
+
+describe("live updates that name their row", () => {
+  const position = (seq: number, anchorSeq = seq) => ({ epoch: "epoch-1", seq, anchorSeq });
+  const liveEvent = (
+    seq: number,
+    seqStart: number | undefined,
+    item: AgentTimelineItem,
+  ): AgentStreamReducerEvent => ({
+    ...makeStreamReducerEvent(
+      { type: "timeline", provider: "claude", turnId: "turn-1", item },
+      seq,
+    ),
+    seqStart,
+  });
+  const text = (type: "assistant_message" | "reasoning", value: string): AgentTimelineItem => ({
+    type,
+    text: value,
+  });
+
+  it.each(["assistant_message", "reasoning"] as const)(
+    "keeps streamed %s chunks in one row around a prompt",
+    (type) => {
+      const result = processAgentStreamEvents({
+        events: [
+          liveEvent(2, 2, text(type, "One ")),
+          liveEvent(3, 2, text(type, "two ")),
+          liveEvent(4, 4, { type: "user_message", text: "And three?", messageId: "steer" }),
+          liveEvent(5, 2, text(type, "three ")),
+          liveEvent(6, 2, text(type, "four.")),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      });
+
+      const rows = [...result.tail, ...result.head];
+      expect(rows).toEqual([
+        expect.objectContaining({ text: "One two three four.", timelineCursor: position(6, 2) }),
+        expect.objectContaining({ text: "And three?" }),
+      ]);
+    },
+  );
+
+  it.each(["assistant_message", "reasoning"] as const)(
+    "starts a new row when the host splits long %s",
+    (type) => {
+      const result = processAgentStreamEvents({
+        events: [
+          liveEvent(2, 2, text(type, "Part one.")),
+          liveEvent(3, 3, text(type, "Part ")),
+          liveEvent(4, 3, text(type, "two.")),
+        ],
+        currentTail: [],
+        currentHead: [],
+        currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      });
+
+      expect([...result.tail, ...result.head]).toEqual([
+        expect.objectContaining({ text: "Part one.", timelineCursor: position(2) }),
+        expect.objectContaining({ text: "Part two.", timelineCursor: position(4, 3) }),
+      ]);
+    },
+  );
+
+  it("resumes the settled row a chunk belongs to", () => {
+    const settled: StreamItem = {
+      kind: "thought",
+      id: "settled",
+      turnId: "turn-1",
+      text: "Checking ",
+      status: "ready",
+      timestamp: new Date(1000),
+      timelineCursor: position(12, 10),
+    };
+    const result = processAgentStreamEvents({
+      events: [liveEvent(15, 10, text("reasoning", "the logs."))],
+      currentTail: [settled],
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 14 },
+    });
+
+    expect(result.tail).toEqual([]);
+    expect(result.head).toEqual([
+      expect.objectContaining({ id: "settled", text: "Checking the logs.", status: "loading" }),
+    ]);
+  });
+
+  it("leaves an update to unloaded history for the page that holds the row", () => {
+    const tail: StreamItem[] = [{ ...makeAssistantItem("Working."), timelineCursor: position(20) }];
+    const detail = { type: "read" as const, filePath: "/tmp/example.ts" };
+    const completed = makeToolCallTimelineEntry(5, "early", "completed", detail, "turn-1");
+    const live = processAgentStreamEvents({
+      events: [liveEvent(21, 5, completed.item)],
+      currentTail: tail,
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 20, endSeq: 20 },
+    });
+
+    expect(live.tail).toBe(tail);
+    expect(live.head).toEqual([]);
+    expect(live.cursor).toEqual({ epoch: "epoch-1", startSeq: 20, endSeq: 21 });
+    expect(live.sideEffects).toEqual([]);
+
+    const older = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 19 },
+        entries: [{ ...completed, seqEnd: 21 }],
+      },
+    });
+    expect(older.tail).toMatchObject([
+      { kind: "tool_call", payload: { data: { status: "completed" } } },
+      { kind: "assistant_message" },
+    ]);
+    expect(older.tail[0]?.timelineCursor).toEqual(position(21, 5));
+  });
+});

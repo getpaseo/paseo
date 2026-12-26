@@ -916,6 +916,20 @@ function preserveReplacementHead(
   };
 }
 
+/** Whether `committed` is the daemon's record of the switch `existing` shows optimistically. */
+export function isMatchingPendingProviderSwitch(
+  existing: StreamItem,
+  committed: Pick<ProviderSwitchItem, "fromProvider" | "toProvider">,
+): existing is ProviderSwitchItem {
+  return (
+    existing.kind === "provider_switch" &&
+    existing.pendingClientMessageId !== undefined &&
+    existing.timelineCursor === undefined &&
+    existing.fromProvider === committed.fromProvider &&
+    existing.toProvider === committed.toProvider
+  );
+}
+
 function collectPendingProviderSwitches(
   tail: readonly StreamItem[],
   head: readonly StreamItem[],
@@ -945,8 +959,7 @@ function appendPendingProviderSwitchIfUncommitted(
   const lastCanonical = nextTail.at(-1);
   const alreadyCommittedAtTail =
     lastCanonical?.kind === "provider_switch" &&
-    lastCanonical.fromProvider === pendingSwitch.fromProvider &&
-    lastCanonical.toProvider === pendingSwitch.toProvider;
+    isMatchingPendingProviderSwitch(pendingSwitch, lastCanonical);
   if (!alreadyCommittedAtTail) {
     nextTail.push(pendingSwitch);
   }
@@ -1235,6 +1248,11 @@ interface StreamUpdateOptions {
   source?: StreamUpdateSource;
   reservedItemIds?: ReadonlySet<string>;
   timelineCursor?: TimelinePosition;
+  /**
+   * The daemon named the row this text belongs to, so `timelineCursor.anchorSeq` decides which row
+   * it extends. Otherwise the row is inferred from what precedes the text.
+   */
+  anchored?: boolean;
   /** Oldest seq loaded without a gap up to this event. */
   contiguousFromSeq?: number;
 }
@@ -1310,6 +1328,20 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
+function findAnchoredRowIndex(
+  items: readonly StreamItem[],
+  kind: StreamableKind,
+  cursor: TimelinePosition | undefined,
+): number {
+  if (!cursor) return -1;
+  return items.findLastIndex(
+    (item) =>
+      item.kind === kind &&
+      item.timelineCursor?.epoch === cursor.epoch &&
+      item.timelineCursor.anchorSeq === cursor.anchorSeq,
+  );
+}
+
 function findContinuedAssistantIndex(
   items: StreamItem[],
   messageId: string,
@@ -1331,10 +1363,13 @@ function findContinuedAssistantIndex(
 
 function findExtendableAssistantIndex(
   state: StreamItem[],
-  source: StreamUpdateSource,
   messageId: string | undefined,
   turnId: string | undefined,
+  options: StreamUpdateOptions,
 ): number {
+  if (options.anchored) {
+    return findAnchoredRowIndex(state, "assistant_message", options.timelineCursor);
+  }
   const lastIndex = state.length - 1;
   const last = state[lastIndex];
   if (
@@ -1343,7 +1378,7 @@ function findExtendableAssistantIndex(
   ) {
     return lastIndex;
   }
-  if (source !== "live" || messageId === undefined) return -1;
+  if (options.source === "canonical" || messageId === undefined) return -1;
   return findContinuedAssistantIndex(state, messageId, turnId);
 }
 
@@ -1351,19 +1386,18 @@ function appendAssistantMessage(
   state: StreamItem[],
   text: string,
   timestamp: Date,
-  source: StreamUpdateSource,
-  messageId?: string,
-  reservedItemIds?: ReadonlySet<string>,
-  timelineCursor?: TimelinePosition,
-  turnId?: string,
+  messageId: string | undefined,
+  turnId: string | undefined,
+  options: StreamUpdateOptions,
   history?: HistoryIndex,
 ): StreamItem[] {
+  const { reservedItemIds, timelineCursor } = options;
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
     return state;
   }
 
-  const index = findExtendableAssistantIndex(state, source, messageId, turnId);
+  const index = findExtendableAssistantIndex(state, messageId, turnId, options);
   const previous = state[index];
   if (previous?.kind === "assistant_message") {
     const updated: AssistantMessageItem = {
@@ -1411,24 +1445,37 @@ function continuesThoughtChunk(
   return previous.epoch === cursor.epoch && previous.seq + 1 === cursor.anchorSeq;
 }
 
+function findExtendableThoughtIndex(
+  state: StreamItem[],
+  turnId: string | undefined,
+  options: StreamUpdateOptions,
+): number {
+  if (options.anchored) return findAnchoredRowIndex(state, "thought", options.timelineCursor);
+  const lastIndex = state.length - 1;
+  return continuesThoughtChunk(state[lastIndex], turnId, options.timelineCursor) ? lastIndex : -1;
+}
+
 function appendThought(
   state: StreamItem[],
   text: string,
   timestamp: Date,
-  timelineCursor?: TimelinePosition,
-  turnId?: string,
+  turnId: string | undefined,
+  options: StreamUpdateOptions,
 ): StreamItem[] {
+  const { timelineCursor } = options;
   const { chunk, hasContent } = normalizeChunk(text);
-  const last = state[state.length - 1];
-  if (continuesThoughtChunk(last, turnId, timelineCursor)) {
-    const updated: ThoughtItem = {
-      ...last,
-      ...advanceTimelinePosition(last.timelineCursor, timelineCursor),
-      text: `${last.text}${chunk}`,
+  const index = findExtendableThoughtIndex(state, turnId, options);
+  const previous = state[index];
+  if (previous?.kind === "thought") {
+    const next = [...state];
+    next[index] = {
+      ...previous,
+      ...advanceTimelinePosition(previous.timelineCursor, timelineCursor),
+      text: `${previous.text}${chunk}`,
       timestamp,
       status: "loading",
     };
-    return [...state.slice(0, -1), updated];
+    return next;
   }
 
   if (!hasContent) {
@@ -2026,13 +2073,8 @@ function reduceTimelineProviderSwitch(
 
   // Reconcile an optimistic pending marker in place, keeping its stable id so the mounted
   // row never unmounts, remounts, or shifts position when the daemon commits the switch.
-  const pendingIndex = state.findIndex(
-    (existing) =>
-      existing.kind === "provider_switch" &&
-      existing.pendingClientMessageId !== undefined &&
-      existing.timelineCursor === undefined &&
-      existing.fromProvider === item.fromProvider &&
-      existing.toProvider === item.toProvider,
+  const pendingIndex = state.findIndex((existing) =>
+    isMatchingPendingProviderSwitch(existing, item),
   );
   if (pendingIndex >= 0) {
     const existing = state[pendingIndex] as ProviderSwitchItem;
@@ -2088,7 +2130,7 @@ function reduceTimelineEvent(
   index?: HistoryIndex,
 ): StreamItem[] {
   const item = event.item;
-  const { source = "live", reservedItemIds, timelineCursor, contiguousFromSeq } = options;
+  const { source = "live", timelineCursor, contiguousFromSeq } = options;
   switch (item.type) {
     case "user_message":
       return appendUserMessage(
@@ -2109,15 +2151,13 @@ function reduceTimelineEvent(
         state,
         item.text,
         timestamp,
-        source,
         item.messageId,
-        reservedItemIds,
-        timelineCursor,
         event.turnId,
+        options,
         index,
       );
     case "reasoning":
-      return appendThought(state, item.text, timestamp, timelineCursor, event.turnId);
+      return appendThought(state, item.text, timestamp, event.turnId, options);
     case "tool_call":
       return reduceTimelineToolCall(state, event, item, timestamp, timelineCursor, index);
     case "todo": {
@@ -2357,35 +2397,22 @@ function getActiveAssistantHeadIndex(head: StreamItem[]): number {
 }
 
 function getTailResumeIndex(params: {
-  timelineCursor?: TimelinePosition;
   incomingKind: StreamItem["kind"] | null;
   event: AgentStreamEventPayload;
   nextHead: StreamItem[];
   tail: StreamItem[];
-  source: StreamUpdateSource;
+  options: StreamUpdateOptions;
 }): number {
-  const { incomingKind, event, nextHead, tail, source } = params;
-  if (nextHead.length !== 0) return -1;
-  if (incomingKind === "thought" && event.type === "timeline") {
-    const previous = tail.at(-1);
-    if (!previous?.timelineCursor || !params.timelineCursor) return -1;
-    return continuesThoughtChunk(previous, event.turnId, params.timelineCursor)
-      ? tail.length - 1
-      : -1;
+  const { incomingKind, event, nextHead, tail, options } = params;
+  if (nextHead.length !== 0 || event.type !== "timeline") return -1;
+  if (incomingKind === "thought") {
+    // Without positions nothing says whether the settled thought is the one still streaming.
+    if (!tail.at(-1)?.timelineCursor || !options.timelineCursor) return -1;
+    return findExtendableThoughtIndex(tail, event.turnId, options);
   }
   if (incomingKind !== "assistant_message") return -1;
-
   const messageId = getIncomingAssistantMessageId(event);
-  const last = tail.at(-1);
-  if (
-    last?.kind === "assistant_message" &&
-    (messageId === undefined || last.messageId === messageId)
-  ) {
-    return tail.length - 1;
-  }
-  return source === "live" && event.type === "timeline" && messageId !== undefined
-    ? findContinuedAssistantIndex(tail, messageId, event.turnId)
-    : -1;
+  return findExtendableAssistantIndex(tail, messageId, event.turnId, options);
 }
 
 /**
@@ -2414,8 +2441,9 @@ function shouldFlushHead(input: {
   head: StreamItem[];
   incomingKind: StreamItem["kind"] | null;
   event: AgentStreamEventPayload;
+  options: StreamUpdateOptions;
 }): boolean {
-  const { head, incomingKind, event } = input;
+  const { head, incomingKind, event, options } = input;
   if (head.length === 0) {
     return false;
   }
@@ -2430,6 +2458,10 @@ function shouldFlushHead(input: {
   // If incoming is not streamable, flush current head
   if (!isStreamableKind(incomingKind)) {
     return true;
+  }
+
+  if (options.anchored) {
+    return findAnchoredRowIndex(head, incomingKind, options.timelineCursor) < 0;
   }
 
   // Find the last streamable item in head (skip trailing non-streamable items,
@@ -2585,18 +2617,20 @@ export function applyStreamEvent(params: {
   timestamp: Date;
   source?: StreamUpdateSource;
   timelineCursor?: TimelinePosition;
+  anchored?: boolean;
   contiguousFromSeq?: number;
   unmatchedUserMessageInsert?: "tail" | "head";
 }): ApplyStreamEventResult {
-  const { tail, head, event, timestamp } = params;
+  const { tail, head, event, timestamp, timelineCursor, anchored } = params;
   const source = params.source ?? "live";
+  const options: StreamUpdateOptions = { source, timelineCursor, anchored };
   const canonicalUserResult = applyCanonicalUserMessageEvent({
     tail,
     head,
     event,
     timestamp,
     source,
-    timelineCursor: params.timelineCursor,
+    timelineCursor,
     unmatchedInsert: params.unmatchedUserMessageInsert,
   });
   if (canonicalUserResult) return canonicalUserResult;
@@ -2636,18 +2670,18 @@ export function applyStreamEvent(params: {
       head: nextHead,
       incomingKind,
       event,
+      options,
     })
   ) {
     flushHead();
   }
 
   const resumeIndex = getTailResumeIndex({
-    timelineCursor: params.timelineCursor,
     incomingKind,
     event,
     nextHead,
     tail: nextTail,
-    source,
+    options,
   });
   if (resumeIndex >= 0) {
     // Move any steers with the reply so the reply stays above them as it streams.
@@ -2664,9 +2698,8 @@ export function applyStreamEvent(params: {
         ? new Set(nextTail.map((item) => item.id))
         : undefined;
     const reduced = reduceStreamUpdate(nextHead, event, timestamp, {
-      source,
+      ...options,
       reservedItemIds,
-      timelineCursor: params.timelineCursor,
     });
     if (reduced !== nextHead) {
       nextHead = reduced;
@@ -2677,8 +2710,7 @@ export function applyStreamEvent(params: {
 
   // For non-streamable kinds or non-timeline events, apply to tail
   const reduced = reduceStreamUpdate(nextTail, event, timestamp, {
-    source,
-    timelineCursor: params.timelineCursor,
+    ...options,
     contiguousFromSeq: params.contiguousFromSeq,
   });
   if (reduced !== nextTail) {

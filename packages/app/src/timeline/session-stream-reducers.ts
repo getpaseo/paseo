@@ -1680,6 +1680,8 @@ export function processTimelineResponse(
 export interface ProcessAgentStreamEventInput {
   event: AgentStreamEventPayload | TimelineRewindEvent;
   seq: number | undefined;
+  /** Where the row this event updates starts. Absent when the host does not say. */
+  seqStart?: number;
   epoch: string | undefined;
   currentTail: StreamItem[];
   currentHead: StreamItem[];
@@ -1703,6 +1705,8 @@ export interface ProcessAgentStreamEventOutput {
 export interface AgentStreamReducerEvent {
   event: AgentStreamEventPayload | TimelineRewindEvent;
   seq: number | undefined;
+  /** Where the row this event updates starts. Absent when the host does not say. */
+  seqStart?: number;
   epoch: string | undefined;
   timestamp: Date;
 }
@@ -1882,6 +1886,38 @@ function processTimelineRewind(
   };
 }
 
+function isSeqLoaded(cursor: TimelineCursor | null | undefined, seq: number): boolean {
+  if (!cursor) return false;
+  return [cursor, ...(cursor.retainedRanges ?? [])].some(
+    (range) => range.startSeq <= seq && seq <= range.endSeq,
+  );
+}
+
+/**
+ * An update to a row that lies in history this chat has not loaded. The page that holds the row
+ * brings its current version; shown now, the update would read as new work at the end of the chat.
+ */
+function isUpdateToUnloadedRow(
+  input: ProcessAgentStreamEventInput & { event: AgentStreamEventPayload },
+): boolean {
+  const { event, seq, seqStart, epoch, currentCursor, currentTail, currentHead } = input;
+  if (seq === undefined || seqStart === undefined || epoch === undefined) return false;
+  if (seqStart >= seq || currentCursor?.epoch !== epoch) return false;
+  if (isSeqLoaded(currentCursor, seqStart)) return false;
+  const [update] = hydrateStreamState([
+    {
+      event,
+      timestamp: input.timestamp,
+      timelineCursor: { epoch, seq, anchorSeq: seqStart },
+    },
+  ]);
+  const identity = update ? streamTimelineItemIdentity(update) : null;
+  const isMounted = (item: StreamItem) =>
+    (item.timelineCursor?.epoch === epoch && item.timelineCursor.anchorSeq === seqStart) ||
+    (identity !== null && streamTimelineItemIdentity(item) === identity);
+  return !currentTail.some(isMounted) && !currentHead.some(isMounted);
+}
+
 export function processAgentStreamEvent(
   input: ProcessAgentStreamEventInput,
 ): ProcessAgentStreamEventOutput {
@@ -1889,6 +1925,7 @@ export function processAgentStreamEvent(
   if (event.type === "rewind") return processTimelineRewind({ ...input, event });
   const {
     seq,
+    seqStart,
     epoch,
     currentTail,
     currentHead,
@@ -1906,13 +1943,17 @@ export function processAgentStreamEvent(
   });
   const timelineCursor =
     event.type === "timeline" && seq !== undefined && epoch !== undefined
-      ? { epoch, seq, anchorSeq: seq }
+      ? { epoch, seq, anchorSeq: seqStart ?? seq }
       : undefined;
+  const anchored = seqStart !== undefined;
   // ------------------------------------------------------------------
   // Apply stream event to tail/head
   // ------------------------------------------------------------------
   let streamResult: ReturnType<typeof applyStreamEvent>;
-  if (!sequencing.shouldApplyStreamEvent) {
+  if (
+    !sequencing.shouldApplyStreamEvent ||
+    (hasAuthoritativeBaseline && isUpdateToUnloadedRow({ ...input, event }))
+  ) {
     streamResult = {
       tail: currentTail,
       head: currentHead,
@@ -1936,6 +1977,7 @@ export function processAgentStreamEvent(
       const overlay = reduceStreamUpdate(currentHead, event, timestamp, {
         source: "live",
         timelineCursor,
+        anchored,
       });
       streamResult = {
         tail: currentTail,
@@ -1952,6 +1994,7 @@ export function processAgentStreamEvent(
       timestamp,
       source: "live",
       timelineCursor,
+      anchored,
       contiguousFromSeq: currentCursor?.startSeq,
     });
   }
@@ -2010,6 +2053,7 @@ export function processAgentStreamEvents(
     const result = processAgentStreamEvent({
       event: reducerEvent.event,
       seq: reducerEvent.seq,
+      seqStart: reducerEvent.seqStart,
       epoch: reducerEvent.epoch,
       currentTail: tail,
       currentHead: head,
