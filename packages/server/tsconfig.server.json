@@ -32,6 +32,7 @@
     "node_modules",
     "dist",
     "src/server/**/test-utils/**",
+    "src/terminal/test-utils/**",
     "src/server/daemon-e2e/**",
     "src/server/**/*.e2e.ts",
     "src/server/**/*.e2e.tsx",
