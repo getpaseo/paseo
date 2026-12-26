@@ -1,3 +1,5 @@
+import type { DirectorySuggestionsResponse } from "@getpaseo/protocol/messages";
+
 /**
  * What a search shows while the user types. `items` keep the last results until the current
  * query's results arrive, so rows do not flash away on every keystroke.
@@ -17,11 +19,13 @@ export interface SearchAnswer<T> {
   error: string | null;
 }
 
-/**
- * Decides what to show for `query` on `hostId`. An answer from another host never shows. While
- * the current query is pending the last items stay, but an old error does not.
- */
-export function resolveSearch<T>(input: {
+type DirectorySearchEntry = DirectorySuggestionsResponse["payload"]["entries"][number];
+
+export interface DirectorySearchResult extends SearchResult<string> {
+  exactMatchPath: string | undefined;
+}
+
+interface ResolveSearchInput<T> {
   enabled: boolean;
   hostId: string | null;
   /** What the user typed. */
@@ -33,7 +37,13 @@ export function resolveSearch<T>(input: {
   /** Why the request for `debouncedQuery` failed, if it did. */
   failed: string | null;
   empty: T[];
-}): SearchResult<T> {
+}
+
+/**
+ * Decides what to show for `query` on `hostId`. An answer from another host never shows. While
+ * the current query is pending the last items stay, but an old error does not.
+ */
+export function resolveSearch<T>(input: ResolveSearchInput<T>): SearchResult<T> {
   const { enabled, hostId, query, debouncedQuery, data, failed, empty } = input;
   if (!enabled) return { items: empty, pending: false, error: null };
   if (failed) {
@@ -44,4 +54,22 @@ export function resolveSearch<T>(input: {
   const answer = data?.hostId === hostId ? data : undefined;
   if (answer?.query === query) return { items: answer.items, pending: false, error: answer.error };
   return { items: answer && !answer.error ? answer.items : empty, pending: true, error: null };
+}
+
+export function resolveDirectorySearch(
+  input: Omit<ResolveSearchInput<DirectorySearchEntry>, "empty"> & {
+    fetching: boolean;
+  },
+): DirectorySearchResult {
+  const { items, pending, error } = resolveSearch({ ...input, empty: [] });
+  const directories = items.filter((entry) => entry.kind === "directory");
+  // Previous rows stay visible while typing, but only a current answer can confirm the path.
+  const confirmed = !input.fetching && !pending && error === null;
+  const exactMatch = confirmed ? directories.find((entry) => entry.exactMatch === true) : undefined;
+  return {
+    items: directories.map((entry) => entry.path),
+    pending,
+    error,
+    exactMatchPath: exactMatch?.path,
+  };
 }

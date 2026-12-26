@@ -4,7 +4,10 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Folder from "lucide-react-native/icons/folder";
 import FolderOpen from "lucide-react-native/icons/folder-open";
 import Search from "lucide-react-native/icons/search";
-import { buildProjectPickerOptions } from "@/components/project-picker-options";
+import {
+  buildProjectPickerOptions,
+  isOpenableProjectPath,
+} from "@/components/project-picker-options";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { isWeb } from "@/constants/platform";
@@ -41,9 +44,14 @@ export function useExistingTab(input: {
   const paths = useMemo(
     () =>
       canAddProject
-        ? buildProjectPickerOptions({ recommendedPaths, serverPaths: search.items, query })
+        ? buildProjectPickerOptions({
+            recommendedPaths,
+            serverPaths: search.items,
+            query,
+            exactMatchPath: search.exactMatchPath,
+          })
         : [],
-    [canAddProject, query, recommendedPaths, search.items],
+    [canAddProject, query, recommendedPaths, search.exactMatchPath, search.items],
   );
   const rows = useMemo<ResultRow[]>(
     () =>
@@ -61,10 +69,25 @@ export function useExistingTab(input: {
   );
   // While the search for new text runs, the rows on screen answer the old text. None of them is
   // picked until the new answer arrives or the user picks one, unless it is the typed path.
-  const awaitingRows =
-    search.pending && state.existing.selectedId === null && paths[0]?.kind !== "path";
-  const activeIndex = awaitingRows ? -1 : resolveActiveIndex(rows, state.existing.selectedId);
-  const activePath = paths[activeIndex]?.path ?? null;
+  const { selectedId } = state.existing;
+  const awaitingRows = search.pending && selectedId === null && paths[0]?.kind !== "path";
+  const { exactMatchPath } = search;
+  const typedPath = query.trim();
+  const replacedManualRow =
+    exactMatchPath !== undefined &&
+    isOpenableProjectPath(typedPath) &&
+    paths[0]?.kind === "suggestion" &&
+    paths[0].path === exactMatchPath &&
+    !paths.some((option) => option.path === typedPath);
+  // A typed row picked while the search was pending can now be represented by the host's path.
+  const confirmedSelection = replacedManualRow && selectedId === typedPath;
+  const activeIndex = awaitingRows
+    ? -1
+    : resolveActiveIndex(rows, confirmedSelection ? exactMatchPath : selectedId);
+  const activeOptionPath = paths[activeIndex]?.path ?? null;
+  // Opening from the replacement row preserves the typed path's project identity.
+  const opensTypedPath = replacedManualRow && activeOptionPath === exactMatchPath;
+  const activePath = opensTypedPath ? typedPath : activeOptionPath;
 
   return useMemo<AddProjectTabView>(() => {
     const unavailable = canAddProject ? null : "Update the host to add projects";

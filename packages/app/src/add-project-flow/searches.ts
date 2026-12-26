@@ -3,12 +3,16 @@ import { useFetchQuery } from "@/data/query";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { GithubRepositoryChoice } from "./model";
-import { resolveSearch, type SearchResult } from "./search-result";
+import {
+  resolveDirectorySearch,
+  resolveSearch,
+  type DirectorySearchResult,
+  type SearchResult,
+} from "./search-result";
 
 export type { SearchResult } from "./search-result";
 
 const SEARCH_DEBOUNCE_MS = 250;
-const EMPTY_PATHS: string[] = [];
 const EMPTY_REPOSITORIES: GithubRepositoryChoice[] = [];
 
 /** Directories on the host matching `query`, debounced while the user types. */
@@ -16,7 +20,7 @@ export function useDirectorySearch(input: {
   hostId: string | null;
   query: string;
   enabled: boolean;
-}): SearchResult<string> {
+}): DirectorySearchResult {
   const { hostId } = input;
   const client = useHostRuntimeClient(hostId ?? "");
   const isConnected = useHostRuntimeIsConnected(hostId ?? "");
@@ -32,9 +36,12 @@ export function useDirectorySearch(input: {
         includeFiles: false,
         limit: 30,
       });
-      const items =
-        payload.entries?.flatMap((entry) => (entry.kind === "directory" ? [entry.path] : [])) ?? [];
-      return { hostId, query: debouncedQuery, items, error: payload.error ?? null };
+      return {
+        hostId,
+        query: debouncedQuery,
+        items: payload.entries ?? [],
+        error: payload.error ?? null,
+      };
     },
     enabled,
     dataShape: "list",
@@ -44,16 +51,16 @@ export function useDirectorySearch(input: {
   const failed = search.isError ? "Unable to search folders" : null;
   return useMemo(
     () =>
-      resolveSearch({
+      resolveDirectorySearch({
         enabled,
         hostId,
         query: input.query,
         debouncedQuery,
         data: search.data,
         failed,
-        empty: EMPTY_PATHS,
+        fetching: search.isFetching,
       }),
-    [debouncedQuery, enabled, failed, hostId, input.query, search.data],
+    [debouncedQuery, enabled, failed, hostId, input.query, search.data, search.isFetching],
   );
 }
 

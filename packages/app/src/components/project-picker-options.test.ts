@@ -77,4 +77,62 @@ describe("buildProjectPickerOptions", () => {
 
     expect(options).toEqual([{ kind: "suggestion", path: "/repo/app" }]);
   });
+
+  it("omits the open-path row when the host's exact match is among the suggestions", () => {
+    const options = buildProjectPickerOptions({
+      recommendedPaths: [],
+      serverPaths: ["/home/dev/src", "/home/dev/src/app"],
+      query: "~/src",
+      exactMatchPath: "/home/dev/src",
+    });
+
+    expect(options).toEqual([
+      { kind: "suggestion", path: "/home/dev/src" },
+      { kind: "suggestion", path: "/home/dev/src/app" },
+    ]);
+  });
+
+  it("keeps the confirmed folder first when other recommendations match", () => {
+    const options = buildProjectPickerOptions({
+      recommendedPaths: ["/home/dev/src/recent", "/home/dev/src/current"],
+      serverPaths: ["/home/dev/src", "/home/dev/src/app"],
+      query: "/home/dev/src/",
+      exactMatchPath: "/home/dev/src",
+    });
+
+    expect(options).toEqual([
+      { kind: "suggestion", path: "/home/dev/src" },
+      { kind: "suggestion", path: "/home/dev/src/recent" },
+      { kind: "suggestion", path: "/home/dev/src/current" },
+      { kind: "suggestion", path: "/home/dev/src/app" },
+    ]);
+  });
+
+  it("keeps the open-path row when the exact match is absent from the suggestions", () => {
+    const options = buildProjectPickerOptions({
+      recommendedPaths: [],
+      serverPaths: ["/home/dev/src/app"],
+      query: "~/src",
+      exactMatchPath: "/home/dev/src",
+    });
+
+    expect(options).toEqual([
+      { kind: "path", path: "~/src" },
+      { kind: "suggestion", path: "/home/dev/src/app" },
+    ]);
+  });
+
+  it("keeps the open-path row when suggestion cleanup changes the confirmed path", () => {
+    const options = buildProjectPickerOptions({
+      recommendedPaths: [],
+      serverPaths: ["/home/dev/src "],
+      query: "~/src /",
+      exactMatchPath: "/home/dev/src ",
+    });
+
+    expect(options).toEqual([
+      { kind: "path", path: "~/src /" },
+      { kind: "suggestion", path: "/home/dev/src" },
+    ]);
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveSearch, type SearchAnswer } from "./search-result";
+import { resolveDirectorySearch, resolveSearch, type SearchAnswer } from "./search-result";
 
 const EMPTY: string[] = [];
 
@@ -66,5 +66,83 @@ describe("resolveSearch", () => {
 
   it("is idle when disabled", () => {
     expect(resolve({ enabled: false })).toEqual({ items: [], pending: false, error: null });
+  });
+});
+
+describe("resolveDirectorySearch", () => {
+  const input: Parameters<typeof resolveDirectorySearch>[0] = {
+    enabled: true,
+    hostId: "host-1",
+    query: "~/app",
+    debouncedQuery: "~/app",
+    data: {
+      hostId: "host-1",
+      query: "~/app",
+      items: [
+        { kind: "directory", path: "/code/application" },
+        { kind: "file", path: "/code/app.txt", exactMatch: true },
+        { kind: "directory", path: "/code/app", exactMatch: true },
+      ],
+      error: null,
+    },
+    failed: null,
+    fetching: false,
+  };
+
+  it("confirms the path from the selected host's answer for the current query", () => {
+    expect(resolveDirectorySearch(input)).toEqual({
+      items: ["/code/application", "/code/app"],
+      pending: false,
+      error: null,
+      exactMatchPath: "/code/app",
+    });
+  });
+
+  it("keeps the previous folders visible without confirming them for a new query", () => {
+    expect(resolveDirectorySearch({ ...input, query: "~/apps" })).toEqual({
+      items: ["/code/application", "/code/app"],
+      pending: true,
+      error: null,
+      exactMatchPath: undefined,
+    });
+  });
+
+  it.each([
+    ["another host", { hostId: "host-2" }],
+    ["a pending refresh", { fetching: true }],
+    ["a failed request", { failed: "Unable to search folders" }],
+    ["a disabled search", { enabled: false }],
+  ])("does not confirm a path for %s", (_name, overrides) => {
+    expect(resolveDirectorySearch({ ...input, ...overrides }).exactMatchPath).toBeUndefined();
+  });
+
+  it("does not confirm a directory when the host reports a search error", () => {
+    const data: NonNullable<typeof input.data> = {
+      hostId: "host-1",
+      query: "~/app",
+      items: [{ kind: "directory", path: "/code/app", exactMatch: true }],
+      error: "Unable to search folders",
+    };
+    expect(resolveDirectorySearch({ ...input, data })).toEqual({
+      items: ["/code/app"],
+      pending: false,
+      error: data.error,
+      exactMatchPath: undefined,
+    });
+  });
+
+  it("keeps suggestions without confirming unmarked directories", () => {
+    const data: NonNullable<typeof input.data> = {
+      hostId: "host-1",
+      query: "~/app",
+      items: [{ kind: "directory", path: "/code/app" }],
+      error: null,
+    };
+    expect(resolveDirectorySearch({ ...input, data })).toEqual({
+      items: ["/code/app"],
+      pending: false,
+      error: null,
+      exactMatchPath: undefined,
+    });
   });
 });
