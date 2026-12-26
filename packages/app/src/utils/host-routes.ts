@@ -614,30 +614,19 @@ export function buildProviderSettingsRoute(serverId: string, providerId: string)
   return `/settings/hosts/${encodeSegment(serverId)}/providers/${encodeSegment(providerId)}` as const;
 }
 
-// A URL reads an empty, "." or ".." segment as navigation, encoded or not. Those ids are written
-// behind a "~", and so is any id that already looks escaped.
-const ESCAPED_PROFILE_ID_PATTERN = /^~*\.{0,2}$/;
-
 /**
  * A null `profileId` is the page for a new profile. A stored id can be any string, so the new
  * profile's path sits outside the collection that ids are appended to.
  */
 export function buildAgentProfileSettingsRoute(serverId: string, profileId: string | null) {
-  if (!serverId.trim()) {
-    throw new Error("buildAgentProfileSettingsRoute requires a serverId");
+  if (!serverId.trim() || profileId?.trim() === "") {
+    throw new Error("buildAgentProfileSettingsRoute requires a serverId and a profileId or null");
   }
   const host = `/settings/hosts/${encodeSegment(serverId)}` as const;
   if (profileId === null) {
     return `${host}/new-agent-profile` as const;
   }
-  const segment = ESCAPED_PROFILE_ID_PATTERN.test(profileId) ? `~${profileId}` : profileId;
-  return `${host}/agent-profiles/${encodeSegment(segment)}` as const;
-}
-
-/** The stored id named by the decoded segment of a route built above. */
-export function agentProfileIdFromRouteSegment(segment: string): string {
-  const escaped = segment.startsWith("~") && ESCAPED_PROFILE_ID_PATTERN.test(segment);
-  return escaped ? segment.slice(1) : segment;
+  return `${host}/agent-profiles/${encodeSegment(profileId)}` as const;
 }
 
 export function normalizeProjectSettingsRouteId(value: string | string[] | undefined): string {

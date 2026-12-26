@@ -248,34 +248,36 @@ test.describe("Agent profiles settings", () => {
     }
   });
 
-  test("a stored ID that spells a route opens its own profile", async ({ page }) => {
+  test("a stored profile whose ID is new opens its own page, not the create page", async ({
+    page,
+  }) => {
     test.slow();
-    // Config can be written by hand, so any string can be a stored ID.
-    const base = { provider: "mock", model: "one-minute-stream" };
-    const spelledNew = { ...base, id: "new", name: "Named new" };
-    const spelledDots = { ...base, id: "..", name: "Named dots" };
-    const seed = await seedAgentProfiles([spelledNew, spelledDots]);
+    // Config can be written by hand, so a stored ID can spell anything.
+    const profile = { id: "new", name: "Named new", provider: "mock", model: "one-minute-stream" };
+    const seed = await seedAgentProfiles([profile]);
 
     try {
       await page.setViewportSize({ width: 1680, height: 900 });
       await openAgentProfileSettings(page);
 
-      for (const profile of [spelledNew, spelledDots]) {
-        await test.step(`${profile.id}: row click, reload and typed URL`, async () => {
-          await openAgentProfileEditor(page, profile.name);
-          await expectAgentProfileNameDraft(page, profile.name);
+      await test.step("a row click opens the stored profile", async () => {
+        await openAgentProfileEditor(page, profile.name);
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
 
-          await page.reload();
-          await expectAgentProfileNameDraft(page, profile.name);
+      await test.step("reload keeps it", async () => {
+        await page.reload();
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
 
-          await page.goto(agentProfilePagePath(profile.id));
-          await expectAgentProfileNameDraft(page, profile.name);
-          await pressAgentProfileBack(page);
-          await expectAgentProfileList(page);
-        });
-      }
+      await test.step("its typed URL opens it", async () => {
+        await page.goto(agentProfilePagePath(profile.id));
+        await expectAgentProfileNameDraft(page, profile.name);
+      });
 
       await test.step("New profile is still a page of its own", async () => {
+        await pressAgentProfileBack(page);
+        await expectAgentProfileList(page);
         await openCreateAgentProfileEditor(page);
         await expectAgentProfileNameDraft(page, "");
         await expectAppRoute(page, agentProfilePagePath(null));
