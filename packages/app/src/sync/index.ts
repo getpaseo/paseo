@@ -1,5 +1,6 @@
 export {
   createHostSyncStore,
+  type HostRuntimeSyncSource,
   type HostSyncCollectionOptions,
   type HostSyncConnection,
   type HostSyncStore,
