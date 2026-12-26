@@ -25,6 +25,8 @@ import { ShellLayoutProvider, useShellLayout } from "./provider";
 import { RegionSlot } from "./region-slot";
 import type { NativeWindowGeometryEvent, ShellIntent } from "./types";
 import { ViewportProvider } from "./viewport-provider";
+import { useViewportSnapshot } from "./viewport-context";
+import type { ViewportSnapshot } from "./types";
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -68,6 +70,8 @@ function CommittedLayoutProbe({
   return <Text testID="layout-mode-probe">{layoutMode}</Text>;
 }
 const INITIAL_SAFE_AREA = { top: 20, right: 0, bottom: 10, left: 0 };
+const INITIAL_SAFE_AREA_DUPLICATE = { top: 20, right: 0, bottom: 10, left: 0 };
+const LANDSCAPE_HORIZONTAL_INSETS = { top: 20, right: 20, bottom: 10, left: 20 };
 const FALLBACK_SAFE_AREA = { top: 28, right: 0, bottom: 16, left: 0 };
 const SURFACE_STYLE = { flex: 1 } as const;
 const DUO_LANDSCAPE_ROOT_STYLE = { width: 678, height: 466, flexDirection: "row" } as const;
@@ -490,9 +494,9 @@ describe("NativeViewportProviderView", () => {
     ]);
   });
 
-  it("syncs layoutMode and promotes compact sheets in a single commit on web viewport resize", async () => {
+  it("keeps compact mode and sheets intact when width and horizontal insets change together to stay compact", async () => {
     ensurePanelsRegistered();
-    const workspaceKey = "srv:ws-web-sheet-promote";
+    const workspaceKey = "srv:ws-web-stale-insets";
     useWorkspaceLayoutStore.setState({
       layoutMode: "compact",
       layoutByWorkspace: {},
@@ -514,28 +518,72 @@ describe("NativeViewportProviderView", () => {
       root.render(
         <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
           <ViewportProvider onCanDockSidebarsChange={syncWorkspaceLayoutMode}>
-            <Profiler id="web-layout-mode-sync" onRender={recordLayoutModeCommit}>
-              <CommittedLayoutProbe
-                workspaceKey={workspaceKey}
-                sheetTabId={sheetTabId}
-                commits={commits}
-              />
-            </Profiler>
+            <CommittedLayoutProbe
+              workspaceKey={workspaceKey}
+              sheetTabId={sheetTabId}
+              commits={commits}
+            />
           </ViewportProvider>
         </SafeAreaInsetsContext.Provider>,
       );
     });
 
     commits.length = 0;
-    layoutModeProfilerCommits = 0;
 
-    await page.viewport(951, 669);
-    const expectedWideMode = resolveWorkspaceLayoutMode({ canDockSidebars: true });
-    await expect.poll(() => commits.length).toBeGreaterThanOrEqual(1);
-    await expect.poll(() => Dimensions.get("window").width).toBe(951);
-    expect(layoutModeProfilerCommits).toBe(1);
-    expect(commits).toEqual([
-      { isCompact: false, layoutMode: expectedWideMode, sheetCount: 0, hasPromotedTab: true },
-    ]);
+    // 620pt window minus 40pt horizontal insets = 580pt usable (< 600pt): stays compact and keeps sheet.
+    await act(async () => {
+      await page.viewport(620, 678);
+      root.render(
+        <SafeAreaInsetsContext.Provider value={LANDSCAPE_HORIZONTAL_INSETS}>
+          <ViewportProvider onCanDockSidebarsChange={syncWorkspaceLayoutMode}>
+            <CommittedLayoutProbe
+              workspaceKey={workspaceKey}
+              sheetTabId={sheetTabId}
+              commits={commits}
+            />
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>,
+      );
+    });
+
+    await expect.poll(() => Dimensions.get("window").width).toBe(620);
+    expect(useWorkspaceLayoutStore.getState().layoutMode).toBe("compact");
+    expect(useWorkspaceLayoutStore.getState().sheetsByWorkspace[workspaceKey]).toHaveLength(1);
+    expect(commits.every((entry) => entry.isCompact && entry.layoutMode === "compact")).toBe(true);
+  });
+
+  it("preserves ViewportSnapshot identity across unrelated parent rerenders with unchanged insets", async () => {
+    const snapshots: ViewportSnapshot[] = [];
+    function SnapshotProbe() {
+      const snapshot = useViewportSnapshot();
+      snapshots.push(snapshot);
+      return <Text testID="snapshot-width">{String(snapshot.width)}</Text>;
+    }
+
+    await page.viewport(900, 700);
+    await expect.poll(() => Dimensions.get("window").width).toBe(900);
+
+    await act(async () => {
+      root.render(
+        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA}>
+          <ViewportProvider>
+            <SnapshotProbe />
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>,
+      );
+    });
+
+    const first = snapshots.at(-1);
+    await act(async () => {
+      root.render(
+        <SafeAreaInsetsContext.Provider value={INITIAL_SAFE_AREA_DUPLICATE}>
+          <ViewportProvider>
+            <SnapshotProbe />
+          </ViewportProvider>
+        </SafeAreaInsetsContext.Provider>,
+      );
+    });
+
+    expect(snapshots.at(-1)).toBe(first);
   });
 });

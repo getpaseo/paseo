@@ -1,15 +1,12 @@
 import {
   createContext,
-  useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
-import { Dimensions } from "react-native";
+import { Dimensions, useWindowDimensions } from "react-native";
 import type { EdgeInsets } from "react-native-safe-area-context";
 import type { ViewportSnapshot } from "./types";
 import {
@@ -100,46 +97,12 @@ export interface WindowDimensionsSnapshot {
   readonly fontScale: number;
 }
 
-function readWindowDimensions(): WindowDimensionsSnapshot {
-  const { width, height, fontScale } = Dimensions.get("window");
-  return { width, height, fontScale: fontScale || 1 };
-}
-
 /**
- * Tracks `Dimensions.get("window")` and notifies `onChange` synchronously inside the Dimensions
- * event callback so callers can update external stores in the same React batch before render.
+ * Tracks window dimensions and safe area in one hook, preserving snapshot identity when the
+ * caller allocates a fresh `safeArea` object with unchanged insets. On the non-atomic Dimensions
+ * path, `onCanDockSidebarsChange` runs from `useLayoutEffect` so width and horizontal insets are
+ * always paired consistently before promoting compact sheets.
  */
-export function useSyncedWindowDimensions(
-  onChange?: (next: WindowDimensionsSnapshot) => void,
-): WindowDimensionsSnapshot {
-  const [windowDimensions, setWindowDimensions] =
-    useState<WindowDimensionsSnapshot>(readWindowDimensions);
-  const onChangeRef = useRef(onChange);
-  useLayoutEffect(() => {
-    onChangeRef.current = onChange;
-  }, [onChange]);
-
-  useEffect(() => {
-    const apply = (next: WindowDimensionsSnapshot) => {
-      onChangeRef.current?.(next);
-      setWindowDimensions((current) =>
-        current.width === next.width &&
-        current.height === next.height &&
-        current.fontScale === next.fontScale
-          ? current
-          : next,
-      );
-    };
-    apply(readWindowDimensions());
-    const subscription = Dimensions.addEventListener("change", ({ window }) => {
-      apply({ width: window.width, height: window.height, fontScale: window.fontScale || 1 });
-    });
-    return () => subscription.remove();
-  }, []);
-
-  return windowDimensions;
-}
-
 export function useDimensionsViewport({
   safeArea,
   onCanDockSidebarsChange,
@@ -149,25 +112,20 @@ export function useDimensionsViewport({
   onCanDockSidebarsChange?: (canDockSidebars: boolean) => void;
   buildSnapshot: (window: WindowDimensionsSnapshot, safeArea: EdgeInsets) => ViewportSnapshot;
 }): { snapshot: ViewportSnapshot; isCompact: boolean } {
-  const safeAreaRef = useRef(safeArea);
+  const { width, height, fontScale } = useWindowDimensions();
+  const { top, right, bottom, left } = safeArea;
   const onCanDockChangeRef = useRef(onCanDockSidebarsChange);
-  const buildSnapshotRef = useRef(buildSnapshot);
   useLayoutEffect(() => {
-    safeAreaRef.current = safeArea;
     onCanDockChangeRef.current = onCanDockSidebarsChange;
-    buildSnapshotRef.current = buildSnapshot;
-  }, [buildSnapshot, onCanDockSidebarsChange, safeArea]);
+  }, [onCanDockSidebarsChange]);
 
-  const handleDimensionsChange = useCallback((next: WindowDimensionsSnapshot) => {
-    const notify = onCanDockChangeRef.current;
-    if (!notify) return;
-    notify(!isPhoneShell(buildSnapshotRef.current(next, safeAreaRef.current)));
-  }, []);
-
-  const windowDimensions = useSyncedWindowDimensions(handleDimensionsChange);
+  const memoizedSafeArea = useMemo<EdgeInsets>(
+    () => ({ top, right, bottom, left }),
+    [top, right, bottom, left],
+  );
   const snapshot = useMemo(
-    () => buildSnapshot(windowDimensions, safeArea),
-    [buildSnapshot, safeArea, windowDimensions],
+    () => buildSnapshot({ width, height, fontScale: fontScale || 1 }, memoizedSafeArea),
+    [buildSnapshot, fontScale, height, memoizedSafeArea, width],
   );
   const isCompact = isPhoneShell(snapshot);
 

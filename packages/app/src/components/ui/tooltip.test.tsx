@@ -2,7 +2,7 @@ import React from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
-import { Pressable, Text } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createNativePointerCapabilitiesSource,
@@ -150,48 +150,82 @@ function renderWithPointer(source: PointerCapabilitiesSource, node: React.ReactE
   });
 }
 
+function createContentProbe() {
+  let mounts = 0;
+  function Probe() {
+    React.useEffect(() => {
+      mounts += 1;
+    }, []);
+    return <Text>Hint</Text>;
+  }
+  return {
+    node: <Probe />,
+    getMounts: () => mounts,
+  };
+}
+
+function createRefSpy() {
+  let receivedRef: unknown = "unset";
+  function Spy(props: {
+    ref?: React.Ref<HTMLElement>;
+    disabled?: boolean;
+    onPress?: () => void;
+    onMouseEnter?: React.MouseEventHandler<HTMLElement>;
+    onPointerEnter?: React.PointerEventHandler<HTMLElement>;
+    testID?: string;
+    children?: React.ReactNode;
+  }) {
+    receivedRef = props.ref;
+    return (
+      <button
+        type="button"
+        ref={props.ref as React.Ref<HTMLButtonElement>}
+        disabled={props.disabled}
+        data-testid={props.testID}
+        onClick={props.onPress}
+        onMouseEnter={props.onMouseEnter}
+        onPointerEnter={props.onPointerEnter}
+      >
+        {props.children}
+      </button>
+    );
+  }
+  return {
+    Spy,
+    hasInjectedRef: () => typeof receivedRef === "function",
+  };
+}
+
 describe("Tooltip touch short-circuit", () => {
-  it("skips mounting TooltipContent and ignores press/open when enabledOnMobile is false on touch", () => {
+  it("skips TooltipTrigger ref injection and TooltipContent mounting when enabledOnMobile is false on touch", () => {
     const onPress = vi.fn();
     const onOpenChange = vi.fn();
-    let contentMounts = 0;
-    function ContentProbe() {
-      React.useEffect(() => {
-        contentMounts += 1;
-      }, []);
-      return <Text>Hint</Text>;
-    }
+    const content = createContentProbe();
+    const triggerSpy = createRefSpy();
 
     renderWithPointer(
       TOUCH_POINTER_SOURCE,
       <Tooltip defaultOpen onOpenChange={onOpenChange} enabledOnMobile={false}>
         <TooltipTrigger asChild>
-          <Pressable onPress={onPress} testID="trigger">
+          <triggerSpy.Spy onPress={onPress} testID="trigger">
             <Text>Send</Text>
-          </Pressable>
+          </triggerSpy.Spy>
         </TooltipTrigger>
-        <TooltipContent>
-          <ContentProbe />
-        </TooltipContent>
+        <TooltipContent>{content.node}</TooltipContent>
       </Tooltip>,
     );
 
-    expect(contentMounts).toBe(0);
+    expect(triggerSpy.hasInjectedRef()).toBe(false);
+    expect(content.getMounts()).toBe(0);
     pressTrigger();
     expect(onPress).toHaveBeenCalledTimes(1);
     expect(onOpenChange).not.toHaveBeenCalled();
-    expect(contentMounts).toBe(0);
+    expect(content.getMounts()).toBe(0);
   });
 
   it("preserves disabled on asChild TooltipTrigger when short-circuiting on touch", () => {
     const onPress = vi.fn();
-    let contentMounts = 0;
-    function ContentProbe() {
-      React.useEffect(() => {
-        contentMounts += 1;
-      }, []);
-      return <Text>Hint</Text>;
-    }
+    const content = createContentProbe();
 
     renderWithPointer(
       TOUCH_POINTER_SOURCE,
@@ -201,13 +235,11 @@ describe("Tooltip touch short-circuit", () => {
             <Text>Send</Text>
           </Pressable>
         </TooltipTrigger>
-        <TooltipContent>
-          <ContentProbe />
-        </TooltipContent>
+        <TooltipContent>{content.node}</TooltipContent>
       </Tooltip>,
     );
 
-    expect(contentMounts).toBe(0);
+    expect(content.getMounts()).toBe(0);
     pressTrigger();
     expect(onPress).not.toHaveBeenCalled();
   });
@@ -232,20 +264,14 @@ describe("Tooltip touch short-circuit", () => {
     const trigger = container?.querySelector('[data-testid="trigger"]');
     expect(trigger).not.toBeNull();
     act(() => {
-      trigger?.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: true }));
+      trigger?.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
     });
     expect(onHoverIn).toHaveBeenCalledTimes(1);
   });
 
   it("preserves non-asChild TooltipTrigger press behavior while skipping TooltipContent on touch", () => {
     const onPress = vi.fn();
-    let contentMounts = 0;
-    function ContentProbe() {
-      React.useEffect(() => {
-        contentMounts += 1;
-      }, []);
-      return <Text>Hint</Text>;
-    }
+    const content = createContentProbe();
 
     renderWithPointer(
       TOUCH_POINTER_SOURCE,
@@ -253,75 +279,85 @@ describe("Tooltip touch short-circuit", () => {
         <TooltipTrigger onPress={onPress} testID="trigger">
           <Text>Send</Text>
         </TooltipTrigger>
-        <TooltipContent>
-          <ContentProbe />
-        </TooltipContent>
+        <TooltipContent>{content.node}</TooltipContent>
       </Tooltip>,
     );
 
-    expect(contentMounts).toBe(0);
+    expect(content.getMounts()).toBe(0);
     pressTrigger();
     expect(onPress).toHaveBeenCalledTimes(1);
-    expect(contentMounts).toBe(0);
+    expect(content.getMounts()).toBe(0);
+  });
+
+  it("keeps context available to nested triggers wrapped in opaque views on touch", () => {
+    const onPress = vi.fn();
+    const content = createContentProbe();
+
+    renderWithPointer(
+      TOUCH_POINTER_SOURCE,
+      <Tooltip enabledOnMobile={false}>
+        <View>
+          <TooltipTrigger asChild>
+            <Pressable onPress={onPress} testID="trigger">
+              <Text>Send</Text>
+            </Pressable>
+          </TooltipTrigger>
+          <TooltipContent>{content.node}</TooltipContent>
+        </View>
+      </Tooltip>,
+    );
+
+    expect(content.getMounts()).toBe(0);
+    pressTrigger();
+    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(content.getMounts()).toBe(0);
   });
 
   it("opens and mounts TooltipContent on press when enabledOnMobile is true on touch", () => {
-    let contentMounts = 0;
-    function ContentProbe() {
-      React.useEffect(() => {
-        contentMounts += 1;
-      }, []);
-      return <Text>Hint</Text>;
-    }
+    const content = createContentProbe();
+    const triggerSpy = createRefSpy();
 
     renderWithPointer(
       TOUCH_POINTER_SOURCE,
       <Tooltip enabledOnMobile>
         <TooltipTrigger asChild>
-          <Pressable testID="trigger">
+          <triggerSpy.Spy testID="trigger">
             <Text>Send</Text>
-          </Pressable>
+          </triggerSpy.Spy>
         </TooltipTrigger>
-        <TooltipContent>
-          <ContentProbe />
-        </TooltipContent>
+        <TooltipContent>{content.node}</TooltipContent>
       </Tooltip>,
     );
 
-    expect(contentMounts).toBe(0);
+    expect(triggerSpy.hasInjectedRef()).toBe(true);
+    expect(content.getMounts()).toBe(0);
     pressTrigger();
-    expect(contentMounts).toBe(1);
+    expect(content.getMounts()).toBe(1);
   });
 
   it("opens and mounts TooltipContent on hover for a fine pointer even when enabledOnMobile is false", () => {
-    let contentMounts = 0;
-    function ContentProbe() {
-      React.useEffect(() => {
-        contentMounts += 1;
-      }, []);
-      return <Text>Hint</Text>;
-    }
+    const content = createContentProbe();
+    const triggerSpy = createRefSpy();
 
     renderWithPointer(
       FINE_POINTER_SOURCE,
       <Tooltip enabledOnMobile={false}>
         <TooltipTrigger asChild>
-          <Pressable testID="trigger">
+          <triggerSpy.Spy testID="trigger">
             <Text>Send</Text>
-          </Pressable>
+          </triggerSpy.Spy>
         </TooltipTrigger>
-        <TooltipContent>
-          <ContentProbe />
-        </TooltipContent>
+        <TooltipContent>{content.node}</TooltipContent>
       </Tooltip>,
     );
 
-    expect(contentMounts).toBe(0);
+    expect(triggerSpy.hasInjectedRef()).toBe(true);
+    expect(content.getMounts()).toBe(0);
     const trigger = container?.querySelector('[data-testid="trigger"]');
     expect(trigger).not.toBeNull();
     act(() => {
-      trigger?.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: true }));
+      trigger?.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
     });
-    expect(contentMounts).toBe(1);
+    expect(content.getMounts()).toBe(1);
   });
 });

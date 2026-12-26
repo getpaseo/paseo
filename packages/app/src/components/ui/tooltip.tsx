@@ -404,7 +404,21 @@ function unwrapDisabledTooltipTrigger(element: ReactElement<TooltipTriggerProps>
   });
 }
 
-function collectDisabledTooltipNodes(children: ReactNode, output: ReactNode[]): void {
+const NOOP = () => {};
+const DISABLED_TOOLTIP_CONTEXT: TooltipContextValue = {
+  open: false,
+  setOpen: NOOP,
+  triggerRef: { current: null },
+  triggerRect: null,
+  measureTrigger: NOOP,
+  enabled: false,
+  openOnPress: true,
+  opensOnHover: false,
+  delayDuration: 0,
+};
+
+function collectDisabledTooltipNodes(children: ReactNode, output: ReactNode[]): boolean {
+  let hasOpaqueChild = false;
   Children.forEach(children, (child) => {
     if (child === null || child === undefined || typeof child === "boolean") {
       return;
@@ -418,20 +432,31 @@ function collectDisabledTooltipNodes(children: ReactNode, output: ReactNode[]): 
         return;
       }
       if (child.type === Fragment) {
-        collectDisabledTooltipNodes((child.props as { children?: ReactNode }).children, output);
+        if (
+          collectDisabledTooltipNodes((child.props as { children?: ReactNode }).children, output)
+        ) {
+          hasOpaqueChild = true;
+        }
         return;
       }
+      hasOpaqueChild = true;
     }
     output.push(child);
   });
+  return hasOpaqueChild;
 }
 
 function unwrapDisabledTooltipChildren(children: ReactNode): ReactNode {
   const nodes: ReactNode[] = [];
-  collectDisabledTooltipNodes(children, nodes);
+  const hasOpaqueChild = collectDisabledTooltipNodes(children, nodes);
   if (nodes.length === 0) return null;
-  if (nodes.length === 1) return nodes[0];
-  return nodes;
+  const content = nodes.length === 1 ? nodes[0] : nodes;
+  if (!hasOpaqueChild) {
+    return content;
+  }
+  return (
+    <TooltipContext.Provider value={DISABLED_TOOLTIP_CONTEXT}>{content}</TooltipContext.Provider>
+  );
 }
 
 export function Tooltip(props: TooltipProps): ReactNode {
