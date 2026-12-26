@@ -682,6 +682,13 @@ for (const source of [
   'import { useShellLayout } from "@/shell-layout";\nexport function C() { const { viewport: { topBand } } = useShellLayout(); return topBand; }\n',
   'import type { WindowLayout } from "@/window-layout";\nexport function f(layout: WindowLayout | null) { return layout?.verticalBar; }\n',
   'import type { TopBand } from "@/window-layout";\nexport function f(input: { topBand: TopBand | null }) { return input.topBand; }\n',
+  'import type { TopBand } from "@/window-layout";\nexport function f(input: { topBand: TopBand | null }) { const { topBand } = input; return topBand; }\n',
+  'import type * as Layout from "@/window-layout";\nexport function f({ topBar }: Layout.WindowLayout) { return topBar; }\n',
+  'import type { NativeWindowGeometryEvent } from "@/shell-layout";\nexport function f(event: NativeWindowGeometryEvent) { return event.verticalBarEdge; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { return useViewportSnapshot().windowLayout?.topBar; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { const { windowLayout } = useViewportSnapshot(); return windowLayout?.topBar; }\n',
+  'import { useViewportSnapshot } from "@/shell-layout";\nexport function C() { const { windowLayout: { topBar } } = useViewportSnapshot(); return topBar; }\n',
+  'import type { ShellLayout } from "@/shell-layout";\nexport function f({ viewport: { topBand } }: ShellLayout) { return topBand; }\n',
 ]) {
   test(`raw window geometry read is reported outside shell-layout and window-layout: ${source.trim()}`, () => {
     const result = lint(
@@ -745,6 +752,9 @@ test("unrelated styles/objects, shell/window owners, and explicit allowlist are 
 for (const source of [
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.left; }\n',
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const insets = useSafeAreaInsets(); return insets.right; }\n',
+  'import type { EdgeInsets } from "react-native-safe-area-context";\nexport function f({ left }: EdgeInsets) { return left; }\n',
+  'import type * as SafeArea from "react-native-safe-area-context";\nexport function f(input: unknown) { const { right }: SafeArea.EdgeInsets = input; return right; }\n',
+  'import type { ViewportSnapshot } from "@/shell-layout";\nexport function f({ safeArea: { left } }: ViewportSnapshot) { return left; }\n',
   'import { useSafeAreaInsets as useInsets } from "react-native-safe-area-context";\nexport function C() { return useInsets().left; }\n',
   'import { useSafeAreaInsets as useInsets } from "react-native-safe-area-context";\nexport function C() { const { right } = useInsets(); return right; }\n',
   'import { useSafeAreaInsets } from "react-native-safe-area-context";\nexport function C() { const { left } = useSafeAreaInsets(); return left; }\n',
@@ -815,6 +825,30 @@ test("vertical safe-area insets, unrelated/shadowed hooks, owners, and allowlist
   assert.equal(unused.failed, true, unused.output);
   assert.match(unused.output, /Remove the unused side safe-area inset exception/);
 });
+
+for (const [rule, source] of [
+  [
+    SIDE_SAFE_AREA_RULE,
+    'import type { EdgeInsets } from "react-native-safe-area-context";\nexport type Outer = EdgeInsets;\nexport function f() { type EdgeInsets = { left: number }; return (input: EdgeInsets) => input.left; }\n',
+  ],
+  [
+    SIDE_SAFE_AREA_RULE,
+    'import type * as SafeArea from "react-native-safe-area-context";\nexport type Outer = SafeArea.EdgeInsets;\nexport namespace Local { namespace SafeArea { export type EdgeInsets = { left: number }; } export const f = ({ left }: SafeArea.EdgeInsets) => left; }\n',
+  ],
+  [
+    WINDOW_GEOMETRY_RULE,
+    'import type { WindowLayout } from "@/window-layout";\nexport type Outer = WindowLayout;\nexport function f() { interface WindowLayout { topBar: number } return (input: WindowLayout) => input.topBar; }\n',
+  ],
+  [
+    WINDOW_GEOMETRY_RULE,
+    'import type { TopBand } from "@/window-layout";\nexport type Outer = TopBand;\nexport function f<TopBand>({ topBand }: { topBand: TopBand }) { return topBand; }\n',
+  ],
+]) {
+  test(`a local type shadowing a geometry import is allowed: ${source.trim()}`, () => {
+    const result = lint(source, rule, undefined, "packages/app/src/components/probe.tsx");
+    assert.equal(result.failed, false, result.output);
+  });
+}
 
 test("repository config enforces window-geometry and side-safe-area guards outside owners and allowlists", () => {
   const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(

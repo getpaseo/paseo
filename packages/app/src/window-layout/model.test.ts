@@ -105,13 +105,18 @@ describe("resolveSafeAreaInsets", () => {
       topBar: { x: 59, y: 26, width: 756, height: 44 },
     });
 
-    const portraitInsets = { top: 62, right: 0, bottom: 34, left: 0 };
-    const landscapeInsets = { top: 0, right: 59, bottom: 21, left: 59 };
-    const desktopInsets = { top: 0, right: 0, bottom: 0, left: 0 };
-
-    expect(resolveSafeAreaInsets(portraitInsets, regularIphonePortrait)).toBe(portraitInsets);
-    expect(resolveSafeAreaInsets(landscapeInsets, regularIphoneLandscape)).toBe(landscapeInsets);
-    expect(resolveSafeAreaInsets(desktopInsets, null)).toBe(desktopInsets);
+    expect(
+      resolveSafeAreaInsets({ top: 62, right: 0, bottom: 34, left: 0 }, regularIphonePortrait),
+    ).toEqual({ top: 62, right: 0, bottom: 34, left: 0 });
+    expect(
+      resolveSafeAreaInsets({ top: 0, right: 59, bottom: 21, left: 59 }, regularIphoneLandscape),
+    ).toEqual({ top: 0, right: 59, bottom: 21, left: 59 });
+    expect(resolveSafeAreaInsets({ top: 0, right: 0, bottom: 0, left: 0 }, null)).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+    });
   });
 });
 
