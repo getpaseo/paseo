@@ -193,6 +193,16 @@ describe("workspace label projection", () => {
     ]);
   });
 
+  test("picker shows a catalog color change with unchanged assignments", () => {
+    const model = createWorkspaceLabelPickerModel({ mutate: async () => {} });
+    const assigned = ["urgent"];
+    model.sync({ labels: [{ name: "Urgent", color: "red" }], assigned, online: true });
+    expect(model.snapshot().rows[0]?.color).toBe("red");
+
+    model.sync({ labels: [{ name: "Urgent", color: "sky" }], assigned, online: true });
+    expect(model.snapshot().rows).toEqual([{ name: "Urgent", color: "sky", assigned: true }]);
+  });
+
   test("picker holds one mutation per label and keeps the failure on the page", async () => {
     let resolveMutation!: () => void;
     let mutationCount = 0;
