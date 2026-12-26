@@ -4,14 +4,18 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from "react";
-import { findNodeHandle, View, type PointerEvent } from "react-native";
-import type { DragHandleProps } from "../../types";
-import type { PointerDragGroupProps, PointerDriverHostProps } from "./controllers";
+import { findNodeHandle, View, type PointerEvent, type ViewProps } from "react-native";
+import type {
+  PointerDragGroupProps,
+  PointerDragHandleProps,
+  PointerDriverHostProps,
+} from "./controllers";
 import {
   createGpuiPointerController,
   type GpuiCaptureHandle,
@@ -134,8 +138,17 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   );
 }
 
-export function PointerDragHandle(props: DragHandleProps): ReactElement {
+interface GpuiKeyDownNativeEvent {
+  key?: string;
+}
+
+export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const ctrl = useContext(GpuiHandleContext);
+  const keyboardRef = useRef(props.keyboard ?? null);
+  useLayoutEffect(() => {
+    keyboardRef.current = props.keyboard ?? null;
+  }, [props.keyboard]);
+
   const onPointerDown = useCallback(
     (event: PointerEvent) => {
       if (!ctrl) return;
@@ -145,6 +158,26 @@ export function PointerDragHandle(props: DragHandleProps): ReactElement {
     [ctrl],
   );
 
+  const focusable = Boolean(props.keyboard?.focusable);
+  const hasKeyboard = Boolean(props.keyboard);
+  const gpuiKeyProps = useMemo(() => {
+    if (!hasKeyboard) return undefined;
+    return {
+      focusable,
+      onKeyDown: (event: { nativeEvent?: GpuiKeyDownNativeEvent; preventDefault?: () => void }) => {
+        const key = event.nativeEvent?.key;
+        if (!key) return;
+        keyboardRef.current?.onKeyDown({
+          key,
+          preventDefault: () => event.preventDefault?.(),
+        });
+      },
+      onBlur: () => {
+        keyboardRef.current?.onBlur?.();
+      },
+    } as ViewProps;
+  }, [focusable, hasKeyboard]);
+
   return (
     <View
       accessible
@@ -152,6 +185,7 @@ export function PointerDragHandle(props: DragHandleProps): ReactElement {
       accessibilityLabel={props.accessibilityLabel}
       collapsable={false}
       onPointerDown={onPointerDown}
+      {...gpuiKeyProps}
       style={props.style}
       testID={props.testID}
     >
