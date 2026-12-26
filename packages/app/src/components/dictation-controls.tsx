@@ -61,7 +61,7 @@ export function DictationOverlay({
         accessibilityLabel={t(
           awaitsDecision ? "message.dictation.discard" : "message.dictation.cancel",
         )}
-        style={cancelButtonStyle}
+        style={[styles.button, styles.cancelButton]}
       >
         <ThemedX uniProps={onAccentIconMapping} strokeWidth={2.5} />
       </Pressable>
@@ -69,7 +69,7 @@ export function DictationOverlay({
       <View style={styles.center}>
         {hasAudio ? (
           <View style={styles.meterRow}>
-            <View style={isCapturing ? styles.meterSlot : closedMeterSlotStyle}>
+            <View style={[styles.meterSlot, !isCapturing && styles.closedMeterSlot]}>
               <ThemedVolumeMeter
                 uniProps={onAccentColorMapping}
                 volume={volume}
@@ -128,7 +128,7 @@ function DictationActions({
         onPress={onRetry}
         accessibilityRole="button"
         accessibilityLabel={t("message.dictation.retry")}
-        style={primaryButtonStyle}
+        style={[styles.button, styles.primaryButton]}
       >
         <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
       </Pressable>
@@ -149,7 +149,7 @@ function DictationActions({
         onPress={onAcceptAndSend}
         accessibilityRole="button"
         accessibilityLabel={t("message.dictation.insertAndSend")}
-        style={primaryButtonStyle}
+        style={[styles.button, styles.primaryButton]}
       >
         <ThemedArrowUp uniProps={accentIconMapping} strokeWidth={2.5} />
       </Pressable>
@@ -248,7 +248,3 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0.25,
   },
 }));
-
-const closedMeterSlotStyle = [styles.meterSlot, styles.closedMeterSlot];
-const cancelButtonStyle = [styles.button, styles.cancelButton];
-const primaryButtonStyle = [styles.button, styles.primaryButton];
