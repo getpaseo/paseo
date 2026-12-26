@@ -760,6 +760,35 @@ describe("checkout git utilities", () => {
     expect((await getCheckoutWorktreeState(repoDir, {})).isDirty).toBe(true);
   });
 
+  it("keeps unresolved index entries until the user stages a resolution before Commit All", async () => {
+    checkoutNewBranch(repoDir, "topic");
+    commitFile(repoDir, "file.txt", "topic\n", "topic");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    git("checkout", "main");
+    commitFile(repoDir, "file.txt", "main\n", "main");
+    expect(() => git("merge", "topic")).toThrow();
+    const head = git("rev-parse", "HEAD");
+    const unmerged = git("ls-files", "--unmerged");
+    expect(unmerged).toContain("file.txt");
+    const nested = join(repoDir, "nested");
+    mkdirSync(nested);
+    writeFileSync(join(nested, "other.txt"), "unrelated\n");
+    addGitConfig(repoDir, { "diff.relative": "true" });
+
+    await expect(commitAll(nested, "save changes")).rejects.toThrow(/conflicts/);
+
+    expect(git("rev-parse", "HEAD")).toBe(head);
+    expect(git("ls-files", "--unmerged")).toBe(unmerged);
+    expect(git("status", "--porcelain", "-uall")).toBe("UU file.txt\n?? nested/other.txt");
+
+    writeFileSync(join(repoDir, "file.txt"), "resolved\n");
+    git("add", "file.txt");
+    await commitAll(nested, "resolved merge");
+    expect(git("show", "HEAD:file.txt")).toBe("resolved");
+    expect(git("show", "HEAD:nested/other.txt")).toBe("unrelated");
+  });
+
   it("honors commit signing configuration", async () => {
     execFileSync("git", ["config", "commit.gpgsign", "true"], { cwd: repoDir });
     addGitConfig(repoDir, {

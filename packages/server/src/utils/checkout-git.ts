@@ -4969,6 +4969,18 @@ export async function commitChanges(
   await requireGitRepo(cwd, context);
   const runGit = getRunGitCommand(context);
   if (options.addAll ?? true) {
+    // add -A would mark every conflict resolved, even outside the workspace subdirectory.
+    const conflicts = await runGit(
+      ["diff", "--cached", "--quiet", "--no-relative", "--diff-filter=U", "--"],
+      {
+        cwd,
+        envOverlay: READ_ONLY_GIT_ENV,
+        acceptExitCodes: [0, 1],
+      },
+    );
+    if (conflicts.exitCode === 1) {
+      throw new Error("Resolve conflicts and stage the resolved files before committing.");
+    }
     await runGit(["add", "-A"], { cwd, timeout: 120_000 });
   }
   await runGit(["commit", "-m", options.message], {
