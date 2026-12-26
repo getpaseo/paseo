@@ -1,1 +1,1 @@
-export * from "./switch-cover-surface";
+export * from "./switch-cover-reanimated";

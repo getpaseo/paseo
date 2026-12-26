@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SwitchCoverStateMachineTest {
-  private class FakeEffects : SwitchCoverEffects {
+  private class RecordingEffects : SwitchCoverEffects {
     var deckHasNonZeroBounds = true
     var coverVisible = false
     var spinnerVisible = false
@@ -14,61 +14,47 @@ class SwitchCoverStateMachineTest {
     var spinnerCancelledCount = 0
     var lastScheduledDelayMs: Long? = null
     var preDrawRegistered = false
-    var deckAccessibilityHidden = false
-    val events = mutableListOf<String>()
 
     override fun showCover() {
       coverVisible = true
-      deckAccessibilityHidden = true
-      events.add("showCover")
     }
 
     override fun hideCover() {
       coverVisible = false
       spinnerVisible = false
-      deckAccessibilityHidden = false
-      events.add("hideCover")
     }
 
     override fun showSpinner() {
       spinnerVisible = true
-      events.add("showSpinner")
     }
 
     override fun scheduleSpinner(delayMs: Long) {
       spinnerScheduledCount += 1
       lastScheduledDelayMs = delayMs
-      events.add("scheduleSpinner:$delayMs")
     }
 
     override fun cancelSpinner() {
       spinnerCancelledCount += 1
-      events.add("cancelSpinner")
     }
 
     override fun hasNonZeroDeckBounds(): Boolean = deckHasNonZeroBounds
 
     override fun registerPreDrawListener() {
       preDrawRegistered = true
-      events.add("registerPreDraw")
     }
 
     override fun cancelPreDrawListener() {
-      if (preDrawRegistered) {
-        preDrawRegistered = false
-        events.add("cancelPreDraw")
-      }
+      preDrawRegistered = false
     }
   }
 
   @Test
   fun beforeCfRequestUncoverHoldsUntilDestinationMountsAndDidMountItemsLifts() {
-    val effects = FakeEffects()
+    val effects = RecordingEffects()
     val sm = SwitchCoverStateMachine(effects)
 
     sm.cover(42)
     assertTrue(effects.coverVisible)
-    assertTrue(effects.deckAccessibilityHidden)
     assertEquals(180L, effects.lastScheduledDelayMs)
 
     // before_cf: JS calls requestUncover(42, force=false) before T_dest mounts.
@@ -84,17 +70,16 @@ class SwitchCoverStateMachineTest {
     sm.noteMounted(42, liftOnMount = false)
     assertTrue("Must not lift mid-transaction before didMountItems", effects.coverVisible)
 
-    // End of CF DISPATCH_UI before draw: lifts atomically, cancels spinner, restores a11y.
+    // End of CF DISPATCH_UI before draw: lifts atomically and cancels spinner.
     sm.onDidMountItems()
     assertFalse(effects.coverVisible)
     assertFalse(effects.spinnerVisible)
-    assertFalse(effects.deckAccessibilityHidden)
     assertEquals(1, effects.spinnerCancelledCount)
   }
 
   @Test
   fun didMountItemsLiftsDirectlyWhenLiftOnMountIsTrue() {
-    val effects = FakeEffects()
+    val effects = RecordingEffects()
     val sm = SwitchCoverStateMachine(effects)
 
     sm.cover(42)
@@ -103,13 +88,12 @@ class SwitchCoverStateMachineTest {
 
     sm.onDidMountItems()
     assertFalse(effects.coverVisible)
-    assertFalse(effects.deckAccessibilityHidden)
     assertEquals(1, effects.spinnerCancelledCount)
   }
 
   @Test
   fun rapidDoubleTapIgnoresStaleMarkerAndUncoverWithoutRestartingSpinner() {
-    val effects = FakeEffects()
+    val effects = RecordingEffects()
     val sm = SwitchCoverStateMachine(effects)
 
     sm.cover(42)
@@ -130,12 +114,11 @@ class SwitchCoverStateMachineTest {
     sm.noteMounted(43, liftOnMount = true)
     sm.onDidMountItems()
     assertFalse(effects.coverVisible)
-    assertFalse(effects.deckAccessibilityHidden)
   }
 
   @Test
   fun forceUncoverLiftsImmediatelyForActiveOrOlderSwitchAndIgnoresStaleForce() {
-    val effects = FakeEffects()
+    val effects = RecordingEffects()
     val sm = SwitchCoverStateMachine(effects)
 
     sm.cover(42)
@@ -148,13 +131,12 @@ class SwitchCoverStateMachineTest {
     // Force uncover for 43 lifts immediately even without SwitchMountMarker.
     sm.requestUncover(43, force = true)
     assertFalse(effects.coverVisible)
-    assertFalse(effects.deckAccessibilityHidden)
     assertEquals(1, effects.spinnerCancelledCount)
   }
 
   @Test
   fun nonReadyDestinationStaysCoveredShowsSpinnerAt180msAndLiftsOnLaterUncover() {
-    val effects = FakeEffects()
+    val effects = RecordingEffects()
     val sm = SwitchCoverStateMachine(effects)
 
     sm.cover(42)
@@ -172,12 +154,11 @@ class SwitchCoverStateMachineTest {
     sm.requestUncover(42, force = false)
     assertFalse(effects.coverVisible)
     assertFalse(effects.spinnerVisible)
-    assertFalse(effects.deckAccessibilityHidden)
   }
 
   @Test
   fun spinnerTimerFiredAfterLiftIsIgnored() {
-    val effects = FakeEffects()
+    val effects = RecordingEffects()
     val sm = SwitchCoverStateMachine(effects)
 
     sm.cover(42)
@@ -192,7 +173,7 @@ class SwitchCoverStateMachineTest {
 
   @Test
   fun zeroSizeDeckDefersLiftToPreDrawFallbackAndCancelsIfReplaced() {
-    val effects = FakeEffects()
+    val effects = RecordingEffects()
     effects.deckHasNonZeroBounds = false
     val sm = SwitchCoverStateMachine(effects)
 
@@ -212,7 +193,6 @@ class SwitchCoverStateMachineTest {
     sm.onPreDrawOrLayout()
     assertFalse(effects.coverVisible)
     assertFalse(effects.preDrawRegistered)
-    assertFalse(effects.deckAccessibilityHidden)
 
     // Starting a new switch while waiting for pre-draw cancels the pending fallback.
     effects.deckHasNonZeroBounds = false

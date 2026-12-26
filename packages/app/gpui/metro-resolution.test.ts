@@ -596,6 +596,17 @@ describe("GPUI Metro platform rule", () => {
     ).toEqual([]);
   });
 
+  test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
+    const { visited } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
+    );
+
+    expect(visited).toContain(path.join(APP_DIR, "src/mobile-panels/switch-cover-reanimated.tsx"));
+    expect([...visited].filter((file) => file.endsWith("switch-cover-surface.native.tsx"))).toEqual(
+      [],
+    );
+  });
+
   // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.
   test("React Native codegen accepts the terminal package's bindings", () => {
     const { transformSync } = require("@babel/core") as typeof import("@babel/core");

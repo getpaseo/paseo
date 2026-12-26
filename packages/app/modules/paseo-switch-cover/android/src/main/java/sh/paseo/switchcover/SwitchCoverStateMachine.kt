@@ -146,15 +146,6 @@ class SwitchCoverStateMachine(
   }
 
   private fun liftNow() {
-    activeSwitchId = 0
-    isCovering = false
-    isSpinnerVisible = false
-    mountedSwitchId = 0
-    mountedLiftOnMount = false
-    liftRequestedSwitchId = 0
-    pendingLayoutLift = false
-    effects.cancelSpinner()
-    effects.cancelPreDrawListener()
-    effects.hideCover()
+    reset()
   }
 }

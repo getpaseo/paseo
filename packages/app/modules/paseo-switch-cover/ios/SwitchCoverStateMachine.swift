@@ -121,14 +121,6 @@ final class SwitchCoverStateMachine {
   }
 
   private func liftNow() {
-    activeSwitchId = 0
-    isCovering = false
-    isSpinnerVisible = false
-    mountedSwitchId = 0
-    mountedLiftOnMount = false
-    liftRequestedSwitchId = 0
-    pendingLayoutLift = false
-    effects?.cancelSpinner()
-    effects?.hideCover()
+    reset()
   }
 }

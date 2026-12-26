@@ -166,7 +166,7 @@ internal class SwitchCoverCoordinator {
  * `TouchTargetHelper` skips it when uncovered (`PointerEvents.NONE`) and blocks all touches to
  * the underlying deck while covered (`PointerEvents.BOX_ONLY`).
  */
-private class CoverMaskOverlayView(context: Context) : FrameLayout(context), ReactPointerEventsView {
+internal class CoverMaskOverlayView(context: Context) : FrameLayout(context), ReactPointerEventsView {
   var blockingTouches: Boolean = false
 
   override val pointerEvents: PointerEvents
@@ -177,27 +177,23 @@ private class CoverMaskOverlayView(context: Context) : FrameLayout(context), Rea
   override fun onTouchEvent(event: MotionEvent?): Boolean = blockingTouches
 }
 
-@OptIn(UnstableReactNativeAPI::class)
-class SwitchCoverHostView(
-  context: Context,
-  appContext: AppContext,
-) : ExpoView(context, appContext), SwitchCoverEffects, UIManagerListener {
-  private val coordinator = SwitchCoverCoordinator.forAppContext(appContext)
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private val stateMachine = SwitchCoverStateMachine(this)
-
-  private val deckContainer = FrameLayout(context).apply {
+/**
+ * Owns the native deck container, opaque mask overlay, and centered spinner views and applies
+ * visibility, touch interception, and TalkBack accessibility flags together.
+ */
+internal class SwitchCoverOverlayViews(context: Context) {
+  val deckContainer = FrameLayout(context).apply {
     clipChildren = false
     clipToPadding = false
   }
 
-  private val spinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
+  val spinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
     isIndeterminate = true
     visibility = View.GONE
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
   }
 
-  private val maskOverlay = CoverMaskOverlayView(context).apply {
+  val maskOverlay = CoverMaskOverlayView(context).apply {
     alpha = 0f
     visibility = View.GONE
     isClickable = false
@@ -213,6 +209,80 @@ class SwitchCoverHostView(
     )
   }
 
+  fun setCoverColor(argb: Int) {
+    maskOverlay.setBackgroundColor(argb)
+  }
+
+  fun setSpinnerColor(argb: Int) {
+    spinner.indeterminateTintList = ColorStateList.valueOf(argb)
+  }
+
+  fun showCover(hostWidth: Int, hostHeight: Int) {
+    maskOverlay.blockingTouches = true
+    maskOverlay.isClickable = true
+    maskOverlay.isFocusable = true
+    maskOverlay.alpha = 1f
+    maskOverlay.visibility = View.VISIBLE
+    spinner.visibility = View.GONE
+    deckContainer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    maskOverlay.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    if (hostWidth > 0 && hostHeight > 0) {
+      layoutOverlay(hostWidth, hostHeight)
+    }
+  }
+
+  fun hideCover() {
+    maskOverlay.blockingTouches = false
+    maskOverlay.isClickable = false
+    maskOverlay.isFocusable = false
+    maskOverlay.alpha = 0f
+    maskOverlay.visibility = View.GONE
+    spinner.visibility = View.GONE
+    deckContainer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    maskOverlay.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+  }
+
+  fun showSpinner(hostWidth: Int, hostHeight: Int) {
+    spinner.visibility = View.VISIBLE
+    if (hostWidth > 0 && hostHeight > 0) {
+      layoutOverlay(hostWidth, hostHeight)
+    }
+  }
+
+  fun hasNonZeroDeckBounds(hostWidth: Int, hostHeight: Int): Boolean {
+    if (hostWidth <= 0 || hostHeight <= 0 || deckContainer.width <= 0 || deckContainer.height <= 0) {
+      return false
+    }
+    if (deckContainer.childCount > 0) {
+      val firstChild = deckContainer.getChildAt(0)
+      return firstChild.width > 0 && firstChild.height > 0
+    }
+    return true
+  }
+
+  fun measureOverlay(width: Int, height: Int) {
+    maskOverlay.measure(
+      View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+      View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+    )
+  }
+
+  fun layoutOverlay(width: Int, height: Int) {
+    measureOverlay(width, height)
+    maskOverlay.layout(0, 0, width, height)
+  }
+}
+
+@OptIn(UnstableReactNativeAPI::class)
+class SwitchCoverHostView(
+  context: Context,
+  appContext: AppContext,
+) : ExpoView(context, appContext), SwitchCoverEffects, UIManagerListener {
+  private val coordinator = SwitchCoverCoordinator.forAppContext(appContext)
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val stateMachine = SwitchCoverStateMachine(this)
+  internal val overlay = SwitchCoverOverlayViews(context)
+
   private var registeredUiManager: UIManager? = null
   private var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
 
@@ -223,36 +293,36 @@ class SwitchCoverHostView(
   init {
     clipChildren = false
     clipToPadding = false
-    addView(deckContainer)
-    addView(maskOverlay)
+    addView(overlay.deckContainer)
+    addView(overlay.maskOverlay)
   }
 
   fun setCoverColor(argb: Int) {
-    maskOverlay.setBackgroundColor(argb)
+    overlay.setCoverColor(argb)
   }
 
   fun setSpinnerColor(argb: Int) {
-    spinner.indeterminateTintList = ColorStateList.valueOf(argb)
+    overlay.setSpinnerColor(argb)
   }
 
   fun addDeckChild(child: View, index: Int) {
-    val safeIndex = index.coerceIn(0, deckContainer.childCount)
-    deckContainer.addView(child, safeIndex)
+    val safeIndex = index.coerceIn(0, overlay.deckContainer.childCount)
+    overlay.deckContainer.addView(child, safeIndex)
   }
 
-  fun deckChildCount(): Int = deckContainer.childCount
+  fun deckChildCount(): Int = overlay.deckContainer.childCount
 
   fun getDeckChildAt(index: Int): View? =
-    if (index in 0 until deckContainer.childCount) deckContainer.getChildAt(index) else null
+    if (index in 0 until overlay.deckContainer.childCount) overlay.deckContainer.getChildAt(index) else null
 
   fun removeDeckChildAt(index: Int) {
-    if (index in 0 until deckContainer.childCount) {
-      deckContainer.removeViewAt(index)
+    if (index in 0 until overlay.deckContainer.childCount) {
+      overlay.deckContainer.removeViewAt(index)
     }
   }
 
   fun removeDeckChild(child: View) {
-    deckContainer.removeView(child)
+    overlay.deckContainer.removeView(child)
   }
 
   fun cover(switchId: Int) {
@@ -277,7 +347,7 @@ class SwitchCoverHostView(
     val height = MeasureSpec.getSize(heightMeasureSpec)
     setMeasuredDimension(width, height)
     if (width > 0 && height > 0) {
-      measureOverlay(width, height)
+      overlay.measureOverlay(width, height)
     }
   }
 
@@ -285,9 +355,9 @@ class SwitchCoverHostView(
     val width = right - left
     val height = bottom - top
     // Lay out deckContainer to full host bounds without re-measuring Fabric-managed React children.
-    deckContainer.layout(0, 0, width, height)
+    overlay.deckContainer.layout(0, 0, width, height)
     if (width > 0 && height > 0) {
-      layoutOverlay(width, height)
+      overlay.layoutOverlay(width, height)
       stateMachine.onPreDrawOrLayout()
     }
   }
@@ -307,35 +377,15 @@ class SwitchCoverHostView(
   // MARK: - SwitchCoverEffects
 
   override fun showCover() {
-    maskOverlay.blockingTouches = true
-    maskOverlay.isClickable = true
-    maskOverlay.isFocusable = true
-    maskOverlay.alpha = 1f
-    maskOverlay.visibility = View.VISIBLE
-    spinner.visibility = View.GONE
-    deckContainer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-    maskOverlay.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-    if (width > 0 && height > 0) {
-      layoutOverlay(width, height)
-    }
+    overlay.showCover(width, height)
   }
 
   override fun hideCover() {
-    maskOverlay.blockingTouches = false
-    maskOverlay.isClickable = false
-    maskOverlay.isFocusable = false
-    maskOverlay.alpha = 0f
-    maskOverlay.visibility = View.GONE
-    spinner.visibility = View.GONE
-    deckContainer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-    maskOverlay.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    overlay.hideCover()
   }
 
   override fun showSpinner() {
-    spinner.visibility = View.VISIBLE
-    if (width > 0 && height > 0) {
-      layoutOverlay(width, height)
-    }
+    overlay.showSpinner(width, height)
   }
 
   override fun scheduleSpinner(delayMs: Long) {
@@ -347,16 +397,7 @@ class SwitchCoverHostView(
     mainHandler.removeCallbacks(spinnerRunnable)
   }
 
-  override fun hasNonZeroDeckBounds(): Boolean {
-    if (width <= 0 || height <= 0 || deckContainer.width <= 0 || deckContainer.height <= 0) {
-      return false
-    }
-    if (deckContainer.childCount > 0) {
-      val firstChild = deckContainer.getChildAt(0)
-      return firstChild.width > 0 && firstChild.height > 0
-    }
-    return true
-  }
+  override fun hasNonZeroDeckBounds(): Boolean = overlay.hasNonZeroDeckBounds(width, height)
 
   override fun registerPreDrawListener() {
     if (preDrawListener != null) return
@@ -390,18 +431,6 @@ class SwitchCoverHostView(
   override fun didDispatchMountItems(uiManager: UIManager) = Unit
 
   override fun didScheduleMountItems(uiManager: UIManager) = Unit
-
-  private fun measureOverlay(width: Int, height: Int) {
-    maskOverlay.measure(
-      MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-      MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
-    )
-  }
-
-  private fun layoutOverlay(width: Int, height: Int) {
-    measureOverlay(width, height)
-    maskOverlay.layout(0, 0, width, height)
-  }
 
   private fun registerUiManagerListener() {
     if (registeredUiManager != null) return
