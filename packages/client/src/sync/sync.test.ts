@@ -42,6 +42,10 @@ import { DaemonClientCore, type Logger } from "../daemon-client-core.js";
 import { OwnedSubscriptions } from "../connection/owned.js";
 import {
   createMemorySyncPersistence,
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+  parseSyncPartitionKey,
   SyncedStoreRegistry,
   SyncRpcError,
   type SyncHost,
@@ -582,10 +586,9 @@ describe("agent queue", () => {
     expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Fresh Alpha"]);
   });
 
-  test("dropPartition clears cached view, deletes persisted copy, and restarts active subscription without cursor", async () => {
+  test("resetPartitions clears active views without deleting persisted rows and restarts subscriptions without cursor", async () => {
     const storage = jsonPersistence();
     const fake = createDeferredHost({ updateType: TestDirectory.updateType });
-    const key = JSON.stringify([TestDirectory.prefix, "foreground"]);
     const registry = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
     const store = registry.store(TestDirectory, {});
     cleanups.push(
@@ -605,9 +608,9 @@ describe("agent queue", () => {
     });
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
 
-    registry.dropPartition(key);
+    registry.resetPartitions();
     expect(store.getSnapshot()).toMatchObject({ status: "loading", data: null });
-    expect(storage.deleted).toContain(key);
+    expect(storage.deleted).toEqual([]);
 
     const restart = await fake.request(2);
     expect(restart.message.sync).toBeUndefined();
@@ -623,6 +626,35 @@ describe("agent queue", () => {
     });
     await expect.poll(() => store.getSnapshot().status).toBe("ready");
     expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Bob item"]);
+  });
+
+  test("partition codec preserves saved cursor metadata across encode and decode", () => {
+    const key = formatSyncPartitionKey(TestDirectory, {});
+    expect(parseSyncPartitionKey(key)).toEqual({ prefix: TestDirectory.prefix, key: "foreground" });
+    expect(parseSyncPartitionKey("not-json")).toBeNull();
+
+    let seenMeta: unknown = null;
+    const reducer = {
+      applySnapshot: (snapshot: unknown, meta: unknown) => {
+        seenMeta = meta;
+        return snapshot;
+      },
+      toSnapshot: (state: unknown) => state,
+    };
+    const encoded = encodePersistedSyncState(reducer, {
+      cursor: { epoch: "ep-9", afterSeq: 42 },
+      state: { ok: true },
+      hasOlder: true,
+      startSeq: 10,
+    });
+    expect(decodePersistedSyncState(reducer, encoded)).toEqual({ ok: true });
+    expect(seenMeta).toEqual({
+      mode: "snapshot",
+      epoch: "ep-9",
+      headSeq: 42,
+      hasOlder: true,
+      startSeq: 10,
+    });
   });
 
   test("keeps FIFO order and held state live, and catches up with changes after a reconnect", async () => {

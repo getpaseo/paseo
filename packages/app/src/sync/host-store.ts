@@ -1,40 +1,23 @@
-import {
-  type CollectionState,
-  createCollectionReducer,
-  type SyncCollectionDescriptor,
-  type SyncReducer,
-  type SyncSnapshot,
-  type SyncStore,
-  type SyncStreamDescriptor,
+import type {
+  CollectionState,
+  SyncCollectionDescriptor,
+  SyncReducer,
+  SyncSnapshot,
+  SyncStore,
+  SyncStreamDescriptor,
 } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
-import type { SyncCollectionSnapshot, SyncDescriptor } from "@getpaseo/protocol/sync/descriptor";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 export type SyncFeature = keyof NonNullable<ServerInfoStatusPayload["features"]>;
 
 export type SyncClient = Pick<DaemonClient, "getLastServerInfoMessage" | "sync">;
 
-/** Cached snapshot read before handshake so a surface can paint `stale` before the host connects. */
-export interface HydratedSyncSnapshot {
-  snapshot: unknown;
-  hasOlder: boolean;
-  accountId: string | null;
-}
-
 /** The client of one host, and word of when the client or its connection changes. */
 export interface HostSyncConnection<Client extends SyncClient = SyncClient> {
   getClient(): Client | null;
   subscribe(listener: () => void): () => void;
-  /**
-   * Synchronous read of a cached partition before handshake (e.g. SQLite WAL). Returns `undefined`
-   * when sync reads are unavailable so the store falls back to `readCachedSync()`, or `null` when
-   * definitely absent.
-   */
-  readCachedSyncSync?(partitionKey: string): HydratedSyncSnapshot | null | undefined;
-  /** Asynchronous read of a cached partition before handshake (IndexedDB / unopened SQLite). */
-  readCachedSync?(partitionKey: string): Promise<HydratedSyncSnapshot | null>;
 }
 
 export function hostRuntimeSyncHost(serverId: string): HostSyncConnection<DaemonClient> {
@@ -42,16 +25,6 @@ export function hostRuntimeSyncHost(serverId: string): HostSyncConnection<Daemon
   return {
     getClient: () => runtime.getClient(serverId),
     subscribe: (listener) => runtime.subscribe(serverId, listener),
-    readCachedSyncSync: (partitionKey) => {
-      const entry = runtime.readCachedSyncRowSync(serverId, partitionKey);
-      if (entry === undefined || entry === null) return entry;
-      return { snapshot: entry.state, hasOlder: entry.hasOlder, accountId: entry.accountId };
-    },
-    readCachedSync: async (partitionKey) => {
-      const entry = await runtime.readCachedSyncRow(serverId, partitionKey);
-      if (!entry) return null;
-      return { snapshot: entry.state, hasOlder: entry.hasOlder, accountId: entry.accountId };
-    },
   };
 }
 
@@ -109,8 +82,7 @@ const UNSUPPORTED: SyncSnapshot<never> = Object.freeze({ ...LOADING, status: "re
 /**
  * Follows a host's client for one partition. The client store owns the sync itself; this store
  * only decides whether to hold it: while somebody listens, the store is active, and the connected
- * host supports the resource. Before handshake, opted-in partitions hydrate from `ReplicaCache`
- * so the surface paints `stale` immediately and transitions seamlessly once the host connects.
+ * host supports the resource. Whatever it showed last stays on screen as `stale` meanwhile.
  */
 export function createHostSyncStore<TArgs, TItem, TMeta>(
   options: HostSyncCollectionOptions<TArgs, TItem, TMeta>,
@@ -126,17 +98,6 @@ export function createHostSyncStore(
   },
 ): HostSyncStore<unknown> {
   const { host, feature, resource, args } = options;
-  const descriptor = resource as SyncDescriptor;
-  const partitionKey = JSON.stringify([
-    descriptor.prefix,
-    (descriptor.key as (input: unknown) => string)(args),
-  ]);
-  const streamReducer = options.reducer as
-    | SyncReducer<unknown, unknown, unknown, unknown>
-    | undefined;
-  const canHydrateFromCache =
-    descriptor.kind === "collection" || Boolean(streamReducer?.toSnapshot);
-
   const storeOptions = {
     ...(options.reducer ? { reducer: options.reducer } : {}),
     ...(options.pageSize !== undefined ? { pageSize: options.pageSize } : {}),
@@ -147,10 +108,6 @@ export function createHostSyncStore(
 
   let active = options.active ?? true;
   let snapshot: SyncSnapshot<unknown> = LOADING;
-  let hydratedFromCache = false;
-  let hydratedAccountId: string | null = null;
-  let cacheHydrationSettled = false;
-  let cacheHydrationInFlight = false;
   let attached: { client: SyncClient; store: SyncStore<unknown>; release: () => void } | null =
     null;
   let unsubscribeHost: (() => void) | null = null;
@@ -171,88 +128,6 @@ export function createHostSyncStore(
     for (const listener of Array.from(listeners)) listener();
   };
 
-  const decodeCachedSnapshot = (cached: HydratedSyncSnapshot): unknown => {
-    const meta = { mode: "snapshot" as const, epoch: "", headSeq: 0, hasOlder: cached.hasOlder };
-    if (descriptor.kind === "collection") {
-      const reducer = createCollectionReducer(
-        descriptor as SyncCollectionDescriptor<string, never, unknown, unknown>,
-      );
-      return reducer.applySnapshot(
-        cached.snapshot as SyncCollectionSnapshot<unknown, unknown>,
-        meta,
-      );
-    }
-    if (streamReducer?.toSnapshot) {
-      return streamReducer.applySnapshot(cached.snapshot, meta);
-    }
-    return undefined;
-  };
-
-  const applyHydrated = (cached: HydratedSyncSnapshot | null) => {
-    cacheHydrationSettled = true;
-    if (!cached || attached || snapshot.data !== null) return;
-    const currentServerInfo = host.getClient()?.getLastServerInfoMessage() ?? null;
-    if (currentServerInfo !== null) {
-      if (feature !== undefined && currentServerInfo.features?.[feature] !== true) return;
-      if ((currentServerInfo.currentAccount?.id ?? null) !== cached.accountId) return;
-    }
-    try {
-      const data = decodeCachedSnapshot(cached);
-      if (data === undefined) return;
-      hydratedFromCache = true;
-      hydratedAccountId = cached.accountId;
-      publish({
-        status: "stale",
-        data,
-        hasOlder: cached.hasOlder,
-        loadingOlder: false,
-        error: null,
-        pending: NO_PENDING,
-      });
-    } catch {
-      // Leave the store at LOADING until the host answers.
-    }
-  };
-
-  const maybeHydrateBeforeHandshake = () => {
-    if (!canHydrateFromCache || cacheHydrationSettled || attached || snapshot.data !== null) {
-      return;
-    }
-    if (host.readCachedSyncSync) {
-      const syncCached = host.readCachedSyncSync(partitionKey);
-      if (syncCached !== undefined) {
-        applyHydrated(syncCached);
-        return;
-      }
-    }
-    if (cacheHydrationInFlight || !host.readCachedSync) return;
-    cacheHydrationInFlight = true;
-    void host
-      .readCachedSync(partitionKey)
-      .then((cached) => {
-        cacheHydrationInFlight = false;
-        if (listeners.size === 0 || attached || snapshot.data !== null) return undefined;
-        applyHydrated(cached);
-        return undefined;
-      })
-      .catch(() => {
-        cacheHydrationInFlight = false;
-        cacheHydrationSettled = true;
-      });
-  };
-
-  // Attempt synchronous hydration during construction so SQLite WAL paints `stale` on frame 1
-  // before `useSyncExternalStore` even mounts its subscription.
-  const initialServerInfo = host.getClient()?.getLastServerInfoMessage() ?? null;
-  const initiallyUnsupported =
-    initialServerInfo !== null &&
-    feature !== undefined &&
-    initialServerInfo.features?.[feature] !== true;
-  if (canHydrateFromCache && !initiallyUnsupported && host.readCachedSyncSync) {
-    const syncCached = host.readCachedSyncSync(partitionKey);
-    if (syncCached !== undefined) applyHydrated(syncCached);
-  }
-
   const keepLast = (): SyncSnapshot<unknown> =>
     snapshot.data === null
       ? LOADING
@@ -262,10 +137,6 @@ export function createHostSyncStore(
   // unless the store already carries optimistic data.
   const forward = (store: SyncStore<unknown>) => {
     const next = store.getSnapshot();
-    if (next.data !== null || next.status === "error") {
-      hydratedFromCache = false;
-      hydratedAccountId = null;
-    }
     publish(
       next.status === "loading" && next.data === null && snapshot.data !== null ? keepLast() : next,
     );
@@ -286,23 +157,11 @@ export function createHostSyncStore(
     previous?.release();
   };
 
-  const isFeatureUnsupported = (serverInfo: ServerInfoStatusPayload | null): boolean =>
-    serverInfo !== null && feature !== undefined && serverInfo.features?.[feature] !== true;
-
-  const clearHydratedIfAccountChanged = (serverInfo: ServerInfoStatusPayload | null): void => {
-    if (!hydratedFromCache || serverInfo === null) return;
-    if ((serverInfo.currentAccount?.id ?? null) === hydratedAccountId) return;
-    hydratedFromCache = false;
-    hydratedAccountId = null;
-    publish(LOADING);
-  };
-
   const update = () => {
     const client = listeners.size > 0 ? host.getClient() : null;
     const serverInfo = client?.getLastServerInfoMessage() ?? null;
-    const unsupported = isFeatureUnsupported(serverInfo);
-    clearHydratedIfAccountChanged(serverInfo);
-
+    const unsupported =
+      serverInfo !== null && feature !== undefined && serverInfo.features?.[feature] !== true;
     // The runtime keeps a client across reconnects but clears server info until the handshake.
     // Meanwhile the client store restores its own subscription, so an attached store stays.
     const handshaking = serverInfo === null && client !== null && attached?.client === client;
@@ -312,16 +171,8 @@ export function createHostSyncStore(
       detach();
       if (target) attach(target);
     }
-    if (attached) {
-      forward(attached.store);
-    } else if (unsupported) {
-      hydratedFromCache = false;
-      hydratedAccountId = null;
-      publish(UNSUPPORTED);
-    } else {
-      if (listeners.size > 0) maybeHydrateBeforeHandshake();
-      publish(keepLast());
-    }
+    if (attached) forward(attached.store);
+    else publish(unsupported ? UNSUPPORTED : keepLast());
   };
 
   return {

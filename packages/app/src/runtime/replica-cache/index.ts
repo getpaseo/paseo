@@ -1256,9 +1256,8 @@ export class ReplicaCache {
   private readonly syncWriteOrder = new Map<string, true>();
   // Confirmed handshake account per host; reads reject rows from any other account.
   private readonly syncAccountByServer = new Map<string, string | null>();
-  // Monotonic per-key mutation counter so async invalid-row repairs never delete a newer write.
-  private readonly keyMutationSeq = new Map<string, number>();
-  private mutationSeq = 0;
+  // In-flight sync reads that may schedule invalid-row cleanup; invalidated by newer writes/deletes.
+  private readonly activeSyncRepairs = new Map<string, Set<{ invalidated: boolean }>>();
   private pending = createPendingBatch();
   // Drained batch held only while a persist() write executes, so sync/async reads see in-flight
   // changes without blocking on unrelated keys or retaining payloads after flush.
@@ -1421,35 +1420,20 @@ export class ReplicaCache {
   readSyncRowSync(serverId: string, partitionKey: string): CachedSyncEntry | null | undefined {
     const spec = this.getSyncSpec(partitionKey);
     const key: ReplicaRowKey = { serverId, kind: "sync", id: partitionKey };
-    if (!spec) {
-      if (this.storedIndexLoaded && !this.storedRows.get(serverId)?.has(rowKey(key))) {
-        return null;
-      }
-      if (
-        !this.storePrepared ||
-        typeof this.rowStore.readSync !== "function" ||
-        this.hostMutations.has(serverId)
-      ) {
-        return undefined;
-      }
-      if (!this.activeServerIds.has(serverId)) return null;
-      try {
-        const rows = this.rowStore.readSync(serverId, ["sync"], [partitionKey]);
-        if (rows === undefined) return undefined;
-        return rows.length === 0 ? null : undefined;
-      } catch {
-        return undefined;
-      }
+    if (!spec && this.storedIndexLoaded && !this.storedRows.get(serverId)?.has(rowKey(key))) {
+      return null;
     }
     return this.readRowSync(
       key,
       (row) => {
-        if (row.kind !== "sync") return undefined;
+        if (!spec || row.kind !== "sync") return null;
         if (!this.matchesSyncAccount(serverId, row.value.accountId)) return null;
         if (serializeStoredSyncRow(row.value, this.appVersion) === null) return null;
         return row.value;
       },
       (row) => {
+        // Leave unlisted, invalid, or wrong-account row deletion to the async read path.
+        if (!spec) return undefined;
         const parsed = parseStoredSyncRow(row.payload, spec, this.appVersion);
         if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) return undefined;
         return parsed;
@@ -1465,24 +1449,26 @@ export class ReplicaCache {
     const spec = this.getSyncSpec(partitionKey);
     const key: ReplicaRowKey = { serverId, kind: "sync", id: partitionKey };
     const pKey = pendingRowKey(key);
-    if (!spec) {
-      if (this.storedIndexLoaded && !this.storedRows.get(serverId)?.has(rowKey(key))) {
+    if (!spec && this.storedIndexLoaded && !this.storedRows.get(serverId)?.has(rowKey(key))) {
+      return null;
+    }
+    const repairToken = this.trackSyncRepair(pKey);
+    try {
+      const [row] = await this.readRows(serverId, ["sync"], [partitionKey]);
+      if (!row) return null;
+      if (!spec) {
+        await this.deleteInvalidSyncRow(row, repairToken);
         return null;
       }
-      const observedVersion = this.keyMutationSeq.get(pKey) ?? 0;
-      const [row] = await this.readRows(serverId, ["sync"], [partitionKey]);
-      if (row) await this.deleteInvalidSyncRow(row, observedVersion);
-      return null;
+      const parsed = parseStoredSyncRow(row.payload, spec, this.appVersion);
+      if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) {
+        await this.deleteInvalidSyncRow(row, repairToken);
+        return null;
+      }
+      return parsed;
+    } finally {
+      this.untrackSyncRepair(pKey, repairToken);
     }
-    const observedVersion = this.keyMutationSeq.get(pKey) ?? 0;
-    const [row] = await this.readRows(serverId, ["sync"], [partitionKey]);
-    if (!row) return null;
-    const parsed = parseStoredSyncRow(row.payload, spec, this.appVersion);
-    if (!parsed || !this.matchesSyncAccount(serverId, parsed.accountId)) {
-      await this.deleteInvalidSyncRow(row, observedVersion);
-      return null;
-    }
-    return parsed;
   }
 
   private getSyncSpec(partitionKey: string): SyncPersistenceResourceSpec | undefined {
@@ -1495,10 +1481,44 @@ export class ReplicaCache {
     return rowAccountId === this.syncAccountByServer.get(serverId);
   }
 
-  private deleteInvalidSyncRow(row: ReplicaRow, observedVersion: number): Promise<void> {
-    const pKey = pendingRowKey(row);
+  private trackSyncRepair(pendingKey: string): { invalidated: boolean } {
+    const token = { invalidated: false };
+    let tokens = this.activeSyncRepairs.get(pendingKey);
+    if (!tokens) {
+      tokens = new Set();
+      this.activeSyncRepairs.set(pendingKey, tokens);
+    }
+    tokens.add(token);
+    return token;
+  }
+
+  private untrackSyncRepair(pendingKey: string, token: { invalidated: boolean }): void {
+    const tokens = this.activeSyncRepairs.get(pendingKey);
+    if (!tokens) return;
+    tokens.delete(token);
+    if (tokens.size === 0) this.activeSyncRepairs.delete(pendingKey);
+  }
+
+  private invalidateSyncRepairs(pendingKey: string): void {
+    const tokens = this.activeSyncRepairs.get(pendingKey);
+    if (!tokens) return;
+    for (const token of tokens) token.invalidated = true;
+  }
+
+  private invalidateHostSyncRepairs(serverId: string): void {
+    const prefix = `${serverId}\u0000`;
+    for (const [key, tokens] of this.activeSyncRepairs) {
+      if (!key.startsWith(prefix)) continue;
+      for (const token of tokens) token.invalidated = true;
+    }
+  }
+
+  private deleteInvalidSyncRow(
+    row: ReplicaRow,
+    repairToken: { invalidated: boolean },
+  ): Promise<void> {
     return this.queueOperation(async () => {
-      if ((this.keyMutationSeq.get(pKey) ?? 0) !== observedVersion) return;
+      if (repairToken.invalidated) return;
       const changes: ReplicaRowChanges = { upserts: [], deletes: [row] };
       const accepted = await this.rowStore.apply(changes, { directoryBaselines: new Set() });
       this.applyStoredChanges(accepted ?? changes);
@@ -1765,11 +1785,7 @@ export class ReplicaCache {
    * Records the host's authenticated account and wipes any `"sync"` rows for `serverId` whose
    * `accountId` does not match. Returns every wiped partition key.
    */
-  reconcileSyncAccount(
-    serverId: string,
-    accountId: string | null,
-    onDroppedKeys?: (keys: readonly string[]) => void,
-  ): Promise<string[]> {
+  reconcileSyncAccount(serverId: string, accountId: string | null): Promise<string[]> {
     if (!this.activeServerIds.has(serverId)) return Promise.resolve([]);
     this.syncAccountByServer.set(serverId, accountId);
 
@@ -1795,10 +1811,7 @@ export class ReplicaCache {
         }
       }
     }
-    if (droppedSync.size > 0) {
-      this.schedulePersist();
-      onDroppedKeys?.([...droppedSync]);
-    }
+    if (droppedSync.size > 0) this.schedulePersist();
 
     return this.enqueueWrite(async () => {
       await this.prepareStore();
@@ -1826,7 +1839,6 @@ export class ReplicaCache {
         const accepted = await this.rowStore.apply(changes, { directoryBaselines: new Set() });
         this.applyStoredChanges(accepted ?? changes);
       }
-      if (droppedAsync.length > 0) onDroppedKeys?.(droppedAsync);
       return [...droppedSync, ...droppedAsync];
     }).catch(() => [...droppedSync]);
   }
@@ -1843,7 +1855,7 @@ export class ReplicaCache {
       this.dropPendingHostChanges(serverId);
       this.invalidatedHosts.delete(serverId);
       this.syncAccountByServer.delete(serverId);
-      this.clearHostKeyMutationSeq(serverId);
+      this.invalidateHostSyncRepairs(serverId);
       this.queueHostMutation([serverId], () => this.rowStore.deleteHost(serverId));
     }
   }
@@ -1938,7 +1950,7 @@ export class ReplicaCache {
   private queueUpsert(row: StructuredReplicaUpsert): void {
     this.invalidateRowReads(row);
     const key = pendingRowKey(row);
-    this.bumpKeyMutationSeq(key);
+    if (row.kind === "sync") this.invalidateSyncRepairs(key);
     this.pending.deletes.delete(key);
     this.pending.upserts.set(key, row);
   }
@@ -1946,14 +1958,9 @@ export class ReplicaCache {
   private queueDelete(key: ReplicaRowKey): void {
     this.invalidateRowReads(key);
     const pendingKey = pendingRowKey(key);
-    this.bumpKeyMutationSeq(pendingKey);
+    if (key.kind === "sync") this.invalidateSyncRepairs(pendingKey);
     this.pending.upserts.delete(pendingKey);
     this.pending.deletes.set(pendingKey, key);
-  }
-
-  private bumpKeyMutationSeq(pendingKey: string): void {
-    this.mutationSeq += 1;
-    this.keyMutationSeq.set(pendingKey, this.mutationSeq);
   }
 
   private touchSyncRow(serverId: string, partitionKey: string): void {
@@ -1969,15 +1976,10 @@ export class ReplicaCache {
     }
   }
 
-  private clearHostKeyMutationSeq(serverId: string): void {
-    const prefix = `${serverId}\u0000`;
-    for (const key of this.keyMutationSeq.keys()) {
-      if (key.startsWith(prefix)) this.keyMutationSeq.delete(key);
-    }
-  }
-
   private renameHostSyncMetadata(oldServerId: string, newServerId: string): void {
     if (oldServerId === newServerId) return;
+    this.invalidateHostSyncRepairs(oldServerId);
+    this.invalidateHostSyncRepairs(newServerId);
     if (this.syncAccountByServer.has(oldServerId)) {
       const accountId = this.syncAccountByServer.get(oldServerId) ?? null;
       this.syncAccountByServer.delete(oldServerId);
@@ -1992,11 +1994,6 @@ export class ReplicaCache {
     for (const key of reordered) {
       this.syncWriteOrder.delete(key);
       this.syncWriteOrder.set(key, true);
-    }
-    for (const [key, seq] of Array.from(this.keyMutationSeq.entries())) {
-      if (!key.startsWith(oldPrefix)) continue;
-      this.keyMutationSeq.delete(key);
-      this.keyMutationSeq.set(`${newPrefix}${key.slice(oldPrefix.length)}`, seq);
     }
   }
 

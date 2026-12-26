@@ -5,7 +5,6 @@ export {
   type HostSyncStore,
   type HostSyncStreamOptions,
   hostRuntimeSyncHost,
-  type HydratedSyncSnapshot,
   type SyncClient,
   type SyncFeature,
 } from "./host-store";

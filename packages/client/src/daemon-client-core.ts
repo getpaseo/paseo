@@ -2062,8 +2062,8 @@ export class DaemonClientCore {
   readonly sync: SyncedStoreRegistry["store"];
   /** The current state of a synced resource partition, without keeping a subscription. */
   readonly readSync: SyncedStoreRegistry["read"];
-  /** Drops a synced partition's cached view and restarts its subscription if still observed. */
-  readonly dropSyncPartition: SyncedStoreRegistry["dropPartition"];
+  /** Resets active synced partitions and restarts live subscriptions (e.g. on account switch). */
+  readonly resetSyncPartitions: SyncedStoreRegistry["resetPartitions"];
   private transport: DaemonTransport | null = null;
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
@@ -2169,7 +2169,7 @@ export class DaemonClientCore {
     });
     this.sync = this.syncStores.store.bind(this.syncStores);
     this.readSync = this.syncStores.read.bind(this.syncStores);
-    this.dropSyncPartition = this.syncStores.dropPartition.bind(this.syncStores);
+    this.resetSyncPartitions = this.syncStores.resetPartitions.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
     const createStore = config.createPluginClientBundleStore;
     this.pluginClientBundles = new PluginClientBundleCache(

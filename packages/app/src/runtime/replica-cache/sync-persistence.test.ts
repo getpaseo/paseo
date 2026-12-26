@@ -135,6 +135,20 @@ describe("ReplicaCache sync persistence", () => {
     expect(await cache.readSyncRow("srv-1", unknownKey)).toBeNull();
     expect(await store.read("srv-1", ["sync"], [unknownKey])).toEqual([]);
 
+    // On SQLite WAL, readSyncRowSync delegates unknown prefixes through readRowSync: returns
+    // undefined for a present retired row (so async cleanup runs) and null after deletion.
+    const walStore = walSqliteStore();
+    await walStore.open();
+    await walStore.apply({
+      upserts: [{ serverId: "srv-1", kind: "sync", id: retiredKey, payload: rawPayload }],
+      deletes: [],
+    });
+    const walCache = createCache(walStore);
+    await walCache.readAccounts("srv-1");
+    expect(walCache.readSyncRowSync("srv-1", retiredKey)).toBeUndefined();
+    expect(await walCache.readSyncRow("srv-1", retiredKey)).toBeNull();
+    expect(walCache.readSyncRowSync("srv-1", retiredKey)).toBeNull();
+
     cache.commitSyncRow("srv-1", archivedWorkspaceKey(), {
       accountId: "acc_owner",
       cursor: { epoch: "e1", afterSeq: 1 },
@@ -244,22 +258,27 @@ describe("ReplicaCache sync persistence", () => {
     });
 
     const first = createCache(store, { syncResources });
-    first.commitSyncRow("srv-1", queueKey("disk-a"), simpleEntry("a"));
-    first.commitSyncRow("srv-1", queueKey("disk-b"), simpleEntry("b"));
+    // Reverse lexical naming ensures alphabetical sorting would fail both recency assertions.
+    first.commitSyncRow("srv-1", queueKey("z-untouched"), simpleEntry("z"));
+    first.commitSyncRow("srv-1", queueKey("m-touched-first"), simpleEntry("m"));
     await first.flush();
 
     const second = createCache(store, { syncResources });
-    second.commitSyncRow("srv-1", queueKey("disk-b"), simpleEntry("b2"));
-    second.commitSyncRow("srv-1", queueKey("session-c"), simpleEntry("c"));
+    // Touch m-touched-first, then write b-written-second: z-untouched (lexically largest, but
+    // untouched this session) must be evicted rather than b-written-second.
+    second.commitSyncRow("srv-1", queueKey("m-touched-first"), simpleEntry("m2"));
+    second.commitSyncRow("srv-1", queueKey("b-written-second"), simpleEntry("b"));
     await second.flush();
     expect((await store.read("srv-1", ["sync"])).map((row) => row.id).sort()).toEqual(
-      [queueKey("disk-b"), queueKey("session-c")].sort(),
+      [queueKey("b-written-second"), queueKey("m-touched-first")].sort(),
     );
 
-    second.commitSyncRow("srv-1", queueKey("session-d"), simpleEntry("d"));
+    // Write a-written-third: m-touched-first (oldest written this session) must be evicted rather
+    // than a-written-third (lexically smallest).
+    second.commitSyncRow("srv-1", queueKey("a-written-third"), simpleEntry("a"));
     await second.flush();
     expect((await store.read("srv-1", ["sync"])).map((row) => row.id).sort()).toEqual(
-      [queueKey("session-c"), queueKey("session-d")].sort(),
+      [queueKey("a-written-third"), queueKey("b-written-second")].sort(),
     );
   });
 
@@ -377,14 +396,10 @@ describe("ReplicaCache sync persistence", () => {
       },
     });
 
-    const notifiedDrops: string[] = [];
-    const dropped = await cache.reconcileSyncAccount("srv-1", "acc_bob", (keys) => {
-      notifiedDrops.push(...keys);
-    });
+    const dropped = await cache.reconcileSyncAccount("srv-1", "acc_bob");
     await cache.flush();
 
     expect(dropped.sort()).toEqual([aliceArchive, aliceQueue].sort());
-    expect(notifiedDrops.sort()).toEqual([aliceArchive, aliceQueue].sort());
     expect(await cache.readSyncRow("srv-1", aliceQueue)).toBeNull();
     expect(await cache.readSyncRow("srv-1", aliceArchive)).toBeNull();
     expect(await cache.readSyncRow("srv-1", bobQueue)).toEqual(

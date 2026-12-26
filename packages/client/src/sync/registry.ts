@@ -11,6 +11,11 @@ import type {
 } from "@getpaseo/protocol/sync/descriptor";
 import type { OwnedSubscription } from "../connection/owned.js";
 import { type CollectionState, createCollectionReducer } from "./collection-reducer.js";
+import {
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+} from "./partition-codec.js";
 import type { SyncReducer } from "./reducer.js";
 
 export type SyncStatus = "loading" | "stale" | "ready" | "retrying" | "error";
@@ -359,7 +364,7 @@ export class SyncedStoreRegistry {
     options: SyncStoreOptions & { reducer?: AnyReducer },
   ): SyncStore<TState> {
     const partition: Partition = {
-      key: JSON.stringify([resource.prefix, (resource.key as (args: unknown) => string)(args)]),
+      key: formatSyncPartitionKey(resource, args),
       resource,
       args,
       reducer: options.reducer ?? this.collectionReducer(resource),
@@ -412,34 +417,24 @@ export class SyncedStoreRegistry {
   }
 
   /**
-   * Drops one partition's cached view and persisted copy, restarting its subscription from
-   * scratch when listeners remain (for example after an account switch on handshake).
+   * Resets every active partition's in-memory view and restarts active subscriptions from scratch
+   * without issuing delayed persistence deletes (for example when the host switches accounts and
+   * the cache independently wipes rows from the previous account).
    */
-  dropPartition(key: string): void {
-    const entry = this.entries.get(key);
-    if (!entry) {
-      void this.persistence.delete(key);
-      return;
+  resetPartitions(): void {
+    for (const entry of Array.from(this.entries.values())) {
+      this.detachSubscription(entry);
+      entry.view = null;
+      entry.hydrated = false;
+      this.dropCommitted(entry.key);
+      this.reproject(entry, {
+        status: "loading",
+        hasOlder: false,
+        loadingOlder: false,
+        error: null,
+      });
+      if (entry.listeners.size > 0) this.start(entry);
     }
-    const sub = entry.sub;
-    entry.sub = null;
-    entry.unobserve?.();
-    entry.unobserve = null;
-    entry.pending = null;
-    entry.catchUpInFlight = null;
-    entry.generation += 1;
-    entry.hydrated = false;
-    this.clearRetry(entry);
-    this.dropCommitted(entry.key);
-    this.discardView(entry);
-    void sub?.release().catch(() => undefined);
-    this.reproject(entry, {
-      status: "loading",
-      hasOlder: false,
-      loadingOlder: false,
-      error: null,
-    });
-    if (entry.listeners.size > 0) this.start(entry);
   }
 
   private collectionReducer(resource: SyncDescriptor): AnyReducer {
@@ -517,15 +512,7 @@ export class SyncedStoreRegistry {
     if (!persisted) return;
     let state: unknown;
     try {
-      state = entry.reducer.toSnapshot
-        ? entry.reducer.applySnapshot(persisted.state, {
-            mode: "snapshot",
-            epoch: persisted.cursor.epoch,
-            headSeq: persisted.cursor.afterSeq,
-            hasOlder: persisted.hasOlder,
-            ...(persisted.startSeq !== undefined ? { startSeq: persisted.startSeq } : {}),
-          })
-        : persisted.state;
+      state = decodePersistedSyncState(entry.reducer, persisted);
     } catch {
       void this.persistence.delete(entry.key);
       return;
@@ -863,7 +850,7 @@ export class SyncedStoreRegistry {
     this.start(entry);
   }
 
-  private fail(entry: Entry, error: unknown, refused = isRefusal(error)): void {
+  private detachSubscription(entry: Entry): void {
     const sub = entry.sub;
     entry.sub = null;
     entry.unobserve?.();
@@ -871,7 +858,12 @@ export class SyncedStoreRegistry {
     entry.pending = null;
     entry.catchUpInFlight = null;
     entry.generation += 1;
+    this.clearRetry(entry);
     void sub?.release().catch(() => undefined);
+  }
+
+  private fail(entry: Entry, error: unknown, refused = isRefusal(error)): void {
+    this.detachSubscription(entry);
     const failure = error instanceof Error ? error : new Error(String(error));
     if (refused) {
       // The host refused this partition; whatever was cached no longer describes it.
@@ -905,16 +897,8 @@ export class SyncedStoreRegistry {
   private teardown(entry: Entry): void {
     if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
     this.dropCommitted(entry.key);
-    entry.generation += 1;
     entry.listeners.clear();
-    entry.pending = null;
-    entry.catchUpInFlight = null;
-    this.clearRetry(entry);
-    entry.unobserve?.();
-    entry.unobserve = null;
-    const sub = entry.sub;
-    entry.sub = null;
-    void sub?.release().catch(() => undefined);
+    this.detachSubscription(entry);
   }
 
   private clearRetry(entry: Entry): void {
@@ -958,13 +942,7 @@ export class SyncedStoreRegistry {
     entry.view = view;
     this.pruneCommitted(entry.key, view.state, reconciledSeq);
     this.reproject(entry, { ...patch, hasOlder: view.hasOlder });
-    const persisted: PersistedSyncState<unknown> = {
-      cursor: view.cursor,
-      state: entry.reducer.toSnapshot ? entry.reducer.toSnapshot(view.state) : view.state,
-      hasOlder: view.hasOlder,
-      ...(view.startSeq !== undefined ? { startSeq: view.startSeq } : {}),
-    };
-    void this.persistence.save(entry.key, persisted);
+    void this.persistence.save(entry.key, encodePersistedSyncState(entry.reducer, view));
   }
 
   private snapshotOf(key: string): SyncSnapshot<unknown> {

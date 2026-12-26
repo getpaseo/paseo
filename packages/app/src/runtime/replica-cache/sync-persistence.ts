@@ -1,4 +1,8 @@
-import type { PersistedSyncState, SyncPersistence } from "@getpaseo/client";
+import {
+  parseSyncPartitionKey,
+  type PersistedSyncState,
+  type SyncPersistence,
+} from "@getpaseo/client";
 import {
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
@@ -106,22 +110,9 @@ function schemaForSpec(spec: SyncPersistenceResourceSpec): z.ZodType<StoredSyncR
   return schema;
 }
 
-/** Extracts the resource prefix from a `JSON.stringify([prefix, key])` partition key. */
+/** Extracts the resource prefix using the client's partition key codec. */
 export function parseSyncPartitionPrefix(partitionKey: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(partitionKey);
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      typeof parsed[1] === "string"
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    // Malformed partition key.
-  }
-  return null;
+  return parseSyncPartitionKey(partitionKey)?.prefix ?? null;
 }
 
 /**
