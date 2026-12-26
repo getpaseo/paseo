@@ -13,6 +13,12 @@ import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 export const PROVIDERS_SNAPSHOT_QUERY_ROOT = "providersSnapshot";
 
+/**
+ * The host may be on this machine or the local network while the browser reports offline, and a
+ * paused fetch leaves whoever awaits it waiting.
+ */
+const HOST_FETCH_NETWORK_MODE = "always";
+
 export function normalizeProvidersSnapshotCwd(cwd?: string | null): string | null {
   return normalizeWorkspacePath(cwd);
 }
@@ -86,6 +92,7 @@ export async function fetchProvidersSnapshot(input: {
       const hash = snapshot.snapshotHash;
       const body = await queryClient.fetchQuery({
         queryKey: ["providerSnapshotContent", input.serverId, hash],
+        networkMode: HOST_FETCH_NETWORK_MODE,
         gcTime: 0,
         structuralSharing: false,
         staleTime: 0,
@@ -213,6 +220,7 @@ export async function replaceProvidersSnapshotFetch(input: {
       return await input.queryClient.fetchQuery({
         queryKey,
         queryFn,
+        networkMode: HOST_FETCH_NETWORK_MODE,
         staleTime: 0,
         retry: false,
         structuralSharing: false,

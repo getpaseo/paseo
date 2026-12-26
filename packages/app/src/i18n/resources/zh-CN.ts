@@ -3211,6 +3211,7 @@ export const zhCN: TranslationResources = {
         title: "听写",
         enabled: "听写",
         enabledHint: "对着消息框说话，无需打字",
+        muteAudio: "听写时静音",
       },
       voiceMode: {
         title: "语音模式",
@@ -3913,8 +3914,6 @@ export const zhCN: TranslationResources = {
         moveToTop: "移至顶部",
         profileActions: "{{name}} 的操作",
         reorderProfile: "调整 {{name}} 顺序",
-        previousProfile: "上一个配置文件",
-        nextProfile: "下一个配置文件",
         chooseModelPlaceholder: "选择模型",
         searchModelsPlaceholder: "搜索模型",
         chooseModelSubtitle: "选择模型",

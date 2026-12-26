@@ -141,6 +141,22 @@ export type RetiredChildSelector = (
   children: readonly TimelineChild[],
 ) => readonly string[];
 
+/** The ids delivered messages are recorded under. */
+export interface DeliveryKeys {
+  /** Matched against a user message's `clientMessageId` and `messageId`. */
+  messageIds: readonly string[];
+  /** Matched against a tool call's `callId`. */
+  callIds: readonly string[];
+}
+
+/** What a history shows of messages sent to its agent. */
+export interface DeliveryEvidence {
+  /** The active rows recorded under any of the keys, in display order. */
+  matches: AgentTimelineItem[];
+  /** The newest active user message, matched or not. */
+  lastPrompt: Extract<AgentTimelineItem, { type: "user_message" }> | null;
+}
+
 export interface TimelineBackendAppendResult {
   rows: AgentTimelineRow[];
   head: TimelineHead;
@@ -234,10 +250,28 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     clientMessageId: string,
   ): MaybePromise<AgentTimelineRow | null>;
+  /** Reads across provider switches, without the rest of the history. */
+  findDeliveryEvidence(scope: TimelineScope, keys: DeliveryKeys): MaybePromise<DeliveryEvidence>;
   fetch(
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): MaybePromise<AgentTimelineFetchResult>;
+  /**
+   * Active projected rows anchored strictly before `beforeSeq` (or from the newest row when
+   * omitted), newest first, up to `limit` rows.
+   */
+  rowsBefore(
+    scope: TimelineScope,
+    options: { beforeSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
+  /**
+   * Active projected rows anchored strictly after `afterSeq` (or from the oldest row when omitted),
+   * oldest first, up to `limit` rows.
+   */
+  rowsAfter(
+    scope: TimelineScope,
+    options: { afterSeq?: number; limit: number },
+  ): MaybePromise<ProjectedTimelineRow[]>;
   readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */

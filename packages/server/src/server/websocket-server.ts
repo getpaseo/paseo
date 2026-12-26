@@ -615,6 +615,20 @@ function restsOnMoreThanPassword(connection: SessionConnection): boolean {
   return connection.authMethod === "plugin" || loginSurvivesPasswordChange(connection);
 }
 
+function tunnelAdmissionOf(connection: SessionConnection, viaRelay: boolean): TunnelAdmission {
+  if (restsOnMoreThanPassword(connection)) {
+    return {
+      standing: "protected",
+      credentialId: connection.credentialId ?? null,
+      viaRelay,
+    };
+  }
+  if (connection.authMethod === "unprotected") {
+    return { standing: "unprotected", viaRelay };
+  }
+  return { standing: "password", viaRelay };
+}
+
 type PasswordChangeCloseReason =
   | "Password required"
   | "Incorrect password"
@@ -1198,7 +1212,7 @@ export class VoiceAssistantWebSocketServer {
       },
       onClearedMessageIdsPurged: (agentId, purgedIds) =>
         agentManager.removeArchivedQueueIds(agentId, purgedIds),
-      readHistory: async (agentId) => {
+      readDeliveryEvidence: async (agentId, keys) => {
         // Saved history is read without opening the provider, so it also reads when the
         // provider cannot be opened.
         await loadAgentHistory(agentId, {
@@ -1207,7 +1221,7 @@ export class VoiceAssistantWebSocketServer {
           logger: this.logger,
           purpose: "history",
         });
-        return agentManager.getTimeline(agentId);
+        return agentManager.findDeliveryEvidence(agentId, keys);
       },
       onDelivered: async ({ recipientId, id, fingerprint }) => {
         if (fingerprint)
@@ -2375,11 +2389,7 @@ export class VoiceAssistantWebSocketServer {
       getSessionIdForTunnel: () => connection?.session.getSessionId(),
       getTunnelAdmission: () =>
         connection
-          ? {
-              credentialId: connection.credentialId ?? null,
-              unprotected: connection.authMethod === "unprotected",
-              viaRelay: this.connectionUsesRelayTransport(connection),
-            }
+          ? tunnelAdmissionOf(connection, this.connectionUsesRelayTransport(connection))
           : undefined,
       getPasswordStatus: () => this.passwordStore.getStatus(),
       setDaemonPassword: (input) => {
@@ -4063,6 +4073,9 @@ export class VoiceAssistantWebSocketServer {
         enrolledCredentialId: null,
       };
     }
+    if (result.action === "set") {
+      this.adoptHostPasswordStanding(connection);
+    }
     const eviction = this.evictSessionsAfterPasswordChange({
       exceptSessionId: connection.session.getSessionId(),
       closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[result.action],
@@ -4072,6 +4085,21 @@ export class VoiceAssistantWebSocketServer {
       disconnectedSessionCount: await eviction,
       enrolledCredentialId,
     };
+  }
+
+  // Setting the first host password from an open connection gives a client that keeps the password
+  // the same standing as one that got in with it. Clients without keeps_host_password stay
+  // unprotected because they do not keep the password and cannot get back in on their own.
+  private adoptHostPasswordStanding(connection: SessionConnection): void {
+    if (
+      connection.authMethod !== "unprotected" ||
+      connection.credentialId ||
+      !connection.session.supports(CLIENT_CAPS.keepsHostPassword)
+    ) {
+      return;
+    }
+    connection.authMethod = "password";
+    this.networkTunnel.markSessionProtectedByPassword(connection.session.getSessionId());
   }
 
   // A change the caller made may have enrolled its device; its live session now stands on that.
@@ -4371,8 +4399,7 @@ export class VoiceAssistantWebSocketServer {
     closeReason: PasswordChangeCloseReason;
   }): Promise<number> {
     // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
-    this.networkTunnel.revokeUnprotected({
-      relayOnly: false,
+    this.networkTunnel.revokePasswordAndUnprotected({
       exceptSessionId: options.exceptSessionId,
     });
     return this.evictSessionsMatching({
@@ -4983,7 +5010,7 @@ export class VoiceAssistantWebSocketServer {
     const viaRelay = pending.identity.transport === "relay";
     if (
       viaRelay &&
-      redeemed.admission?.unprotected === true &&
+      redeemed.admission?.standing === "unprotected" &&
       this.accessService?.getPolicy().relayRequiresAuth === true
     ) {
       pending.connectionLogger.warn(

@@ -114,7 +114,7 @@ export function WorkspaceGate({
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>
                 <View style={styles.gateColumn}>
-                  <MenuHeader />
+                  <MenuHeader verticalBarActive={isFocused} />
                   <View style={styles.gateContent}>
                     {renderWorkspaceRouteGate({
                       serverId,

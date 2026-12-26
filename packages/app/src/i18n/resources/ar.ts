@@ -3263,6 +3263,7 @@ export const ar: TranslationResources = {
         title: "الإملاء",
         enabled: "الإملاء",
         enabledHint: "تحدّث في مربع الرسالة بدلًا من الكتابة",
+        muteAudio: "كتم الصوت أثناء الإملاء",
       },
       voiceMode: {
         title: "وضع الصوت",
@@ -3963,8 +3964,6 @@ export const ar: TranslationResources = {
         moveToTop: "نقل إلى الأعلى",
         profileActions: "إجراءات {{name}}",
         reorderProfile: "إعادة ترتيب {{name}}",
-        previousProfile: "الملف السابق",
-        nextProfile: "الملف التالي",
         chooseModelPlaceholder: "اختر نموذجًا",
         searchModelsPlaceholder: "ابحث عن النماذج",
         chooseModelSubtitle: "اختر نموذجًا",

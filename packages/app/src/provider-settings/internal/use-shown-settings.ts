@@ -1,7 +1,7 @@
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
-import { matchMutation, matchQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import {
@@ -14,6 +14,7 @@ import {
   secretWritesKey,
   settingWritesKey,
 } from "./instance-settings";
+import { useCacheRead } from "./use-cache-read";
 
 const NOTHING = { values: {}, missingSecret: null };
 
@@ -21,9 +22,6 @@ const NOTHING = { values: {}, missingSecret: null };
  * The values a provider's controls show, and the secret the page still lacks: the host's latest
  * config and secrets, with the picks and secret writes still under way. The controls and the
  * sections that depend on them read this, so both change in the frame of a press.
- *
- * It reads the caches itself so a press renders its result at once. `useMutationState` and
- * `useQuery` report on a later timer, which paints one frame of the old value.
  */
 export function useShownSettings({
   serverId,
@@ -36,27 +34,12 @@ export function useShownSettings({
   settings: ProviderInstanceSettingsSnapshot | undefined;
 }): { values: Record<string, unknown>; missingSecret: string | null } {
   const queryClient = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      const queries = [daemonConfigQueryKey(serverId), providersSnapshotQueryKey(serverId)];
-      const mutations = [
-        settingWritesKey(serverId, providerId),
-        secretWritesKey(serverId, providerId),
-      ];
-      const stopWatchingWrites = queryClient.getMutationCache().subscribe(({ mutation }) => {
-        if (mutation && mutations.some((mutationKey) => matchMutation({ mutationKey }, mutation))) {
-          onChange();
-        }
-      });
-      const stopWatchingAnswers = queryClient.getQueryCache().subscribe(({ query }) => {
-        if (queries.some((queryKey) => matchQuery({ queryKey, exact: true }, query))) onChange();
-      });
-      return () => {
-        stopWatchingWrites();
-        stopWatchingAnswers();
-      };
-    },
-    [providerId, queryClient, serverId],
+  const watched = useMemo(
+    () => ({
+      queries: [daemonConfigQueryKey(serverId), providersSnapshotQueryKey(serverId)],
+      writes: [settingWritesKey(serverId, providerId), secretWritesKey(serverId, providerId)],
+    }),
+    [providerId, serverId],
   );
   // All are read together: a write that just landed is gone from one and already in another.
   const read = () => {
@@ -70,7 +53,7 @@ export function useShownSettings({
       secretStatus: pendingSecretStatus(queryClient, serverId, providerId, stored.secretStatus),
     });
   };
-  const shown = useSyncExternalStore(subscribe, read, read);
+  const shown = useCacheRead(watched, read);
   return useMemo(() => {
     if (!settings) return NOTHING;
     const current = JSON.parse(shown) as Pick<

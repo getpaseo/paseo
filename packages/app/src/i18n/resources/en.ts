@@ -3357,6 +3357,7 @@ export const en = {
         title: "Dictation",
         enabled: "Dictation",
         enabledHint: "Speak into the message box instead of typing",
+        muteAudio: "Mute audio while dictating",
       },
       voiceMode: {
         title: "Voice mode",
@@ -4070,8 +4071,6 @@ export const en = {
         moveToTop: "Move to top",
         profileActions: "Actions for {{name}}",
         reorderProfile: "Reorder {{name}}",
-        previousProfile: "Previous profile",
-        nextProfile: "Next profile",
         chooseModelPlaceholder: "Select a model",
         searchModelsPlaceholder: "Search models",
         chooseModelSubtitle: "Select a model",

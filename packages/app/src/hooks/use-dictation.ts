@@ -2,9 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
+import { outputMute as defaultOutputMute, type OutputMute } from "@/audio/output-mute";
+import { createDictationMuteController } from "@/dictation/audio-source-mute";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
+import type { DictationAudioSourceStopOptions } from "@/hooks/use-dictation-audio-source.types";
 import { generateMessageId } from "@/types/stream";
 import { AttemptGuard } from "@/utils/attempt-guard";
 import {
@@ -22,7 +25,9 @@ export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
 }
 
-export function useDictation(options: UseDictationOptions): UseDictationResult {
+export function useDictation(
+  options: UseDictationOptions & { outputMute?: OutputMute },
+): UseDictationResult {
   const { t } = useTranslation();
   const {
     targetKey,
@@ -34,6 +39,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     canStart,
     canConfirm,
     enableDuration = false,
+    muteAudioWhileDictating,
+    outputMute = defaultOutputMute,
   } = options;
 
   const [isRecording, setIsRecording] = useState(false);
@@ -246,6 +253,17 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     [reportError, stopDurationTracking],
   );
 
+  const muteAudioWhileDictatingRef = useRef(muteAudioWhileDictating);
+  muteAudioWhileDictatingRef.current = muteAudioWhileDictating;
+
+  const muteControllerRef = useRef<ReturnType<typeof createDictationMuteController> | null>(null);
+  if (!muteControllerRef.current) {
+    muteControllerRef.current = createDictationMuteController({
+      outputMute,
+      isEnabled: () => muteAudioWhileDictatingRef.current,
+    });
+  }
+
   const audio = useDictationAudioSource({
     onPcmSegment: (audioData) => {
       if (discardsAudioRef.current) {
@@ -257,18 +275,29 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       onErrorRef.current?.(err);
     },
     onInterruption: () => {
-      try {
-        senderRef.current?.cancel();
-      } catch {
-        // no-op
-      }
-      handleDictationFailure(new Error("Dictation was interrupted by another audio source."));
+      muteControllerRef.current!.handleInterruption(() => {
+        discardsAudioRef.current = true;
+        try {
+          senderRef.current?.cancel();
+        } catch {
+          // no-op
+        }
+        handleDictationFailure(new Error("Dictation was interrupted by another audio source."));
+      });
     },
   });
-  const audioStopRef = useRef(audio.stop);
-  useEffect(() => {
-    audioStopRef.current = audio.stop;
-  }, [audio.stop]);
+  const { start: rawStartAudio, stop: rawStopAudio } = audio;
+  const startAudio = useCallback(
+    () => muteControllerRef.current!.start(rawStartAudio),
+    [rawStartAudio],
+  );
+  const stopAudio = useCallback(
+    (stopOptions?: DictationAudioSourceStopOptions) =>
+      muteControllerRef.current!.stop(() => rawStopAudio(stopOptions)),
+    [rawStopAudio],
+  );
+  const audioStopRef = useRef(stopAudio);
+  audioStopRef.current = stopAudio;
 
   const startDictation = useCallback(async () => {
     if (
@@ -299,9 +328,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
     let captureStarted = false;
     try {
-      await audio.start();
+      await startAudio();
       if (!startGuardRef.current.isCurrent(startId)) {
-        await audio.stop();
+        discardsAudioRef.current = true;
+        await stopAudio({ discard: true });
         return;
       }
       captureStarted = true;
@@ -315,7 +345,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         await startNewStream("start");
       }
     } catch (err) {
-      await audio.stop().catch(() => undefined);
+      discardsAudioRef.current = true;
+      await stopAudio({ discard: true }).catch(() => undefined);
       if (!startGuardRef.current.isCurrent(startId)) {
         return;
       }
@@ -334,7 +365,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     }
   }, [
     status,
-    audio,
+    startAudio,
+    stopAudio,
     canStart,
     clearStreamingState,
     client,
@@ -359,12 +391,13 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setError(null);
 
     try {
+      discardsAudioRef.current = true;
       try {
         senderRef.current?.cancel();
       } catch {
         // no-op
       }
-      await audio.stop();
+      await stopAudio({ discard: true });
     } catch (err) {
       reportError(err, "Failed to cancel dictation");
     } finally {
@@ -376,7 +409,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       clearStreamingState();
       actionGateRef.current.cancelling = false;
     }
-  }, [audio, clearStreamingState, reportError, stopDurationTracking]);
+  }, [stopAudio, clearStreamingState, reportError, stopDurationTracking]);
 
   const confirmDictation = useCallback(async () => {
     const gate = confirmGateRef.current;
@@ -400,7 +433,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     const attemptId = attemptGuardRef.current.next();
 
     try {
-      await audio.stop();
+      await stopAudio();
       attemptGuardRef.current.assertCurrent(attemptId);
 
       setStatus({ kind: "uploading" });
@@ -425,7 +458,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       gate.busy = false;
     }
   }, [
-    audio,
+    stopAudio,
     canConfirm,
     handleDictationFailure,
     handleStreamingTranscriptionSuccess,
@@ -498,16 +531,23 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     discardsAudioRef.current = true;
     senderRef.current?.cancel();
     if (isRecordingRef.current) {
-      void audioStopRef.current().catch(() => undefined);
+      void audioStopRef.current({ discard: true }).catch(() => undefined);
     }
+    muteControllerRef.current?.release();
     reset();
   }, [reset]);
 
   useLayoutEffect(() => abandon, [abandon, targetKey]);
 
   // The cleanup above drops the recording on unmount too, and the audio source stops itself.
-  // Only the sender is left to release.
-  useEffect(() => () => senderRef.current?.dispose(), []);
+  // Only the sender and any lingering mute claim remain to release.
+  useEffect(
+    () => () => {
+      muteControllerRef.current?.release();
+      senderRef.current?.dispose();
+    },
+    [],
+  );
 
   return {
     isRecording,

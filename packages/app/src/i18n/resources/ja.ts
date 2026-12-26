@@ -3232,6 +3232,7 @@ export const ja: TranslationResources = {
         title: "音声入力",
         enabled: "音声入力",
         enabledHint: "入力する代わりにメッセージ欄に話しかけます",
+        muteAudio: "音声入力中は音声をミュート",
       },
       voiceMode: {
         title: "ボイスモード",
@@ -3939,8 +3940,6 @@ export const ja: TranslationResources = {
         moveToTop: "一番上に移動",
         profileActions: "{{name}} の操作",
         reorderProfile: "{{name}} を並べ替え",
-        previousProfile: "前のプロファイル",
-        nextProfile: "次のプロファイル",
         chooseModelPlaceholder: "モデルを選択",
         searchModelsPlaceholder: "モデルを検索",
         chooseModelSubtitle: "モデルを選択",

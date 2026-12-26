@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
+import { outputMute } from "@/audio/output-mute";
 import {
   SettingsCard,
   SettingsDetailRow,
@@ -15,8 +16,10 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { MuteAudioWhileDictatingRow } from "./mute-audio-row";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
 import {
@@ -46,6 +49,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "speechSettings");
   const { config, patchConfig } = useDaemonConfig(serverId);
+  const { settings: appSettings, updateSettings: updateAppSettings } = useAppSettings();
   const localModels = useLocalSpeechModels(serverId);
   const { refresh: refreshModels } = localModels;
   const [sheet, setSheet] = useState<OpenSheet | null>(null);
@@ -70,6 +74,14 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
     (enabled: boolean) => saveSwitch({ dictation: { enabled } }),
     [saveSwitch],
   );
+  const setMuteAudioWhileDictating = useCallback(
+    (enabled: boolean) => {
+      updateAppSettings({ muteAudioWhileDictating: enabled }).catch((error: unknown) => {
+        toast.error(`${t("settings.voice.saveError")}: ${errorMessage(error)}`);
+      });
+    },
+    [t, toast, updateAppSettings],
+  );
   const setVoiceModeEnabled = useCallback(
     (enabled: boolean) => saveSwitch({ voiceMode: { enabled } }),
     [saveSwitch],
@@ -86,18 +98,32 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   }, []);
   const dismissSheet = useCallback(() => setSheet(null), []);
 
-  if (!isConnected) {
-    return <Alert size="md" variant="warning" title={t("settings.voice.offline")} />;
-  }
-  if (!supported) {
-    return <Alert size="md" variant="warning" title={t("settings.voice.updateHost")} />;
-  }
   const features = config?.features;
-  if (!features) {
+  if (!isConnected || !supported || !features) {
+    let unavailableContent: React.ReactNode;
+    if (!isConnected) {
+      unavailableContent = (
+        <Alert size="md" variant="warning" title={t("settings.voice.offline")} />
+      );
+    } else if (!supported) {
+      unavailableContent = (
+        <Alert size="md" variant="warning" title={t("settings.voice.updateHost")} />
+      );
+    } else {
+      unavailableContent = (
+        <View style={styles.loading}>
+          <LoadingSpinner size="large" color={styles.spinnerColor.color} />
+        </View>
+      );
+    }
     return (
-      <View style={styles.loading}>
-        <LoadingSpinner size="large" color={styles.spinnerColor.color} />
-      </View>
+      <HostVoiceUnavailableView
+        isSupported={outputMute.isSupported}
+        muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
+        onChangeMuteAudio={setMuteAudioWhileDictating}
+      >
+        {unavailableContent}
+      </HostVoiceUnavailableView>
     );
   }
   const envOverrides = config?.envOverrides ?? EMPTY_ENV_OVERRIDES;
@@ -119,16 +145,16 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   return (
     <View testID="voice-settings">
       <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
-        <SettingsCard>
-          <FeatureSwitchRow
-            label={t("settings.voice.dictation.enabled")}
-            hint={t("settings.voice.dictation.enabledHint")}
-            envVar={envOverrides["features.dictation.enabled"]}
-            value={features.dictation.enabled}
-            onChange={setDictationEnabled}
-          />
+        <VoiceDictationCard
+          dictationEnabled={features.dictation.enabled}
+          dictationEnvVar={envOverrides["features.dictation.enabled"]}
+          onChangeDictation={setDictationEnabled}
+          isMuteAudioSupported={outputMute.isSupported}
+          muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
+          onChangeMuteAudio={setMuteAudioWhileDictating}
+        >
           {siteRow("dictation.stt", t("settings.voice.sites.dictationStt"))}
-        </SettingsCard>
+        </VoiceDictationCard>
       </SettingsSection>
       <SettingsSection
         title={t("settings.voice.voiceMode.title")}
@@ -161,6 +187,70 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           save={save}
         />
       ) : null}
+    </View>
+  );
+}
+
+export function VoiceDictationCard({
+  dictationEnabled,
+  dictationEnvVar,
+  onChangeDictation,
+  isMuteAudioSupported,
+  muteAudioWhileDictating,
+  onChangeMuteAudio,
+  children,
+}: {
+  dictationEnabled: boolean;
+  dictationEnvVar: string | undefined;
+  onChangeDictation: (value: boolean) => void;
+  isMuteAudioSupported: boolean;
+  muteAudioWhileDictating: boolean;
+  onChangeMuteAudio: (value: boolean) => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsCard testID="voice-dictation-card">
+      <FeatureSwitchRow
+        label={t("settings.voice.dictation.enabled")}
+        hint={t("settings.voice.dictation.enabledHint")}
+        envVar={dictationEnvVar}
+        value={dictationEnabled}
+        onChange={onChangeDictation}
+      />
+      {isMuteAudioSupported ? (
+        <MuteAudioWhileDictatingRow value={muteAudioWhileDictating} onChange={onChangeMuteAudio} />
+      ) : null}
+      {children}
+    </SettingsCard>
+  );
+}
+
+export function HostVoiceUnavailableView({
+  isSupported,
+  muteAudioWhileDictating,
+  onChangeMuteAudio,
+  children,
+}: {
+  isSupported: boolean;
+  muteAudioWhileDictating: boolean;
+  onChangeMuteAudio: (value: boolean) => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View testID="voice-settings">
+      {isSupported ? (
+        <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
+          <SettingsCard>
+            <MuteAudioWhileDictatingRow
+              value={muteAudioWhileDictating}
+              onChange={onChangeMuteAudio}
+            />
+          </SettingsCard>
+        </SettingsSection>
+      ) : null}
+      {children}
     </View>
   );
 }

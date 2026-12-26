@@ -33,6 +33,19 @@ export function providerPageSwitch(page: Page, name: string): Locator {
     .getByRole("switch", { name: `Enable ${name}`, exact: true });
 }
 
+/** Records each value a switch is drawn with from now on, including one that lasts a frame. */
+export async function watchSwitch(control: Locator): Promise<() => Promise<(string | null)[]>> {
+  const seen = await control.evaluateHandle((element) => {
+    const values = [element.getAttribute("aria-checked")];
+    new MutationObserver(() => {
+      const value = element.getAttribute("aria-checked");
+      if (value !== values.at(-1)) values.push(value);
+    }).observe(element, { attributes: true, attributeFilter: ["aria-checked"] });
+    return values;
+  });
+  return () => seen.jsonValue();
+}
+
 export async function openRowMenu(page: Page, name: string): Promise<void> {
   await providerListRow(page, name).hover();
   await rowMenuButton(page, name).click();

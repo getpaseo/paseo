@@ -6,7 +6,6 @@ import { getLocalSpeechModelDir, type LocalSttModelId, type LocalTtsModelId } fr
 import { getLocalSttEngine, getLocalTtsEngine } from "./sherpa/model-catalog.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa/sherpa-offline-recognizer.js";
 import type { SherpaOnnxNodeModule } from "./sherpa/sherpa-onnx-node-loader.js";
-import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa/sherpa-parakeet-realtime-session.js";
 import { SherpaOnnxTTS } from "./sherpa/sherpa-tts.js";
 import { SherpaOnnxParakeetSTT } from "./sherpa/sherpa-parakeet-stt.js";
 import {
@@ -201,13 +200,16 @@ export class LocalSpeechWorkerRuntime {
     model: "voice" | "dictation",
   ): SherpaOnnxParakeetSTT {
     const modelId = sttModelId(config, model);
-    const key = sttEngineKey(modelsDir, modelId);
+    const key = `${sttEngineKey(modelsDir, modelId)}:${model}`;
     const existing = this.sttProviders.get(key);
     if (existing) {
       return existing;
     }
     const created = new SherpaOnnxParakeetSTT(
-      { engine: this.getSttEngine(modelsDir, config, model) },
+      {
+        engine: this.getSttEngine(modelsDir, config, model),
+        ...(model === "dictation" ? { silencePeakThreshold: 0 } : {}),
+      },
       this.logger,
     );
     this.sttProviders.set(key, created);
@@ -326,13 +328,9 @@ export class LocalSpeechWorkerRuntime {
 
     const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
     const model = message.kind === "voiceStt" ? "voice" : "dictation";
-    const engine = this.getSttEngine(modelsDir, message.config, model);
-    const session =
-      message.kind === "voiceStt"
-        ? this.getSttProvider(modelsDir, message.config, "voice").createSession({
-            logger: this.logger,
-          })
-        : new SherpaParakeetRealtimeTranscriptionSession({ engine });
+    const session = this.getSttProvider(modelsDir, message.config, model).createSession({
+      logger: this.logger,
+    });
     this.trackTranscriptionSession(message.sessionId, session);
     await session.connect();
     this.sessions.set(message.sessionId, session);

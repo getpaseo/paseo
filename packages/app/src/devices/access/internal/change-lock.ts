@@ -1,4 +1,4 @@
-import { isDaemonConnectionLostError } from "@/hooks/open-project-launch";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import { toErrorMessage } from "@/utils/error-messages";
 
 /** One change to the host's access settings runs at a time; a second one is told, not queued. */

@@ -254,7 +254,13 @@ export type {
   SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
 export {
+  type CollectionReducer,
   type CollectionState,
+  createCollectionReducer,
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+  parseSyncPartitionKey,
   type PersistedSyncState,
   type SyncBackoff,
   type SyncOptimisticHandle,

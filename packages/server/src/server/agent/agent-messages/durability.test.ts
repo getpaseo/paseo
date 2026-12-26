@@ -11,12 +11,15 @@ import {
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import { AgentTurnStartRejectedError } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
+import { AgentTimeline, createStoredAgentTimeline, type DeliveryKeys } from "../timeline/index.js";
+import { openTestTimelineDatabase, switchProvider } from "../timeline/testing.js";
 import {
   agentMessageQueueSchema,
   createAgentMessageDelivery,
   createSqliteAgentMessageQueueStore,
   MAX_AGENT_QUEUE_DEPTH,
   projectAgentMessages,
+  type AgentPromptSource,
   type AgentMessageDelivery,
   type AgentMessageQueueStore,
 } from "./index.js";
@@ -52,10 +55,33 @@ interface DaemonOptions {
   neverAnswers?: boolean;
   refuseStart?: () => boolean;
   failClearRecipient?: () => boolean;
-  history?: Record<string, AgentTimelineItem[]>;
+  /** The histories the restarted daemon reads. */
+  timeline?: AgentTimeline;
   status?: Record<string, "active" | "archived" | "deleted">;
   clearedMessageIds?: Record<string, readonly string[]>;
   failRemove?: () => boolean;
+}
+
+function timelineEvidence(timeline: AgentTimeline | undefined) {
+  if (!timeline) return {};
+  return {
+    readDeliveryEvidence: (recipientId: string, keys: DeliveryKeys) =>
+      timeline.findDeliveryEvidence({ agentId: recipientId }, keys),
+  };
+}
+
+/** A stored history holding what the recipient's provider reported. */
+async function recordHistory(
+  recipientId: string,
+  items: readonly AgentTimelineItem[],
+): Promise<AgentTimeline> {
+  const timeline = createStoredAgentTimeline(openTestTimelineDatabase());
+  await timeline.create({ agentId: recipientId });
+  await timeline.append(
+    { agentId: recipientId },
+    items.map((item) => ({ item })),
+  );
+  return timeline;
 }
 
 /** The real store, with a way to wait until every write the delivery asked for has finished. */
@@ -148,7 +174,7 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     onClearedMessageIdsPurged: (recipientId, ids) => {
       purgedClearedIds.push({ recipientId, ids });
     },
-    readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
+    ...timelineEvidence(options.timeline),
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
@@ -322,11 +348,12 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   expect(await crashed.saved("lost")).toMatchObject([{ id: "unseen", state: "dispatching" }]);
 
   const received = crashed.sent.find((dispatch) => dispatch.ids[0] === "seen")!;
-  const restarted = openDaemon(home, {
-    history: {
-      received: projectAgentMessages({ type: "user_message", text: String(received.prompt) }),
-    },
-  });
+  const timeline = await recordHistory(
+    "received",
+    projectAgentMessages({ type: "user_message", text: String(received.prompt) }),
+  );
+  await timeline.create({ agentId: "lost" });
+  const restarted = openDaemon(home, { timeline });
   await restarted.delivery.start();
   await restarted.settle();
   await restarted.tick();
@@ -340,20 +367,71 @@ test("a dispatch the crash interrupted is removed if the history shows it, and s
   await expect(unseenEnqueue).resolves.toMatchObject({ status: "queued" });
 });
 
-test("a person's lone prompt counts as received when the history ends with its exact text", async () => {
+const deliveredSources: Array<[string, AgentPromptSource | undefined]> = [
+  ["a person's prompt", undefined],
+  ["an agent's message", peer],
+  ["an agent's notice", { kind: "agent-notification", agentId: "worker", event: "finished" }],
+  ["a change request update", { kind: "change-request-update", url: "https://example.com/pull/1" }],
+];
+
+test.each(deliveredSources)(
+  "%s delivered before a provider switch is not sent again after a crash",
+  async (_, source) => {
+    const home = await createHome();
+    const crashed = openDaemon(home, { neverAnswers: true });
+    await queue(crashed.delivery, "seen", { source });
+    // A finish notice waits out its quiet window first.
+    await crashed.tick();
+    await crashed.waitForSent("seen");
+    // A person's prompt carries no marker; its provider echoes the id it was submitted under.
+    const echo = {
+      type: "user_message" as const,
+      text: String(crashed.sent[0]!.prompt),
+      ...(source ? {} : { clientMessageId: "seen" }),
+    };
+    const timeline = await recordHistory("parent", projectAgentMessages(echo));
+    await switchProvider(timeline, { agentId: "parent" });
+    await timeline.append({ agentId: "parent" }, [
+      { item: { type: "user_message", text: "Carry on", clientMessageId: "later" } },
+    ]);
+
+    const restarted = openDaemon(home, { timeline });
+    await restarted.delivery.start();
+    await restarted.settle();
+    await restarted.tick();
+
+    expect(restarted.ids()).toEqual([]);
+    expect(await restarted.saved("parent")).toEqual([]);
+    await restarted.delivery.close();
+  },
+);
+
+const lonePromptHistories: Array<[string, string[], string[][]]> = [
+  ["counts as received when the history ends with its exact text", ["Approve D4"], []],
+  [
+    "is sent again when the history has a newer prompt",
+    ["Approve D4", "Something else"],
+    [["decision"]],
+  ],
+];
+
+test.each(lonePromptHistories)("a person's lone prompt %s", async (_, prompts, sentAgain) => {
   const home = await createHome();
   const crashed = openDaemon(home, { neverAnswers: true });
   await queue(crashed.delivery, "decision", { source: undefined, text: "Approve D4" });
   await crashed.settle();
 
   const restarted = openDaemon(home, {
-    history: { parent: [{ type: "user_message", text: "Approve D4" }] },
+    timeline: await recordHistory(
+      "parent",
+      prompts.map((text) => ({ type: "user_message" as const, text })),
+    ),
   });
   await restarted.delivery.start();
   await restarted.settle();
   await restarted.tick();
 
-  expect(restarted.ids()).toEqual([]);
+  expect(restarted.ids()).toEqual(sentAgain);
   expect(await restarted.saved("parent")).toEqual([]);
   await restarted.delivery.close();
 });

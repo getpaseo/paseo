@@ -1740,6 +1740,7 @@ const DEFAULT_DICTATION_START_TIMEOUT_MS = 30_000;
 const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
+const DEFAULT_DICTATION_FINISH_MAX_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface DictationStreamErrorOptions {
   retryable: boolean;
@@ -2108,6 +2109,8 @@ export class DaemonClientCore {
   readonly sync: SyncedStoreRegistry["store"];
   /** The current state of a synced resource partition, without keeping a subscription. */
   readonly readSync: SyncedStoreRegistry["read"];
+  /** Resets active synced partitions and restarts live subscriptions (e.g. on account switch). */
+  readonly resetSyncPartitions: SyncedStoreRegistry["resetPartitions"];
   private transport: DaemonTransport | null = null;
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
@@ -2213,6 +2216,7 @@ export class DaemonClientCore {
     });
     this.sync = this.syncStores.store.bind(this.syncStores);
     this.readSync = this.syncStores.read.bind(this.syncStores);
+    this.resetSyncPartitions = this.syncStores.resetPartitions.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
     const createStore = config.createPluginClientBundleStore;
     this.pluginClientBundles = new PluginClientBundleCache(
@@ -6243,31 +6247,75 @@ export class DaemonClientCore {
         return outcome.payload;
       }
 
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-      const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) => {
-        timeoutHandle = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+      const hardCeilingMs = Math.max(DEFAULT_DICTATION_FINISH_MAX_TIMEOUT_MS, timeoutMs);
+      let inactivityHandle: ReturnType<typeof setTimeout> | null = null;
+      let hardCeilingHandle: ReturnType<typeof setTimeout> | null = null;
+      let settled = false;
+      let resolveTimeoutPromise!: (value: { kind: "timeout"; timeoutMs: number }) => void;
+      const timeoutPromise = new Promise<{ kind: "timeout"; timeoutMs: number }>((resolve) => {
+        resolveTimeoutPromise = resolve;
       });
 
-      const outcome = await Promise.race([
-        finalOutcomePromise,
-        errorOutcomePromise,
-        timeoutPromise,
-      ]);
+      const resolveTimeout = (elapsedLimitMs: number) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        resolveTimeoutPromise({ kind: "timeout", timeoutMs: elapsedLimitMs });
+      };
 
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
+      const armInactivityTimer = () => {
+        if (settled) {
+          return;
+        }
+        if (inactivityHandle) {
+          clearTimeout(inactivityHandle);
+        }
+        inactivityHandle = setTimeout(() => resolveTimeout(timeoutMs), timeoutMs);
+      };
 
-      if (outcome.kind === "timeout") {
-        throw new DictationStreamError(
-          `Timeout waiting for dictation finalization (${timeoutMs}ms)`,
-          { retryable: true },
-        );
+      armInactivityTimer();
+      hardCeilingHandle = setTimeout(() => resolveTimeout(hardCeilingMs), hardCeilingMs);
+
+      const unsubscribeAck = this.on("dictation_stream_ack", (message) => {
+        if (message.payload.dictationId === dictationId) {
+          armInactivityTimer();
+        }
+      });
+      const unsubscribePartial = this.on("dictation_stream_partial", (message) => {
+        if (message.payload.dictationId === dictationId) {
+          armInactivityTimer();
+        }
+      });
+
+      try {
+        const outcome = await Promise.race([
+          finalOutcomePromise,
+          errorOutcomePromise,
+          timeoutPromise,
+        ]);
+
+        if (outcome.kind === "timeout") {
+          throw new DictationStreamError(
+            `Timeout waiting for dictation finalization (${outcome.timeoutMs}ms)`,
+            { retryable: true },
+          );
+        }
+        if (outcome.kind === "error") {
+          throw outcome.error;
+        }
+        return outcome.payload;
+      } finally {
+        settled = true;
+        if (inactivityHandle) {
+          clearTimeout(inactivityHandle);
+        }
+        if (hardCeilingHandle) {
+          clearTimeout(hardCeilingHandle);
+        }
+        unsubscribeAck();
+        unsubscribePartial();
       }
-      if (outcome.kind === "error") {
-        throw outcome.error;
-      }
-      return outcome.payload;
     };
 
     const cleanupError = new Error("Cancelled dictation finish waiter");

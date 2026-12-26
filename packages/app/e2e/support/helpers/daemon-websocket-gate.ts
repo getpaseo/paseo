@@ -66,12 +66,19 @@ export interface ClientRequestRouteHandle {
   waitForResponse(requestId: string): Promise<void>;
 }
 
+interface HeldClientRequest {
+  requestId: string | null;
+  send: () => void;
+  /** Answers the request with a host error; the host never sees it. */
+  refuse: (error: string) => void;
+}
+
 interface ClientRequestRouteRule {
   decide: (request: ClientRequest) => InternalClientRequestRouteDecision | null;
   error: string;
   once?: boolean;
   onMatch?: () => void;
-  held: Array<{ requestId: string | null; send: () => void }>;
+  held: HeldClientRequest[];
   heldWaiters: Set<() => void>;
 }
 
@@ -489,6 +496,26 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     const listingPath = readDirectoryListingPath(serverMessage);
     if (listingPath) forwardedDirectoryListingWaiters.notify(listingPath);
   };
+  const answerWithHostError = (ws: WebSocketRoute, request: ClientRequest, error: string): void => {
+    try {
+      const errorMessage: ClientRequest = {
+        type: "rpc_error",
+        payload: {
+          requestId: request.requestId,
+          requestType: request.type,
+          error,
+          code: "transport",
+        },
+      };
+      deliverServerFrames(
+        ws,
+        [JSON.stringify({ type: "session", message: errorMessage })],
+        errorMessage,
+      );
+    } catch {
+      activeSockets.delete(ws);
+    }
+  };
   const handleRoutedRequest = (
     ws: WebSocketRoute,
     server: WebSocketRoute,
@@ -528,29 +555,13 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
               activeSockets.delete(ws);
             }
           },
+          refuse: (error) => answerWithHostError(ws, request, error),
         });
         for (const resolve of rule.heldWaiters) resolve();
         rule.heldWaiters.clear();
         return true;
       }
-      try {
-        const errorMessage: ClientRequest = {
-          type: "rpc_error",
-          payload: {
-            requestId: request.requestId,
-            requestType: request.type,
-            error: rule.error,
-            code: "transport",
-          },
-        };
-        deliverServerFrames(
-          ws,
-          [JSON.stringify({ type: "session", message: errorMessage })],
-          errorMessage,
-        );
-      } catch {
-        activeSockets.delete(ws);
-      }
+      answerWithHostError(ws, request, rule.error);
       return true;
     }
     return false;
@@ -581,6 +592,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   };
   type InternalClientRequestRouteHandle = ClientRequestRouteHandle & {
     heldCount(): number;
+    refuse(error: string): void;
   };
   const addClientRequestRoute = (
     decide: (request: ClientRequest) => InternalClientRequestRouteDecision | null,
@@ -604,6 +616,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
           entry.send();
         }
         return requestIds;
+      },
+      refuse(reason: string): void {
+        for (const entry of rule.held.splice(0)) entry.refuse(reason);
       },
       heldCount(): number {
         return rule.held.length;
@@ -1085,6 +1100,14 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     waitForHeldClientRequest(): Promise<void> {
       if (!heldSingleRequestRoute) throw new Error("No client request hold is active");
       return heldSingleRequestRoute.waitForHeldRequest();
+    },
+    refuseHeldClientRequest(error: string): void {
+      if (!heldSingleRequestRoute || heldSingleRequestRoute.heldCount() === 0) {
+        throw new Error("No held client request to refuse");
+      }
+      heldSingleRequestRoute.refuse(error);
+      heldSingleRequestRoute.remove();
+      heldSingleRequestRoute = null;
     },
     releaseHeldClientRequest(): void {
       if (!heldSingleRequestRoute || heldSingleRequestRoute.heldCount() === 0) {

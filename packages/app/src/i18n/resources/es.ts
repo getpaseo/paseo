@@ -3263,6 +3263,7 @@ export const es: TranslationResources = {
         title: "Dictado",
         enabled: "Dictado",
         enabledHint: "Habla en el cuadro de mensaje en lugar de escribir",
+        muteAudio: "Silenciar el audio durante el dictado",
       },
       voiceMode: {
         title: "Modo de voz",
@@ -3973,8 +3974,6 @@ export const es: TranslationResources = {
         moveToTop: "Mover al principio",
         profileActions: "Acciones para {{name}}",
         reorderProfile: "Reordenar {{name}}",
-        previousProfile: "Perfil anterior",
-        nextProfile: "Perfil siguiente",
         chooseModelPlaceholder: "Seleccionar un modelo",
         searchModelsPlaceholder: "Buscar modelos",
         chooseModelSubtitle: "Seleccionar un modelo",

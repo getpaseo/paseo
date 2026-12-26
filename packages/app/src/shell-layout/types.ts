@@ -1,4 +1,5 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
+import type { ControlSizing } from "@/components/ui/control-geometry";
 import type {
   DesktopDivisionLayout,
   TopBand,
@@ -41,7 +42,6 @@ export type ShellSidebarToggleOwner = "none" | "window" | "content";
 export type RegionPlacement = "dock" | "overlay" | "hidden";
 export type ActiveShellOverlay = "none" | "leading" | "trailing";
 export type ShellHeaderVariant = "compact" | "full";
-export type ShellActionsPlacement = "header" | "vertical-bar";
 
 /** Unified user and route intent — single input to the synchronous constraint solver. */
 export interface ShellIntent {
@@ -84,6 +84,7 @@ export interface LeadingRegionGeometry extends RegionGeometry {
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
   readonly footerControlSize: number;
+  readonly footerSizing: ControlSizing;
 }
 
 export interface CenterChromeGeometry {
@@ -93,7 +94,6 @@ export interface CenterChromeGeometry {
   readonly showsTabRail: boolean;
   readonly tabRailWidth: number;
   readonly floatingHeader: boolean;
-  readonly actionsPlacement: ShellActionsPlacement;
 }
 
 export interface CenterRegionGeometry extends RegionGeometry {

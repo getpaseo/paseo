@@ -28,4 +28,4 @@ export {
 } from "./internal/use-agent-profile-picker";
 export { AgentProfileGlyph } from "./internal/agent-profile-glyph";
 export { AgentProfilePage } from "./settings/agent-profile-page";
-export { AgentProfilesPage } from "./settings/agent-profiles-section";
+export { AgentProfilesListAndItem } from "./settings/agent-profiles-section";

@@ -3272,6 +3272,7 @@ export const ko: TranslationResources = {
         title: "받아쓰기",
         enabled: "받아쓰기",
         enabledHint: "입력하는 대신 메시지 상자에 말하세요",
+        muteAudio: "받아쓰기 중 오디오 음소거",
       },
       voiceMode: {
         title: "음성 모드",
@@ -3979,8 +3980,6 @@ export const ko: TranslationResources = {
         moveToTop: "맨 위로 이동",
         profileActions: "{{name}} 작업",
         reorderProfile: "{{name}} 순서 변경",
-        previousProfile: "이전 프로필",
-        nextProfile: "다음 프로필",
         chooseModelPlaceholder: "모델 선택",
         searchModelsPlaceholder: "모델 검색",
         chooseModelSubtitle: "모델 선택",

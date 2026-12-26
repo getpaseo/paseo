@@ -3246,6 +3246,7 @@ export const ptBR: TranslationResources = {
         title: "Ditado",
         enabled: "Ditado",
         enabledHint: "Fale na caixa de mensagem em vez de digitar",
+        muteAudio: "Silenciar áudio durante o ditado",
       },
       voiceMode: {
         title: "Modo de voz",
@@ -3956,8 +3957,6 @@ export const ptBR: TranslationResources = {
         moveToTop: "Mover para o topo",
         profileActions: "Ações para {{name}}",
         reorderProfile: "Reordenar {{name}}",
-        previousProfile: "Perfil anterior",
-        nextProfile: "Próximo perfil",
         chooseModelPlaceholder: "Selecionar um modelo",
         searchModelsPlaceholder: "Buscar modelos",
         chooseModelSubtitle: "Selecionar um modelo",
