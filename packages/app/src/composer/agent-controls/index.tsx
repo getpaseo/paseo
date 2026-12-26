@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { router } from "expo-router";
 import {
@@ -49,6 +49,7 @@ import {
   useLiveAgentModeControl,
   type AgentModeControlValue,
 } from "@/composer/agent-controls/mode-control";
+import { AgentProfileControl } from "@/composer/agent-controls/profile-control";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import type {
   AgentOptionControl,
@@ -87,7 +88,9 @@ import {
   resolveComposerControlDensity,
   resolveComposerControlPresentation,
   type ComposerControlDensity,
+  type ComposerControlPresence,
   type ComposerControlPresentation,
+  type ComposerToolbarGeometry,
 } from "@/composer/agent-controls/layout";
 import { ComposerControlLayoutProvider } from "@/composer/agent-controls/layout-context";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
@@ -115,15 +118,18 @@ import {
   usePluginToolbarWidth,
 } from "@/composer/agent-controls/plugin-toolbar-slot";
 import {
+  useActiveAgentProfile,
   useAgentProfileEditor,
   useAgentProfilePicker,
   type AgentProfile,
   type AgentProfileApplyTarget,
   type AgentProfileEditorControls,
   type AgentProfilePicker,
+  type AgentProfileRef,
   type AgentProfileSeed,
   type DraftAgentProfileControls,
   type MaterializedAgentProfile,
+  type ResolvedAgentProfile,
 } from "@/agent-profiles";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
@@ -149,6 +155,7 @@ interface ControlledAgentControlsProps {
   disabled?: boolean;
   isModelLoading?: boolean;
   modelSelectorProviders?: ProviderSelectorProvider[];
+  activeProfile?: ResolvedAgentProfile | null;
   agentProfiles?: AgentProfilePicker | null;
   onApplyAgentProfile?: (profileId: string) => void;
   onEditAgentProfiles?: () => void;
@@ -182,6 +189,7 @@ export interface DraftAgentControlsProps {
   thinkingOptions: NonNullable<AgentModelDefinition["thinkingOptions"]>;
   selectedThinkingOptionId: string;
   onSelectThinkingOption: (thinkingOptionId: string) => void;
+  selectedProfileId?: string;
   onApplyAgentProfile: DraftAgentProfileControls["applyProfile"];
   /** The controls the daemon described for the draft; absent until it answers. */
   optionControls?: ComposerOptionControls;
@@ -257,12 +265,14 @@ type ActiveSheet = "features" | null;
 
 function resolveHasAnyControl({
   canSelectModel,
+  hasActiveProfile,
   thinkingOptions,
   controls,
   hasMode,
   pluginItemCount,
 }: {
   canSelectModel: boolean;
+  hasActiveProfile: boolean;
   thinkingOptions: AgentControlOption[] | undefined;
   controls: readonly AgentOptionControl[] | undefined;
   hasMode: boolean;
@@ -270,6 +280,7 @@ function resolveHasAnyControl({
 }) {
   return (
     canSelectModel ||
+    hasActiveProfile ||
     Boolean(thinkingOptions?.length) ||
     Boolean(controls?.length) ||
     hasMode ||
@@ -389,6 +400,7 @@ type AgentControlsSlice = {
   controls: AgentOptionControl[] | undefined;
   runtimeThinkingOptionId: string | null;
   thinkingOptionId: string | null | undefined;
+  profile: AgentProfileRef | undefined;
 } | null;
 
 function selectAgentControlsSlice(
@@ -409,6 +421,7 @@ function selectAgentControlsSlice(
     controls: currentAgent.controls,
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
     thinkingOptionId: currentAgent.thinkingOptionId,
+    profile: currentAgent.profile,
   };
 }
 
@@ -442,16 +455,82 @@ function buildAgentProviderModels(
   return map;
 }
 
+function resolveFeatureControlPresence(optionControls: ComposerOptionControls | undefined) {
+  return (optionControls?.controls ?? []).map((control) => {
+    if (control.type === "toggle") return { type: "toggle" as const };
+    if (control.desktopTrigger === "icon") return { type: "select" as const, label: null };
+    const selected = readSelectOption(control, optionControls?.options ?? {});
+    const choice = control.choices.find((candidate) => candidate.value === selected);
+    return {
+      type: "select" as const,
+      label: choice?.label ?? control.label,
+    };
+  });
+}
+
+function resolveStagedProfileId(
+  resolved: MaterializedAgentProfile,
+  adoptProfile: boolean,
+): string | null {
+  if (!adoptProfile) return null;
+  return resolved.profileId || null;
+}
+
+function useControlsActiveProfile(input: {
+  serverId: string;
+  agent: { profile?: AgentProfileRef } | null | undefined;
+  activeStagedSwitch: { profileId?: string | null } | null | undefined;
+}): ResolvedAgentProfile | null {
+  return useActiveAgentProfile({
+    serverId: input.serverId,
+    stored: input.agent?.profile,
+    profileId: input.activeStagedSwitch?.profileId,
+  });
+}
+
+function resolveActiveProfileId(profile: ResolvedAgentProfile | null | undefined): string | null {
+  return profile ? profile.id : null;
+}
+
+function resolveActiveProfileName(profile: ResolvedAgentProfile | null | undefined): string | null {
+  return profile ? profile.name : null;
+}
+
+function resolveActiveProfileOrNull(
+  profile: ResolvedAgentProfile | null | undefined,
+): ResolvedAgentProfile | null {
+  return profile ?? null;
+}
+
 function densityFolds(density: ComposerControlDensity): boolean {
   return resolveComposerControlPresentation(density).foldControls;
+}
+
+/** Attach button + trailing actions + composer horizontal margins on compact toolbars. */
+const COMPACT_TOOLBAR_CHROME_RESERVED_WIDTH = 195;
+
+function resolveCompactFallbackDensity(input: {
+  viewportWidth: number;
+  controls: ComposerControlPresence;
+  geometry: ComposerToolbarGeometry;
+}): ComposerControlDensity {
+  if (input.viewportWidth <= 0) return "compact";
+  return resolveComposerControlDensity({
+    availableWidth: Math.max(0, input.viewportWidth - COMPACT_TOOLBAR_CHROME_RESERVED_WIDTH),
+    currentDensity: "compact",
+    controls: input.controls,
+    geometry: input.geometry,
+    minimumDensity: "compact",
+  });
 }
 
 function resolveEffectiveControlDensity(input: {
   density: ComposerControlDensity;
   isCompact: boolean;
+  compactFallbackDensity: ComposerControlDensity;
 }): ComposerControlDensity {
   if (input.isCompact && !densityFolds(input.density)) {
-    return "compact";
+    return input.compactFallbackDensity;
   }
   return input.density;
 }
@@ -483,6 +562,7 @@ function ControlledAgentControls({
   disabled = false,
   isModelLoading = false,
   modelSelectorProviders,
+  activeProfile,
   agentProfiles = null,
   onApplyAgentProfile,
   onEditAgentProfiles,
@@ -513,13 +593,9 @@ function ControlledAgentControls({
   const [activeSheet, setActiveSheet] = useKeyedState<ActiveSheet>(targetKey, null);
   const [openSelector, setOpenSelector] = useKeyedState<string | null>(targetKey, null);
   useAgentModeCycleShortcut(modeControl);
-  // A compact composer always folds its controls into the model sheet; the width budget only
-  // decides whether the model keeps its label.
+  // A compact composer always folds its controls into the model sheet; the width budget decides
+  // whether the profile and model keep their labels.
   const minimumDensity: ComposerControlDensity = isCompact ? "compact" : "full";
-  const initialDensity = minimumDensity;
-  const [density, setDensity] = useState<ComposerControlDensity>(initialDensity);
-  const densityRef = useRef<ComposerControlDensity>(initialDensity);
-  const availableWidthRef = useRef(0);
 
   const canSelectModel = Boolean(onSelectModel);
   const canSelectThinking = Boolean(
@@ -538,42 +614,63 @@ function ControlledAgentControls({
     formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
   );
 
+  const resolvedActiveProfile = resolveActiveProfileOrNull(activeProfile);
   const hasAnyControl = resolveHasAnyControl({
     canSelectModel,
+    hasActiveProfile: resolvedActiveProfile !== null,
     thinkingOptions,
     controls: optionControls?.controls,
     hasMode: modeControl !== null && modeControl !== undefined,
     pluginItemCount,
   });
   const featureControls = useMemo(
-    () =>
-      (optionControls?.controls ?? []).map((control) => {
-        if (control.type === "toggle") return { type: "toggle" as const };
-        if (control.desktopTrigger === "icon") return { type: "select" as const, label: null };
-        const selected = readSelectOption(control, optionControls?.options ?? {});
-        const choice = control.choices.find((candidate) => candidate.value === selected);
-        return {
-          type: "select" as const,
-          label: choice?.label ?? control.label,
-        };
-      }),
+    () => resolveFeatureControlPresence(optionControls),
     [optionControls],
   );
+  const profileLabel = resolveActiveProfileName(resolvedActiveProfile);
   const controlPresence = useMemo(
     () => ({
       hasModel: canSelectModel,
       hasThinking: canSelectThinking,
       hasMode: modeControl !== null && modeControl !== undefined,
       features: featureControls,
+      profileLabel,
       pluginItemsWidth,
       fontScale,
     }),
-    [canSelectModel, canSelectThinking, featureControls, fontScale, modeControl, pluginItemsWidth],
+    [
+      canSelectModel,
+      canSelectThinking,
+      featureControls,
+      fontScale,
+      modeControl,
+      pluginItemsWidth,
+      profileLabel,
+    ],
   );
+  const compactFallbackDensity = useMemo(
+    () =>
+      resolveCompactFallbackDensity({
+        viewportWidth,
+        controls: controlPresence,
+        geometry: toolbarGeometry,
+      }),
+    [controlPresence, toolbarGeometry, viewportWidth],
+  );
+  const initialDensity: ComposerControlDensity = isCompact
+    ? compactFallbackDensity
+    : minimumDensity;
+  const [density, setDensity] = useState<ComposerControlDensity>(initialDensity);
+  const densityRef = useRef<ComposerControlDensity>(initialDensity);
+  const availableWidthRef = useRef(0);
   // When a mounted composer enters compact mode across a viewport resize, fold synchronously on
   // the same render so the desktop model selector never flashes or intercepts a click/shortcut
   // before `updateDensityForWidth` commits.
-  const effectiveDensity = resolveEffectiveControlDensity({ density, isCompact });
+  const effectiveDensity = resolveEffectiveControlDensity({
+    density,
+    isCompact,
+    compactFallbackDensity,
+  });
   const presentation = useMemo(
     () => resolveComposerControlPresentation(effectiveDensity),
     [effectiveDensity],
@@ -618,7 +715,7 @@ function ControlledAgentControls({
     [updateDensityForWidth],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (availableWidthRef.current > 0) {
       updateDensityForWidth(availableWidthRef.current);
     }
@@ -730,6 +827,7 @@ function ControlledAgentControls({
             onModelSelectorOpen={onModelSelectorOpen}
             onRetryModelProvider={onRetryModelProvider}
             isRetryingModelProvider={isRetryingModelProvider}
+            activeProfile={resolvedActiveProfile}
             agentProfiles={agentProfiles}
             disabled={disabled}
             isModelLoading={isModelLoading}
@@ -764,6 +862,7 @@ function ControlledAgentControls({
             onModelSelectorOpen={onModelSelectorOpen}
             onRetryModelProvider={onRetryModelProvider}
             isRetryingModelProvider={isRetryingModelProvider}
+            activeProfile={resolvedActiveProfile}
             agentProfiles={agentProfiles}
             disabled={disabled}
             isModelLoading={isModelLoading}
@@ -806,6 +905,7 @@ interface AgentControlsContentProps {
   onModelSelectorOpen?: () => void;
   onRetryModelProvider?: (provider: AgentProvider) => void;
   isRetryingModelProvider: boolean;
+  activeProfile: ResolvedAgentProfile | null;
   agentProfiles: AgentProfilePicker | null;
   disabled: boolean;
   isModelLoading: boolean;
@@ -847,6 +947,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     onModelSelectorOpen,
     onRetryModelProvider,
     isRetryingModelProvider,
+    activeProfile,
     agentProfiles,
     disabled,
     isModelLoading,
@@ -866,14 +967,15 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     modelSelectorServerId,
   } = props;
   const { action: toggleAction, keys: modelKeys } = useModelPickerShortcut(disabled);
-  const modelTooltipLabel = t(getAgentControlHintKey("model"));
   const modelToolbar = useMemo(
     () => ({
       glyph: glyphs.label,
       showCaret: presentation.showCarets,
-      tooltip: <ControlTooltipHint label={modelTooltipLabel} shortcutKeys={modelKeys} />,
+      tooltip: (
+        <ControlTooltipHint label={t(getAgentControlHintKey("model"))} shortcutKeys={modelKeys} />
+      ),
     }),
-    [glyphs.label, presentation.showCarets, modelTooltipLabel, modelKeys],
+    [glyphs.label, presentation.showCarets, t, modelKeys],
   );
   const featuresSheetHeader = useMemo<SheetHeader>(
     () => ({ title: t("agentControls.features.title") }),
@@ -883,6 +985,19 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
   const hasFeatures = featureItems.length > 0 || hasPluginItems;
   return (
     <>
+      <AgentProfileControl
+        key={targetKey}
+        activeProfile={activeProfile}
+        agentProfiles={agentProfiles}
+        provider={provider}
+        serverId={modelSelectorServerId}
+        disabled={disabled}
+        onApplyProfile={onApplyAgentProfile}
+        onEditProfiles={onEditAgentProfiles}
+        onOpen={onModelSelectorOpen}
+        onClose={onDropdownClose}
+      />
+
       {canSelectModel ? (
         <View style={styles.modelControl}>
           <CombinedModelSelector
@@ -996,6 +1111,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     onModelSelectorOpen,
     onRetryModelProvider,
     isRetryingModelProvider,
+    activeProfile,
     agentProfiles,
     disabled,
     isModelLoading,
@@ -1019,35 +1135,53 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     [modelSelectorServerId],
   );
 
-  return canSelectModel ? (
-    <CompactModelSheet
-      targetKey={targetKey}
-      providers={modelSelectorProviders}
-      selectedProvider={provider}
-      selectedModel={selectedModelId ?? ""}
-      thinkingLabel={displayThinking}
-      effortKeys={effortKeys}
-      onSelect={handleSheetModelSelect}
-      profiles={agentProfiles}
-      onApplyProfile={onApplyAgentProfile}
-      onEditProfiles={onEditAgentProfiles}
-      onCreateProfile={onCreateAgentProfile}
-      onEditProfile={onEditAgentProfile}
-      contextBridge={sheetBridge}
-      isLoading={isModelLoading}
-      disabled={disabled}
-      onOpen={onModelSelectorOpen}
-      onClose={onDropdownClose}
-      onRetryProvider={onRetryModelProvider}
-      isRetryingProvider={isRetryingModelProvider}
-      serverId={modelSelectorServerId}
-      glyphs={glyphs}
-      showLabels={showLabels}
-      canSwitchProvider={canSwitchProvider}
-      controls={sheetControls}
-      pluginItems={pluginItems}
-    />
-  ) : null;
+  return (
+    <>
+      <AgentProfileControl
+        key={targetKey}
+        activeProfile={activeProfile}
+        agentProfiles={agentProfiles}
+        provider={provider}
+        serverId={modelSelectorServerId}
+        disabled={disabled}
+        onApplyProfile={onApplyAgentProfile}
+        onEditProfiles={onEditAgentProfiles}
+        onOpen={onModelSelectorOpen}
+        onClose={onDropdownClose}
+      />
+
+      {canSelectModel ? (
+        <CompactModelSheet
+          targetKey={targetKey}
+          providers={modelSelectorProviders}
+          selectedProvider={provider}
+          selectedModel={selectedModelId ?? ""}
+          thinkingLabel={displayThinking}
+          effortKeys={effortKeys}
+          onSelect={handleSheetModelSelect}
+          activeProfile={activeProfile}
+          profiles={agentProfiles}
+          onApplyProfile={onApplyAgentProfile}
+          onEditProfiles={onEditAgentProfiles}
+          onCreateProfile={onCreateAgentProfile}
+          onEditProfile={onEditAgentProfile}
+          contextBridge={sheetBridge}
+          isLoading={isModelLoading}
+          disabled={disabled}
+          onOpen={onModelSelectorOpen}
+          onClose={onDropdownClose}
+          onRetryProvider={onRetryModelProvider}
+          isRetryingProvider={isRetryingModelProvider}
+          serverId={modelSelectorServerId}
+          glyphs={glyphs}
+          showLabels={showLabels}
+          canSwitchProvider={canSwitchProvider}
+          controls={sheetControls}
+          pluginItems={pluginItems}
+        />
+      ) : null}
+    </>
+  );
 }
 
 function useAgentOptionControls(
@@ -1448,7 +1582,7 @@ export const AgentControls = memo(function AgentControls({
   );
 
   const handleStageAgentProfileSwitch = useCallback(
-    (resolved: MaterializedAgentProfile) => {
+    (resolved: MaterializedAgentProfile, options: { adoptProfile: boolean }) => {
       if (!supportsProviderSwitching) return;
       const nextEntry = resolveProviderSnapshotEntry(snapshotEntries, resolved.provider);
       const modeIds = resolveSnapshotModeIds(nextEntry);
@@ -1462,6 +1596,7 @@ export const AgentControls = memo(function AgentControls({
         modeId: validModeId,
         thinkingOptionId: resolved.thinkingOptionId ?? null,
         providerOptions: resolved.options ? { ...resolved.options } : {},
+        profileId: resolveStagedProfileId(resolved, options.adoptProfile),
       });
     },
     [agentId, serverId, snapshotEntries, supportsProviderSwitching],
@@ -1505,9 +1640,11 @@ export const AgentControls = memo(function AgentControls({
       supportsProviderSwitching,
     ],
   );
+  const activeProfile = useControlsActiveProfile({ serverId, agent, activeStagedSwitch });
   const agentProfiles = useAgentProfilePicker({
     serverId,
     availableProviders: profileProviders,
+    activeProfileId: resolveActiveProfileId(activeProfile),
     target: profileTarget,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(serverId, agentProfiles !== null);
@@ -1708,6 +1845,7 @@ export const AgentControls = memo(function AgentControls({
             modelSelectorProviders={agentModelSelectorProviders}
             modelOptions={modelOptions}
             onSelectModel={handleSelectModel}
+            activeProfile={activeProfile}
             agentProfiles={agentProfiles}
             onApplyAgentProfile={agentProfiles?.applyProfile}
             onEditAgentProfiles={handleEditAgentProfiles}
@@ -1750,6 +1888,7 @@ export function DraftAgentControls({
   thinkingOptions,
   selectedThinkingOptionId,
   onSelectThinkingOption,
+  selectedProfileId = "",
   onApplyAgentProfile,
   optionControls,
   options,
@@ -1795,9 +1934,14 @@ export function DraftAgentControls({
     }),
     [onApplyAgentProfile],
   );
+  const activeProfile = useActiveAgentProfile({
+    serverId: modelSelectorServerId,
+    profileId: selectedProfileId,
+  });
   const agentProfiles = useAgentProfilePicker({
     serverId: modelSelectorServerId,
     availableProviders: profileProviders,
+    activeProfileId: activeProfile?.id ?? null,
     target: profileTarget,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(
@@ -1935,6 +2079,7 @@ export function DraftAgentControls({
               onSelectModel={onSelectModel}
               onSelectProviderAndModel={onSelectProviderAndModel}
               isModelLoading={isAllModelsLoading}
+              activeProfile={activeProfile}
               agentProfiles={agentProfiles}
               onApplyAgentProfile={agentProfiles?.applyProfile}
               onEditAgentProfiles={handleEditAgentProfiles}

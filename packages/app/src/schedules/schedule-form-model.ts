@@ -721,6 +721,7 @@ function toFormState(state: ScheduleFormState): FormState {
     model: state.selectedModel,
     thinkingOptionId: state.selectedThinkingOptionId,
     systemPrompt: "",
+    profileId: "",
   };
 }
 

@@ -45,11 +45,12 @@ Lists available models and thinking options for a provider.
 
 Returns the host's saved agent profiles (`profiles`) with notes and launch settings. When host usage reporting is enabled, includes a top-level `usage` map keyed by Report ID and attaches matching `usageReportIds` to each profile. Takes no parameters.
 
-`create_agent` has no `profile` parameter. Copy values from the selected profile into `create_agent` (call `list_models` first if the profile omits `model`):
+Copy values from the selected profile into `create_agent` (call `list_models` first if the profile omits `model`):
 
 | Profile field                   | `create_agent` field                    |
 | ------------------------------- | --------------------------------------- |
 | `provider` and optional `model` | `provider` as `provider/model`          |
+| `id`                            | `settings.profileId`                    |
 | `modeId`                        | `settings.modeId`                       |
 | `thinkingOptionId`              | `settings.thinkingOptionId`             |
 | `systemPrompt`                  | `settings.systemPrompt`                 |

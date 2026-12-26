@@ -176,6 +176,7 @@ export function DesktopModelPicker({
       <KeyboardToggleClose actionId={toggleActionId} onClose={close} />
       <ModelPickerBody
         input={input}
+        activeProfileId={profiles?.activeProfileId ?? null}
         pickerHeight={height}
         serverId={serverId}
         keyboardHandlerRef={keyboardHandlerRef}
@@ -188,12 +189,14 @@ export function DesktopModelPicker({
 /** Mounted only while the popover is open, so every open starts from the current selection. */
 function ModelPickerBody({
   input,
+  activeProfileId,
   pickerHeight,
   serverId,
   keyboardHandlerRef,
   ...actions
 }: ModelPickerActions & {
   input: ModelPickerInput<AgentProfilePickerRow>;
+  activeProfileId: string | null;
   pickerHeight: number;
   serverId: string | null;
   keyboardHandlerRef: RefObject<KeyboardHandler | null>;
@@ -326,6 +329,7 @@ function ModelPickerBody({
         query={state.query}
         serverId={serverId}
         input={input}
+        activeProfileId={activeProfileId}
         onToggleFold={handleToggleFold}
         onActivate={handleActivate}
         actions={stableActions}
@@ -341,6 +345,7 @@ function ModelPickerBody({
           query={state.query}
           serverId={serverId}
           input={input}
+          activeProfileId={activeProfileId}
           onToggleFold={handleToggleFold}
           onActivate={handleActivate}
           actions={stableActions}
@@ -592,6 +597,7 @@ function ListPane({
   pickerHeight,
   query,
   input,
+  activeProfileId,
   serverId,
   onToggleFold,
   onActivate,
@@ -602,6 +608,7 @@ function ListPane({
   /** Each query is a new result list, which opens at its top. */
   query: string;
   input: ModelPickerInput<AgentProfilePickerRow>;
+  activeProfileId: string | null;
   serverId: string | null;
   onToggleFold: (item: Extract<ModelPickerListItem, { kind: "fold" }>) => void;
   onActivate: (key: string) => void;
@@ -650,9 +657,12 @@ function ListPane({
           item={item}
           active={item.key === activeKey}
           selected={
-            item.kind === "model" &&
-            item.row.provider === selectedProvider &&
-            item.row.modelId === selectedModel
+            (item.kind === "model" &&
+              item.row.provider === selectedProvider &&
+              item.row.modelId === selectedModel) ||
+            (item.kind === "profile" &&
+              activeProfileId !== null &&
+              item.profile.id === activeProfileId)
           }
           inSearch={inSearch}
           serverId={serverId}
@@ -666,6 +676,7 @@ function ListPane({
     [
       actions,
       activeKey,
+      activeProfileId,
       inSearch,
       onActivate,
       onToggleFold,
@@ -969,6 +980,8 @@ export function ModelPickerItemRow({
       <ModelBrowserRow
         label={item.profile.name}
         description={item.profile.summary}
+        selected={selected}
+        selectionIndicator
         active={active}
         onPress={handlePress}
         onFocus={handleFocus}

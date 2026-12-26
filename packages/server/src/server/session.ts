@@ -11889,6 +11889,7 @@ export class Session {
         modeId: msg.modeId,
         thinkingOptionId: msg.thinkingOptionId,
         providerOptions: msg.providerOptions,
+        ...(msg.profileId ? { profileId: msg.profileId } : {}),
       };
       const request = {
         kind: "provider_switch",

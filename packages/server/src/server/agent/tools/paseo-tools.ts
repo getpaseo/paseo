@@ -1122,17 +1122,31 @@ function createToolCatalog(
     };
   };
 
+  const resolveCreateAgentProfile = (profileId?: string) => {
+    if (!profileId) {
+      return undefined;
+    }
+    const profile = daemonConfigStore?.get().agentProfiles?.find((entry) => entry.id === profileId);
+    if (!profile) {
+      throw new PaseoToolInputError(`Unknown agent profile: ${profileId}`);
+    }
+    return profile;
+  };
+
   const resolveCreateAgentConfig = (
     selectedProvider: string,
     rawSystemPrompt?: string,
+    profileId?: string,
   ): Partial<AgentSessionConfig> | undefined => {
+    const profile = resolveCreateAgentProfile(profileId);
     const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
-    const systemPrompt = normalizeSystemPrompt(rawSystemPrompt);
-    if (!inheritedConfig && !systemPrompt) {
+    const systemPrompt = normalizeSystemPrompt(rawSystemPrompt ?? profile?.systemPrompt);
+    if (!inheritedConfig && !systemPrompt && !profile) {
       return undefined;
     }
     return {
       ...inheritedConfig,
+      ...(profile ? { profileId: profile.id } : {}),
       ...(systemPrompt ? { systemPrompt } : {}),
     };
   };
@@ -1368,6 +1382,16 @@ function createToolCatalog(
       },
       { message: "provider must be a provider ID or use the <provider>/<model> format" },
     );
+  const CreateAgentToolSettingsInputSchema = CreateAgentSettingsInputSchema.extend({
+    profileId: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        "Optional agent profile ID from list_profiles. Attributes the new agent to that profile and applies its systemPrompt when settings.systemPrompt is omitted.",
+      ),
+  }).strict();
   const UpdateAgentSettingsInputSchema = z
     .object({
       modeId: z.string().optional().describe("Session mode ID."),
@@ -1452,7 +1476,7 @@ function createToolCatalog(
       "Provider and model in the <provider>/<model> format.",
     ),
     labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
-    settings: CreateAgentSettingsInputSchema.optional().describe(
+    settings: CreateAgentToolSettingsInputSchema.optional().describe(
       "Initial runtime settings for the new agent.",
     ),
     initialPrompt: z
@@ -2146,7 +2170,11 @@ function createToolCatalog(
       const subscribe =
         resolvedArgs.kind === "agent-scoped" ? (parsedArgs.subscribe ?? !detached) : false;
       const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
-      const createConfig = resolveCreateAgentConfig(selectedProvider, settings.systemPrompt);
+      const createConfig = resolveCreateAgentConfig(
+        selectedProvider,
+        settings.systemPrompt,
+        settings.profileId,
+      );
       callerPolicy.assertMutableLabels(parsedArgs.labels);
       const { snapshot } = await createAgentCommand(
         {
@@ -4050,9 +4078,10 @@ function createToolCatalog(
         "List agent profiles: named provider/model/mode bundles a human configured for specific " +
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
         "delegating, then map it into create_agent (there is no `profile` parameter): " +
-        "`provider` and `model` combined as `provider/model` go to `provider`, `modeId` to " +
-        "`settings.modeId`, `thinkingOptionId` to `settings.thinkingOptionId`, `systemPrompt` " +
-        "to `settings.systemPrompt`, and `options` to `settings.features`. " +
+        "`provider` and `model` combined as `provider/model` go to `provider`, `id` to " +
+        "`settings.profileId`, `modeId` to `settings.modeId`, `thinkingOptionId` to " +
+        "`settings.thinkingOptionId`, `systemPrompt` to `settings.systemPrompt`, and `options` " +
+        "to `settings.features`. " +
         "Returns an empty list if none are configured. When host usage reporting is enabled, " +
         "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +
         "Factor usage, exhaustion, reset times and staleness into profile choice alongside notes.",

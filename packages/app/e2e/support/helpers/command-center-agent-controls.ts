@@ -119,7 +119,13 @@ export async function waitForDraftComposer(page: Page): Promise<void> {
 
 export async function expectWorkspaceAgentConfiguration(
   workspace: Pick<SeededWorkspace, "client" | "workspaceId">,
-  expected: { id?: string; provider: string; model: string | null; modeId: string | null },
+  expected: {
+    id?: string;
+    provider: string;
+    model: string | null;
+    modeId: string | null;
+    profile?: { id: string; name: string; icon?: string; color?: string } | null;
+  },
 ): Promise<void> {
   await expect
     .poll(
@@ -138,6 +144,7 @@ export async function expectWorkspaceAgentConfiguration(
               provider: agent.provider,
               model: agent.model,
               modeId: agent.currentModeId,
+              ...(expected.profile !== undefined ? { profile: agent.profile ?? null } : {}),
             }
           : null;
       },

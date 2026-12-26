@@ -148,6 +148,7 @@ export class AgentConfigSession {
         ? { thinkingOptionId: config.thinkingOptionId }
         : {}),
       ...(Object.keys(optionsPatch).length > 0 ? { options: optionsPatch } : {}),
+      ...(config.profileId ? { profileId: config.profileId } : {}),
     };
     return this.applyConfigChange({
       agentId,

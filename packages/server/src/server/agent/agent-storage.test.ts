@@ -910,6 +910,44 @@ describe("AgentStorage", () => {
     ]);
   });
 
+  test("persists and reloads top-level profile attribution without breaking legacy records", async () => {
+    const withProfileId = "agent-with-profile";
+    const withoutProfileId = "agent-without-profile";
+
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: withProfileId,
+        cwd: "/tmp/project-profile",
+        provider: "claude",
+        profile: {
+          id: "dev",
+          name: "Developer",
+          icon: "code",
+          color: "blue",
+        },
+      }),
+    );
+    await storage.applySnapshot(
+      createManagedAgent({
+        id: withoutProfileId,
+        cwd: "/tmp/project-profile",
+        provider: "claude",
+      }),
+    );
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const withProfile = await reloaded.get(withProfileId);
+    const withoutProfile = await reloaded.get(withoutProfileId);
+
+    expect(withProfile?.profile).toEqual({
+      id: "dev",
+      name: "Developer",
+      icon: "code",
+      color: "blue",
+    });
+    expect(withoutProfile?.profile).toBeUndefined();
+  });
+
   test("clearing a resume keeps the write queued before it and skips records without one", async () => {
     const createdAt = new Date().toISOString();
     const record = parseStoredAgentRecord({

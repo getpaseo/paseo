@@ -53,6 +53,7 @@ export async function startProviderSwitchTurn(
     modeId: providerSwitch.modeId,
     thinkingOptionId: providerSwitch.thinkingOptionId,
     providerOptions: providerSwitch.providerOptions,
+    ...(providerSwitch.profileId ? { profileId: providerSwitch.profileId } : {}),
     prompt: turn.prompt,
     messageId,
     interruptRunning: turn.interruptRunning,
@@ -147,7 +148,7 @@ export async function runQueuedProviderSwitch(
 async function applySettings(
   agentManager: AgentManager,
   agentId: string,
-  { model, modeId, thinkingOptionId, providerOptions }: QueuedProviderSwitch,
+  { model, modeId, thinkingOptionId, providerOptions, profileId }: QueuedProviderSwitch,
 ): Promise<void> {
   const patch = {
     ...(model ? { modelId: model } : {}),
@@ -156,6 +157,7 @@ async function applySettings(
     ...(providerOptions && Object.keys(providerOptions).length > 0
       ? { options: providerOptions }
       : {}),
+    ...(profileId ? { profileId } : {}),
   };
   if (Object.keys(patch).length === 0) return;
   await agentManager.applyAgentConfig(agentId, patch);

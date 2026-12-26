@@ -35,6 +35,24 @@ function daemonConfigQueryInput(
   };
 }
 
+/** The config alone, for readers that only need to look something up on a host. */
+export function useDaemonConfigData(
+  serverId: string | null,
+  enabled = true,
+): MutableDaemonConfig | null {
+  const { t } = useTranslation();
+  const store = useHostRuntimeStore();
+  const client = useHostRuntimeClient(serverId ?? "");
+  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
+  const configQuery = useReplicaQuery(
+    daemonConfigQueryInput(store, serverId, {
+      connected: Boolean(enabled && client && isConnected),
+      disconnectedMessage: t("workspace.terminal.hostDisconnected"),
+    }),
+  );
+  return configQuery.data ?? null;
+}
+
 export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult {
   const { t } = useTranslation();
   const queryClient = useQueryClient();

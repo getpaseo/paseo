@@ -248,6 +248,7 @@ export interface MobileModelPageViewProps {
   serverId: string | null;
   /** Profiles whose model a row names, for the row's profile action. */
   profiles?: readonly AgentProfilePickerRow[] | null;
+  activeProfileId?: string | null;
 }
 
 type SearchEntry =
@@ -261,6 +262,7 @@ export function MobileModelPageView({
   selectedModel,
   serverId,
   profiles,
+  activeProfileId = null,
   actions,
 }: MobileModelPageViewProps) {
   const { t } = useTranslation();
@@ -284,9 +286,12 @@ export function MobileModelPageView({
         item={item}
         active={item.key === page.activeKey}
         selected={
-          item.kind === "model" &&
-          item.row.provider === selectedProvider &&
-          item.row.modelId === selectedModel
+          (item.kind === "model" &&
+            item.row.provider === selectedProvider &&
+            item.row.modelId === selectedModel) ||
+          (item.kind === "profile" &&
+            activeProfileId !== null &&
+            item.profile.id === activeProfileId)
         }
         inSearch={projection.kind === "search"}
         serverId={serverId}
@@ -298,6 +303,7 @@ export function MobileModelPageView({
     ),
     [
       actions,
+      activeProfileId,
       handleActivate,
       handleToggleFold,
       page.activeKey,
@@ -474,6 +480,8 @@ export function MobileModelPageView({
  */
 export function CollapsibleProfilesCard({
   profiles,
+  activeProfileId = null,
+  activeProfileName = null,
   expanded,
   onToggle,
   serverId,
@@ -481,6 +489,8 @@ export function CollapsibleProfilesCard({
   onEditProfiles,
 }: {
   profiles: readonly AgentProfilePickerRow[];
+  activeProfileId?: string | null;
+  activeProfileName?: string | null;
   expanded: boolean;
   onToggle: () => void;
   serverId: string | null;
@@ -507,7 +517,9 @@ export function CollapsibleProfilesCard({
       <ModelPickerItemRow
         item={item}
         active={false}
-        selected={false}
+        selected={
+          item.kind === "profile" && activeProfileId !== null && item.profile.id === activeProfileId
+        }
         inSearch={false}
         serverId={serverId}
         profiledLookup={emptyLookup}
@@ -516,16 +528,33 @@ export function CollapsibleProfilesCard({
         actions={actions}
       />
     ),
-    [actions, emptyLookup, serverId],
+    [actions, activeProfileId, emptyLookup, serverId],
   );
   const leading = useMemo(
     () => <ThemedLayers size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />,
     [],
   );
-  const trailingAction = useMemo(
+  const resolvedCollapsedName = useMemo(() => {
+    if (activeProfileName) return activeProfileName;
+    if (!activeProfileId) return null;
+    return profiles.find((profile) => profile.id === activeProfileId)?.name ?? null;
+  }, [activeProfileId, activeProfileName, profiles]);
+  const action = useMemo(
     () => (expanded && onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null),
     [expanded, onEditProfiles],
   );
+  const status = useMemo(() => {
+    if (expanded || !resolvedCollapsedName) return null;
+    return (
+      <Text
+        style={styles.collapsedProfileSummary}
+        numberOfLines={1}
+        testID="agent-controls-profiles-active"
+      >
+        {resolvedCollapsedName}
+      </Text>
+    );
+  }, [expanded, resolvedCollapsedName]);
   const viewportHeight = computeBoundedListHeight(items.length);
 
   return (
@@ -534,7 +563,8 @@ export function CollapsibleProfilesCard({
         leading={leading}
         title={t("modelSelector.profiles")}
         expanded={expanded}
-        action={trailingAction}
+        action={action}
+        status={status}
         onToggle={onToggle}
         testID="agent-controls-profiles"
       />
@@ -1063,6 +1093,12 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  collapsedProfileSummary: {
+    maxWidth: 160,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+    color: theme.colors.foregroundMuted,
   },
   // Optical: matches SettingsRowHeader's chevron overhang so the glyph sits on the trailing rail.
   chevronSlot: {

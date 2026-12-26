@@ -1,4 +1,5 @@
 import type { AttachedAgentTool, PluginSessionsRuntime } from "../plugins/agent-tools.js";
+import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import {
   prepareAgentMessage,
@@ -22487,12 +22488,45 @@ describe("persisted session truth (capabilities, modes, commands)", () => {
   });
 });
 
+test.each([
+  { path: "resumes its provider session", resumable: true },
+  { path: "opens a first session", resumable: false },
+])("keeps profile attribution when a stored agent $path", async ({ resumable }) => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-load-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const source = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: "workspace",
+  });
+  const stored = (await storage.get(source.id))!;
+  const storedId = "00000000-0000-4000-8000-000000000812";
+  const profile = { id: "profile-reviewer", name: "Reviewer" };
+  await storage.upsert({
+    ...stored,
+    id: storedId,
+    profile,
+    persistence: resumable ? stored.persistence : null,
+  });
+
+  const loaded = await manager.loadAgentFromRecord(storedId);
+
+  expect(loaded.profile).toEqual(profile);
+  await loaded.session.close();
+  await source.session.close();
+});
+
 describe("AgentManager.applyAgentConfig", () => {
   function createConfigFixture(options?: {
     provider?: AgentProvider;
     controls?: AgentOptionControl[];
     omitApplyOptions?: boolean;
     extraProviders?: AgentProvider[];
+    profiles?: AgentProfile[];
   }) {
     const provider = options?.provider ?? "claude";
     const workdir = mkdtempSync(join(tmpdir(), "agent-apply-config-"));
@@ -22677,6 +22711,8 @@ describe("AgentManager.applyAgentConfig", () => {
       registry: storage,
       timeline,
       pluginLifecycle,
+      resolveAgentProfile: (profileId) =>
+        options?.profiles?.find((entry) => entry.id === profileId),
       logger,
     });
     // Registered after rmSync above so Vitest LIFO teardown closes and flushes before deleting workdir.
@@ -23150,6 +23186,76 @@ describe("AgentManager.applyAgentConfig", () => {
       /archived/i,
     );
     expect(archivedHistorySession.closeCalls).toBe(0);
+  });
+
+  describe("profile attribution", () => {
+    const reviewer: AgentProfile = {
+      id: "reviewer",
+      name: "Reviewer",
+      icon: "eye",
+      color: "blue",
+      provider: "claude",
+      systemPrompt: "Review carefully.",
+    };
+    const reviewerRef = { id: "reviewer", name: "Reviewer", icon: "eye", color: "blue" };
+    const unrelated: AgentProfile = { ...reviewer, id: "writer", name: "Writer", systemPrompt: "" };
+
+    async function createUnprofiled(fixture: ReturnType<typeof createConfigFixture>) {
+      return fixture.manager.createAgent(
+        { provider: "claude", cwd: fixture.workdir, systemPrompt: "Review carefully." },
+        undefined,
+        { workspaceId: undefined },
+      );
+    }
+
+    test("a live agent adopts the profile and persists it", async () => {
+      const fixture = createConfigFixture({ profiles: [reviewer] });
+      const created = await createUnprofiled(fixture);
+      expect(created.profile).toBeUndefined();
+
+      await fixture.manager.applyAgentConfig(created.id, { profileId: "reviewer" });
+
+      expect(fixture.manager.getAgent(created.id)?.profile).toEqual(reviewerRef);
+      await fixture.manager.flush();
+      expect((await fixture.storage.get(created.id))?.profile).toEqual(reviewerRef);
+    });
+
+    test("a closed agent records the profile without waking a session", async () => {
+      const fixture = createConfigFixture({ profiles: [reviewer] });
+      const created = await createUnprofiled(fixture);
+      await fixture.manager.closeAgent(created.id);
+      const sessionsBefore = fixture.createdSessions.length;
+
+      await fixture.manager.applyAgentConfig(created.id, { profileId: "reviewer" });
+
+      expect((await fixture.storage.get(created.id))?.profile).toEqual(reviewerRef);
+      expect(fixture.manager.getAgent(created.id)).toBeNull();
+      expect(fixture.createdSessions).toHaveLength(sessionsBefore);
+    });
+
+    test("an unknown profile or one with a different system prompt leaves attribution alone", async () => {
+      const fixture = createConfigFixture({ profiles: [reviewer, unrelated] });
+      const created = await createUnprofiled(fixture);
+
+      await fixture.manager.applyAgentConfig(created.id, { profileId: "missing" });
+      await fixture.manager.applyAgentConfig(created.id, { profileId: "writer" });
+
+      expect(fixture.manager.getAgent(created.id)?.profile).toBeUndefined();
+    });
+
+    test("a rejected earlier step does not claim the profile", async () => {
+      const fixture = createConfigFixture({ profiles: [reviewer] });
+      const created = await createUnprofiled(fixture);
+
+      await expect(
+        fixture.manager.applyAgentConfig(created.id, {
+          modeId: "not-a-mode",
+          profileId: "reviewer",
+        }),
+      ).rejects.toThrow(/Unsupported mode/);
+
+      expect(fixture.manager.getAgent(created.id)?.profile).toBeUndefined();
+    });
   });
 });
 

@@ -772,8 +772,7 @@ export function ModelBrowserRow({
       onPress={onPress}
       onFocus={onFocus}
       style={pressableStyle}
-      // A profile row is an action, not a selection, so it carries no selection
-      // state at all — only rows that draw the checkmark claim one.
+      // Only rows that draw a selection checkmark expose accessibilitySelected.
       accessibilitySelected={selectionIndicator ? selected : undefined}
       navRow
       active={active}
@@ -1118,10 +1117,12 @@ function SelectableModelRow({
 
 function AgentProfilePickerRowView({
   row,
+  selected,
   serverId,
   onApply,
 }: {
   row: AgentProfilePickerRowModel;
+  selected: boolean;
   serverId: string | null;
   onApply: (profileId: string) => void;
 }) {
@@ -1147,6 +1148,8 @@ function AgentProfilePickerRowView({
       label={row.name}
       description={row.summary}
       tone="elevated"
+      selected={selected}
+      selectionIndicator
       active={activeKey === rowKey}
       activeItemRef={activeItemRef}
       onActiveLayout={onActiveLayout}
@@ -1159,17 +1162,18 @@ function AgentProfilePickerRowView({
 }
 
 /**
- * Pinned above the provider list. Rows are actions, not selections: applying a
- * profile writes its values into the composer and nothing stays bound to it, so
- * there is no checkmark and no active row to show.
+ * Pinned above the provider list. Shows a checkmark for the active profile while
+ * keeping the row pressable so re-applying resets drifted settings.
  */
 function AgentProfilesPickerSection({
   rows,
+  activeProfileId,
   serverId,
   onApplyProfile,
   onEditProfiles,
 }: {
   rows: AgentProfilePickerRowModel[];
+  activeProfileId: string | null;
   serverId: string | null;
   onApplyProfile?: (profileId: string) => void;
   onEditProfiles?: () => void;
@@ -1199,6 +1203,7 @@ function AgentProfilesPickerSection({
         <AgentProfilePickerRowView
           key={row.id}
           row={row}
+          selected={activeProfileId !== null && row.id === activeProfileId}
           serverId={serverId}
           onApply={handleApply}
         />
@@ -1244,12 +1249,14 @@ function CreateAgentProfileRow({ onPress }: { onPress: () => void }) {
  */
 function ProfileSearchResultsHeader({
   rows,
+  activeProfileId,
   serverId,
   hasModelRows,
   onApplyProfile,
   onEditProfiles,
 }: {
   rows: AgentProfilePickerRowModel[];
+  activeProfileId: string | null;
   serverId: string | null;
   hasModelRows: boolean;
   onApplyProfile?: (profileId: string) => void;
@@ -1261,6 +1268,7 @@ function ProfileSearchResultsHeader({
     <View>
       <AgentProfilesPickerSection
         rows={rows}
+        activeProfileId={activeProfileId}
         serverId={serverId}
         onApplyProfile={onApplyProfile}
         onEditProfiles={onEditProfiles}
@@ -1281,11 +1289,13 @@ function ProfileSearchResultsHeader({
 
 function ModelBrowserProfileSectionView({
   section,
+  activeProfileId,
   serverId,
   onApplyProfile,
   onEditProfiles,
 }: {
   section: ModelBrowserProfileSection<AgentProfilePickerRowModel>;
+  activeProfileId: string | null;
   serverId: string | null;
   onApplyProfile?: (profileId: string) => void;
   onEditProfiles?: () => void;
@@ -1298,6 +1308,7 @@ function ModelBrowserProfileSectionView({
     return (
       <ProfileSearchResultsHeader
         rows={section.rows}
+        activeProfileId={activeProfileId}
         serverId={serverId}
         hasModelRows={section.showModelsHeading}
         onApplyProfile={onApplyProfile}
@@ -1308,6 +1319,7 @@ function ModelBrowserProfileSectionView({
   return (
     <AgentProfilesPickerSection
       rows={section.rows}
+      activeProfileId={activeProfileId}
       serverId={serverId}
       onApplyProfile={onApplyProfile}
       onEditProfiles={onEditProfiles}
@@ -1772,6 +1784,7 @@ function useModelBrowserKeyboard(
 function ModelBrowserBrowseView({
   serverId,
   projection,
+  activeProfileId,
   activeNavIndex,
   listKey,
   onApplyProfile,
@@ -1780,6 +1793,7 @@ function ModelBrowserBrowseView({
 }: {
   serverId: string | null;
   projection: Extract<ModelBrowserProjection<AgentProfilePickerRowModel>, { kind: "browse" }>;
+  activeProfileId: string | null;
   activeNavIndex: number;
   listKey: string;
   onApplyProfile?: (profileId: string) => void;
@@ -1810,6 +1824,7 @@ function ModelBrowserBrowseView({
       <View ref={browseReveal.contentRef} collapsable={false}>
         <ModelBrowserProfileSectionView
           section={projection.profileSection}
+          activeProfileId={activeProfileId}
           serverId={serverId}
           onApplyProfile={onApplyProfile}
           onEditProfiles={onEditProfiles}
@@ -1949,17 +1964,19 @@ function ModelBrowserContent({
     onEditProfiles,
   });
 
+  const activeProfileId = profiles?.activeProfileId ?? null;
   const listHeader = useMemo(
     () =>
       projection.kind === "modelList" && projection.profileSection.kind !== "none" ? (
         <ModelBrowserProfileSectionView
           section={projection.profileSection}
+          activeProfileId={activeProfileId}
           serverId={serverId}
           onApplyProfile={onApplyProfile}
           onEditProfiles={onEditProfiles}
         />
       ) : undefined,
-    [onApplyProfile, onEditProfiles, projection, serverId],
+    [activeProfileId, onApplyProfile, onEditProfiles, projection, serverId],
   );
 
   let content: React.ReactNode;
@@ -2002,6 +2019,7 @@ function ModelBrowserContent({
       <ModelBrowserBrowseView
         serverId={serverId}
         projection={projection}
+        activeProfileId={activeProfileId}
         activeNavIndex={activeNavIndex}
         listKey={browseListKey}
         onApplyProfile={onApplyProfile}

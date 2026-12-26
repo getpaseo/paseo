@@ -363,6 +363,12 @@ export const ptBR: TranslationResources = {
       searchPlaceholder: "Buscar modos...",
       selectWithValue: "Selecionar modo do agente ({{value}})",
     },
+    profile: {
+      title: "Perfil do agente",
+      searchPlaceholder: "Buscar perfis do agente...",
+      selectWithValue: "Selecionar perfil do agente ({{value}})",
+      empty: "Nenhum perfil do agente salvo",
+    },
     sheet: {
       title: "Configurações do agente",
     },
@@ -370,6 +376,7 @@ export const ptBR: TranslationResources = {
       thinking: "Modo de raciocínio",
       model: "Alterar modelo",
       mode: "Alterar modo de permissão",
+      profile: "Alterar perfil do agente",
     },
   },
   agentStream: {
@@ -2111,6 +2118,8 @@ export const ptBR: TranslationResources = {
     createProfile: "Criar perfil",
     createProfileFromModel: "Criar perfil a partir deste modelo",
     profileSaved: 'Salvo "{{name}}"',
+    profileSettingsAppliedWithoutPrompt:
+      "Configurações de {{name}} aplicadas. Os prompts do sistema se aplicam apenas a novos agentes.",
     undo: "Desfazer",
     undoProfileSave: "Desfazer salvamento do perfil",
     editProfileLabel: "Editar {{name}}",

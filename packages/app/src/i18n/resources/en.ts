@@ -359,6 +359,12 @@ export const en = {
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
     },
+    profile: {
+      title: "Agent profile",
+      searchPlaceholder: "Search agent profiles...",
+      selectWithValue: "Select agent profile ({{value}})",
+      empty: "No saved agent profiles",
+    },
     sheet: {
       title: "Agent settings",
     },
@@ -366,6 +372,7 @@ export const en = {
       thinking: "Thinking mode",
       model: "Change model",
       mode: "Change mode",
+      profile: "Change agent profile",
     },
   },
   agentStream: {
@@ -2105,6 +2112,8 @@ export const en = {
     createProfile: "Create profile",
     createProfileFromModel: "Create profile from this model",
     profileSaved: 'Saved "{{name}}"',
+    profileSettingsAppliedWithoutPrompt:
+      "Applied {{name}} settings. System prompts only apply to new agents.",
     undo: "Undo",
     undoProfileSave: "Undo saving profile",
     editProfileLabel: "Edit {{name}}",
