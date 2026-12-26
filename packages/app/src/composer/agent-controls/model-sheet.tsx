@@ -93,6 +93,9 @@ export function CompactModelSheet({
   const { t } = useTranslation();
   const toggleActionId = useModelPickerShortcut(disabled).action?.id;
   const [isOpen, setIsOpen] = useKeyedState(targetKey, false);
+  const [isSheetMounted, setIsSheetMounted] = useKeyedState(targetKey, false);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
   const availableProviders = useMemo(() => {
     if (canSwitchProvider) return providers;
     const fixedProvider =
@@ -110,14 +113,19 @@ export function CompactModelSheet({
 
   const open = useCallback(() => {
     Keyboard.dismiss();
+    setIsSheetMounted(true);
     setIsOpen(true);
     onOpen?.();
-  }, [onOpen, setIsOpen]);
+  }, [onOpen, setIsOpen, setIsSheetMounted]);
 
   const close = useCallback(() => {
     setIsOpen(false);
     onClose?.();
   }, [onClose, setIsOpen]);
+
+  const handleDismiss = useCallback(() => {
+    setIsSheetMounted((current) => (isOpenRef.current ? current : false));
+  }, [setIsSheetMounted]);
 
   const toggle = useCallback(() => {
     if (isOpen) {
@@ -144,30 +152,33 @@ export function CompactModelSheet({
         effortKeys={effortKeys}
       />
 
-      <AgentSettingsDrawer
-        key={targetKey}
-        visible={isOpen}
-        onClose={close}
-        toggleActionId={toggleActionId}
-        contextBridge={contextBridge}
-        providers={availableProviders}
-        selectedProvider={selectedProvider}
-        selectedModel={selectedModel}
-        selectedModelLabel={labels.selectedModelLabel}
-        canSwitchProvider={canSwitchProvider}
-        serverId={serverId}
-        disabled={disabled}
-        controls={controls}
-        pluginItems={pluginItems}
-        profiles={profiles}
-        onSelect={onSelect}
-        onApplyProfile={onApplyProfile}
-        onEditProfiles={onEditProfiles}
-        onCreateProfile={onCreateProfile}
-        onEditProfile={onEditProfile}
-        onRetryProvider={onRetryProvider}
-        isRetryingProvider={isRetryingProvider}
-      />
+      {isSheetMounted || isOpen ? (
+        <AgentSettingsDrawer
+          key={targetKey}
+          visible={isOpen}
+          onClose={close}
+          onDismiss={handleDismiss}
+          toggleActionId={toggleActionId}
+          contextBridge={contextBridge}
+          providers={availableProviders}
+          selectedProvider={selectedProvider}
+          selectedModel={selectedModel}
+          selectedModelLabel={labels.selectedModelLabel}
+          canSwitchProvider={canSwitchProvider}
+          serverId={serverId}
+          disabled={disabled}
+          controls={controls}
+          pluginItems={pluginItems}
+          profiles={profiles}
+          onSelect={onSelect}
+          onApplyProfile={onApplyProfile}
+          onEditProfiles={onEditProfiles}
+          onCreateProfile={onCreateProfile}
+          onEditProfile={onEditProfile}
+          onRetryProvider={onRetryProvider}
+          isRetryingProvider={isRetryingProvider}
+        />
+      ) : null}
     </>
   );
 }
@@ -176,7 +187,7 @@ export function CompactModelSheet({
  * The folded model control in the toolbar: the provider glyph, then the model and thinking
  * labels for as long as they fit.
  */
-interface ModelSheetTriggerProps {
+export interface ModelSheetTriggerProps {
   /** The selected provider's glyph, or null before a provider is selected. */
   ModelIcon: ReturnType<typeof useProviderIcon> | null;
   modelLabel: string;
@@ -256,7 +267,7 @@ function resolveModelTriggerWidthSeeds(input: {
   return { frameKey, initialFrameWidth, measurerKey, initialFullWidth };
 }
 
-function ModelSheetTrigger({
+export function ModelSheetTrigger({
   ModelIcon,
   modelLabel,
   thinkingLabel,

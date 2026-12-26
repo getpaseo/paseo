@@ -75,7 +75,7 @@ function recordChange(text: string) {
   changes.push(text);
 }
 
-function show(documentKey: string, resetKey: string, initialText: string) {
+function show(documentKey: string, resetKey: string, initialText: string, fullscreen = false) {
   act(() => {
     root.render(
       <PromptEditor
@@ -89,7 +89,7 @@ function show(documentKey: string, resetKey: string, initialText: string) {
         autoFocus={false}
         minHeight={20}
         maxHeight={200}
-        fullscreen={false}
+        fullscreen={fullscreen}
         appearance={APPEARANCE}
         trailingInset={0}
         reserveEnter={false}
@@ -143,5 +143,41 @@ describe("native prompt editor", () => {
 
     expect(input()).toBe(first);
     expect(handle.current?.getText()).toBe("stored draft");
+  });
+
+  it("reuses the input across pristine empty-to-empty switches with unchanged fullscreen", () => {
+    show("a:0", "a:0", "");
+    const first = input();
+
+    show("b:0", "b:0", "");
+    expect(input()).toBe(first);
+    expect(handle.current?.getText()).toBe("");
+
+    // Switching back to a non-empty draft still mounts a fresh input.
+    show("c:0", "c:0", "from c");
+    expect(input()).not.toBe(first);
+    expect(input().value).toBe("from c");
+  });
+
+  it("remounts on empty-to-empty switch after typing, hydrating, or toggling fullscreen", () => {
+    // 1. Pristine empty a -> empty b (reused), type in b, switch back to original documentKey a (must remount).
+    show("a:0", "a:0", "");
+    const reused = input();
+    show("b:0", "b:0", "");
+    expect(input()).toBe(reused);
+
+    type("typed in b");
+    deliverQueuedEdits();
+    type("");
+    deliverQueuedEdits();
+
+    show("a:0", "a:0", "");
+    const freshAfterEdit = input();
+    expect(freshAfterEdit).not.toBe(reused);
+    expect(handle.current?.getText()).toBe("");
+
+    // 2. Switching empty -> empty with fullscreen change remounts.
+    show("b:0", "b:0", "", true);
+    expect(input()).not.toBe(freshAfterEdit);
   });
 });

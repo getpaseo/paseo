@@ -117,6 +117,8 @@ export function useMenuState({
   const presentation: MenuPresentation = isCompact && compactMode === "sheet" ? "sheet" : "popover";
 
   const [isOpen, setIsOpenState] = useControllableOpenState({ open, defaultOpen, onOpenChange });
+  if (!isOpen && path.length > 0) setPath(MENU_ROOT_PATH);
+  if (!isOpen && anchorRect !== null) setAnchorRect(null);
   useDismissKeyboardOnOpen(isOpen);
   useDismissibleOverlay(isOpen, () => setOpen(false));
 

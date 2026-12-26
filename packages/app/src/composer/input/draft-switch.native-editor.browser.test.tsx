@@ -150,4 +150,29 @@ describe("composer with the native prompt editor", () => {
     expect(composer.input()).toBe(first);
     expect(composer.input().value).toBe("stored draft");
   });
+
+  it("reuses the input across empty-to-empty switches and remounts once a draft holds text", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+    const first = composer.input();
+
+    // Pristine empty -> empty reuses the native input instance.
+    composer.show(draft("b", 0, ""));
+    expect(composer.input()).toBe(first);
+    expect(composer.input().value).toBe("");
+
+    // Hydrating draft b loads its text into the input and marks it non-empty.
+    composer.show(draft("b", 1, "saved in b"));
+    expect(composer.input()).toBe(first);
+    expect(composer.input().value).toBe("saved in b");
+
+    // Switching back to empty draft a now mounts a fresh input, deaf to late edits from b.
+    const listenersOfB = nativeViews.get(first)!;
+    composer.show(draft("a", 0, ""));
+    const fresh = composer.input();
+    expect(fresh).not.toBe(first);
+    expect(fresh.value).toBe("");
+
+    report(listenersOfB, "late from b", 11);
+    expect(composer.owner.changes).toEqual([]);
+  });
 });
