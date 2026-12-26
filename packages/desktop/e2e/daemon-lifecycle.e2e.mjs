@@ -1,4 +1,5 @@
 import { verifyAttachedDaemonControls } from "./daemon-lifecycle-renderer.electron.mjs";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, rm, readdir, copyFile } from "node:fs/promises";
@@ -85,6 +86,17 @@ async function command(name, args) {
     { name, args },
   );
 }
+
+function cliDaemonStatus() {
+  return JSON.parse(
+    execFileSync(
+      process.execPath,
+      [path.join(repo, "packages/cli/dist/index.js"), "daemon", "status", "--home", home, "--json"],
+      { env, encoding: "utf8", timeout: 15_000 },
+    ),
+  );
+}
+
 try {
   // A daemon the user started through the CLI, which Desktop must never stop on its own.
   // Older bundled CLIs exported PASEO_DESKTOP_MANAGED, and the CLI launch must not record it.
@@ -148,6 +160,28 @@ try {
   desktop = null;
   process.kill(captured.pid, 0);
   await openDesktop();
+  if (process.platform !== "win32") {
+    const { pid, workerPid } = cliDaemonStatus();
+    assert.equal(pid, captured.pid);
+    assert.ok(Number.isInteger(workerPid) && workerPid > 0 && workerPid !== pid);
+    // Suspend only the test worker. Its supervisor still owns the published daemon instance.
+    process.kill(workerPid, "SIGSTOP");
+    try {
+      const probe = cliDaemonStatus();
+      assert.equal(probe.localDaemon, "running");
+      assert.equal(probe.connectedDaemon, "unreachable");
+      console.log("Fixture: supervisor is running and its worker is unreachable.");
+
+      await assert.rejects(command("start_desktop_daemon"), /not responding/);
+      const unavailable = await command("desktop_daemon_status");
+      assert.equal(unavailable.status, "running");
+      assert.equal(unavailable.pid, captured.pid);
+      assert.match(unavailable.error, /not responding/);
+      assert.equal((await readDaemonInstance(home)).pid, captured.pid);
+    } finally {
+      process.kill(workerPid, "SIGCONT");
+    }
+  }
   // The next session attaches to the daemon Desktop launched before it quit.
   const survivor = await command("start_desktop_daemon");
   assert.equal(survivor.pid, captured.pid);
