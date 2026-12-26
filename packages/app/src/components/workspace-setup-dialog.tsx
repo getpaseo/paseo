@@ -132,6 +132,7 @@ function buildCreateAgentOptions({
   composerState: {
     effectiveModeId: string;
     effectiveModelId: string | null;
+    selectedFallbackModels: string[];
     effectiveThinkingOptionId: string | null;
     selectedSystemPrompt: string;
   };
@@ -148,6 +149,9 @@ function buildCreateAgentOptions({
     workspaceId,
     ...(composerState.effectiveModeId ? { modeId: composerState.effectiveModeId } : {}),
     ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
+    ...(composerState.selectedFallbackModels.length
+      ? { fallbackModels: composerState.selectedFallbackModels }
+      : {}),
     ...(composerState.effectiveThinkingOptionId
       ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
       : {}),

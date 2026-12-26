@@ -20,6 +20,7 @@ export interface PendingWorkspaceDraftSubmission {
   timestamp: number;
   modeId?: string;
   model?: string;
+  fallbackModels?: string[];
   thinkingOptionId?: string;
   providerOptions?: Record<string, unknown>;
   systemPrompt?: string;

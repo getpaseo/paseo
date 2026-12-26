@@ -52,6 +52,7 @@ interface AutoSubmitConfig {
   provider: string;
   modeId: string | null;
   model: string | null;
+  fallbackModels: string[] | null;
   thinkingOptionId: string | null;
   providerOptions: Record<string, unknown>;
   systemPrompt: string | null;
@@ -62,6 +63,7 @@ function resolveAutoSubmitConfig(
     provider: string;
     modeId?: string | null;
     model?: string | null;
+    fallbackModels?: string[] | null;
     thinkingOptionId?: string | null;
     providerOptions?: Record<string, unknown>;
     systemPrompt?: string | null;
@@ -72,6 +74,7 @@ function resolveAutoSubmitConfig(
     provider: pending.provider,
     modeId: pending.modeId ?? null,
     model: pending.model ?? null,
+    fallbackModels: pending.fallbackModels ?? null,
     thinkingOptionId: pending.thinkingOptionId ?? null,
     providerOptions: pending.providerOptions ?? {},
     systemPrompt: pending.systemPrompt ?? null,
@@ -113,6 +116,7 @@ function resolveDraftCreateConfig(input: {
   composerState: {
     effectiveModeId: string;
     effectiveModelId: string | null;
+    selectedFallbackModels: string[];
     effectiveThinkingOptionId: string | null;
     selectedSystemPrompt: string;
     providerOptions: Record<string, unknown> | undefined;
@@ -128,6 +132,7 @@ function resolveDraftCreateConfig(input: {
     cwd,
     ...modeIdOverride,
     model: autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined),
+    fallbackModels: autoSubmitConfig?.fallbackModels ?? composerState.selectedFallbackModels,
     thinkingOptionId:
       autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
     providerOptions: autoSubmitConfig?.providerOptions ?? composerState.providerOptions,
@@ -151,6 +156,7 @@ async function submitDraftCreateRequest(input: {
     selectedProvider: string | null;
     effectiveModeId: string;
     effectiveModelId: string | null;
+    selectedFallbackModels: string[];
     effectiveThinkingOptionId: string | null;
     selectedSystemPrompt: string;
     providerOptions: Record<string, unknown> | undefined;
@@ -276,6 +282,7 @@ function buildDraftInitialValues(input: {
     provider: input.initialSetup.provider,
     modeId: input.initialSetup.modeId,
     model: input.initialSetup.model,
+    fallbackModels: input.initialSetup.fallbackModels,
     thinkingOptionId: input.initialSetup.thinkingOptionId,
     systemPrompt: input.initialSetup.systemPrompt,
   };

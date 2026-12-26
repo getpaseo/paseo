@@ -34,7 +34,7 @@ Durable subscriber-to-target edges in `paseo.db` are unique per `(subscriber_age
 
 ## Daemon config and compound commits
 
-- **`config.json` strict parsing:** `PersistedConfigSchema` parses strictly, so older daemons drop unknown fields on write. Gate new config UI on `server_info.features.*`.
+- **`config.json` strict parsing:** `PersistedConfigSchema` parses strictly, so older daemons drop unknown fields on write. Gate new config UI on `server_info.features.*`. The profile fallback-model chain (`fallbackModels`) follows the same rule: the editor only offers it when the daemon advertises `agentProfileModelFallback`, because an older daemon would drop the field on write and silently ignore it at creation.
 - **Profile list semantics:** `terminalProfiles` and `agentProfiles` replace wholesale (never merge). For `terminalProfiles`, absent means defaults while `[]` means none; for `agentProfiles`, both mean none.
 - **`paseoTools` scope:** Controls catalog visibility only. It is not a security boundary for agents with shell access.
 - **Skill selection:** `agents.skills.selection` does not persist installed state; installed state is derived from disk.

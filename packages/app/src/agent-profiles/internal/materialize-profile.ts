@@ -10,6 +10,11 @@ export interface MaterializedAgentProfile {
   provider: string;
   /** Empty when the profile names no model, meaning "leave the model alone". */
   modelId: string;
+  /**
+   * Creation-only ordered substitutes for `modelId`, trimmed with blanks and
+   * duplicates dropped. Empty when the profile names no fallback chain.
+   */
+  fallbackModels: string[];
   modeId: string;
   thinkingOptionId: string;
   options: Record<string, unknown>;
@@ -22,9 +27,19 @@ function trimmed(value: string | undefined): string {
 }
 
 export function materializeAgentProfile(profile: AgentProfile): MaterializedAgentProfile {
+  const modelId = trimmed(profile.model);
+  const fallbackModels: string[] = [];
+  for (const candidate of profile.fallbackModels ?? []) {
+    const model = candidate.trim();
+    if (!model || model === modelId || fallbackModels.includes(model)) {
+      continue;
+    }
+    fallbackModels.push(model);
+  }
   return {
     provider: trimmed(profile.provider),
-    modelId: trimmed(profile.model),
+    modelId,
+    fallbackModels,
     modeId: trimmed(profile.modeId),
     thinkingOptionId: trimmed(profile.thinkingOptionId),
     options: profile.options ?? {},
@@ -47,8 +62,9 @@ export function reconcileMaterializedProfileMode(
 
 /**
  * The payload for a running agent. Omitted fields are left alone by the daemon,
- * so a profile that names no mode does not reset the agent's mode. Provider and
- * systemPrompt are absent because a running agent cannot change either.
+ * so a profile that names no mode does not reset the agent's mode. Provider,
+ * systemPrompt, and fallbackModels are absent because a running agent cannot
+ * change them: the fallback chain only matters when an agent is created.
  */
 export function toAgentConfigApply(profile: MaterializedAgentProfile): AgentConfigApply {
   return {
