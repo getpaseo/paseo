@@ -34,8 +34,11 @@ export function readBlocker(
   return null;
 }
 
-/** Whether the provider's program is on the host. Only then can the provider be turned on or off. */
-export function isInstalled(entry: ProviderEntry, state: ProviderInstallationState): boolean {
+/**
+ * Whether the provider can be turned on or off, on its row and in its menu alike. One that is not
+ * installed has nothing to turn on: the picker leaves it out already.
+ */
+export function canSetEnabled(entry: ProviderEntry, state: ProviderInstallationState): boolean {
   return readBlocker(entry, state, null)?.kind !== "notInstalled";
 }
 

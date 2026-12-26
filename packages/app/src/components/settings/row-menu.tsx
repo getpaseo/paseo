@@ -7,17 +7,17 @@ import {
   iconButtonChromeGlyphSize,
   iconButtonChromeHang,
 } from "@/components/ui/icon-button-chrome";
-import { bySizing } from "@/components/ui/control-geometry";
+import { bySizing, CARD_ROW_PADDING } from "@/components/ui/control-geometry";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { SPACING } from "@/styles/theme";
+import { SETTINGS_CARD_BORDER_WIDTH } from "@/styles/settings";
 import { SETTINGS_ICON_BUTTON_INSET } from "./icon-button";
 
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 
 /** What a card's border and a row's padding put between the card's edge and the row's content. */
-const ROW_INSET = 1 + SPACING[4];
+const ROW_INSET = SETTINGS_CARD_BORDER_WIDTH + CARD_ROW_PADDING;
 
 /**
  * Where the menu sits, which decides its size and how its hitbox hangs:

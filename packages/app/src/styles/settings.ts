@@ -1,4 +1,7 @@
 import { StyleSheet } from "react-native-unistyles";
+import { BORDER_WIDTH } from "@/styles/theme";
+
+export const SETTINGS_CARD_BORDER_WIDTH = BORDER_WIDTH[1];
 
 export const settingsStyles = StyleSheet.create((theme) => ({
   section: {
@@ -19,7 +22,7 @@ export const settingsStyles = StyleSheet.create((theme) => ({
   card: {
     backgroundColor: theme.colors.surface1,
     borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
+    borderWidth: SETTINGS_CARD_BORDER_WIDTH,
     borderColor: theme.colors.border,
     overflow: "hidden",
   },

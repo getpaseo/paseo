@@ -7,7 +7,7 @@ function read(input: Partial<Parameters<typeof readProviderMenuItems>[0]> = {}) 
   return readProviderMenuItems({
     entry: { provider: "claude", docsUrl },
     configured: {},
-    installed: true,
+    switchable: true,
     enabled: true,
     duplicates: true,
     removable: false,
@@ -40,8 +40,8 @@ describe("provider menu items", () => {
   });
 
   it("offers neither Enable nor Disable until the provider is installed", () => {
-    expect(read({ installed: false, removable: true }).standing).toEqual([remove]);
-    expect(read({ installed: false }).standing).toEqual([]);
+    expect(read({ switchable: false, removable: true }).standing).toEqual([remove]);
+    expect(read({ switchable: false }).standing).toEqual([]);
   });
 
   it("offers a duplicate another copy of its original, Rename, and Remove", () => {

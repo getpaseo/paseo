@@ -15,7 +15,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { isInstalled } from "./blocker";
+import { canSetEnabled } from "./blocker";
 import { DiagnosticSheet } from "./diagnostic-sheet";
 import { InstanceSheet } from "./instance-sheet";
 import { ProviderCommandSheet } from "./provider-command-sheet";
@@ -67,13 +67,11 @@ export function useProviderMenu({
     },
     [closeDuplication, onOpenProvider],
   );
-  const { installation, refresh } = readProviderView({ detail, entry, instances });
-  const { enabled, setEnabled } = detail;
-  const toggle = useCallback(() => setEnabled(!enabled), [enabled, setEnabled]);
+  const { refresh } = readProviderView({ detail, entry, instances });
   const { actions, standing } = readProviderMenuItems({
     entry,
-    installed: isInstalled(entry, installation),
-    enabled,
+    switchable: canSetEnabled(entry, detail.installation.state),
+    enabled: detail.enabled,
     configured: config?.providers ?? null,
     duplicates: instances,
     renamable,
@@ -131,19 +129,12 @@ export function useProviderMenu({
         return <DocsItem key={item.kind} url={item.url} />;
       case "setEnabled":
         return (
-          <DropdownMenuItem
+          <SetEnabledItem
             key={item.kind}
-            leading={powerIcon}
-            onSelect={toggle}
+            enabled={item.enabled}
+            onSetEnabled={detail.setEnabled}
             disabled={detail.toggling || detail.removing}
-            testID="provider-set-enabled"
-          >
-            {t(
-              item.enabled
-                ? "settings.providers.actions.enable"
-                : "settings.providers.actions.disable",
-            )}
-          </DropdownMenuItem>
+          />
         );
       case "remove":
         return (
@@ -247,6 +238,30 @@ function CheckAgainItem({ refresh }: { refresh: ProviderRefresh }) {
       testID="provider-check-again"
     >
       {t("settings.providers.actions.checkAgain")}
+    </DropdownMenuItem>
+  );
+}
+
+function SetEnabledItem({
+  enabled,
+  onSetEnabled,
+  disabled,
+}: {
+  /** What choosing the item turns the provider to. */
+  enabled: boolean;
+  onSetEnabled: (enabled: boolean) => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const select = useCallback(() => onSetEnabled(enabled), [enabled, onSetEnabled]);
+  return (
+    <DropdownMenuItem
+      leading={powerIcon}
+      onSelect={select}
+      disabled={disabled}
+      testID="provider-set-enabled"
+    >
+      {t(enabled ? "settings.providers.actions.enable" : "settings.providers.actions.disable")}
     </DropdownMenuItem>
   );
 }

@@ -21,7 +21,7 @@ export type ProviderMenuItem =
 export function readProviderMenuItems({
   entry,
   configured,
-  installed,
+  switchable,
   enabled,
   duplicates,
   renamable,
@@ -30,8 +30,8 @@ export function readProviderMenuItems({
   entry: { provider: string; extends?: string; docsUrl?: string };
   /** The host's provider config, or null until it has loaded. */
   configured: Record<string, { extends?: string; command?: string[] }> | null;
-  /** Its program is on the host. Without one there is nothing to turn on. */
-  installed: boolean;
+  /** The provider can be turned on or off. */
+  switchable: boolean;
   enabled: boolean;
   /** The host can make duplicates. */
   duplicates: boolean;
@@ -50,7 +50,7 @@ export function readProviderMenuItems({
   actions.push({ kind: "diagnostic" });
   if (entry.docsUrl) actions.push({ kind: "docs", url: entry.docsUrl });
   const standing: ProviderMenuItem[] = [];
-  if (installed) standing.push({ kind: "setEnabled", enabled: !enabled });
+  if (switchable) standing.push({ kind: "setEnabled", enabled: !enabled });
   if (removable) standing.push({ kind: "remove" });
   return { actions, standing };
 }
