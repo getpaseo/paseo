@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -116,13 +117,58 @@ export function UsageSidebarItem() {
 
 const OpenSidebarUsageContext = createContext<(() => void) | null>(null);
 
+interface CachedCopyWidths {
+  readonly labels: number;
+  readonly compact: number;
+  readonly values: number;
+}
+
+interface UsageMeasureCache {
+  getCopies: (measureKey: string) => CachedCopyWidths | null;
+  setCopies: (measureKey: string, widths: CachedCopyWidths) => void;
+  getAvailable: () => number | null;
+  setAvailable: (width: number) => void;
+}
+
+const MAX_CACHED_MEASURE_KEYS = 32;
+
+function createUsageMeasureCache(): UsageMeasureCache {
+  const copies = new Map<string, CachedCopyWidths>();
+  let lastAvailable: number | null = null;
+  return {
+    getCopies(measureKey) {
+      return copies.get(measureKey) ?? null;
+    },
+    setCopies(measureKey, widths) {
+      if (copies.has(measureKey)) {
+        copies.delete(measureKey);
+      } else if (copies.size >= MAX_CACHED_MEASURE_KEYS) {
+        const oldest = copies.keys().next().value;
+        if (oldest !== undefined) copies.delete(oldest);
+      }
+      copies.set(measureKey, widths);
+    },
+    getAvailable() {
+      return lastAvailable;
+    },
+    setAvailable(width) {
+      lastAvailable = width;
+    },
+  };
+}
+
+const UsageMeasureCacheContext = createContext<UsageMeasureCache | null>(null);
+
 /**
- * One owner for the footer's Usage icon and Usage item: both open the Usage modal over the current
- * screen.
- * The modal mounts on first open and unmounts once it has finished closing, so its host's reports
- * load only while it is shown.
+ * One owner for the footer's Usage icon, Usage item, and off-screen measurement cache: opens the
+ * Usage modal over the current screen and preserves measured copy widths across child remounts
+ * (e.g. fold <-> unfold between phone top strip and docked footer). Nested `UsageSidebarRoot`s
+ * inherit the outer cache so `PhoneSidebarChrome` and `SidebarFooter` share one measurement cache.
  */
 export function UsageSidebarRoot({ children }: { children: ReactNode }) {
+  const inheritedCache = useContext(UsageMeasureCacheContext);
+  const [ownCache] = useState(createUsageMeasureCache);
+  const measureCache = inheritedCache ?? ownCache;
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const openUsage = useCallback(() => {
@@ -133,10 +179,14 @@ export function UsageSidebarRoot({ children }: { children: ReactNode }) {
   const unmountUsage = useCallback(() => setMounted(false), []);
 
   return (
-    <OpenSidebarUsageContext.Provider value={openUsage}>
-      {children}
-      {mounted ? <UsageModal visible={open} onClose={closeUsage} onDismiss={unmountUsage} /> : null}
-    </OpenSidebarUsageContext.Provider>
+    <UsageMeasureCacheContext.Provider value={measureCache}>
+      <OpenSidebarUsageContext.Provider value={openUsage}>
+        {children}
+        {mounted ? (
+          <UsageModal visible={open} onClose={closeUsage} onDismiss={unmountUsage} />
+        ) : null}
+      </OpenSidebarUsageContext.Provider>
+    </UsageMeasureCacheContext.Provider>
   );
 }
 
@@ -145,6 +195,21 @@ export function useOpenSidebarUsage(): () => void {
   const openUsage = useContext(OpenSidebarUsageContext);
   if (!openUsage) throw new Error("Sidebar Usage must be inside UsageSidebarRoot.");
   return openUsage;
+}
+
+/** Re-provides the captured `UsageSidebarRoot` opener inside a window-root portal (`VerticalBarSlot`). */
+export function SidebarUsageOpenerBridge({
+  openUsage,
+  children,
+}: {
+  openUsage: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <OpenSidebarUsageContext.Provider value={openUsage}>
+      {children}
+    </OpenSidebarUsageContext.Provider>
+  );
 }
 
 function pinnedUsageLabel(
@@ -279,10 +344,29 @@ interface MeasuredSummary {
  * layout reaches state; the latest width is kept aside, and a copy's report brings state up to it,
  * so the layout never rests on a width the row has left.
  */
+function initialSummaryMeasures(
+  cache: UsageMeasureCache | null,
+  measureKey: string,
+): SummaryMeasures {
+  if (!cache) return UNMEASURED_SUMMARY;
+  const cached = cache.getCopies(measureKey);
+  const available = cache.getAvailable();
+  if (!cached) {
+    return available === null ? UNMEASURED_SUMMARY : { ...UNMEASURED_SUMMARY, available };
+  }
+  return {
+    available,
+    labels: { key: measureKey, width: cached.labels },
+    compact: { key: measureKey, width: cached.compact },
+    values: { key: measureKey, width: cached.values },
+  };
+}
+
 function useMeasuredSummary(
   sources: readonly PinnedUsageSource[],
   typographyKey: string,
 ): MeasuredSummary {
+  const cache = useContext(UsageMeasureCacheContext);
   const { fontScale } = useWindowDimensions();
   const measureKey = `${fontScale}:${typographyKey}:${pinnedUsageMeasureKey(sources)}`;
   const meterCount = useMemo(
@@ -293,21 +377,75 @@ function useMeasuredSummary(
       ),
     [sources],
   );
-  const [measures, setMeasures] = useState(UNMEASURED_SUMMARY);
-  const latestAvailable = useRef<number | null>(null);
+  const [measures, setMeasures] = useState<SummaryMeasures>(() =>
+    initialSummaryMeasures(cache, measureKey),
+  );
+  const latestAvailable = useRef<number | null>(measures.available);
+  const cachedCopies = cache?.getCopies(measureKey) ?? null;
+  const resolvedMeasures: SummaryMeasures =
+    cachedCopies !== null && !isMeasured(measures, measureKey)
+      ? {
+          available: measures.available ?? cache?.getAvailable() ?? null,
+          labels: { key: measureKey, width: cachedCopies.labels },
+          compact: { key: measureKey, width: cachedCopies.compact },
+          values: { key: measureKey, width: cachedCopies.values },
+        }
+      : measures;
+
+  useLayoutEffect(() => {
+    if (!cache || !isMeasured(measures, measureKey)) return;
+    if (cache.getCopies(measureKey) !== null) return;
+    cache.setCopies(measureKey, {
+      labels: measures.labels!.width,
+      compact: measures.compact!.width,
+      values: measures.values!.width,
+    });
+  }, [cache, measureKey, measures]);
+
+  useLayoutEffect(() => {
+    const width = latestAvailable.current;
+    if (width === null) return;
+    setMeasures((current) => {
+      const base =
+        cachedCopies !== null && !isMeasured(current, measureKey)
+          ? {
+              available: current.available,
+              labels: { key: measureKey, width: cachedCopies.labels },
+              compact: { key: measureKey, width: cachedCopies.compact },
+              values: { key: measureKey, width: cachedCopies.values },
+            }
+          : current;
+      return reduceSummaryMeasures(base, {
+        type: "available",
+        width,
+        content: { measureKey, meterCount },
+      });
+    });
+  }, [cachedCopies, measureKey, meterCount]);
+
   const onAvailableLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const width = layoutWidth(event);
       latestAvailable.current = width;
-      setMeasures((current) =>
-        reduceSummaryMeasures(current, {
+      cache?.setAvailable(width);
+      setMeasures((current) => {
+        const base =
+          cachedCopies !== null && !isMeasured(current, measureKey)
+            ? {
+                available: current.available,
+                labels: { key: measureKey, width: cachedCopies.labels },
+                compact: { key: measureKey, width: cachedCopies.compact },
+                values: { key: measureKey, width: cachedCopies.values },
+              }
+            : current;
+        return reduceSummaryMeasures(base, {
           type: "available",
           width,
           content: { measureKey, meterCount },
-        }),
-      );
+        });
+      });
     },
-    [measureKey, meterCount],
+    [cache, cachedCopies, measureKey, meterCount],
   );
   const onCopyLayout = useCallback(
     (copy: MeasuredCopy, event: LayoutChangeEvent) => {
@@ -331,10 +469,10 @@ function useMeasuredSummary(
     (event: LayoutChangeEvent) => onCopyLayout("values", event),
     [onCopyLayout],
   );
-  const measured = isMeasured(measures, measureKey);
+  const measured = isMeasured(resolvedMeasures, measureKey);
   const layout =
     sources.length > 0 && measured
-      ? chooseMeasuredLayout(measures, { measureKey, meterCount })
+      ? chooseMeasuredLayout(resolvedMeasures, { measureKey, meterCount })
       : null;
   return {
     measureKey,

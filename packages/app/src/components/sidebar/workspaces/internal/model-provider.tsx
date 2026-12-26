@@ -1004,6 +1004,21 @@ export function useSidebarModelStores(): SidebarModelStores {
   return stores;
 }
 
+/** Re-provides captured sidebar model stores inside a window-root portal (e.g. `VerticalBarSlot`). */
+export function SidebarModelStoresBridge({
+  stores,
+  children,
+}: {
+  stores: SidebarModelStores;
+  children: ReactNode;
+}) {
+  return (
+    <SidebarModelStoresContext.Provider value={stores}>
+      {children}
+    </SidebarModelStoresContext.Provider>
+  );
+}
+
 export function useSidebarModel(): SidebarModel {
   const stores = useSidebarModelStores();
   return useSyncExternalStore(
