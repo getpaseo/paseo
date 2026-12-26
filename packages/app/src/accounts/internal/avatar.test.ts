@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { fetchQueryOptions } from "@/data/query";
+import { withFreshness } from "@/data/query";
 import {
   accountAvatarQuery,
   fetchAccountAvatar,
@@ -68,7 +68,7 @@ describe("reading an account's image through the query cache", () => {
   ) {
     const observer = new QueryObserver(
       client,
-      fetchQueryOptions(
+      withFreshness(
         accountAvatarQuery({
           source: host.source,
           serverId: "host",

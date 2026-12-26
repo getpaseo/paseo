@@ -4,7 +4,7 @@ import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { applyProvidersSnapshotUpdate } from "./push-router";
-import { replicaQueryOptions } from "@/data/query";
+import { withFreshness } from "@/data/query";
 import { createProviderSnapshotCache } from "./provider-snapshot-cache";
 import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { describe, expect, it } from "vitest";
@@ -356,9 +356,12 @@ describe("asking a provider again", () => {
 
     const observer = new QueryObserver(
       queryClient,
-      replicaQueryOptions(
-        providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
-      ),
+      withFreshness({
+        ...providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
+        dataShape: "value",
+        staleTimeMs: "untilInvalidated",
+        gcTime: Infinity,
+      }),
     );
     const loading = nextDownload();
     const unsubscribe = observer.subscribe(() => {});

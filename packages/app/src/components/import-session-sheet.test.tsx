@@ -206,8 +206,20 @@ vi.mock("@/runtime/host-features", () => ({
     mockHostFeatures.current[feature] === true,
 }));
 
+const mockHostRuntime = vi.hoisted(() => ({
+  client: null as unknown,
+  serverId: "server-1",
+}));
+
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "server-1", label: "workbench" }],
+  useHostRuntimeStore: () => ({
+    getClient: (id: string) => (id === mockHostRuntime.serverId ? mockHostRuntime.client : null),
+    getSnapshot: (id: string) =>
+      id === mockHostRuntime.serverId ? { connectionStatus: "online" } : undefined,
+  }),
+  useHostRuntimeConnectionStatuses: (serverIds: readonly string[]) =>
+    new Map(serverIds.map((id) => [id, id === mockHostRuntime.serverId ? "online" : "offline"])),
 }));
 
 const mockHostProjects = vi.hoisted(() => ({
@@ -250,6 +262,8 @@ function renderSheet(
   options?: RenderOptions,
 ) {
   applyHostMocks(options);
+  mockHostRuntime.client = client;
+  mockHostRuntime.serverId = "server-1";
 
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -530,6 +544,8 @@ describe("ImportSessionSheet", () => {
     }));
     const importAgent = vi.fn();
     const client = createRecentSessionsClient(fetchRecentProviderSessions, importAgent);
+    mockHostRuntime.client = client;
+    mockHostRuntime.serverId = "server-1";
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -973,6 +989,8 @@ describe("ImportSessionSheet", () => {
     }));
     const importAgent = vi.fn();
     const client = createRecentSessionsClient(fetchRecentProviderSessions, importAgent);
+    mockHostRuntime.client = client;
+    mockHostRuntime.serverId = "server-1";
 
     renderSheet(client, {
       cwd: null,

@@ -118,12 +118,7 @@ export class ProjectIconCache {
     this.schedulePersist();
   }
 
-  query(
-    target: ProjectIconTarget,
-    supportsCustomIcons: boolean | null,
-    getClient: () => DaemonClient | null,
-    connected: boolean,
-  ) {
+  query(target: ProjectIconTarget, supportsCustomIcons: boolean | null) {
     // COMPAT(projectIconCache): daemons before v0.2.7 do not expose an effective revision, so
     // their icon results remain memory-only.
     const revision = target.iconRevision ?? target.customIconRevision ?? "automatic";
@@ -141,11 +136,10 @@ export class ProjectIconCache {
       queryKey = ["projectIcon", target.serverId, "legacy", lookup.cwd];
     }
     return {
+      serverId: target.serverId,
       queryKey,
-      queryFn: async () => {
+      read: async (client: DaemonClient) => {
         if (!lookup) return null;
-        const client = getClient();
-        if (!client) return null;
         const result =
           lookup.kind === "project"
             ? await client.getProjectIcon(lookup.projectId)
@@ -154,12 +148,11 @@ export class ProjectIconCache {
         if (identity) this.write(identity, result.icon);
         return result.icon;
       },
-      enabled: Boolean(lookup && getClient() && connected),
-      staleTime: Infinity,
+      enabled: Boolean(lookup),
+      dataShape: "value" as const,
+      staleTimeMs: "untilInvalidated" as const,
       gcTime: 1000 * 60 * 60,
       refetchOnMount: false as const,
-      refetchOnWindowFocus: false as const,
-      refetchOnReconnect: false as const,
       ...(cached.hit ? { initialData: cached.icon } : {}),
     };
   }

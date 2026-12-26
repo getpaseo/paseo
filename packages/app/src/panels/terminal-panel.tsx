@@ -1,6 +1,11 @@
 import { useRetainedPanelActive } from "@/components/retained-panel";
+<<<<<<< HEAD
 import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
+=======
+import { useCallback, useLayoutEffect, useMemo } from "react";
+import { useHostQuery } from "@/data/host-query";
+>>>>>>> 2f2bc2dad8 (refactor(app): [reconnect-sync 3/8] Consolidate query hooks and remove legacy wrappers)
 import { useTranslation } from "react-i18next";
 import Terminal from "lucide-react-native/icons/terminal";
 import invariant from "tiny-invariant";
@@ -46,25 +51,27 @@ function useTerminalPanelDescriptor(
     model ? model.pendingCreations.subscribe : NOOP_SUBSCRIBE,
     () => (model ? model.pendingCreations.get(target.terminalId) : null),
   );
-  const client = useSessionStore((state) => state.sessions[context.serverId]?.client ?? null);
   const workspaceDirectory = useWorkspaceDirectory(context.serverId, context.workspaceId);
-  const terminalsQuery = useQuery(
+  const terminalsQuery = useHostQuery(
     {
+      serverId: context.serverId,
       queryKey: buildTerminalsQueryKey(
         context.serverId,
         workspaceDirectory,
         context.workspaceId || null,
       ),
-      enabled: Boolean(client && workspaceDirectory),
-      queryFn: async (): Promise<ListTerminalsPayload> => {
-        if (!client || !workspaceDirectory) {
+      enabled: Boolean(workspaceDirectory),
+      dataShape: "value",
+      staleTimeMs: 5_000,
+      refetchOnMount: false,
+      read: async (hostClient): Promise<ListTerminalsPayload> => {
+        if (!workspaceDirectory) {
           throw new Error("Workspace directory not found");
         }
-        return client.listTerminals(workspaceDirectory, undefined, {
+        return hostClient.listTerminals(workspaceDirectory, undefined, {
           workspaceId: context.workspaceId || undefined,
         });
       },
-      staleTime: 5_000,
     },
     queryClient,
   );

@@ -23,7 +23,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { TunnelProviderMenuItems, type TunnelProvidersLoad } from "@/tunnels/provider-picker";
 import type { McpServerConfigPatch, McpServerModel } from "./model";
 import { useCopy } from "./parts";
@@ -146,7 +146,7 @@ function HostUrlRow({ status, url }: { status: McpServerStatus; url: string }) {
 }
 
 function useTunnelProviders(serverId: string, model: McpServerModel) {
-  const providers = useFetchQuery({
+  const providers = useLocalQuery({
     queryKey: ["mcp-server-tunnel-providers", serverId],
     queryFn: () => model.listTunnelProviders(),
     staleTimeMs: 30_000,

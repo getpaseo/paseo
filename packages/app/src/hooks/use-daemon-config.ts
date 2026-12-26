@@ -1,16 +1,9 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
 import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
-import { useReplicaQueries, useReplicaQuery, type ReplicaQueriesInput } from "@/data/query";
+import { useHostQueries, useHostQuery, type HostQueriesInput } from "@/data/host-query";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
-import {
-  type HostRuntimeStore,
-  useHostRuntimeClient,
-  useHostRuntimeConnectionStatuses,
-  useHostRuntimeIsConnected,
-  useHostRuntimeStore,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 
 interface UseDaemonConfigResult {
   config: MutableDaemonConfig | null;
@@ -19,34 +12,21 @@ interface UseDaemonConfigResult {
 }
 
 /** How every reader fills a host's entry in the config cache. */
-function daemonConfigQueryInput(
-  store: HostRuntimeStore,
-  serverId: string | null,
-  { connected, disconnectedMessage }: { connected: boolean; disconnectedMessage: string },
-): ReplicaQueriesInput<MutableDaemonConfig> {
+function daemonConfigQueryInput(serverId: string | null): HostQueriesInput<MutableDaemonConfig> {
   return {
+    serverId,
     queryKey: daemonConfigQueryKey(serverId),
-    enabled: serverId !== null && connected,
-    queryFn: async () => {
-      const client = serverId === null ? null : store.getClient(serverId);
-      if (!client) throw new Error(disconnectedMessage);
-      return (await client.getDaemonConfig()).config;
-    },
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    gcTime: Infinity,
+    read: async (client) => (await client.getDaemonConfig()).config,
   };
 }
 
 export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult {
-  const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const store = useHostRuntimeStore();
   const client = useHostRuntimeClient(serverId ?? "");
-  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
-  const configQuery = useReplicaQuery(
-    daemonConfigQueryInput(store, serverId, {
-      connected: Boolean(client && isConnected),
-      disconnectedMessage: t("workspace.terminal.hostDisconnected"),
-    }),
-  );
+  const configQuery = useHostQuery(daemonConfigQueryInput(serverId));
 
   const patchConfig = useCallback(
     async (patch: MutableDaemonConfigPatch) => {
@@ -67,16 +47,6 @@ export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult 
 
 /** Several hosts' configs, in the order asked for. Null until a host has answered. */
 export function useDaemonConfigs(serverIds: readonly string[]): (MutableDaemonConfig | null)[] {
-  const { t } = useTranslation();
-  const store = useHostRuntimeStore();
-  const statuses = useHostRuntimeConnectionStatuses(serverIds);
-  const queries = useReplicaQueries(
-    serverIds.map((serverId) =>
-      daemonConfigQueryInput(store, serverId, {
-        connected: statuses.get(serverId) === "online",
-        disconnectedMessage: t("workspace.terminal.hostDisconnected"),
-      }),
-    ),
-  );
+  const queries = useHostQueries(serverIds.map((serverId) => daemonConfigQueryInput(serverId)));
   return queries.map((query) => query.data ?? null);
 }

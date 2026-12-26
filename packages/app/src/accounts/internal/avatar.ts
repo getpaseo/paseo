@@ -1,7 +1,6 @@
 import type { AccessAccountAvatarGetResponse } from "@getpaseo/client";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 
 /** The part of the host client that serves an account's image. */
 export interface AvatarSource {
@@ -66,11 +65,18 @@ export function useAccountAvatarUri(
   accountId: string,
   avatarRevision: string | null | undefined,
 ): string | null {
-  const source = useHostRuntimeClient(serverId);
   const hostHasAccounts = useHostFeature(serverId, "daemonAccounts");
   const revision = avatarRevision ?? null;
-  const query = useFetchQuery(
-    accountAvatarQuery({ source, serverId, accountId, revision, hostHasAccounts }),
-  );
+  const query = useHostQuery({
+    serverId,
+    queryKey: accountAvatarQueryKey(serverId, accountId, revision ?? ""),
+    read: (client) => fetchAccountAvatar(client, accountId),
+    enabled: revision !== null && hostHasAccounts,
+    dataShape: "value",
+    // The host answers with whatever image the account has now. One that moved on since this
+    // revision was read belongs to a newer key, so it is not kept for this one.
+    immutableWhen: (avatar: FetchedAvatar) => avatar.uri !== null && avatar.revision === revision,
+    retry: 1,
+  });
   return revision === null ? null : (query.data?.uri ?? null);
 }

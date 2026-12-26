@@ -1,4 +1,3 @@
-import { useTranslation } from "react-i18next";
 import {
   ForgeSearchItemSchema,
   GitHubSearchItemSchema,
@@ -9,7 +8,7 @@ import {
   type GitHubSearchResponse,
 } from "@getpaseo/protocol/messages";
 import { i18n } from "@/i18n/i18next";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { parseForgeAuthState } from "@/git/forge";
 
 export const FORGE_SEARCH_STALE_TIME = 30_000;
@@ -164,11 +163,27 @@ function toLegacyGitHubSearchRequest(request: ForgeSearchOptions): LegacyGitHubS
 }
 
 export function useForgeSearchQuery(input: ForgeSearchQueryInput) {
-  const { t } = useTranslation();
-  return useFetchQuery(
-    buildForgeSearchQueryOptions({
-      ...input,
-      hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
-    }),
-  );
+  const query = input.query.trim();
+  const transport = input.supportsForgeSearch === true ? "forge" : "github";
+  return useHostQuery({
+    serverId: input.serverId,
+    queryKey: forgeSearchQueryKey(input.serverId, input.cwd, query, input.kinds, transport),
+    read: async (hostClient): Promise<ForgeSearchPayload> => {
+      const request = input.kinds
+        ? { cwd: input.cwd, query, limit: 20, kinds: input.kinds }
+        : { cwd: input.cwd, query, limit: 20 };
+      // COMPAT(githubSearchRpc): use the legacy GitHub RPC with daemons that
+      // predate forge.search.*. Remove after 2027-01-17 once the supported
+      // daemon floor is >= v0.2.0.
+      if (transport === "github" && hostClient.searchGitHub) {
+        return normalizeLegacyGitHubSearchPayload(
+          await hostClient.searchGitHub(toLegacyGitHubSearchRequest(request)),
+        );
+      }
+      return normalizeForgeSearchPayload(await hostClient.searchForge(request));
+    },
+    enabled: input.enabled && Boolean(input.client),
+    dataShape: "list",
+    staleTimeMs: FORGE_SEARCH_STALE_TIME,
+  });
 }

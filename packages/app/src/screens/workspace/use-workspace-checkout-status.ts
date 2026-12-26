@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { useHostQuery } from "@/data/host-query";
+import { fetchCheckoutStatus } from "@/git/checkout-status-cache";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import {
   buildWorkspaceCheckoutStatusQuerySpec,
@@ -43,18 +44,25 @@ export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInpu
       input.workspaceDirectory,
     ],
   );
-  const checkoutQuery = useQuery({
+  const checkoutQuery = useHostQuery({
+    serverId: input.normalizedServerId,
     queryKey: querySpec.queryKey,
     enabled: querySpec.enabled,
-    // The header's title waits on the first status, so only a refresh can wait.
-    queryFn: async ({ client, queryKey }) => {
-      if (client.getQueryData(queryKey) !== undefined) await input.beforeRefresh?.();
-      return await querySpec.queryFn();
-    },
-    staleTime: querySpec.staleTime,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     refetchOnMount: querySpec.refetchOnMount,
-    refetchOnReconnect: querySpec.refetchOnReconnect,
-    refetchOnWindowFocus: querySpec.refetchOnWindowFocus,
+    // The header's title waits on the first status, so only a refresh can wait.
+    read: async (hostClient, { client, queryKey }) => {
+      if (client.getQueryData(queryKey) !== undefined) await input.beforeRefresh?.();
+      if (!input.workspaceDirectory) {
+        throw new Error(disconnectedMessage);
+      }
+      return await fetchCheckoutStatus({
+        client: hostClient,
+        serverId: input.normalizedServerId,
+        cwd: input.workspaceDirectory,
+      });
+    },
   });
   const [focusTracker] = useState(() =>
     createWorkspaceCheckoutStatusFocusTracker(querySpec.activeQueryIdentity),
