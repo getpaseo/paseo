@@ -4,6 +4,8 @@ import {
   compareMatchScores,
   fuzzyPolicyForToken,
   matchRanges,
+  preparePathMatcher,
+  preparePathScorer,
   scoreMatch,
   scorePathMatch,
   prepareTextFieldsMatcher,
@@ -220,6 +222,81 @@ describe("scorePathMatch", () => {
       tier: 4,
       offset: 9,
     });
+  });
+
+  it("matches baseline, preparePathScorer, and preparePathMatcher across edge cases", () => {
+    function baselineCompactText(value: string): { value: string; offsets: number[] } {
+      let compact = "";
+      const offsets: number[] = [];
+      for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index);
+        if (
+          !((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || (code >= 65 && code <= 90))
+        ) {
+          continue;
+        }
+        compact += code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : value[index];
+        offsets.push(index);
+      }
+      return { value: compact, offsets };
+    }
+    function baselineScorePathMatch(query: string, path: string) {
+      const direct = scoreMatch(query, path);
+      if (direct) return direct;
+      const compactQuery = baselineCompactText(query);
+      const compactPath = baselineCompactText(path);
+      if (!compactQuery.value || !compactPath.value) return null;
+      const compactScore = scoreMatch(compactQuery.value, compactPath.value);
+      if (!compactScore) return null;
+      return {
+        ...compactScore,
+        offset: compactPath.offsets[compactScore.offset] ?? compactScore.offset,
+      };
+    }
+
+    const queries = [
+      "",
+      "///",
+      "skills/",
+      "SKILL.MD",
+      "blank page editor",
+      "bpe",
+      "src/tm",
+      "text-match.ts",
+      "textmatchts",
+      "café",
+      "Kelvin",
+      "nonexistent/zzz/path",
+      "a",
+      "Z",
+      "123",
+    ];
+    const paths = [
+      "",
+      "///",
+      "a",
+      "skills/",
+      "something/something-else/skills/paseo-advisor/SKILL.md",
+      "blankpage/editor",
+      "projects/blankpage/editor",
+      "packages/protocol/src/search/text-match.ts",
+      "packages/APP/src/UTILS/working-directory-suggestions.ts",
+      "docs/café-notes/README.md",
+      "src/kelvin-scale.ts",
+      "src/Kelvin-scale.ts",
+      "build/123/output.js",
+    ];
+
+    for (const query of queries) {
+      const scorePath = preparePathScorer(query);
+      const matchesPath = preparePathMatcher(query);
+      for (const path of paths) {
+        const expected = baselineScorePathMatch(query, path);
+        expect(scorePathMatch(query, path)).toEqual(expected);
+        expect(scorePath(path)).toEqual(expected);
+        expect(matchesPath(path)).toBe(expected !== null);
+      }
+    }
   });
 });
 
