@@ -163,6 +163,7 @@ export class PluginService {
   private readonly tunnelProviderIdsByPlugin = new Map<string, string[]>();
   private readonly providerIdsByPlugin = new Map<string, readonly string[]>();
   private readonly providerListeners = new Set<() => void>();
+  private readonly pluginStarts = new Map<string, object>();
   private lifecycle = Promise.resolve();
   private globalStartsBlocked = true;
   private readonly pendingOperations = new Map<
@@ -1046,13 +1047,20 @@ export class PluginService {
     sourcePath: string,
     group?: GroupStart,
   ): Promise<void> {
-    await this.runtime.startPlugin(
+    // Concurrent attempts share a generation until a stop invalidates it.
+    const start = this.pluginStarts.get(pluginId) ?? {};
+    this.pluginStarts.set(pluginId, start);
+    const canStart = () => this.pluginStarts.get(pluginId) === start && this.canPublish(pluginId);
+    await this.runtime.startPlugin(pluginId, sourcePath, canStart, group?.publishTurn);
+    const canPublishStart = () =>
+      canStart() && this.runtime.catalog().some((plugin) => plugin.id === pluginId);
+    await this.publishContributions(
       pluginId,
       sourcePath,
-      () => this.canPublish(pluginId),
-      group?.publishTurn,
+      group?.announceProviders,
+      canStart,
+      canPublishStart,
     );
-    await this.publishContributions(pluginId, sourcePath, group?.announceProviders);
   }
 
   /**
@@ -1063,12 +1071,22 @@ export class PluginService {
     pluginId: string,
     pluginDirectory: string,
     announceProviders?: () => void,
+    canStart: () => boolean = () => true,
+    canPublishStart: () => boolean = canStart,
   ): Promise<void> {
     try {
-      await this.publishProviderRegistrations(pluginId, pluginDirectory, announceProviders);
+      if (!canPublishStart()) return;
+      await this.publishProviderRegistrations(
+        pluginId,
+        pluginDirectory,
+        announceProviders,
+        canPublishStart,
+      );
+      if (!canPublishStart()) return;
       this.publishUsageSources(pluginId);
       this.publishTunnelProviders(pluginId);
     } catch (error) {
+      if (!canStart()) return;
       try {
         this.removeProviderRegistrations(pluginId, announceProviders);
         this.removeUsageSources(pluginId);
@@ -1081,6 +1099,7 @@ export class PluginService {
   }
 
   private async stopPlugin(pluginId: string): Promise<boolean> {
+    this.pluginStarts.delete(pluginId);
     this.removeProviderRegistrations(pluginId);
     this.removeUsageSources(pluginId);
     await this.removeTunnelProviders(pluginId);
@@ -1095,6 +1114,7 @@ export class PluginService {
   }
 
   private async stopAll(): Promise<void> {
+    this.pluginStarts.clear();
     for (const pluginId of this.providerIdsByPlugin.keys()) {
       this.removeProviderRegistrations(pluginId);
     }
@@ -1253,6 +1273,7 @@ export class PluginService {
     pluginId: string,
     pluginDirectory: string,
     announce: () => void = () => this.notifyProviderRegistrations(),
+    canPublish: () => boolean = () => true,
   ): Promise<void> {
     const metadata = this.runtime.getProviderRegistrations?.(pluginId) ?? [];
     for (const provider of metadata) {
@@ -1268,6 +1289,7 @@ export class PluginService {
         this.workerProviderRegistration(pluginId, pluginDirectory, provider),
       ),
     );
+    if (!canPublish()) return;
     const ids = registrations.map((provider) => provider.id);
     for (const provider of registrations) {
       this.providers.set(provider.id, {
