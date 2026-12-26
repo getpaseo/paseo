@@ -23,6 +23,7 @@ import { DaemonClient } from "./test-utils/daemon-client.js";
 import {
   asScheduleService,
   createProviderSnapshotManagerStub,
+  createTestServerAuth,
   createTestServerResources,
 } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
@@ -301,6 +302,7 @@ function createVoiceAssistantWebSocketServer(params: {
     onChange: () => () => {},
   };
 
+  const serverResources = createTestServerResources();
   return new VoiceAssistantWebSocketServer(
     httpServer,
     createStub<pino.Logger>(createLogger()),
@@ -311,10 +313,13 @@ function createVoiceAssistantWebSocketServer(params: {
     "/tmp/paseo-browser-tools-websocket-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(["*"]), ...createTestServerResources() },
+    { allowedOrigins: new Set(["*"]), ...serverResources },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
-    undefined,
+    createTestServerAuth({
+      database: serverResources.database,
+      paseoHome: "/tmp/paseo-browser-tools-websocket-test",
+    }),
     undefined,
     undefined,
     undefined,

@@ -736,20 +736,20 @@ describe("DaemonClient device authentication and access SDK", () => {
     return signIn;
   }
 
-  it("signs in with a new key once, then reconnects with that key and the password", async () => {
+  it("sends the saved key and password on the first connection even with deviceAuthMode enroll", async () => {
     const { previous, saved, hellos, dialed, client } = await signInWithPasswordThenReconnect({});
     const [signIn, reconnect] = hellos;
 
     expect(signIn.auth).toEqual({ kind: "password", password: "owner-password" });
-    expect(signIn.device.publicKeyB64).not.toBe(previous);
+    expect(signIn.device.publicKeyB64).toBe(previous);
     expect(reconnect.auth).toEqual({ kind: "password", password: "owner-password" });
-    expect(reconnect.device.publicKeyB64).toBe(signIn.device.publicKeyB64);
-    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(signIn.device.publicKeyB64);
+    expect(reconnect.device.publicKeyB64).toBe(previous);
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
     expect(dialed[1]).toMatchObject({ headers: { Authorization: "Bearer owner-password" } });
-    expect(client.signedInAnew).toBe(true);
+    expect(client.signedInAnew).toBe(false);
   });
 
-  it("goes back to the saved key, keeping the password, when the host stores nothing", async () => {
+  it("uses the saved key in a single handshake when the host stores nothing for a password", async () => {
     const { previous, saved, hellos, client } = createPasswordSignIn(
       { openHost: true },
       { enabled: false },
@@ -758,9 +758,9 @@ describe("DaemonClient device authentication and access SDK", () => {
     await client.connect();
 
     expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
-    expect(hellos).toHaveLength(2);
-    expect(hellos[1].auth).toEqual({ kind: "password", password: "owner-password" });
-    expect(hellos[1].device.publicKeyB64).toBe(previous);
+    expect(hellos).toHaveLength(1);
+    expect(hellos[0].auth).toEqual({ kind: "password", password: "owner-password" });
+    expect(hellos[0].device.publicKeyB64).toBe(previous);
     expect(client.signedInAnew).toBe(false);
   });
 

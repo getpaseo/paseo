@@ -192,8 +192,6 @@ interface ClientConfigOptions {
   syncPersistence?: DaemonClientConfig["syncPersistence"];
   password?: string;
   invite?: string;
-  /** Sign in with a key of this login's own, as an invitation always does. */
-  enrollNewKey?: boolean;
   acceptServerId?: DaemonClientConfig["acceptServerId"];
 }
 
@@ -223,8 +221,8 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     password: options.password,
     ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
     ...(options.invite ? { invite: options.invite } : {}),
-    // A new login enrolls its own key: the saved one belongs to the account it already signs in.
-    ...(options.invite || options.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
+    // An invitation enrolls its own key: the saved one belongs to the account it already signs in.
+    ...(options.invite ? { deviceAuthMode: "enroll" as const } : {}),
     ...(input.serverId ? { serverId: input.serverId } : {}),
     ...(options.acceptServerId ? { acceptServerId: options.acceptServerId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
@@ -411,7 +409,6 @@ interface ProbeOptions {
   timeoutMs?: number;
   password?: string;
   invite?: string;
-  enrollNewKey?: boolean;
   acceptServerId?: DaemonClientConfig["acceptServerId"];
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];

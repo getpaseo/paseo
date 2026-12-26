@@ -887,6 +887,32 @@ describe("access control changes", () => {
     expect([afterOff["Owner device"], afterOff["Teammate device"]]).toEqual([OPEN, OPEN]);
   });
 
+  test.each([
+    ["turning on access control", { mode: "protected" as const }],
+    ["requiring invites over relay", { relayRequiresAuth: true }],
+  ])(
+    "refuses %s when the caller's device key has already joined another account",
+    async (_label, patch) => {
+      const host = await hosts.start("off", "config.json");
+      const key = createDeviceKey();
+      const caller = await host.connect("direct", { upgradePassword: PASSWORD, key });
+      const joined = await host.connect("direct", { key, invite: host.seed.invitations.direct });
+      expect(joined.outcome).toBe("Invitee collaborator + device credential");
+
+      const response = await caller.request({
+        type: "access.policy.set.request",
+        ...patch,
+      });
+
+      expect(response.type).toBe("rpc_error");
+      expect(response.payload).toMatchObject({ code: "device_key_conflict" });
+      expect(describePolicy((await (await host.operator()).getAccessStatus()).policy)).toBe("off");
+      expect(await host.admissionOutcome("direct", { key })).toBe(
+        "Invitee collaborator + device credential",
+      );
+    },
+  );
+
   test("requiring relay invites signs in a device that got in with the password alone", async () => {
     const host = await hosts.start("off", "config.json");
     const key = createDeviceKey();
