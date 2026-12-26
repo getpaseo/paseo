@@ -2098,6 +2098,34 @@ function reduceTimelineUpdate(
     : finalizeActiveThoughts(stamped);
 }
 
+function settleCodexToolCalls(
+  state: StreamItem[],
+  event: Pick<Extract<AgentStreamEventPayload, { type: "turn_completed" }>, "provider" | "turnId">,
+  status: Exclude<AgentToolCallStatus, "running">,
+): StreamItem[] {
+  if (event.provider !== "codex" || !event.turnId) return state;
+
+  let next = state;
+  for (let index = 0; index < state.length; index++) {
+    const row = state[index];
+    if (row.turnId !== event.turnId || !isAgentToolCallItem(row)) continue;
+    const { provider, status: currentStatus, detail } = row.payload.data;
+    if (provider !== "codex" || currentStatus !== "running" || detail.type === "sub_agent")
+      continue;
+    // Codex reports a terminal session ID when the process continues after yielding.
+    if (
+      detail.type === "shell" &&
+      detail.output &&
+      /process running with session id\s+[A-Za-z0-9._:-]+/i.test(detail.output)
+    ) {
+      continue;
+    }
+    if (next === state) next = state.slice();
+    next[index] = { ...row, payload: { source: "agent", data: { ...row.payload.data, status } } };
+  }
+  return next;
+}
+
 function reduceEvent(
   state: StreamItem[],
   event: AgentStreamEventPayload,
@@ -2110,11 +2138,17 @@ function reduceEvent(
       return reduceTimelineUpdate(state, event, timestamp, options, history);
     }
     case "turn_completed":
-      return stampCompletedTurnMetrics(finalizeActiveThoughts(state), event.metrics, event.turnId);
+      return stampCompletedTurnMetrics(
+        finalizeActiveThoughts(settleCodexToolCalls(state, event, "completed")),
+        event.metrics,
+        event.turnId,
+      );
+    case "turn_failed":
+      return finalizeActiveThoughts(settleCodexToolCalls(state, event, "failed"));
+    case "turn_canceled":
+      return finalizeActiveThoughts(settleCodexToolCalls(state, event, "canceled"));
     case "thread_started":
     case "turn_started":
-    case "turn_failed":
-    case "turn_canceled":
     case "permission_requested":
     case "permission_resolved":
     case "attention_required":
