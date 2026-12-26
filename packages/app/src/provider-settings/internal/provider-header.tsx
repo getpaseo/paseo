@@ -1,11 +1,8 @@
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import { SheetHeaderMenuButton } from "@/components/adaptive-modal-sheet";
 import { SettingsRowMenu } from "@/components/settings";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
-import { Switch } from "@/components/ui/switch";
 import { TitleEditButton } from "@/components/ui/title-edit-button";
 import { useHostFeature } from "@/runtime/host-features";
 import type { ProviderEntry } from "./provider-config";
@@ -70,7 +67,7 @@ export function ProviderHeaderRename({
   );
 }
 
-/** A provider's menu and Enabled switch, at the trailing edge of its header. */
+/** A provider's menu, at the trailing edge of its header. */
 export function ProviderHeaderActions({
   serverId,
   detail,
@@ -87,7 +84,6 @@ export function ProviderHeaderActions({
   onOpenProvider: (providerId: string) => void;
   confirmDuplicate?: (action: () => void) => void;
 }) {
-  const { t } = useTranslation();
   const { menu, overlays } = useProviderMenu({
     serverId,
     detail,
@@ -96,7 +92,7 @@ export function ProviderHeaderActions({
     confirmDuplicate,
   });
   return (
-    <View style={styles.actions}>
+    <>
       {frame === "sheet" ? (
         <DropdownMenu compactMode="sheet">
           <SheetHeaderMenuButton
@@ -110,25 +106,16 @@ export function ProviderHeaderActions({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
-        <SettingsRowMenu label={menu.label} inline disabled={menu.disabled} testID="provider-menu">
+        <SettingsRowMenu
+          label={menu.label}
+          placement="heading"
+          disabled={menu.disabled}
+          testID="provider-menu"
+        >
           {menu.items}
         </SettingsRowMenu>
       )}
-      <Switch
-        value={detail.enabled}
-        onValueChange={detail.setEnabled}
-        disabled={detail.toggling || detail.removing}
-        accessibilityLabel={t("settings.providers.enableProvider", { name: detail.label })}
-      />
       {overlays}
-    </View>
+    </>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  actions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-}));

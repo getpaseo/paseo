@@ -12,7 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   SettingsCard,
@@ -35,7 +35,7 @@ import {
   type ProviderSettingsFormModel,
 } from "./settings-form-model";
 
-/** The settings a provider declares. A select's text or secret field shares its line. */
+/** The settings a provider declares, a row each in the order it declares them, and one Save. */
 export function ProviderSettingsForm({
   settings,
   values,
@@ -67,7 +67,6 @@ export function ProviderSettingsForm({
 
   const shown = state.visibleFields;
   if (shown.length === 0) return null;
-  const { rows, lines } = arrangeFields(fields, shown);
   const textState = (field: TextConfigField): TextSettingState => ({
     field,
     text: state.textValues[field.key] ?? "",
@@ -81,7 +80,7 @@ export function ProviderSettingsForm({
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
       <SettingsCard testID="provider-settings-form">
-        {rows.map((field) => {
+        {shown.map((field) => {
           switch (field.type) {
             case "directory":
               return (
@@ -97,8 +96,7 @@ export function ProviderSettingsForm({
                   managedPath={managedDirPath}
                 />
               );
-            case "select": {
-              const line = lines.get(field.key);
+            case "select":
               return (
                 <SelectSetting
                   key={field.key}
@@ -106,11 +104,8 @@ export function ProviderSettingsForm({
                   value={state.effective[field.key]}
                   disabled={state.isSaving}
                   model={model}
-                  paired={line !== undefined}
-                  beside={line?.field ? textState(line.field) : null}
                 />
               );
-            }
             case "toggle":
               return (
                 <ToggleSetting
@@ -125,18 +120,23 @@ export function ProviderSettingsForm({
               return <TextSetting key={field.key} {...textState(field)} />;
           }
         })}
-        <SettingsRow error={state.error ?? undefined} testID="provider-settings-footer">
-          <Button
-            variant="default"
-            disabled={!state.canSave}
-            loading={state.isSaving}
-            onPress={handleSave}
-            testID="provider-settings-save"
-          >
-            {t("common.actions.save")}
-          </Button>
-        </SettingsRow>
       </SettingsCard>
+      <View style={styles.footer}>
+        {state.error ? (
+          <Text accessibilityRole="alert" style={styles.error}>
+            {state.error}
+          </Text>
+        ) : null}
+        <Button
+          variant="default"
+          disabled={!state.canSave}
+          loading={state.isSaving}
+          onPress={handleSave}
+          testID="provider-settings-save"
+        >
+          {t("common.actions.save")}
+        </Button>
+      </View>
     </SettingsSection>
   );
 }
@@ -144,43 +144,6 @@ export function ProviderSettingsForm({
 type SelectConfigField = Extract<ProviderConfigField, { options: unknown }>;
 type ToggleConfigField = Extract<ProviderConfigField, { type: "toggle" }>;
 type TextConfigField = Extract<ProviderConfigField, { type: "text" | "secret" }>;
-
-interface SelectLine {
-  field?: TextConfigField;
-}
-
-/**
- * Splits the shown fields into rows and select lines. A text or secret field that one option of a
- * select brings sits on that select's line, so choosing the option adds no row. The line is kept for
- * every select that has such a field, chosen or not, so the select itself never moves.
- */
-function arrangeFields(fields: ProviderConfigField[], shown: ProviderConfigField[]) {
-  const lines = new Map<string, SelectLine>();
-  for (const field of fields) {
-    const select = selectOfOnlyOption(fields, field);
-    if (select && shown.some((candidate) => candidate.key === select)) lines.set(select, {});
-  }
-  const rows = shown.filter((field) => {
-    const select = selectOfOnlyOption(fields, field);
-    const line = select ? lines.get(select) : undefined;
-    if (!line || line.field) return true;
-    line.field = field as TextConfigField;
-    return false;
-  });
-  return { rows, lines };
-}
-
-/** The select whose one option makes this text or secret field visible, or null. */
-function selectOfOnlyOption(
-  fields: ProviderConfigField[],
-  field: ProviderConfigField,
-): string | null {
-  if (field.type !== "text" && field.type !== "secret") return null;
-  const condition = field.visibleWhen;
-  if (!condition || (Array.isArray(condition.equals) && condition.equals.length !== 1)) return null;
-  const owner = fields.find((candidate) => candidate.key === condition.key);
-  return owner?.type === "select" ? owner.key : null;
-}
 
 interface TextSettingState {
   field: TextConfigField;
@@ -198,40 +161,28 @@ function SelectSetting({
   value,
   disabled,
   model,
-  paired,
-  beside,
 }: {
   field: SelectConfigField;
   value: unknown;
   disabled: boolean;
   model: ProviderSettingsFormModel;
-  /** Whether any option brings a field, so the select keeps a line for it. */
-  paired: boolean;
-  /** The field the chosen option brings. */
-  beside: TextSettingState | null;
 }) {
   const { t } = useTranslation();
   const handleSelect = useCallback(
     (next: string) => model.setSelect(field.key, next),
     [field.key, model],
   );
-  const input = useMemo(
-    () => (beside ? <TextBeside key={beside.field.key} {...beside} /> : null),
-    [beside],
-  );
   const selected = typeof value === "string" ? value : undefined;
   const hint = field.options.find((option) => option.value === selected)?.description;
   return (
     <SettingsSelect
       label={field.label}
-      hint={beside?.field.description ?? hint ?? field.description}
+      hint={hint ?? field.description}
       value={selected}
       disabled={disabled}
       placeholder={t("settings.providers.instance.notSet")}
       options={field.options}
       onValueChange={handleSelect}
-      controlLayout={paired ? "paired" : undefined}
-      beside={input}
     />
   );
 }
@@ -262,17 +213,7 @@ function ToggleSetting({
   );
 }
 
-function TextSetting(state: TextSettingState) {
-  return (
-    <SettingsRow label={state.field.label} hint={state.field.description} controlLayout="stacked">
-      <View style={styles.line}>
-        <TextBeside {...state} />
-      </View>
-    </SettingsRow>
-  );
-}
-
-function TextBeside({
+function TextSetting({
   field,
   text,
   revision,
@@ -296,43 +237,45 @@ function TextBeside({
   const empty = field.placeholder ?? t("settings.providers.instance.notSet");
   const placeholder = secret && secretStored && !pendingClear ? STORED_SECRET : empty;
   return (
-    <>
-      <View style={styles.input}>
-        <FormTextInput
-          initialValue={text}
-          resetKey={revision}
-          editable={!disabled}
-          onChangeText={onChangeText}
-          onSubmitEditing={onSubmit}
-          placeholder={placeholder}
-          secureTextEntry={secret}
-          autoCapitalize="none"
-          autoCorrect={false}
-          accessibilityLabel={field.label}
-        />
-      </View>
-      {secret ? (
-        <View style={styles.actions}>
-          <Button
-            variant="ghost"
-            onPress={pendingClear ? onUndo : onClear}
-            disabled={(!pendingClear && !secretStored) || disabled}
-            accessibilityLabel={t(
-              pendingClear
-                ? "settings.providers.instance.undoClearField"
-                : "settings.providers.instance.clearField",
-              { label: field.label },
-            )}
-          >
-            {t(
-              pendingClear
-                ? "settings.providers.instance.undo"
-                : "settings.providers.instance.clear",
-            )}
-          </Button>
+    <SettingsRow label={field.label} hint={field.description} controlLayout="stacked">
+      <View style={styles.line}>
+        <View style={styles.input}>
+          <FormTextInput
+            initialValue={text}
+            resetKey={revision}
+            editable={!disabled}
+            onChangeText={onChangeText}
+            onSubmitEditing={onSubmit}
+            placeholder={placeholder}
+            secureTextEntry={secret}
+            autoCapitalize="none"
+            autoCorrect={false}
+            accessibilityLabel={field.label}
+          />
         </View>
-      ) : null}
-    </>
+        {secret ? (
+          <View style={styles.actions}>
+            <Button
+              variant="ghost"
+              onPress={pendingClear ? onUndo : onClear}
+              disabled={(!pendingClear && !secretStored) || disabled}
+              accessibilityLabel={t(
+                pendingClear
+                  ? "settings.providers.instance.undoClearField"
+                  : "settings.providers.instance.clearField",
+                { label: field.label },
+              )}
+            >
+              {t(
+                pendingClear
+                  ? "settings.providers.instance.undo"
+                  : "settings.providers.instance.clear",
+              )}
+            </Button>
+          </View>
+        ) : null}
+      </View>
+    </SettingsRow>
   );
 }
 
@@ -423,6 +366,22 @@ function DirectorySetting({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  footer: {
+    // With the section's own gap, the distance Save keeps from the card on the other pages.
+    marginTop: theme.spacing[1],
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[3],
+  },
+  error: {
+    // Without a minimum the line is as wide as its longest word, and a URL leaves the page.
+    flex: 1,
+    minWidth: 0,
+    marginLeft: theme.spacing[1],
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.sm,
+  },
   line: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
   input: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: theme.spacing[24] },
   actions: {

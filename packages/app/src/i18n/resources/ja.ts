@@ -4136,7 +4136,6 @@ export const ja: TranslationResources = {
         create: "作成",
         advanced: "詳細設定",
         launchCommand: "起動コマンド",
-        defaultValue: "デフォルト",
         environment: "環境変数",
         variables: {
           add: "変数を追加",
@@ -4158,6 +4157,8 @@ export const ja: TranslationResources = {
         rename: "名前を変更",
         renameNamed: "{{name}} の名前を変更",
         editCommand: "コマンドを編集",
+        enable: "有効にする",
+        disable: "無効にする",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

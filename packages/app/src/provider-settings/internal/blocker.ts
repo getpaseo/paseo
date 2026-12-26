@@ -34,6 +34,11 @@ export function readBlocker(
   return null;
 }
 
+/** Whether the provider's program is on the host. Only then can the provider be turned on or off. */
+export function isInstalled(entry: ProviderEntry, state: ProviderInstallationState): boolean {
+  return readBlocker(entry, state, null)?.kind !== "notInstalled";
+}
+
 /**
  * The words and mark for a blocker that is not a failure, the same on the list row and the page.
  * None takes the error tone: a required secret nobody has set yet is a field to fill in. A failure

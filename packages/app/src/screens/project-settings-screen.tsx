@@ -34,12 +34,17 @@ import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
+import {
+  SettingsCard,
+  SettingsDetailHeader,
+  SettingsIconButton,
+  SettingsIconButtons,
+  SettingsRow,
+} from "@/components/settings";
 import {
   useLeaveAfterOwnAction,
   useSettingsUnsavedChanges,
 } from "@/components/settings/unsaved-changes";
-import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
@@ -759,16 +764,14 @@ function ProjectConfigForm({
 
   const scriptsTrailing = useMemo(
     () => (
-      <Pressable
-        onPress={handleAddScript}
-        hitSlop={8}
-        style={settingsStyles.sectionHeaderLink}
-        accessibilityRole="button"
-        accessibilityLabel={t("settings.project.scripts.actions.add")}
-        testID="scripts-add-button"
-      >
-        <Plus size={ICON_SIZE} color={styles.iconColor.color} />
-      </Pressable>
+      <SettingsIconButtons>
+        <SettingsIconButton
+          icon={Plus}
+          label={t("settings.project.scripts.actions.add")}
+          onPress={handleAddScript}
+          testID="scripts-add-button"
+        />
+      </SettingsIconButtons>
     ),
     [handleAddScript, t],
   );
@@ -1228,9 +1231,6 @@ const styles = StyleSheet.create((theme) => ({
   titleIconFallbackText: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
-  },
-  iconColor: {
-    color: theme.colors.foregroundMuted,
   },
   centered: {
     flex: 1,

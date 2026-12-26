@@ -3,7 +3,7 @@ import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Field } from "@/components/ui/form-field";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { formatDurationLabel, formatTransportLabel } from "@/devices/device-display";
-import { StatusDot } from "@/devices/status-dot";
+import { StatusDot } from "@/components/ui/status-dot";
 import type { SheetOutcome } from "./change-lock";
 import { ConfirmChangeSheet, SheetIntro } from "./confirm-change-sheet";
 import type { DevicePresence } from "./model";

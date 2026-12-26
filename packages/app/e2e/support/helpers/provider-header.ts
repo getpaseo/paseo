@@ -35,6 +35,14 @@ export async function expectProviderActionEnabled(page: Page, action: string): P
   await expect(page.getByRole("menuitem")).toHaveCount(0);
 }
 
+/** The menu lists this action, which cannot be chosen now. */
+export async function expectProviderActionDisabled(page: Page, action: string): Promise<void> {
+  await openProviderMenu(page);
+  await expect(page.getByRole("menuitem", { name: action, exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitem")).toHaveCount(0);
+}
+
 export async function expectProviderStatus(page: Page, status: string): Promise<void> {
   await expect(page.getByTestId("provider-status")).toContainText(status, { timeout: 30_000 });
 }

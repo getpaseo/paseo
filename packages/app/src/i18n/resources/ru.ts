@@ -4225,7 +4225,6 @@ export const ru: TranslationResources = {
         create: "Создать",
         advanced: "Дополнительно",
         launchCommand: "Команда запуска",
-        defaultValue: "По умолчанию",
         environment: "Переменные окружения",
         variables: {
           add: "Добавить переменную",
@@ -4248,6 +4247,8 @@ export const ru: TranslationResources = {
         rename: "Переименовать",
         renameNamed: "Переименовать {{name}}",
         editCommand: "Изменить команду",
+        enable: "Включить",
+        disable: "Отключить",
       },
       remove: {
         confirmTitle: "Удалить {{name}}?",

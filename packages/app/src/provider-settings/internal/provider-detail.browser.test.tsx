@@ -175,22 +175,22 @@ it.each([
 });
 
 it.each([
-  { status: { kind: "available" }, line: "Available", errorTone: false },
-  { status: { kind: "checking" }, line: "Checking...", errorTone: false },
-  { status: { kind: "removing" }, line: "Removing...", errorTone: false },
-  { status: { kind: "notInstalled" }, line: "Not installed", errorTone: false },
-  { status: { kind: "disabled" }, line: "Disabled", errorTone: false },
+  { status: { kind: "available" }, line: "Available", dot: ["status-dot-online"] },
+  { status: { kind: "checking" }, line: "Checking...", dot: [] },
+  { status: { kind: "removing" }, line: "Removing...", dot: [] },
+  { status: { kind: "notInstalled" }, line: "Not installed", dot: ["status-dot-offline"] },
+  { status: { kind: "disabled" }, line: "Disabled", dot: ["status-dot-offline"] },
   {
     status: { kind: "secretRequired", field: "OAuth token" },
     line: "Needs OAuth token",
-    errorTone: false,
+    dot: ["status-dot-warning"],
   },
   {
     status: { kind: "unavailable", error: "spawn ENOENT" },
     line: "Claude isn't available",
-    errorTone: true,
+    dot: ["status-dot-error"],
   },
-] as const)("says $line on the status line", async ({ status, line, errorTone }) => {
+] as const)("says $line on the status line", async ({ status, line, dot }) => {
   renderInHost(
     <ToastApiProvider api={toast}>
       <ProviderStatusLine label="Claude" status={status} refresh={null} />
@@ -198,7 +198,8 @@ it.each([
   );
 
   await expect.element(page.getByTestId("provider-status")).toHaveTextContent(line);
-  expect(page.getByTestId("settings-row-error-dot").elements()).toHaveLength(errorTone ? 1 : 0);
+  const drawn = [...document.querySelectorAll<HTMLElement>("[data-testid^='status-dot-']")];
+  expect(drawn.map((element) => element.dataset.testid)).toEqual(dot);
 });
 
 /** Claude with a required secret that is not set. */
@@ -497,12 +498,12 @@ const variableName = () => page.getByRole("textbox", { name: "Name", exact: true
 const variableValue = () => page.getByRole("textbox", { name: "Value", exact: true });
 const saveVariable = () => page.getByTestId("provider-variable-save");
 
-it("shows Advanced open for a provider with no config entry", async () => {
+it("shows Advanced open, with no launch command, for a provider with no config entry", async () => {
   renderVariables(undefined);
 
-  await expect.element(advanced()).toHaveTextContent(/Launch command.*Default/);
   await expect.element(advanced()).toHaveTextContent("Environment variables");
   await expect.element(addVariable()).toBeVisible();
+  await expect.element(advanced()).not.toHaveTextContent("Launch command");
 });
 
 it("lists each variable's name and value", async () => {

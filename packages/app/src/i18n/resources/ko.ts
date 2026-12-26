@@ -4176,7 +4176,6 @@ export const ko: TranslationResources = {
         create: "만들기",
         advanced: "고급",
         launchCommand: "실행 명령",
-        defaultValue: "기본값",
         environment: "환경 변수",
         variables: {
           add: "변수 추가",
@@ -4198,6 +4197,8 @@ export const ko: TranslationResources = {
         rename: "이름 바꾸기",
         renameNamed: "{{name}} 이름 바꾸기",
         editCommand: "명령 편집",
+        enable: "활성화",
+        disable: "비활성화",
       },
       remove: {
         confirmTitle: "{{name}}를 제거하시겠습니까?",

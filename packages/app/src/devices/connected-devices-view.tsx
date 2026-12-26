@@ -33,7 +33,7 @@ import {
 } from "./device-display";
 import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
-import { StatusDot, type StatusDotTone } from "./status-dot";
+import { StatusDot, type StatusDotTone } from "@/components/ui/status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
 import { useEveryConnection, useLiveClients } from "./use-live-clients";
 import type { DaemonPasswordMode } from "./daemon-password-form-model";

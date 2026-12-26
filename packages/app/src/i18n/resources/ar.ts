@@ -4158,7 +4158,6 @@ export const ar: TranslationResources = {
         create: "إنشاء",
         advanced: "خيارات متقدمة",
         launchCommand: "أمر التشغيل",
-        defaultValue: "افتراضي",
         environment: "متغيرات البيئة",
         variables: {
           add: "إضافة متغير",
@@ -4181,6 +4180,8 @@ export const ar: TranslationResources = {
         rename: "إعادة تسمية",
         renameNamed: "إعادة تسمية {{name}}",
         editCommand: "تعديل الأمر",
+        enable: "تفعيل",
+        disable: "تعطيل",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

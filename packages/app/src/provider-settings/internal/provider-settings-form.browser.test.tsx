@@ -118,7 +118,6 @@ const CREDENTIAL_FIELDS: ProviderConfigField[] = [
 ];
 
 const rect = (element: Element) => element.getBoundingClientRect();
-const middle = (element: Element) => rect(element).y + rect(element).height / 2;
 
 describe("ProviderSettingsForm", () => {
   it("stages select, toggle, and text edits and commits them only on Save", async () => {
@@ -230,27 +229,28 @@ describe("ProviderSettingsForm", () => {
     expect(host.saved).toEqual([]);
   });
 
-  it("keeps a select's field on its line, so choosing moves nothing", async () => {
+  it("puts the secret a choice asks for between that choice and the settings after it", async () => {
     const host = mount({ fields: CREDENTIAL_FIELDS });
-    const card = () => rect(page.getByTestId("provider-settings-form").element());
-    const next = () => rect(page.getByRole("switch", { name: "Share skills" }).element());
-    const before = { height: card().height, next: next().y };
+    const order = () =>
+      page
+        .getByTestId("provider-settings-form")
+        .element()
+        .querySelectorAll("[aria-label]:is(button, input, [role=button], [role=switch])");
+    const names = () => Array.from(order(), (control) => control.getAttribute("aria-label"));
+    await expect.poll(names).toEqual(["Credential source: CLI login", "Share skills"]);
 
     for (const [source, label, field] of [
       ["key", "API key", "Key"],
       ["token", "OAuth token", "Token"],
     ]) {
       host.render({ fields: CREDENTIAL_FIELDS, values: { source } });
-      await expect.element(secretInput(field)).toBeVisible();
-
-      const trigger = button(`Credential source: ${label}`).element();
-      expect(middle(secretInput(field).element())).toBeCloseTo(middle(trigger), 0);
-      expect(card().height).toBe(before.height);
-      expect(next().y).toBe(before.next);
+      await expect
+        .poll(names)
+        .toEqual([`Credential source: ${label}`, field, `Clear ${field}`, "Share skills"]);
     }
   });
 
-  it("wraps a refusal that has no place to break inside the card", async () => {
+  it("wraps a refusal that has no place to break within the width of the card", async () => {
     const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
     const refusal = `Refused by https://secrets.example.test/${"a".repeat(300)}`;
     host.refuseSecrets(refusal);

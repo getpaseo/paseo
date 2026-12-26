@@ -4,7 +4,7 @@ import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Field } from "@/components/ui/form-field";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { SessionCard, SessionRow, SessionsPending } from "@/devices/session-card";
-import { StatusDot } from "@/devices/status-dot";
+import { StatusDot } from "@/components/ui/status-dot";
 import type {
   AccessControlChange,
   AccessControlEffects,

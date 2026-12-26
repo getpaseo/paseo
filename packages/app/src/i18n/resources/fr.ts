@@ -4250,7 +4250,6 @@ export const fr: TranslationResources = {
         create: "Créer",
         advanced: "Avancé",
         launchCommand: "Commande de lancement",
-        defaultValue: "Par défaut",
         environment: "Variables d'environnement",
         variables: {
           add: "Ajouter une variable",
@@ -4273,6 +4272,8 @@ export const fr: TranslationResources = {
         rename: "Renommer",
         renameNamed: "Renommer {{name}}",
         editCommand: "Modifier la commande",
+        enable: "Activer",
+        disable: "Désactiver",
       },
       remove: {
         confirmTitle: "Supprimer {{name}} ?",
