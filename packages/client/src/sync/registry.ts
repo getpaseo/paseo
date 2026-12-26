@@ -11,6 +11,7 @@ import type {
 } from "@getpaseo/protocol/sync/descriptor";
 import type { OwnedSubscription } from "../connection/owned.js";
 import { type CollectionState, createCollectionReducer } from "./collection-reducer.js";
+import { orderPersistence } from "./ordered-persistence.js";
 import type { SyncReducer } from "./reducer.js";
 
 export type SyncStatus = "loading" | "stale" | "ready" | "retrying" | "error";
@@ -298,7 +299,9 @@ export class SyncedStoreRegistry {
 
   constructor(options: SyncedStoreRegistryOptions) {
     this.host = options.host;
-    this.persistence = options.persistence ?? createMemorySyncPersistence(DEFAULT_CACHE_ENTRIES);
+    this.persistence = orderPersistence(
+      options.persistence ?? createMemorySyncPersistence(DEFAULT_CACHE_ENTRIES),
+    );
     this.backoff = { ...DEFAULT_BACKOFF, ...options.backoff };
   }
 
@@ -802,7 +805,8 @@ export class SyncedStoreRegistry {
     // A subscription that has become current since the read was sent has the newer answer.
     if (entry?.snapshot.status === "ready") return;
     if (entry) this.fail(entry, refusal);
-    else await this.persistence.delete(key);
+    // Behind the delete `fail` asked for, so the read rejects once the saved copy is gone.
+    await this.persistence.delete(key);
   }
 
   private async readDiscardingUnfoldable(

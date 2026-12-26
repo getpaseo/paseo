@@ -44,6 +44,7 @@ import {
   createMemorySyncPersistence,
   SyncedStoreRegistry,
   SyncRpcError,
+  type PersistedSyncState,
   type SyncHost,
   type SyncPersistence,
   type SyncRequestMessage,
@@ -971,7 +972,8 @@ function createDeferredHost({ updateType: boundUpdateType }: { updateType: strin
   const subscriptions = new OwnedSubscriptions({
     release: async () => {},
     failed(error) {
-      throw error;
+      // The host answering a resubscribe with an error reaches the store too; anything else is a bug.
+      if (!(error instanceof SyncRpcError)) throw error;
     },
   });
   subscriptions.restore();
@@ -1087,7 +1089,7 @@ async function startStore(options: { persistence?: SyncPersistence; first?: numb
   const first = options.first ?? 1;
   (await fake.request(1)).resolve(snapshotResponse("e1", first, [row(first)], true));
   await expect.poll(ids).toEqual([row(first).id]);
-  return { fake, store, ids, registry };
+  return { fake, store, ids, registry, unsubscribe };
 }
 
 describe("a one-off read refused late", () => {
@@ -1109,6 +1111,71 @@ describe("a one-off read refused late", () => {
     await expect(read).rejects.toThrow("Not allowed");
     expect(store.getSnapshot().status).toBe("ready");
     expect(ids()).toEqual(["r1", "r2"]);
+  });
+});
+
+/** Storage that loads at once and applies each write only when the test lets it. */
+function slowStorage() {
+  const rows = new Map<string, PersistedSyncState<unknown>>();
+  const writes: Array<() => void> = [];
+  const write = (apply: () => void) =>
+    new Promise<void>((resolve) => {
+      writes.push(() => {
+        apply();
+        resolve();
+      });
+    });
+  const persistence: SyncPersistence = {
+    load: (key) => rows.get(key) ?? null,
+    save: (key, value) => write(() => rows.set(key, value)),
+    delete: (key) => write(() => rows.delete(key)),
+  };
+  /** Applies every write asked for, the latest first, as unordered storage may. */
+  async function settle(): Promise<void> {
+    while (writes.length > 0) {
+      writes.pop()!();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  return { rows, persistence, settle };
+}
+
+describe("storage that writes slowly", () => {
+  const forbidden = { requestId: "req", error: "Not allowed", errorCode: "forbidden" };
+
+  test("does not show refused rows to a subscriber who returns before they are deleted", async () => {
+    const storage = slowStorage();
+    const { fake, store, ids, registry, unsubscribe } = await startStore({
+      persistence: storage.persistence,
+    });
+    await storage.settle();
+    fake.reconnect(registry);
+    (await fake.request(2)).resolve({ requestId: "req", error: "SQLITE_BUSY" } as SyncResponse);
+    await expect.poll(() => store.getSnapshot().status).toBe("retrying");
+    const refused = expect(store.read()).rejects.toThrow("Not allowed");
+    (await fake.request(3)).resolve(forbidden as SyncResponse);
+    await expect.poll(() => store.getSnapshot().status).toBe("error");
+
+    unsubscribe();
+    cleanups.push(store.subscribe(() => {}));
+    expect(store.getSnapshot().status).toBe("loading");
+    expect(ids()).toEqual([]);
+
+    await storage.settle();
+    await refused;
+    expect((await fake.request(4)).message.sync).toBeUndefined();
+    expect(storage.rows.size).toBe(0);
+  });
+
+  test("does not let a save still in flight bring back a refused row", async () => {
+    const storage = slowStorage();
+    const { fake, store, registry } = await startStore({ persistence: storage.persistence });
+    fake.reconnect(registry);
+    (await fake.request(2)).resolve(forbidden as SyncResponse);
+    await expect.poll(() => store.getSnapshot().status).toBe("error");
+
+    await storage.settle();
+    expect(storage.rows.size).toBe(0);
   });
 });
 
