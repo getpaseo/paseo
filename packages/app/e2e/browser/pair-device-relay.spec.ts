@@ -104,7 +104,9 @@ import {
   openRequireRelayInvites,
   openSignOutDevice,
   openTurnOffAccessControl,
+  pressAgainInPlace,
   setHostPasswordFromAnotherDevice,
+  signInMoreDevices,
   startRemovingHostPassword,
   submitEnableAccessControl,
   submitHostPasswordChange,
@@ -381,6 +383,11 @@ test("a sheet stays open and says so when the connection to the host is lost", a
     const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
     await preparePairingHost(page, daemon);
     phone = await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" });
+    // Enough devices that a sheet listing them all scrolls, on a phone and in a wide window.
+    await signInMoreDevices(daemon, {
+      account: "Alex",
+      devices: Array.from({ length: 8 }, (_, index) => `Alex's tablet ${index + 1}`),
+    });
     await expandPerson(page, "Alex");
 
     await test.step("Signing out a device, cut off before the host answers", async () => {
@@ -397,7 +404,22 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectSignOutSheetClosed(page, "sign-out-device");
     });
 
-    await test.step("Removing a person, confirmed while the host is away", async () => {
+    await test.step("Turning on access control on a phone while the host is away", async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openEnableAccessControl(page);
+      await gate.drop();
+      await gate.waitForBlockedConnection();
+      await submitEnableAccessControl(page);
+      await expectSheetLostConnection(page, "turn-on-access-control");
+      gate.restore();
+      await expectAccessControl(page, "off");
+      await pressAgainInPlace(page);
+      await expectAccessControl(page, "on");
+      await expectNoAccessControlSheet(page);
+    });
+
+    await test.step("Removing a person in a wide window while the host is away", async () => {
+      await page.setViewportSize({ width: 1280, height: 720 });
       await expandPerson(page, "Alex");
       await openRemovePerson(page, "Alex");
       await gate.drop();
@@ -406,20 +428,9 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectSheetLostConnection(page, "remove-person");
       gate.restore();
       await expectPersonListed(page, "Alex");
-      await confirmSignOut(page, "remove-person");
+      await pressAgainInPlace(page);
       await expectSignOutSheetClosed(page, "remove-person");
       await expectNoSharedAccess(page);
-    });
-
-    await test.step("Turning on access control while the host is away", async () => {
-      await openEnableAccessControl(page);
-      await gate.drop();
-      await gate.waitForBlockedConnection();
-      await submitEnableAccessControl(page);
-      await expectSheetLostConnection(page, "turn-on-access-control");
-      gate.restore();
-      await expectAccessControl(page, "off");
-      await confirmEnableAccessControl(page);
     });
   } finally {
     await phone?.close();
