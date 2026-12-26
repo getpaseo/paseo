@@ -146,4 +146,31 @@ describe("createDictationMuteController", () => {
     await unsupported.stop(async () => {});
     expect(unsupportedMute.calls).toEqual([]);
   });
+
+  it("issues distinct claimIds for overlapping recordings and restores each matching claim", async () => {
+    const events: Array<{ op: "mute" | "restore"; claimId: string | undefined }> = [];
+    const outputMute: OutputMute = {
+      isSupported: true,
+      async mute(claimId) {
+        events.push({ op: "mute", claimId });
+      },
+      async restore(claimId) {
+        events.push({ op: "restore", claimId });
+      },
+    };
+    const paneA = createDictationMuteController({ outputMute, isEnabled: () => true });
+    const paneB = createDictationMuteController({ outputMute, isEnabled: () => true });
+
+    await paneA.start(async () => {});
+    await paneB.start(async () => {});
+    await paneA.stop(async () => {});
+    await paneB.stop(async () => {});
+
+    expect(events).toHaveLength(4);
+    expect(events[0].claimId).toBeTruthy();
+    expect(events[1].claimId).toBeTruthy();
+    expect(events[0].claimId).not.toBe(events[1].claimId);
+    expect(events[2]).toEqual({ op: "restore", claimId: events[0].claimId });
+    expect(events[3]).toEqual({ op: "restore", claimId: events[1].claimId });
+  });
 });

@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { Profiler } from "react";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { OutputMute } from "@/audio/output-mute";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
 import { i18n } from "@/i18n/i18next";
@@ -11,7 +11,6 @@ const latestHandle: { current: UseDictationResult | null } = { current: null };
 afterEach(() => {
   latestHandle.current = null;
   cleanup();
-  vi.unstubAllGlobals();
 });
 
 const NOOP = () => {};
@@ -36,45 +35,40 @@ function createFakeOutputMute(): OutputMute & { calls: Array<"mute" | "restore">
   };
 }
 
-function installFakeBrowserMicrophone() {
-  const trackTarget = new EventTarget();
-  const track = Object.assign(trackTarget, {
-    kind: "audio",
-    stop: vi.fn(),
-  }) as unknown as MediaStreamTrack;
-  const stream = {
-    getAudioTracks: () => [track],
-    getTracks: () => [track],
-  } as unknown as MediaStream;
+function installSyntheticMicrophone() {
+  const context = new AudioContext();
+  const { stream } = context.createMediaStreamDestination();
+  const originalGetUserMedia = Object.getOwnPropertyDescriptor(
+    navigator.mediaDevices,
+    "getUserMedia",
+  );
+  const tracks: MediaStreamTrack[] = [];
 
-  class FakeAudioContext {
-    sampleRate = 48_000;
-    destination = {};
-    createMediaStreamSource() {
-      return { connect: vi.fn(), disconnect: vi.fn() };
-    }
-    createScriptProcessor() {
-      return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null };
-    }
-    createGain() {
-      return { gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() };
-    }
-    async close() {}
-  }
-
-  Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
-  Object.defineProperty(navigator, "mediaDevices", {
-    value: {
-      getUserMedia: vi.fn(async () => stream),
-    },
+  Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     configurable: true,
+    value: async () => {
+      const opening = stream.clone();
+      tracks.push(...opening.getTracks());
+      return opening;
+    },
   });
-  vi.stubGlobal("AudioContext", FakeAudioContext);
+
+  onTestFinished(async () => {
+    if (originalGetUserMedia) {
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", originalGetUserMedia);
+    } else {
+      Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
+    }
+    for (const track of tracks) {
+      track.stop();
+    }
+    await context.close();
+  });
 
   return {
-    track,
-    endTrack() {
-      trackTarget.dispatchEvent(new Event("ended"));
+    endLatestTrack() {
+      const track = tracks.at(-1);
+      track?.dispatchEvent(new Event("ended"));
     },
   };
 }
@@ -127,7 +121,7 @@ describe("useDictation", () => {
   });
 
   it("mutes on start and restores on cancel, unexpected track end, and target change", async () => {
-    const mic = installFakeBrowserMicrophone();
+    const mic = installSyntheticMicrophone();
     const outputMute = createFakeOutputMute();
 
     const view = render(
@@ -153,7 +147,7 @@ describe("useDictation", () => {
     });
     expect(outputMute.calls).toEqual(["mute"]);
     await act(async () => {
-      mic.endTrack();
+      mic.endLatestTrack();
     });
     expect(outputMute.calls).toEqual(["mute", "restore"]);
 

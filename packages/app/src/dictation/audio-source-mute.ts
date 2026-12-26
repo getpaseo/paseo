@@ -1,5 +1,12 @@
 import type { OutputMute } from "@/audio/output-mute";
 
+let nextClaimSeq = 0;
+
+function createClaimId(): string {
+  nextClaimSeq += 1;
+  return `dictation-${nextClaimSeq}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export interface DictationMuteController {
   start<T>(startMicrophone: () => Promise<T>): Promise<T>;
   stop<T>(stopMicrophone: () => Promise<T>): Promise<T>;
@@ -14,22 +21,24 @@ export function createDictationMuteController({
   outputMute: OutputMute;
   isEnabled: () => boolean;
 }): DictationMuteController {
-  let hasActiveClaim = false;
+  let activeClaimId: string | null = null;
 
   function release(): void {
-    if (!hasActiveClaim) {
+    if (activeClaimId === null) {
       return;
     }
-    hasActiveClaim = false;
-    void outputMute.restore().catch(() => undefined);
+    const claimId = activeClaimId;
+    activeClaimId = null;
+    void outputMute.restore(claimId).catch(() => undefined);
   }
 
   return {
     async start<T>(startMicrophone: () => Promise<T>): Promise<T> {
-      if (outputMute.isSupported && isEnabled() && !hasActiveClaim) {
-        hasActiveClaim = true;
+      if (outputMute.isSupported && isEnabled() && activeClaimId === null) {
+        const claimId = createClaimId();
+        activeClaimId = claimId;
         // Fire without awaiting so OS audio calls never delay microphone capture.
-        void outputMute.mute().catch(() => undefined);
+        void outputMute.mute(claimId).catch(() => undefined);
       }
 
       try {

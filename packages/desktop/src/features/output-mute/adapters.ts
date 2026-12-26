@@ -1,9 +1,15 @@
 import { execFile } from "node:child_process";
 
 const COMMAND_TIMEOUT_MS = 2_000;
-const MACOS_DEFAULT_DEVICE_ID = "default";
 const WPCTL_DEFAULT_SINK = "@DEFAULT_AUDIO_SINK@";
 const PACTL_DEFAULT_SINK = "@DEFAULT_SINK@";
+
+export type OutputMuteBackend = "osascript" | "wpctl" | "pactl";
+
+export interface OutputMuteTarget {
+  readonly backend: OutputMuteBackend;
+  readonly deviceId: string;
+}
 
 export interface CommandResult {
   exitCode: number;
@@ -20,12 +26,12 @@ export type CommandRunner = (
 
 export type OutputMuteReadResult =
   | { status: "muted" }
-  | { status: "unmuted"; deviceId: string }
+  | { status: "unmuted"; target: OutputMuteTarget }
   | { status: "unsupported" };
 
 export interface OutputMuteAdapter {
   readMuted(): Promise<OutputMuteReadResult>;
-  setMuted(deviceId: string, muted: boolean): Promise<boolean>;
+  setMuted(target: OutputMuteTarget, muted: boolean): Promise<boolean>;
 }
 
 const NOOP_ADAPTER: OutputMuteAdapter = {
@@ -80,11 +86,14 @@ function createMacOsOutputMuteAdapter(runCommand: CommandRunner): OutputMuteAdap
       }
       if (value === "false") {
         // osascript has no per-device mute API; it always targets the current default output.
-        return { status: "unmuted", deviceId: MACOS_DEFAULT_DEVICE_ID };
+        return { status: "unmuted", target: { backend: "osascript", deviceId: "default" } };
       }
       return { status: "unsupported" };
     },
-    async setMuted(_deviceId, muted) {
+    async setMuted(target, muted) {
+      if (target.backend !== "osascript") {
+        return false;
+      }
       const result = await runCommand(
         "osascript",
         ["-e", `set volume output muted ${muted ? "true" : "false"}`],
@@ -95,8 +104,6 @@ function createMacOsOutputMuteAdapter(runCommand: CommandRunner): OutputMuteAdap
   };
 }
 
-type LinuxAudioTool = "wpctl" | "pactl";
-
 function parseWpctlSinkId(stdout: string): string | null {
   const match = /^id\s+(\d+)\b/m.exec(stdout);
   return match?.[1] ?? null;
@@ -106,7 +113,9 @@ function parseWpctlMuteState(stdout: string, deviceId: string): OutputMuteReadRe
   if (!/^Volume:/i.test(stdout.trim())) {
     return { status: "unsupported" };
   }
-  return /\[MUTED\]/i.test(stdout) ? { status: "muted" } : { status: "unmuted", deviceId };
+  return /\[MUTED\]/i.test(stdout)
+    ? { status: "muted" }
+    : { status: "unmuted", target: { backend: "wpctl", deviceId } };
 }
 
 function parsePactlMuteState(stdout: string, deviceId: string): OutputMuteReadResult {
@@ -114,87 +123,87 @@ function parsePactlMuteState(stdout: string, deviceId: string): OutputMuteReadRe
     return { status: "muted" };
   }
   if (/\bno\b/i.test(stdout)) {
-    return { status: "unmuted", deviceId };
+    return { status: "unmuted", target: { backend: "pactl", deviceId } };
   }
   return { status: "unsupported" };
 }
 
 function createLinuxOutputMuteAdapter(runCommand: CommandRunner): OutputMuteAdapter {
-  let activeTool: LinuxAudioTool | null = null;
-
-  async function resolveWpctlTarget(): Promise<string> {
+  async function resolveWpctlTarget(): Promise<string | null> {
     const inspect = await runCommand("wpctl", ["inspect", WPCTL_DEFAULT_SINK], COMMAND_TIMEOUT_MS);
-    if (!inspect.notFound && inspect.exitCode === 0) {
-      const id = parseWpctlSinkId(inspect.stdout);
-      if (id !== null) {
-        return id;
-      }
+    if (inspect.notFound || inspect.exitCode !== 0) {
+      return null;
     }
-    return WPCTL_DEFAULT_SINK;
+    return parseWpctlSinkId(inspect.stdout);
   }
 
-  async function resolvePactlTarget(): Promise<string> {
+  async function resolvePactlTarget(): Promise<string | null> {
     const defaultSink = await runCommand("pactl", ["get-default-sink"], COMMAND_TIMEOUT_MS);
-    if (!defaultSink.notFound && defaultSink.exitCode === 0) {
-      const sinkName = defaultSink.stdout.trim();
-      if (sinkName.length > 0) {
-        return sinkName;
-      }
+    if (defaultSink.notFound || defaultSink.exitCode !== 0) {
+      return null;
     }
-    return PACTL_DEFAULT_SINK;
+    const sinkName = defaultSink.stdout.trim();
+    if (sinkName.length === 0 || sinkName === PACTL_DEFAULT_SINK) {
+      return null;
+    }
+    return sinkName;
   }
 
-  async function readWithTool(tool: LinuxAudioTool): Promise<OutputMuteReadResult | null> {
-    if (tool === "wpctl") {
-      const target = await resolveWpctlTarget();
-      const result = await runCommand("wpctl", ["get-volume", target], COMMAND_TIMEOUT_MS);
-      if (result.notFound || result.exitCode !== 0) {
-        return null;
-      }
-      return parseWpctlMuteState(result.stdout, target);
+  async function readWithWpctl(): Promise<OutputMuteReadResult | null> {
+    const deviceId = await resolveWpctlTarget();
+    if (deviceId === null) {
+      return null;
     }
-
-    const target = await resolvePactlTarget();
-    const result = await runCommand("pactl", ["get-sink-mute", target], COMMAND_TIMEOUT_MS);
+    const result = await runCommand("wpctl", ["get-volume", deviceId], COMMAND_TIMEOUT_MS);
     if (result.notFound || result.exitCode !== 0) {
       return null;
     }
-    return parsePactlMuteState(result.stdout, target);
+    return parseWpctlMuteState(result.stdout, deviceId);
   }
 
-  async function setWithTool(
-    tool: LinuxAudioTool,
-    deviceId: string,
-    muted: boolean,
-  ): Promise<boolean> {
-    const flag = muted ? "1" : "0";
-    if (tool === "wpctl") {
-      const result = await runCommand("wpctl", ["set-mute", deviceId, flag], COMMAND_TIMEOUT_MS);
-      return !result.notFound && result.exitCode === 0;
+  async function readWithPactl(): Promise<OutputMuteReadResult | null> {
+    const deviceId = await resolvePactlTarget();
+    if (deviceId === null) {
+      return null;
     }
-
-    const result = await runCommand("pactl", ["set-sink-mute", deviceId, flag], COMMAND_TIMEOUT_MS);
-    return !result.notFound && result.exitCode === 0;
+    const result = await runCommand("pactl", ["get-sink-mute", deviceId], COMMAND_TIMEOUT_MS);
+    if (result.notFound || result.exitCode !== 0) {
+      return null;
+    }
+    return parsePactlMuteState(result.stdout, deviceId);
   }
 
   return {
     async readMuted() {
-      const tools: readonly LinuxAudioTool[] = ["wpctl", "pactl"];
-      for (const tool of tools) {
-        const parsed = await readWithTool(tool);
-        if (parsed !== null) {
-          activeTool = parsed.status === "unsupported" ? null : tool;
-          return parsed;
-        }
+      const wpctl = await readWithWpctl();
+      if (wpctl !== null) {
+        return wpctl;
       }
-      activeTool = null;
+      const pactl = await readWithPactl();
+      if (pactl !== null) {
+        return pactl;
+      }
       return { status: "unsupported" };
     },
-    async setMuted(deviceId, muted) {
-      if (activeTool === null) {
-        return false;
+    async setMuted(target, muted) {
+      const flag = muted ? "1" : "0";
+      if (target.backend === "wpctl") {
+        const result = await runCommand(
+          "wpctl",
+          ["set-mute", target.deviceId, flag],
+          COMMAND_TIMEOUT_MS,
+        );
+        return !result.notFound && result.exitCode === 0;
       }
-      return setWithTool(activeTool, deviceId, muted);
+      if (target.backend === "pactl") {
+        const result = await runCommand(
+          "pactl",
+          ["set-sink-mute", target.deviceId, flag],
+          COMMAND_TIMEOUT_MS,
+        );
+        return !result.notFound && result.exitCode === 0;
+      }
+      return false;
     },
   };
 }
