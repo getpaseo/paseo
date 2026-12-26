@@ -193,6 +193,8 @@ export function resolveChildTranscriptPath(
 export class JsonlFileReader {
   private offset = 0;
   private pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  private lastDev: number | null = null;
+  private lastIno: number | null = null;
 
   constructor(private readonly filePath: string) {}
 
@@ -201,12 +203,28 @@ export class JsonlFileReader {
       const info = await stat(this.filePath);
       this.offset = info.size;
       this.pending = Buffer.alloc(0);
+      this.lastDev = info.dev;
+      this.lastIno = info.ino;
     } catch {
       // Missing transcript leaves offset at 0.
     }
   }
 
   async readNewLines(): Promise<string[]> {
+    let info;
+    try {
+      info = await stat(this.filePath);
+    } catch {
+      return [];
+    }
+    if (this.hasResetFor(info)) {
+      this.offset = 0;
+      this.pending = Buffer.alloc(0);
+    }
+    this.lastDev = info.dev;
+    this.lastIno = info.ino;
+    if (info.size <= this.offset) return [];
+
     let handle;
     try {
       handle = await open(this.filePath, "r");
@@ -215,12 +233,14 @@ export class JsonlFileReader {
     }
     const lines: string[] = [];
     try {
-      const info = await handle.stat();
-      if (info.size < this.offset) {
+      const openInfo = await handle.stat();
+      if (this.hasResetFor(openInfo)) {
         this.offset = 0;
         this.pending = Buffer.alloc(0);
       }
-      const limit = info.size;
+      this.lastDev = openInfo.dev;
+      this.lastIno = openInfo.ino;
+      const limit = openInfo.size;
       if (limit <= this.offset) return lines;
 
       while (this.offset < limit) {
@@ -255,6 +275,12 @@ export class JsonlFileReader {
     } finally {
       await handle.close();
     }
+  }
+
+  private hasResetFor(info: { dev: number; ino: number; size: number }): boolean {
+    const replaced =
+      this.lastIno !== null && (info.ino !== this.lastIno || info.dev !== this.lastDev);
+    return replaced || info.size < this.offset;
   }
 }
 

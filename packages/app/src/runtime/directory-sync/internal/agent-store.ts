@@ -25,17 +25,33 @@ function withoutAgent(agentId: string) {
  * that field changes.
  */
 export function keepUnchangedFields(stored: Agent, incoming: Agent): Agent {
-  const next = { ...incoming };
-  let changed = Object.keys(stored).length !== Object.keys(next).length;
-  for (const key of Object.keys(next) as (keyof Agent)[]) {
-    if (next[key] === stored[key]) continue;
-    if (key in stored && equal(next[key], stored[key])) {
-      Object.assign(next, { [key]: stored[key] });
+  let storedCount = 0;
+  for (const _key in stored) {
+    storedCount += 1;
+  }
+
+  let incomingCount = 0;
+  let changed = false;
+  let next: Record<string, unknown> | undefined;
+
+  for (const key in incoming) {
+    incomingCount += 1;
+    const typedKey = key as keyof Agent;
+    const incomingValue = incoming[typedKey];
+    const storedValue = stored[typedKey];
+    if (incomingValue === storedValue) continue;
+    if (key in stored && equal(incomingValue, storedValue)) {
+      next ??= { ...incoming };
+      next[key] = storedValue;
     } else {
       changed = true;
     }
   }
-  return changed ? next : stored;
+
+  if (changed || storedCount !== incomingCount) {
+    return (next as Agent | undefined) ?? incoming;
+  }
+  return stored;
 }
 
 export function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent {
@@ -147,9 +163,14 @@ export class AgentStoreProjection {
     const removeKey = withoutAgent(agentId);
     store.setInitializingAgents(this.serverId, removeKey);
     store.setPendingPermissions(this.serverId, (current) => {
-      const next = new Map(current);
-      for (const [key, pending] of next) if (pending.agentId === agentId) next.delete(key);
-      return next.size === current.size ? current : next;
+      let next: Map<string, PendingPermissionEntry> | undefined;
+      for (const [key, pending] of current) {
+        if (pending.agentId === agentId) {
+          next ??= new Map(current);
+          next.delete(key);
+        }
+      }
+      return next ?? current;
     });
     useSessionStore.setState((state) => {
       if (!state.agentLastActivity.has(agentId)) return state;

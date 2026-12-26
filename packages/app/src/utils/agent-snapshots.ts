@@ -50,6 +50,20 @@ function projectActiveTurn(
   };
 }
 
+const serializedPermissionPayloadCache = new WeakMap<object, string>();
+
+function serializePermissionFallbackPayload(request: AgentPermissionRequest): string {
+  const payload = request.input ?? request.metadata;
+  if (typeof payload === "object" && payload !== null) {
+    const cached = serializedPermissionPayloadCache.get(payload);
+    if (cached !== undefined) return cached;
+    const serialized = JSON.stringify(payload);
+    serializedPermissionPayloadCache.set(payload, serialized);
+    return serialized;
+  }
+  return payload == null ? "{}" : JSON.stringify(payload);
+}
+
 export function derivePendingPermissionKey(
   agentId: string,
   request: AgentPermissionRequest,
@@ -59,7 +73,7 @@ export function derivePendingPermissionKey(
     (typeof request.metadata?.id === "string" ? request.metadata.id : undefined) ||
     request.name ||
     request.title ||
-    `${request.kind}:${JSON.stringify(request.input ?? request.metadata ?? {})}`;
+    `${request.kind}:${serializePermissionFallbackPayload(request)}`;
 
   return `${agentId}:${fallbackId}`;
 }

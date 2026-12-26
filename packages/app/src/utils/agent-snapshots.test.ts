@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { isControlActive, readSelectOption } from "@/agent-controls/option-controls";
-import { normalizeAgentSnapshot, projectAgentSnapshot } from "./agent-snapshots";
+import {
+  derivePendingPermissionKey,
+  normalizeAgentSnapshot,
+  projectAgentSnapshot,
+} from "./agent-snapshots";
 
 function createSnapshot(
   input: Partial<Omit<AgentSnapshotPayload, "labels">> & {
@@ -153,5 +157,95 @@ describe("normalizeAgentSnapshot", () => {
     expect(missing.parentAgentId).toBeNull();
     expect(empty.parentAgentId).toBeNull();
     expect(nonString.parentAgentId).toBeNull();
+  });
+});
+
+describe("derivePendingPermissionKey", () => {
+  it("uses exact fallback output for object, nullish, and primitive payloads", () => {
+    const input = { command: "ls -la", nested: { ok: true } };
+    const objectRequest = {
+      id: "",
+      provider: "codex",
+      name: "",
+      kind: "tool",
+      input,
+    } as Parameters<typeof derivePendingPermissionKey>[1];
+    expect(derivePendingPermissionKey("agent-1", objectRequest)).toBe(
+      `agent-1:tool:${JSON.stringify(input)}`,
+    );
+    expect(derivePendingPermissionKey("agent-1", objectRequest)).toBe(
+      `agent-1:tool:${JSON.stringify(input)}`,
+    );
+
+    const nullishRequest = {
+      id: "",
+      provider: "codex",
+      name: "",
+      kind: "tool",
+      input: undefined,
+      metadata: undefined,
+    } as Parameters<typeof derivePendingPermissionKey>[1];
+    expect(derivePendingPermissionKey("agent-1", nullishRequest)).toBe("agent-1:tool:{}");
+
+    const nullInputRequest = {
+      id: "",
+      provider: "codex",
+      name: "",
+      kind: "tool",
+      input: null,
+      metadata: { reason: "check" },
+    } as unknown as Parameters<typeof derivePendingPermissionKey>[1];
+    expect(derivePendingPermissionKey("agent-1", nullInputRequest)).toBe(
+      `agent-1:tool:${JSON.stringify({ reason: "check" })}`,
+    );
+
+    const primitiveRequest = {
+      id: "",
+      provider: "codex",
+      name: "",
+      kind: "tool",
+      input: "raw-value",
+    } as unknown as Parameters<typeof derivePendingPermissionKey>[1];
+    expect(derivePendingPermissionKey("agent-1", primitiveRequest)).toBe(
+      'agent-1:tool:"raw-value"',
+    );
+  });
+
+  it("prefers id, metadata.id, name, and title before serializing payload", () => {
+    expect(
+      derivePendingPermissionKey("a", {
+        id: "req-1",
+        provider: "codex",
+        kind: "tool",
+        metadata: { id: "meta-1" },
+        name: "n",
+        title: "t",
+      } as Parameters<typeof derivePendingPermissionKey>[1]),
+    ).toBe("a:req-1");
+    expect(
+      derivePendingPermissionKey("a", {
+        id: "",
+        provider: "codex",
+        kind: "tool",
+        metadata: { id: "meta-1" },
+        name: "n",
+        title: "t",
+      } as Parameters<typeof derivePendingPermissionKey>[1]),
+    ).toBe("a:meta-1");
+    expect(
+      derivePendingPermissionKey("a", {
+        id: "",
+        kind: "tool",
+        name: "n",
+        title: "t",
+      } as Parameters<typeof derivePendingPermissionKey>[1]),
+    ).toBe("a:n");
+    expect(
+      derivePendingPermissionKey("a", {
+        id: "",
+        kind: "tool",
+        title: "t",
+      } as Parameters<typeof derivePendingPermissionKey>[1]),
+    ).toBe("a:t");
   });
 });

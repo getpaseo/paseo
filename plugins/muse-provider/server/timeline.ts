@@ -9,8 +9,94 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { patchSchema, toolArgsSchema, deltaSchema, type WireItem } from "./wire.js";
 
+type Patch = z.infer<typeof patchSchema>;
+type ToolArgs = z.infer<typeof toolArgsSchema>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNum(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isOptionalStr(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function parsePatch(value: unknown): Patch {
+  if (!isPlainRecord(value) || !Array.isArray(value.files)) {
+    throw new MuseError("invalidPatch", "Invalid Muse edit patch payload");
+  }
+  const files: Patch["files"] = [];
+  for (let i = 0; i < value.files.length; i += 1) {
+    const file = value.files[i];
+    if (!isPlainRecord(file) || typeof file.path !== "string" || !Array.isArray(file.hunks)) {
+      throw new MuseError("invalidPatch", "Invalid Muse edit patch payload");
+    }
+    const hunks: Patch["files"][number]["hunks"] = [];
+    for (let j = 0; j < file.hunks.length; j += 1) {
+      const hunk = file.hunks[j];
+      if (
+        !isPlainRecord(hunk) ||
+        !isFiniteNum(hunk.oldStart) ||
+        !isFiniteNum(hunk.oldLines) ||
+        !isFiniteNum(hunk.newStart) ||
+        !isFiniteNum(hunk.newLines) ||
+        !Array.isArray(hunk.lines)
+      ) {
+        throw new MuseError("invalidPatch", "Invalid Muse edit patch payload");
+      }
+      for (let k = 0; k < hunk.lines.length; k += 1) {
+        if (typeof hunk.lines[k] !== "string") {
+          throw new MuseError("invalidPatch", "Invalid Muse edit patch payload");
+        }
+      }
+      hunks.push({
+        oldStart: hunk.oldStart,
+        oldLines: hunk.oldLines,
+        newStart: hunk.newStart,
+        newLines: hunk.newLines,
+        lines: hunk.lines as string[],
+      });
+    }
+    files.push({ path: file.path, hunks });
+  }
+  return { files };
+}
+
+function parseToolArgs(value: unknown): ToolArgs | null {
+  if (
+    !isPlainRecord(value) ||
+    !isOptionalStr(value.objective) ||
+    !isOptionalStr(value.role) ||
+    !isOptionalStr(value.command) ||
+    !isOptionalStr(value.path) ||
+    !isOptionalStr(value.find) ||
+    !isOptionalStr(value.replace) ||
+    !isOptionalStr(value.content) ||
+    !isOptionalStr(value.query) ||
+    !isOptionalStr(value.pattern) ||
+    !isOptionalStr(value.url)
+  ) {
+    return null;
+  }
+  return {
+    objective: value.objective,
+    role: value.role,
+    command: value.command ?? "",
+    path: value.path ?? "",
+    find: value.find,
+    replace: value.replace,
+    content: value.content,
+    query: value.query ?? "",
+    pattern: value.pattern ?? "",
+    url: value.url ?? "",
+  };
+}
+
 export function unifiedDiff(content: string): string {
-  const patch = patchSchema.parse(JSON.parse(content));
+  const patch = parsePatch(JSON.parse(content));
   return patch.files
     .map((file) => {
       const hunks = file.hunks.map(
@@ -23,9 +109,8 @@ export function unifiedDiff(content: string): string {
 }
 
 function toolDetail(item: WireItem, patch?: string): ProviderToolCallDetail {
-  const parsed = toolArgsSchema.safeParse(parseArguments(item.args));
-  if (!parsed.success) return { type: "unknown", input: item.args, output: item.visibleOutput };
-  const args = parsed.data;
+  const args = parseToolArgs(parseArguments(item.args));
+  if (!args) return { type: "unknown", input: item.args, output: item.visibleOutput };
   switch (item.tool) {
     case "workflow":
     case "subagent_spawn":

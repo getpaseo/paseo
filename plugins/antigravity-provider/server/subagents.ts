@@ -50,6 +50,7 @@ import {
 export { resolveAntigravityAppDataDir } from "./subagent-transcript.js";
 
 const POLL_INTERVAL_MS = 250;
+const POLL_READ_CONCURRENCY = 16;
 const UNMATCHED_INVOKE_GRACE_MS = 10_000;
 const MAX_CHILD_EMITTED_BYTES = 2 * 1024 * 1024;
 const MAX_CHILD_ITEMS = 200;
@@ -197,6 +198,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private lane: Promise<void> = Promise.resolve();
   private pollQueued = false;
+  private prefetchedLines: Map<string, string[]> | null = null;
 
   constructor(
     private readonly context: AcpSessionObserverContext,
@@ -547,16 +549,46 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       this.rootOwner,
       ...[...this.children.values()].filter(isOpenChild),
     ];
-    for (const owner of owners) {
+    if (owners.length === 0) return false;
+
+    const prefetched = new Map<string, string[]>();
+    for (let start = 0; start < owners.length; start += POLL_READ_CONCURRENCY) {
       if (this.closed) return progressed;
-      // The snapshot is stale once an earlier owner's lines killed this one.
-      if (!this.isOpenOwner(owner.id)) continue;
-      const lines = await owner.reader.readNewLines();
-      if (lines.length === 0) continue;
-      progressed = true;
-      await this.processLines(owner, lines);
+      const end = Math.min(start + POLL_READ_CONCURRENCY, owners.length);
+      const batch = owners.slice(start, end);
+      const batchLines = await Promise.all(
+        batch.map((owner) => (this.isOpenOwner(owner.id) ? owner.reader.readNewLines() : [])),
+      );
+      for (let i = 0; i < batch.length; i += 1) {
+        prefetched.set(batch[i]!.id, batchLines[i]!);
+      }
     }
-    return progressed;
+
+    this.prefetchedLines = prefetched;
+    try {
+      for (const owner of owners) {
+        if (this.closed) return progressed;
+        // The snapshot is stale once an earlier owner's lines killed this one.
+        if (!this.isOpenOwner(owner.id)) continue;
+        const lines = prefetched.get(owner.id);
+        prefetched.delete(owner.id);
+        if (!lines || lines.length === 0) continue;
+        progressed = true;
+        await this.processLines(owner, lines);
+      }
+      return progressed;
+    } finally {
+      this.prefetchedLines = null;
+    }
+  }
+
+  private async readOwnerLines(owner: TranscriptOwnerState): Promise<string[]> {
+    const prefetched = this.prefetchedLines?.get(owner.id);
+    if (prefetched !== undefined) {
+      this.prefetchedLines!.delete(owner.id);
+      if (prefetched.length > 0) return prefetched;
+    }
+    return owner.reader.readNewLines();
   }
 
   private async processLines(owner: TranscriptOwnerState, lines: string[]): Promise<void> {
@@ -1013,7 +1045,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private async drainChildLines(child: ChildState, idleTimestamp: number | null): Promise<boolean> {
     if (!isOpenChild(child) || this.closed) return false;
     let crossed = false;
-    let lines = await child.reader.readNewLines();
+    let lines = await this.readOwnerLines(child);
     while (lines.length > 0 && !this.closed && isOpenChild(child)) {
       for (const line of lines) {
         if (this.closed || !isOpenChild(child)) break;
@@ -1317,13 +1349,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const seen = child.emittedItemIds.has(item.id);
     if (!seen && child.emittedItemIds.size >= MAX_CHILD_ITEMS) return false;
     let outgoing = item;
-    if (child.emittedBytes + JSON.stringify(item).length > MAX_CHILD_EMITTED_BYTES) {
+    let outgoingBytes = JSON.stringify(item).length;
+    if (child.emittedBytes + outgoingBytes > MAX_CHILD_EMITTED_BYTES) {
       // A call already on screen still needs its terminal status when its payload is over budget.
       if (item.type !== "tool_call" || !seen || item.status === "running") return false;
       outgoing = omitToolCallPayload(item);
+      outgoingBytes = JSON.stringify(outgoing).length;
     }
     child.emittedItemIds.add(item.id);
-    child.emittedBytes += JSON.stringify(outgoing).length;
+    child.emittedBytes += outgoingBytes;
     this.emitEvent(
       {
         type: "timeline.item",
