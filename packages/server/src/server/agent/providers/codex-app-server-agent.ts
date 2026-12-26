@@ -4212,7 +4212,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  async connect(): Promise<void> {
+  async connect(preserveNativeArchive = false): Promise<void> {
     // A replacement process must not inherit the previous process's queued events.
     if (this.connectionState === "disconnected") await this.pendingNotifications;
     if (this.closed) {
@@ -4227,7 +4227,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
 
-    const connectionPromise = this.establishConnection();
+    const connectionPromise = this.establishConnection(preserveNativeArchive);
     this.connectionPromise = connectionPromise;
     try {
       await connectionPromise;
@@ -4241,7 +4241,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async establishConnection(): Promise<void> {
+  private async establishConnection(preserveNativeArchive: boolean): Promise<void> {
     if (this.initialResumePurpose === "history") {
       this.stagedHistory = await this.readArchivedHistory();
       this.connectionState = "history-ready";
@@ -4313,7 +4313,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       await this.loadSkills();
 
       if (this.currentThreadId) {
-        await this.ensureThreadLoaded();
+        await this.ensureThreadLoaded(preserveNativeArchive);
         await this.applyDefaultModelAndThinking();
         if (this.readImportedSettings) {
           this.normalizeSpeed();
@@ -4849,7 +4849,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async ensureThreadLoaded(): Promise<void> {
+  private async ensureThreadLoaded(preserveNativeArchive = false): Promise<void> {
     if (!this.client || !this.currentThreadId) return;
     // Paseo reads history only when it replays it; the resume response needs no turns.
     const params: Record<string, unknown> = {
@@ -4897,6 +4897,11 @@ export class CodexAppServerAgentSession implements AgentSession {
       const threadId = this.currentThreadId;
       const message = error instanceof Error ? error.message : String(error);
       if (isArchivedCodexThreadResumeError(error, threadId)) {
+        if (preserveNativeArchive) {
+          throw new Error("This Codex thread is archived. Restore it in Codex before importing.", {
+            cause: error,
+          });
+        }
         try {
           await this.client.request("thread/unarchive", { threadId });
         } catch (unarchiveError) {
@@ -9317,7 +9322,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       options?.purpose ?? "interactive",
       { readImportedSettings },
     );
-    await session.connect();
+    await session.connect(options?.preserveNativeArchive);
     return session;
   }
 

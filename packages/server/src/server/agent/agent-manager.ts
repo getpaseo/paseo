@@ -371,7 +371,14 @@ async function assertUsableWorkingDirectory(cwd: string): Promise<void> {
   }
 }
 
+interface ImportRecovery {
+  validate: () => Promise<void>;
+  history?: ProviderHistory;
+  startup: { pending: SessionEvent[] | null; discarded?: boolean };
+}
+
 interface ResumeAgentOptions {
+  recovery?: ImportRecovery;
   createdAt?: Date;
   updatedAt?: Date;
   lastUserMessageAt?: Date | null;
@@ -3150,11 +3157,112 @@ export class AgentManager {
       : { persistSession: options.persistSession };
   }
 
+  /** Resume under the existing lifecycle lock. No native archive/unarchive or new agent. */
+  recoverOrphanForImport(
+    original: StoredAgentRecord,
+    workspaceId: string,
+    validate: () => Promise<void>,
+  ): Promise<{ snapshot: ManagedAgent; timelineSize: number }> {
+    const id = original.id;
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(id, async () => {
+        const registry = this.requireRegistry();
+        const check = async () => {
+          if (!isDeepStrictEqual(await registry.get(id), original)) {
+            throw new Error("Agent changed during recovery");
+          }
+          await validate();
+        };
+        if (this.agents.has(id)) throw new Error("Agent already loaded");
+        await check();
+        const handle = toAgentPersistenceHandle(
+          this.getRegisteredProviderIds(),
+          original.persistence,
+        );
+        const head = await this.timeline.describe({ agentId: id });
+        if (!handle || !head) throw new Error("Missing recovery history");
+        if (head.rewind || head.providerSwitch) throw new Error("Unfinished timeline operation");
+        const recovery: ImportRecovery = { validate: check, startup: { pending: [] } };
+        let snapshot: ManagedAgent;
+        let timelineSize = head.size;
+        try {
+          snapshot = await this.resumeStoredRecordUnlocked({ ...original, workspaceId }, handle, {
+            purpose: "interactive",
+            recovery,
+          });
+          const agent = this.requireSessionAgent(id);
+          this.assertAgentRegistrationActive(agent);
+          if (!recovery.history) throw new Error("Missing recovery history");
+          // Last fallible step. Never roll the workspace back after an atomic append.
+          const result = await this.timeline.reconcileProviderHistory(
+            { agentId: id },
+            recovery.history.entries,
+          );
+          if (result.kind === "rewind_open" || result.kind === "provider_switch_open") {
+            throw new Error("Cannot recover during an unfinished timeline operation");
+          }
+          if (result.kind === "diverged") {
+            this.logger.warn(
+              { agentId: id, reason: result.reason },
+              "agent.provider_history.diverged",
+            );
+          } else if (recovery.history.sessionMetrics !== undefined) {
+            agent.sessionMetrics = recovery.history.sessionMetrics;
+          }
+          if (result.kind === "appended") {
+            timelineSize += result.commits.length;
+            const children = recovery.history.subagents;
+            if (children.length) {
+              await this.applyProviderSubagentHistory(id, children, {
+                dispatch: true,
+              }).catch((err) => {
+                this.logger.error(
+                  { err, agentId: id },
+                  "Failed to restore provider children after timeline commit",
+                );
+              });
+            }
+          }
+        } catch (error) {
+          recovery.startup.discarded = true;
+          recovery.startup.pending = null;
+          const live = this.agents.get(id);
+          if (live) {
+            // A failed close retains the native writer. Keep it attached to the original workspace.
+            live.workspaceId = original.workspaceId;
+            try {
+              await this.shutdownAgentRuntimeUnlocked(id);
+            } finally {
+              // If close failed, the retained writer must still deliver future events.
+              if (this.agents.get(id) === live) recovery.startup.discarded = false;
+              const current = await registry.get(id);
+              if (current?.workspaceId === workspaceId) await registry.upsert(original);
+            }
+          }
+          throw error;
+        }
+        // Codex can replay cached events synchronously from subscribe. Release them only
+        // after reconciliation succeeds, so failed imports cannot leave startup rows behind.
+        const startup = recovery.startup.pending ?? [];
+        recovery.startup.pending = null;
+        for (const { event, delivery } of startup) this.enqueueSessionEvent(id, event, delivery);
+        await this.drainSessionEvents(id).catch((err) => {
+          this.logger.error({ err, agentId: id }, "Failed to drain recovered session events");
+        });
+        timelineSize =
+          (await this.timeline.describe({ agentId: id }).catch(() => null))?.size ?? timelineSize;
+        this.emitState(this.requireSessionAgent(id), { persist: "changes" });
+        return { snapshot: this.getAgent(id) ?? snapshot, timelineSize };
+      }),
+    );
+  }
+
   private resumeStoredRecordUnlocked(
     record: StoredAgentRecord,
     handle: AgentPersistenceHandle,
     options?: {
       purpose?: AgentResumePurpose;
+      recovery?: ImportRecovery;
       caller?: DaemonCaller;
     },
   ): Promise<ManagedAgent> {
@@ -3165,6 +3273,7 @@ export class AgentManager {
       record.id,
       {
         ...toResumeOptionsFromStored(record),
+        recovery: options?.recovery,
         ...(options?.caller ? { caller: options.caller } : {}),
       },
       {
@@ -3290,6 +3399,7 @@ export class AgentManager {
     const requestedPurpose = resumeOptions?.purpose;
     const purpose = await resolveResumePurpose(record, requestedPurpose, mergedConfig.cwd);
     const currentResumeOptions: AgentResumeSessionOptions = {
+      ...(options?.recovery ? { preserveNativeArchive: true } : {}),
       purpose,
       ...(authoritativeConfig ? { authoritativeConfig: true } : {}),
     };
@@ -3336,6 +3446,18 @@ export class AgentManager {
       currentResumeOptions,
     );
     if (purpose === "history") this.historySessions.add(session);
+    if (options?.recovery) {
+      const actual = session.describePersistence();
+      if (
+        !actual ||
+        actual.provider !== handle.provider ||
+        actual.sessionId !== handle.sessionId ||
+        (actual.nativeHandle && actual.nativeHandle !== (handle.nativeHandle ?? handle.sessionId))
+      ) {
+        await this.closeUnregisteredSession(session);
+        throw new Error("Provider resumed a different session");
+      }
+    }
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
@@ -3364,7 +3486,7 @@ export class AgentManager {
       publishWhenReady: requestedPurpose === "history",
     });
     this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
-    return await this.settleStoredRewind(registered);
+    return options?.recovery ? registered : await this.settleStoredRewind(registered);
   }
 
   importProviderSession(input: ImportAgentSessionInput): Promise<ManagedAgent> {
@@ -4280,6 +4402,12 @@ export class AgentManager {
   /** Whether the timeline holds the agent's history, so reads need no provider session. */
   async hasStoredHistory(agentId: string): Promise<boolean> {
     return (await this.timeline.describe({ agentId })) !== null;
+  }
+
+  /** An empty timeline is valid, but an unfinished history mutation needs reconciliation. */
+  async hasRecoverableImportHistory(agentId: string): Promise<boolean> {
+    const head = await this.timeline.describe({ agentId });
+    return head !== null && !head.rewind && !head.providerSwitch;
   }
 
   /** Validates a reload's launch before it closes the running session. */
@@ -8009,6 +8137,7 @@ export class AgentManager {
       restoring?: boolean;
       initialTitle?: string | null;
       previousSessions?: AgentPersistenceHandle[];
+      recovery?: ImportRecovery;
       publishWhenReady?: boolean;
       workspaceId?: string;
       owner?: AgentOwner;
@@ -8063,8 +8192,13 @@ export class AgentManager {
             : options,
       });
 
+      // Finish the fallible provider read before exposing the recovered agent. The lifecycle
+      // lane is already held, so use the timeline reconciler directly, without re-entering it.
+      if (options.recovery)
+        options.recovery.history = await this.readProviderHistory(session.streamHistory());
       // Archive enumerates live agents before marking the workspace archived.
       // Check after history replay, immediately before the agent becomes visible.
+      if (options.recovery) await options.recovery.validate();
       if (options.providerImport) {
         await options.providerImport.assertWorkspaceActive();
       }
@@ -8079,12 +8213,15 @@ export class AgentManager {
       await this.applyInitialRegisterTimeline(managed, session, timelineInit);
       await this.refreshRuntimeInfo(managed, { emit: false });
       this.assertAgentRegistrationActive(managed);
-      await this.persistSnapshot(
-        managed,
-        buildInitialRegisterPersistOptions(initialPersistedTitle, options?.previousSessions),
-      );
+      // A recovery must not publish an intermediate placement while provider calls can still fail.
+      if (!options.recovery) {
+        await this.persistSnapshot(
+          managed,
+          buildInitialRegisterPersistOptions(initialPersistedTitle, options?.previousSessions),
+        );
+      }
       this.assertAgentRegistrationActive(managed);
-      if (!options?.publishWhenReady) {
+      if (!options.recovery && !options?.publishWhenReady) {
         this.emitState(managed, { persist: "changes" });
       }
 
@@ -8098,13 +8235,16 @@ export class AgentManager {
       if (!options?.restoring) {
         this.touchUpdatedAt(managed);
       }
+      if (options.recovery) await options.recovery.validate();
       await this.persistSnapshot(managed);
       this.assertAgentRegistrationActive(managed);
-      this.emitState(managed, { persist: "changes" });
-      this.subscribeToSession(managed);
+      if (!options.recovery) this.emitState(managed, { persist: "changes" });
+      this.subscribeToSession(managed, options.recovery?.startup);
       for (const request of heldRequests) {
         const { provider } = request;
-        this.enqueueSessionEvent(managed.id, { type: "permission_requested", provider, request });
+        const event = { type: "permission_requested" as const, provider, request };
+        if (options.recovery?.startup.pending) options.recovery.startup.pending.push({ event });
+        else this.enqueueSessionEvent(managed.id, event);
       }
       await this.drainSessionEvents(managed.id);
       this.assertAgentRegistrationActive(managed);
@@ -8470,13 +8610,17 @@ export class AgentManager {
       );
     }
   }
-  private subscribeToSession(agent: ActiveManagedAgent): void {
+  private subscribeToSession(agent: ActiveManagedAgent, startup?: ImportRecovery["startup"]): void {
     if (agent.unsubscribeSession) {
       return;
     }
     const agentId = agent.id;
     const unsubscribe = agent.session.subscribe(
-      (event, delivery) => this.enqueueSessionEvent(agentId, event, delivery),
+      (event, delivery) => {
+        if (startup?.discarded) return;
+        if (startup?.pending) startup.pending.push({ event, delivery });
+        else this.enqueueSessionEvent(agentId, event, delivery);
+      },
       { timelineOwner: true },
     );
     agent.unsubscribeSession = unsubscribe;
