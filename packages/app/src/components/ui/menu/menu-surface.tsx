@@ -42,6 +42,7 @@ import {
   getBottomSheetVisibleContentHeight,
   IsolatedBottomSheetModal,
   useIsolatedBottomSheetVisibility,
+  useSheetPresence,
   type ContextBridge,
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import {
@@ -164,21 +165,8 @@ export interface MenuSurfaceProps {
  */
 export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   const { presentation, open, setOpen, path, prunePages } = useMenuContext("MenuSurface");
-  const isSheet = presentation === "sheet";
-  const [sheetMounted, setSheetMounted] = useState(isSheet && open);
-  // Keep listening through dismissal. A closed sheet has no portal to remove.
-  const active = useRetainedPanelActive({ subscribe: !isSheet || open || sheetMounted });
-
-  if (active && isSheet && open && !sheetMounted) {
-    setSheetMounted(true);
-  }
-  if ((!active || !isSheet) && sheetMounted) {
-    setSheetMounted(false);
-  }
-
-  const handleSheetDismissed = useCallback(() => {
-    setSheetMounted(false);
-  }, []);
+  // A closed menu has nothing to take down, so it doesn't follow its panel.
+  const active = useRetainedPanelActive({ subscribe: open });
 
   // An open page whose definition went away (its row was removed) falls back to its parent, so
   // neither a render nor a later Back walks a path to a page that no longer exists.
@@ -193,15 +181,17 @@ export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   useEffect(() => {
     if (!active && open) setOpen(false);
   }, [active, open, setOpen]);
+  // A sheet outlives `open` until it has dismissed; a popover has nothing to finish.
+  if (presentation === "sheet") return <MenuSheetPresence {...props} />;
   // Portals escape the hidden panel. Remove the surface in its inactive commit,
   // before freezing can suspend an async menu action's closing update.
-  if (!active) return null;
-  if (isSheet) {
-    return sheetMounted || open ? (
-      <MenuSheetSurface {...props} onDismiss={handleSheetDismissed} />
-    ) : null;
-  }
-  return <MenuPopoverSurface {...props} />;
+  return open && active ? <MenuPopoverSurface {...props} /> : null;
+}
+
+function MenuSheetPresence(props: MenuSurfaceProps): ReactElement | null {
+  const { open } = useMenuContext("MenuSurface");
+  const { mounted, release } = useSheetPresence(open);
+  return mounted ? <MenuSheetSurface {...props} onDismissed={release} /> : null;
 }
 
 function useSubAnchors(): {
@@ -211,7 +201,7 @@ function useSubAnchors(): {
   const anchors = useRef(new Map<string, React.RefObject<View | null>>());
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { open, openSub, closeSub } = useMenuContext("MenuSurface");
+  const { openSub, closeSub } = useMenuContext("MenuSurface");
 
   const clearTimers = useCallback(() => {
     if (openTimer.current) clearTimeout(openTimer.current);
@@ -220,12 +210,9 @@ function useSubAnchors(): {
     closeTimer.current = null;
   }, []);
 
+  // A popover leaves the tree when its menu closes. A hover timer left pending would open its page
+  // on the closed menu, and the next open would draw that flyout before its row exists to anchor it.
   useEffect(() => clearTimers, [clearTimers]);
-  // A hover timer still pending when the menu closes would open its page on the closed menu, and
-  // the next open would draw that flyout before its row exists to anchor it.
-  useEffect(() => {
-    if (!open) clearTimers();
-  }, [open, clearTimers]);
 
   const registerSubAnchor = useCallback((id: string, ref: React.RefObject<View | null>) => {
     anchors.current.set(id, ref);
@@ -434,8 +421,8 @@ function MenuSheetSurface({
   scrollable,
   testID,
   keyboardFocusScope,
-  onDismiss,
-}: MenuSurfaceProps & { onDismiss: () => void }): ReactElement | null {
+  onDismissed,
+}: MenuSurfaceProps & { onDismissed: () => void }): ReactElement | null {
   const { height: windowHeight } = useWindowDimensions();
   const menu = useMenuContext("MenuSurface");
   const { value: surfaceValue } = useSubAnchors();
@@ -451,11 +438,8 @@ function MenuSheetSurface({
     onClose: handleClose,
     // Android Back steps back through the pages before it closes the sheet.
     onBack: menu.goBack,
+    onDismissed,
   });
-  const handleDismiss = useCallback(() => {
-    handleSheetDismiss();
-    onDismiss();
-  }, [handleSheetDismiss, onDismiss]);
 
   const openPageId = currentPageId(menu.path);
   const openPage = openPageId ? pages.find((page) => page.id === openPageId) : null;
@@ -536,7 +520,7 @@ function MenuSheetSurface({
       enableContentPanningGesture={!fillPage}
       maxDynamicContentSize={maxDynamicContentSize}
       onChange={handleSheetChange}
-      onDismiss={handleDismiss}
+      onDismiss={handleSheetDismiss}
       backdropOpacity={0.45}
       enablePanDownToClose
       // `interactive` rather than `extend`, which is what every other sheet in the app uses.
