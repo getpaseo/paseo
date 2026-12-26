@@ -122,21 +122,6 @@ export async function expectHostAgentProfiles(expected: AgentProfile[]): Promise
   }
 }
 
-export async function expectHostAgentProfileNames(expected: string[]): Promise<void> {
-  const client = await connectAgentProfilesClient();
-  try {
-    await expect
-      .poll(
-        async () =>
-          ((await client.getDaemonConfig()).config.agentProfiles ?? []).map((entry) => entry.name),
-        { timeout: 30_000 },
-      )
-      .toEqual(expected);
-  } finally {
-    await client.close().catch(() => undefined);
-  }
-}
-
 export interface SeededProviderModel {
   id: string;
   label: string;
@@ -185,10 +170,8 @@ export async function seedModelProvider(input: {
 
 // ─── Settings: navigation ──────────────────────────────────────────────────
 
-/** Reach agent profiles through the same visible Settings path a person uses. */
-export async function openAgentProfileSettings(page: Page): Promise<void> {
+async function navigateToAgentProfileSettings(page: Page): Promise<void> {
   const serverId = getServerId();
-  await gotoAppShell(page);
   await openSettings(page);
   await openSettingsHost(page, serverId);
   await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
@@ -196,6 +179,23 @@ export async function openAgentProfileSettings(page: Page): Promise<void> {
   await expect(agentProfileList(page).getByTestId("agent-profiles-card")).toBeVisible({
     timeout: 30_000,
   });
+}
+
+/** Reach agent profiles through the same visible Settings path a person uses. */
+export async function openAgentProfileSettings(page: Page): Promise<void> {
+  await gotoAppShell(page);
+  await navigateToAgentProfileSettings(page);
+}
+
+/** Reach agent profiles from an already-open workspace without reloading the app shell. */
+export async function openAgentProfileSettingsFromWorkspace(page: Page): Promise<void> {
+  await navigateToAgentProfileSettings(page);
+}
+
+/** Leave Settings using the sidebar's back-to-workspace button. */
+export async function leaveSettingsForWorkspace(page: Page): Promise<void> {
+  await page.getByTestId("settings-back-to-workspace").filter({ visible: true }).click();
+  await expect(page).not.toHaveURL(/\/settings(\/|$)/, { timeout: 15_000 });
 }
 
 /** Reach agent profiles on a compact viewport so Open project -> Settings -> Agent profiles are pushed. */

@@ -14,6 +14,7 @@ import {
   backToWorkspaceWithConfirm,
   browserBackWithConfirm,
   browserHistoryJumpWithConfirm,
+  closeModelPicker,
   createAgentProfile,
   createAgentProfileFromEmptyState,
   duplicateAgentProfileFromRow,
@@ -30,22 +31,25 @@ import {
   expectAgentProfileOrder,
   expectAgentProfilePageAlone,
   expectAgentProfileTagsGone,
-  expectHostAgentProfileNames,
   expectHostAgentProfiles,
   expectNoAgentProfiles,
   expectOpenAgentProfileError,
   expectPageWritesLocked,
   expectPageWritesOpen,
+  expectPickerProfile,
   expectRemoveToAskAbout,
   fillAgentProfileName,
   fillAgentProfileNotes,
   holdHostConfigWrites,
+  leaveSettingsForWorkspace,
   moveAgentProfileUp,
   openAgentProfileEditor,
   openAgentProfileRowWithConfirm,
   openAgentProfileSettings,
+  openAgentProfileSettingsFromWorkspace,
   openCompactAgentProfileSettings,
   openCreateAgentProfileEditor,
+  openModelPicker,
   openNewAgentProfileWithConfirm,
   pressAgentProfileBack,
   pressAgentProfileBackWithConfirm,
@@ -63,7 +67,9 @@ import {
   switchSettingsSectionWithConfirm,
   toggleAgentProfileCustomize,
 } from "../support/helpers/agent-profiles";
+import { expectComposerVisible } from "../support/helpers/composer";
 import { addOfflineHostAndReload } from "../support/helpers/hosts";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 
 const MOCK_PROVIDER_LABEL = "Mock Load Test";
@@ -610,11 +616,17 @@ test.describe("Agent profiles settings", () => {
       model: "five-minute-stream",
     };
     const seed = await seedAgentProfiles([first, second]);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "agent-profiles-split-",
+      title: "Agent profiles split",
+    });
 
     try {
       const gate = await getOrInstallDaemonWebSocketGate(page);
       await page.setViewportSize({ width: 1440, height: 900 });
-      await openAgentProfileSettings(page);
+      await openAgentRoute(page, workspace);
+      await expectComposerVisible(page);
+      await openAgentProfileSettingsFromWorkspace(page);
 
       await test.step("search query persists when opening, switching, and closing a profile", async () => {
         const search = agentProfileSearchInput(page);
@@ -669,17 +681,29 @@ test.describe("Agent profiles settings", () => {
       await test.step("a delayed row Duplicate does not reopen Settings after leaving", async () => {
         const held = holdHostConfigWrites(gate);
         await duplicateAgentProfileFromRow(page, "Deep review");
-        await held.waitForHeldRequest();
+        await held.waitForHeldRequest({ requireRequestId: true });
 
-        await page.getByTestId("settings-back-to-workspace").filter({ visible: true }).click();
-        await expect(page).not.toHaveURL(/\/settings(\/|$)/, { timeout: 15_000 });
+        await leaveSettingsForWorkspace(page);
+        await expectComposerVisible(page);
 
         held.remove();
-        held.release();
-        await expectHostAgentProfileNames(["Deep review", "Deep review (copy)"]);
+        const [requestId] = held.release();
+        expect(requestId).toBeTruthy();
+        await held.waitForResponse(requestId);
+
+        // Opening the workspace's model picker and seeing the saved copy confirms this browser
+        // tab processed the write response (and any follow-up navigation would have run) without
+        // reopening Settings.
+        await openModelPicker(page);
+        await expectPickerProfile(page, {
+          name: "Deep review (copy)",
+          summary: `${MOCK_PROVIDER_LABEL} · Five minute stream`,
+        });
+        await closeModelPicker(page);
         await expect(page).not.toHaveURL(/\/settings(\/|$)/);
       });
     } finally {
+      await workspace.cleanup();
       await seed.restore();
     }
   });
