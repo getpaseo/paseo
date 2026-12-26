@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type {
   CheckoutPrStatusResponse,
   PullRequestTimelineResponse,
@@ -6,6 +7,7 @@ import { type Forge, getForgePresentation } from "@/git/forge";
 import type { PresentableCheck } from "@/git/check-presentation";
 import { parseClientForgeFacts } from "@/git/forges";
 import type { ForgeSpecificStatusFacts } from "@/git/merge-capability";
+import { i18n } from "@/i18n/i18next";
 import { deriveIdentityColorName, identityColor } from "@/styles/identity-colors";
 import { type CheckStatus, mapCheckStatus } from "./check-status";
 import { getNativeFallbackChecks } from "./native-data";
@@ -160,34 +162,34 @@ export function deriveAvatarColor(login: string): string {
   return identityColor(deriveIdentityColorName(login.toLowerCase()));
 }
 
-export function formatAge(createdAtMs: number, nowMs = Date.now()): string {
+export function formatAge(createdAtMs: number, nowMs = Date.now(), t: TFunction = i18n.t): string {
   const elapsedMs = Math.max(0, nowMs - createdAtMs);
   const elapsedSeconds = Math.floor(elapsedMs / 1000);
 
   if (elapsedSeconds < 60) {
-    return "just now";
+    return t("time.prose.justNow");
   }
 
   const elapsedMinutes = Math.floor(elapsedSeconds / 60);
   if (elapsedMinutes < 60) {
-    return `${elapsedMinutes}m ago`;
+    return t("time.prose.minutesAgo", { value: elapsedMinutes });
   }
 
   const elapsedHours = Math.floor(elapsedMinutes / 60);
   if (elapsedHours < 24) {
-    return `${elapsedHours}h ago`;
+    return t("time.prose.hoursAgo", { value: elapsedHours });
   }
 
   const elapsedDays = Math.floor(elapsedHours / 24);
   if (elapsedDays < 30) {
-    return `${elapsedDays}d ago`;
+    return t("time.prose.daysAgo", { value: elapsedDays });
   }
 
   if (elapsedDays < 365) {
-    return `${Math.floor(elapsedDays / 30)}mo ago`;
+    return t("time.prose.monthsAgo", { value: Math.floor(elapsedDays / 30) });
   }
 
-  return `${Math.floor(elapsedDays / 365)}y ago`;
+  return t("time.prose.yearsAgo", { value: Math.floor(elapsedDays / 365) });
 }
 
 function derivePrState(status: NonNullable<CheckoutPrStatus>): PrState {

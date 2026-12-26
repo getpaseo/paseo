@@ -778,6 +778,20 @@ describe("formatAge", () => {
     expect(formatAge(now - 90 * 24 * 60 * 60_000, now)).toBe("3mo ago");
     expect(formatAge(now - 365 * 24 * 60 * 60_000, now)).toBe("1y ago");
   });
+
+  it("writes PR pane age labels in the selected language", async () => {
+    const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+    await i18n.changeLanguage("fr");
+    try {
+      expect(formatAge(now - 20_000, now)).toBe("à l’instant");
+      expect(formatAge(now - 2 * 60 * 60_000, now)).toBe("il y a 2 h");
+      expect(formatAge(now - 3 * 24 * 60 * 60_000, now)).toBe("il y a 3 j");
+      expect(formatAge(now - 90 * 24 * 60 * 60_000, now)).toBe("il y a 3 mois");
+      expect(formatAge(now - 365 * 24 * 60 * 60_000, now)).toBe("il y a 1 an(s)");
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
 });
 
 // Fixed translators do not select a language, so request their resources first.

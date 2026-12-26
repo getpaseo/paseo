@@ -152,6 +152,22 @@ export const ja: TranslationResources = {
       idle: "アイドル",
     },
   },
+  time: {
+    prose: {
+      justNow: "たった今",
+      minutesAgo: "{{value}}分前",
+      hoursAgo: "{{value}}時間前",
+      daysAgo: "{{value}}日前",
+      monthsAgo: "{{value}}か月前",
+      yearsAgo: "{{value}}年前",
+    },
+    compact: {
+      now: "今",
+      minutes: "{{value}}分",
+      hours: "{{value}}時間",
+      days: "{{value}}日",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "サイドバーを切り替え",

@@ -152,6 +152,22 @@ export const ru: TranslationResources = {
       idle: "Ожидание",
     },
   },
+  time: {
+    prose: {
+      justNow: "только что",
+      minutesAgo: "{{value}} мин назад",
+      hoursAgo: "{{value}} ч назад",
+      daysAgo: "{{value}} дн. назад",
+      monthsAgo: "{{value}} мес. назад",
+      yearsAgo: "{{value}} г. назад",
+    },
+    compact: {
+      now: "сейчас",
+      minutes: "{{value}} мин",
+      hours: "{{value}} ч",
+      days: "{{value}} дн",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "Переключить боковую панель",

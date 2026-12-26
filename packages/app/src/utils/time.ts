@@ -1,3 +1,6 @@
+import type { TFunction } from "i18next";
+import { i18n } from "@/i18n/i18next";
+
 /**
  * How often a relative label can change, which is all a caller needs to know to keep it honest.
  * `static` means it never will again.
@@ -28,12 +31,34 @@ const ABSOLUTE_AFTER_MS = 7 * DAY_MS;
  * The resolution comes back with the value so a caller can wake at the rate the label actually
  * changes instead of guessing — see `useTimeAgo`.
  */
+type ElapsedUnit = "minutes" | "hours" | "days";
 type Age =
   | { kind: "now"; resolution: "minute" }
-  | { kind: "elapsed"; value: string; resolution: Exclude<RelativeTimeResolution, "static"> }
+  | {
+      kind: "elapsed";
+      unit: ElapsedUnit;
+      count: number;
+      resolution: Exclude<RelativeTimeResolution, "static">;
+    }
   | { kind: "date"; value: string; resolution: "static" };
 
-function describeAge(date: Date, now: Date): Age {
+const PROSE_KEYS: Record<ElapsedUnit, string> = {
+  minutes: "time.prose.minutesAgo",
+  hours: "time.prose.hoursAgo",
+  days: "time.prose.daysAgo",
+};
+
+const COMPACT_KEYS: Record<ElapsedUnit, string> = {
+  minutes: "time.compact.minutes",
+  hours: "time.compact.hours",
+  days: "time.compact.days",
+};
+
+function formatDate(date: Date, locale: string | undefined): string {
+  return date.toLocaleDateString(locale, { month: "short", day: "numeric" });
+}
+
+function describeAge(date: Date, now: Date, locale: string | undefined): Age {
   const elapsedMs = now.getTime() - date.getTime();
 
   if (elapsedMs < MINUTE_MS) {
@@ -42,29 +67,49 @@ function describeAge(date: Date, now: Date): Age {
   if (elapsedMs < HOUR_MS) {
     return {
       kind: "elapsed",
-      value: `${Math.floor(elapsedMs / MINUTE_MS)}m`,
+      unit: "minutes",
+      count: Math.floor(elapsedMs / MINUTE_MS),
       resolution: "minute",
     };
   }
   if (elapsedMs < DAY_MS) {
-    return { kind: "elapsed", value: `${Math.floor(elapsedMs / HOUR_MS)}h`, resolution: "hour" };
+    return {
+      kind: "elapsed",
+      unit: "hours",
+      count: Math.floor(elapsedMs / HOUR_MS),
+      resolution: "hour",
+    };
   }
   if (elapsedMs < ABSOLUTE_AFTER_MS) {
-    return { kind: "elapsed", value: `${Math.floor(elapsedMs / DAY_MS)}d`, resolution: "day" };
+    return {
+      kind: "elapsed",
+      unit: "days",
+      count: Math.floor(elapsedMs / DAY_MS),
+      resolution: "day",
+    };
   }
 
-  const month = date.toLocaleDateString("en-US", { month: "short" });
-  return { kind: "date", value: `${month} ${date.getDate()}`, resolution: "static" };
+  return { kind: "date", value: formatDate(date, locale), resolution: "static" };
 }
 
 /**
- * A human-friendly relative time, with the resolution it changes at.
+ * A human-friendly relative time, with the resolution it changes at, in the app language.
  * Examples: "just now", "5m ago", "2h ago", "3d ago", "Jan 15".
  */
-export function describeTimeAgo(date: Date, now: Date = new Date()): RelativeTimeLabel {
-  const age = describeAge(date, now);
-  if (age.kind === "now") return { label: "just now", resolution: age.resolution };
-  if (age.kind === "elapsed") return { label: `${age.value} ago`, resolution: age.resolution };
+export function describeTimeAgo(
+  date: Date,
+  now: Date = new Date(),
+  t: TFunction = i18n.t,
+  locale: string | undefined = i18n.resolvedLanguage,
+): RelativeTimeLabel {
+  const age = describeAge(date, now, locale);
+  if (age.kind === "now") return { label: t("time.prose.justNow"), resolution: age.resolution };
+  if (age.kind === "elapsed") {
+    return {
+      label: t(PROSE_KEYS[age.unit], { value: age.count }),
+      resolution: age.resolution,
+    };
+  }
   return { label: age.value, resolution: age.resolution };
 }
 
@@ -77,24 +122,25 @@ export function formatTimeAgo(date: Date, now: Date = new Date()): string {
  * where the column is understood to be a timestamp and "ago" is the only word on the line.
  * Examples: "now", "5m", "2h", "3d", "Jan 15".
  */
-export function describeCompactTimeAgo(date: Date, now: Date = new Date()): RelativeTimeLabel {
-  const age = describeAge(date, now);
-  if (age.kind === "now") return { label: "now", resolution: age.resolution };
+export function describeCompactTimeAgo(
+  date: Date,
+  now: Date = new Date(),
+  t: TFunction = i18n.t,
+  locale: string | undefined = i18n.resolvedLanguage,
+): RelativeTimeLabel {
+  const age = describeAge(date, now, locale);
+  if (age.kind === "now") return { label: t("time.compact.now"), resolution: age.resolution };
+  if (age.kind === "elapsed") {
+    return {
+      label: t(COMPACT_KEYS[age.unit], { value: age.count }),
+      resolution: age.resolution,
+    };
+  }
   return { label: age.value, resolution: age.resolution };
 }
 
 export function formatCompactTimeAgo(date: Date, now: Date = new Date()): string {
   return describeCompactTimeAgo(date, now).label;
-}
-
-/**
- * A compact label put back into a sentence, for a tooltip or a line with room for prose:
- * "now" → "just now", "5m" → "5m ago", "Jan 15" stays a date.
- */
-export function formatCompactTimeAgoAsProse(label: string): string {
-  if (label === "now") return "just now";
-  if (/^\d/.test(label)) return `${label} ago`;
-  return label;
 }
 
 /** Count local calendar dates using equally spaced UTC values for their year, month and day. */

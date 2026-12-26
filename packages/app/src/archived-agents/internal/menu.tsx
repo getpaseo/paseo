@@ -13,7 +13,7 @@ import {
 import { useProviderIcon } from "@/components/provider-icons";
 import { getCommandCenterIcon } from "@/command-center/icon";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { formatCompactTimeAgo } from "@/utils/time";
+import { describeCompactTimeAgo } from "@/utils/time";
 import { ARCHIVED_AGENTS_PREVIEW_LIMIT } from "../limits";
 import type { ArchivedAgent } from "./fetch";
 import { useLatestArchivedAgents } from "./head";
@@ -34,17 +34,18 @@ export function showAllArchivedAgents(): void {
 }
 
 function ArchivedAgentRow({ agent }: { agent: ArchivedAgent }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage;
   const open = useCallback(() => openArchivedAgent(agent), [agent]);
   const Icon = getCommandCenterIcon(useProviderIcon(agent.provider, agent.serverId));
   const leading = useMemo(() => <Icon size={16} />, [Icon]);
   const trailing = useMemo(
     () => (
       <Text style={styles.time} numberOfLines={1}>
-        {formatCompactTimeAgo(agent.archivedAt)}
+        {describeCompactTimeAgo(agent.archivedAt, new Date(), t, language).label}
       </Text>
     ),
-    [agent.archivedAt],
+    [agent.archivedAt, language, t],
   );
   return (
     <DropdownMenuItem

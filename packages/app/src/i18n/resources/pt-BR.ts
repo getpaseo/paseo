@@ -152,6 +152,22 @@ export const ptBR: TranslationResources = {
       idle: "Ocioso",
     },
   },
+  time: {
+    prose: {
+      justNow: "agora mesmo",
+      minutesAgo: "há {{value}} min",
+      hoursAgo: "há {{value}} h",
+      daysAgo: "há {{value}} d",
+      monthsAgo: "há {{value}} mês(es)",
+      yearsAgo: "há {{value}} ano(s)",
+    },
+    compact: {
+      now: "agora",
+      minutes: "{{value}} min",
+      hours: "{{value}} h",
+      days: "{{value}} d",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "Alternar barra lateral",

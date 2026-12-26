@@ -152,6 +152,22 @@ export const es: TranslationResources = {
       idle: "Inactivo",
     },
   },
+  time: {
+    prose: {
+      justNow: "ahora mismo",
+      minutesAgo: "hace {{value}} min",
+      hoursAgo: "hace {{value}} h",
+      daysAgo: "hace {{value}} d",
+      monthsAgo: "hace {{value}} mes(es)",
+      yearsAgo: "hace {{value}} año(s)",
+    },
+    compact: {
+      now: "ahora",
+      minutes: "{{value}} min",
+      hours: "{{value}} h",
+      days: "{{value}} d",
+    },
+  },
   shell: {
     menu: {
       toggleSidebar: "Alternar barra lateral",
