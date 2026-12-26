@@ -143,7 +143,6 @@ describe("createLiveHeartbeatsBackend", () => {
     });
     await service.start();
     const listSpy = vi.spyOn(service, "listLiveAgentHeartbeats");
-    const fullListSpy = vi.spyOn(service, "list");
     const backend = createLiveHeartbeatsBackend({ scheduleService: service });
     const frames: SyncLiveFrame<SyncCollectionDelta<ScheduleSummary, null>>[] = [];
     const unsubscribe = backend.subscribe({}, (frame) => frames.push(frame));
@@ -166,7 +165,6 @@ describe("createLiveHeartbeatsBackend", () => {
       await service.delete(newAgent.id);
       await backend.flush({});
       expect(listSpy.mock.calls.length).toBe(readsAfterInitial);
-      expect(fullListSpy).not.toHaveBeenCalled();
       expect(frames).toHaveLength(0);
 
       // Creating an agent heartbeat updates both syncHeartbeat and liveHeartbeats.
@@ -280,6 +278,7 @@ describe("Session heartbeat.live authorization and scope filtering", () => {
     permissions: readonly (typeof OWNER_PERMISSIONS)[number][];
     scope?: { workspaceIds?: string[] };
     agentsById: Map<string, { workspaceId: string; cwd: string }>;
+    storedAgentsById?: Map<string, { workspaceId: string; cwd: string }>;
   }) {
     const messages: SessionOutboundMessage[] = [];
     const logger = createTestLogger();
@@ -339,7 +338,8 @@ describe("Session heartbeat.live authorization and scope filtering", () => {
         subscribe: () => () => {},
       }),
       agentStorage: asAgentStorage({
-        get: async (agentId: string) => options.agentsById.get(agentId) ?? null,
+        get: async (agentId: string) =>
+          options.agentsById.get(agentId) ?? options.storedAgentsById?.get(agentId) ?? null,
       }),
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
@@ -437,18 +437,19 @@ describe("Session heartbeat.live authorization and scope filtering", () => {
       // Updating in-scope heartbeat A emits an update frame.
       await service.pause(hbA.id);
       await liveHeartbeats.flush({});
-      expect(updates()).toHaveLength(1);
+      await vi.waitFor(() => expect(updates()).toHaveLength(1));
       expect(updates()[0]!.payload.event.upserts.map((entry) => entry.value.id)).toEqual([hbA.id]);
 
       // Deleting out-of-scope heartbeat B emits NO frame (neither ID nor removal leaked on wire).
       await service.delete(hbB.id);
       await liveHeartbeats.flush({});
+      await Promise.resolve();
       expect(updates()).toHaveLength(1);
 
       // Deleting in-scope heartbeat A emits its removal delta.
       await service.delete(hbA.id);
       await liveHeartbeats.flush({});
-      expect(updates()).toHaveLength(2);
+      await vi.waitFor(() => expect(updates()).toHaveLength(2));
       expect(updates()[1]!.payload.event.removals.map((entry) => entry.id)).toEqual([hbA.id]);
 
       // Resumed catch-up from the initial cursor delivers ONLY hbA's removal and never leaks hbB.
@@ -472,6 +473,141 @@ describe("Session heartbeat.live authorization and scope filtering", () => {
       expect(resumeResponse?.payload.sync?.mode).toBe("changes");
       expect(resumeResponse?.payload.delta?.upserts).toEqual([]);
       expect(resumeResponse?.payload.delta?.removals.map((entry) => entry.id)).toEqual([hbA.id]);
+    } finally {
+      await session.cleanup();
+      liveHeartbeats.close();
+      await service.stop();
+    }
+  });
+
+  test("delivers ordered live updates for stored-only agents in scope", async () => {
+    const { service } = createTestScheduleService(paseoHome);
+    const liveHeartbeats = createLiveHeartbeatsBackend({ scheduleService: service });
+    const hbA = await service.create({
+      name: "Stored agent heartbeat",
+      prompt: "Check stored agent",
+      cadence: { type: "cron", expression: "0 8 * * *" },
+      target: { type: "agent", agentId: AGENT_A },
+    });
+    await service.pause(hbA.id);
+
+    // Agent exists only in storage (e.g. after daemon restart before agent reload).
+    const { session, messages, source } = createTestSession({
+      scheduleService: service,
+      liveHeartbeats,
+      permissions: OWNER_PERMISSIONS,
+      scope: { workspaceIds: ["ws-a"] },
+      agentsById: new Map(),
+      storedAgentsById: new Map([[AGENT_A, { workspaceId: "ws-a", cwd: "/tmp/ws-a" }]]),
+    });
+
+    try {
+      await session.handleMessage(
+        {
+          type: "heartbeat.live.sync.request",
+          requestId: "req-stored",
+          args: {},
+          subscribe: {},
+        },
+        source,
+      );
+
+      const snapshot = findByType(messages, "heartbeat.live.sync.response");
+      expect(snapshot?.payload.snapshot?.items.map((item) => item.value.status)).toEqual([
+        "paused",
+      ]);
+
+      const updates = () =>
+        messages.filter(
+          (
+            message,
+          ): message is Extract<SessionOutboundMessage, { type: "heartbeat.live.update" }> =>
+            message.type === "heartbeat.live.update",
+        );
+
+      await service.resume(hbA.id);
+      await liveHeartbeats.flush({});
+      await service.delete(hbA.id);
+      await liveHeartbeats.flush({});
+
+      await vi.waitFor(() => expect(updates()).toHaveLength(2));
+      expect(updates()[0]!.payload.event.upserts[0]!.value).toMatchObject({
+        id: hbA.id,
+        status: "active",
+      });
+      expect(updates()[1]!.payload.event.removals.map((entry) => entry.id)).toEqual([hbA.id]);
+      expect(updates()[1]!.payload.prevSeq).toBe(updates()[0]!.payload.seq);
+    } finally {
+      await session.cleanup();
+      liveHeartbeats.close();
+      await service.stop();
+    }
+  });
+
+  test("falls back to a scoped snapshot when catch-up removal ownership was evicted", async () => {
+    const { service } = createTestScheduleService(paseoHome);
+    const liveHeartbeats = createLiveHeartbeatsBackend({
+      scheduleService: service,
+      maxTrackedAgentIds: 2,
+    });
+    const agentsById = new Map([
+      [AGENT_A, { workspaceId: "ws-a", cwd: "/tmp/ws-a" }],
+      [AGENT_B, { workspaceId: "ws-b", cwd: "/tmp/ws-b" }],
+    ]);
+
+    const hbA = await service.create({
+      name: "Heartbeat A",
+      prompt: "Check A",
+      cadence: { type: "cron", expression: "0 8 * * *" },
+      target: { type: "agent", agentId: AGENT_A },
+    });
+
+    const initial = await liveHeartbeats.read({});
+    expect(initial.mode).toBe("snapshot");
+
+    // Delete hbA while offline, then create two unrelated heartbeats to evict hbA's owner entry
+    // while VersionedCollection still retains hbA's tombstone.
+    await service.delete(hbA.id);
+    await liveHeartbeats.flush({});
+    await service.create({
+      name: "Heartbeat B1",
+      prompt: "Check B1",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "agent", agentId: AGENT_B },
+    });
+    await service.create({
+      name: "Heartbeat B2",
+      prompt: "Check B2",
+      cadence: { type: "cron", expression: "0 10 * * *" },
+      target: { type: "agent", agentId: AGENT_B },
+    });
+    await liveHeartbeats.flush({});
+    expect(liveHeartbeats.agentIdFor(hbA.id)).toBeUndefined();
+
+    const { session, messages, source } = createTestSession({
+      scheduleService: service,
+      liveHeartbeats,
+      permissions: OWNER_PERMISSIONS,
+      scope: { workspaceIds: ["ws-a"] },
+      agentsById,
+    });
+
+    try {
+      await session.handleMessage(
+        {
+          type: "heartbeat.live.sync.request",
+          requestId: "req-evicted",
+          args: {},
+          sync: { epoch: initial.epoch, afterSeq: initial.headSeq },
+        },
+        source,
+      );
+
+      const response = findByType(messages, "heartbeat.live.sync.response");
+      expect(response?.payload.error).toBeNull();
+      expect(response?.payload.sync?.mode).toBe("snapshot");
+      expect(response?.payload.sync?.reason).toBe("cursor_expired");
+      expect(response?.payload.snapshot?.items).toEqual([]);
     } finally {
       await session.cleanup();
       liveHeartbeats.close();

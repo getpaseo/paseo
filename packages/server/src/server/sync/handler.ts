@@ -63,7 +63,7 @@ export interface HandleSyncRequestOptions<TArgs, TSnapshot, TDelta, TLive, TPage
     result: SyncReadResult<TSnapshot, TDelta>,
   ) => SyncReadResult<TSnapshot, TDelta> | Promise<SyncReadResult<TSnapshot, TDelta>>;
   /** Hides a live event from this session; `null` drops it without advancing `prevSeq`. */
-  projectLive?: (event: TLive) => TLive | null;
+  projectLive?: (event: TLive) => TLive | null | Promise<TLive | null>;
 }
 
 /**
@@ -125,20 +125,30 @@ export async function handleSyncRequest<TArgs, TSnapshot, TDelta, TLive, TPage>(
   }
 }
 
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
 function createLiveRelay<TLive>(
   owner: OwnedSubscription,
   updateType: string,
-  projectLive: ((event: TLive) => TLive | null) | undefined,
+  projectLive: ((event: TLive) => TLive | null | Promise<TLive | null>) | undefined,
 ) {
   const buffered: SyncLiveFrame<TLive>[] = [];
   let ready = false;
   let lastEpoch = "";
   let lastSentSeq = 0;
+  let pending = 0;
+  let queue: Promise<void> = Promise.resolve();
 
-  const send = (frame: SyncLiveFrame<TLive>): void => {
+  const emitFrame = (frame: SyncLiveFrame<TLive>, event: TLive | null): void => {
+    if (owner.signal.aborted || event === null) return;
     if (frame.epoch === lastEpoch && frame.seq <= lastSentSeq) return;
-    const event = projectLive ? projectLive(frame.event) : frame.event;
-    if (event === null) return;
     const payload: SyncUpdatePayload<TLive> = {
       epoch: frame.epoch,
       prevSeq: lastSentSeq,
@@ -148,6 +158,54 @@ function createLiveRelay<TLive>(
     owner.emit(outbound(updateType, payload));
     lastEpoch = frame.epoch;
     lastSentSeq = frame.seq;
+  };
+
+  const enqueueAsync = (frame: SyncLiveFrame<TLive>): void => {
+    pending += 1;
+    queue = queue
+      .then(async () => {
+        if (owner.signal.aborted) return;
+        if (frame.epoch === lastEpoch && frame.seq <= lastSentSeq) return;
+        emitFrame(frame, await projectLive!(frame.event));
+        return;
+      })
+      .catch(() => {
+        void owner.release().catch(() => undefined);
+      })
+      .finally(() => {
+        pending -= 1;
+      });
+  };
+
+  const send = (frame: SyncLiveFrame<TLive>): void => {
+    if (owner.signal.aborted) return;
+    if (pending > 0) {
+      enqueueAsync(frame);
+      return;
+    }
+    if (frame.epoch === lastEpoch && frame.seq <= lastSentSeq) return;
+    if (!projectLive) {
+      emitFrame(frame, frame.event);
+      return;
+    }
+    try {
+      const projected = projectLive(frame.event);
+      if (isPromiseLike(projected)) {
+        pending += 1;
+        queue = Promise.all([queue, projected])
+          .then(([, event]) => emitFrame(frame, event))
+          .catch(() => {
+            void owner.release().catch(() => undefined);
+          })
+          .finally(() => {
+            pending -= 1;
+          });
+        return;
+      }
+      emitFrame(frame, projected);
+    } catch {
+      void owner.release().catch(() => undefined);
+    }
   };
 
   return {

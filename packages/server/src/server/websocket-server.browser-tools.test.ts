@@ -18,11 +18,13 @@ import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
-import type { ScheduleService } from "./schedule/service.js";
 import { createStub } from "./test-utils/class-mocks.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
-import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
-import { createTestServerResources } from "./test-utils/session-stubs.js";
+import {
+  asScheduleService,
+  createProviderSnapshotManagerStub,
+  createTestServerResources,
+} from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 
@@ -320,10 +322,7 @@ function createVoiceAssistantWebSocketServer(params: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({
-      listLiveAgentHeartbeats: async () => [],
-      onChange: () => () => {},
-    }),
+    asScheduleService(),
     createStub<CheckoutDiffManager>({
       subscribe: () => {},
       scheduleRefreshForCwd: () => {},

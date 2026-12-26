@@ -6,9 +6,11 @@ import type { AgentStorage } from "./agent/agent-storage.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
-import type { ScheduleService } from "./schedule/service.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
-import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import {
+  asScheduleService,
+  createProviderSnapshotManagerStub,
+} from "./test-utils/session-stubs.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 
@@ -118,10 +120,7 @@ function createSlowRequestHarness(options?: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({
-      listLiveAgentHeartbeats: async () => [],
-      onChange: () => () => {},
-    }),
+    asScheduleService(),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),

@@ -903,4 +903,68 @@ describe("ScheduleStore", () => {
       expect(await scopedStore.get(validId)).toBeNull();
     },
   );
+
+  test("listLiveAgentHeartbeats returns only active and paused agent summaries without run history", async () => {
+    const agentId = "11111111-1111-4111-8111-111111111111";
+    const base = {
+      prompt: "Check health",
+      cadence: { type: "every" as const, everyMs: 60_000 },
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [
+        {
+          id: "run-1",
+          scheduledFor: "2026-01-01T00:00:00.000Z",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          endedAt: "2026-01-01T00:00:05.000Z",
+          status: "succeeded" as const,
+          agentId,
+          output: "ok",
+          error: null,
+        },
+      ],
+    };
+
+    const active = await store.create({
+      ...base,
+      name: "Active heartbeat",
+      target: { type: "agent", agentId },
+      status: "active",
+    });
+    const paused = await store.create({
+      ...base,
+      name: "Paused heartbeat",
+      createdAt: "2026-01-01T00:02:00.000Z",
+      target: { type: "agent", agentId },
+      status: "paused",
+      nextRunAt: null,
+      pausedAt: "2026-01-01T00:02:00.000Z",
+    });
+    await store.create({
+      ...base,
+      name: "Completed heartbeat",
+      createdAt: "2026-01-01T00:03:00.000Z",
+      target: { type: "agent", agentId },
+      status: "completed",
+      nextRunAt: null,
+    });
+    await store.create({
+      ...base,
+      name: "New agent schedule",
+      createdAt: "2026-01-01T00:04:00.000Z",
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      status: "active",
+    });
+
+    const summaries = await store.listLiveAgentHeartbeats();
+    expect(summaries.map((item) => item.id)).toEqual([active.id, paused.id]);
+    for (const summary of summaries) {
+      expect(summary).not.toHaveProperty("runs");
+    }
+  });
 });

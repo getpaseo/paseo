@@ -23,15 +23,17 @@ const MAX_TRACKED_AGENT_IDS = 5_000;
  */
 export function createLiveHeartbeatsBackend(options: {
   scheduleService: Pick<ScheduleService, "listLiveAgentHeartbeats" | "onChange">;
+  maxTrackedAgentIds?: number;
   onError?: (error: unknown) => void;
 }): LiveHeartbeatsBackend {
   const { scheduleService, onError } = options;
+  const maxTrackedAgentIds = options.maxTrackedAgentIds ?? MAX_TRACKED_AGENT_IDS;
   const agentIdByScheduleId = new Map<string, string>();
 
   const rememberAgentId = (scheduleId: string, agentId: string): void => {
     agentIdByScheduleId.delete(scheduleId);
     agentIdByScheduleId.set(scheduleId, agentId);
-    while (agentIdByScheduleId.size > MAX_TRACKED_AGENT_IDS) {
+    while (agentIdByScheduleId.size > maxTrackedAgentIds) {
       const oldest = agentIdByScheduleId.keys().next().value;
       if (oldest === undefined) break;
       agentIdByScheduleId.delete(oldest);

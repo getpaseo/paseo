@@ -3,6 +3,7 @@ import {
   type CollectionState,
   type SyncOptimisticHandle,
 } from "@getpaseo/client";
+import { isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useAppVisible } from "@/hooks/use-app-visible";
@@ -126,39 +127,6 @@ export function useAgentHeartbeats(serverId: string, agentId: string): AgentHear
   );
   const legacySchedules = useHostSchedules(serverId, { enabled: useLegacyFallback });
 
-  // COMPAT(liveHeartbeats): added in v0.23.0, remove fallback after 2027-06-26.
-  // Older daemons do not push heartbeat.live updates; refresh the open composer's fallback
-  // schedule list when this agent's waiting background work count changes.
-  const waitingBackgroundWork = useSessionStore((state) => {
-    if (!useLegacyFallback) return 0;
-    const session = state.sessions[serverId];
-    const work = (session?.agents.get(agentId) ?? session?.agentDetails.get(agentId))
-      ?.backgroundWork;
-    return work ? work.count - (work.runningCount ?? work.count) : 0;
-  });
-  const previousWaitingWork = useRef<{
-    serverId: string;
-    agentId: string;
-    count: number;
-  } | null>(null);
-  const legacyRefetch = legacySchedules.refetch;
-  useEffect(() => {
-    if (!useLegacyFallback) {
-      previousWaitingWork.current = null;
-      return;
-    }
-    const previous = previousWaitingWork.current;
-    previousWaitingWork.current = { serverId, agentId, count: waitingBackgroundWork };
-    if (
-      previous &&
-      previous.serverId === serverId &&
-      previous.agentId === agentId &&
-      previous.count !== waitingBackgroundWork
-    ) {
-      legacyRefetch();
-    }
-  }, [agentId, legacyRefetch, serverId, useLegacyFallback, waitingBackgroundWork]);
-
   const heartbeats = useMemo(() => {
     if (useLegacyFallback) {
       return legacySchedules.loadState.status === "loaded"
@@ -169,20 +137,64 @@ export function useAgentHeartbeats(serverId: string, agentId: string): AgentHear
     return items ? selectAgentHeartbeats(items, { agentId }) : [];
   }, [agentId, legacySchedules.loadState, liveSnapshot?.data?.items, serverId, useLegacyFallback]);
 
+  // COMPAT(liveHeartbeats): added in v0.23.0, remove fallback after 2027-06-26.
+  // Older daemons do not push heartbeat.live updates; refresh the open composer's fallback
+  // schedule list when this agent's waiting background work changes or when a turn starts/ends
+  // while the agent has a heartbeat (advancing recurring nextRunAt).
+  const legacyAgentSignal = useSessionStore((state) => {
+    if (!useLegacyFallback) return null;
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    if (!agent) return null;
+    const work = agent.backgroundWork;
+    const waiting = work ? work.count - (work.runningCount ?? work.count) : 0;
+    return `${waiting}:${isAgentTurnRunning(agent) ? 1 : 0}`;
+  });
+  const previousLegacySignal = useRef<{
+    serverId: string;
+    agentId: string;
+    waiting: number;
+    running: boolean;
+  } | null>(null);
+  const hasHeartbeatsRef = useRef(false);
+  hasHeartbeatsRef.current = heartbeats.length > 0;
+  const legacyRefetch = legacySchedules.refetch;
+  useEffect(() => {
+    if (!useLegacyFallback) {
+      previousLegacySignal.current = null;
+      return;
+    }
+    const [waitingStr, runningStr] = legacyAgentSignal?.split(":") ?? ["0", "0"];
+    const waiting = Number(waitingStr);
+    const running = runningStr === "1";
+    const previous = previousLegacySignal.current;
+    previousLegacySignal.current = { serverId, agentId, waiting, running };
+    if (!previous || previous.serverId !== serverId || previous.agentId !== agentId) return;
+    if (
+      previous.waiting !== waiting ||
+      (previous.running !== running && hasHeartbeatsRef.current)
+    ) {
+      legacyRefetch();
+    }
+  }, [agentId, legacyAgentSignal, legacyRefetch, serverId, useLegacyFallback]);
+
   const isStale = useLegacyFallback ? !isOnline : !isOnline || liveSnapshot?.status !== "ready";
   return { heartbeats, isOnline, isStale };
 }
 
+export type LiveHeartbeatStatusTransition =
+  | { status: "paused"; pausedAt: string }
+  | { status: "active"; pausedAt: null };
+
 /** Shared optimistic status transition applied consistently across query and sync caches. */
 export function applyScheduleStatusTransition(
   schedule: ScheduleSummary,
-  status: "active" | "paused",
-  pausedAt: string | null,
+  transition: LiveHeartbeatStatusTransition,
 ): ScheduleSummary {
   return {
     ...schedule,
-    status,
-    pausedAt,
+    status: transition.status,
+    pausedAt: transition.pausedAt,
     // Pausing clears nextRunAt on the host; resuming waits for the host's computed nextRunAt.
     nextRunAt: null,
   };
@@ -192,16 +204,15 @@ export function applyScheduleStatusTransition(
 export function optimisticSetLiveHeartbeatStatus(
   client: Pick<SyncClient, "sync">,
   id: string,
-  status: "active" | "paused",
-  pausedAt: string | null = status === "paused" ? new Date().toISOString() : null,
+  transition: LiveHeartbeatStatusTransition,
 ): SyncOptimisticHandle {
   return client.sync(LiveHeartbeatCollection, {}).optimistic({
     key: id,
     apply: (state) => {
       const existing = state?.byId.get(id);
       if (!state || !existing) return state;
-      if (existing.status === status) return state;
-      const updated = applyScheduleStatusTransition(existing, status, pausedAt);
+      if (existing.status === transition.status) return state;
+      const updated = applyScheduleStatusTransition(existing, transition);
       const byId = new Map(state.byId);
       byId.set(id, updated);
       return {
@@ -212,7 +223,7 @@ export function optimisticSetLiveHeartbeatStatus(
     },
     settled: (authoritative) => {
       const item = authoritative.byId.get(id);
-      return !item || item.status === status;
+      return !item || item.status === transition.status;
     },
   });
 }

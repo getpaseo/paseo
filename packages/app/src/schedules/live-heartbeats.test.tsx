@@ -6,14 +6,19 @@ import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
-import type { PropsWithChildren } from "react";
+import { useEffect, type PropsWithChildren } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { queryClient } from "@/data/query-client";
 import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
-import { HostRuntimeStore, HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import {
+  HostRuntimeStore,
+  HostRuntimeStoreProvider,
+  useHostRuntimeStore,
+} from "@/runtime/host-runtime";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import { replicaPayloadBytes } from "@/runtime/replica-cache/payload-bytes";
 import type { ReplicaRow, ReplicaRowStore } from "@/runtime/replica-cache/row-store";
+import { subscriptionFixture } from "@/runtime/subscription-fixture";
 import { toDaemonServerInfo, useSessionStore } from "@/stores/session-store";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
 import {
@@ -37,6 +42,12 @@ const AGENT_B = "22222222-2222-4222-8222-222222222222";
 
 function heartbeatIds(list: readonly ScheduleSummary[] | undefined): string[] | undefined {
   return list?.map((h) => h.id);
+}
+
+function useAgentHeartbeatsWithDirectory(serverId: string, agentId: string) {
+  const runtime = useHostRuntimeStore();
+  useEffect(() => runtime.acquireDirectoryDemand(serverId), [runtime, serverId]);
+  return useAgentHeartbeats(serverId, agentId);
 }
 
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -437,14 +448,71 @@ describe("LiveHeartbeatCollection app integration", () => {
     await waitFor(() => expect(view.result.current.state.heartbeats).toHaveLength(1));
   });
 
-  it("falls back to schedule/list on old daemons and refreshes an open composer on external heartbeat changes", async () => {
+  it("falls back to schedule/list on old daemons and refreshes an open composer on external heartbeat changes and recurring runs", async () => {
     const serverId = "srv-old-daemon-hb";
     let scheduleListReads = 0;
     let hostSchedules: ScheduleSummary[] = [];
+    const agentListeners = new Set<(message: SessionOutboundMessage) => void>();
+    type AgentUpsertPayload = Extract<
+      Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"],
+      { kind: "upsert" }
+    >;
+    const emitAgentUpdate = (overrides: Partial<AgentUpsertPayload["agent"]>) => {
+      const message: Extract<SessionOutboundMessage, { type: "agent_update" }> = {
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: {
+            id: AGENT_A,
+            provider: "codex",
+            cwd: "/tmp",
+            model: null,
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            lastUserMessageAt: null,
+            status: "idle",
+            capabilities: {
+              supportsStreaming: true,
+              supportsSessionPersistence: true,
+              supportsDynamicModes: true,
+              supportsMcpServers: true,
+              supportsReasoningStream: true,
+              supportsToolInvocations: true,
+            },
+            currentModeId: null,
+            availableModes: [],
+            pendingPermissions: [],
+            persistence: null,
+            title: "Agent A",
+            labels: {},
+            ...overrides,
+          },
+        },
+      };
+      act(() => {
+        for (const listener of agentListeners) listener(message);
+      });
+    };
+
     const connection = await connectReconnectingHost({
       serverId,
       features: { ownedSubscriptions: true },
       answers: {
+        observeAgents: () =>
+          subscriptionFixture(
+            Promise.resolve({
+              requestId: "agents",
+              entries: [],
+              pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+              sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
+            }),
+            (receive) => {
+              agentListeners.add(receive);
+              return () => {
+                agentListeners.delete(receive);
+              };
+            },
+          ),
         scheduleList: async () => {
           scheduleListReads += 1;
           return {
@@ -467,36 +535,31 @@ describe("LiveHeartbeatCollection app integration", () => {
       }),
     );
 
-    const { result } = connection.render(() => useAgentHeartbeats(serverId, AGENT_A));
+    const { result } = connection.render(() => useAgentHeartbeatsWithDirectory(serverId, AGENT_A));
     await waitFor(() => expect(scheduleListReads).toBe(1));
+    await waitFor(() => expect(agentListeners.size).toBeGreaterThan(0));
     expect(result.current.heartbeats).toEqual([]);
     expect(result.current.isStale).toBe(false);
 
-    // Another client creates a heartbeat while the composer stays mounted -> daemon pushes updated
-    // agent backgroundWork -> fallback refreshes schedule/list and the pill appears.
-    hostSchedules = [makeHeartbeat("hb-legacy", AGENT_A)];
-    act(() => {
-      const store = useSessionStore.getState();
-      const session = store.sessions[serverId];
-      if (!session) throw new Error("expected session");
-      const nextAgents = new Map(session.agents);
-      nextAgents.set(AGENT_A, {
-        id: AGENT_A,
-        serverId,
-        provider: "codex",
-        cwd: "/tmp",
-        status: "idle",
-        createdAt: new Date("2026-12-01T00:00:00.000Z"),
-        updatedAt: new Date("2026-12-01T00:00:00.000Z"),
-        lastUserMessageAt: null,
-        backgroundWork: { count: 1, runningCount: 0 },
-      } as never);
-      useSessionStore.setState({
-        sessions: { ...store.sessions, [serverId]: { ...session, agents: nextAgents } },
-      });
-    });
+    // Another client creates a heartbeat while the composer stays mounted -> daemon pushes typed
+    // agent_update with updated backgroundWork -> fallback refreshes schedule/list and pill appears.
+    hostSchedules = [
+      makeHeartbeat("hb-legacy", AGENT_A, { nextRunAt: "2026-12-30T08:00:00.000Z" }),
+    ];
+    emitAgentUpdate({ backgroundWork: { count: 1, runningCount: 0 } });
     await waitFor(() => expect(heartbeatIds(result.current.heartbeats)).toEqual(["hb-legacy"]));
     expect(scheduleListReads).toBe(2);
+
+    // Recurring heartbeat fires and finishes while waiting backgroundWork stays constant ->
+    // turn transition refreshes schedule/list so nextRunAt advances instead of staying stale.
+    hostSchedules = [
+      makeHeartbeat("hb-legacy", AGENT_A, { nextRunAt: "2026-12-31T08:00:00.000Z" }),
+    ];
+    emitAgentUpdate({ status: "running", backgroundWork: { count: 1, runningCount: 0 } });
+    emitAgentUpdate({ status: "idle", backgroundWork: { count: 1, runningCount: 0 } });
+    await waitFor(() =>
+      expect(result.current.heartbeats[0]?.nextRunAt).toBe("2026-12-31T08:00:00.000Z"),
+    );
 
     // Stays visible while offline and hides past run times.
     await connection.disconnect();

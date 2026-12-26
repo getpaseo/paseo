@@ -11500,21 +11500,13 @@ export class Session {
     source?: object,
   ): Promise<void> {
     const visibleIds = new Set<string>();
-    const allowsHeartbeatSync = (schedule: ScheduleSummary): boolean =>
-      this.scopeResolver.allowsScheduleTargetSync(toScheduleScopeTarget(schedule.target));
-    const allowsHeartbeatAsync = (schedule: ScheduleSummary): Promise<boolean> =>
+    const allowsHeartbeat = (schedule: ScheduleSummary): Promise<boolean> =>
       this.scopeResolver.allowsScheduleTarget(toScheduleScopeTarget(schedule.target));
-    const allowsRemovalAsync = async (scheduleId: string): Promise<boolean> => {
+    const allowsRemoval = async (scheduleId: string): Promise<boolean> => {
       if (visibleIds.delete(scheduleId)) return true;
       const agentId = this.liveHeartbeats.agentIdFor(scheduleId);
       if (!agentId) return false;
       return this.scopeResolver.allowsScheduleTarget({ type: "agent", agentId });
-    };
-    const allowsRemovalSync = (scheduleId: string): boolean => {
-      if (visibleIds.delete(scheduleId)) return true;
-      const agentId = this.liveHeartbeats.agentIdFor(scheduleId);
-      if (!agentId) return false;
-      return this.scopeResolver.allowsScheduleTargetSync({ type: "agent", agentId });
     };
     const filterAsync = async <T>(
       items: readonly T[],
@@ -11522,6 +11514,16 @@ export class Session {
     ): Promise<T[]> => {
       const checks = await Promise.all(items.map(predicate));
       return items.filter((_, index) => checks[index]);
+    };
+    const projectSnapshot = async (
+      result: Extract<Awaited<ReturnType<LiveHeartbeatsBackend["read"]>>, { mode: "snapshot" }>,
+    ) => {
+      const items = await filterAsync(result.snapshot.items, (entry) =>
+        allowsHeartbeat(entry.value),
+      );
+      visibleIds.clear();
+      for (const entry of items) visibleIds.add(entry.value.id);
+      return { ...result, snapshot: { ...result.snapshot, items } };
     };
     return handleSyncRequest({
       resource: LiveHeartbeatCollection,
@@ -11541,25 +11543,31 @@ export class Session {
       allow: () => this.authorization.allowsPermission("automation.manage"),
       projectResponse: async (result) => {
         if (!this.authorization.hasScope()) return result;
-        if (result.mode === "snapshot") {
-          const items = await filterAsync(result.snapshot.items, (entry) =>
-            allowsHeartbeatAsync(entry.value),
-          );
-          for (const entry of items) visibleIds.add(entry.value.id);
-          return { ...result, snapshot: { ...result.snapshot, items } };
+        if (result.mode === "snapshot") return projectSnapshot(result);
+        const hasUnknownRemovalOwner = result.delta.removals.some(
+          (entry) =>
+            !visibleIds.has(entry.id) && this.liveHeartbeats.agentIdFor(entry.id) === undefined,
+        );
+        if (hasUnknownRemovalOwner) {
+          const full = await this.liveHeartbeats.read({});
+          if (full.mode === "snapshot") {
+            return { ...(await projectSnapshot(full)), reason: "cursor_expired" as const };
+          }
         }
         const [upserts, removals] = await Promise.all([
-          filterAsync(result.delta.upserts, (entry) => allowsHeartbeatAsync(entry.value)),
-          filterAsync(result.delta.removals, (entry) => allowsRemovalAsync(entry.id)),
+          filterAsync(result.delta.upserts, (entry) => allowsHeartbeat(entry.value)),
+          filterAsync(result.delta.removals, (entry) => allowsRemoval(entry.id)),
         ]);
         for (const entry of upserts) visibleIds.add(entry.value.id);
         return { ...result, delta: { ...result.delta, upserts, removals } };
       },
-      projectLive: (delta) => {
+      projectLive: async (delta) => {
         if (!this.authorization.hasScope()) return delta;
-        const upserts = delta.upserts.filter((entry) => allowsHeartbeatSync(entry.value));
+        const [upserts, removals] = await Promise.all([
+          filterAsync(delta.upserts, (entry) => allowsHeartbeat(entry.value)),
+          filterAsync(delta.removals, (entry) => allowsRemoval(entry.id)),
+        ]);
         for (const entry of upserts) visibleIds.add(entry.value.id);
-        const removals = delta.removals.filter((entry) => allowsRemovalSync(entry.id));
         if (upserts.length === 0 && removals.length === 0 && delta.meta === undefined) {
           return null;
         }

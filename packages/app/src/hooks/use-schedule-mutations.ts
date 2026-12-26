@@ -14,6 +14,7 @@ import {
   applyScheduleStatusTransition,
   optimisticDeleteLiveHeartbeat,
   optimisticSetLiveHeartbeatStatus,
+  type LiveHeartbeatStatusTransition,
 } from "@/schedules/live-heartbeats";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -63,17 +64,31 @@ function requireClient(
 
 type ScheduleMutationEdit = { kind: "status"; status: "active" | "paused" } | { kind: "delete" };
 
+type ResolvedScheduleMutationEdit =
+  | { kind: "status"; transition: LiveHeartbeatStatusTransition }
+  | { kind: "delete" };
+
+function resolveScheduleMutationEdit(edit: ScheduleMutationEdit): ResolvedScheduleMutationEdit {
+  if (edit.kind === "delete") return edit;
+  return {
+    kind: "status",
+    transition:
+      edit.status === "paused"
+        ? { status: "paused", pausedAt: new Date().toISOString() }
+        : { status: "active", pausedAt: null },
+  };
+}
+
 function applyQueryScheduleEdit(
   schedules: ScheduleSummary[],
   id: string,
-  edit: ScheduleMutationEdit,
-  pausedAt: string | null,
+  edit: ResolvedScheduleMutationEdit,
 ): ScheduleSummary[] {
   if (edit.kind === "delete") {
     return schedules.filter((schedule) => schedule.id !== id);
   }
   return schedules.map((schedule) =>
-    schedule.id === id ? applyScheduleStatusTransition(schedule, edit.status, pausedAt) : schedule,
+    schedule.id === id ? applyScheduleStatusTransition(schedule, edit.transition) : schedule,
   );
 }
 
@@ -88,19 +103,18 @@ function optimisticScheduleEdits(
     onMutate: async (id: string): Promise<ScheduleListSnapshot> => {
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<ScheduleSummary[]>(queryKey);
-      const pausedAt =
-        edit.kind === "status" && edit.status === "paused" ? new Date().toISOString() : null;
+      const resolved = resolveScheduleMutationEdit(edit);
       queryClient.setQueryData<ScheduleSummary[]>(
         queryKey,
-        (current) => current && applyQueryScheduleEdit(current, id, edit, pausedAt),
+        (current) => current && applyQueryScheduleEdit(current, id, resolved),
       );
       const client = getClientForHost(getRuntimeClient, serverId);
       let overlay: SyncOptimisticHandle | null = null;
       if (client?.getLastServerInfoMessage()?.features?.liveHeartbeats === true) {
         overlay =
-          edit.kind === "delete"
+          resolved.kind === "delete"
             ? optimisticDeleteLiveHeartbeat(client, id)
-            : optimisticSetLiveHeartbeatStatus(client, id, edit.status, pausedAt);
+            : optimisticSetLiveHeartbeatStatus(client, id, resolved.transition);
       }
       return { previous, overlay };
     },
