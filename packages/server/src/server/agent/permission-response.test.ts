@@ -32,6 +32,7 @@ class FakePermissionAgentManager {
     return this.permissionResult;
   }
 
+  async waitForPromptAdmission(): Promise<void> {}
   async tryRunOutOfBand(): Promise<boolean> {
     return this.outOfBandHandled;
   }

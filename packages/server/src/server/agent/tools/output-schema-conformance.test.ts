@@ -381,6 +381,7 @@ function createConformanceDeps(options?: {
     hasInFlightRun: () => false,
     hasPendingWakeup: () => false,
     hasPendingPermissions: () => false,
+    waitForPromptAdmission: async () => {},
     tryRunOutOfBand: async () => false,
     streamAgent: (_id, _prompt, _opts, promptStart) => {
       promptStart?.bind?.({
@@ -420,6 +421,7 @@ function createConformanceDeps(options?: {
     | "hasInFlightRun"
     | "hasPendingWakeup"
     | "hasPendingPermissions"
+    | "waitForPromptAdmission"
     | "tryRunOutOfBand"
     | "streamAgent"
     | "reloadStalePluginSession"
