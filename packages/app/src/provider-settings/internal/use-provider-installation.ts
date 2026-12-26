@@ -51,7 +51,6 @@ export function useProviderInstallation(input: {
   const supported = useHostFeature(serverId, "providerInstallation");
   const runtime = useHostRuntimeStore();
   const client = useHostRuntimeClient(serverId);
-  const runtime = useHostRuntimeStore();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   const subject: InstallationSubject = {
