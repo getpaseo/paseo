@@ -33,7 +33,9 @@ async function run(task: CompilerTask): Promise<void> {
         value = await compilePlugin(task.entries);
         break;
       case "directory":
-        value = await compileDirectoryPlugin(task.directory, task.version, task.builtinId);
+        value = await compileDirectoryPlugin(task.directory, task.version, task.builtinId, {
+          cacheDirectory: task.cacheDirectory,
+        });
         break;
       case "prepare":
         await runPluginBuild(

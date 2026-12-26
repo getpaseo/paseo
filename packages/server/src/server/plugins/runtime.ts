@@ -344,6 +344,8 @@ interface PluginRuntimeDependencies {
   settingsDirectory?: string;
   /** Holds one writable directory per plugin, which Paseo never deletes. */
   dataDirectory: string;
+  /** Caches compiled bundles of unchanged plugin sources between daemon starts. */
+  bundleCacheDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
@@ -627,7 +629,9 @@ export class PluginRuntime {
     const bundles = await loadBuiltinPlugin({
       plugin: { id: input.id, directory },
       version: this.daemonVersion,
-      compileSource: this.dependencies.compileBuiltinSource ?? compileDirectoryPlugin,
+      compileSource:
+        this.dependencies.compileBuiltinSource ??
+        ((directory, version, builtinId) => this.compileDirectory(directory, version, builtinId)),
     });
     const { manifest } = bundles;
     const loaded = await this.launchPlugin({
@@ -668,8 +672,14 @@ export class PluginRuntime {
     this.appendLog(loaded.id, "stdout", "[paseo] Plugin ready");
   }
 
+  private compileDirectory(directory: string, version: string, builtinId?: string) {
+    return compileDirectoryPlugin(directory, version, builtinId, {
+      cacheDirectory: this.dependencies.bundleCacheDirectory,
+    });
+  }
+
   async validatePlugin(configuredPath: string): Promise<void> {
-    await compileDirectoryPlugin(path.resolve(configuredPath), this.daemonVersion);
+    await this.compileDirectory(path.resolve(configuredPath), this.daemonVersion);
   }
 
   async stopPluginById(pluginId: string): Promise<boolean> {
@@ -1788,7 +1798,7 @@ export class PluginRuntime {
     canPublish: () => boolean,
   ): Promise<LoadedPlugin> {
     const directory = path.resolve(configuredPath);
-    const bundles = await compileDirectoryPlugin(directory, this.daemonVersion);
+    const bundles = await this.compileDirectory(directory, this.daemonVersion);
     const { manifest } = bundles;
     if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
     const serverBundle = bundles.serverBundle;

@@ -13,7 +13,13 @@ export {
 
 export type CompilerTask =
   | { kind: "entries"; entries: Parameters<typeof build.compilePlugin>[0] }
-  | { kind: "directory"; directory: string; version: string; builtinId?: string }
+  | {
+      kind: "directory";
+      directory: string;
+      version: string;
+      builtinId?: string;
+      cacheDirectory?: string;
+    }
   | {
       kind: "prepare";
       directory: string;
@@ -226,6 +232,17 @@ export function compilePlugin(entries: Parameters<typeof build.compilePlugin>[0]
   return runCompilerTask({ kind: "entries", entries });
 }
 
-export function compileDirectoryPlugin(directory: string, version: string, builtinId?: string) {
-  return runCompilerTask({ kind: "directory", directory, version, builtinId });
+export function compileDirectoryPlugin(
+  directory: string,
+  version: string,
+  builtinId?: string,
+  options: build.CompileDirectoryPluginOptions = {},
+) {
+  return runCompilerTask({
+    kind: "directory",
+    directory,
+    version,
+    builtinId,
+    cacheDirectory: options.cacheDirectory,
+  });
 }
