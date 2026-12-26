@@ -1,3 +1,5 @@
+import { readFile, rm, writeFile } from "node:fs/promises";
+
 import type { DesktopUpdateMode } from "../settings/desktop-settings.js";
 import type { AppUpdatePacing } from "./app-update-pacing.js";
 import {
@@ -6,7 +8,7 @@ import {
   shouldAdmitAppUpdate,
 } from "./app-update-rollout.js";
 import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-types.js";
-import { isNextPatchRelease } from "./app-update-version.js";
+import { isNewerVersion, isNextPatchRelease } from "./app-update-version.js";
 
 export interface AppUpdateDownloadProgress {
   version: string | null;
@@ -112,6 +114,8 @@ export interface AppUpdateServiceDeps {
   /** Position of this install in the rollout of `version`, in [0, 1). */
   bucket(version: string): Promise<number>;
   pacing: AppUpdatePacing;
+  stagedUpdateFile?(): string;
+  reportStateError?(error: unknown): void;
   updateMode?: () => DesktopUpdateMode | Promise<DesktopUpdateMode>;
   onDownloadProgress?(progress: AppUpdateDownloadProgress | null): void;
   reportSettingsError?(error: unknown): void;
@@ -207,6 +211,10 @@ function buildDeferredInstallResult(currentVersion: string): AppUpdateInstallRes
 export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateService {
   let cachedUpdateInfo: RuntimeUpdateInfo | null = null;
   let downloadedUpdateVersion: string | null = null;
+  // The version this process's runtime has actually prepared, as opposed to
+  // downloadedUpdateVersion restored from disk after a relaunch. Only the
+  // runtime's own download completion counts here.
+  let runtimePreparedVersion: string | null = null;
   let configuredReleaseChannel: AppReleaseChannel | null = null;
   let preparationError: { version: string; message: string } | null = null;
   let preparingUpdateVersion: string | null = null;
@@ -215,6 +223,35 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
   let stagedChainHead: string | null = null;
   let currentAutoDownload = true;
   let checkQueue: Promise<void> = Promise.resolve();
+  let stagedUpdateRestored = false;
+  let stagedUpdateWrites: Promise<void> = Promise.resolve();
+
+  /** Keeps a downloaded package across launches, so a failed revalidation cannot hide it. */
+  async function restoreStagedUpdate(currentVersion: string): Promise<void> {
+    const file = deps.stagedUpdateFile?.();
+    if (!file || stagedUpdateRestored) return;
+    stagedUpdateRestored = true;
+    await stagedUpdateWrites;
+    try {
+      const version = (await readFile(file, "utf8")).trim();
+      if (isNewerVersion(version, currentVersion)) {
+        cachedUpdateInfo = { version };
+        setStagedUpdate(version);
+        return;
+      }
+    } catch {
+      // A missing or unreadable record is dropped below; it must never block updates.
+    }
+    await writeStagedUpdate(null);
+  }
+
+  function writeStagedUpdate(version: string | null): Promise<void> {
+    const file = deps.stagedUpdateFile?.();
+    if (!file) return Promise.resolve();
+    const write = version ? writeFile(file, version) : rm(file, { force: true });
+    stagedUpdateWrites = write.catch((error: unknown) => deps.reportStateError?.(error));
+    return stagedUpdateWrites;
+  }
 
   function isReadyToInstallVersion(version: string): boolean {
     return downloadedUpdateVersion === version;
@@ -228,9 +265,15 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
   function clearUpdateState(): void {
     cachedUpdateInfo = null;
     setStagedUpdate(null);
+    runtimePreparedVersion = null;
     preparationError = null;
     preparingUpdateVersion = null;
     deps.onDownloadProgress?.(null);
+    void writeStagedUpdate(null);
+  }
+
+  function clearUpdateStateUnlessStaged(): void {
+    if (!downloadedUpdateVersion) clearUpdateState();
   }
 
   /** What is already known about an update, without asking the release feed. */
@@ -345,10 +388,11 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     initialAutoDownload: boolean,
     autoDownloadOverride: boolean | undefined,
   ): void {
-    if (configuredReleaseChannel !== releaseChannel) {
+    // The first configuration must keep a staged update restored from disk.
+    if (configuredReleaseChannel !== null && configuredReleaseChannel !== releaseChannel) {
       clearUpdateState();
-      configuredReleaseChannel = releaseChannel;
     }
+    configuredReleaseChannel = releaseChannel;
     currentAutoDownload = initialAutoDownload;
 
     deps.runtime.configure({
@@ -394,6 +438,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         // A superseded download can finish after a newer manifest check. Keep
         // the validated manifest as the install target in that case.
         cachedUpdateInfo ??= info;
+        runtimePreparedVersion = info.version;
         setStagedUpdate(info.version);
         if (preparingUpdateVersion === info.version) {
           preparingUpdateVersion = null;
@@ -539,6 +584,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     }
 
     return runCheckExclusively(async () => {
+      await restoreStagedUpdate(currentVersion);
       const respectsInterval = spaced && intent === "automatic" && releaseChannel === "stable";
       const checkIsDue = respectsInterval ? await deps.pacing.isAutomaticCheckDue() : true;
 
@@ -577,7 +623,8 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
           });
         }
         if (!result || !result.updateInfo) {
-          clearUpdateState();
+          // An unreadable feed keeps a verified download for the next launch.
+          clearUpdateStateUnlessStaged();
           return buildCheckResult({
             currentVersion,
             hasUpdate: false,
@@ -666,7 +713,10 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     readyVersion: string,
     signal?: AbortSignal,
   ): Promise<"ready" | "aborted" | "superseded"> {
-    while (!isReadyToInstallVersion(readyVersion)) {
+    // A version restored from disk is not prepared in this process yet:
+    // downloadUpdate must run first so the runtime loads and verifies the
+    // cached package before quitAndInstall can use it.
+    while (!isReadyToInstallVersion(readyVersion) || runtimePreparedVersion !== readyVersion) {
       if (signal?.aborted) return "aborted";
       if (cachedUpdateInfo?.version !== readyVersion) return "superseded";
 
@@ -688,7 +738,11 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       // electron-updater can return an older, already-running download. Its
       // event clears that version, then the next iteration starts the newly
       // validated release instead of treating the stale artifact as ready.
+      // A successful downloadUpdate counts as runtime preparation even when
+      // no downloaded event follows (the restored-artifact path above), so
+      // the loop exits here instead of downloading again.
       if (attemptedVersion === readyVersion && !isReadyToInstallVersion(readyVersion)) {
+        runtimePreparedVersion = readyVersion;
         setStagedUpdate(readyVersion);
         clearPreparingVersion(readyVersion);
       } else if (preparingUpdateVersion === attemptedVersion) {
@@ -725,7 +779,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     }
 
     try {
-      if (!isReadyToInstallVersion(readyVersion)) {
+      if (!isReadyToInstallVersion(readyVersion) || runtimePreparedVersion !== readyVersion) {
         const preparation = await ensureUpdateDownloaded(readyVersion, signal);
         if (preparation === "aborted") {
           return buildDeferredInstallResult(currentVersion);
@@ -771,10 +825,15 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     releaseChannel: AppReleaseChannel;
     signal: AbortSignal;
   }): Promise<boolean> {
-    if (!deps.isPackaged() || !downloadedUpdateVersion) {
+    if (!deps.isPackaged()) {
       return false;
     }
     if ((await resolveUpdateMode()) !== "automatic") {
+      return false;
+    }
+    // The last run's record restores the download this check revalidates.
+    await restoreStagedUpdate(currentVersion);
+    if (!downloadedUpdateVersion) {
       return false;
     }
 
@@ -785,6 +844,11 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       { spaced: false },
     );
     if (signal.aborted || !check.hasUpdate) {
+      // Fail closed, but keep the verified package for the next launch. Persist
+      // the version that was actually downloaded, not the manifest version.
+      if (downloadedUpdateVersion && cachedUpdateInfo) {
+        await writeStagedUpdate(downloadedUpdateVersion);
+      }
       return false;
     }
 

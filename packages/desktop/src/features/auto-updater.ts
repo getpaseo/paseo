@@ -395,6 +395,11 @@ const appUpdateService = createAppUpdateService({
   now: () => Date.now(),
   bucket: async (version) => rolloutBucket(await getStagingUserId(), version),
   pacing: appUpdatePacing,
+  stagedUpdateFile: () => {
+    const userData = app.getPath("userData");
+    return userData ? path.join(userData, "app-update-staged.txt") : "";
+  },
+  reportStateError: (error) => console.warn("[auto-updater] Staged update state error:", error),
   updateMode: async () => (await getDesktopSettingsStore().get()).updates.mode,
   onDownloadProgress: broadcastDownloadProgress,
   reportSettingsError: (error) => {
