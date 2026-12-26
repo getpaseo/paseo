@@ -366,6 +366,9 @@ function resolveSurfaceGeometry(input: {
   };
 }
 
+/** Width in points of the divider painted over a docked panel's resizing edge. */
+export const DOCK_DIVIDER_WIDTH = 1;
+
 function resolveLeadingFooter(input: {
   leadingWidth: number;
   leadingInsets: Readonly<EdgeInsets>;
@@ -373,7 +376,7 @@ function resolveLeadingFooter(input: {
   hasDivision: boolean;
   touchPrimaryPointer: boolean | undefined;
 }) {
-  const leadingBorderWidth = input.canDockSidebars && !input.hasDivision ? 1 : 0;
+  const leadingBorderWidth = input.canDockSidebars && !input.hasDivision ? DOCK_DIVIDER_WIDTH : 0;
   const footerRowWidth = Math.max(
     0,
     input.leadingWidth - input.leadingInsets.left - input.leadingInsets.right - leadingBorderWidth,
