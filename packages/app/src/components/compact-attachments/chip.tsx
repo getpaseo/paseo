@@ -5,12 +5,13 @@ import X from "lucide-react-native/icons/x";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { Theme } from "@/styles/theme";
 import { canInspect } from "./entries";
+import { CHIP_HEIGHT } from "./geometry";
 import { AttachmentLeadView } from "./lead";
 import type { AttachmentEntry } from "./types";
 
+export { CHIP_HEIGHT };
+
 const CHIP_LEAD_SIZE = 18;
-/** Every representation of the attachments sits in a line this tall. */
-export const CHIP_HEIGHT = 28;
 /** A long name is cut here, whatever room the row has. */
 const CHIP_MAX_WIDTH = 260;
 

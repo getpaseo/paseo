@@ -3,7 +3,7 @@ import { WorkspaceRenameModal } from "@/workspace-rename";
 import { useActionHandler } from "@/actions";
 import { useGetCurrentRouteLocation, useSubscribeRouteLocation } from "@/navigation/route-location";
 import { useSessionStore } from "@/stores/session-store";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 
 interface RenameTarget {
   serverId: string;
@@ -16,12 +16,11 @@ function resolveRenameTarget(
   selection: { serverId: string; workspaceId: string } | null,
 ): RenameTarget | null {
   if (!selection) return null;
-  const workspaces = useSessionStore.getState().sessions[selection.serverId]?.workspaces;
-  const key = resolveWorkspaceMapKeyByIdentity({
-    workspaces,
-    workspaceId: selection.workspaceId,
-  });
-  const workspace = key ? workspaces?.get(key) : undefined;
+  const workspace = selectWorkspace(
+    useSessionStore.getState(),
+    selection.serverId,
+    selection.workspaceId,
+  );
   if (!workspace) return null;
   return {
     serverId: selection.serverId,

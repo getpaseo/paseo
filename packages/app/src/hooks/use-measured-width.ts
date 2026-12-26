@@ -24,11 +24,26 @@ export interface MeasuredWidthReader {
    * width is null while the view has never been laid out, which on screen is never painted.
    */
   useSelection: <T>(select: (width: number | null) => T) => T;
+  /** Reads the current measured (or seeded initial) width imperatively without subscribing. */
+  getWidth: () => number | null;
+  /** Subscribes to width changes for combined external-store selectors. */
+  subscribe: (listener: () => void) => () => void;
 }
 
 export interface MeasuredWidth extends MeasuredWidthReader {
   /** Goes on the measured view, for the resizes that come without a render of its owner. */
   onLayout: (event: LayoutChangeEvent) => void;
+}
+
+const noopUnsubscribe = () => {};
+
+/** Creates a constant `MeasuredWidthReader` for fixed-width containers and tests. */
+export function createStaticMeasuredWidthReader(width: number | null): MeasuredWidthReader {
+  return {
+    useSelection: (select) => select(width),
+    getWidth: () => width,
+    subscribe: () => noopUnsubscribe,
+  };
 }
 
 interface MeasuredWidthState {
@@ -37,14 +52,6 @@ interface MeasuredWidthState {
 }
 
 type MeasuredWidthStore = StoreApi<MeasuredWidthState>;
-
-interface MeasuredWidthReaderBinding {
-  store: MeasuredWidthStore;
-  contentKey: string | undefined;
-  initialWidth: number | null;
-}
-
-const readerBindings = new WeakMap<MeasuredWidthReader, MeasuredWidthReaderBinding>();
 
 /**
  * The width `view` was laid out with, read synchronously. Call it from a layout effect, where the
@@ -66,28 +73,22 @@ export function readLayoutWidth(view: View | Text | null): number | null {
   return width > 0 ? width : null;
 }
 
-function resolveBindingWidth(binding: MeasuredWidthReaderBinding): number | null {
-  const state = binding.store.getState();
-  return state.contentKey === binding.contentKey ? state.width : binding.initialWidth;
-}
-
 function createMeasuredWidthHandle(
   store: MeasuredWidthStore,
   onLayout: (event: LayoutChangeEvent) => void,
   contentKey: string | undefined,
   initialWidth: number | null,
 ): MeasuredWidth {
-  const binding: MeasuredWidthReaderBinding = { store, contentKey, initialWidth };
-  const measured: MeasuredWidth = {
+  const resolveWidth = (state: MeasuredWidthState) =>
+    state.contentKey === contentKey ? state.width : initialWidth;
+  return {
     onLayout,
     useSelection: function useSelection(select) {
-      return useStore(store, (state) =>
-        select(state.contentKey === contentKey ? state.width : initialWidth),
-      );
+      return useStore(store, (state) => select(resolveWidth(state)));
     },
+    getWidth: () => resolveWidth(store.getState()),
+    subscribe: (listener) => store.subscribe(listener),
   };
-  readerBindings.set(measured, binding);
-  return measured;
 }
 
 function createMeasuredWidthCore(
@@ -121,22 +122,6 @@ function createMeasuredWidthCore(
   return { store, accept, subscribe, onLayout };
 }
 
-function readWidthFromReader(
-  reader: MeasuredWidthReader,
-  binding: MeasuredWidthReaderBinding | undefined,
-): number | null {
-  if (binding) return resolveBindingWidth(binding);
-  // Stub readers in tests (e.g. `{ useSelection: (s) => s(700) }`) evaluate synchronously.
-  const read = reader.useSelection;
-  return read((width) => width);
-}
-
-/** Reads the latest committed width for a `MeasuredWidthReader` imperatively without subscribing. */
-export function readMeasuredWidthSnapshot(reader: MeasuredWidthReader): number | null {
-  const binding = readerBindings.get(reader);
-  return binding ? resolveBindingWidth(binding) : null;
-}
-
 /**
  * Derives one value from two measured widths without subscribing to either raw pixel width.
  * Re-renders only when the derived `Object.is` result changes (e.g. fits vs overflows).
@@ -146,23 +131,18 @@ export function useCombinedMeasuredWidthSelection<T>(
   second: MeasuredWidthReader,
   select: (firstWidth: number | null, secondWidth: number | null) => T,
 ): T {
-  const firstBinding = readerBindings.get(first);
-  const secondBinding = readerBindings.get(second);
-  const firstStore = firstBinding?.store;
-  const secondStore = secondBinding?.store;
   const subscribe = useCallback(
     (listener: () => void) => {
-      const stopFirst = firstStore?.subscribe(listener);
-      const stopSecond = secondStore?.subscribe(listener);
+      const stopFirst = first.subscribe(listener);
+      const stopSecond = second.subscribe(listener);
       return () => {
-        stopFirst?.();
-        stopSecond?.();
+        stopFirst();
+        stopSecond();
       };
     },
-    [firstStore, secondStore],
+    [first, second],
   );
-  const getSnapshot = () =>
-    select(readWidthFromReader(first, firstBinding), readWidthFromReader(second, secondBinding));
+  const getSnapshot = () => select(first.getWidth(), second.getWidth());
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 

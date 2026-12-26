@@ -4,7 +4,7 @@ import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-
 import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { selectHostFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 
 function resolvePinTarget(selection: { serverId: string; workspaceId: string } | null) {
@@ -13,12 +13,7 @@ function resolvePinTarget(selection: { serverId: string; workspaceId: string } |
   if (!selectHostFeature(sessionState, selection.serverId, "workspacePinning")) {
     return null;
   }
-  const workspaces = sessionState.sessions[selection.serverId]?.workspaces;
-  const key = resolveWorkspaceMapKeyByIdentity({
-    workspaces,
-    workspaceId: selection.workspaceId,
-  });
-  const workspace = key ? workspaces?.get(key) : undefined;
+  const workspace = selectWorkspace(sessionState, selection.serverId, selection.workspaceId);
   if (!workspace) return null;
   return {
     serverId: selection.serverId,

@@ -21,6 +21,7 @@ import {
 import { getAgentControlHintKey, shortModelLabel } from "./utils";
 import { useCombinedMeasuredWidthSelection, useMeasuredWidth } from "@/hooks/use-measured-width";
 import { readCurrentViewportSnapshot } from "@/shell-layout/viewport-context";
+import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { LRUCache } from "@/utils/lru-cache";
 import { useShortcutKeys } from "@/keyboard";
 import { useKeyboardToggle } from "@/hooks/use-keyboard-toggle";
@@ -190,9 +191,20 @@ interface ModelSheetTriggerProps {
 }
 
 const rememberedTriggerFullWidths = new LRUCache<string, number>(128);
+const rememberedTriggerFrameWidths = new LRUCache<string, number>(32);
 const MODEL_TRIGGER_BASE_PADDING = 16;
 const MODEL_TRIGGER_LABEL_GAP = 4;
 const MODEL_TRIGGER_GLYPH_WIDTH = 7.5;
+const MODEL_TRIGGER_TOOLBAR_SIBLINGS_WIDTH = 210;
+const MODEL_TRIGGER_MIN_FRAME_WIDTH = 80;
+
+function estimateModelTriggerFrameWidth(viewportWidth: number): number {
+  const columnWidth = Math.min(viewportWidth, DEFAULT_CONTENT_MAX_WIDTH);
+  return Math.max(
+    MODEL_TRIGGER_MIN_FRAME_WIDTH,
+    columnWidth - MODEL_TRIGGER_TOOLBAR_SIBLINGS_WIDTH,
+  );
+}
 
 function estimateModelTriggerFullWidth(input: {
   hasIcon: boolean;
@@ -209,6 +221,39 @@ function estimateModelTriggerFullWidth(input: {
     MODEL_TRIGGER_LABEL_GAP +
     chars * MODEL_TRIGGER_GLYPH_WIDTH * input.fontScale
   );
+}
+
+function resolveModelTriggerWidthSeeds(input: {
+  iconOnly: boolean;
+  hasIcon: boolean;
+  iconSize: number;
+  modelLabel: string;
+  thinkingLabel: string | null;
+}): {
+  frameKey: string;
+  initialFrameWidth: number;
+  measurerKey: string | undefined;
+  initialFullWidth: number | null;
+} {
+  const viewport = readCurrentViewportSnapshot();
+  const fontScale = viewport.fontScale || 1;
+  const frameKey = `${Math.round(viewport.width / 16)}:${input.iconOnly ? 1 : 0}`;
+  const initialFrameWidth =
+    rememberedTriggerFrameWidths.peek(frameKey) ?? estimateModelTriggerFrameWidth(viewport.width);
+  if (input.iconOnly || input.thinkingLabel === null) {
+    return { frameKey, initialFrameWidth, measurerKey: undefined, initialFullWidth: null };
+  }
+  const measurerKey = `${Math.round(fontScale * 100)}:${input.hasIcon ? 1 : 0}:${input.iconSize}:${input.modelLabel}\0${input.thinkingLabel}`;
+  const initialFullWidth =
+    rememberedTriggerFullWidths.peek(measurerKey) ??
+    estimateModelTriggerFullWidth({
+      hasIcon: input.hasIcon,
+      iconSize: input.iconSize,
+      modelLabel: input.modelLabel,
+      thinkingLabel: input.thinkingLabel,
+      fontScale,
+    });
+  return { frameKey, initialFrameWidth, measurerKey, initialFullWidth };
 }
 
 function ModelSheetTrigger({
@@ -237,22 +282,20 @@ function ModelSheetTrigger({
   const glyph = glyphs[glyphRole];
   const frameRef = useRef<View>(null);
   const measurerRef = useRef<View>(null);
-  const fontScale = readCurrentViewportSnapshot().fontScale || 1;
-  const measurerKey =
-    !iconOnly && thinkingLabel !== null
-      ? `${Math.round(fontScale * 100)}:${ModelIcon ? 1 : 0}:${glyph.size}:${modelLabel}\0${thinkingLabel}`
-      : undefined;
-  const initialFullWidth =
-    measurerKey !== undefined && thinkingLabel !== null
-      ? (rememberedTriggerFullWidths.peek(measurerKey) ??
-        estimateModelTriggerFullWidth({
-          hasIcon: ModelIcon !== null,
-          iconSize: glyph.size,
-          modelLabel,
-          thinkingLabel,
-          fontScale,
-        }))
-      : null;
+  const { frameKey, initialFrameWidth, measurerKey, initialFullWidth } =
+    resolveModelTriggerWidthSeeds({
+      iconOnly,
+      hasIcon: ModelIcon !== null,
+      iconSize: glyph.size,
+      modelLabel,
+      thinkingLabel,
+    });
+  const rememberFrameWidth = useCallback(
+    (width: number) => {
+      rememberedTriggerFrameWidths.set(frameKey, width);
+    },
+    [frameKey],
+  );
   const rememberMeasurerWidth = useCallback(
     (width: number) => {
       if (measurerKey !== undefined) {
@@ -261,7 +304,10 @@ function ModelSheetTrigger({
     },
     [measurerKey],
   );
-  const frame = useMeasuredWidth(frameRef);
+  const frame = useMeasuredWidth(frameRef, {
+    initialWidth: initialFrameWidth,
+    onMeasured: rememberFrameWidth,
+  });
   const measurer = useMeasuredWidth(measurerRef, {
     contentKey: measurerKey,
     initialWidth: initialFullWidth,
@@ -274,6 +320,7 @@ function ModelSheetTrigger({
       fullWidth,
     }),
   );
+  const labelWidthScope = `${frameKey}:${labels}`;
   const providerIconColor =
     glyph.tone === "foreground" ? styles.providerIconForeground.color : styles.providerIcon.color;
   const triggerStyle = useCallback(
@@ -313,6 +360,7 @@ function ModelSheetTrigger({
             <TailEllipsisText
               text={modelLabel}
               style={styles.triggerText}
+              widthScope={labelWidthScope}
               testID="combined-model-selector-model-label"
             />
             {thinkingLabel && labels !== "model" ? (

@@ -1,5 +1,10 @@
 import {
+  USER_MESSAGE_BUBBLE_PADDING,
   USER_MESSAGE_COLLAPSED_HEIGHT,
+  USER_MESSAGE_COLUMN_PADDING,
+  USER_MESSAGE_GLYPH_WIDTH,
+  USER_MESSAGE_LINE_HEIGHT,
+  USER_MESSAGE_MIN_CHARS_PER_LINE,
   USER_MESSAGE_PREVIEW_HEIGHT,
 } from "@/components/user-message/preview-height";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
@@ -8,16 +13,16 @@ import type { StreamItem } from "@/types/stream";
 
 // Row geometry as a phone draws it: the message styles in `components/message.tsx` and the markdown
 // styles. The estimate only has to be close; every row is measured once it mounts.
-const LINE_HEIGHT = 21;
-const GLYPH_WIDTH = 7.5;
-const MIN_CHARS_PER_LINE = 20;
+const LINE_HEIGHT = USER_MESSAGE_LINE_HEIGHT;
+const GLYPH_WIDTH = USER_MESSAGE_GLYPH_WIDTH;
+const MIN_CHARS_PER_LINE = USER_MESSAGE_MIN_CHARS_PER_LINE;
 // The list's padding and the row's, both sides.
-const COLUMN_PADDING = 40;
+const COLUMN_PADDING = USER_MESSAGE_COLUMN_PADDING;
 const ASSISTANT_PADDING = 24;
 const CODE_BLOCK_PADDING = 24;
 // The bubble's vertical padding, the copy and time row, and the gap to the next row.
 const USER_CHROME_HEIGHT = 80;
-const USER_BUBBLE_PADDING = 32;
+const USER_BUBBLE_PADDING = USER_MESSAGE_BUBBLE_PADDING;
 // Bounds the scan of a very long message.
 const MAX_TEXT_HEIGHT = 4000;
 const PLUGIN_CHARS_PER_DP = 4;

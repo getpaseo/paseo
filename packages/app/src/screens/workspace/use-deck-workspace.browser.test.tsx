@@ -10,7 +10,10 @@ import { Text, View, type LayoutChangeEvent } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import {
+  unstable_IdlePriority as IdlePriority,
   unstable_ImmediatePriority as ImmediatePriority,
+  unstable_LowPriority as LowPriority,
+  unstable_NormalPriority as NormalPriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,19 +69,35 @@ afterEach(() => {
   useSessionStore.setState({ sessions: {} });
 });
 
-function nextTurn(): Promise<void> {
+function waitForSchedulerPriority(priority: number): Promise<void> {
   return new Promise((resolve) => {
-    const channel = new MessageChannel();
-    channel.port1.addEventListener("message", () => resolve(), { once: true });
-    channel.port1.start();
-    channel.port2.postMessage(null);
+    scheduleTask(priority, () => resolve());
   });
 }
 
-async function flushScheduler(turns = 6): Promise<void> {
-  for (let i = 0; i < turns; i += 1) {
-    await nextTurn();
-  }
+/**
+ * Waits until all `ImmediatePriority`, `UserBlockingPriority`, and `NormalPriority` scheduler
+ * tasks (including React's passive-effect flush and any follow-up commits they schedule) have
+ * drained, using explicit scheduler priority barriers rather than an arbitrary macrotask count.
+ */
+async function flushScheduler(): Promise<void> {
+  await waitForSchedulerPriority(LowPriority);
+  await waitForSchedulerPriority(IdlePriority);
+  await waitForSchedulerPriority(LowPriority);
+}
+
+function expectPassiveEffectsAfterTaskEnd(
+  events: readonly string[],
+  { fromId, toId }: { fromId: string; toId: string },
+): void {
+  const layoutIdx = events.indexOf(`layout:${toId}`);
+  const taskEndIdx = events.indexOf(`task-end:${toId}`);
+  const unmountIdx = events.indexOf(`passive-unmount:${fromId}`);
+  const mountIdx = events.indexOf(`passive-mount:${toId}`);
+  expect(layoutIdx).toBeGreaterThanOrEqual(0);
+  expect(taskEndIdx).toBeGreaterThan(layoutIdx);
+  expect(unmountIdx).toBeGreaterThan(taskEndIdx);
+  expect(mountIdx).toBeGreaterThan(taskEndIdx);
 }
 
 /**
@@ -605,8 +624,7 @@ describe("useDeckWorkspace", () => {
 
     expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
     expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
-    expect(events.indexOf("passive-unmount:ws-a")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
-    expect(events.indexOf("passive-mount:ws-b")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
+    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
 
     // 3. Switch back WS_B -> WS_A ("Fits" + "Extra high" -> thinking must be shown on first commit!)
     events.length = 0;
@@ -618,8 +636,7 @@ describe("useDeckWorkspace", () => {
 
     expect(firstCommitObservations.at(-1)?.ws).toBe("ws-a");
     expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(true);
-    expect(events.indexOf("passive-unmount:ws-b")).toBeGreaterThan(events.indexOf("task-end:ws-a"));
-    expect(events.indexOf("passive-mount:ws-a")).toBeGreaterThan(events.indexOf("task-end:ws-a"));
+    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-b", toId: "ws-a" });
 
     // 4. Revisit WS_A -> WS_B: TailEllipsisText must already be word-truncated on first commit!
     events.length = 0;
@@ -632,8 +649,139 @@ describe("useDeckWorkspace", () => {
     expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
     expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
     expect(firstCommitObservations.at(-1)?.modelText).toContain("…");
-    expect(events.indexOf("passive-unmount:ws-a")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
-    expect(events.indexOf("passive-mount:ws-b")).toBeGreaterThan(events.indexOf("task-end:ws-b"));
+    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
+    queryClient.clear();
+  });
+
+  it("folds thinking label and uses remembered ellipsis on the very first commit when CompactModelSheet mounts fresh from a terminal workspace", async () => {
+    const events: string[] = [];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const longProviders: ProviderSelectorProvider[] = [
+      {
+        id: "claude",
+        label: "Claude",
+        modelSelection: {
+          kind: "models",
+          rows: [
+            {
+              favoriteKey: "claude:fresh-m1",
+              provider: "claude",
+              providerLabel: "Claude",
+              modelId: "fresh-m1",
+              modelLabel: "Fresh Mount Model Name Far Longer Than Any Phone Toolbar Frame",
+            },
+          ],
+        },
+      },
+    ];
+
+    const firstCommitObservations: Array<{
+      ws: string;
+      thinkingShown: boolean;
+      modelText: string;
+    }> = [];
+
+    function TerminalOrChatProbe({ workspace }: { workspace: WorkspaceRef }) {
+      const isChat = workspace.workspaceId === "ws-b";
+
+      useLayoutEffect(() => {
+        events.push(`layout:${workspace.workspaceId}`);
+        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
+        if (isChat) {
+          const thinkingEl = host.querySelector<HTMLElement>(
+            '[data-testid="combined-model-selector-thinking-label"]',
+          );
+          const modelEl = host.querySelector<HTMLElement>(
+            '[data-testid="combined-model-selector-model-label"]',
+          );
+          firstCommitObservations.push({
+            ws: workspace.workspaceId,
+            thinkingShown: thinkingEl !== null,
+            modelText: modelEl?.textContent ?? "",
+          });
+        }
+      }, [isChat, workspace.workspaceId]);
+
+      useEffect(() => {
+        events.push(`passive-mount:${workspace.workspaceId}`);
+        return () => {
+          events.push(`passive-unmount:${workspace.workspaceId}`);
+        };
+      }, [workspace.workspaceId]);
+
+      if (!isChat) {
+        return <Text testID="terminal-view">Terminal workspace</Text>;
+      }
+      return (
+        <View style={MODEL_BOX_STYLE}>
+          <CompactModelSheet
+            targetKey={workspace.key}
+            providers={longProviders}
+            selectedProvider="claude"
+            selectedModel="fresh-m1"
+            thinkingLabel="Extra high"
+            effortKeys={null}
+            onSelect={TEST_NOOP}
+            isLoading={false}
+            glyphs={TEST_GLYPHS}
+            showLabels
+            canSwitchProvider
+            controls={EMPTY_SHEET_CONTROLS}
+            pluginItems={null}
+          />
+        </View>
+      );
+    }
+
+    function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
+      const deckWorkspace = useDeckWorkspace(routeWorkspace);
+      return (
+        <ModelSheetOuterProviders client={queryClient}>
+          <ModelSheetInnerProviders>
+            <LayoutCommitDeferralProvider value={deckWorkspace?.key ?? null}>
+              {deckWorkspace ? <TerminalOrChatProbe workspace={deckWorkspace} /> : null}
+            </LayoutCommitDeferralProvider>
+          </ModelSheetInnerProviders>
+        </ModelSheetOuterProviders>
+      );
+    }
+
+    // 1. Start on terminal workspace (no CompactModelSheet mounted)
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_A} />);
+    });
+    await flushScheduler();
+    events.length = 0;
+
+    // 2. Switch terminal (WS_A) -> chat (WS_B): CompactModelSheet mounts fresh and must fold
+    // thinking label on the very first commit without leaking passive effects.
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_B} />);
+    });
+    await flushScheduler();
+
+    expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
+    expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
+    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
+
+    // 3. Switch back to terminal (unmounts CompactModelSheet), then return to WS_B:
+    // fresh mount must reuse remembered frame width and word-boundary ellipsis on Frame 1.
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_A} />);
+    });
+    await flushScheduler();
+    events.length = 0;
+    firstCommitObservations.length = 0;
+
+    flushSync(() => {
+      root.render(<Harness routeWorkspace={WS_B} />);
+    });
+    await flushScheduler();
+
+    expect(firstCommitObservations.at(-1)?.ws).toBe("ws-b");
+    expect(firstCommitObservations.at(-1)?.thinkingShown).toBe(false);
+    expect(firstCommitObservations.at(-1)?.modelText).toContain("…");
+    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
     queryClient.clear();
   });
 
@@ -841,6 +989,37 @@ describe("narrowed route-commit subscribers", () => {
     expect(deferredRenders).toBe(1);
     expect(latestDeferredId).toBe("ws-b");
     expect(gestureRenders).toBe(0);
+  });
+
+  it("recovers to ws-a when the route bounces back after ws-b queued its deferred state update", async () => {
+    const store = createMemoryRouteLocationStore("/h/srv/workspace/ws-a");
+    let latestDeferredId: string | null = null;
+
+    function DeferredChromeProbe() {
+      const selection = useDeferredActiveWorkspaceSelection();
+      latestDeferredId = selection?.workspaceId ?? null;
+      return <Text testID="deferred-bounce">{latestDeferredId ?? "none"}</Text>;
+    }
+
+    flushSync(() => {
+      root.render(
+        <RouteLocationProvider store={store}>
+          <DeferredChromeProbe />
+        </RouteLocationProvider>,
+      );
+    });
+    await flushScheduler();
+    expect(latestDeferredId).toBe("ws-a");
+
+    // Switch A -> B so the NormalPriority task schedules `setSelection(B)`, then bounce back
+    // B -> A immediately after that task queues `setSelection(B)` and before React renders B.
+    store.setPathname("/h/srv/workspace/ws-b");
+    scheduleTask(NormalPriority, () => {
+      store.setPathname("/h/srv/workspace/ws-a");
+    });
+    await flushScheduler();
+
+    expect(latestDeferredId).toBe("ws-a");
   });
 
   it("does not re-render outgoing chat attention hook when focusWorkspace moves focusRequest to another workspace", async () => {

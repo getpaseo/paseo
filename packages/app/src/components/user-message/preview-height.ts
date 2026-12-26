@@ -1,3 +1,4 @@
+import { CHIP_HEIGHT } from "@/components/compact-attachments/geometry";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { LRUCache } from "@/utils/lru-cache";
 
@@ -6,16 +7,17 @@ export const USER_MESSAGE_PREVIEW_HEIGHT = 240;
 // One small line of text for the collapsed control.
 export const USER_MESSAGE_COLLAPSED_HEIGHT = USER_MESSAGE_PREVIEW_HEIGHT + 18;
 
-// Plain-text geometry matching `UserMessageText` (`fontSize: theme.fontSize.content = 15`,
+// Plain-text geometry shared with `initial-row-estimate.ts` (`fontSize: theme.fontSize.content = 15`,
 // `lineHeight ≈ 21`) and `userMessageStylesheet.bubble` inside `AgentStreamView`.
-const USER_MESSAGE_LINE_HEIGHT = 21;
-const USER_MESSAGE_GLYPH_WIDTH = 7.6;
-const MIN_CHARS_PER_LINE = 12;
+export const USER_MESSAGE_LINE_HEIGHT = 21;
+export const USER_MESSAGE_GLYPH_WIDTH = 7.5;
+export const USER_MESSAGE_MIN_CHARS_PER_LINE = 20;
 const MIN_TEXT_WIDTH = 120;
 // Stream column horizontal padding (40) + bubble horizontal padding (32).
-const USER_MESSAGE_HORIZONTAL_CHROME = 72;
-// Single-line `CompactAttachments` chip row (`CHIP_HEIGHT = 28`) + spacing above text (`spacing[2] = 8`).
-const ATTACHMENT_ROW_HEIGHT = 28;
+export const USER_MESSAGE_COLUMN_PADDING = 40;
+export const USER_MESSAGE_BUBBLE_PADDING = 32;
+const USER_MESSAGE_HORIZONTAL_CHROME = USER_MESSAGE_COLUMN_PADDING + USER_MESSAGE_BUBBLE_PADDING;
+// Spacing below `CompactAttachments` when text follows (`spacing[2] = 8`).
 const ATTACHMENT_TEXT_GAP = 8;
 
 const previewOverflowCache = new LRUCache<string, boolean>(256);
@@ -47,13 +49,11 @@ export function estimateUserMessageOverflow(input: {
   const fontScale = input.fontScale && input.fontScale > 0 ? input.fontScale : 1;
   const lineHeight = USER_MESSAGE_LINE_HEIGHT * fontScale;
   const charsPerLine = Math.max(
-    MIN_CHARS_PER_LINE,
+    USER_MESSAGE_MIN_CHARS_PER_LINE,
     Math.floor(input.textWidth / (USER_MESSAGE_GLYPH_WIDTH * fontScale)),
   );
   const hasText = input.text.trim().length > 0;
-  let height = input.hasAttachments
-    ? ATTACHMENT_ROW_HEIGHT + (hasText ? ATTACHMENT_TEXT_GAP : 0)
-    : 0;
+  let height = input.hasAttachments ? CHIP_HEIGHT + (hasText ? ATTACHMENT_TEXT_GAP : 0) : 0;
   if (!hasText) {
     return height > USER_MESSAGE_PREVIEW_HEIGHT;
   }

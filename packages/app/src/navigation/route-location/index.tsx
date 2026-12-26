@@ -290,6 +290,16 @@ export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
   return useRouteLocationSelector(selectActiveWorkspaceSelection);
 }
 
+function areActiveSelectionsEqual(
+  a: ActiveWorkspaceSelection | null,
+  b: ActiveWorkspaceSelection | null,
+): boolean {
+  return (
+    a === b ||
+    (a !== null && b !== null && a.serverId === b.serverId && a.workspaceId === b.workspaceId)
+  );
+}
+
 /**
  * Follows the active workspace selection in a `NormalPriority` task rather than synchronously
  * inside React Navigation's route-commit passive effects. Use for background chrome hosts
@@ -301,32 +311,25 @@ export function useDeferredActiveWorkspaceSelection(): ActiveWorkspaceSelection 
   const [selection, setSelection] = useState<ActiveWorkspaceSelection | null>(
     () => store.getSnapshot().activeWorkspace,
   );
-  const lastRef = useRef(selection);
-  lastRef.current = selection;
+  // Tracks the latest selection either rendered or already handed to `setSelection`, so a bounce
+  // back (A -> B -> A) after `setSelection(B)` was queued but before React renders B still
+  // schedules the corrective update back to A.
+  const latestTargetRef = useRef(selection);
 
   useEffect(() => {
     let pendingTask: CallbackNode | null = null;
     const sync = () => {
       const next = store.getSnapshot().activeWorkspace;
-      const current = lastRef.current;
-      const unchanged =
-        current === next ||
-        (current !== null &&
-          next !== null &&
-          current.serverId === next.serverId &&
-          current.workspaceId === next.workspaceId);
-      if (unchanged) {
-        if (pendingTask) {
-          cancelTask(pendingTask);
-          pendingTask = null;
-        }
-        return;
-      }
       if (pendingTask) {
         cancelTask(pendingTask);
+        pendingTask = null;
+      }
+      if (areActiveSelectionsEqual(latestTargetRef.current, next)) {
+        return;
       }
       pendingTask = scheduleTask(NormalPriority, () => {
         pendingTask = null;
+        latestTargetRef.current = next;
         setSelection(next);
       });
     };

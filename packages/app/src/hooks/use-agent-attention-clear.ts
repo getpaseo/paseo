@@ -28,9 +28,12 @@ interface AgentAttentionClearController {
   clearOnPromptSend: () => void;
 }
 
-function readMatchingFocusRequest(workspaceKey: string | null, tabId: string): object | null {
+function matchFocusRequest(
+  request: { workspaceKey: string; tabId: string } | null,
+  workspaceKey: string | null,
+  tabId: string,
+): object | null {
   if (workspaceKey === null) return null;
-  const request = useWorkspaceLayoutStore.getState().focusRequest;
   return request?.workspaceKey === workspaceKey && request.tabId === tabId ? request : null;
 }
 
@@ -93,7 +96,11 @@ export function useAgentAttentionClear({
   }, []);
 
   useEffect(() => {
-    const matchingRequest = readMatchingFocusRequest(workspaceKey, tabId);
+    const matchingRequest = matchFocusRequest(
+      useWorkspaceLayoutStore.getState().focusRequest,
+      workspaceKey,
+      tabId,
+    );
     lastFocusRequestRef.current = matchingRequest;
     controller.update({
       focused: isScreenFocused && isAppVisible,
@@ -122,9 +129,7 @@ export function useAgentAttentionClear({
   useEffect(() => {
     if (workspaceKey === null) return undefined;
     return useWorkspaceLayoutStore.subscribe((state) => {
-      const request = state.focusRequest;
-      const matching =
-        request?.workspaceKey === workspaceKey && request.tabId === tabId ? request : null;
+      const matching = matchFocusRequest(state.focusRequest, workspaceKey, tabId);
       if (matching === null || matching === lastFocusRequestRef.current) return;
       lastFocusRequestRef.current = matching;
       controller.focus();

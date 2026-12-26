@@ -1,10 +1,8 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
-  readLayoutWidth,
-  readMeasuredWidthSnapshot,
   useCombinedMeasuredWidthSelection,
   useMeasuredWidth,
   type MeasuredWidthReader,
@@ -173,6 +171,14 @@ const ATTACHMENT_LINE_HORIZONTAL_CHROME = 72;
 
 const rememberedAttachmentFit = new LRUCache<string, boolean>(128);
 
+function buildAttachmentFitCacheKey(
+  entriesKey: string,
+  roomWidth: number,
+  fontScale: number,
+): string {
+  return `${entriesKey}:${Math.round(roomWidth / 16)}:${Math.round(fontScale * 100)}`;
+}
+
 function buildAttachmentEntriesKey(entries: readonly AttachmentEntry[]): string {
   return entries
     .map((entry) => `${entry.title.length}:${entry.type?.length ?? 0}:${entry.onRemove ? 1 : 0}`)
@@ -249,8 +255,21 @@ function SeveralAttachments({
     () => estimateAttachmentChipsWidth(entries, fontScale),
     [entries, fontScale],
   );
-  const fitCacheKey = `${entriesKey}:${Math.round(estimatedRoomWidth / 16)}:${Math.round(fontScale * 100)}`;
-  const chips = useMeasuredWidth(chipsRef, { contentKey: entriesKey });
+  const rememberChipFit = useCallback(
+    (chipsWidth: number) => {
+      const roomWidth = room.getWidth();
+      if (roomWidth === null) return;
+      rememberedAttachmentFit.set(
+        buildAttachmentFitCacheKey(entriesKey, roomWidth, fontScale),
+        chipsWidth <= roomWidth + FIT_TOLERANCE,
+      );
+    },
+    [entriesKey, fontScale, room],
+  );
+  const chips = useMeasuredWidth(chipsRef, {
+    contentKey: entriesKey,
+    onMeasured: rememberChipFit,
+  });
   const [isListOpen, setIsListOpen] = useState(false);
   // Only the answer is state: a resize or chip-width change that does not flip fit renders nothing.
   // Before both widths are measured (e.g. first commit of a split workspace switch), seed from
@@ -260,20 +279,12 @@ function SeveralAttachments({
     if (roomWidth !== null && chipsWidth !== null) {
       return chipsWidth <= roomWidth + FIT_TOLERANCE;
     }
-    const lookupKey =
-      roomWidth !== null
-        ? `${entriesKey}:${Math.round(roomWidth / 16)}:${Math.round(fontScale * 100)}`
-        : fitCacheKey;
-    const remembered = rememberedAttachmentFit.peek(lookupKey);
+    const targetRoomWidth = roomWidth ?? estimatedRoomWidth;
+    const remembered = rememberedAttachmentFit.peek(
+      buildAttachmentFitCacheKey(entriesKey, targetRoomWidth, fontScale),
+    );
     if (remembered !== undefined) return remembered;
-    return estimatedChipsWidth <= (roomWidth ?? estimatedRoomWidth) + FIT_TOLERANCE;
-  });
-  useLayoutEffect(() => {
-    const roomWidth = readMeasuredWidthSnapshot(room);
-    const chipsWidth = readLayoutWidth(chipsRef.current);
-    if (roomWidth === null || chipsWidth === null) return;
-    const measuredKey = `${entriesKey}:${Math.round(roomWidth / 16)}:${Math.round(fontScale * 100)}`;
-    rememberedAttachmentFit.set(measuredKey, chipsWidth <= roomWidth + FIT_TOLERANCE);
+    return estimatedChipsWidth <= targetRoomWidth + FIT_TOLERANCE;
   });
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(

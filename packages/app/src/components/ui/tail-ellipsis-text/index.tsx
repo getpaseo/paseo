@@ -8,10 +8,26 @@ import { LRUCache } from "@/utils/lru-cache";
 import { resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
 
 const rememberedTailEllipsis = new LRUCache<string, string>(128);
+const rememberedScopedBoxWidths = new LRUCache<string, number>(32);
 
 function ellipsisCacheKey(text: string, boxWidth: number): string {
   const fontScaleBucket = Math.round((readCurrentViewportSnapshot().fontScale || 1) * 100);
   return `${fontScaleBucket}:${Math.round(boxWidth)}:${text}`;
+}
+
+function lookupRememberedTailEllipsis(
+  text: string,
+  lastResolved: { text: string; shown: string } | null,
+  lastBoxWidth: number | null,
+  widthScope: string | undefined,
+): string | undefined {
+  if (lastResolved?.text === text) return lastResolved.shown;
+  const lookupWidth =
+    lastBoxWidth ?? (widthScope ? (rememberedScopedBoxWidths.peek(widthScope) ?? null) : null);
+  if (lookupWidth !== null && lookupWidth > 0) {
+    return rememberedTailEllipsis.peek(ellipsisCacheKey(text, lookupWidth));
+  }
+  return undefined;
 }
 
 function resolveInitialTailEllipsis(
@@ -19,14 +35,10 @@ function resolveInitialTailEllipsis(
   fitted: { text: string; shown: string },
   lastResolved: { text: string; shown: string } | null,
   lastBoxWidth: number | null,
+  widthScope: string | undefined,
 ): string {
   if (fitted.text === text) return fitted.shown;
-  if (lastResolved?.text === text) return lastResolved.shown;
-  if (lastBoxWidth !== null) {
-    const cached = rememberedTailEllipsis.peek(ellipsisCacheKey(text, lastBoxWidth));
-    if (cached !== undefined) return cached;
-  }
-  return text;
+  return lookupRememberedTailEllipsis(text, lastResolved, lastBoxWidth, widthScope) ?? text;
 }
 
 /**
@@ -37,11 +49,14 @@ function resolveInitialTailEllipsis(
 export function TailEllipsisText({
   text,
   style,
+  widthScope,
   testID,
 }: {
   text: string;
   /** Text styles; the component owns its layout. */
   style: StyleProp<TextStyle>;
+  /** Optional layout scope key so a freshly remounted instance can look up its last box width. */
+  widthScope?: string;
   testID?: string;
 }) {
   const candidates = useMemo(() => tailEllipsisCandidates(text), [text]);
@@ -50,12 +65,16 @@ export function TailEllipsisText({
   const lastBoxWidthRef = useRef<number | null>(null);
   const lastResolvedRef = useRef<{ text: string; shown: string } | null>(null);
   const candidateTexts = useMemo(() => candidates.map(() => createRef<Text>()), [candidates]);
-  const [fitted, setFitted] = useState({ text, shown: text });
+  const [fitted, setFitted] = useState(() => ({
+    text,
+    shown: lookupRememberedTailEllipsis(text, null, null, widthScope) ?? text,
+  }));
   const showing = resolveInitialTailEllipsis(
     text,
     fitted,
     lastResolvedRef.current,
     lastBoxWidthRef.current,
+    widthScope,
   );
   const deferral = useLayoutCommitDeferral();
 
@@ -74,6 +93,9 @@ export function TailEllipsisText({
       });
       const shown = decision.kind === "truncated" ? decision.text : text;
       lastBoxWidthRef.current = boxWidth;
+      if (widthScope) {
+        rememberedScopedBoxWidths.set(widthScope, boxWidth);
+      }
       lastResolvedRef.current = { text, shown };
       rememberedTailEllipsis.set(ellipsisCacheKey(text, boxWidth), shown);
       // Only a change to what is shown is a state update. Setting the same state again is not free:
@@ -86,7 +108,7 @@ export function TailEllipsisText({
       setFitted({ text, shown });
       return undefined;
     },
-    [candidates, candidateTexts, deferral, text, showing],
+    [candidates, candidateTexts, deferral, text, showing, widthScope],
   );
   const handleLayout = useCallback(() => {
     fit(false);
