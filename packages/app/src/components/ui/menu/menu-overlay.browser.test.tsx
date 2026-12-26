@@ -1,9 +1,10 @@
-import React, { act, useEffect, useState, type ReactNode } from "react";
+import React, { act, useCallback, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, Text, View, type ViewStyle } from "react-native";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { mountedComponentNames } from "@/test/mounted-components";
 import {
   MenuItem,
   MenuRoot,
@@ -31,12 +32,13 @@ interface Mounted {
 
 const mounted: Mounted[] = [];
 
-function mount(node: ReactNode): void {
+function mount(node: ReactNode): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
   mounted.push({ root, container });
+  return container;
 }
 
 afterEach(() => {
@@ -552,5 +554,89 @@ describe("bounded non-scrollable menu surface (raw canvas)", () => {
 
     await page.viewport(1280, 360);
     await expect.poll(() => panel.getBoundingClientRect().height).toBeLessThanOrEqual(360 - 16 + 1);
+  });
+});
+
+const POPOVER_COMPONENTS = ["MenuPopoverSurface", "MenuOverlay", "AnchoredSurface"];
+
+function mountedPopoverComponents(container: HTMLElement): string[] {
+  return mountedComponentNames(container).filter((name) => POPOVER_COMPONENTS.includes(name));
+}
+
+/** A menu whose "Rename" item swaps in a focused field, the way an inline rename does. */
+function RenamingMenu() {
+  const [renaming, setRenaming] = useState(false);
+  const startRenaming = useCallback(() => setRenaming(true), []);
+  return (
+    <View style={AWAY_FROM_EDGE}>
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityRole="button" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface testID="panel">
+          <MenuItem testID="copy">Copy</MenuItem>
+          <MenuItem testID="rename" onSelect={startRenaming}>
+            Rename
+          </MenuItem>
+        </MenuSurface>
+      </MenuRoot>
+      {renaming ? <input data-testid="name-field" autoFocus /> : null}
+    </View>
+  );
+}
+
+describe("closed menu popover", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("keeps no popover in the tree until it opens, and none after it closes", async () => {
+    const container = mount(<RenamingMenu />);
+    expect(mountedPopoverComponents(container)).toEqual([]);
+
+    for (let opening = 0; opening < 2; opening += 1) {
+      act(() => element("pill").click());
+      await expect.poll(() => document.querySelector('[data-testid="copy"]')).not.toBeNull();
+      expect(mountedPopoverComponents(container).toSorted()).toEqual(POPOVER_COMPONENTS.toSorted());
+
+      act(() => element("panel-backdrop").click());
+      expect(document.querySelector('[data-testid="copy"]')).toBeNull();
+      expect(mountedPopoverComponents(container)).toEqual([]);
+    }
+  });
+
+  it("moves between items with the arrow keys and returns focus to the trigger", async () => {
+    mount(<RenamingMenu />);
+    element("pill").focus();
+
+    for (const close of ["{Escape}", "{Enter}"]) {
+      await userEvent.keyboard("{Enter}");
+      // Placing the surface focuses the first item again, a frame later; let that land first.
+      await wait(FLYOUT_PLACED_MS);
+      expect(document.activeElement?.getAttribute("data-testid")).toBe("copy");
+      await userEvent.keyboard("{ArrowDown}");
+      expect(document.activeElement?.getAttribute("data-testid")).toBe("rename");
+      await userEvent.keyboard("{ArrowUp}");
+      expect(document.activeElement?.getAttribute("data-testid")).toBe("copy");
+
+      await userEvent.keyboard(close);
+      await expect.poll(() => document.activeElement).toBe(element("pill"));
+      expect(document.querySelector('[data-testid="copy"]')).toBeNull();
+    }
+  });
+
+  it("leaves focus in a field that a picked item opened", async () => {
+    mount(<RenamingMenu />);
+    element("pill").focus();
+    await userEvent.keyboard("{Enter}");
+    await wait(FLYOUT_PLACED_MS);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("rename");
+
+    await userEvent.keyboard("{Enter}");
+
+    await expect.poll(() => document.activeElement?.getAttribute("data-testid")).toBe("name-field");
+    await wait(HOVER_OPEN_SETTLED_MS);
+    expect(document.activeElement).toBe(element("name-field"));
   });
 });
