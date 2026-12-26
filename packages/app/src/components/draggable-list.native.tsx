@@ -215,6 +215,7 @@ export function DraggableList<T>({
         ListEmptyComponent={ListEmptyComponent}
         showsVerticalScrollIndicator={showsVerticalScrollIndicator}
         scrollEnabled={scrollEnabled}
+        keyboardShouldPersistTaps="handled"
         // A list that doesn't scroll shows every row, so it renders them all in its first commit.
         // FlatList's default first render is 10 rows; a list remounted by a drop would paint 10
         // rows, then grow on a later commit. A nestable list is the exception: its
