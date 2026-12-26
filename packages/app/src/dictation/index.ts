@@ -1,4 +1,8 @@
 export {
+  createDaemonDictationTransportClient,
+  type DaemonDictationClientSource,
+} from "./daemon-transport-client";
+export {
   DEFAULT_PCM_DICTATION_FORMAT,
   LocalAudioRecording,
   type AudioBufferReader,
@@ -11,6 +15,7 @@ export {
   MAX_RETRY_ATTEMPTS,
   type DictationTranscriptionTransportOptions,
   type DictationTransportClient,
+  type DictationTransportStreamEvent,
   type TransportEmptyReason,
   type TransportState,
   type TransportTimerScheduler,

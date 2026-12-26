@@ -25,7 +25,6 @@ describe("LocalAudioRecording", () => {
     expect(recording.getTotalByteLength()).toBe(0);
     expect(reader.isSealed()).toBe(false);
 
-    // Chunks arriving while idle are ignored.
     expect(recording.append(new Uint8Array([1, 2]))).toBe(false);
     expect(recording.getChunkCount()).toBe(0);
 
@@ -53,11 +52,9 @@ describe("LocalAudioRecording", () => {
     expect(recording.getTotalByteLength()).toBe(6);
     expect(recording.getChunks()).toEqual([chunk0, chunk1]);
 
-    // Late chunks after stopAndSeal are ignored and sealed chunks remain intact.
     expect(recording.append(new Uint8Array([7, 8]))).toBe(false);
     expect(recording.getChunkCount()).toBe(2);
 
-    // Starting over sealed unconsumed audio is rejected so buffered audio cannot be silently wiped.
     expect(() => recording.start()).toThrow();
     expect(recording.getChunkCount()).toBe(2);
 
@@ -98,7 +95,6 @@ describe("LocalAudioRecording", () => {
     expect(recording.getPhase()).toBe("idle");
     expect(recording.hasBufferedAudio()).toBe(false);
 
-    // Can start again cleanly once discarded.
     recording.start();
     expect(recording.getPhase()).toBe("recording");
     expect(recording.format).toBe("audio/pcm;rate=24000;bits=16");
@@ -130,18 +126,25 @@ describe("LocalAudioRecording", () => {
       "stopAndDiscard",
       "discard",
     ];
-    for (const key of forbidden) expect(readerRecord[key]).toBeUndefined();
+    for (const key of forbidden) {
+      expect(readerRecord[key]).toBeUndefined();
+    }
   });
 
-  it("returns zero-copy chunk views without allowing external array mutation", () => {
+  it("isolates stored bytes from caller buffer reuse while exposing direct read views", () => {
     const recording = new LocalAudioRecording();
-    const chunk = new Uint8Array([1, 2, 3, 4]);
+    const scratch = new Uint8Array([1, 2, 3, 4]);
     recording.start();
-    recording.append(chunk);
+    recording.append(scratch);
 
-    const snapshot = recording.getChunks();
-    expect(snapshot[0]).toBe(chunk);
-    (snapshot as Uint8Array[]).push(new Uint8Array([9]));
+    // Mutating the caller's scratch buffer after append must not corrupt stored audio.
+    scratch.fill(0xff);
+    const firstSnapshot = recording.getChunks();
+    const secondSnapshot = recording.getChunks();
+    expect(firstSnapshot[0]).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(firstSnapshot[0]).toBe(secondSnapshot[0]);
+
+    (firstSnapshot as Uint8Array[]).push(new Uint8Array([9]));
     expect(recording.getChunkCount()).toBe(1);
     expect(recording.getTotalByteLength()).toBe(4);
   });

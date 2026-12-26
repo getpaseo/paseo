@@ -1,3 +1,5 @@
+import { Buffer } from "buffer";
+
 export const DEFAULT_PCM_DICTATION_FORMAT = "audio/pcm;rate=16000;bits=16";
 
 export type RecordingPhase = "idle" | "recording" | "paused" | "stopped";
@@ -12,51 +14,6 @@ export interface AudioBufferReader {
 
 export interface LocalAudioRecordingOptions {
   format?: string;
-}
-
-const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-// Multiple of 3 so intermediate slices emit zero padding and avoid call-stack limits on large chunks.
-const BASE64_SLICE_BYTES = 12_288;
-
-function encodeBytesToBase64(bytes: Uint8Array): string {
-  const length = bytes.length;
-  if (length === 0) {
-    return "";
-  }
-
-  const parts: string[] = [];
-  for (let start = 0; start < length; start += BASE64_SLICE_BYTES) {
-    const end = Math.min(start + BASE64_SLICE_BYTES, length);
-    let chunk = "";
-    let index = start;
-
-    for (; index + 2 < end; index += 3) {
-      const triple = (bytes[index] << 16) | (bytes[index + 1] << 8) | bytes[index + 2];
-      chunk +=
-        BASE64_ALPHABET[(triple >>> 18) & 63] +
-        BASE64_ALPHABET[(triple >>> 12) & 63] +
-        BASE64_ALPHABET[(triple >>> 6) & 63] +
-        BASE64_ALPHABET[triple & 63];
-    }
-
-    const remaining = end - index;
-    if (remaining === 1) {
-      const byte0 = bytes[index];
-      chunk += `${BASE64_ALPHABET[(byte0 >>> 2) & 63]}${BASE64_ALPHABET[(byte0 & 3) << 4]}==`;
-    } else if (remaining === 2) {
-      const byte0 = bytes[index];
-      const byte1 = bytes[index + 1];
-      chunk +=
-        BASE64_ALPHABET[(byte0 >>> 2) & 63] +
-        BASE64_ALPHABET[((byte0 & 3) << 4) | (byte1 >>> 4)] +
-        BASE64_ALPHABET[(byte1 & 15) << 2] +
-        "=";
-    }
-
-    parts.push(chunk);
-  }
-
-  return parts.length === 1 ? parts[0] : parts.join("");
 }
 
 export class LocalAudioRecording {
@@ -86,6 +43,10 @@ export class LocalAudioRecording {
     return this.chunks.length;
   }
 
+  /**
+   * Returns borrowed read-only views of the stored PCM16 chunks in capture order
+   * for zero-copy export (e.g. building a WAV Blob). Callers must not mutate the bytes.
+   */
   getChunks(): readonly Uint8Array[] {
     return this.chunks.slice();
   }
@@ -98,7 +59,8 @@ export class LocalAudioRecording {
     if (!Number.isInteger(seq) || seq < 0 || seq >= this.chunks.length) {
       return null;
     }
-    return encodeBytesToBase64(this.chunks[seq]);
+    const bytes = this.chunks[seq];
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
   }
 
   subscribe(listener: () => void): () => void {
@@ -128,11 +90,12 @@ export class LocalAudioRecording {
     this.notify();
   }
 
+  /** Copies incoming PCM16 bytes so capture sources can safely reuse scratch buffers. */
   append(chunk: Uint8Array): boolean {
     if (this.phase !== "recording" || chunk.byteLength === 0) {
       return false;
     }
-    this.chunks.push(chunk);
+    this.chunks.push(chunk.slice());
     this.totalByteLength += chunk.byteLength;
     this.notify();
     return true;

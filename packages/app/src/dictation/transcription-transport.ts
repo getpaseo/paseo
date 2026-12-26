@@ -3,8 +3,6 @@ import {
   type ConnectionState,
   type StartDictationStreamOptions,
 } from "@getpaseo/client";
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { AudioBufferReader } from "./local-audio-recording";
 
 export const DEFAULT_START_TIMEOUT_MS = 15_000;
@@ -29,6 +27,10 @@ export type TransportState =
   | { kind: "empty"; reason: TransportEmptyReason }
   | { kind: "completed"; text: string };
 
+export type DictationTransportStreamEvent =
+  | { type: "ack"; dictationId: string; ackSeq: number }
+  | { type: "error"; dictationId: string; error: DictationStreamError };
+
 export interface DictationTransportClient {
   readonly isConnected: boolean;
   startDictationStream(
@@ -47,8 +49,10 @@ export interface DictationTransportClient {
     finalSeq: number,
   ): Promise<{ dictationId: string; text: string }>;
   cancelDictationStream(dictationId: string): void;
+  /** Must deliver the current connection status synchronously upon subscription. */
   subscribeConnectionStatus(listener: (status: ConnectionState) => void): () => void;
-  subscribeRawMessages(handler: (message: SessionOutboundMessage) => void): () => void;
+  subscribeStreamEvents(listener: (event: DictationTransportStreamEvent) => void): () => void;
+  isDisconnectError(error: unknown): boolean;
 }
 
 export type TransportTimerScheduler = (callback: () => void, delayMs: number) => () => void;
@@ -68,13 +72,6 @@ function defaultCreateDictationId(): string {
 function defaultScheduleTimer(callback: () => void, delayMs: number): () => void {
   const handle = setTimeout(callback, delayMs);
   return () => clearTimeout(handle);
-}
-
-function isConnectionLostError(error: unknown): boolean {
-  if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
-    return true;
-  }
-  return error instanceof DictationStreamError && isConnectionLostError(error.cause);
 }
 
 function extractErrorReason(error: unknown): string {
@@ -126,7 +123,7 @@ export class DictationTranscriptionTransport {
 
   private client: DictationTransportClient | null = null;
   private unsubscribeConnection: (() => void) | null = null;
-  private unsubscribeRaw: (() => void) | null = null;
+  private unsubscribeStreamEvents: (() => void) | null = null;
   private reader: AudioBufferReader | null = null;
   private unsubscribeReader: (() => void) | null = null;
 
@@ -170,7 +167,9 @@ export class DictationTranscriptionTransport {
   }
 
   setClient(client: DictationTransportClient | null): void {
-    if (this.client === client) return;
+    if (this.client === client) {
+      return;
+    }
 
     this.detachClientSubscriptions();
     if (this.reader !== null && isInFlightKind(this.state.kind)) {
@@ -178,15 +177,16 @@ export class DictationTranscriptionTransport {
     }
 
     this.client = client;
-    if (client === null) return;
+    if (client === null) {
+      return;
+    }
 
-    this.unsubscribeRaw = client.subscribeRawMessages((message) => this.handleRawMessage(message));
+    this.unsubscribeStreamEvents = client.subscribeStreamEvents((event) =>
+      this.handleStreamEvent(event),
+    );
     this.unsubscribeConnection = client.subscribeConnectionStatus((status) =>
       this.handleConnectionStatus(status),
     );
-    if (client.isConnected) {
-      this.handleConnectionStatus({ status: "connected" });
-    }
   }
 
   attach(reader: AudioBufferReader): void {
@@ -204,12 +204,16 @@ export class DictationTranscriptionTransport {
   }
 
   requestFinalizeWithFreshRetryBudget(): void {
-    if (this.reader === null) return;
+    if (this.reader === null) {
+      return;
+    }
     if (this.reader.getChunkCount() === 0) {
       this.enterEmptyNoAudio();
       return;
     }
-    if (this.state.kind === "finalizing" || this.state.kind === "completed") return;
+    if (this.state.kind === "finalizing" || this.state.kind === "completed") {
+      return;
+    }
 
     this.finalizeRequested = true;
     this.retryAttempt = 0;
@@ -256,8 +260,8 @@ export class DictationTranscriptionTransport {
   private detachClientSubscriptions(): void {
     this.unsubscribeConnection?.();
     this.unsubscribeConnection = null;
-    this.unsubscribeRaw?.();
-    this.unsubscribeRaw = null;
+    this.unsubscribeStreamEvents?.();
+    this.unsubscribeStreamEvents = null;
   }
 
   private detachReader(): void {
@@ -290,6 +294,8 @@ export class DictationTranscriptionTransport {
     this.activeDictationId = null;
     this.streamStarted = false;
     this.nextSeq = 0;
+    this.flushingEpoch = null;
+    this.flushPromise = null;
     if (this.cancelFlushYield !== null) {
       const cancelYield = this.cancelFlushYield;
       this.cancelFlushYield = null;
@@ -309,7 +315,9 @@ export class DictationTranscriptionTransport {
   }
 
   private setState(next: TransportState): void {
-    if (isSameTransportState(this.state, next)) return;
+    if (isSameTransportState(this.state, next)) {
+      return;
+    }
     this.state = next;
     for (const listener of this.listeners) {
       listener(next);
@@ -324,7 +332,9 @@ export class DictationTranscriptionTransport {
   }
 
   private handleConnectionStatus(status: ConnectionState): void {
-    if (this.reader === null) return;
+    if (this.reader === null) {
+      return;
+    }
     if (status.status !== "connected") {
       if (isInFlightKind(this.state.kind)) {
         this.enterWaitingForConnection({ cancelOnServer: false });
@@ -335,7 +345,9 @@ export class DictationTranscriptionTransport {
     const canResume =
       this.state.kind === "waiting_for_connection" ||
       (this.state.kind === "paused_after_retries" && this.state.retryable);
-    if (!canResume) return;
+    if (!canResume) {
+      return;
+    }
 
     this.retryAttempt = 0;
     if (this.reader.isSealed()) {
@@ -344,37 +356,28 @@ export class DictationTranscriptionTransport {
     void this.startStream();
   }
 
-  private handleRawMessage(message: SessionOutboundMessage): void {
-    if (this.activeDictationId === null) return;
+  private handleStreamEvent(event: DictationTransportStreamEvent): void {
+    if (this.activeDictationId === null || event.dictationId !== this.activeDictationId) {
+      return;
+    }
 
-    if (
-      message.type === "dictation_stream_ack" &&
-      message.payload.dictationId === this.activeDictationId
-    ) {
+    if (event.type === "ack") {
       // Reset retries only when server acks strictly new chunk progress, preventing infinite
       // loops when non-blocking ack(-1) or replayed acks precede repeated STT failures.
-      if (message.payload.ackSeq >= 0 && message.payload.ackSeq > this.highestProgressSeq) {
-        this.highestProgressSeq = message.payload.ackSeq;
+      if (event.ackSeq >= 0 && event.ackSeq > this.highestProgressSeq) {
+        this.highestProgressSeq = event.ackSeq;
         this.retryAttempt = 0;
       }
       return;
     }
 
-    if (
-      message.type === "dictation_stream_error" &&
-      message.payload.dictationId === this.activeDictationId
-    ) {
-      const error = new DictationStreamError(message.payload.error, {
-        retryable: message.payload.retryable,
-        reasonCode: message.payload.reasonCode,
-        missingModelIds: message.payload.missingModelIds,
-      });
-      this.handleStreamFailure(error, this.streamEpoch);
-    }
+    this.handleStreamFailure(event.error, this.streamEpoch, { cancelOnServer: false });
   }
 
   private async startStream(): Promise<void> {
-    if (this.reader === null) return;
+    if (this.reader === null) {
+      return;
+    }
     if (this.finalizeRequested && this.reader.getChunkCount() === 0) {
       this.enterEmptyNoAudio();
       return;
@@ -408,12 +411,14 @@ export class DictationTranscriptionTransport {
       });
     } catch (error) {
       if (this.isCurrentStream(dictationId, epoch)) {
-        this.handleStreamFailure(error, epoch);
+        this.handleStreamFailure(error, epoch, { cancelOnServer: true });
       }
       return;
     }
 
-    if (!this.isCurrentStream(dictationId, epoch)) return;
+    if (!this.isCurrentStream(dictationId, epoch)) {
+      return;
+    }
 
     this.streamStarted = true;
     if (this.finalizeRequested) {
@@ -429,12 +434,15 @@ export class DictationTranscriptionTransport {
     if (this.flushingEpoch === epoch && this.flushPromise !== null) {
       return this.flushPromise;
     }
-    const promise = this.runFlushLoop(dictationId, epoch).finally(() => {
-      if (this.flushPromise === promise) {
-        this.flushPromise = null;
-        this.flushingEpoch = null;
-      }
-    });
+    if (
+      !this.isCurrentStream(dictationId, epoch) ||
+      this.reader === null ||
+      this.nextSeq >= this.reader.getChunkCount()
+    ) {
+      return Promise.resolve(this.isCurrentStream(dictationId, epoch) && this.reader !== null);
+    }
+
+    const promise = this.runFlushLoop(dictationId, epoch);
     this.flushingEpoch = epoch;
     this.flushPromise = promise;
     return promise;
@@ -443,46 +451,63 @@ export class DictationTranscriptionTransport {
   private async runFlushLoop(dictationId: string, epoch: number): Promise<boolean> {
     let sentInTurn = 0;
 
-    while (this.isCurrentStream(dictationId, epoch) && this.reader !== null) {
-      if (this.nextSeq >= this.reader.getChunkCount()) return true;
-      const client = this.client;
-      if (client === null || !client.isConnected) {
-        this.enterWaitingForConnection({ cancelOnServer: false });
-        return false;
-      }
-
-      const seq = this.nextSeq;
-      const base64 = this.reader.getChunkBase64(seq);
-      if (base64 === null) return false;
-
-      try {
-        await client.sendDictationStreamChunk(dictationId, seq, base64, this.reader.format);
-      } catch (error) {
-        if (this.isCurrentStream(dictationId, epoch)) {
-          this.handleStreamFailure(error, epoch);
+    try {
+      while (this.isCurrentStream(dictationId, epoch) && this.reader !== null) {
+        if (this.nextSeq >= this.reader.getChunkCount()) {
+          return true;
         }
-        return false;
+        const client = this.client;
+        if (client === null || !client.isConnected) {
+          this.enterWaitingForConnection({ cancelOnServer: false });
+          return false;
+        }
+
+        const seq = this.nextSeq;
+        const base64 = this.reader.getChunkBase64(seq);
+        if (base64 === null) {
+          return false;
+        }
+
+        try {
+          await client.sendDictationStreamChunk(dictationId, seq, base64, this.reader.format);
+        } catch (error) {
+          if (this.isCurrentStream(dictationId, epoch)) {
+            this.handleStreamFailure(error, epoch, { cancelOnServer: true });
+          }
+          return false;
+        }
+
+        if (!this.isCurrentStream(dictationId, epoch)) {
+          return false;
+        }
+
+        this.nextSeq = seq + 1;
+        sentInTurn += 1;
+
+        if (sentInTurn >= MAX_CHUNKS_PER_FLUSH_TURN && this.nextSeq < this.reader.getChunkCount()) {
+          sentInTurn = 0;
+          if (!(await this.yieldFlushTurn(epoch))) {
+            return false;
+          }
+        }
       }
 
-      if (!this.isCurrentStream(dictationId, epoch)) return false;
-
-      this.nextSeq = seq + 1;
-      sentInTurn += 1;
-
-      if (sentInTurn >= MAX_CHUNKS_PER_FLUSH_TURN && this.nextSeq < this.reader.getChunkCount()) {
-        sentInTurn = 0;
-        if (!(await this.yieldFlushTurn(epoch))) return false;
+      return false;
+    } finally {
+      if (this.flushingEpoch === epoch) {
+        this.flushPromise = null;
+        this.flushingEpoch = null;
       }
     }
-
-    return false;
   }
 
   private yieldFlushTurn(epoch: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       let settled = false;
       const settle = (value: boolean) => {
-        if (settled) return;
+        if (settled) {
+          return;
+        }
         settled = true;
         this.cancelFlushYield = null;
         resolve(value);
@@ -496,8 +521,18 @@ export class DictationTranscriptionTransport {
   }
 
   private async finishActiveStream(dictationId: string, epoch: number): Promise<void> {
-    const flushed = await this.ensureChunksFlushed(dictationId, epoch);
-    if (!flushed || !this.isCurrentStream(dictationId, epoch) || this.reader === null) {
+    while (
+      this.isCurrentStream(dictationId, epoch) &&
+      this.reader !== null &&
+      this.nextSeq < this.reader.getChunkCount()
+    ) {
+      const flushed = await this.ensureChunksFlushed(dictationId, epoch);
+      if (!flushed) {
+        return;
+      }
+    }
+
+    if (!this.isCurrentStream(dictationId, epoch) || this.reader === null) {
       return;
     }
 
@@ -517,12 +552,14 @@ export class DictationTranscriptionTransport {
       result = await client.finishDictationStream(dictationId, chunkCount - 1);
     } catch (error) {
       if (this.isCurrentStream(dictationId, epoch)) {
-        this.handleStreamFailure(error, epoch);
+        this.handleStreamFailure(error, epoch, { cancelOnServer: true });
       }
       return;
     }
 
-    if (!this.isCurrentStream(dictationId, epoch)) return;
+    if (!this.isCurrentStream(dictationId, epoch)) {
+      return;
+    }
 
     this.invalidateActiveStream({ cancelOnServer: false });
     const trimmed = result.text.trim();
@@ -533,14 +570,21 @@ export class DictationTranscriptionTransport {
     this.setState({ kind: "completed", text: trimmed });
   }
 
-  private handleStreamFailure(error: unknown, epoch: number): void {
-    if (this.streamEpoch !== epoch || this.reader === null) return;
-
-    this.clearRetryTimer();
-    this.invalidateActiveStream({ cancelOnServer: false });
+  private handleStreamFailure(
+    error: unknown,
+    epoch: number,
+    options: { cancelOnServer: boolean },
+  ): void {
+    if (this.streamEpoch !== epoch || this.reader === null) {
+      return;
+    }
 
     const disconnected =
-      this.client === null || !this.client.isConnected || isConnectionLostError(error);
+      this.client === null || !this.client.isConnected || this.client.isDisconnectError(error);
+
+    this.clearRetryTimer();
+    this.invalidateActiveStream({ cancelOnServer: !disconnected && options.cancelOnServer });
+
     if (disconnected) {
       this.setState({ kind: "waiting_for_connection" });
       return;
@@ -562,7 +606,9 @@ export class DictationTranscriptionTransport {
       });
       this.cancelRetryTimer = this.scheduleTimer(() => {
         this.cancelRetryTimer = null;
-        if (this.streamEpoch !== scheduledEpoch || this.reader === null) return;
+        if (this.streamEpoch !== scheduledEpoch || this.reader === null) {
+          return;
+        }
         void this.startStream();
       }, delayMs);
       return;
