@@ -4050,8 +4050,6 @@ export const fr: TranslationResources = {
         moveToTop: "Placer en haut",
         profileActions: "Actions pour {{name}}",
         reorderProfile: "Réorganiser {{name}}",
-        previousProfile: "Profil précédent",
-        nextProfile: "Profil suivant",
         chooseModelPlaceholder: "Sélectionner un modèle",
         searchModelsPlaceholder: "Rechercher des modèles",
         chooseModelSubtitle: "Sélectionner un modèle",

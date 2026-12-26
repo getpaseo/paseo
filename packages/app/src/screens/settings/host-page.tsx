@@ -19,10 +19,9 @@ import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
 } from "@getpaseo/protocol/terminal-profiles";
-import { AgentProfilesPage } from "@/agent-profiles";
+import { AgentProfilesList } from "@/agent-profiles";
 import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { PageLayout } from "@/components/page-layout";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { FormTextInput } from "@/components/ui/form-field";
 import { Alert as InlineAlert } from "@/components/ui/alert";
@@ -314,29 +313,29 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
 
 export function HostAgentProfilesPage({
   serverId,
-  onBack,
+  selectedProfileId,
   onOpenProfile,
+  onProfileRemoved,
 }: {
   serverId: string;
-  onBack?: () => void;
+  selectedProfileId: string | null;
   onOpenProfile: (profileId: string | null) => void;
+  onProfileRemoved: (serverId: string, profileId: string) => void;
 }) {
-  const { t } = useTranslation();
   const host = useHostProfile(serverId);
 
   if (!host) {
-    return (
-      <PageLayout
-        title={t("settings.host.agentProfiles.sectionTitle")}
-        onBack={onBack}
-        titleTestID="settings-detail-header-title"
-      >
-        <HostNotFound />
-      </PageLayout>
-    );
+    return <HostNotFound />;
   }
 
-  return <AgentProfilesPage serverId={serverId} onBack={onBack} onOpenProfile={onOpenProfile} />;
+  return (
+    <AgentProfilesList
+      serverId={serverId}
+      selectedProfileId={selectedProfileId}
+      onOpenProfile={onOpenProfile}
+      onProfileRemoved={onProfileRemoved}
+    />
+  );
 }
 
 export function HostWorkspacesPage({ serverId }: { serverId: string }) {

@@ -8,9 +8,22 @@ import {
   returnToProjectsList,
 } from "../support/helpers/project-settings";
 import {
+  agentProfileAddButton,
+  agentProfilePagePath,
+  agentProfileRow,
   browserBackWithConfirm,
+  expectAgentProfileBesideList,
+  expectAgentProfileList,
+  expectAgentProfileNameDraft,
+  expectAgentProfilePageAlone,
+  openAgentProfileEditor,
+  openAgentProfileSettings,
+  openCreateAgentProfileEditor,
+  pressAgentProfileBack,
   recordDiscardQuestions,
+  seedAgentProfiles,
   seedModelProvider,
+  selectedAgentProfileRows,
   switchSettingsSectionWithConfirm,
 } from "../support/helpers/agent-profiles";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -657,4 +670,131 @@ test("a far-down provider is on screen in the list after its page is reloaded", 
   await page.reload();
   await expect(selectedProviderRows(page)).toBeInViewport({ ratio: 1 });
   await expect(rows.first()).not.toBeInViewport();
+});
+
+test.describe("an agent profile opened from the Agent profiles list", () => {
+  test("sits beside the list on a wide window, shows icon-only New profile, and is one Back press from the list", async ({
+    page,
+  }) => {
+    test.slow();
+    const first = {
+      id: "split_profile_first",
+      name: "UI work",
+      provider: "mock",
+      model: "one-minute-stream",
+    };
+    const second = {
+      id: "legacy_favorite:pi:anthropic%2Fopus-5.5",
+      name: "Opus review",
+      provider: "mock",
+      model: "five-minute-stream",
+    };
+    const seed = await seedAgentProfiles([first, second]);
+
+    try {
+      await page.setViewportSize(SPLIT_WINDOW);
+      await openAgentProfileSettings(page);
+      await expectAgentProfileList(page);
+
+      const addProfile = agentProfileAddButton(page);
+      await expect(addProfile).toHaveText("New profile");
+
+      await openAgentProfileEditor(page, first.name);
+      await expectAgentProfileBesideList(page, first);
+      await expect(addProfile).toHaveText("");
+      await expect(addProfile).toHaveAccessibleName("New profile");
+      await addProfile.hover();
+      await expect(page.getByRole("tooltip")).toHaveText("New profile");
+
+      // Switching profiles (including an ID holding `%2F`) replaces the history step and reloads cleanly.
+      await openAgentProfileEditor(page, second.name);
+      await expectAgentProfileBesideList(page, second);
+      await expectAgentProfileNameDraft(page, second.name);
+      await page.reload();
+      await expectAgentProfileBesideList(page, second);
+      await expectAgentProfileNameDraft(page, second.name);
+
+      await page.goBack();
+      await expectAgentProfileList(page);
+      await expect(addProfile).toHaveText("New profile");
+      await page.goForward();
+      await expectAgentProfileBesideList(page, second);
+
+      // New profile replaces the open profile in the split view too.
+      await openCreateAgentProfileEditor(page);
+      await expectAppRoute(page, agentProfilePagePath(null));
+      await expect(selectedAgentProfileRows(page)).toHaveCount(0);
+      await page.goBack();
+      await expectAgentProfileList(page);
+
+      // Narrower than 1280 replaces the list as a pushed page.
+      await page.setViewportSize(PAGES_WINDOW);
+      await openAgentProfileEditor(page, first.name);
+      await expectAgentProfilePageAlone(page, first);
+      await pressAgentProfileBack(page);
+      await expectAgentProfileList(page);
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("keeps list scroll position when opening and brings a direct-URL profile into view", async ({
+    page,
+  }) => {
+    const profiles = Array.from({ length: 14 }, (_, index) => ({
+      id: `split_profile_${index + 1}`,
+      name: `Profile ${String(index + 1).padStart(2, "0")}`,
+      provider: "mock",
+      model: "one-minute-stream",
+      notes: `Routing notes for profile ${index + 1} that stay off the compact column row.`,
+    }));
+    const first = profiles[0];
+    const last = profiles[profiles.length - 1];
+    const seed = await seedAgentProfiles(profiles);
+
+    try {
+      await page.setViewportSize(SHORT_SPLIT_WINDOW);
+      await openAgentProfileSettings(page);
+      const firstRow = agentProfileRow(page, first.name);
+      const lastRow = agentProfileRow(page, last.name);
+      await expect(firstRow).toBeInViewport();
+      await expect(lastRow).not.toBeInViewport();
+
+      await test.step("opening a scrolled-to profile keeps the list scroll position", async () => {
+        await lastRow.scrollIntoViewIfNeeded();
+        await lastRow.click();
+        await expectAgentProfileBesideList(page, last);
+        await expect(lastRow).toBeInViewport();
+        await expect(firstRow).not.toBeInViewport();
+      });
+
+      await test.step("closing and resizing across 1280 keep the list scroll position", async () => {
+        await pressAgentProfileBack(page);
+        await expectAgentProfileList(page);
+        await expect(lastRow).toBeInViewport();
+        await expect(firstRow).not.toBeInViewport();
+
+        await page.goForward();
+        await expectAgentProfileBesideList(page, last);
+        await page.setViewportSize({
+          width: PAGES_WINDOW.width,
+          height: SHORT_SPLIT_WINDOW.height,
+        });
+        await expectAgentProfilePageAlone(page, last);
+        await page.setViewportSize(SHORT_SPLIT_WINDOW);
+        await expectAgentProfileBesideList(page, last);
+        await expect(lastRow).toBeInViewport();
+        await expect(firstRow).not.toBeInViewport();
+      });
+
+      await test.step("reloading directly on the far-down profile scrolls its row into view", async () => {
+        await page.goto(agentProfilePagePath(last.id));
+        await expectAgentProfileBesideList(page, last);
+        await expect(selectedAgentProfileRows(page)).toBeInViewport({ ratio: 1 });
+        await expect(firstRow).not.toBeInViewport();
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
 });

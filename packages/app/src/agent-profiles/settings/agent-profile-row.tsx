@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
-import { Text, View } from "react-native";
+import { Text, View, type ViewProps } from "react-native";
 import { useTranslation } from "react-i18next";
 import ArrowDown from "lucide-react-native/icons/arrow-down";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
@@ -14,6 +14,10 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { DraggableListHandle } from "@/components/draggable-list";
+import { useSelectedRowRef } from "@/components/settings/item-row";
+import { SettingsSelectionMark } from "@/components/settings/selection-mark";
+import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
+import { isDrawnWithin } from "@/components/ui/pointer-target";
 import { useOpenKebabMenuVisibility } from "@/components/ui/use-open-kebab-menu-visibility";
 import {
   bySizing,
@@ -83,6 +87,17 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
   "aria-hidden": true,
 } as const;
 
+/**
+ * `table` is the three columns under the roster header, `column` the narrow 320px column beside an
+ * open profile, and `stacked` everything under the name where three columns do not fit.
+ */
+export type AgentProfileRowLayout = "table" | "column" | "stacked";
+
+// React Native Web does not derive this from `accessibilityState.selected` on a button.
+const CURRENT_ROW = { "aria-current": "true" } as const;
+const SELECTED = { selected: true } as const;
+const SELECTION_MARK = <SettingsSelectionMark />;
+
 export interface AgentProfileRowProps {
   serverId: string;
   profile: AgentProfile;
@@ -91,8 +106,7 @@ export interface AgentProfileRowProps {
   isLast: boolean;
   selected?: boolean;
   dragging?: boolean;
-  /** Stacked layout when narrow or on compact form factors. */
-  compactLayout?: boolean;
+  layout?: AgentProfileRowLayout;
   /** Hides the drag handle when showing filtered search results while preserving the rail. */
   reorderable?: boolean;
   onEdit: (id: string) => void;
@@ -209,7 +223,8 @@ function AgentProfileRowContent({
   providerLabel,
   runtimeSubline,
   fullSummary,
-  isStacked,
+  layout,
+  highlighted,
 }: {
   serverId: string;
   profile: AgentProfile;
@@ -217,11 +232,12 @@ function AgentProfileRowContent({
   providerLabel: string;
   runtimeSubline: string;
   fullSummary: string;
-  isStacked: boolean;
+  layout: AgentProfileRowLayout;
+  highlighted: boolean;
 }): ReactElement {
   const { t } = useTranslation();
   const iconTile = (
-    <View style={styles.iconTile}>
+    <View style={[styles.iconTile, highlighted && styles.iconTileHighlighted]}>
       <AgentProfileGlyph
         icon={profile.icon}
         color={profile.color}
@@ -232,7 +248,23 @@ function AgentProfileRowContent({
     </View>
   );
 
-  if (isStacked) {
+  if (layout === "column") {
+    return (
+      <>
+        {iconTile}
+        <View style={styles.columnText}>
+          <Text style={styles.nameText} numberOfLines={1}>
+            {profile.name}
+          </Text>
+          <Text style={styles.stackedSpecText} numberOfLines={1}>
+            {fullSummary}
+          </Text>
+        </View>
+      </>
+    );
+  }
+
+  if (layout === "stacked") {
     return (
       <>
         {iconTile}
@@ -310,7 +342,7 @@ export function AgentProfileRow({
   isLast,
   selected = false,
   dragging = false,
-  compactLayout = false,
+  layout: requestedLayout = "table",
   reorderable = true,
   onEdit,
   onDuplicate,
@@ -321,16 +353,28 @@ export function AgentProfileRow({
 }: AgentProfileRowProps): ReactElement {
   const { t } = useTranslation();
   const isCompactFormFactor = useIsCompactFormFactor();
+  const rowRef = useSelectedRowRef(selected);
   const [isHovered, setIsHovered] = useState(false);
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
 
   const alwaysShowAffordances = useShowsRowControlsWithoutHover();
   const { showKebab, menuProps } = useOpenKebabMenuVisibility(
-    isHovered || dragging || alwaysShowAffordances,
+    isHovered || keyboardFocused || dragging || alwaysShowAffordances,
   );
   const showRowAffordances = showKebab;
 
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  // Leaving for the row's own open menu is not a leave to React; see `isDrawnWithin`.
+  const handlePointerMove = useCallback<NonNullable<ViewProps["onPointerMove"]>>(
+    (event) => setIsHovered(isDrawnWithin(event.currentTarget, event.target)),
+    [],
+  );
+  const handleFocusWithin = useCallback<NonNullable<ViewProps["onFocus"]>>(
+    (event) => setKeyboardFocused(focusCameFromKeyboard(event.target)),
+    [],
+  );
+  const handleBlurWithin = useCallback(() => setKeyboardFocused(false), []);
 
   const handleEdit = useCallback(() => onEdit(profile.id), [onEdit, profile.id]);
   const handleDuplicate = useCallback(() => onDuplicate(profile.id), [onDuplicate, profile.id]);
@@ -368,30 +412,27 @@ export function AgentProfileRow({
     [rosterSummary.runtimeDetails],
   );
 
-  const isStacked = compactLayout || isCompactFormFactor;
+  const layout: AgentProfileRowLayout = isCompactFormFactor ? "stacked" : requestedLayout;
+  const isStacked = layout === "stacked";
+  const isHighlighted = selected || isHovered || menuProps.open || dragging;
 
   const rowContainerStyle = useMemo(
     () => [
       styles.row,
+      layout === "column" && styles.rowColumn,
       !isFirst && settingsStyles.rowBorder,
-      selected && styles.rowSelected,
-      (isHovered || menuProps.open) && !selected && styles.rowHovered,
-      dragging && styles.rowDragging,
+      isHighlighted && styles.rowHighlighted,
     ],
-    [dragging, isFirst, isHovered, menuProps.open, selected],
+    [isFirst, isHighlighted, layout],
   );
 
   const gripStyle = useMemo(
     () => (showRowAffordances ? styles.grip : [styles.grip, styles.affordanceHidden]),
     [showRowAffordances],
   );
-  const kebabVisibilityStyle = useMemo(
-    () => [styles.kebabSlot, !showRowAffordances && styles.affordanceHidden],
-    [showRowAffordances],
-  );
-  const stackedKebabStyle = useMemo(
-    () => [styles.kebabStacked, !showRowAffordances && styles.affordanceHidden],
-    [showRowAffordances],
+  const kebabStyle = useMemo(
+    () => [kebabStyles[layout], !showRowAffordances && styles.affordanceHidden],
+    [layout, showRowAffordances],
   );
 
   const chevronColor = isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
@@ -407,24 +448,28 @@ export function AgentProfileRow({
 
   return (
     <PressRow
+      ref={rowRef}
       style={rowContainerStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
+      onPointerMove={handlePointerMove}
+      onFocusWithin={handleFocusWithin}
+      onBlurWithin={handleBlurWithin}
+      {...(selected ? CURRENT_ROW : null)}
       testID={`agent-profile-row-${profile.id}`}
       accessibilityRole="button"
+      accessibilityState={selected ? SELECTED : undefined}
       accessibilityLabel={`${profile.name}, ${fullSummary}`}
       onPress={handleEdit}
       highlightStyle={styles.rowPressed}
       pressTestID={`agent-profile-row-press-${profile.id}`}
-      contentStyle={isStacked ? styles.stackedMain : styles.columns}
+      contentStyle={contentStyles[layout]}
+      decoration={selected ? SELECTION_MARK : undefined}
       actions={
         <>
           {/* A stacked row opens on tap like the wide one; the kebab alone ends it, on the
               trailing rail. */}
-          <View
-            style={isStacked ? stackedKebabStyle : kebabVisibilityStyle}
-            pointerEvents={showRowAffordances ? "auto" : "none"}
-          >
+          <View style={kebabStyle} pointerEvents={showRowAffordances ? "auto" : "none"}>
             <AgentProfileRowMenu
               profileId={profile.id}
               profileName={profile.name}
@@ -456,7 +501,6 @@ export function AgentProfileRow({
       trailing={trailingChevron}
       trailingStyle={styles.chevron}
     >
-      {selected ? <View style={styles.selectedIndicator} /> : null}
       <AgentProfileRowContent
         serverId={serverId}
         profile={profile}
@@ -464,7 +508,8 @@ export function AgentProfileRow({
         providerLabel={rosterSummary.providerLabel}
         runtimeSubline={runtimeSubline}
         fullSummary={fullSummary}
-        isStacked={isStacked}
+        layout={layout}
+        highlighted={isHighlighted}
       />
     </PressRow>
   );
@@ -485,28 +530,16 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     gap: theme.spacing[2],
   },
-  rowHovered: {
+  rowHighlighted: {
     backgroundColor: theme.colors.surface2,
   },
-  rowSelected: {
-    backgroundColor: theme.colors.surface3,
-  },
-  // In the content, which spans the row inside its padding: the bar reaches back to the row's
-  // edge and ends a little inside its top and bottom.
-  selectedIndicator: {
-    position: "absolute",
-    left: -theme.spacing[4],
-    top: theme.spacing[2] - theme.spacing[3],
-    bottom: theme.spacing[2] - theme.spacing[3],
-    width: theme.borderWidth[2],
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accent,
+  // Two single-line rows fit in the 56px height the three columns give a row, so rows keep a
+  // uniform height in the 320px split column.
+  rowColumn: {
+    paddingVertical: theme.spacing[2],
   },
   rowPressed: {
     backgroundColor: theme.colors.surface3,
-  },
-  rowDragging: {
-    backgroundColor: theme.colors.surface2,
   },
   // The grip hangs in the row's leading padding, as on a Usage card, so the icon tile sits on the
   // card's rail with or without it and revealing it on hover moves nothing. It takes the padding's
@@ -531,6 +564,22 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  iconTileHighlighted: {
+    backgroundColor: theme.colors.surface1,
+  },
+  columnMain: {
+    flex: 1,
+    minWidth: 0,
+    alignSelf: "stretch",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+  },
+  columnText: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.spacing[0.5],
   },
   columns: {
     flex: 1,
@@ -628,6 +677,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  kebabColumn: {
+    marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
+    alignItems: "center",
+    justifyContent: "center",
+  },
   kebabStacked: {
     marginRight: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
     marginVertical: mapLayout(KEBAB_HITBOX_OVERHANG, (overhang) => -overhang),
@@ -641,3 +695,16 @@ const styles = StyleSheet.create((theme) => ({
     marginRight: -theme.spacing[1],
   },
 }));
+
+// The view that holds a row's content in each layout.
+const contentStyles = {
+  table: styles.columns,
+  column: styles.columnMain,
+  stacked: styles.stackedMain,
+};
+
+const kebabStyles = {
+  table: styles.kebabSlot,
+  column: styles.kebabColumn,
+  stacked: styles.kebabStacked,
+};

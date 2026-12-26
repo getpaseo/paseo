@@ -188,3 +188,10 @@ export function useSettingsScrollPosition(
   const scroll = { ref, onScroll, onContentSizeChange: restore, scrollEventThrottle: 16 };
   return { scroll, revealRow };
 }
+
+/** Keeps a list's search query across route transitions inside Settings. */
+export function useSettingsSearch(key: string) {
+  const query = useStore(selection.store, (state) => state.searches[key] ?? "");
+  const setQuery = useCallback((text: string) => selection.rememberSearch(key, text), [key]);
+  return [query, setQuery] as const;
+}

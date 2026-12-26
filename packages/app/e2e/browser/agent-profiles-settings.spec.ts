@@ -5,22 +5,29 @@ import {
   type ClientRequest,
 } from "../support/helpers/daemon-websocket-gate";
 import {
+  agentProfileAddButton,
+  agentProfileList,
+  agentProfilePage,
+  agentProfilePagePath,
+  agentProfileRow,
+  agentProfileSearchInput,
+  backToWorkspaceWithConfirm,
   browserBackWithConfirm,
   browserHistoryJumpWithConfirm,
   createAgentProfile,
   createAgentProfileFromEmptyState,
+  duplicateAgentProfileFromRowWithConfirm,
   duplicateOpenAgentProfile,
   duplicateOpenAgentProfileWithConfirm,
   editAgentProfile,
-  agentProfilePage,
-  agentProfilePagePath,
-  agentProfileRow,
-  expectAgentProfileList,
   expectAgentProfile,
+  expectAgentProfileBesideList,
   expectAgentProfileForm,
+  expectAgentProfileList,
   expectAgentProfileNameDraft,
   expectAgentProfileNotesDraft,
   expectAgentProfileOrder,
+  expectAgentProfilePageAlone,
   expectAgentProfileTagsGone,
   expectHostAgentProfiles,
   expectNoAgentProfiles,
@@ -28,14 +35,16 @@ import {
   expectPageWritesLocked,
   expectPageWritesOpen,
   expectRemoveToAskAbout,
-  holdHostConfigWrites,
   fillAgentProfileName,
   fillAgentProfileNotes,
+  holdHostConfigWrites,
   moveAgentProfileUp,
   openAgentProfileEditor,
+  openAgentProfileRowWithConfirm,
   openAgentProfileSettings,
   openCompactAgentProfileSettings,
   openCreateAgentProfileEditor,
+  openNewAgentProfileWithConfirm,
   pressAgentProfileBack,
   pressAgentProfileBackWithConfirm,
   pressSaveAgentProfile,
@@ -46,6 +55,7 @@ import {
   renameAgentProfileElsewhere,
   saveOpenAgentProfile,
   seedAgentProfiles,
+  selectedAgentProfileRows,
   stageLegacyFavoritesForHostMigration,
   switchSettingsHostWithConfirm,
   switchSettingsSectionWithConfirm,
@@ -97,7 +107,9 @@ test.describe("Agent profiles settings", () => {
     try {
       await test.step("the section starts empty", async () => {
         await openAgentProfileSettings(page);
-        await expect(page.getByTestId("agent-profiles-description")).toHaveText(
+        await expect(
+          page.getByTestId("agent-profiles-description").filter({ visible: true }),
+        ).toHaveText(
           "Save agent settings that you can pick quickly and that agents can use to delegate work",
         );
         await expectNoAgentProfiles(page);
@@ -334,11 +346,22 @@ test.describe("Agent profiles settings", () => {
       await page.setViewportSize({ width: 1680, height: 900 });
       await openAgentProfileSettings(page);
 
-      await test.step("narrower windows keep the edited name and save it", async () => {
+      await test.step("narrower and wider windows keep the edited name and save it", async () => {
         await openAgentProfileEditor(page, "Original profile");
         await fillAgentProfileName(page, "Draft rename");
 
         await page.setViewportSize({ width: 1000, height: 900 });
+        await expectAgentProfilePageAlone(page, {
+          id: "agent_profile_e2e_remount",
+          name: "Original profile",
+        });
+        await expectAgentProfileNameDraft(page, "Draft rename");
+
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expectAgentProfileBesideList(page, {
+          id: "agent_profile_e2e_remount",
+          name: "Original profile",
+        });
         await expectAgentProfileNameDraft(page, "Draft rename");
 
         await page.setViewportSize({ width: 390, height: 844 });
@@ -400,14 +423,19 @@ test.describe("Agent profiles settings", () => {
         await expectAgentProfileNameDraft(page, "Draft name");
       });
 
-      await test.step("accepting it opens the copy, over the original as it was saved", async () => {
+      await test.step("accepting it opens the copy beside the list and replaces the history step", async () => {
         await duplicateOpenAgentProfileWithConfirm(page, "accept");
         await expectAgentProfileNameDraft(page, "UI work (copy)");
+        await expectAgentProfileOrder(page, ["UI work", "UI work (copy)"]);
+        await expect(selectedAgentProfileRows(page)).toHaveAccessibleName(/^UI work \(copy\),/);
+        // Switching beside the list replaces the history step, so Back closes back to the list.
         await page.goBack();
+        await expectAgentProfileList(page);
+        // Reopening the original confirms the discarded draft did not survive.
+        await openAgentProfileEditor(page, "UI work");
         await expectAgentProfileNameDraft(page, "UI work");
         await pressAgentProfileBack(page);
         await expectAgentProfileList(page);
-        await expectAgentProfileOrder(page, ["UI work", "UI work (copy)"]);
       });
 
       await test.step("a narrow window pushes the copy too", async () => {
@@ -434,6 +462,12 @@ test.describe("Agent profiles settings", () => {
         provider: "mock",
         model: "one-minute-stream",
       },
+      {
+        id: "agent_profile_e2e_leave_other",
+        name: "Deep review",
+        provider: "mock",
+        model: "five-minute-stream",
+      },
     ]);
     const otherHost = { serverId: "agent-profiles-other-host", label: "Other host" };
 
@@ -449,7 +483,41 @@ test.describe("Agent profiles settings", () => {
         await expectAgentProfileNameDraft(page, draft);
       };
 
-      await test.step("the header's Back", async () => {
+      await test.step("the open row asks nothing, while another profile and New profile ask once", async () => {
+        await fillAgentProfileName(page, "Split draft");
+        const asked = recordDiscardQuestions(page);
+        await agentProfileRow(page, "UI work").click();
+        expect(asked()).toEqual([]);
+
+        await openAgentProfileRowWithConfirm(page, "Deep review", "dismiss");
+        await expectDraftKept("Split draft");
+
+        await openNewAgentProfileWithConfirm(page, "dismiss");
+        await expectDraftKept("Split draft");
+
+        await backToWorkspaceWithConfirm(page, "dismiss");
+        await expectDraftKept("Split draft");
+
+        await openAgentProfileRowWithConfirm(page, "Deep review", "accept");
+        await expectAgentProfileNameDraft(page, "Deep review");
+
+        await fillAgentProfileName(page, "Before new profile");
+        await openNewAgentProfileWithConfirm(page, "accept");
+        await expectAppRoute(page, agentProfilePagePath(null));
+        await expectAgentProfileNameDraft(page, "");
+
+        await fillAgentProfileName(page, "Unsaved new profile");
+        const askedNew = recordDiscardQuestions(page);
+        await agentProfileAddButton(page).click();
+        expect(askedNew()).toEqual([]);
+
+        await openAgentProfileRowWithConfirm(page, "UI work", "dismiss");
+        await expectAgentProfileNameDraft(page, "Unsaved new profile");
+        await openAgentProfileRowWithConfirm(page, "UI work", "accept");
+        await expectAgentProfileNameDraft(page, "UI work");
+      });
+
+      await test.step("the header's close button", async () => {
         await fillAgentProfileName(page, "Header draft");
         await pressAgentProfileBackWithConfirm(page, "dismiss");
         await expectDraftKept("Header draft");
@@ -488,7 +556,8 @@ test.describe("Agent profiles settings", () => {
         ).toHaveText("Tools & prompts");
       });
 
-      await test.step("another profile's page, reached through history", async () => {
+      await test.step("another profile's page, reached through history on a narrow window", async () => {
+        await page.setViewportSize({ width: 1024, height: 900 });
         await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
         await expectAgentProfileList(page);
         await openAgentProfileEditor(page, "UI work");
@@ -507,6 +576,7 @@ test.describe("Agent profiles settings", () => {
       });
 
       await test.step("another host", async () => {
+        await page.setViewportSize({ width: 1680, height: 900 });
         const originalUrl = page.url();
         await fillAgentProfileName(page, "Host draft");
         await switchSettingsHostWithConfirm(page, otherHost.serverId, "dismiss");
@@ -518,6 +588,79 @@ test.describe("Agent profiles settings", () => {
           buildSettingsHostSectionRoute(otherHost.serverId, "agent-profiles"),
         );
         await expect(agentProfilePage(page)).toHaveCount(0);
+      });
+    } finally {
+      await seed.restore();
+    }
+  });
+
+  test("split list search and row actions work beside an open profile", async ({ page }) => {
+    const first = {
+      id: "agent_profile_e2e_split_1",
+      name: "UI work",
+      provider: "mock",
+      model: "one-minute-stream",
+    };
+    const second = {
+      id: "agent_profile_e2e_split_2",
+      name: "Deep review",
+      provider: "mock",
+      model: "five-minute-stream",
+    };
+    const seed = await seedAgentProfiles([first, second]);
+
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await openAgentProfileSettings(page);
+
+      await test.step("search query persists when opening, switching, and closing a profile", async () => {
+        const search = agentProfileSearchInput(page);
+        await search.fill("Deep");
+        await expectAgentProfileOrder(page, ["Deep review"]);
+
+        await openAgentProfileEditor(page, "Deep review");
+        await expectAgentProfileBesideList(page, second);
+        await expect(agentProfileSearchInput(page)).toHaveValue("Deep");
+        await expectAgentProfileOrder(page, ["Deep review"]);
+
+        await agentProfileList(page).getByTestId("agent-profiles-search-clear").click();
+        await expect(agentProfileSearchInput(page)).toHaveValue("");
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+        await expectAgentProfileBesideList(page, second);
+
+        await agentProfileSearchInput(page).fill("UI");
+        await expectAgentProfileOrder(page, ["UI work"]);
+        await openAgentProfileEditor(page, "UI work");
+        await expectAgentProfileBesideList(page, first);
+        await expect(agentProfileSearchInput(page)).toHaveValue("UI");
+
+        await pressAgentProfileBack(page);
+        await expectAgentProfileList(page);
+        await expect(agentProfileSearchInput(page)).toHaveValue("UI");
+        await agentProfileList(page).getByTestId("agent-profiles-search-clear").click();
+      });
+
+      await test.step("duplicating another row asks before replacing an edited open profile", async () => {
+        await openAgentProfileEditor(page, "UI work");
+        await fillAgentProfileName(page, "Unsaved UI draft");
+        await duplicateAgentProfileFromRowWithConfirm(page, "Deep review", "dismiss");
+        await expectAgentProfileBesideList(page, first);
+        await expectAgentProfileNameDraft(page, "Unsaved UI draft");
+        await expectAgentProfileOrder(page, ["UI work", "Deep review", "Deep review (copy)"]);
+      });
+
+      await test.step("removing another row keeps the open profile and its draft", async () => {
+        await removeAgentProfile(page, "Deep review (copy)");
+        await expectAgentProfileBesideList(page, first);
+        await expectAgentProfileNameDraft(page, "Unsaved UI draft");
+      });
+
+      await test.step("removing the open row asks only about removal and closes back to the list", async () => {
+        const asked = recordDiscardQuestions(page);
+        await removeAgentProfile(page, "UI work");
+        await expectAgentProfileList(page);
+        await expectAgentProfileOrder(page, ["Deep review"]);
+        expect(asked()).toEqual([expect.stringMatching(/remove/i)]);
       });
     } finally {
       await seed.restore();

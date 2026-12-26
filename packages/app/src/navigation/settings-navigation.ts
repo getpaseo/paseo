@@ -119,8 +119,21 @@ export function openProviderSettings(
 }
 
 /** A null `profileId` opens the page for a new profile. */
-export function openAgentProfileSettings(serverId: string, profileId: string | null): void {
-  router.push(buildAgentProfileSettingsRoute(serverId, profileId));
+export function openAgentProfileSettings(
+  serverId: string,
+  profileId: string | null,
+  options: SettingsItemOptions & { replacesSameRoute?: boolean } = {},
+): void {
+  const route = buildAgentProfileSettingsRoute(serverId, profileId);
+  if (options.replacesOpenItem) {
+    if (options.replacesSameRoute && profileId !== null) {
+      router.setParams({ profileId });
+    } else {
+      router.replace(route);
+    }
+    return;
+  }
+  router.push(route);
 }
 
 /** Leaves a settings page about a removed host for the list of hosts. */
