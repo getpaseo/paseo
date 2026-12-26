@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
-import type { StreamItem, ToolCallItem } from "@/types/stream";
+import { reduceStreamUpdate, type StreamItem, type ToolCallItem } from "@/types/stream";
 import {
   prepareToolCallHistory,
   projectToolCallDetailLevel,
@@ -63,6 +63,36 @@ function project(input: {
 }
 
 describe("tool call detail-level projection", () => {
+  it.each(["detailed", "overview"] as const)(
+    "shows one Codex proposal only while approval is suspended in %s",
+    (level) => {
+      const proposal = {
+        type: "timeline",
+        provider: "codex",
+        turnId: "turn-1",
+        item: {
+          type: "tool_call",
+          callId: "proposal",
+          name: "plan_approval",
+          status: "running",
+          error: null,
+          detail: { type: "plan", text: "Paint the wall" },
+        },
+      } as const;
+      const pending = reduceStreamUpdate([], proposal, new Date(1));
+      expect(project({ level, tail: pending }).tail).toHaveLength(0);
+      const suspended = reduceStreamUpdate(
+        pending,
+        { ...proposal, item: { ...proposal.item, name: "plan" } },
+        new Date(2),
+      );
+      expect(project({ level, tail: suspended }).tail).toHaveLength(1);
+      const restored = reduceStreamUpdate(suspended, proposal, new Date(3));
+      expect(restored).toHaveLength(1);
+      expect(project({ level, tail: restored }).tail).toHaveLength(0);
+    },
+  );
+
   it.each(["detailed", "overview"] as const)(
     "keeps pending approval tools out of %s presentation without removing their canonical position",
     (level) => {
