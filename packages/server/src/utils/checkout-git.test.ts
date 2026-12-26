@@ -2199,6 +2199,51 @@ const x = 1;
     expect(diff.structured).toEqual([]);
   });
 
+  it("compares a worktree with an explicit local base against the further-ahead origin base", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/local-base",
+      baseBranch: "refs/heads/main",
+      worktreeSlug: "local-base",
+      paseoHome,
+      runSetup: false,
+    });
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/heads/main",
+    });
+
+    commitUpstream({
+      remoteDir,
+      fetchedInto: repoDir,
+      files: { "upstream.txt": "upstream 1\nupstream 2\nupstream 3\n" },
+      message: "main moves",
+    });
+
+    commitFile(worktree.worktreePath, "feature.txt", "feature\n", "feature commit");
+    execFileSync("git", ["-c", "commit.gpgsign=false", "merge", "--no-edit", "origin/main"], {
+      cwd: worktree.worktreePath,
+    });
+
+    const shortstat = await getCheckoutShortstat(worktree.worktreePath, { paseoHome });
+    expect(shortstat).toEqual({ additions: 1, deletions: 0 });
+
+    const status = await getCheckoutStatus(worktree.worktreePath, { paseoHome });
+    expect(status.isGit).toBe(true);
+    if (!status.isGit) {
+      return;
+    }
+    expect(status.baseRef).toBe("main");
+    expect(status.comparisonBaseRef).toBe("refs/remotes/origin/main");
+    expect(status.aheadBehind).toEqual({ ahead: 2, behind: 0 });
+
+    const history = await listCheckoutCommits({
+      cwd: worktree.worktreePath,
+      context: { paseoHome },
+    });
+    expect(history.baseRef).toBe("origin/main");
+  });
+
   it.each([
     { contents: "hello\n", expectedFiles: [], patch: "" },
     {
@@ -2890,6 +2935,48 @@ const x = 1;
     execFileSync("git", ["merge-base", "--is-ancestor", localOnlyCommit, "feature"], {
       cwd: repoDir,
     });
+  });
+
+  it("merges a configured upstream with a renamed tracking ref instead of origin", async () => {
+    const originDir = join(tempDir, "origin.git");
+    createRemoteWithInitialCommit(originDir);
+    addGitRemote(repoDir, "origin", originDir);
+    setRef(repoDir, "refs/remotes/origin/main");
+    commitUpstream({
+      remoteDir: originDir,
+      fetchedInto: repoDir,
+      files: { "origin-only.txt": "origin\n" },
+      message: "origin only",
+    });
+
+    const upstreamDir = join(tempDir, "upstream.git");
+    createRemoteWithInitialCommit(upstreamDir);
+    addGitRemote(repoDir, "upstream", upstreamDir);
+    execFileSync(
+      "git",
+      ["config", "remote.upstream.fetch", "+refs/heads/main:refs/remotes/upstream/default"],
+      { cwd: repoDir },
+    );
+    commitUpstream({
+      remoteDir: upstreamDir,
+      files: { "upstream-only.txt": "upstream\n" },
+      message: "upstream only",
+    });
+    execFileSync("git", ["fetch", "upstream"], { cwd: repoDir });
+    setUpstream(repoDir, "main", { remote: "upstream" });
+    expect(() =>
+      execFileSync("git", ["rev-parse", "--verify", "refs/remotes/upstream/main"], {
+        cwd: repoDir,
+      }),
+    ).toThrow();
+
+    checkoutNewBranch(repoDir, "feature");
+    commitFile(repoDir, "feature.txt", "feature\n", "feature commit");
+
+    await mergeFromBase(repoDir, { baseRef: "refs/heads/main", requireCleanTarget: true });
+
+    expect(existsSync(join(repoDir, "upstream-only.txt"))).toBe(true);
+    expect(existsSync(join(repoDir, "origin-only.txt"))).toBe(false);
   });
 
   it("aborts merge-from-base on conflicts and leaves no merge in progress", async () => {

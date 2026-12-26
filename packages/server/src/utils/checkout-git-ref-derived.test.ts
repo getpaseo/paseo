@@ -319,3 +319,134 @@ test("skips diff and ls-files when origin/main fast-forwards with unchanged merg
   expect(resolvedMergeBase).toBeNull();
   expect(resolvedComparisonBaseOid).toBe(orphanOid);
 });
+
+function localBaseFacts(
+  cwd: string,
+  comparisonBaseRef: string,
+  currentBranch: string,
+): Extract<CheckoutSnapshotFacts, { isGit: true }> {
+  return {
+    isGit: true,
+    worktreeRoot: cwd,
+    currentBranch,
+    remoteUrl: "https://example.com/repo.git",
+    absoluteGitDir: join(cwd, ".git"),
+    gitCommonDir: join(cwd, ".git"),
+    paseoWorktree: { isPaseoOwnedWorktree: false },
+    storedBaseRef: "refs/heads/main",
+    resolvedBaseRef: "refs/heads/main",
+    mainRepoRoot: null,
+    comparisonBaseRef,
+    branchRemoteName: "origin",
+    branchMergeRef: `refs/heads/${currentBranch}`,
+    upstreamStatus: { state: "none" },
+    pushTarget: { kind: "upstream", remoteName: "origin", headRef: currentBranch },
+    pullRequestLookupTarget: { headRef: currentBranch },
+  };
+}
+
+test("a narrow refresh switches a local base to origin after origin advances", async () => {
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  const baseOid = git(cwd, ["rev-parse", "HEAD"]);
+  git(cwd, ["update-ref", "refs/remotes/origin/main", baseOid]);
+  git(cwd, ["switch", "--quiet", "-c", "feature"]);
+  writeFileSync(join(cwd, "feature.txt"), "feature\n");
+  git(cwd, ["add", "feature.txt"]);
+  git(cwd, ["-c", "commit.gpgsign=false", "commit", "-m", "feature"]);
+
+  let originTip = baseOid;
+  for (const message of ["origin one", "origin two"]) {
+    originTip = git(cwd, ["commit-tree", `${baseOid}^{tree}`, "-p", originTip, "-m", message]);
+  }
+  git(cwd, ["update-ref", "refs/remotes/origin/main", originTip]);
+
+  let resolvedComparisonBaseRef: string | null | undefined;
+  const result = await getCheckoutRefDerivedState(
+    cwd,
+    localBaseFacts(cwd, "refs/heads/main", "feature"),
+    { aheadBehind: { ahead: 1, behind: 0 }, diffStat: { additions: 1, deletions: 0 } },
+    new Set(["origin/main"]),
+    {
+      onComparisonBaseRefResolved: (ref) => {
+        resolvedComparisonBaseRef = ref;
+      },
+    },
+  );
+
+  expect(resolvedComparisonBaseRef).toBe("refs/remotes/origin/main");
+  expect(result.aheadBehind).toEqual({ ahead: 1, behind: 2 });
+});
+
+test("a narrow refresh switches back to the local base after origin recedes", async () => {
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  const baseOid = git(cwd, ["rev-parse", "HEAD"]);
+  const localMain = git(cwd, ["commit-tree", `${baseOid}^{tree}`, "-p", baseOid, "-m", "local"]);
+  git(cwd, ["update-ref", "refs/heads/main", localMain]);
+  git(cwd, ["update-ref", "refs/remotes/origin/main", baseOid]);
+  git(cwd, ["switch", "--quiet", "-c", "feature", baseOid]);
+  writeFileSync(join(cwd, "feature.txt"), "feature\n");
+  git(cwd, ["add", "feature.txt"]);
+  git(cwd, ["-c", "commit.gpgsign=false", "commit", "-m", "feature"]);
+
+  let resolvedComparisonBaseRef: string | null | undefined;
+  const result = await getCheckoutRefDerivedState(
+    cwd,
+    localBaseFacts(cwd, "refs/remotes/origin/main", "feature"),
+    { aheadBehind: { ahead: 1, behind: 2 }, diffStat: { additions: 1, deletions: 0 } },
+    new Set(["origin/main"]),
+    {
+      onComparisonBaseRefResolved: (ref) => {
+        resolvedComparisonBaseRef = ref;
+      },
+    },
+  );
+
+  expect(resolvedComparisonBaseRef).toBe("refs/heads/main");
+  expect(result.aheadBehind).toEqual({ ahead: 1, behind: 1 });
+});
+
+test("an origin recede keeps the upstream count on its own ref after the base switches back", async () => {
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  const baseOid = git(cwd, ["rev-parse", "HEAD"]);
+  const localMain = git(cwd, ["commit-tree", `${baseOid}^{tree}`, "-p", baseOid, "-m", "local"]);
+  git(cwd, ["update-ref", "refs/heads/main", localMain]);
+  git(cwd, ["update-ref", "refs/remotes/origin/main", baseOid]);
+  git(cwd, ["switch", "--quiet", "-c", "feature", baseOid]);
+  writeFileSync(join(cwd, "feature.txt"), "feature\n");
+  git(cwd, ["add", "feature.txt"]);
+  git(cwd, ["-c", "commit.gpgsign=false", "commit", "-m", "feature"]);
+
+  const facts = {
+    ...localBaseFacts(cwd, "refs/remotes/origin/main", "feature"),
+    branchMergeRef: "refs/heads/main",
+    upstreamStatus: {
+      state: "tracked" as const,
+      ref: "refs/remotes/origin/main",
+      aheadBehind: { ahead: 1, behind: 0 },
+    },
+  };
+
+  let resolvedComparisonBaseRef: string | null | undefined;
+  const result = await getCheckoutRefDerivedState(
+    cwd,
+    facts,
+    { aheadBehind: { ahead: 1, behind: 0 }, diffStat: { additions: 1, deletions: 0 } },
+    new Set(["origin/main"]),
+    {
+      onComparisonBaseRefResolved: (ref) => {
+        resolvedComparisonBaseRef = ref;
+      },
+    },
+  );
+
+  expect(resolvedComparisonBaseRef).toBe("refs/heads/main");
+  expect(result.aheadBehind).toEqual({ ahead: 1, behind: 1 });
+  expect(result.upstreamStatus).toEqual({
+    state: "tracked",
+    ref: "refs/remotes/origin/main",
+    aheadBehind: { ahead: 1, behind: 0 },
+  });
+});
