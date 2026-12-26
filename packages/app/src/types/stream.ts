@@ -718,9 +718,10 @@ export function reconcileSplitCompactions(
 
 function mergeRetainedLifecycleItem(
   tail: StreamItem[],
-  retained: StreamItem,
-  retainedBefore: readonly StreamItem[],
+  retainedHead: readonly StreamItem[],
+  headIndex: number,
 ): StreamItem[] | null {
+  const retained = retainedHead[headIndex];
   if (retained.kind === "plugin") {
     return replaceTimelineIdentityItem(tail, retained);
   }
@@ -763,9 +764,8 @@ function mergeRetainedLifecycleItem(
   }
   if (retained.kind === "compaction" && retained.status === "completed") {
     // Retained rows ahead of the completion, such as a new prompt, bound the search too.
-    const tailIndex = findMatchingLoadingCompactionIndex([...tail, ...retainedBefore], {
-      turnId: retained.turnId,
-    });
+    const rows = [...tail, ...retainedHead.slice(0, headIndex)];
+    const tailIndex = findMatchingLoadingCompactionIndex(rows, { turnId: retained.turnId });
     const existing = tail[tailIndex];
     if (existing?.kind !== "compaction") {
       return null;
@@ -800,9 +800,8 @@ function reconcileReplacementHeadAgainstTail(
 ): { tail: StreamItem[]; head: StreamItem[] } {
   let reconciledTail = tail;
   const reconciledHeadIndexes = new Set<number>();
-  for (const [headIndex, item] of retainedHead.entries()) {
-    const retainedBefore = retainedHead.slice(0, headIndex);
-    const nextTail = mergeRetainedLifecycleItem(reconciledTail, item, retainedBefore);
+  for (const headIndex of retainedHead.keys()) {
+    const nextTail = mergeRetainedLifecycleItem(reconciledTail, retainedHead, headIndex);
     if (!nextTail) {
       continue;
     }
