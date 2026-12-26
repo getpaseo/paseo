@@ -53,10 +53,13 @@ export async function sendQueuedMessageNow(input: {
   onMessageSent?: () => void;
 }): Promise<void> {
   let notifiedSent = false;
+  let resolvePendingWait: (() => void) | null = null;
   const notifySent = () => {
-    if (notifiedSent) return;
-    notifiedSent = true;
-    input.onMessageSent?.();
+    if (!notifiedSent) {
+      notifiedSent = true;
+      input.onMessageSent?.();
+    }
+    resolvePendingWait?.();
   };
   const unsubscribe =
     input.onMessageSent && input.subscribeDelivered ? input.subscribeDelivered(notifySent) : null;
@@ -66,6 +69,19 @@ export async function sendQueuedMessageNow(input: {
       input.sendBehavior === "interrupt" ? "interrupt" : "steer",
     );
     if (!result?.promoted) return;
+    // COMPAT(agentQueuePromotePending): added in v0.22.1, remove after 2027-06-01.
+    // A pending answer means the host accepted the promotion but has not dispatched
+    // it yet, so the response alone must not mark the message sent. Stay subscribed
+    // until the queue stream reports the landing, which fires notifySent; without a
+    // delivered subscription there is nothing to wait for.
+    if (result.pending) {
+      if (unsubscribe) {
+        await new Promise<void>((resolve) => {
+          resolvePendingWait = resolve;
+        });
+      }
+      return;
+    }
     // COMPAT(agentQueuePromoteDispatchedIds): added in v0.20.2, remove after 2027-06-01.
     // Hosts that return `dispatchedIds` report exact admission: empty means stopped/failed before
     // admission, so do not jump the scroll position; older hosts omit the field.

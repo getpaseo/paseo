@@ -182,6 +182,47 @@ describe("sendQueuedMessageNow", () => {
     expect(unsubscribed).toBe(true);
   });
 
+  it("does not notify onMessageSent for a pending promotion until the row lands in the live stream", async () => {
+    const daemon = await startAgentQueueDaemon();
+    daemons.push(daemon);
+    await daemon.publish("agent", { held: false, items: [queued] });
+    daemon.setPromotePending(true);
+    const model = createAgentQueueModel({ serverId: "host", agentId: "agent", host: daemon.host });
+    model.subscribe(() => {});
+    await daemon.settle();
+
+    let triggerDelivered: (() => void) | null = null;
+    let sentCalls = 0;
+    let finished = false;
+    const pending = sendQueuedMessageNow({
+      model,
+      messageId: "a",
+      sendBehavior: "steer",
+      subscribeDelivered: (onDelivered) => {
+        triggerDelivered = onDelivered;
+        return () => {};
+      },
+      onMessageSent: () => {
+        sentCalls += 1;
+      },
+    }).then(() => (finished = true));
+
+    // The host accepted the promotion (pending) but nothing has landed yet, so the
+    // message is not sent and the action is still waiting on the queue stream.
+    await daemon.settle();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      daemon.commands().map((command) => `${command.messageId}:${command.activeTurnBehavior}`),
+    ).toEqual(["a:steer"]);
+    expect(sentCalls).toBe(0);
+    expect(finished).toBe(false);
+
+    triggerDelivered!();
+    await pending;
+    expect(sentCalls).toBe(1);
+    expect(finished).toBe(true);
+  });
+
   it("does not notify onMessageSent when promotion is refused or stopped before admission (empty dispatchedIds)", async () => {
     const daemon = await startAgentQueueDaemon();
     daemons.push(daemon);

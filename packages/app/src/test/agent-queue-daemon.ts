@@ -71,6 +71,7 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
   let withdrawRefusal: "not_found" | "already_dispatching" | null = null;
   let promoteRefusal: "not_found" | "already_dispatching" | null = null;
   let promoteDispatchedIds: string[] | null = null;
+  let promotePending = false;
   let commandGate: Promise<void> | null = null;
   let releaseCommandGate: (() => void) | null = null;
 
@@ -124,7 +125,19 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
         const item = current?.items.find((entry) => entry.id === messageId);
         const reason = promoteRefusal ?? (item ? null : "not_found");
         if (reason === null && current) {
-          if (promoteDispatchedIds !== null) {
+          if (promotePending) {
+            // Accepted but not dispatched: the row stays queued, marked dispatching,
+            // until a later publish reports the landing.
+            queues.set(agentId, {
+              held: false,
+              items: current.items.map((entry) =>
+                entry.id === messageId
+                  ? Object.assign({}, entry, { state: "dispatching" as const, held: false })
+                  : entry,
+              ),
+            });
+            void backend.notifyChanged({ agentId });
+          } else if (promoteDispatchedIds !== null) {
             const removed = new Set(promoteDispatchedIds);
             queues.set(agentId, {
               held: promoteDispatchedIds.length === 0 ? current.held : false,
@@ -145,6 +158,7 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
         }
         return {
           promoted: reason === null,
+          ...(reason === null && promotePending ? { pending: true } : {}),
           ...(reason === null && promoteDispatchedIds !== null
             ? { dispatchedIds: promoteDispatchedIds }
             : {}),
@@ -198,6 +212,9 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
     },
     setPromoteDispatchedIds(ids: string[] | null) {
       promoteDispatchedIds = ids;
+    },
+    setPromotePending(pending: boolean) {
+      promotePending = pending;
     },
     /** Holds command replies until `releaseCommands()` is called, to inspect optimistic UI. */
     holdCommands() {

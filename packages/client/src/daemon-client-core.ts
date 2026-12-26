@@ -1561,7 +1561,7 @@ export type AgentQueueWithdrawResult =
   | { withdrawn: false; reason: "not_found" | "already_dispatching" };
 export type AgentQueuePromotePayload = CorrelatedResponsePayload<"agent.queue.promote.response">;
 export type AgentQueuePromoteResult =
-  | { promoted: true; dispatchedIds?: string[] }
+  | { promoted: true; dispatchedIds?: string[]; pending?: boolean }
   | { promoted: false; reason: "not_found" | "already_dispatching" };
 
 export class DaemonRpcError extends Error {
@@ -5242,6 +5242,10 @@ export class DaemonClientCore {
       });
     if (payload.error) throw new Error(payload.error);
     if (payload.promoted) {
+      // COMPAT(agentQueuePromotePending): added in v0.22.1, remove after 2027-06-01.
+      // A pending host accepted the promotion but has not dispatched it yet; older
+      // hosts omit the field and answer only once dispatch settles.
+      if (payload.pending) return { promoted: true, pending: true };
       return payload.dispatchedIds
         ? { promoted: true, dispatchedIds: payload.dispatchedIds }
         : { promoted: true };
