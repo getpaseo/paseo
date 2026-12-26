@@ -7,8 +7,8 @@ describe("VersionedCollection", () => {
     for (let i = 0; i < 257; i++) collection.replace(String(i));
 
     const snapshot = collection.readSnapshot().values;
-    expect(collection.readAfter(1).values).toEqual(snapshot.slice(1));
-    expect(collection.readAfter(0).values).toEqual(snapshot);
+    expect(collection.readAfter(1)).toMatchObject({ mode: "changes", values: snapshot.slice(1) });
+    expect(collection.readAfter(0)).toMatchObject({ mode: "changes", values: snapshot });
   });
 
   test("keeps recent reads and old cursors consistent when the sequence window wraps", () => {
@@ -16,19 +16,19 @@ describe("VersionedCollection", () => {
       getId: (value) => value.id,
     });
     collection.replace({ id: "stable", revision: 1 });
-    for (let revision = 0; revision < 8_300; revision++) {
+    for (let revision = 0; revision < 253; revision++) {
       collection.replace({ id: "changed", revision });
     }
     const cursor = collection.headSeq;
-    collection.replace({ id: "changed", revision: 8_300 });
+    collection.replace({ id: "changed", revision: 253 });
     collection.remove("changed");
-    collection.replace({ id: "changed", revision: 8_301 });
+    collection.replace({ id: "changed", revision: 254 });
     collection.replace({ id: "deleted", revision: 1 });
     collection.remove("deleted");
 
     const recent = collection.readAfter(cursor);
     const all = collection.readAfter(0);
-    expect(recent.values).toEqual([{ seq: cursor + 3, value: { id: "changed", revision: 8_301 } }]);
+    expect(recent.values).toEqual([{ seq: cursor + 3, value: { id: "changed", revision: 254 } }]);
     expect(recent.removals).toEqual([{ seq: cursor + 5, id: "deleted" }]);
     expect(all.values).toEqual([
       { seq: 1, value: { id: "stable", revision: 1 } },
