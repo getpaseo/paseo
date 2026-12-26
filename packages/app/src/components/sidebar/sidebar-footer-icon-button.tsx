@@ -3,6 +3,11 @@ import { useMemo, type ComponentProps, type ReactNode, type RefObject } from "re
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DensityIcon } from "@/components/ui/density-icon";
+import {
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
+  useIconButtonChromeStyle,
+} from "@/components/ui/icon-button-chrome";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useShortcutKeys } from "@/keyboard";
@@ -33,13 +38,18 @@ export function FooterIconButton({
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
   buttonRef?: RefObject<View | null>;
 }) {
+  const chromeScope = useIconButtonChromeScope();
+  const isPill = chromeScope === "pill";
+  const pillStyle = useIconButtonChromeStyle({ size: "large", active });
+  const pillHitSlop = useIconButtonChromeHitSlop("large");
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
         <Pressable
           ref={buttonRef}
-          style={styles.footerIconButton}
+          style={isPill ? pillStyle : styles.footerIconButton}
+          hitSlop={isPill ? pillHitSlop : undefined}
           testID={testID}
           nativeID={testID}
           collapsable={false}
@@ -52,7 +62,7 @@ export function FooterIconButton({
         >
           {({ hovered, pressed }) => (
             <>
-              <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
+              {isPill ? null : <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />}
               <DensityIcon
                 icon={icon}
                 size="md"

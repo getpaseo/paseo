@@ -2,8 +2,20 @@ import { QueryClient } from "@tanstack/react-query";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { Dimensions } from "react-native";
+import type { EdgeInsets } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import {
+  FLOATING_CAPSULE_PITCH,
+  FLOATING_CONTROL_SIZE,
+  FLOATING_GAP,
+  FLOATING_RAIL,
+} from "@/components/ui/floating-control";
+import {
+  createNativePointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+  type PointerCapabilitiesSource,
+} from "@/hooks/pointer-capabilities";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { installTestPlugins } from "@/plugins/testing";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -66,6 +78,15 @@ const INTENT: ShellIntent = {
   hasTopLeftWindowControls: false,
 };
 
+const TOUCH = createNativePointerCapabilitiesSource();
+const POINTER_SNAP = { finePointer: true, touchScreen: false } as const;
+const POINTER: PointerCapabilitiesSource = {
+  getSnapshot: () => POINTER_SNAP,
+  hasTouchPrimaryPointer: () => false,
+  subscribe: () => () => {},
+};
+const DUO_INSETS: EdgeInsets = { top: 26, right: 0, bottom: 26, left: 0 };
+
 const mounted: (() => void)[] = [];
 const initialPanelState = usePanelStore.getState();
 
@@ -78,6 +99,8 @@ afterEach(() => {
 async function mountSidebar(input: {
   viewport: { width: number; height: number };
   intent: ShellIntent;
+  pointer?: PointerCapabilitiesSource;
+  safeArea?: EdgeInsets;
 }) {
   const { width, height } = input.viewport;
   await page.viewport(width, height);
@@ -93,14 +116,22 @@ async function mountSidebar(input: {
   useSessionStore.getState().initializeSession(SERVER_ID, null, 1);
   seedSessionWorkspaces(SERVER_ID, new Map([[WORKSPACE_ID, WORKSPACE]]));
   useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
-  root.render(
+  const fixture = (
     <LeadingShellFixture
       queryClient={queryClient}
       intent={input.intent}
       initialPathname={`/h/${SERVER_ID}/workspace/${WORKSPACE_ID}`}
       rootStyle={input.viewport}
       rowStyle={ROW_FILL}
-    />,
+      safeArea={input.safeArea}
+    />
+  );
+  root.render(
+    input.pointer ? (
+      <PointerCapabilitiesProvider value={input.pointer}>{fixture}</PointerCapabilitiesProvider>
+    ) : (
+      fixture
+    ),
   );
   mounted.push(() => {
     root.unmount();
@@ -245,5 +276,176 @@ describe("LeftSidebar selected row inset", () => {
     expect(insets.hasLine).toBe(false);
     expect(insets.left).toBeCloseTo(8, 1);
     expect(insets.right).toBeCloseTo(8, 1);
+  });
+});
+
+describe("LeftSidebar wide touch capsules", () => {
+  const rect = (container: HTMLElement, testID: string) => {
+    const el = container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+    if (!el) throw new Error(`Missing [data-testid="${testID}"]`);
+    return el.getBoundingClientRect();
+  };
+
+  it("renders 48pt top pills with 12pt clearance and two 48pt footer capsules on unfolded Duo portrait", async () => {
+    const container = await mountSidebar({
+      viewport: { width: 669, height: 951 },
+      intent: { ...INTENT, leadingPreferredWidth: 268 },
+      pointer: TOUCH,
+      safeArea: DUO_INSETS,
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-footer-leading-capsule"]'))
+      .not.toBeNull();
+
+    const sidebar = rect(container, "agent-list-panel");
+    const line = rect(container, "dock-divider-right");
+    const topChrome = rect(container, "sidebar-top-chrome");
+    const menuPill = rect(container, "sidebar-top-menu-pill");
+    const topActions = rect(container, "sidebar-top-actions-capsule");
+    const search = rect(container, "sidebar-search");
+    const newWs = rect(container, "sidebar-global-new-workspace");
+    const leadingCapsule = rect(container, "sidebar-footer-leading-capsule");
+    const trailingCapsule = rect(container, "sidebar-footer-trailing-capsule");
+
+    expect(menuPill.height).toBeCloseTo(FLOATING_CONTROL_SIZE, 1);
+    expect(menuPill.width).toBeCloseTo(FLOATING_CONTROL_SIZE, 1);
+    expect(menuPill.left - sidebar.left).toBeCloseTo(FLOATING_RAIL, 1);
+    expect(topActions.height).toBeCloseTo(FLOATING_CONTROL_SIZE, 1);
+    expect(line.left - topActions.right).toBeCloseTo(FLOATING_RAIL, 1);
+    expect(topChrome.bottom - menuPill.bottom).toBeCloseTo(FLOATING_GAP, 1);
+    expect(search.left + search.width / 2 - (newWs.left + newWs.width / 2)).toBeCloseTo(
+      -FLOATING_CAPSULE_PITCH,
+      1,
+    );
+
+    expect(leadingCapsule.height).toBeCloseTo(FLOATING_CONTROL_SIZE, 1);
+    expect(trailingCapsule.height).toBeCloseTo(FLOATING_CONTROL_SIZE, 1);
+    expect(leadingCapsule.left - sidebar.left).toBeCloseTo(FLOATING_RAIL, 1);
+    expect(line.left - trailingCapsule.right).toBeCloseTo(FLOATING_RAIL, 1);
+    expect(trailingCapsule.left - leadingCapsule.right).toBeGreaterThanOrEqual(FLOATING_GAP - 0.5);
+
+    // At 268pt (267pt inner) with Usage row shown: Add project, Hosts, Schedules, Caret, Settings inline.
+    expect(
+      container.querySelector(
+        '[data-testid="sidebar-footer-leading-capsule"] [data-testid="sidebar-add-project"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="sidebar-footer-leading-capsule"] [data-testid="sidebar-hosts-trigger"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="sidebar-footer-leading-capsule"] [data-testid="sidebar-schedules"]',
+      ),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-archived"]')).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="sidebar-footer-trailing-capsule"] [data-testid="sidebar-footer-overflow"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="sidebar-footer-trailing-capsule"] [data-testid="sidebar-settings"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it("moves Archived inline at Duo landscape (318.67pt) and overflows plugin icons into the menu", async () => {
+    const plugin = "wide-touch-footer-plugins";
+    const bundle = `(function(require) {
+      const React = require("react");
+      const ui = require("@getpaseo/plugin/client/ui");
+      return { default(client) {
+        const stop = client.addSidebarFooterIcon({
+          id: "bell",
+          title: "Plugin bell",
+          Component() {
+            return React.createElement(ui.SidebarFooterIcon, { icon: "Bell", onPress() {} });
+          },
+        });
+        return () => { stop(); };
+      } };
+    })`;
+    const installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], SERVER_ID);
+    mounted.push(() => installed.clear());
+
+    const container = await mountSidebar({
+      viewport: { width: 951, height: 669 },
+      intent: { ...INTENT, leadingPreferredWidth: 318.67 },
+      pointer: TOUCH,
+      safeArea: DUO_INSETS,
+    });
+
+    await expect
+      .poll(() =>
+        container.querySelector(
+          '[data-testid="sidebar-footer-leading-capsule"] [data-testid="sidebar-archived"]',
+        ),
+      )
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-plugins"]')).toBeNull();
+
+    await page.getByTestId("sidebar-footer-overflow").click();
+    await expect.element(page.getByTestId("sidebar-footer-overflow-menu")).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Plugin bell" })).toBeVisible();
+  });
+
+  it("renders inline plugin footer icons as 40pt circular pill buttons when wide enough", async () => {
+    const plugin = "wide-touch-inline-plugin";
+    const bundle = `(function(require) {
+      const React = require("react");
+      const ui = require("@getpaseo/plugin/client/ui");
+      return { default(client) {
+        const stop = client.addSidebarFooterIcon({
+          id: "bell",
+          title: "Plugin bell",
+          Component() {
+            return React.createElement(ui.SidebarFooterIcon, { icon: "Bell", onPress() {} });
+          },
+        });
+        return () => { stop(); };
+      } };
+    })`;
+    const installed = installTestPlugins([{ id: plugin, clientBundle: bundle }], SERVER_ID);
+    mounted.push(() => installed.clear());
+
+    const container = await mountSidebar({
+      viewport: { width: 1280, height: 800 },
+      intent: { ...INTENT, leadingPreferredWidth: 460 },
+      pointer: TOUCH,
+      safeArea: DUO_INSETS,
+    });
+
+    const pluginSelector =
+      '[data-testid="sidebar-footer-leading-capsule"] [aria-label="Plugin bell"]';
+    await expect.poll(() => container.querySelector(pluginSelector)).not.toBeNull();
+    const pluginBtn = container.querySelector<HTMLElement>(pluginSelector)!;
+    const btnRect = pluginBtn.getBoundingClientRect();
+    expect(btnRect.width).toBeCloseTo(FLOATING_CAPSULE_PITCH, 1);
+    expect(btnRect.height).toBeCloseTo(FLOATING_CAPSULE_PITCH, 1);
+    expect(Number.parseFloat(getComputedStyle(pluginBtn).borderRadius)).toBeGreaterThanOrEqual(
+      FLOATING_CAPSULE_PITCH / 2,
+    );
+  });
+
+  it("leaves pointer desktop docked sidebar on bare icons with no capsules", async () => {
+    const container = await mountSidebar({
+      viewport: { width: 1280, height: 800 },
+      intent: { ...INTENT, leadingPreferredWidth: 320 },
+      pointer: POINTER,
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-add-project"]'))
+      .not.toBeNull();
+
+    expect(container.querySelector('[data-testid="sidebar-top-menu-pill"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-top-actions-capsule"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-footer-leading-capsule"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-footer-trailing-capsule"]')).toBeNull();
   });
 });

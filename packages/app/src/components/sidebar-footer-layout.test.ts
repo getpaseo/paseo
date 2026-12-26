@@ -4,6 +4,7 @@ import {
   resolveSidebarFooterPadding,
   SIDEBAR_FOOTER_ACTIONS,
   sidebarFooterActions,
+  WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD,
 } from "@/components/sidebar-footer-layout";
 import {
   iconSizeFor,
@@ -303,6 +304,60 @@ describe("sidebar footer rail padding", () => {
       expect(padding).toEqual(expectedPadding);
       expect(padding.left + buttonSize / 2).toBe(expectedLeadingCenter);
       expect(padding.right + buttonSize / 2).toBe(expectedTrailingInset);
+    },
+  );
+});
+
+describe("wide touch two-capsule sidebar footer layout", () => {
+  const capsuleLayout = (rowWidth: number, pluginActions: readonly string[] = []) =>
+    resolveSidebarFooterLayout({
+      rowWidth,
+      controlSize: 40,
+      rowPadding: 16,
+      clusterOverhead: WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD,
+      actions: sidebarFooterActions({ usageItemShown: true }),
+      pluginActions,
+    });
+
+  it("matches two 48pt capsule end allowances plus the 12pt minimum gap", () => {
+    expect(WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD).toBe(28);
+  });
+
+  it.each([
+    [
+      317.67,
+      [],
+      ["add-project", "hosts", "schedules", "archived", "settings"],
+      ["plugins", "help"],
+    ],
+    [267, [], ["add-project", "hosts", "schedules", "settings"], ["archived", "plugins", "help"]],
+    [199, [], ["add-project", "settings"], ["hosts", "schedules", "archived", "plugins", "help"]],
+    [379, [], ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"], []],
+    [
+      419,
+      ["plugin:a:inbox", "plugin:b:env"],
+      ["add-project", "hosts", "schedules", "archived", "plugins", "help", "settings"],
+      ["plugin:a:inbox", "plugin:b:env"],
+    ],
+    [
+      459,
+      ["plugin:a:inbox", "plugin:b:env", "plugin:c:logs"],
+      [
+        "add-project",
+        "hosts",
+        "schedules",
+        "archived",
+        "plugins",
+        "plugin:a:inbox",
+        "help",
+        "settings",
+      ],
+      ["plugin:b:env", "plugin:c:logs"],
+    ],
+  ])(
+    "splits %dpt row across two 48pt capsules preserving KEEP_ORDER and plugin overflow",
+    (rowWidth, plugins, inline, overflow) => {
+      expect(capsuleLayout(rowWidth, plugins)).toEqual({ inline, overflow });
     },
   );
 });

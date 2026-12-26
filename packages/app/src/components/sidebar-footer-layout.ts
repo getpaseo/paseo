@@ -1,3 +1,16 @@
+import {
+  FLOATING_CAPSULE_PITCH,
+  FLOATING_CONTROL_SIZE,
+  FLOATING_GAP,
+} from "@/components/ui/floating-control";
+
+/**
+ * Extra horizontal chrome consumed by two wide-touch `48pt` footer capsules (`40pt` pitch):
+ * two `8pt` capsule end allowances plus the `12pt` minimum gap between clusters.
+ */
+export const WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD =
+  2 * (FLOATING_CONTROL_SIZE - FLOATING_CAPSULE_PITCH) + FLOATING_GAP;
+
 /** The sidebar footer's icon line, in row order. */
 export const SIDEBAR_FOOTER_ACTIONS = [
   "add-project",
@@ -95,19 +108,20 @@ export function resolveSidebarFooterLayout<PluginAction extends string = never>(
   rowWidth: number;
   controlSize: number;
   rowPadding: number;
+  /** Extra horizontal chrome consumed by split pill capsules and their minimum gap (0 for bare icons). */
+  clusterOverhead?: number;
   actions: readonly SidebarFooterAction[];
   pluginActions?: readonly PluginAction[];
 }): SidebarFooterLayout<SidebarFooterAction | PluginAction> {
-  const { rowWidth, controlSize, rowPadding, pluginActions = [] } = input;
+  const { rowWidth, controlSize, rowPadding, clusterOverhead = 0, pluginActions = [] } = input;
   const actions = buildRowOrder(input.actions, pluginActions);
   // An unmeasured row stays empty: any guess would paint a clipped row for a frame on a narrow
   // sidebar before the real width arrives.
   if (rowWidth <= 0) {
     return { inline: [], overflow: [] };
   }
-  const slots = Math.floor(
-    (rowWidth - rowPadding * 2 + MEASUREMENT_TOLERANCE) / Math.max(controlSize, 1),
-  );
+  const availablePitchWidth = rowWidth - rowPadding * 2 - clusterOverhead + MEASUREMENT_TOLERANCE;
+  const slots = Math.max(0, Math.floor(availablePitchWidth / Math.max(controlSize, 1)));
   if (slots >= actions.length) {
     return { inline: actions, overflow: [] };
   }
