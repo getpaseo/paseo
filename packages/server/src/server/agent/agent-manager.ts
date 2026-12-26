@@ -8674,6 +8674,10 @@ export class AgentManager {
       for (const listener of this.usageListeners) listener(agent.id, event);
       return;
     }
+    if (event.type === "command_finished") {
+      this.refreshWorkspaceAfterCommand(agent.id, event.command);
+      return;
+    }
     if (event.type === "background_work") {
       const items =
         event.items === null
@@ -9711,18 +9715,20 @@ export class AgentManager {
           if (
             item.type === "tool_call" &&
             item.status === "completed" &&
-            item.detail?.type === "shell" &&
-            commandMayHaveChangedExternalState(item.detail.command)
+            item.detail?.type === "shell"
           ) {
-            const agent = this.agents.get(agentId);
-            if (agent) {
-              this.onWorkspaceStateMayHaveChanged?.({ cwd: agent.cwd });
-            }
+            this.refreshWorkspaceAfterCommand(agentId, item.detail.command);
           }
         },
       },
     );
     this.reportUnpublished(agentId, result);
+  }
+
+  private refreshWorkspaceAfterCommand(agentId: string, command: string): void {
+    if (!commandMayHaveChangedExternalState(command)) return;
+    const agent = this.agents.get(agentId);
+    if (agent) this.onWorkspaceStateMayHaveChanged?.({ cwd: agent.cwd });
   }
 
   private publishTimelineEvent(agentId: string, event: AgentStreamEvent, commit: TimelineCommit) {
