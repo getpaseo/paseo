@@ -384,8 +384,8 @@ function buildDeviceView(
 }
 
 function signOutHostOf(context: Context): SignOutHost {
-  const { access, passwordConfigured, independentHostPassword, connections } = context;
-  return { policy: access.policy, passwordConfigured, independentHostPassword, connections };
+  const { access, passwordConfigured, independentHostPassword } = context;
+  return { policy: access.policy, passwordConfigured, independentHostPassword };
 }
 
 function compareDevices(a: DeviceView, b: DeviceView): number {

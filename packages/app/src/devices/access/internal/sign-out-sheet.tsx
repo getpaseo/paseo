@@ -3,7 +3,6 @@ import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Field } from "@/components/ui/form-field";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { formatDurationLabel, formatTransportLabel } from "@/devices/device-display";
-import { SessionsPending } from "@/devices/session-card";
 import { StatusDot } from "@/devices/status-dot";
 import type { SheetOutcome } from "./change-lock";
 import { ConfirmChangeSheet, SheetIntro } from "./confirm-change-sheet";
@@ -75,14 +74,7 @@ export function SignOutSheet({
             <Field label={t("devices.signIn.toConnectAgain")} testID={`${testID}-to-connect-again`}>
               <SignInStatusAlert status={effects.signInAfter} />
             </Field>
-            {effects.connectionsStatus === "ready" ? (
-              <LockedOutDevices devices={effects.lockedOut} nowMs={nowMs} testID={testID} />
-            ) : (
-              <SessionsPending
-                status={effects.connectionsStatus}
-                testID={`${testID}-clients-pending`}
-              />
-            )}
+            <LockedOutDevices devices={effects.lockedOut} nowMs={nowMs} testID={testID} />
           </>
         )
       }

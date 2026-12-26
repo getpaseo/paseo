@@ -1,4 +1,4 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
+import { isDaemonConnectionLostError } from "@/hooks/open-project-launch";
 import { messageOf } from "@/utils/message-of";
 
 /** One change to the host's access settings runs at a time; a second one is told, not queued. */
@@ -49,7 +49,7 @@ export async function runFromSheet(
     const run = await exclusive(change);
     return run.status === "busy" ? run : { status: "done" };
   } catch (error) {
-    if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+    if (isDaemonConnectionLostError(error)) {
       return { status: "connection_lost" };
     }
     return { status: "failed", message: messageOf(error) };

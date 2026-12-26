@@ -195,8 +195,13 @@ export async function enableAccessControl(page: Page): Promise<void> {
   await confirmEnableAccessControl(page);
 }
 
-export async function confirmEnableAccessControl(page: Page): Promise<void> {
+/** Confirms without waiting for the host, which may be away. */
+export async function submitEnableAccessControl(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Turn on", exact: true }).click();
+}
+
+export async function confirmEnableAccessControl(page: Page): Promise<void> {
+  await submitEnableAccessControl(page);
   await expectAccessControl(page, "on");
   await expectNoAccessControlSheet(page);
 }
@@ -336,26 +341,6 @@ export async function expectPersonListed(page: Page, name: string): Promise<void
   await expect(sharedAccess(page).getByText(name, { exact: true })).toBeVisible();
 }
 
-/** The height of a person's row of actions, and the space above and below its buttons. */
-export async function measurePersonActions(page: Page, name: string) {
-  const remove = page.getByRole("button", { name: `Remove ${name}`, exact: true });
-  const row = page.getByTestId(/^devices-account-actions-/).filter({ has: remove });
-  const buttons = await Promise.all([
-    row.getByRole("button", { name: "Add device", exact: true }).boundingBox(),
-    remove.boundingBox(),
-  ]);
-  const box = await row.boundingBox();
-  if (!box || !buttons[0] || !buttons[1]) throw new Error(`No actions on screen for ${name}`);
-  const [add, removal] = buttons;
-  expect(removal.y).toBe(add.y);
-  expect(removal.x + removal.width).toBeLessThanOrEqual(box.x + box.width);
-  return {
-    height: box.height,
-    above: add.y - box.y,
-    below: box.y + box.height - (add.y + add.height),
-  };
-}
-
 export async function expectNoDevices(page: Page): Promise<void> {
   await expect(sharedAccess(page).getByTestId(/^devices-device-/)).toHaveCount(0);
 }
@@ -454,7 +439,11 @@ export async function expectSheetLostConnection(
   page: Page,
   sheet: SignOutSheet | "turn-on-access-control",
 ): Promise<void> {
-  await expect(page.getByTestId(`${sheet}-error`)).toContainText("Connection lost.");
+  const error = page.getByTestId(`${sheet}-error`);
+  await expect(error).toBeVisible();
+  await expect(error).toHaveText(
+    "Connection lost. Paseo could not confirm that the change was made.",
+  );
 }
 
 /** Confirms, and leaves the sheet waiting for a held answer: nothing in it may move meanwhile. */

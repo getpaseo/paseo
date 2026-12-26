@@ -933,10 +933,7 @@ describe("signing out a device and removing a person", () => {
 
   it("lists every device that goes when access control asks for an invite on every route", () => {
     const person = alexOn(PROTECTED);
-    expect(person.removal).toMatchObject({
-      signInAfter: "invite_required",
-      connectionsStatus: "ready",
-    });
+    expect(person.removal).toMatchObject({ signInAfter: "invite_required" });
     expect(listed(person.removal)).toEqual([
       "pixel device, relay, online",
       "macbook device, tailscale, online",
@@ -961,43 +958,31 @@ describe("signing out a device and removing a person", () => {
     ]);
   });
 
-  it("lists only the devices on the relay when only the relay asks for an invite", () => {
-    const person = alexOn(RELAY_INVITE_ONLY);
-    expect(person.removal).toMatchObject({ signInAfter: "not_required_on_direct" });
-    expect(listed(person.removal)).toEqual(["pixel device, relay, online"]);
-    expect(listed(signOutOf(person, "pixel"))).toEqual(["pixel device, relay, online"]);
-    expect(listed(signOutOf(person, "macbook"))).toEqual([]);
-    expect(listed(signOutOf(person, "ipad"))).toEqual([]);
-  });
-
   it("goes by the open connections of a device that also has one the host still keeps", () => {
     const dropped = (transport: DaemonSessionSummary["transport"]) =>
       session(`dropped-${transport}`, { credentialId: "pixel", transport, socketCount: 0 });
     const open = (transport: DaemonSessionSummary["transport"]) =>
       session(`open-${transport}`, { credentialId: "pixel", transport });
     const pixelWith = (...sessions: DaemonSessionSummary[]) =>
-      listed(signOutOf(alexOn(RELAY_INVITE_ONLY, { connections: ready(...sessions) }), "pixel"));
+      listed(signOutOf(alexOn(PROTECTED, { connections: ready(...sessions) }), "pixel"));
 
     expect(pixelWith(dropped("relay"))).toEqual(["pixel device, relay, offline"]);
-    expect(pixelWith(dropped("direct"), open("relay"))).toEqual(["pixel device, relay, online"]);
-    expect(pixelWith(dropped("relay"), open("direct"))).toEqual([]);
-    expect(pixelWith(open("relay"), open("direct"))).toEqual([]);
+    expect(pixelWith(dropped("local_ipc"), open("relay"))).toEqual(["pixel device, relay, online"]);
+    expect(pixelWith(dropped("relay"), open("local_ipc"))).toEqual([]);
   });
 
+  // A device on the relay may also know a direct address, which the host cannot see. It comes back
+  // that way with nothing, so naming it as kept out would be wrong.
   it.each([
     ["without a password or invites", OPEN, false, "not_required"],
+    ["with invites on the relay only", RELAY_INVITE_ONLY, false, "not_required_on_direct"],
     ["with a password", OPEN, true, "password_or_invite_required"],
     ["with a password and relay invites", RELAY_INVITE_ONLY, true, "password_or_invite_required"],
     ["with a password and access control", PROTECTED, true, "password_or_invite_required"],
   ] as const)("lists nobody on a host %s", (_name, policy, passwordConfigured, signInAfter) => {
     const person = alexOn(policy, { passwordConfigured });
     for (const effects of [person.removal, signOutOf(person, "pixel")]) {
-      expect(effects).toMatchObject({
-        kind: "may_return",
-        signInAfter,
-        connectionsStatus: "ready",
-        lockedOut: [],
-      });
+      expect(effects).toEqual({ kind: "may_return", signInAfter, lockedOut: [] });
     }
   });
 
@@ -1010,20 +995,13 @@ describe("signing out a device and removing a person", () => {
     ["loading", { status: "loading" }],
     ["error", { status: "error", message: "timeout" }],
   ] satisfies [string, LiveClients][])(
-    "waits for the connections only where they decide who is listed (%s)",
-    (connectionsStatus, connections) => {
-      expect(alexOn(RELAY_INVITE_ONLY, { connections }).removal).toMatchObject({
-        connectionsStatus,
-        lockedOut: [],
-      });
-      const inviteOnly = alexOn(PROTECTED, { connections }).removal;
-      expect(inviteOnly).toMatchObject({ connectionsStatus: "ready" });
-      expect(listed(inviteOnly)).toEqual([
+    "lists the devices before the connections are known (%s)",
+    (_status, connections) => {
+      expect(listed(alexOn(PROTECTED, { connections }).removal)).toEqual([
         "pixel device, last seen, unknown",
         "macbook device, last seen, unknown",
         "ipad device, last seen, unknown",
       ]);
-      expect(alexOn(OPEN, { connections }).removal).toMatchObject({ connectionsStatus: "ready" });
     },
   );
 
@@ -1054,7 +1032,6 @@ describe("signing out a device and removing a person", () => {
     expect(listed(signOutOn(PROTECTED))).toEqual(["sam-phone device, last seen, unknown"]);
     expect(signOutOn(RELAY_INVITE_ONLY)).toMatchObject({
       signInAfter: "not_required_on_direct",
-      connectionsStatus: "ready",
       lockedOut: [],
     });
   });

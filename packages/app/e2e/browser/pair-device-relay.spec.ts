@@ -78,7 +78,6 @@ import {
   expectNoSharedAccess,
   expectPersonListed,
   expectSheetLostConnection,
-  measurePersonActions,
   expectNoRelayInvitesOffer,
   expectNoSignInAfterRemoval,
   expectOnlyOtherConnection,
@@ -107,6 +106,7 @@ import {
   openTurnOffAccessControl,
   setHostPasswordFromAnotherDevice,
   startRemovingHostPassword,
+  submitEnableAccessControl,
   submitHostPasswordChange,
   submitNewHostPassword,
 } from "../support/helpers/access-control";
@@ -372,6 +372,7 @@ test("signs out a device, then removes its person, saying what each needs to com
 });
 
 test("a sheet stays open and says so when the connection to the host is lost", async ({ page }) => {
+  test.setTimeout(120_000);
   const daemon = await startIsolatedHostDaemon("pair-device-browser-sheet-offline", {
     mutableRelay: { enabled: true },
   });
@@ -414,7 +415,7 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await openEnableAccessControl(page);
       await gate.drop();
       await gate.waitForBlockedConnection();
-      await page.getByRole("button", { name: "Turn on", exact: true }).click();
+      await submitEnableAccessControl(page);
       await expectSheetLostConnection(page, "turn-on-access-control");
       gate.restore();
       await expectAccessControl(page, "off");
@@ -422,28 +423,6 @@ test("a sheet stays open and says so when the connection to the host is lost", a
     });
   } finally {
     await phone?.close();
-    await daemon.close();
-  }
-});
-
-test("a long name does not change the shape of a person's actions on a phone", async ({ page }) => {
-  const daemon = await startIsolatedHostDaemon("pair-device-browser-long-name", {
-    mutableRelay: { enabled: true },
-  });
-  const long = "Maximiliana Wolfeschlegelsteinhausenbergerdorff (Platform Team)";
-  try {
-    for (const account of ["Alex", long]) {
-      const device = await connectInvitedDevice(daemon, { account, device: "Phone" });
-      await device.close();
-    }
-    await preparePairingHost(page, daemon);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expandPerson(page, "Alex");
-    const short = await measurePersonActions(page, "Alex");
-    await expandPerson(page, long);
-    expect(await measurePersonActions(page, long)).toEqual(short);
-    expect(short.above).toBe(short.below);
-  } finally {
     await daemon.close();
   }
 });

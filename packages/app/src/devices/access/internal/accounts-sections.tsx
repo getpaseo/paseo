@@ -13,7 +13,9 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/components/settings";
+import { useSettingsRowLayout } from "@/components/settings/row-density";
 import { Button } from "@/components/ui/button";
+import { ControlSizeProvider } from "@/components/ui/control-size";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -343,6 +345,10 @@ function DeviceRow({
   );
 }
 
+/**
+ * A row of buttons with no label, so a long name shortens its button on the same line.
+ * `SettingsRow` keeps room for a label and wraps the buttons under it.
+ */
 function AccountActionsRow({
   account,
   onAddDevice,
@@ -353,11 +359,13 @@ function AccountActionsRow({
   onRemove?: AccountsSectionActions["requestRemoval"];
 }) {
   const { t } = useTranslation();
+  const layout = useSettingsRowLayout();
+  const rowStyle = useMemo(() => [layout.row, styles.actionsRow], [layout]);
   const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
   const handleRemove = useCallback(() => onRemove?.(account), [account, onRemove]);
   return (
-    <SettingsRow testID={`devices-account-actions-${account.id}`}>
-      <TrailingGroup>
+    <View style={rowStyle} testID={`devices-account-actions-${account.id}`}>
+      <ControlSizeProvider size={layout.controlSize}>
         {onAddDevice ? (
           <Button
             variant="outline"
@@ -380,8 +388,8 @@ function AccountActionsRow({
             {t("devices.access.removeTitle", { name: account.label })}
           </Button>
         ) : null}
-      </TrailingGroup>
-    </SettingsRow>
+      </ControlSizeProvider>
+    </View>
   );
 }
 
@@ -446,9 +454,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "flex-end",
     gap: theme.spacing[3],
-    maxWidth: "100%",
   },
-  // A long name is cut short in the button before the button leaves the card.
+  actionsRow: {
+    justifyContent: "flex-end",
+    gap: theme.spacing[3],
+  },
   nameButton: {
     flexShrink: 1,
     minWidth: 0,

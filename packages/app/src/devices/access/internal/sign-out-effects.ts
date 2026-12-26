@@ -2,11 +2,9 @@ import type { AccessPolicy } from "@getpaseo/protocol/access";
 import type { DaemonSessionTransport } from "@getpaseo/protocol/daemon-clients";
 import {
   describeSignIn,
-  findOpenRoutes,
   signInRulesOf,
   type SignInStatus,
 } from "@getpaseo/protocol/sign-in-status";
-import type { LiveClients } from "@/devices/live-clients";
 import type { DeviceView } from "./model";
 
 type SignedOutDevice = Pick<
@@ -19,7 +17,6 @@ export interface SignOutHost {
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
   passwordConfigured: boolean;
   independentHostPassword: boolean;
-  connections: Pick<LiveClients, "status">;
 }
 
 /** A device that needs an invite to come back. */
@@ -34,8 +31,7 @@ export type SignOutEffects =
       kind: "may_return";
       /** What the devices need to connect again. */
       signInAfter: SignInStatus;
-      /** Nobody is named until `ready`. */
-      connectionsStatus: "loading" | "ready" | "error";
+      /** Empty unless every route needs an invite: the host cannot tell which routes a device has. */
       lockedOut: LockedOutDevice[];
     }
   | { kind: "refused"; passwordStillAdmits: boolean };
@@ -45,40 +41,21 @@ export function describeSignOut(
   devices: readonly SignedOutDevice[],
   host: SignOutHost,
 ): SignOutEffects {
-  const { policy, passwordConfigured, connections } = host;
+  const { policy, passwordConfigured } = host;
   // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25. An older host
   // refuses a device it signed out on every route, unless the device brings the host password.
   if (!host.independentHostPassword) {
     return { kind: "refused", passwordStillAdmits: passwordConfigured };
   }
-  const rules = signInRulesOf(policy, passwordConfigured);
-  const open = findOpenRoutes(rules);
-  const signInAfter = describeSignIn(rules);
-  // The password brings a device back on every route, and an open relay means every route is open.
-  if (passwordConfigured || open.relay) {
-    return { kind: "may_return", signInAfter, connectionsStatus: "ready", lockedOut: [] };
-  }
-  // With every route closed the connections only say how a device is connected, not who is listed.
-  if (open.direct && (connections.status === "loading" || connections.status === "error")) {
-    return {
-      kind: "may_return",
-      signInAfter,
-      connectionsStatus: connections.status,
-      lockedOut: [],
-    };
+  const signInAfter = describeSignIn(signInRulesOf(policy, passwordConfigured));
+  if (signInAfter !== "invite_required") {
+    return { kind: "may_return", signInAfter, lockedOut: [] };
   }
   const lockedOut = devices.flatMap<LockedOutDevice>((device) => {
     const { credentialId, label, lastUsedAt, presence, routes } = device;
-    const isLockedOut =
-      routes.length > 0 ? !routes.some((route) => letsIn(route, open)) : !open.direct;
-    if (!isLockedOut) return [];
+    // The host always lets in what runs on its own machine.
+    if (routes.includes("local_ipc")) return [];
     return [{ credentialId, label, lastUsedAt, presence, transport: routes[0] ?? null }];
   });
-  return { kind: "may_return", signInAfter, connectionsStatus: "ready", lockedOut };
-}
-
-/** Whether a device that brings nothing gets in this way. The host machine itself always does. */
-function letsIn(transport: DaemonSessionTransport, open: { direct: boolean; relay: boolean }) {
-  if (transport === "local_ipc") return true;
-  return transport === "relay" ? open.relay : open.direct;
+  return { kind: "may_return", signInAfter, lockedOut };
 }
