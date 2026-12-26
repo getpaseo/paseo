@@ -375,13 +375,14 @@ colors. Keep this patch until upstream reads the scheme through separate lists.
 The desktop browser E2E checks both transition directions in an isolated Electron
 process, because Playwright's focus emulation prevents real hidden-page behavior.
 
-The stylesheet patch backports upstream PR #1354 (3.8.0). Unistyles 3.2.4 rewrote
-the whole text of `#unistyles-web` whenever a class was added or removed, and
-the browser then restyled the entire document: about 5 ms each time, several
-times for one hover card. The backport changes one CSSOM rule per class instead.
-The tag therefore has no text; read its rules through `sheet.cssRules`. Classes
-without a media query sit inside an `@media all` group. Assert on the stylesheet
-in E2E with `packages/app/e2e/support/helpers/shared-stylesheet.ts`.
+Unistyles 3.2.4 rewrote the whole text of `#unistyles-web` whenever a class was
+added or removed, and the browser then restyled the entire document: about 5 ms
+each time, several times for one hover card. Upstream PR #1354 (3.8.0) changes
+one CSSOM rule per class instead, and Paseo has used it since upgrading to
+Unistyles 3.9.1. The tag therefore has no text; read its rules through
+`sheet.cssRules`. Classes without a media query sit inside an `@media all`
+group. Assert on the stylesheet in E2E with
+`packages/app/e2e/support/helpers/shared-stylesheet.ts`.
 
 Register every dependency patch in `scripts/postinstall-patches.mjs`. A file in
 `patches/` is inert unless that script knows which installed package activates
