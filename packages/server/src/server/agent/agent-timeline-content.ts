@@ -75,30 +75,26 @@ function jsonCodeUnitBytes(code: number, next: number): number {
   return 3;
 }
 
-/** UTF-8 bytes occupied by `text` inside a JSON string literal, without surrounding quotes. */
-export function jsonStringContentBytes(text: string): number {
+function jsonStringContentBytesWithLimit(text: string, limit?: number): number {
+  if (limit !== undefined && text.length > limit) return limit + 1;
   if (!MULTI_BYTE_OR_ESCAPED_JSON.test(text)) return text.length;
   let bytes = 0;
   for (let i = 0; i < text.length; ) {
     const charBytes = jsonCodeUnitBytes(text.charCodeAt(i), text.charCodeAt(i + 1));
     bytes += charBytes;
+    if (limit !== undefined && bytes > limit) return limit + 1;
     i += charBytes === 4 ? 2 : 1;
   }
   return bytes;
 }
 
+/** UTF-8 bytes occupied by `text` inside a JSON string literal, without surrounding quotes. */
+export function jsonStringContentBytes(text: string): number {
+  return jsonStringContentBytesWithLimit(text);
+}
+
 function jsonStringContentBytesUpTo(text: string, limit: number): number {
-  // Every UTF-16 code unit encodes to at least 1 JSON UTF-8 byte (surrogate pairs: 4 for 2).
-  if (text.length > limit) return limit + 1;
-  if (!MULTI_BYTE_OR_ESCAPED_JSON.test(text)) return text.length;
-  let bytes = 0;
-  for (let i = 0; i < text.length; ) {
-    const charBytes = jsonCodeUnitBytes(text.charCodeAt(i), text.charCodeAt(i + 1));
-    bytes += charBytes;
-    if (bytes > limit) return limit + 1;
-    i += charBytes === 4 ? 2 : 1;
-  }
-  return bytes;
+  return jsonStringContentBytesWithLimit(text, limit);
 }
 
 const STREAMED_TEXT_MARKER_CONTENT_BYTES = jsonStringContentBytes(STREAMED_TEXT_TRUNCATED_MARKER);
@@ -240,6 +236,28 @@ function cutStringToBytes(text: string, maxJsonBytes: number): string {
   return prefix + marker;
 }
 
+/** Shared per-entry retention rule for arrays and wide objects: keep intact entries that fit,
+ * stop before a trailing short entry rather than cutting it into a marker, and fit oversized ones. */
+function fitContainerEntry(
+  element: unknown,
+  available: number,
+  depth: number,
+  hasKeptEntries: boolean,
+): { value: unknown; size: number } | null {
+  const size = measureJsonBytesUpTo(element, available, depth + 1);
+  if (size <= available) return { value: element, size };
+  if (
+    hasKeptEntries &&
+    (available < SHORT_STRING ||
+      measureJsonBytesUpTo(element, SHORT_STRING, depth + 1) <= SHORT_STRING)
+  ) {
+    return null;
+  }
+  const next = fitValue(element, available, depth + 1);
+  const nextSize = measureJsonBytesUpTo(next, available, depth + 1);
+  return nextSize <= available ? { value: next, size: nextSize } : null;
+}
+
 function fitArray(value: readonly unknown[], budget: number, depth: number): unknown[] {
   const inner = Math.max(0, budget - 2);
   let used = 0;
@@ -252,30 +270,14 @@ function fitArray(value: readonly unknown[], budget: number, depth: number): unk
       changed = true;
       break;
     }
-    const elementSize = measureJsonBytesUpTo(element, available, depth + 1);
-    if (elementSize <= available) {
-      output.push(element);
-      used += comma + elementSize;
-      continue;
-    }
-    // Drop trailing small elements whole rather than cutting the last element into a marker.
-    if (
-      output.length > 0 &&
-      (available < SHORT_STRING ||
-        measureJsonBytesUpTo(element, SHORT_STRING, depth + 1) <= SHORT_STRING)
-    ) {
+    const fitted = fitContainerEntry(element, available, depth, output.length > 0);
+    if (!fitted) {
       changed = true;
       break;
     }
-    const next = fitValue(element, available, depth + 1);
-    const nextSize = measureJsonBytesUpTo(next, available, depth + 1);
-    if (nextSize > available) {
-      changed = true;
-      break;
-    }
-    output.push(next);
-    used += comma + nextSize;
-    changed = true;
+    changed ||= fitted.value !== element;
+    output.push(fitted.value);
+    used += comma + fitted.size;
   }
   return changed ? output : [...value];
 }
@@ -298,25 +300,10 @@ function fitObjectDroppingKeys(
     const comma = count > 0 ? 1 : 0;
     const available = inner - used - comma - keyOverhead;
     if (available < 1) break;
-    const childSize = measureJsonBytesUpTo(child, available, depth + 1);
-    if (childSize <= available) {
-      output[key] = child;
-      used += comma + keyOverhead + childSize;
-      count += 1;
-      continue;
-    }
-    if (
-      count > 0 &&
-      (available < SHORT_STRING ||
-        measureJsonBytesUpTo(child, SHORT_STRING, depth + 1) <= SHORT_STRING)
-    ) {
-      break;
-    }
-    const next = fitValue(child, available, depth + 1);
-    const nextSize = measureJsonBytesUpTo(next, available, depth + 1);
-    if (nextSize > available) break;
-    output[key] = next;
-    used += comma + keyOverhead + nextSize;
+    const fitted = fitContainerEntry(child, available, depth, count > 0);
+    if (!fitted) break;
+    output[key] = fitted.value;
+    used += comma + keyOverhead + fitted.size;
     count += 1;
   }
   return output;
@@ -402,24 +389,22 @@ export function streamedTextContentBudget(
 }
 
 /** Fits an incoming streamed text chunk into the remaining JSON byte budget of a projected
- * `assistant_message` or `reasoning` row. */
+ * `assistant_message` or `reasoning` row. Reserves space for the truncation marker so an overflow
+ * on any chunk always emits a visible marker without rewriting earlier chunks. */
 export function sliceStreamedTextChunk(input: {
   chunk: string;
   usedContentBytes: number;
   budgetContentBytes: number;
 }): { text: string; truncated: boolean; marker: string; contentBytes: number } {
   const chunkBytes = jsonStringContentBytes(input.chunk);
-  if (input.usedContentBytes + chunkBytes <= input.budgetContentBytes) {
-    return { text: input.chunk, truncated: false, marker: "", contentBytes: chunkBytes };
-  }
   const limitWithoutMarker = Math.max(
     0,
     input.budgetContentBytes - STREAMED_TEXT_MARKER_CONTENT_BYTES,
   );
-  if (input.usedContentBytes > limitWithoutMarker) {
-    return { text: "", truncated: true, marker: "", contentBytes: 0 };
+  if (input.usedContentBytes + chunkBytes <= limitWithoutMarker) {
+    return { text: input.chunk, truncated: false, marker: "", contentBytes: chunkBytes };
   }
-  const remaining = limitWithoutMarker - input.usedContentBytes;
+  const remaining = Math.max(0, limitWithoutMarker - input.usedContentBytes);
   const prefix =
     remaining > 0 ? retainTextPrefixByJsonBytes(input.chunk, remaining) : { text: "", bytes: 0 };
   return {

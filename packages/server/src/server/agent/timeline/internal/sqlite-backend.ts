@@ -217,24 +217,49 @@ export function cancelRunningChildren(database: DaemonDatabase): void {
 
 /** Durable backend: history lives in the daemon database and survives restarts. */
 export class SqliteTimelineBackend implements AgentTimelineBackend {
+  // Per-scope retained JSON content bytes per streamed text row (-1 = truncated marker recorded).
+  // Updated only after a write transaction succeeds so rollbacks never drift.
+  private readonly textContentBytes = new Map<number, Map<number, number>>();
+
   constructor(private readonly database: DaemonDatabase) {}
 
+  private applyPendingTextBytes(scopeId: number, pending: Map<number, number>): void {
+    if (pending.size === 0) return;
+    let scopeBytes = this.textContentBytes.get(scopeId);
+    if (!scopeBytes) {
+      scopeBytes = new Map();
+      this.textContentBytes.set(scopeId, scopeBytes);
+    }
+    for (const [seqStart, bytes] of pending) scopeBytes.set(seqStart, bytes);
+  }
+
   create(scope: TimelineScope, seed: TimelineSeed): TimelineHead {
-    return this.database.write((sql) => describe(createScope(sql, scope, seed)));
+    const { replacedId, head } = this.database.write((sql) => {
+      const existing = findScope(sql, scope);
+      return { replacedId: existing?.id ?? null, head: describe(createScope(sql, scope, seed)) };
+    });
+    if (replacedId !== null) this.textContentBytes.delete(replacedId);
+    return head;
   }
 
   delete(scope: TimelineScope): void {
-    this.database.write((sql) => {
+    const deletedIds = this.database.write((sql) => {
       if (scope.subagentId === undefined) {
+        const ids = sql
+          .all<{ id: number }>("SELECT id FROM timeline_scopes WHERE agent_id = ?", scope.agentId)
+          .map((row) => row.id);
         sql.run("DELETE FROM timeline_scopes WHERE agent_id = ?", scope.agentId);
-      } else {
-        sql.run(
-          "DELETE FROM timeline_scopes WHERE agent_id = ? AND subagent_id = ?",
-          scope.agentId,
-          scope.subagentId,
-        );
+        return ids;
       }
+      const existing = findScope(sql, scope);
+      sql.run(
+        "DELETE FROM timeline_scopes WHERE agent_id = ? AND subagent_id = ?",
+        scope.agentId,
+        scope.subagentId,
+      );
+      return existing ? [existing.id] : [];
     });
+    for (const id of deletedIds) this.textContentBytes.delete(id);
   }
 
   head(scope: TimelineScope): TimelineHead | null {
@@ -245,20 +270,28 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
   }
 
   append(scope: TimelineScope, entries: readonly TimelineEntry[]): TimelineBackendAppendResult {
-    return this.database.write((sql) => {
+    const pendingTextBytes = new Map<number, number>();
+    const outcome = this.database.write((sql) => {
       const record = requireScope(sql, scope);
+      const cachedTextBytes = this.textContentBytes.get(record.id);
+      const textBudgetState: TextBudgetState = {
+        cached: cachedTextBytes,
+        pending: pendingTextBytes,
+      };
       const timestamp = new Date().toISOString();
       const rows = entries.map((entry) => {
         const row = buildSourceRow(entry, record.next_seq, timestamp);
-        foldSourceRow(sql, record, row);
+        foldSourceRow(sql, record, row, textBudgetState);
         record.next_seq = row.seq + 1;
         if (record.min_seq === 0) record.min_seq = row.seq;
         return row;
       });
       saveScopeCounters(sql, record);
       // The rows are built for this call, so the caller can own them.
-      return { rows, head: describe(record) };
+      return { scopeId: record.id, result: { rows, head: describe(record) } };
     });
+    this.applyPendingTextBytes(outcome.scopeId, pendingTextBytes);
+    return outcome.result;
   }
 
   isRetired(scope: TimelineScope, entry: TimelineEntry): boolean {
@@ -317,11 +350,16 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       nextIntent: TimelineProviderSwitchIntent | null;
     },
   ): TimelineBackendCommitProviderSwitchResult {
-    return this.database.write((sql) => {
+    const pendingTextBytes = new Map<number, number>();
+    const outcome = this.database.write((sql) => {
       const record = requireScope(sql, scope);
+      const textBudgetState: TextBudgetState = {
+        cached: this.textContentBytes.get(record.id),
+        pending: pendingTextBytes,
+      };
       const timestamp = new Date().toISOString();
       const row = buildSourceRow(input.markerEntry, record.next_seq, timestamp);
-      foldSourceRow(sql, record, row);
+      foldSourceRow(sql, record, row, textBudgetState);
       record.next_seq = row.seq + 1;
       if (record.min_seq === 0) record.min_seq = row.seq;
       record.provider_switch = input.nextIntent
@@ -333,15 +371,17 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
         record.provider_switch,
         record.id,
       );
-      return { row, head: describe(record) };
+      return { scopeId: record.id, result: { row, head: describe(record) } };
     });
+    this.applyPendingTextBytes(outcome.scopeId, pendingTextBytes);
+    return outcome.result;
   }
 
   retire(
     scope: TimelineScope,
     input: { retireFromSeq: number; selectChildren: RetiredChildSelector },
   ): TimelineBackendRetireResult {
-    return this.database.write((sql) => {
+    const outcome = this.database.write((sql) => {
       const record = requireScope(sql, scope);
       const retirement: TimelineRetirement = {
         seq: record.next_seq,
@@ -405,8 +445,16 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       record.rewind = null;
       saveScopeCounters(sql, record);
       sql.run("UPDATE timeline_scopes SET rewind = NULL WHERE id = ?", record.id);
-      return { retirement, retiredRows, retiredChildIds, head: describe(record) };
+      return {
+        scopeId: record.id,
+        result: { retirement, retiredRows, retiredChildIds, head: describe(record) },
+      };
     });
+    const scopeBytes = this.textContentBytes.get(outcome.scopeId);
+    if (scopeBytes) {
+      for (const row of outcome.result.retiredRows) scopeBytes.delete(row.seqStart);
+    }
+    return outcome.result;
   }
 
   children(agentId: string): TimelineChild[] {
@@ -701,7 +749,12 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
 }
 
 /** Folds one source row into the stored projection, mirroring `TimelineProjection.append`. */
-function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow): void {
+function foldSourceRow(
+  sql: WriteSql,
+  record: ScopeRecord,
+  row: AgentTimelineRow,
+  textBudgetState: TextBudgetState,
+): void {
   const identity = timelineItemIdentity(row.item);
   const identityRecord = identity === null ? undefined : findIdentityRow(sql, record.id, identity);
   if (identityRecord) {
@@ -728,7 +781,15 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
   const fold = foldTimelineRow({ row, identityRow: undefined, lastRow });
   if (fold.kind === "adjacent") {
     // `lastRow` has no text, so the merged text is this chunk alone.
-    appendBoundedText(sql, record.id, fold.row, row.seq, itemText(fold.row.item), false);
+    appendBoundedText(
+      sql,
+      record.id,
+      fold.row,
+      row.seq,
+      itemText(fold.row.item),
+      false,
+      textBudgetState,
+    );
     saveRow(sql, record.id, fold.row);
     coverSourceSeq(sql, record, row.seq, fold.row);
     return;
@@ -741,7 +802,15 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
     const merged = mergeAssistantEntries(continuingAssistant, fold.row);
     const updated: ProjectedTimelineRow = { ...merged, seq: merged.seqEnd };
     // `continuingAssistant` has no text, so `updated` carries only the new chunk.
-    appendBoundedText(sql, record.id, updated, row.seq, itemText(updated.item), false);
+    appendBoundedText(
+      sql,
+      record.id,
+      updated,
+      row.seq,
+      itemText(updated.item),
+      false,
+      textBudgetState,
+    );
     saveRow(sql, record.id, updated);
     sql.run(
       `UPDATE timeline_rows SET span_start = 0 WHERE ${ACTIVE} AND span_start = 1 ` +
@@ -775,7 +844,15 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
     identityLive: identity !== null,
   });
   if (isTextItemType(fold.row.item.type)) {
-    appendBoundedText(sql, record.id, fold.row, row.seq, itemText(fold.row.item), true);
+    appendBoundedText(
+      sql,
+      record.id,
+      fold.row,
+      row.seq,
+      itemText(fold.row.item),
+      true,
+      textBudgetState,
+    );
   }
   record.active_count += 1;
   coverSourceSeq(sql, record, row.seq, fold.row);
@@ -941,6 +1018,35 @@ function hasTextTruncationMarker(sql: ReadSql, scopeId: number, seqStart: number
   );
 }
 
+interface TextBudgetState {
+  cached: Map<number, number> | undefined;
+  pending: Map<number, number>;
+}
+
+const TEXT_ROW_TRUNCATED = -1;
+
+function loadTextUsedBytes(
+  sql: ReadSql,
+  scopeId: number,
+  seqStart: number,
+  textBudgetState: TextBudgetState,
+): number {
+  const pending = textBudgetState.pending.get(seqStart);
+  if (pending !== undefined) return pending;
+  const cached = textBudgetState.cached?.get(seqStart);
+  if (cached !== undefined) return cached;
+  if (hasTextTruncationMarker(sql, scopeId, seqStart)) {
+    textBudgetState.pending.set(seqStart, TEXT_ROW_TRUNCATED);
+    return TEXT_ROW_TRUNCATED;
+  }
+  return sql.get<{ used: number }>(
+    "SELECT COALESCE(SUM(octet_length(text_json) - 2), 0) AS used " +
+      "FROM timeline_text WHERE scope_id = ? AND seq_start = ?",
+    scopeId,
+    seqStart,
+  )!.used;
+}
+
 function appendBoundedText(
   sql: WriteSql,
   scopeId: number,
@@ -948,17 +1054,13 @@ function appendBoundedText(
   seq: number,
   chunk: string,
   isNew: boolean,
+  textBudgetState: TextBudgetState,
 ): void {
   if (row.item.type !== "assistant_message" && row.item.type !== "reasoning") return;
-  if (!isNew && hasTextTruncationMarker(sql, scopeId, row.seqStart)) return;
   const usedContentBytes = isNew
     ? 0
-    : sql.get<{ used: number }>(
-        "SELECT COALESCE(SUM(octet_length(text_json) - 2), 0) AS used " +
-          "FROM timeline_text WHERE scope_id = ? AND seq_start = ?",
-        scopeId,
-        row.seqStart,
-      )!.used;
+    : loadTextUsedBytes(sql, scopeId, row.seqStart, textBudgetState);
+  if (usedContentBytes === TEXT_ROW_TRUNCATED) return;
   const result = sliceStreamedTextChunk({
     chunk,
     usedContentBytes,
@@ -969,6 +1071,9 @@ function appendBoundedText(
   }
   if (result.truncated) {
     insertTextValue(sql, scopeId, row.seqStart, TRUNCATED_TEXT_MARKER_SEQ, result.marker);
+    textBudgetState.pending.set(row.seqStart, TEXT_ROW_TRUNCATED);
+  } else {
+    textBudgetState.pending.set(row.seqStart, usedContentBytes + result.contentBytes);
   }
 }
 

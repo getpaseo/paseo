@@ -15,6 +15,7 @@ import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import {
   jsonStringContentBytes,
+  limitAgentTimelineItemContent,
   sliceStreamedTextChunk,
   streamedTextContentBudget,
 } from "./agent-timeline-content.js";
@@ -404,7 +405,12 @@ export function foldTimelineRow(input: {
 }): TimelineRowFold {
   const entry = makeCanonicalEntries([input.row])[0];
   const merged = input.identityRow ? mergeIdentityEntries(input.identityRow, entry) : null;
-  if (merged) return { kind: "identity", row: { ...merged, seq: merged.seqEnd } };
+  if (merged) {
+    return {
+      kind: "identity",
+      row: { ...merged, item: limitAgentTimelineItemContent(merged.item), seq: merged.seqEnd },
+    };
+  }
   const previous = input.lastRow;
   const adjacent = previous
     ? mergeReasoningChunks(mergeAssistantChunks([previous, entry]))
@@ -452,6 +458,9 @@ export class TimelineProjection {
   private readonly retirements: TimelineRetirement[] = [];
   private readonly retiredIdentities = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
+  // Tracks retained JSON content bytes per chunk (matching SQLite) so streaming is O(1) per chunk
+  // and split surrogate pairs truncate identically on both backends.
+  private readonly textContentBytes = new Map<number, number>();
   private readonly truncatedTextSeqStarts = new Set<number>();
   private activeSegmentStartSeq = 0;
 
@@ -544,6 +553,7 @@ export class TimelineProjection {
       usedContentBytes: 0,
       budgetContentBytes: streamedTextContentBudget(entry.item),
     });
+    this.textContentBytes.set(entry.seqStart, result.contentBytes);
     if (!result.truncated) return entry;
     this.truncatedTextSeqStarts.add(entry.seqStart);
     return {
@@ -566,11 +576,14 @@ export class TimelineProjection {
     if (this.truncatedTextSeqStarts.has(previous.seqStart)) {
       return { ...merged, item: { ...previous.item } };
     }
+    const usedContentBytes =
+      this.textContentBytes.get(previous.seqStart) ?? jsonStringContentBytes(previous.item.text);
     const result = sliceStreamedTextChunk({
       chunk: incomingText,
-      usedContentBytes: jsonStringContentBytes(previous.item.text),
+      usedContentBytes,
       budgetContentBytes: streamedTextContentBudget(merged.item),
     });
+    this.textContentBytes.set(previous.seqStart, usedContentBytes + result.contentBytes);
     if (result.truncated) {
       this.truncatedTextSeqStarts.add(previous.seqStart);
     }
@@ -652,6 +665,7 @@ export class TimelineProjection {
       this.rows.filter((row) => row.seqStart > this.activeSegmentStartSeq).map((row) => row.turnId),
     );
     for (const row of retired) {
+      this.textContentBytes.delete(row.seqStart);
       this.truncatedTextSeqStarts.delete(row.seqStart);
       if (row.item.type === "tool_call") {
         const identity = timelineItemIdentity(row.item);

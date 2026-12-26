@@ -11,7 +11,12 @@ interface Prompt {
   text: string;
 }
 
+interface OwnedPrompt extends Prompt {
+  usesProviderPromptText: boolean;
+}
+
 interface ProviderPrompt extends Prompt {
+  comparisonText: string;
   start: number;
   clientMessageId?: string;
 }
@@ -25,6 +30,8 @@ export function planProviderHistory(input: {
   rows: readonly ProjectedTimelineRow[];
   prompts: readonly TimelinePrompt[];
   provider: readonly TimelineEntry[];
+  /** Provider prompt text bounded identically to `row.providerPromptText`, keyed by `provider` index. */
+  providerPromptTexts?: ReadonlyMap<number, string>;
   activeSegmentStartSeq?: number;
 }): ProviderHistoryPlan {
   const segmentStart = input.activeSegmentStartSeq ?? 0;
@@ -35,7 +42,7 @@ export function planProviderHistory(input: {
       ? input.prompts.filter((prompt) => prompt.seqStart > segmentStart)
       : input.prompts;
   const owned = ownedPrompts(segmentRows, segmentPrompts);
-  const provider = providerPrompts(input.provider);
+  const provider = providerPrompts(input.provider, input.providerPromptTexts);
   if ([...owned.prompts, ...provider].some((prompt) => prompt.id === undefined)) {
     return { kind: "diverged", reason: "A prompt has no provider id" };
   }
@@ -53,7 +60,7 @@ export function planProviderHistory(input: {
   ) {
     return { kind: "diverged", reason: "The provider history has two prompts with one id" };
   }
-  if (owned.prompts.some((prompt, index) => !samePrompt(prompt, provider[index]))) {
+  if (owned.prompts.some((prompt, index) => !matchesOwnedPrompt(prompt, provider[index]))) {
     return { kind: "diverged", reason: "The provider history has different prompts" };
   }
 
@@ -68,9 +75,9 @@ export function planProviderHistory(input: {
 function ownedPrompts(
   rows: readonly ProjectedTimelineRow[],
   prompts: readonly TimelinePrompt[],
-): { prompts: Prompt[]; trailingUndeliveredPrompt: boolean } {
+): { prompts: OwnedPrompt[]; trailingUndeliveredPrompt: boolean } {
   const promptsBySeq = new Map(prompts.map((prompt) => [prompt.seqStart, prompt]));
-  const acknowledged: Prompt[] = [];
+  const acknowledged: OwnedPrompt[] = [];
   let trailingUndeliveredPrompt = false;
   for (const row of rows) {
     if (row.item.type !== "user_message") continue;
@@ -81,13 +88,17 @@ function ownedPrompts(
       acknowledged.push({
         id: prompt.providerMessageId ?? prompt.messageId,
         text: row.providerPromptText ?? row.item.text,
+        usesProviderPromptText: row.providerPromptText !== undefined,
       });
     }
   }
   return { prompts: acknowledged, trailingUndeliveredPrompt };
 }
 
-function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
+function providerPrompts(
+  entries: readonly TimelineEntry[],
+  providerPromptTexts?: ReadonlyMap<number, string>,
+): ProviderPrompt[] {
   const prompts: ProviderPrompt[] = [];
   entries.forEach((entry, start) => {
     const { item } = entry;
@@ -95,6 +106,7 @@ function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
     const prompt: ProviderPrompt = {
       id: entry.providerMessageId ?? item.messageId,
       text: item.text,
+      comparisonText: providerPromptTexts?.get(start) ?? item.text,
       start,
       clientMessageId: item.clientMessageId,
     };
@@ -112,6 +124,13 @@ function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
     prompts.push(prompt);
   });
   return prompts;
+}
+
+function matchesOwnedPrompt(owned: OwnedPrompt, provider: ProviderPrompt): boolean {
+  return (
+    owned.id === provider.id &&
+    owned.text === (owned.usesProviderPromptText ? provider.comparisonText : provider.text)
+  );
 }
 
 function samePrompt(a: Prompt, b: Prompt): boolean {
