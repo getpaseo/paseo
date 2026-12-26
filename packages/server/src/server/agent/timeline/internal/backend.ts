@@ -99,8 +99,7 @@ export interface TimelineRewindIntent {
   cut?: ConversationRewindCut;
 }
 
-/** An active user prompt: what a rewind addresses. */
-/** What the timeline knows about an active prompt row; see `toTimelinePrompt`. */
+/** What the timeline knows about an active user prompt row; see `toTimelinePrompt`. */
 export interface TimelinePrompt {
   seqStart: number;
   messageId: string | undefined;
@@ -108,6 +107,16 @@ export interface TimelinePrompt {
   providerMessageId: string | undefined;
   /** Submitted by Paseo; the provider knows it only once `providerMessageId` is attached. */
   submitted: boolean;
+}
+
+export function toTimelinePrompt(row: ProjectedTimelineRow): TimelinePrompt {
+  const item = row.item as Extract<AgentTimelineItem, { type: "user_message" }>;
+  return {
+    seqStart: row.seqStart,
+    messageId: item.messageId,
+    providerMessageId: row.providerMessageId,
+    submitted: item.clientMessageId !== undefined,
+  };
 }
 
 /** A provider child of an agent: its listing, stored with the child's scope. */

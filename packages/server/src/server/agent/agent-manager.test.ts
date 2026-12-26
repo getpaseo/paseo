@@ -5,7 +5,7 @@ import {
   formatAgentMessage,
   formatSystemNotificationPrompt,
 } from "./agent-messages/index.js";
-import { expect, test, vi, onTestFinished } from "vitest";
+import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,7 +30,11 @@ import { interceptDatabase } from "../test-utils/database.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
-import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
+import {
+  DeferredTimelineBackend,
+  openTestTimelineDatabase,
+  TIMELINE_CONTRACT_BACKENDS,
+} from "./timeline/testing.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import {
@@ -17647,6 +17651,65 @@ test("reads the last durable assistant response without loading a stored-only ch
   expect(manager.getAgent("stored-child")).toBeNull();
   expect(backend.readRowsCalls).toBe(0);
 });
+
+describe.each(TIMELINE_CONTRACT_BACKENDS)(
+  "stored timeline size over a $name backend",
+  ({ create }) => {
+    test("matches the displayed rows after import, append and rewind without reading them", async () => {
+      const agentId = randomUUID();
+      const scope = { agentId };
+      const backend = new DeferredTimelineBackend(create());
+      const timeline = new AgentTimeline(backend);
+      const manager = new AgentManager({ clients: {}, timeline, logger });
+      const sizes = async () => ({
+        stored: (await manager.describeTimeline(agentId)).size,
+        displayed: (await manager.fetchTimeline(agentId, { direction: "tail", limit: 0 })).rows
+          .length,
+      });
+      const shell = (status: "running" | "completed"): AgentTimelineItem => ({
+        type: "tool_call",
+        callId: "call-1",
+        name: "shell",
+        status,
+        error: null,
+        detail: { type: "shell", command: "ls" },
+      });
+
+      await timeline.importHistory(scope, [
+        { item: { type: "user_message", text: "one", messageId: "u1" } },
+        { item: { type: "assistant_message", text: "A" } },
+      ]);
+      expect(await sizes()).toEqual({ stored: 2, displayed: 2 });
+
+      // Streamed text and tool updates merge into one row each.
+      await timeline.append(scope, [
+        { item: { type: "user_message", text: "two", messageId: "u2" } },
+        { item: { type: "assistant_message", text: "B" } },
+        { item: { type: "assistant_message", text: " continued" } },
+        { item: shell("running") },
+        { item: shell("completed") },
+      ]);
+      expect(await sizes()).toEqual({ stored: 5, displayed: 5 });
+
+      const intent = await timeline.beginRewind(scope, "u2");
+      await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, intent.id);
+      expect(await sizes()).toEqual({ stored: 2, displayed: 2 });
+      expect(backend.readRowsCalls).toBe(0);
+    });
+
+    test("rejects an agent that has no history", async () => {
+      const agentId = randomUUID();
+      const manager = new AgentManager({
+        clients: {},
+        timeline: new AgentTimeline(create()),
+        logger,
+      });
+
+      await expect(manager.describeTimeline(agentId)).rejects.toThrow(`Unknown agent '${agentId}'`);
+    });
+  },
+);
 
 function runtimeCleanup(manager: AgentManager) {
   let now = Date.now();

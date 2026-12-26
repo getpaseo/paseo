@@ -1563,6 +1563,23 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     });
   });
 
+  it("reconciles from the prompts alone, without reading the whole history", async () => {
+    const history = [prompt("a"), reply("A"), prompt("b"), reply("B")];
+    const { backend, timeline } = await owned(history);
+    const continued = [...history, prompt("c"), reply("C")];
+
+    expect(await timeline.reconcileProviderHistory(scope, history)).toEqual({ kind: "unchanged" });
+    expect(await timeline.reconcileProviderHistory(scope, continued)).toMatchObject({
+      kind: "appended",
+      commits: [{ row: { item: { text: "c" } } }, { row: { item: { text: "C" } } }],
+    });
+    expect(await timeline.reconcileProviderHistory(scope, [prompt("x")])).toEqual({
+      kind: "diverged",
+      reason: "The provider history is missing turns Paseo shows",
+    });
+    expect(backend.readRowsCalls).toBe(0);
+  });
+
   it("leaves existing history alone when asked to import", async () => {
     const { timeline } = await owned([prompt("a"), reply("A")]);
 
