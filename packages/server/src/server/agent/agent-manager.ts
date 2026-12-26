@@ -3197,6 +3197,7 @@ export class AgentManager {
           const result = await this.timeline.reconcileProviderHistory(
             { agentId: id },
             recovery.history.entries,
+            { rejectRewoundPrompts: true },
           );
           if (result.kind === "rewind_open" || result.kind === "provider_switch_open") {
             throw new Error("Cannot recover during an unfinished timeline operation");

@@ -2530,6 +2530,50 @@ test("orphan import: recovery appends an external continuation exactly once", as
   expect(await e.manager.getTimeline(e.id)).toMatchObject([{ text: "kept" }, { text: "external" }]);
 });
 
+test.each(["full", "partial"])(
+  "orphan import: rejects a stale replay after a %s rewind and retries with a fresh prompt",
+  async (kind) => {
+    const e = await orphanFixture();
+    const scope = { agentId: e.id };
+    const prefix = kind === "partial" ? ["kept"] : [];
+    const stale = {
+      type: "timeline",
+      provider: "codex",
+      item: {
+        type: "user_message",
+        messageId: "prompt-" + prefix.length,
+        text: kind === "partial" ? "removed" : "kept",
+      },
+    } as const;
+    if (kind === "partial") await e.timeline.append(scope, [stale]);
+    const intent = await e.timeline.beginRewind(scope, stale.item.messageId);
+    await e.timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await e.timeline.completeRewind(scope, intent.id);
+    const before = await e.manager.getTimelineRows(e.id);
+    expect(before).toHaveLength(prefix.length);
+
+    const fresh = { ...stale, item: { ...stale.item, messageId: "fresh" } };
+    resumeWithHistory(e, prefix, false, [fresh, stale]);
+    await expect(e.run()).rejects.toThrow(/rewound prompt/i);
+    expect(await e.manager.getTimelineRows(e.id)).toEqual(before);
+    expect(await e.storage.get(e.id)).toEqual(e.original);
+    expect(e.manager.getAgent(e.id)).toBeFalsy();
+    expect(e.closeSession).toHaveBeenCalledTimes(1);
+    expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
+    expect(await e.picker()).toEqual(["thread", "control"]);
+
+    resumeWithHistory(e, prefix, false, [fresh]);
+    const recovered = await e.run();
+    expect(recovered.snapshot.id).toBe(e.id);
+    expect(recovered.timelineSize).toBe(prefix.length + 1);
+    await e.manager.reconcileProviderHistory(e.id);
+    expect(await e.manager.getTimeline(e.id)).toMatchObject([
+      ...prefix.map((text) => ({ text })),
+      fresh.item,
+    ]);
+  },
+);
+
 test("orphan import: recovery keeps a divergent local timeline intact", async () => {
   const e = await orphanFixture();
   resumeWithHistory(e, ["different", "external"]);

@@ -111,6 +111,38 @@ function dumpTables(database: DaemonDatabase): Record<string, unknown[]> {
 describe.each(TIMELINE_CONTRACT_BACKENDS)(
   "provider switching timeline contract ($name)",
   ({ create }) => {
+    it("scopes retired provider IDs to their original segment", async () => {
+      const timeline = new AgentTimeline(create());
+      await timeline.create(scope);
+      await timeline.ingest(scope, {
+        provider: "claude",
+        item: { type: "user_message", text: "old", messageId: "local", clientMessageId: "local" },
+      });
+      await timeline.attachProviderMessageId(scope, "local", "native");
+      const rewind = await timeline.beginRewind(scope, "local");
+      await timeline.recordRewindCut(scope, rewind.id, { kind: "at_target" });
+      await timeline.completeRewind(scope, rewind.id);
+      const replay: TimelineEntry = {
+        item: { type: "user_message", messageId: "native", text: "old" },
+      };
+      const recovery = { rejectRewoundPrompts: true };
+      await expect(timeline.reconcileProviderHistory(scope, [replay], recovery)).rejects.toThrow(
+        /rewound prompt/,
+      );
+      const intent = await timeline.beginProviderSwitch(scope, switchIntent());
+      await timeline.commitProviderSwitch(scope, intent.id, {
+        markerEntry: { provider: "codex", item: switchMarker() },
+      });
+      await timeline.completeProviderSwitch(scope, intent.id);
+      expect(
+        await timeline.reconcileProviderHistory(
+          scope,
+          [{ ...replay, provider: "codex" }],
+          recovery,
+        ),
+      ).toMatchObject({ kind: "appended" });
+    });
+
     it("commits switch marker, scopes rewind to active segment, and protects pre-switch history on null retainedMessageId", async () => {
       const timeline = new AgentTimeline(create());
       await timeline.create(scope, { epoch: "ep-1" });
