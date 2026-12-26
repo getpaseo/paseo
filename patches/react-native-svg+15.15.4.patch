@@ -667,76 +667,114 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
  
      int start = i;
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java
-index 6d04ec9..28f5db1 100644
+index 6d04ec9..ecf2b49 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java
-@@ -18,9 +18,9 @@ import java.util.ArrayList;
- 
- @SuppressLint("ViewConstructor")
- class CircleView extends RenderableView {
--  private SVGLength mCx;
--  private SVGLength mCy;
--  private SVGLength mR;
-+  SVGLength mCx;
-+  SVGLength mCy;
-+  SVGLength mR;
- 
-   public CircleView(ReactContext reactContext) {
+@@ -26,6 +26,16 @@ class CircleView extends RenderableView {
      super(reactContext);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == CircleView.class
++        && getChildCount() == 0
++        && key.appendTag('C')
++        && key.appendLength(mCx)
++        && key.appendLength(mCy)
++        && key.appendLength(mR);
++  }
++
+   public void setCx(Dynamic cx) {
+     mCx = SVGLength.from(cx);
+     invalidate();
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java
-index c9955da..d69cb55 100644
+index c9955da..1bdf8f0 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java
-@@ -19,10 +19,10 @@ import java.util.ArrayList;
- 
- @SuppressLint("ViewConstructor")
- class EllipseView extends RenderableView {
--  private SVGLength mCx;
--  private SVGLength mCy;
--  private SVGLength mRx;
--  private SVGLength mRy;
-+  SVGLength mCx;
-+  SVGLength mCy;
-+  SVGLength mRx;
-+  SVGLength mRy;
- 
-   public EllipseView(ReactContext reactContext) {
+@@ -28,6 +28,17 @@ class EllipseView extends RenderableView {
      super(reactContext);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == EllipseView.class
++        && getChildCount() == 0
++        && key.appendTag('E')
++        && key.appendLength(mCx)
++        && key.appendLength(mCy)
++        && key.appendLength(mRx)
++        && key.appendLength(mRy);
++  }
++
+   public void setCx(Dynamic cx) {
+     mCx = SVGLength.from(cx);
+     invalidate();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
+index 1c90e0a..807c25e 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
+@@ -39,6 +39,14 @@ class GroupView extends RenderableView {
+     mLayerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    if (getClass() != GroupView.class || mFont != null) {
++      return false;
++    }
++    return key.appendTag('G') && key.appendChildren(this, rootScale);
++  }
++
+   public void setFont(Dynamic dynamic) {
+     if (dynamic.getType() == ReadableType.Map) {
+       mFont = dynamic.asMap();
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java
-index 459bfaa..f6bface 100644
+index 459bfaa..8ab9777 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java
-@@ -18,10 +18,10 @@ import java.util.ArrayList;
- 
- @SuppressLint("ViewConstructor")
- class LineView extends RenderableView {
--  private SVGLength mX1;
--  private SVGLength mY1;
--  private SVGLength mX2;
--  private SVGLength mY2;
-+  SVGLength mX1;
-+  SVGLength mY1;
-+  SVGLength mX2;
-+  SVGLength mY2;
- 
-   public LineView(ReactContext reactContext) {
+@@ -27,6 +27,17 @@ class LineView extends RenderableView {
      super(reactContext);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == LineView.class
++        && getChildCount() == 0
++        && key.appendTag('L')
++        && key.appendLength(mX1)
++        && key.appendLength(mY1)
++        && key.appendLength(mX2)
++        && key.appendLength(mY2);
++  }
++
+   public void setX1(Dynamic x1) {
+     mX1 = SVGLength.from(x1);
+     invalidate();
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java
-index 06829bd..8d70bfc 100644
+index 06829bd..2a9642b 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java
 @@ -17,6 +17,8 @@ import com.facebook.react.bridge.ReactContext;
  @SuppressLint("ViewConstructor")
  class PathView extends RenderableView {
    private Path mPath;
-+  String mD;
++  private String mD;
 +  private boolean mPathDirty;
  
    public PathView(ReactContext reactContext) {
      super(reactContext);
-@@ -25,6 +27,13 @@ class PathView extends RenderableView {
+@@ -24,7 +26,22 @@ class PathView extends RenderableView {
+     mPath = new Path();
    }
  
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == PathView.class
++        && getChildCount() == 0
++        && key.appendTag('P')
++        && key.appendString(mD);
++  }
++
    public void setD(String d) {
 +    mD = d;
 +    mPathDirty = true;
@@ -748,7 +786,7 @@ index 06829bd..8d70bfc 100644
      mPath = PathParser.parse(d);
      elements = PathParser.elements;
      for (PathElement elem : elements) {
-@@ -33,11 +42,14 @@ class PathView extends RenderableView {
+@@ -33,11 +50,14 @@ class PathView extends RenderableView {
          point.y *= mScale;
        }
      }
@@ -765,54 +803,149 @@ index 06829bd..8d70bfc 100644
    }
  }
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java
-index c4fee29..e2eeb36 100644
+index c4fee29..b685ea9 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java
-@@ -20,12 +20,12 @@ import java.util.ArrayList;
- 
- @SuppressLint("ViewConstructor")
- class RectView extends RenderableView {
--  private SVGLength mX;
--  private SVGLength mY;
--  private SVGLength mW;
--  private SVGLength mH;
--  private SVGLength mRx;
--  private SVGLength mRy;
-+  SVGLength mX;
-+  SVGLength mY;
-+  SVGLength mW;
-+  SVGLength mH;
-+  SVGLength mRx;
-+  SVGLength mRy;
- 
-   public RectView(ReactContext reactContext) {
+@@ -31,6 +31,19 @@ class RectView extends RenderableView {
      super(reactContext);
-diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
-index 791eb57..b53724b 100644
---- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
-+++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
-@@ -142,6 +142,15 @@ public abstract class RenderableView extends VirtualView implements ReactHitSlop
-     clearChildCache();
    }
  
-+  int getOwnCurrentColor() {
-+    return mCurrentColor;
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == RectView.class
++        && getChildCount() == 0
++        && key.appendTag('R')
++        && key.appendLength(mX)
++        && key.appendLength(mY)
++        && key.appendLength(mW)
++        && key.appendLength(mH)
++        && key.appendLength(mRx)
++        && key.appendLength(mRy);
 +  }
 +
-+  @Nullable
-+  ArrayList<String> getPropList() {
-+    return mPropList;
+   public void setX(Dynamic x) {
+     mX = SVGLength.from(x);
+     invalidate();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
+index 791eb57..2859e06 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
+@@ -631,17 +631,103 @@ public abstract class RenderableView extends VirtualView implements ReactHitSlop
+     return true;
+   }
+ 
++  private @Nullable Integer resolveColorInt(ReadableArray colors) {
++    ReadableType payloadType = colors.getType(1);
++    if (payloadType == ReadableType.Map) {
++      return ColorPropConverter.getColor(colors.getMap(1), getContext());
++    }
++    if (payloadType == ReadableType.Number) {
++      return colors.getInt(1);
++    }
++    return null;
 +  }
 +
-   int getCurrentColor() {
-     if (this.mCurrentColor != 0) {
-       return this.mCurrentColor;
++  @Override
++  final boolean appendCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    if (mScale != rootScale
++        || isResponsible()
++        || getClipPathRef() != null
++        || mMask != null
++        || mFilter != null
++        || mMarkerStart != null
++        || mMarkerMid != null
++        || mMarkerEnd != null
++        || strokeDasharray != null) {
++      return false;
++    }
++    return appendShapeCacheKey(key, rootScale)
++        && key.appendInt("none".equals(mDisplay) ? 1 : 0)
++        && key.appendFloat(mOpacity)
++        && key.appendInt(mCurrentColor)
++        && key.appendInt(vectorEffect)
++        && appendStaticPaint(key, fill)
++        && key.appendFloat(fillOpacity)
++        && key.appendInt(fillRule != null ? fillRule.ordinal() : -1)
++        && appendStaticPaint(key, stroke)
++        && key.appendLength(strokeWidth)
++        && key.appendFloat(strokeOpacity)
++        && key.appendInt(strokeLinecap != null ? strokeLinecap.ordinal() : -1)
++        && key.appendInt(strokeLinejoin != null ? strokeLinejoin.ordinal() : -1)
++        && key.appendFloat(strokeMiterlimit)
++        && key.appendPropList(mPropList)
++        && key.appendMatrix(mMatrix);
++  }
++
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return false;
++  }
++
++  private boolean appendStaticPaint(
++      SvgBitmapCache.KeyBuilder key, @Nullable ReadableArray colors) {
++    if (colors == null || colors.size() == 0) {
++      return key.appendLiteral("N;");
++    }
++    if (colors.getType(0) != ReadableType.Number) {
++      return false;
++    }
++    int colorType = colors.getInt(0);
++    if (colorType == 0) {
++      if (colors.size() == 2) {
++        try {
++          Integer resolved = resolveColorInt(colors);
++          return resolved != null && key.appendLiteral("C:") && key.appendInt(resolved);
++        } catch (RuntimeException e) {
++          return false;
++        }
++      }
++      if (colors.size() >= 4) {
++        if (colors.getType(1) != ReadableType.Number
++            || colors.getType(2) != ReadableType.Number
++            || colors.getType(3) != ReadableType.Number) {
++          return false;
++        }
++        double alpha = 1.0;
++        if (colors.size() > 4) {
++          if (colors.getType(4) != ReadableType.Number) {
++            return false;
++          }
++          alpha = colors.getDouble(4);
++        }
++        return key.appendLiteral("R:")
++            && key.appendDouble(colors.getDouble(1))
++            && key.appendDouble(colors.getDouble(2))
++            && key.appendDouble(colors.getDouble(3))
++            && key.appendDouble(alpha);
++      }
++      return false;
++    }
++    if (colorType == 2) {
++      return key.appendLiteral("U;");
++    }
++    return false;
++  }
++
+   private void setupPaint(Paint paint, float opacity, ReadableArray colors) {
+     int colorType = colors.getInt(0);
+     switch (colorType) {
+       case 0:
+         if (colors.size() == 2) {
+-          int color;
+-          if (colors.getType(1) == ReadableType.Map) {
+-            color = ColorPropConverter.getColor(colors.getMap(1), getContext());
+-          } else {
+-            color = colors.getInt(1);
+-          }
++          int color = resolveColorInt(colors);
+           int alpha = color >>> 24;
+           int combined = Math.round((float) alpha * opacity);
+           paint.setColor(combined << 24 | (color & 0x00ffffff));
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java
 new file mode 100644
-index 0000000..e54e702
+index 0000000..0e0082f
 --- /dev/null
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,381 @@
 +package com.horcrux.svg;
 +
 +import android.content.ComponentCallbacks2;
@@ -824,9 +957,6 @@ index 0000000..e54e702
 +import android.os.Build;
 +import android.view.View;
 +import android.view.ViewGroup;
-+import com.facebook.react.bridge.ColorPropConverter;
-+import com.facebook.react.bridge.ReadableArray;
-+import com.facebook.react.bridge.ReadableType;
 +import java.util.ArrayList;
 +import java.util.Iterator;
 +import java.util.LinkedHashMap;
@@ -837,22 +967,25 @@ index 0000000..e54e702
 +/**
 + * Bounded LRU cache sharing rendered bitmaps across visually identical static SVG icons.
 + *
-+ * <p>Cached bitmaps are never recycled on eviction, trim, or view detach because sibling {@link
-+ * SvgView} instances and in-flight hardware display lists may still reference them; Android frees
-+ * pixel buffers once all references are dropped.
++ * <p>Both bitmap pixels and retained key bytes are charged against the memory budget, and key
++ * construction aborts once it exceeds {@code mMaxKeyChars}. Cached bitmaps are never recycled on
++ * eviction, trim, or view detach because sibling {@link SvgView} instances and in-flight hardware
++ * display lists may still reference them; Android frees pixel buffers once all references drop.
 + */
 +final class SvgBitmapCache {
 +  static final int DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 +  static final int DEFAULT_MAX_ENTRIES = 512;
 +  static final int DEFAULT_MAX_DIMENSION_PX = 256;
 +  static final int DEFAULT_MAX_ENTRY_BYTES = 256 * 1024;
++  static final int DEFAULT_MAX_KEY_CHARS = 8 * 1024;
 +
 +  private static final SvgBitmapCache SHARED =
 +      new SvgBitmapCache(
 +          DEFAULT_MAX_BYTES,
 +          DEFAULT_MAX_ENTRIES,
 +          DEFAULT_MAX_DIMENSION_PX,
-+          DEFAULT_MAX_ENTRY_BYTES);
++          DEFAULT_MAX_ENTRY_BYTES,
++          DEFAULT_MAX_KEY_CHARS);
 +  private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
 +
 +  private static final class Entry {
@@ -865,18 +998,146 @@ index 0000000..e54e702
 +    }
 +  }
 +
++  /** Bounded, length-prefixed key accumulator shared across a single {@link #buildKey} traversal. */
++  static final class KeyBuilder {
++    private final StringBuilder mBuffer = new StringBuilder(256);
++    private final float[] mMatrixValues = new float[9];
++    private final int mMaxChars;
++
++    KeyBuilder(int maxChars) {
++      mMaxChars = maxChars;
++    }
++
++    private boolean withinLimit() {
++      return mBuffer.length() <= mMaxChars;
++    }
++
++    boolean appendTag(char tag) {
++      if (mBuffer.length() + 2 > mMaxChars) {
++        return false;
++      }
++      mBuffer.append(tag).append(';');
++      return true;
++    }
++
++    boolean appendLiteral(String literal) {
++      if (mBuffer.length() + literal.length() > mMaxChars) {
++        return false;
++      }
++      mBuffer.append(literal);
++      return true;
++    }
++
++    boolean appendInt(int value) {
++      mBuffer.append(value).append(';');
++      return withinLimit();
++    }
++
++    boolean appendFloat(float value) {
++      mBuffer.append(Float.floatToIntBits(value == 0f ? 0f : value)).append(';');
++      return withinLimit();
++    }
++
++    boolean appendDouble(double value) {
++      mBuffer.append(Double.doubleToLongBits(value == 0d ? 0d : value)).append(';');
++      return withinLimit();
++    }
++
++    boolean appendString(@Nullable String value) {
++      if (value == null) {
++        return appendLiteral("-1;");
++      }
++      int length = value.length();
++      // Reject before copying oversized path strings into the buffer.
++      if (length > mMaxChars || mBuffer.length() + length + 2 > mMaxChars) {
++        return false;
++      }
++      mBuffer.append(length).append(':').append(value).append(';');
++      return withinLimit();
++    }
++
++    boolean appendLength(@Nullable SVGLength length) {
++      if (length == null) {
++        return appendLiteral("-;");
++      }
++      if (length.unit == SVGLength.UnitType.EMS || length.unit == SVGLength.UnitType.EXS) {
++        return false;
++      }
++      return appendDouble(length.value)
++          && appendInt(length.unit != null ? length.unit.ordinal() : -1);
++    }
++
++    boolean appendPropList(@Nullable ArrayList<String> propList) {
++      if (propList == null) {
++        return appendInt(-1);
++      }
++      int size = propList.size();
++      if (!appendInt(size)) {
++        return false;
++      }
++      for (int i = 0; i < size; i++) {
++        if (!appendString(propList.get(i))) {
++          return false;
++        }
++      }
++      return true;
++    }
++
++    boolean appendMatrix(@Nullable Matrix matrix) {
++      if (matrix == null || matrix.isIdentity()) {
++        return appendLiteral("0;");
++      }
++      if (!appendLiteral("1;")) {
++        return false;
++      }
++      matrix.getValues(mMatrixValues);
++      for (int i = 0; i < 9; i++) {
++        if (!appendFloat(mMatrixValues[i])) {
++          return false;
++        }
++      }
++      return true;
++    }
++
++    boolean appendChildren(ViewGroup parent, float rootScale) {
++      int count = parent.getChildCount();
++      if (!appendInt(count)) {
++        return false;
++      }
++      for (int i = 0; i < count; i++) {
++        View child = parent.getChildAt(i);
++        if (!(child instanceof VirtualView)
++            || !((VirtualView) child).appendCacheKey(this, rootScale)) {
++          return false;
++        }
++      }
++      return true;
++    }
++
++    String build() {
++      return mBuffer.toString();
++    }
++  }
++
 +  private final LinkedHashMap<String, Entry> mEntries = new LinkedHashMap<>(64, 0.75f, true);
 +  private final int mMaxBytes;
 +  private final int mMaxEntries;
 +  private final int mMaxDimensionPx;
 +  private final int mMaxEntryBytes;
++  private final int mMaxKeyChars;
 +  private int mCurrentBytes;
 +
 +  SvgBitmapCache(int maxBytes, int maxEntries, int maxDimensionPx, int maxEntryBytes) {
++    this(maxBytes, maxEntries, maxDimensionPx, maxEntryBytes, DEFAULT_MAX_KEY_CHARS);
++  }
++
++  SvgBitmapCache(
++      int maxBytes, int maxEntries, int maxDimensionPx, int maxEntryBytes, int maxKeyChars) {
 +    mMaxBytes = Math.max(0, maxBytes);
 +    mMaxEntries = Math.max(0, maxEntries);
 +    mMaxDimensionPx = Math.max(0, maxDimensionPx);
 +    mMaxEntryBytes = Math.max(0, maxEntryBytes);
++    mMaxKeyChars = Math.max(0, maxKeyChars);
 +  }
 +
 +  static SvgBitmapCache getShared() {
@@ -932,33 +1193,32 @@ index 0000000..e54e702
 +    if (key == null || bitmap == null || bitmap.isRecycled()) {
 +      return false;
 +    }
-+    if (mMaxBytes <= 0 || mMaxEntries <= 0) {
++    if (mMaxBytes <= 0 || mMaxEntries <= 0 || key.length() > mMaxKeyChars) {
 +      return false;
 +    }
 +    if (bitmap.getWidth() > mMaxDimensionPx || bitmap.getHeight() > mMaxDimensionPx) {
 +      return false;
 +    }
-+    int bytes = bitmapByteCount(bitmap);
-+    if (bytes <= 0 || bytes > mMaxEntryBytes || bytes > mMaxBytes) {
++    int bitmapBytes = bitmapByteCount(bitmap);
++    if (bitmapBytes <= 0) {
 +      return false;
 +    }
-+    Entry previous = mEntries.put(key, new Entry(bitmap, bytes));
++    long totalBytes = (long) bitmapBytes + keyByteCount(key);
++    if (totalBytes > mMaxEntryBytes || totalBytes > mMaxBytes) {
++      return false;
++    }
++    int entryBytes = (int) totalBytes;
++    Entry previous = mEntries.put(key, new Entry(bitmap, entryBytes));
 +    if (previous != null) {
 +      mCurrentBytes -= previous.bytes;
 +    }
-+    mCurrentBytes += bytes;
-+    evictOverflow();
++    mCurrentBytes += entryBytes;
++    evictTo(mMaxBytes, mMaxEntries);
 +    return true;
 +  }
 +
 +  synchronized void trimToSize(int targetBytes) {
-+    int limit = Math.max(0, targetBytes);
-+    Iterator<Map.Entry<String, Entry>> it = mEntries.entrySet().iterator();
-+    while (mCurrentBytes > limit && it.hasNext()) {
-+      Entry removed = it.next().getValue();
-+      it.remove();
-+      mCurrentBytes -= removed.bytes;
-+    }
++    evictTo(targetBytes, mMaxEntries);
 +  }
 +
 +  synchronized void clear() {
@@ -991,13 +1251,23 @@ index 0000000..e54e702
 +    return mCurrentBytes;
 +  }
 +
-+  private void evictOverflow() {
++  private void evictTo(int maxBytes, int maxEntries) {
++    int byteLimit = Math.max(0, maxBytes);
++    int entryLimit = Math.max(0, maxEntries);
 +    Iterator<Map.Entry<String, Entry>> it = mEntries.entrySet().iterator();
-+    while ((mCurrentBytes > mMaxBytes || mEntries.size() > mMaxEntries) && it.hasNext()) {
++    while ((mCurrentBytes > byteLimit || mEntries.size() > entryLimit) && it.hasNext()) {
 +      Entry removed = it.next().getValue();
 +      it.remove();
 +      mCurrentBytes -= removed.bytes;
 +    }
++  }
++
++  static int entryByteCount(String key, Bitmap bitmap) {
++    return bitmapByteCount(bitmap) + keyByteCount(key);
++  }
++
++  private static int keyByteCount(String key) {
++    return key.length() * 2;
 +  }
 +
 +  private static int bitmapByteCount(Bitmap bitmap) {
@@ -1008,20 +1278,16 @@ index 0000000..e54e702
 +  }
 +
 +  /**
-+   * Builds a collision-free cache key encoding every visual parameter of {@code root} and its
-+   * subtree, or returns {@code null} when the SVG is oversized, interactive, or uses features that
-+   * must take the uncached render path.
++   * Builds a bounded, collision-free cache key encoding every visual parameter of {@code root} and
++   * its subtree, or returns {@code null} when the SVG is oversized, interactive, or uses features
++   * that must take the uncached render path.
 +   */
 +  @Nullable
 +  String buildKey(SvgView root) {
-+    if (mMaxBytes <= 0 || mMaxEntries <= 0) {
++    if (mMaxBytes <= 0 || mMaxEntries <= 0 || mMaxKeyChars <= 0) {
 +      return null;
 +    }
-+    if (root.hasToDataUrlTask() || root.isResponsible()) {
-+      return null;
-+    }
-+    int childCount = root.getChildCount();
-+    if (childCount == 0) {
++    if (root.hasToDataUrlTask() || root.isResponsible() || root.getChildCount() == 0) {
 +      return null;
 +    }
 +    int width = root.getWidth();
@@ -1029,271 +1295,43 @@ index 0000000..e54e702
 +    if (width < 1 || height < 1 || width > mMaxDimensionPx || height > mMaxDimensionPx) {
 +      return null;
 +    }
-+    long estimatedBytes = (long) width * (long) height * 4L;
-+    if (estimatedBytes > mMaxEntryBytes || estimatedBytes > mMaxBytes) {
++    long estimatedBitmapBytes = (long) width * (long) height * 4L;
++    if (estimatedBitmapBytes > mMaxEntryBytes || estimatedBitmapBytes > mMaxBytes) {
 +      return null;
 +    }
 +
-+    StringBuilder sb = new StringBuilder(256);
-+    float[] matrixValues = new float[9];
-+
-+    appendInt(sb, width);
-+    appendInt(sb, height);
-+    appendFloat(sb, root.mScale);
-+    appendInt(sb, root.mCurrentColor);
-+    appendString(sb, root.mAlign);
-+    if (root.mAlign != null) {
-+      appendFloat(sb, root.mMinX);
-+      appendFloat(sb, root.mMinY);
-+      appendFloat(sb, root.mVbWidth);
-+      appendFloat(sb, root.mVbHeight);
-+      appendInt(sb, root.mMeetOrSlice);
-+    }
-+    appendInt(sb, childCount);
-+
-+    if (!appendChildren(root, root.mScale, sb, matrixValues)) {
++    KeyBuilder key = new KeyBuilder(mMaxKeyChars);
++    if (!key.appendInt(width)
++        || !key.appendInt(height)
++        || !key.appendFloat(root.mScale)
++        || !key.appendInt(root.mCurrentColor)
++        || !key.appendString(root.mAlign)) {
 +      return null;
 +    }
-+    return sb.toString();
-+  }
-+
-+  private static boolean appendChildren(
-+      ViewGroup parent, float rootScale, StringBuilder sb, float[] matrixValues) {
-+    int count = parent.getChildCount();
-+    for (int i = 0; i < count; i++) {
-+      View child = parent.getChildAt(i);
-+      Class<?> type = child.getClass();
-+      char tag;
-+      if (type == PathView.class) {
-+        tag = 'P';
-+      } else if (type == GroupView.class) {
-+        tag = 'G';
-+      } else if (type == CircleView.class) {
-+        tag = 'C';
-+      } else if (type == RectView.class) {
-+        tag = 'R';
-+      } else if (type == LineView.class) {
-+        tag = 'L';
-+      } else if (type == EllipseView.class) {
-+        tag = 'E';
-+      } else {
-+        return false;
-+      }
-+
-+      RenderableView node = (RenderableView) child;
-+      if (node.mScale != rootScale
-+          || node.isResponsible()
-+          || node.getClipPathRef() != null
-+          || node.mMask != null
-+          || node.mFilter != null
-+          || node.mMarkerStart != null
-+          || node.mMarkerMid != null
-+          || node.mMarkerEnd != null
-+          || node.strokeDasharray != null) {
-+        return false;
-+      }
-+
-+      if (type == GroupView.class) {
-+        if (((GroupView) node).mFont != null) {
-+          return false;
-+        }
-+      } else if (node.getChildCount() > 0) {
-+        return false;
-+      }
-+
-+      sb.append(tag).append(';');
-+      appendInt(sb, "none".equals(node.mDisplay) ? 1 : 0);
-+      appendFloat(sb, node.mOpacity);
-+      appendInt(sb, node.getOwnCurrentColor());
-+      appendInt(sb, node.vectorEffect);
-+      if (!appendPaint(sb, node.fill, node)) {
-+        return false;
-+      }
-+      appendFloat(sb, node.fillOpacity);
-+      appendInt(sb, node.fillRule != null ? node.fillRule.ordinal() : -1);
-+      if (!appendPaint(sb, node.stroke, node)) {
-+        return false;
-+      }
-+      if (!appendLength(sb, node.strokeWidth)) {
-+        return false;
-+      }
-+      appendFloat(sb, node.strokeOpacity);
-+      appendInt(sb, node.strokeLinecap != null ? node.strokeLinecap.ordinal() : -1);
-+      appendInt(sb, node.strokeLinejoin != null ? node.strokeLinejoin.ordinal() : -1);
-+      appendFloat(sb, node.strokeMiterlimit);
-+      appendPropList(sb, node.getPropList());
-+      appendMatrix(sb, node.mMatrix, matrixValues);
-+
-+      if (type == PathView.class) {
-+        appendString(sb, ((PathView) node).mD);
-+      } else if (type == RectView.class) {
-+        RectView rect = (RectView) node;
-+        if (!appendLength(sb, rect.mX)
-+            || !appendLength(sb, rect.mY)
-+            || !appendLength(sb, rect.mW)
-+            || !appendLength(sb, rect.mH)
-+            || !appendLength(sb, rect.mRx)
-+            || !appendLength(sb, rect.mRy)) {
-+          return false;
-+        }
-+      } else if (type == CircleView.class) {
-+        CircleView circle = (CircleView) node;
-+        if (!appendLength(sb, circle.mCx)
-+            || !appendLength(sb, circle.mCy)
-+            || !appendLength(sb, circle.mR)) {
-+          return false;
-+        }
-+      } else if (type == EllipseView.class) {
-+        EllipseView ellipse = (EllipseView) node;
-+        if (!appendLength(sb, ellipse.mCx)
-+            || !appendLength(sb, ellipse.mCy)
-+            || !appendLength(sb, ellipse.mRx)
-+            || !appendLength(sb, ellipse.mRy)) {
-+          return false;
-+        }
-+      } else if (type == LineView.class) {
-+        LineView line = (LineView) node;
-+        if (!appendLength(sb, line.mX1)
-+            || !appendLength(sb, line.mY1)
-+            || !appendLength(sb, line.mX2)
-+            || !appendLength(sb, line.mY2)) {
-+          return false;
-+        }
-+      } else {
-+        appendInt(sb, node.getChildCount());
-+        if (!appendChildren(node, rootScale, sb, matrixValues)) {
-+          return false;
-+        }
-+      }
++    if (root.mAlign != null
++        && (!key.appendFloat(root.mMinX)
++            || !key.appendFloat(root.mMinY)
++            || !key.appendFloat(root.mVbWidth)
++            || !key.appendFloat(root.mVbHeight)
++            || !key.appendInt(root.mMeetOrSlice))) {
++      return null;
 +    }
-+    return true;
-+  }
-+
-+  private static boolean appendPaint(
-+      StringBuilder sb, @Nullable ReadableArray paint, RenderableView node) {
-+    if (paint == null || paint.size() == 0) {
-+      sb.append("N;");
-+      return true;
++    if (!key.appendChildren(root, root.mScale)) {
++      return null;
 +    }
-+    if (paint.getType(0) != ReadableType.Number) {
-+      return false;
++    String result = key.build();
++    long estimatedTotalBytes = estimatedBitmapBytes + keyByteCount(result);
++    if (estimatedTotalBytes > mMaxEntryBytes || estimatedTotalBytes > mMaxBytes) {
++      return null;
 +    }
-+    int colorType = paint.getInt(0);
-+    if (colorType == 0) {
-+      if (paint.size() == 2) {
-+        ReadableType payloadType = paint.getType(1);
-+        if (payloadType == ReadableType.Number) {
-+          sb.append("C:");
-+          appendInt(sb, paint.getInt(1));
-+          return true;
-+        }
-+        if (payloadType == ReadableType.Map) {
-+          try {
-+            Integer resolved = ColorPropConverter.getColor(paint.getMap(1), node.getContext());
-+            if (resolved == null) {
-+              return false;
-+            }
-+            sb.append("C:");
-+            appendInt(sb, resolved);
-+            return true;
-+          } catch (RuntimeException e) {
-+            return false;
-+          }
-+        }
-+        return false;
-+      }
-+      if (paint.size() >= 4) {
-+        if (paint.getType(1) != ReadableType.Number
-+            || paint.getType(2) != ReadableType.Number
-+            || paint.getType(3) != ReadableType.Number) {
-+          return false;
-+        }
-+        double alpha = 1.0;
-+        if (paint.size() > 4) {
-+          if (paint.getType(4) != ReadableType.Number) {
-+            return false;
-+          }
-+          alpha = paint.getDouble(4);
-+        }
-+        sb.append("R:");
-+        appendDouble(sb, paint.getDouble(1));
-+        appendDouble(sb, paint.getDouble(2));
-+        appendDouble(sb, paint.getDouble(3));
-+        appendDouble(sb, alpha);
-+        return true;
-+      }
-+      return false;
-+    }
-+    if (colorType == 2) {
-+      sb.append("U;");
-+      return true;
-+    }
-+    return false;
-+  }
-+
-+  private static boolean appendLength(StringBuilder sb, @Nullable SVGLength length) {
-+    if (length == null) {
-+      sb.append("-;");
-+      return true;
-+    }
-+    if (length.unit == SVGLength.UnitType.EMS || length.unit == SVGLength.UnitType.EXS) {
-+      return false;
-+    }
-+    appendDouble(sb, length.value);
-+    appendInt(sb, length.unit != null ? length.unit.ordinal() : -1);
-+    return true;
-+  }
-+
-+  private static void appendPropList(StringBuilder sb, @Nullable ArrayList<String> propList) {
-+    if (propList == null) {
-+      appendInt(sb, -1);
-+      return;
-+    }
-+    int size = propList.size();
-+    appendInt(sb, size);
-+    for (int i = 0; i < size; i++) {
-+      appendString(sb, propList.get(i));
-+    }
-+  }
-+
-+  private static void appendMatrix(
-+      StringBuilder sb, @Nullable Matrix matrix, float[] matrixValues) {
-+    if (matrix == null || matrix.isIdentity()) {
-+      sb.append("0;");
-+      return;
-+    }
-+    sb.append("1;");
-+    matrix.getValues(matrixValues);
-+    for (int i = 0; i < 9; i++) {
-+      appendFloat(sb, matrixValues[i]);
-+    }
-+  }
-+
-+  private static void appendInt(StringBuilder sb, int value) {
-+    sb.append(value).append(';');
-+  }
-+
-+  private static void appendFloat(StringBuilder sb, float value) {
-+    sb.append(Float.floatToIntBits(value == 0f ? 0f : value)).append(';');
-+  }
-+
-+  private static void appendDouble(StringBuilder sb, double value) {
-+    sb.append(Double.doubleToLongBits(value == 0d ? 0d : value)).append(';');
-+  }
-+
-+  private static void appendString(StringBuilder sb, @Nullable String value) {
-+    if (value == null) {
-+      sb.append("-1;");
-+    } else {
-+      sb.append(value.length()).append(':').append(value).append(';');
-+    }
++    return result;
 +  }
 +}
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
-index 4d71806..4f898d2 100644
+index 4d71806..63a5fd6 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
-@@ -342,6 +342,11 @@ public abstract class VirtualView extends ReactViewGroup {
+@@ -342,6 +342,15 @@ public abstract class VirtualView extends ReactViewGroup {
      invalidate();
    }
  
@@ -1302,19 +1340,24 @@ index 4d71806..4f898d2 100644
 +    return mClipPath;
 +  }
 +
++  boolean appendCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return false;
++  }
++
    @Nullable
    Path getClipPath() {
      return mCachedClipPath;
 diff --git a/node_modules/react-native-svg/android/src/test/java/com/horcrux/svg/SvgBitmapCacheTest.java b/node_modules/react-native-svg/android/src/test/java/com/horcrux/svg/SvgBitmapCacheTest.java
 new file mode 100644
-index 0000000..636958e
+index 0000000..c0d6b74
 --- /dev/null
 +++ b/node_modules/react-native-svg/android/src/test/java/com/horcrux/svg/SvgBitmapCacheTest.java
-@@ -0,0 +1,590 @@
+@@ -0,0 +1,723 @@
 +package com.horcrux.svg;
 +
 +import static org.junit.Assert.assertEquals;
 +import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotEquals;
 +import static org.junit.Assert.assertNotNull;
 +import static org.junit.Assert.assertNotSame;
 +import static org.junit.Assert.assertNull;
@@ -1352,6 +1395,10 @@ index 0000000..636958e
 +  private DrawingContext reactContext;
 +  private SvgBitmapCache cache;
 +
++  private interface SvgFactory {
++    SvgView create();
++  }
++
 +  private static final class DrawingContext extends BridgeReactContext
 +      implements EventDispatcherProvider {
 +    DrawingContext(Context context) {
@@ -1369,7 +1416,7 @@ index 0000000..636958e
 +    app = RuntimeEnvironment.getApplication();
 +    setDensity(2.0f);
 +    reactContext = new DrawingContext(app);
-+    cache = new SvgBitmapCache(256 * 1024, 64, 128, 64 * 1024);
++    cache = new SvgBitmapCache(512 * 1024, 64, 128, 64 * 1024, 4 * 1024);
 +  }
 +
 +  @After
@@ -1410,14 +1457,48 @@ index 0000000..636958e
 +    return svg;
 +  }
 +
-+  private Bitmap drawSvg(SvgView svg, int width, int height) {
++  private SvgView createSizedIcon(String pathD, int strokeColor, int width, int height) {
++    SvgView svg = createIcon(pathD, strokeColor);
++    layoutView(svg, width, height);
++    return svg;
++  }
++
++  private static void layoutView(SvgView svg, int width, int height) {
 +    svg.measure(
 +        View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
 +        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
 +    svg.layout(0, 0, width, height);
++  }
++
++  private Bitmap drawSvg(SvgView svg, int width, int height) {
++    layoutView(svg, width, height);
 +    Bitmap target = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
 +    svg.draw(new Canvas(target));
 +    return target;
++  }
++
++  /**
++   * Asserts that a variant stays cacheable (two identical instances share one cached bitmap) while
++   * remaining distinct from {@code baseBitmap}.
++   */
++  private void assertDistinctAndCached(
++      String label, Bitmap baseBitmap, int width, int height, SvgFactory factory) {
++    SvgView first = factory.create();
++    SvgView peer = factory.create();
++    Bitmap out1 = drawSvg(first, width, height);
++    Bitmap out2 = drawSvg(peer, width, height);
++    try {
++      Bitmap variantBitmap = first.getCurrentBitmap();
++      assertNotNull(label + ": variant must render", variantBitmap);
++      assertNotSame(label + ": variant must miss base bitmap", baseBitmap, variantBitmap);
++      assertSame(
++          label + ": identical variant peer must share cached bitmap",
++          variantBitmap,
++          peer.getCurrentBitmap());
++    } finally {
++      out1.recycle();
++      out2.recycle();
++    }
 +  }
 +
 +  @Test
@@ -1458,101 +1539,128 @@ index 0000000..636958e
 +  }
 +
 +  @Test
-+  public void missesOnVisualParameterChanges() {
++  public void missesOnVisualParameterChangesWhileRemainingCacheable() {
 +    SvgView base = createIcon("M4 12 L20 12", Color.RED);
 +    Bitmap baseOut = drawSvg(base, 48, 48);
 +    Bitmap baseBitmap = base.getCurrentBitmap();
 +    assertNotNull(baseBitmap);
 +
-+    // Different stroke color (e.g. theme switch)
-+    SvgView diffColor = createIcon("M4 12 L20 12", Color.BLUE);
-+    Bitmap diffColorOut = drawSvg(diffColor, 48, 48);
-+    assertNotSame(baseBitmap, diffColor.getCurrentBitmap());
++    try {
++      assertDistinctAndCached(
++          "stroke color", baseBitmap, 48, 48, () -> createIcon("M4 12 L20 12", Color.BLUE));
 +
-+    // Different pixel size
-+    SvgView diffSize = createIcon("M4 12 L20 12", Color.RED);
-+    Bitmap diffSizeOut = drawSvg(diffSize, 64, 64);
-+    assertNotSame(baseBitmap, diffSize.getCurrentBitmap());
++      assertDistinctAndCached(
++          "pixel size", baseBitmap, 64, 64, () -> createIcon("M4 12 L20 12", Color.RED));
 +
-+    // Different stroke width
-+    SvgView diffStrokeWidth = createIcon("M4 12 L20 12", Color.RED);
-+    ((PathView) diffStrokeWidth.getChildAt(0)).setStrokeWidth(new DynamicFromObject(3.0));
-+    Bitmap diffStrokeWidthOut = drawSvg(diffStrokeWidth, 48, 48);
-+    assertNotSame(baseBitmap, diffStrokeWidth.getCurrentBitmap());
++      assertDistinctAndCached(
++          "stroke width",
++          baseBitmap,
++          48,
++          48,
++          () -> {
++            SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++            ((PathView) svg.getChildAt(0)).setStrokeWidth(new DynamicFromObject(3.0));
++            return svg;
++          });
 +
-+    // Different stroke linecap
-+    SvgView diffCap = createIcon("M4 12 L20 12", Color.RED);
-+    ((PathView) diffCap.getChildAt(0)).setStrokeLinecap(0);
-+    Bitmap diffCapOut = drawSvg(diffCap, 48, 48);
-+    assertNotSame(baseBitmap, diffCap.getCurrentBitmap());
++      assertDistinctAndCached(
++          "stroke linecap",
++          baseBitmap,
++          48,
++          48,
++          () -> {
++            SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++            ((PathView) svg.getChildAt(0)).setStrokeLinecap(0);
++            return svg;
++          });
 +
-+    // Different stroke linejoin
-+    SvgView diffJoin = createIcon("M4 12 L20 12", Color.RED);
-+    ((PathView) diffJoin.getChildAt(0)).setStrokeLinejoin(0);
-+    Bitmap diffJoinOut = drawSvg(diffJoin, 48, 48);
-+    assertNotSame(baseBitmap, diffJoin.getCurrentBitmap());
++      assertDistinctAndCached(
++          "stroke linejoin",
++          baseBitmap,
++          48,
++          48,
++          () -> {
++            SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++            ((PathView) svg.getChildAt(0)).setStrokeLinejoin(0);
++            return svg;
++          });
 +
-+    // Different opacity
-+    SvgView diffOpacity = createIcon("M4 12 L20 12", Color.RED);
-+    ((PathView) diffOpacity.getChildAt(0)).setOpacity(0.5f);
-+    Bitmap diffOpacityOut = drawSvg(diffOpacity, 48, 48);
-+    assertNotSame(baseBitmap, diffOpacity.getCurrentBitmap());
++      assertDistinctAndCached(
++          "opacity",
++          baseBitmap,
++          48,
++          48,
++          () -> {
++            SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++            ((PathView) svg.getChildAt(0)).setOpacity(0.5f);
++            return svg;
++          });
 +
-+    // Different path geometry
-+    SvgView diffPath = createIcon("M4 4 L20 20", Color.RED);
-+    Bitmap diffPathOut = drawSvg(diffPath, 48, 48);
-+    assertNotSame(baseBitmap, diffPath.getCurrentBitmap());
++      assertDistinctAndCached(
++          "path geometry", baseBitmap, 48, 48, () -> createIcon("M4 4 L20 20", Color.RED));
 +
-+    // Different viewBox
-+    SvgView diffViewBox = createIcon("M4 12 L20 12", Color.RED);
-+    diffViewBox.setVbWidth(32f);
-+    Bitmap diffViewBoxOut = drawSvg(diffViewBox, 48, 48);
-+    assertNotSame(baseBitmap, diffViewBox.getCurrentBitmap());
++      assertDistinctAndCached(
++          "viewBox",
++          baseBitmap,
++          48,
++          48,
++          () -> {
++            SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++            svg.setVbWidth(32f);
++            return svg;
++          });
 +
-+    // Different transform matrix
-+    SvgView diffMatrix = createIcon("M4 12 L20 12", Color.RED);
-+    ((PathView) diffMatrix.getChildAt(0))
-+        .setMatrix(JavaOnlyArray.of(1.0, 0.0, 0.0, 1.0, 2.0, 0.0));
-+    Bitmap diffMatrixOut = drawSvg(diffMatrix, 48, 48);
-+    assertNotSame(baseBitmap, diffMatrix.getCurrentBitmap());
++      assertDistinctAndCached(
++          "transform matrix",
++          baseBitmap,
++          48,
++          48,
++          () -> {
++            SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++            ((PathView) svg.getChildAt(0))
++                .setMatrix(JavaOnlyArray.of(1.0, 0.0, 0.0, 1.0, 2.0, 0.0));
++            return svg;
++          });
 +
-+    // Different fill color
-+    SvgView diffFill = createIcon("M4 12 L20 12", Color.RED);
-+    ((PathView) diffFill.getChildAt(0)).setFill(JavaOnlyMap.of("type", 0, "payload", Color.GREEN));
-+    Bitmap diffFillOut = drawSvg(diffFill, 48, 48);
-+    assertNotSame(baseBitmap, diffFill.getCurrentBitmap());
++      assertDistinctAndCached(
++          "fill color",
++          baseBitmap,
++          48,
++          48,
++          () -> {
++            SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++            ((PathView) svg.getChildAt(0)).setFill(JavaOnlyMap.of("type", 0, "payload", Color.GREEN));
++            return svg;
++          });
 +
-+    // Different currentColor
-+    SvgView currA = createIcon("M4 12 L20 12", Color.RED);
-+    currA.setCurrentColor(Color.MAGENTA);
-+    ((PathView) currA.getChildAt(0)).setStroke(JavaOnlyMap.of("type", 2));
-+    Bitmap currAOut = drawSvg(currA, 48, 48);
-+    SvgView currB = createIcon("M4 12 L20 12", Color.RED);
-+    currB.setCurrentColor(Color.CYAN);
-+    ((PathView) currB.getChildAt(0)).setStroke(JavaOnlyMap.of("type", 2));
-+    Bitmap currBOut = drawSvg(currB, 48, 48);
-+    assertNotSame(currA.getCurrentBitmap(), currB.getCurrentBitmap());
++      // currentColor on root distinguishes icons using currentColor stroke and caches each variant.
++      SvgView currA = createIcon("M4 12 L20 12", Color.RED);
++      currA.setCurrentColor(Color.MAGENTA);
++      ((PathView) currA.getChildAt(0)).setStroke(JavaOnlyMap.of("type", 2));
++      Bitmap currAOut = drawSvg(currA, 48, 48);
++      try {
++        assertDistinctAndCached(
++            "currentColor",
++            currA.getCurrentBitmap(),
++            48,
++            48,
++            () -> {
++              SvgView svg = createIcon("M4 12 L20 12", Color.RED);
++              svg.setCurrentColor(Color.CYAN);
++              ((PathView) svg.getChildAt(0)).setStroke(JavaOnlyMap.of("type", 2));
++              return svg;
++            });
++      } finally {
++        currAOut.recycle();
++      }
 +
-+    // Different display density
-+    setDensity(3.0f);
-+    SvgView diffDensity = createIcon("M4 12 L20 12", Color.RED);
-+    Bitmap diffDensityOut = drawSvg(diffDensity, 48, 48);
-+    assertNotSame(baseBitmap, diffDensity.getCurrentBitmap());
-+
-+    baseOut.recycle();
-+    diffColorOut.recycle();
-+    diffSizeOut.recycle();
-+    diffStrokeWidthOut.recycle();
-+    diffCapOut.recycle();
-+    diffJoinOut.recycle();
-+    diffOpacityOut.recycle();
-+    diffPathOut.recycle();
-+    diffViewBoxOut.recycle();
-+    diffMatrixOut.recycle();
-+    diffFillOut.recycle();
-+    currAOut.recycle();
-+    currBOut.recycle();
-+    diffDensityOut.recycle();
++      // Display density change misses the old-density bitmap and shares among new-density peers.
++      setDensity(3.0f);
++      assertDistinctAndCached(
++          "display density", baseBitmap, 48, 48, () -> createIcon("M4 12 L20 12", Color.RED));
++    } finally {
++      baseOut.recycle();
++    }
 +  }
 +
 +  @Test
@@ -1566,25 +1674,29 @@ index 0000000..636958e
 +    c1.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
 +    circleA.addView(c1);
 +
-+    SvgView circleB = new SvgView(reactContext);
-+    circleB.setBitmapCacheForTesting(cache);
-+    CircleView c2 = new CircleView(reactContext);
-+    c2.setCx(new DynamicFromObject(12.0));
-+    c2.setCy(new DynamicFromObject(12.0));
-+    c2.setR(new DynamicFromObject(8.0));
-+    c2.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
-+    circleB.addView(c2);
-+
 +    Bitmap outA = drawSvg(circleA, 48, 48);
-+    Bitmap outB = drawSvg(circleB, 48, 48);
 +    try {
-+      assertNotSame(circleA.getCurrentBitmap(), circleB.getCurrentBitmap());
++      assertDistinctAndCached(
++          "circle radius",
++          circleA.getCurrentBitmap(),
++          48,
++          48,
++          () -> {
++            SvgView svg = new SvgView(reactContext);
++            svg.setBitmapCacheForTesting(cache);
++            CircleView c = new CircleView(reactContext);
++            c.setCx(new DynamicFromObject(12.0));
++            c.setCy(new DynamicFromObject(12.0));
++            c.setR(new DynamicFromObject(8.0));
++            c.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
++            svg.addView(c);
++            return svg;
++          });
 +    } finally {
 +      outA.recycle();
-+      outB.recycle();
 +    }
 +
-+    // GroupView propList inheritance affects child rendering.
++    // GroupView propList inheritance affects child rendering and stays cacheable.
 +    SvgView groupA = new SvgView(reactContext);
 +    groupA.setBitmapCacheForTesting(cache);
 +    GroupView g1 = new GroupView(reactContext);
@@ -1598,32 +1710,37 @@ index 0000000..636958e
 +    g1.addView(r1);
 +    groupA.addView(g1);
 +
-+    SvgView groupB = new SvgView(reactContext);
-+    groupB.setBitmapCacheForTesting(cache);
-+    GroupView g2 = new GroupView(reactContext);
-+    g2.setFill(JavaOnlyMap.of("type", 0, "payload", Color.YELLOW));
-+    RectView r2 = new RectView(reactContext);
-+    r2.setX(new DynamicFromObject(0.0));
-+    r2.setY(new DynamicFromObject(0.0));
-+    r2.setWidth(new DynamicFromObject(10.0));
-+    r2.setHeight(new DynamicFromObject(10.0));
-+    g2.addView(r2);
-+    groupB.addView(g2);
-+
 +    Bitmap outGA = drawSvg(groupA, 48, 48);
-+    Bitmap outGB = drawSvg(groupB, 48, 48);
 +    try {
-+      assertNotSame(groupA.getCurrentBitmap(), groupB.getCurrentBitmap());
++      assertDistinctAndCached(
++          "group propList",
++          groupA.getCurrentBitmap(),
++          48,
++          48,
++          () -> {
++            SvgView svg = new SvgView(reactContext);
++            svg.setBitmapCacheForTesting(cache);
++            GroupView g = new GroupView(reactContext);
++            g.setFill(JavaOnlyMap.of("type", 0, "payload", Color.YELLOW));
++            RectView r = new RectView(reactContext);
++            r.setX(new DynamicFromObject(0.0));
++            r.setY(new DynamicFromObject(0.0));
++            r.setWidth(new DynamicFromObject(10.0));
++            r.setHeight(new DynamicFromObject(10.0));
++            g.addView(r);
++            svg.addView(g);
++            return svg;
++          });
 +    } finally {
 +      outGA.recycle();
-+      outGB.recycle();
 +    }
 +  }
 +
 +  @Test
-+  public void lruEvictsLeastRecentlyUsedWithoutRecycling() {
-+    // 10x10 ARGB_8888 = 400 bytes each. Budget = 800 bytes => holds at most 2 entries.
-+    SvgBitmapCache smallCache = new SvgBitmapCache(800, 10, 64, 800);
++  public void lruEvictsLeastRecentlyUsedAndChargesKeyBytesWithoutRecycling() {
++    // 10x10 ARGB_8888 = 400 bytes; 2-char keys = 4 bytes => 404 bytes per entry.
++    // Budget = 808 bytes => holds at most 2 entries.
++    SvgBitmapCache smallCache = new SvgBitmapCache(808, 10, 64, 808);
 +    Bitmap b1 = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
 +    Bitmap b2 = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
 +    Bitmap b3 = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
@@ -1635,11 +1752,60 @@ index 0000000..636958e
 +    assertTrue(smallCache.put("k3", b3));
 +
 +    assertEquals(2, smallCache.size());
-+    assertEquals(800, smallCache.byteCount());
++    assertEquals(808, smallCache.byteCount());
 +    assertSame(b1, smallCache.get("k1"));
 +    assertNull("least recently used entry must be evicted", smallCache.get("k2"));
 +    assertSame(b3, smallCache.get("k3"));
 +    assertFalse("evicted bitmap must never be recycled", b2.isRecycled());
++  }
++
++  @Test
++  public void longKeyOnSmallViewportIsBoundedAndChargedToByteBudget() {
++    // Small 48x48 viewport (9,216 pixel bytes) with a path exceeding maxKeyChars (512 chars)
++    // must bypass the cache cleanly rather than retaining large key strings.
++    SvgBitmapCache keyBounded = new SvgBitmapCache(64 * 1024, 32, 128, 32 * 1024, 512);
++    StringBuilder longPath = new StringBuilder("M0 0");
++    for (int i = 0; i < 200; i++) {
++      longPath.append(" L10 10");
++    }
++
++    SvgView smallWithLongPath = createIcon("M4 12 L20 12", Color.WHITE);
++    smallWithLongPath.setBitmapCacheForTesting(keyBounded);
++    layoutView(smallWithLongPath, 48, 48);
++    assertNotNull("control icon must be cacheable", keyBounded.buildKey(smallWithLongPath));
++
++    ((PathView) smallWithLongPath.getChildAt(0)).setD(longPath.toString());
++    assertNull(
++        "small viewport with path exceeding key cap must bypass cache",
++        keyBounded.buildKey(smallWithLongPath));
++
++    Bitmap out = drawSvg(smallWithLongPath, 48, 48);
++    try {
++      Bitmap own = smallWithLongPath.getCurrentBitmap();
++      assertNotNull(own);
++      assertEquals(0, keyBounded.size());
++      smallWithLongPath.onDetachedFromWindow();
++      assertTrue("bypassed long-path bitmap must recycle privately on detach", own.isRecycled());
++    } finally {
++      out.recycle();
++    }
++
++    // Keys within maxKeyChars still count toward mCurrentBytes so many long keys cannot exceed
++    // maxBytes even with tiny 2x2 (16-byte) bitmaps.
++    SvgBitmapCache keyBudgetCache = new SvgBitmapCache(1000, 32, 64, 1000, 400);
++    String keyA = "a".repeat(250); // 500 bytes
++    String keyB = "b".repeat(250); // 500 bytes
++    Bitmap tiny1 = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888); // 16 bytes
++    Bitmap tiny2 = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888); // 16 bytes
++    assertTrue(keyBudgetCache.put(keyA, tiny1));
++    assertEquals(516, keyBudgetCache.byteCount());
++    assertTrue(keyBudgetCache.put(keyB, tiny2));
++    // 516 + 516 = 1032 > 1000 => keyA must be evicted by combined key+bitmap byte cap.
++    assertEquals(1, keyBudgetCache.size());
++    assertEquals(516, keyBudgetCache.byteCount());
++    assertNull(keyBudgetCache.get(keyA));
++    assertSame(tiny2, keyBudgetCache.get(keyB));
++    assertFalse(tiny1.isRecycled());
 +  }
 +
 +  @Test
@@ -1662,8 +1828,10 @@ index 0000000..636958e
 +
 +  @Test
 +  public void oversizedSvgBypassesCacheAndRecyclesPrivatelyOnDetach() {
-+    // Cache max dimension is 128px; draw a 200x200 SVG.
-+    SvgView large = createIcon("M4 12 L20 12", Color.WHITE);
++    // Cache max dimension is 128px; establish a cacheable 48x48 control first, then resize to 200x200.
++    SvgView large = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull("48x48 control must be cacheable", cache.buildKey(large));
++
 +    Bitmap out = drawSvg(large, 200, 200);
 +    try {
 +      Bitmap own = large.getCurrentBitmap();
@@ -1677,69 +1845,96 @@ index 0000000..636958e
 +  }
 +
 +  @Test
-+  public void unsupportedFeaturesFallBackCleanlyToUncachedRender() {
++  public void unsupportedFeaturesFallBackCleanlyAfterCacheableControl() {
 +    // 1. Gradient brush fill
-+    SvgView withGradient = new SvgView(reactContext);
-+    withGradient.setBitmapCacheForTesting(cache);
++    SvgView withGradient = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(withGradient));
 +    LinearGradientView grad = new LinearGradientView(reactContext);
 +    grad.setName("g");
 +    withGradient.addView(grad);
-+    RectView rect = new RectView(reactContext);
-+    rect.setX(new DynamicFromObject(0.0));
-+    rect.setY(new DynamicFromObject(0.0));
-+    rect.setWidth(new DynamicFromObject(24.0));
-+    rect.setHeight(new DynamicFromObject(24.0));
-+    rect.setFill(JavaOnlyMap.of("type", 1, "brushRef", "g"));
-+    withGradient.addView(rect);
-+    assertNull(cache.buildKey(withGradient));
++    assertNull("gradient child must bypass cache", cache.buildKey(withGradient));
++
++    SvgView brushFill = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(brushFill));
++    ((PathView) brushFill.getChildAt(0)).setFill(JavaOnlyMap.of("type", 1, "brushRef", "g"));
++    assertNull("brush fill must bypass cache", cache.buildKey(brushFill));
 +
 +    // 2. Dashed stroke (animated progress rings)
-+    SvgView dashed = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView dashed = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(dashed));
 +    ((PathView) dashed.getChildAt(0)).setStrokeDasharray(new DynamicFromObject("4 2"));
-+    assertNull(cache.buildKey(dashed));
++    assertNull("dashed stroke must bypass cache", cache.buildKey(dashed));
 +
 +    // 3. Clip path / mask / filter
-+    SvgView clipped = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView clipped = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(clipped));
 +    ((PathView) clipped.getChildAt(0)).setClipPath("c1");
-+    assertNull(cache.buildKey(clipped));
++    assertNull("clipPath must bypass cache", cache.buildKey(clipped));
 +
-+    SvgView masked = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView masked = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(masked));
 +    ((PathView) masked.getChildAt(0)).setMask("m1");
-+    assertNull(cache.buildKey(masked));
++    assertNull("mask must bypass cache", cache.buildKey(masked));
 +
-+    SvgView filtered = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView filtered = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(filtered));
 +    ((PathView) filtered.getChildAt(0)).setFilter("f1");
-+    assertNull(cache.buildKey(filtered));
++    assertNull("filter must bypass cache", cache.buildKey(filtered));
 +
 +    // 4. Text / Image children
-+    SvgView withText = new SvgView(reactContext);
-+    withText.setBitmapCacheForTesting(cache);
++    SvgView withText = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(withText));
 +    withText.addView(new TextView(reactContext));
-+    assertNull(cache.buildKey(withText));
++    assertNull("TextView child must bypass cache", cache.buildKey(withText));
 +
-+    SvgView withImage = new SvgView(reactContext);
-+    withImage.setBitmapCacheForTesting(cache);
++    SvgView withImage = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(withImage));
 +    withImage.addView(new ImageView(reactContext));
-+    assertNull(cache.buildKey(withImage));
++    assertNull("ImageView child must bypass cache", cache.buildKey(withImage));
 +
 +    // 5. Interactive touch-responsible child
-+    SvgView responsible = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView responsible = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(responsible));
 +    ((PathView) responsible.getChildAt(0)).setResponsible(true);
-+    assertNull(cache.buildKey(responsible));
++    assertNull("responsible child must bypass cache", cache.buildKey(responsible));
 +
-+    // 6. Font-relative units (em/ex) or Group font
-+    SvgView emStroke = createIcon("M4 12 L20 12", Color.WHITE);
++    // 6. Font-relative units (em/ex) and Group font
++    SvgView emStroke = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(emStroke));
 +    ((PathView) emStroke.getChildAt(0)).setStrokeWidth(new DynamicFromObject("1em"));
-+    assertNull(cache.buildKey(emStroke));
++    assertNull("em unit must bypass cache", cache.buildKey(emStroke));
 +
 +    SvgView groupWithFont = new SvgView(reactContext);
 +    groupWithFont.setBitmapCacheForTesting(cache);
 +    GroupView fontGroup = new GroupView(reactContext);
-+    fontGroup.setFont(JavaOnlyMap.of("fontSize", 14));
++    PathView childPath = new PathView(reactContext);
++    childPath.setD("M4 12 L20 12");
++    fontGroup.addView(childPath);
 +    groupWithFont.addView(fontGroup);
-+    assertNull(cache.buildKey(groupWithFont));
++    layoutView(groupWithFont, 48, 48);
++    assertNotNull("plain GroupView control must be cacheable", cache.buildKey(groupWithFont));
++    fontGroup.setFont(JavaOnlyMap.of("fontSize", 14));
++    assertNull("GroupView with font must bypass cache", cache.buildKey(groupWithFont));
 +
-+    // Verify rendering a dashed SVG still succeeds and does not populate the cache.
++    // 7. toDataUrlTask and nested SvgView
++    SvgView exporting = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
++    assertNotNull(cache.buildKey(exporting));
++    exporting.setToDataUrlTask(() -> {});
++    assertNull("toDataUrlTask must bypass cache", cache.buildKey(exporting));
++
++    SvgView nested = new SvgView(reactContext);
++    nested.setBitmapCacheForTesting(cache);
++    GroupView wrapper = new GroupView(reactContext);
++    PathView nestedSibling = new PathView(reactContext);
++    nestedSibling.setD("M0 0 L10 10");
++    wrapper.addView(nestedSibling);
++    nested.addView(wrapper);
++    layoutView(nested, 48, 48);
++    assertNotNull(cache.buildKey(nested));
++    wrapper.addView(new SvgView(reactContext));
++    assertNull("nested SvgView must bypass cache", cache.buildKey(nested));
++
++    // Verify rendering an unsupported dashed SVG still succeeds without populating the cache.
 +    Bitmap out = drawSvg(dashed, 48, 48);
 +    try {
 +      assertNotNull(dashed.getCurrentBitmap());
@@ -1751,8 +1946,8 @@ index 0000000..636958e
 +
 +  @Test
 +  public void trimMemoryAndConfigChangesEvictSafelyWithoutRecycling() {
-+    // 10x10 ARGB_8888 = 400 bytes each; maxBytes = 1600 (4 entries).
-+    SvgBitmapCache trimCache = new SvgBitmapCache(1600, 16, 64, 1600);
++    // 10x10 ARGB_8888 = 400 bytes + 2-byte key ("1") = 402 bytes each; 4 entries = 1608 bytes.
++    SvgBitmapCache trimCache = new SvgBitmapCache(1608, 16, 64, 1608);
 +    Bitmap b1 = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
 +    Bitmap b2 = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
 +    Bitmap b3 = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888);
@@ -1761,11 +1956,11 @@ index 0000000..636958e
 +    trimCache.put("2", b2);
 +    trimCache.put("3", b3);
 +    trimCache.put("4", b4);
-+    assertEquals(1600, trimCache.byteCount());
++    assertEquals(1608, trimCache.byteCount());
 +
-+    // UI hidden trims down to <= half maxBytes (800 bytes).
++    // UI hidden trims down to <= half maxBytes (804 bytes => 2 entries).
 +    trimCache.handleTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
-+    assertTrue(trimCache.byteCount() <= 800);
++    assertTrue(trimCache.byteCount() <= 804);
 +    assertEquals(2, trimCache.size());
 +    assertFalse(b1.isRecycled());
 +    assertFalse(b2.isRecycled());
@@ -1830,66 +2025,46 @@ index 0000000..636958e
 +  }
 +
 +  @Test
-+  public void additionalStyleShapeAndFallbackChecks() {
-+    // Empty SvgView and toDataUrlTask both bypass cache.
++  public void additionalStyleVariantsProduceDistinctCacheableKeysAndRegisterLowMemoryCallback() {
++    // Empty SvgView bypasses cache even when sized.
 +    SvgView empty = new SvgView(reactContext);
 +    empty.setBitmapCacheForTesting(cache);
++    layoutView(empty, 48, 48);
 +    assertNull(cache.buildKey(empty));
 +
-+    SvgView exporting = createIcon("M4 12 L20 12", Color.WHITE);
-+    exporting.setToDataUrlTask(() -> {});
-+    exporting.measure(
-+        View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY),
-+        View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY));
-+    exporting.layout(0, 0, 48, 48);
-+    assertNull(cache.buildKey(exporting));
-+
-+    // Nested SvgView inside GroupView bypasses cache.
-+    SvgView nested = new SvgView(reactContext);
-+    nested.setBitmapCacheForTesting(cache);
-+    GroupView wrapper = new GroupView(reactContext);
-+    wrapper.addView(new SvgView(reactContext));
-+    nested.addView(wrapper);
-+    nested.measure(
-+        View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY),
-+        View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY));
-+    nested.layout(0, 0, 48, 48);
-+    assertNull(cache.buildKey(nested));
-+
-+    // Distinct keys for display=none, fillRule, vectorEffect, fillOpacity, strokeOpacity, miterlimit,
-+    // EllipseView, and LineView.
-+    SvgView base = createIcon("M4 12 L20 12", Color.WHITE);
-+    base.measure(
-+        View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY),
-+        View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY));
-+    base.layout(0, 0, 48, 48);
++    SvgView base = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
 +    String baseKey = cache.buildKey(base);
 +    assertNotNull(baseKey);
 +
-+    SvgView hidden = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView hidden = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
 +    ((PathView) hidden.getChildAt(0)).setDisplay("none");
-+    hidden.layout(0, 0, 48, 48);
-+    assertFalse(baseKey.equals(cache.buildKey(hidden)));
++    String hiddenKey = cache.buildKey(hidden);
++    assertNotNull(hiddenKey);
++    assertNotEquals(baseKey, hiddenKey);
 +
-+    SvgView evenOdd = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView evenOdd = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
 +    ((PathView) evenOdd.getChildAt(0)).setFillRule(0);
-+    evenOdd.layout(0, 0, 48, 48);
-+    assertFalse(baseKey.equals(cache.buildKey(evenOdd)));
++    String evenOddKey = cache.buildKey(evenOdd);
++    assertNotNull(evenOddKey);
++    assertNotEquals(baseKey, evenOddKey);
 +
-+    SvgView nonScaling = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView nonScaling = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
 +    ((PathView) nonScaling.getChildAt(0)).setVectorEffect(1);
-+    nonScaling.layout(0, 0, 48, 48);
-+    assertFalse(baseKey.equals(cache.buildKey(nonScaling)));
++    String nonScalingKey = cache.buildKey(nonScaling);
++    assertNotNull(nonScalingKey);
++    assertNotEquals(baseKey, nonScalingKey);
 +
-+    SvgView diffStrokeOpacity = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView diffStrokeOpacity = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
 +    ((PathView) diffStrokeOpacity.getChildAt(0)).setStrokeOpacity(0.4f);
-+    diffStrokeOpacity.layout(0, 0, 48, 48);
-+    assertFalse(baseKey.equals(cache.buildKey(diffStrokeOpacity)));
++    String strokeOpacityKey = cache.buildKey(diffStrokeOpacity);
++    assertNotNull(strokeOpacityKey);
++    assertNotEquals(baseKey, strokeOpacityKey);
 +
-+    SvgView diffMiter = createIcon("M4 12 L20 12", Color.WHITE);
++    SvgView diffMiter = createSizedIcon("M4 12 L20 12", Color.WHITE, 48, 48);
 +    ((PathView) diffMiter.getChildAt(0)).setStrokeMiterlimit(10f);
-+    diffMiter.layout(0, 0, 48, 48);
-+    assertFalse(baseKey.equals(cache.buildKey(diffMiter)));
++    String miterKey = cache.buildKey(diffMiter);
++    assertNotNull(miterKey);
++    assertNotEquals(baseKey, miterKey);
 +
 +    // Shared cache registers ComponentCallbacks2 with Application and clears on onLowMemory.
 +    SvgBitmapCache shared = SvgBitmapCache.getShared(app);
