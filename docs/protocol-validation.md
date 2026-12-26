@@ -32,6 +32,7 @@ zod-aot is exact-pinned because it is a young compiler. `packages/protocol/tests
 - discriminated-union branch output must propagate `.default()` fields
 - current sequential item routing must accept `tool_call`-like status branches
 - generated runtime imports must keep `.js` extensions for packaged Node ESM
+- the generated file must stay ASCII: one other character makes Node keep its whole source at two bytes per character in every plugin process
 - plain `z.object()` schemas strip unknown keys to match Zod while `z.looseObject()` / `.passthrough()` keep them
 - the generated WebSocket envelope accepts a minimal valid message and rejects a corrupted one
 
