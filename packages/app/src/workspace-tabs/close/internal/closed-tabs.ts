@@ -106,6 +106,16 @@ export function createClosedWorkspaceTabsStore() {
     });
   }
 
+  function peek(workspaceKey: string): ClosedWorkspaceTabEntry | null {
+    const current = store.getState()[workspaceKey];
+    return current?.[0] ?? null;
+  }
+
+  function getBatch(workspaceKey: string, batchId: string): ClosedWorkspaceTabEntry[] {
+    const current: ClosedWorkspaceTabEntry[] = store.getState()[workspaceKey] ?? [];
+    return current.filter((entry) => entry.batchId === batchId);
+  }
+
   function pop(workspaceKey: string): ClosedWorkspaceTabEntry | null {
     const current = store.getState()[workspaceKey];
     if (!current || current.length === 0) return null;
@@ -188,6 +198,8 @@ export function createClosedWorkspaceTabsStore() {
   return {
     store,
     push,
+    peek,
+    getBatch,
     pop,
     takeBatch,
     discardBatch,
