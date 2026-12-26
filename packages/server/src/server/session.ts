@@ -812,9 +812,10 @@ export interface SessionOptions {
   };
   voiceBridge?: {
     registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
-    unregisterVoiceSpeakHandler?: (agentId: string) => void;
+    unregisterVoiceSpeakHandler?: (agentId: string, handler?: VoiceSpeakHandler) => boolean | void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
+    claimVoiceDevice?: (release: () => Promise<void>) => void;
   };
   dictation?: {
     finalTimeoutMs?: number;

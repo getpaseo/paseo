@@ -1,3 +1,4 @@
+import { VoiceSpeakHandlers } from "./session/voice/voice-speak-handlers.js";
 import { LRUCache } from "lru-cache";
 import {
   FrameTransport,
@@ -1046,7 +1047,8 @@ export class VoiceAssistantWebSocketServer {
   private dictation!: {
     finalTimeoutMs?: number;
   } | null;
-  private readonly voiceSpeakHandlers = new Map<string, VoiceSpeakHandler>();
+  private readonly voiceSpeakHandlers = new VoiceSpeakHandlers();
+  private releaseVoiceDevice: (() => Promise<void>) | null = null;
   private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
@@ -2606,12 +2608,16 @@ export class VoiceAssistantWebSocketServer {
       },
       voiceBridge: {
         registerVoiceSpeakHandler: (agentId, handler) => {
-          if (this.voiceSpeakHandlers.has(agentId))
-            throw new Error("Voice mode is already active for this agent");
-          this.voiceSpeakHandlers.set(agentId, handler);
+          // The newest connection wins: after a network switch the dead socket still holds voice until its
+          // lease expires, and the reconnecting client must not be refused.
+          this.voiceSpeakHandlers.register(agentId, handler);
         },
-        unregisterVoiceSpeakHandler: (agentId) => {
-          this.voiceSpeakHandlers.delete(agentId);
+        unregisterVoiceSpeakHandler: (agentId, handler) =>
+          this.voiceSpeakHandlers.unregister(agentId, handler),
+        claimVoiceDevice: (release) => {
+          const previous = this.releaseVoiceDevice;
+          this.releaseVoiceDevice = release;
+          if (previous && previous !== release) void previous();
         },
         registerVoiceCallerContext: (agentId, context) => {
           this.voiceCallerContexts.set(agentId, context);
@@ -4614,7 +4620,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public resolveVoiceSpeakHandler(callerAgentId: string): VoiceSpeakHandler | null {
-    return this.voiceSpeakHandlers.get(callerAgentId) ?? null;
+    return this.voiceSpeakHandlers.get(callerAgentId);
   }
 
   public resolveVoiceCallerContext(callerAgentId: string): VoiceCallerContext | null {

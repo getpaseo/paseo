@@ -1,3 +1,4 @@
+import { VoiceSpeakHandlers } from "./voice-speak-handlers.js";
 import { Readable } from "node:stream";
 import type { VoiceSpeakHandler } from "../../voice-types.js";
 import { EventEmitter } from "node:events";
@@ -171,6 +172,130 @@ describe("VoiceSession streaming transcription", () => {
       await voiceSession.cleanup();
       await playback.catch(() => {});
     }
+  });
+
+  test("a second connection takes over voice and the old one's cleanup leaves it alone", async () => {
+    const handlers = new VoiceSpeakHandlers();
+    const reloads: string[] = [];
+    function connect(name: string) {
+      const host = createFakeHost();
+      host.reloadAgentSession = async (agentId) => {
+        reloads.push(name);
+        return { id: agentId } as unknown as ManagedAgent;
+      };
+      return new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        sessionId: name,
+        sttLanguage: "en",
+        tts: null,
+        voiceBridge: {
+          registerVoiceSpeakHandler: (id, handler) => handlers.register(id, handler),
+          unregisterVoiceSpeakHandler: (id, handler) => handlers.unregister(id, handler),
+        },
+        stt: { id: "local", createSession: () => new FakeVoiceSttSession() },
+        voice: {
+          turnDetection: { id: "local", createSession: () => new FakeVoiceTurnDetectionSession() },
+        },
+      });
+    }
+    const dead = connect("dead");
+    const fresh = connect("fresh");
+    await dead.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await fresh.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    const owner = handlers.get(VOICE_AGENT_ID);
+    await dead.cleanup();
+    expect(handlers.get(VOICE_AGENT_ID)).toBe(owner);
+    expect(reloads).toEqual(["dead", "fresh"]);
+    await fresh.cleanup();
+    expect(handlers.get(VOICE_AGENT_ID)).toBeNull();
+    expect(reloads).toEqual(["dead", "fresh", "fresh"]);
+  });
+
+  test("voice switched off on the newest connection hands speech back to the older one", async () => {
+    const handlers = new VoiceSpeakHandlers();
+    const reloads: string[] = [];
+    function connect(name: string) {
+      const host = createFakeHost();
+      host.reloadAgentSession = async (agentId) => {
+        reloads.push(name);
+        return { id: agentId } as unknown as ManagedAgent;
+      };
+      return new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        sessionId: name,
+        sttLanguage: "en",
+        tts: null,
+        voiceBridge: {
+          registerVoiceSpeakHandler: (id, handler) => handlers.register(id, handler),
+          unregisterVoiceSpeakHandler: (id, handler) => handlers.unregister(id, handler),
+        },
+        stt: { id: "local", createSession: () => new FakeVoiceSttSession() },
+        voice: {
+          turnDetection: { id: "local", createSession: () => new FakeVoiceTurnDetectionSession() },
+        },
+      });
+    }
+    const desk = connect("desk");
+    const phone = connect("phone");
+    await desk.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    const deskHandler = handlers.get(VOICE_AGENT_ID);
+    await phone.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await phone.handleSetVoiceMode(false);
+    expect(handlers.get(VOICE_AGENT_ID)).toBe(deskHandler);
+    expect(reloads).toEqual(["desk", "phone"]);
+    await desk.cleanup();
+    expect(handlers.get(VOICE_AGENT_ID)).toBeNull();
+    expect(reloads).toEqual(["desk", "phone", "desk"]);
+  });
+
+  test("voice switched on by another device releases this one and keeps the new one", async () => {
+    const handlers = new VoiceSpeakHandlers();
+    let release: (() => Promise<void>) | null = null;
+    let released: Promise<void> | undefined;
+    function connect(name: string) {
+      const messages: unknown[] = [];
+      const host = createFakeHost();
+      host.reloadAgentSession = async (agentId) => ({ id: agentId }) as unknown as ManagedAgent;
+      host.emit = (message) => messages.push(message);
+      const session = new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        sessionId: name,
+        sttLanguage: "en",
+        tts: null,
+        voiceBridge: {
+          registerVoiceSpeakHandler: (id, handler) => handlers.register(id, handler),
+          unregisterVoiceSpeakHandler: (id, handler) => handlers.unregister(id, handler),
+          claimVoiceDevice: (next) => {
+            if (release && release !== next) released = release();
+            release = next;
+          },
+        },
+        stt: { id: "local", createSession: () => new FakeVoiceSttSession() },
+        voice: {
+          turnDetection: { id: "local", createSession: () => new FakeVoiceTurnDetectionSession() },
+        },
+      });
+      return { session, messages };
+    }
+    const desk = connect("desk");
+    const phone = connect("phone");
+    await desk.session.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await phone.session.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await released;
+    const owner = handlers.get(VOICE_AGENT_ID);
+    expect(desk.messages).toContainEqual(
+      expect.objectContaining({
+        type: "set_voice_mode_response",
+        payload: expect.objectContaining({ reasonCode: "moved_to_other_device" }),
+      }),
+    );
+    await desk.session.handleSetVoiceMode(false);
+    expect(handlers.get(VOICE_AGENT_ID)).toBe(owner);
+    await phone.session.cleanup();
+    expect(handlers.get(VOICE_AGENT_ID)).toBeNull();
   });
 
   test("session abort stops later audio even when the speak tool supplies its own signal", async () => {

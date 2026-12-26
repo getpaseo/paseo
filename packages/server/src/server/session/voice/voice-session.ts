@@ -156,9 +156,10 @@ export interface VoiceSessionOptions {
   };
   voiceBridge?: {
     registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
-    unregisterVoiceSpeakHandler?: (agentId: string) => void;
+    unregisterVoiceSpeakHandler?: (agentId: string, handler?: VoiceSpeakHandler) => boolean | void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
+    claimVoiceDevice?: (release: () => Promise<void>) => void;
   };
   dictation?: {
     finalTimeoutMs?: number;
@@ -182,11 +183,13 @@ export class VoiceSession {
   private readonly sttLanguage: string;
 
   private abortController: AbortController;
+  private voiceSpeakHandler: VoiceSpeakHandler | undefined;
   private closed = false;
   private readonly onIdle: (() => void) | undefined;
   private processingPhase: ProcessingPhase = "idle";
 
   private isVoiceMode = false;
+  private readonly claimVoiceDevice?: (release: () => Promise<void>) => void;
   /** Set from the moment the detector hears the user until their turn ends. */
   private userTurn: { ended: Promise<boolean>; end: (playHeldSpeech: boolean) => void } | null =
     null;
@@ -213,7 +216,10 @@ export class VoiceSession {
     agentId: string,
     handler: VoiceSpeakHandler,
   ) => void;
-  private readonly unregisterVoiceSpeakHandler?: (agentId: string) => void;
+  private readonly unregisterVoiceSpeakHandler?: (
+    agentId: string,
+    handler?: VoiceSpeakHandler,
+  ) => boolean | void;
   private readonly registerVoiceCallerContext?: (
     agentId: string,
     context: VoiceCallerContext,
@@ -239,6 +245,7 @@ export class VoiceSession {
     this.unregisterVoiceSpeakHandler = voiceBridge?.unregisterVoiceSpeakHandler;
     this.registerVoiceCallerContext = voiceBridge?.registerVoiceCallerContext;
     this.unregisterVoiceCallerContext = voiceBridge?.unregisterVoiceCallerContext;
+    this.claimVoiceDevice = voiceBridge?.claimVoiceDevice;
     this.getSpeechReadiness = dictation?.getSpeechReadiness;
 
     this.ttsManager = new TTSManager(this.sessionId, this.sessionLogger, tts);
@@ -423,6 +430,7 @@ export class VoiceSession {
           "set_voice_mode voice turn controller started",
         );
         this.isVoiceMode = !this.closed;
+        if (this.isVoiceMode) this.claimVoiceDevice?.(this.releaseVoiceDevice);
         this.sessionLogger.info(
           {
             agentId: this.voiceModeAgentId,
@@ -494,6 +502,29 @@ export class VoiceSession {
     }
   }
 
+  /** Voice mode was switched on somewhere else: only one device has it at a time. */
+  private readonly releaseVoiceDevice = async (): Promise<void> => {
+    if (!this.isVoiceMode) return;
+    const agentId = this.voiceModeAgentId;
+    this.isVoiceMode = false;
+    try {
+      await this.disableVoiceModeForActiveAgent(true);
+    } catch (error) {
+      this.sessionLogger.warn({ err: error, agentId }, "Failed to release the voice device");
+    }
+    this.emit({
+      type: "set_voice_mode_response",
+      payload: {
+        requestId: "",
+        enabled: false,
+        agentId,
+        accepted: true,
+        error: null,
+        reasonCode: "moved_to_other_device",
+      },
+    });
+  };
+
   private parseVoiceTargetAgentId(rawId: string, source: string): string {
     const parsed = AgentIdSchema.safeParse(rawId.trim());
     if (!parsed.success) {
@@ -538,8 +569,9 @@ export class VoiceSession {
       );
       return refreshed.id;
     } catch (error) {
-      this.unregisterVoiceSpeakHandler?.(agentId);
-      this.unregisterVoiceCallerContext?.(agentId);
+      if (this.unregisterVoiceSpeakHandler?.(agentId, this.voiceSpeakHandler) !== false) {
+        this.unregisterVoiceCallerContext?.(agentId);
+      }
       this.voiceModeBaseConfig = null;
       throw error;
     }
@@ -554,7 +586,12 @@ export class VoiceSession {
       return;
     }
 
-    this.unregisterVoiceSpeakHandler?.(agentId);
+    if (this.unregisterVoiceSpeakHandler?.(agentId, this.voiceSpeakHandler) === false) {
+      // Another connection still has voice mode on for this agent: leave its voice setup alone.
+      this.voiceModeBaseConfig = null;
+      this.voiceModeAgentId = null;
+      return;
+    }
     this.unregisterVoiceCallerContext?.(agentId);
 
     if (restoreAgentConfig && this.voiceModeBaseConfig) {
@@ -1081,7 +1118,7 @@ export class VoiceSession {
   }
 
   private registerVoiceBridgeForAgent(agentId: string): void {
-    this.registerVoiceSpeakHandler?.(agentId, async ({ text, signal }) => {
+    this.voiceSpeakHandler = async ({ text, signal }) => {
       this.sessionLogger.info(
         {
           agentId,
@@ -1116,7 +1153,8 @@ export class VoiceSession {
           content: text,
         },
       });
-    });
+    };
+    this.registerVoiceSpeakHandler?.(agentId, this.voiceSpeakHandler);
 
     this.registerVoiceCallerContext?.(agentId, {
       childAgentDefaultLabels: {},
