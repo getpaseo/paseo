@@ -641,11 +641,12 @@ describe("projected timeline retention", () => {
     expect(row).toMatchObject({ seqStart: 1, seqEnd: 10 });
     expect(row.item).toMatchObject({ type: "assistant_message", messageId: "m" });
     expect(Buffer.byteLength(JSON.stringify(row.item))).toBeLessThanOrEqual(256 * 1024);
-    // The resident projection keeps the whole message for completion notifications.
+    // The resident projection bounds the merged message at write time as well as on fetch.
     const [resident] = await timeline.readRows(root("agent"));
-    expect(resident.item.type === "assistant_message" && resident.item.text).toHaveLength(
-      10 * chunk.length,
+    expect(Buffer.byteLength(JSON.stringify(resident.item), "utf8")).toBeLessThanOrEqual(
+      256 * 1024,
     );
+    expect(resident.item).toEqual(row.item);
   });
 });
 

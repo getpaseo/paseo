@@ -14,17 +14,18 @@ const TONE_COLOR = {
 /**
  * A small status mark for a row's leading slot. `slotWidth` widens the slot around the centered dot
  * so a row's label lands on the rail of the rows around it, such as an account's avatar above it.
+ * `unknown` keeps the slot and draws no mark.
  */
 export function StatusDot({
   tone,
   slotWidth = DEFAULT_SLOT_WIDTH,
 }: {
-  tone: StatusDotTone;
+  tone: StatusDotTone | "unknown";
   slotWidth?: number;
 }) {
   return (
     <View style={[styles.dotSlot, { width: slotWidth }]}>
-      <View style={styles.dot(tone)} />
+      {tone === "unknown" ? null : <View style={styles.dot(tone)} />}
     </View>
   );
 }

@@ -2256,6 +2256,7 @@ export const ptBR: TranslationResources = {
       passwordOrInviteRequired: "Senha do host ou convite obrigatório",
       passwordOrInviteRequiredHint: "Qualquer pessoa com um dos dois pode conectar",
       afterChange: "Depois desta alteração",
+      toConnectAgain: "Para conectar novamente",
     },
     access: {
       title: "Acesso",
@@ -2282,7 +2283,10 @@ export const ptBR: TranslationResources = {
       deviceCount_other: "{{count}} dispositivos",
       online: "Online",
       revoke: "Revogar",
-      revokeAccess: "Revogar acesso",
+      signOut: "Desconectar",
+      signOutTitle: "Desconectar {{name}}",
+      remove: "Remover",
+      removeTitle: "Remover {{name}}",
       addDevice: "Adicionar dispositivo",
       inviteExpiresMinutes: "O convite expira em {{count}} min",
       inviteExpiresHours: "O convite expira em {{count}} h",
@@ -2291,15 +2295,16 @@ export const ptBR: TranslationResources = {
       loading: "Carregando acesso...",
       loadError: "Não foi possível carregar o acesso",
       otherConnectionsTitle: "Outras conexões",
-      revokeDeviceTitle: "Revogar {{name}}?",
       revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
-      revokeAccountTitle: "Revogar o acesso de {{name}}?",
       revokeAccountMessage:
         "Todos os dispositivos dessa conta são desconectados e perdem o acesso.",
       revokeInviteTitle: "Revogar o convite de {{name}}?",
       revokeInviteMessage: "O link do convite deixa de funcionar.",
       revokePasswordNote: "Quem tiver a senha do host ainda pode se conectar.",
       changeError: "Não foi possível alterar o controle de acesso",
+      changeBusy: "Outra alteração ainda está sendo salva. Tente novamente.",
+      changeConnectionLost:
+        "A conexão foi perdida. O Paseo não conseguiu confirmar que a alteração foi feita.",
       revokeError: "Não foi possível revogar",
     },
     accessControl: {

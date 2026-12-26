@@ -297,12 +297,37 @@ const { subagents } = await agent.providerSubagents.list();
 
 ## `client.projects` {#clientprojects}
 
-| 方法                 | 结果                     | 行为                                                                   |
-| -------------------- | ------------------------ | ---------------------------------------------------------------------- |
-| `list(options?)`     | `PaseoProjectListResult` | 列出每个已注册的项目，包括没有活动工作区的项目。                       |
-| `subscribe(handler)` | 取消订阅函数             | 请求之后的项目更新；取消订阅会释放这项需求。初始状态由 `list()` 提供。 |
+| 方法                                      | 结果                       | 行为                                                                   |
+| ----------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
+| `list(options?)`                          | `PaseoProjectListResult`   | 列出每个已注册的项目，包括没有活动工作区的项目。                       |
+| `subscribe(handler)`                      | 取消订阅函数               | 请求之后的项目更新；取消订阅会释放这项需求。初始状态由 `list()` 提供。 |
+| `add(cwd, options?)`                      | `PaseoProject`             | 将主机上的一个目录注册为项目。                                         |
+| `rename(projectId, customName, options?)` | `{ customName }`           | 设置自定义名称。`null` 恢复 Paseo 推导出的名称。                       |
+| `remove(projectId, options?)`             | `PaseoProjectRemoveResult` | 移除项目并归档其工作区。                                               |
 
 显式的事件观察和清理见 [Provider 与事件](/docs/sdk/providers-and-events#follow-provider-catalog-changes)。
+
+```ts
+const project = await paseo.projects.add("/Users/me/dev/storefront");
+await paseo.projects.rename(project.projectId, "Storefront");
+
+const result = await paseo.projects.remove(project.projectId);
+if (result.status === "blocked") {
+  for (const { workspaceId, warnings } of result.blocked) {
+    console.warn(workspaceId, warnings.map((warning) => warning.message).join(" "));
+  }
+  console.warn("Already archived:", result.removedWorkspaceIds);
+}
+```
+
+`remove` 接受 `{ force?, requestId?, timeoutMs? }`，resolve 为以下两种结果之一：
+
+- `{ status: "removed", removedWorkspaceIds }`。
+- 当某个工作区有警告时为 `{ status: "blocked", blocked, removedWorkspaceIds }`，项目会保留。`blocked` 列出每个工作区及其 `PaseoArchiveWarning[]`，与[工作区归档](#workspace-archive)的警告相同。`removedWorkspaceIds` 通常为空；如果警告是在移除过程中出现的，其中列出的工作区已经归档。
+
+传 `force: true` 时，Paseo 跳过检查（包括插件检查）并移除项目。除非设置了 `timeoutMs`，`remove` 没有截止时间。
+
+`add`、`rename` 和 `remove` 需要 `workspace.manage` 权限，接受 `requestId` 和 `timeoutMs`。
 
 ## `client.workspaces` {#clientworkspaces}
 

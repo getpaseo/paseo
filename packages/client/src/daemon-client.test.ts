@@ -7,6 +7,7 @@ import {
   DaemonClient,
   DaemonConnectionError,
   DaemonHelloRejectedError,
+  ProjectAddError,
   ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
   getDaemonHelloRejection,
@@ -5555,6 +5556,50 @@ test("sends project.add.request without creating a workspace", async () => {
     },
     error: null,
   });
+});
+
+test.each([
+  {
+    name: "with a reason and a code",
+    reply: { error: "Directory not found: /tmp/gone", errorCode: "directory_not_found" },
+    rejection: {
+      message: "Directory not found: /tmp/gone",
+      reason: "Directory not found: /tmp/gone",
+      errorCode: "directory_not_found",
+    },
+  },
+  {
+    name: "without either",
+    reply: { error: null },
+    rejection: { message: "Project creation failed", reason: null, errorCode: null },
+  },
+])("addProject rejects a refusal $name", async ({ reply, rejection }) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const refused = client
+    .addProject("/tmp/gone", "req-add-refused")
+    .catch((error: unknown) => error);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "project.add.response",
+      payload: { requestId: "req-add-refused", project: null, ...reply },
+    }),
+  );
+
+  const error = await refused;
+  expect(error).toBeInstanceOf(ProjectAddError);
+  expect(error).toMatchObject(rejection);
 });
 
 test("WebSocket transport throws DAEMON_CONNECTION_LOST when closing or draining during addProject", async () => {

@@ -195,8 +195,13 @@ export async function enableAccessControl(page: Page): Promise<void> {
   await confirmEnableAccessControl(page);
 }
 
-export async function confirmEnableAccessControl(page: Page): Promise<void> {
+/** Confirms without waiting for the host, which may be away. */
+export async function submitEnableAccessControl(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Turn on", exact: true }).click();
+}
+
+export async function confirmEnableAccessControl(page: Page): Promise<void> {
+  await submitEnableAccessControl(page);
   await expectAccessControl(page, "on");
   await expectNoAccessControlSheet(page);
 }
@@ -316,4 +321,140 @@ export async function cancelAccessControlSheet(page: Page): Promise<void> {
 
 export async function expectNoAccessControlSheet(page: Page): Promise<void> {
   await expect(accessControlSheetPart(page, "sheet")).toHaveCount(0);
+}
+
+/** Opens the row of a person under Shared access, which starts closed. */
+export async function expandPerson(page: Page, name: string): Promise<void> {
+  await sharedAccess(page).getByRole("button", { name }).first().click();
+}
+
+function sharedAccess(page: Page) {
+  return page.getByTestId("devices-shared-access-card");
+}
+
+export async function expectNoSharedAccess(page: Page): Promise<void> {
+  await expect(sharedAccess(page)).toHaveCount(0);
+}
+
+/** The page lists this person again, which it does only while the host answers. */
+export async function expectPersonListed(page: Page, name: string): Promise<void> {
+  await expect(sharedAccess(page).getByText(name, { exact: true })).toBeVisible();
+}
+
+export async function expectNoDevices(page: Page): Promise<void> {
+  await expect(sharedAccess(page).getByTestId(/^devices-device-/)).toHaveCount(0);
+}
+
+type SignOutSheet = "sign-out-device" | "remove-person";
+
+/** The row's button, the sheet's title and its confirm button all say the same word. */
+export async function openSignOutDevice(page: Page, device: string): Promise<void> {
+  await sharedAccess(page)
+    .getByTestId(/^devices-device-/)
+    .filter({ hasText: device })
+    .getByRole("button", { name: "Sign out", exact: true })
+    .click();
+  await expect(page.getByTestId("sign-out-device-sheet")).toContainText(`Sign out ${device}`);
+}
+
+export async function openRemovePerson(page: Page, name: string): Promise<void> {
+  await sharedAccess(page)
+    .getByRole("button", { name: `Remove ${name}`, exact: true })
+    .click();
+  await expect(page.getByTestId("remove-person-sheet")).toContainText(`Remove ${name}`);
+}
+
+function confirmButton(page: Page, sheet: SignOutSheet) {
+  return page.getByTestId(`${sheet}-sheet`).getByRole("button", {
+    name: sheet === "sign-out-device" ? "Sign out" : "Remove",
+    exact: true,
+  });
+}
+
+export async function confirmSignOut(page: Page, sheet: SignOutSheet): Promise<void> {
+  await confirmButton(page, sheet).click();
+}
+
+export async function expectSignOutSheetClosed(page: Page, sheet: SignOutSheet): Promise<void> {
+  await expect(page.getByTestId(`${sheet}-sheet`)).toHaveCount(0);
+}
+
+export async function cancelSignOut(page: Page, sheet: SignOutSheet): Promise<void> {
+  await page.getByTestId(`${sheet}-cancel`).click();
+  await expectSignOutSheetClosed(page, sheet);
+}
+
+/** What the devices of the open sheet need to connect again. */
+export async function expectToConnectAgain(
+  page: Page,
+  sheet: SignOutSheet,
+  status: string,
+): Promise<void> {
+  await expect(
+    page.getByTestId(`${sheet}-to-connect-again`).getByText(status, { exact: true }),
+  ).toBeVisible();
+}
+
+/** The devices the open sheet lists under "Disconnected until signed in", all of them. */
+export async function expectDisconnectedBySignOut(
+  page: Page,
+  sheet: SignOutSheet,
+  devices: string[],
+): Promise<void> {
+  const rows = page.getByTestId(new RegExp(`^${sheet}-disconnects-`));
+  await expect(rows).toHaveCount(devices.length);
+  for (const [index, device] of devices.entries()) {
+    await expect(rows.nth(index)).toContainText(device);
+  }
+}
+
+/** A host that refuses a signed-out device for good gets one sentence, and no way back. */
+export async function expectSignOutSaysOnly(
+  page: Page,
+  sheet: SignOutSheet,
+  sentence: string,
+): Promise<void> {
+  await expect(page.getByTestId(`${sheet}-info`)).toHaveText(sentence);
+  await expect(page.getByTestId(`${sheet}-to-connect-again`)).toHaveCount(0);
+  await expectDisconnectedBySignOut(page, sheet, []);
+}
+
+/** Has the host refuse the next sign-out, or keeps it waiting until the test releases it. */
+export function interceptSignOut(
+  gate: DaemonWebSocketGate,
+  decision: "refuse" | "hold",
+): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "access.credential.revoke.request" ? decision : null),
+    "The host refused",
+  );
+}
+
+export async function expectSignOutError(page: Page, message: string): Promise<void> {
+  await expect(page.getByTestId("sign-out-device-error")).toContainText(message);
+}
+
+/** The sheet is still open and says the change may not have been made. */
+export async function expectSheetLostConnection(
+  page: Page,
+  sheet: SignOutSheet | "turn-on-access-control",
+): Promise<void> {
+  const error = page.getByTestId(`${sheet}-error`);
+  await expect(error).toBeVisible();
+  await expect(error).toHaveText(
+    "Connection lost. Paseo could not confirm that the change was made.",
+  );
+}
+
+/** Confirms, and leaves the sheet waiting for a held answer: nothing in it may move meanwhile. */
+export async function expectSignOutHoldsStill(page: Page, held: ClientRequestRouteHandle) {
+  const parts = ["sheet", "cancel", "confirm"].map((part) =>
+    page.getByTestId(`sign-out-device-${part}`),
+  );
+  const measure = () => Promise.all(parts.map((part) => part.boundingBox()));
+  const before = await measure();
+  await confirmSignOut(page, "sign-out-device");
+  await held.waitForHeldRequest();
+  await expect(confirmButton(page, "sign-out-device")).toBeDisabled();
+  expect(await measure()).toEqual(before);
 }

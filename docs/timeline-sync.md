@@ -379,6 +379,11 @@ its completion advances `seqEnd`, followed by a merged assistant message. The ap
 remaining page through the existing stream reducer. It must not append full projected text to a
 live prefix.
 
+The daemon stores a compaction as two rows, `loading` and `completed`, with no shared id, so the two
+can arrive on different pages. The client joins a completion to the nearest earlier start in the same
+turn and the same contiguous loaded range. A start with no completion stays open; an interrupted or
+failed attempt never gets one.
+
 Every path that sends a message to an agent — composer send, dictation accept-and-send, queued
 send-now, and the host runtime's automatic queue drain — goes through
 `dispatchComposerAgentMessage` with a submission writer. There is no second transport for the same

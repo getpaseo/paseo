@@ -93,7 +93,6 @@ export function useCheckoutDiffQuery({
     queryKey,
     structuralSharing: shareCheckoutDiff,
     enabled: routeEnabled,
-    pushEvent: "checkout_diff_update",
     meta: checkoutDiffPushRoute({
       enabled: routeEnabled,
       serverId,

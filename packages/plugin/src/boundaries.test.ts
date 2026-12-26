@@ -2662,6 +2662,64 @@ describe("plugin usage SDK boundary", () => {
   }, 30_000);
 });
 
+describe("plugin project management SDK boundary", () => {
+  it("types project add, rename and remove for client and server plugins without wire fields", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoApi,
+        PaseoProject,
+        PaseoProjectRemoveBlockedWorkspace,
+        PaseoProjectRemoveOptions,
+        PaseoProjectRemoveResult,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      ${LEAKED_KEYS_HELPER}
+      type Envelope = "requestId" | "projectId" | "accepted" | "error";
+      type Renamed = Awaited<ReturnType<PaseoApi["projects"]["rename"]>>;
+      type Removed = Awaited<ReturnType<PaseoApi["projects"]["remove"]>>;
+      const resultsAreWireFree: [
+        Leaked<PaseoProjectRemoveResult | Renamed | Removed, Envelope>,
+      ] extends [never]
+        ? true
+        : false = true;
+      // @ts-expect-error control: only one variant has this key, and the check still sees it
+      const control: [Leaked<Removed, "blocked">] extends [never]
+        ? true
+        : false = true;
+
+      async function manage(paseo: PaseoApi) {
+        const project: PaseoProject = await paseo.projects.add("/repo", { timeoutMs: 1_000 });
+        const renamed: { customName: string | null } = await paseo.projects.rename(
+          project.projectId,
+          null,
+        );
+        const options: PaseoProjectRemoveOptions = { force: false, requestId: "r", timeoutMs: 1 };
+        const result: PaseoProjectRemoveResult = await paseo.projects.remove(
+          project.projectId,
+          options,
+        );
+        const removed: string[] = result.removedWorkspaceIds;
+        // @ts-expect-error only a blocked removal carries warnings
+        result.blocked;
+        if (result.status === "blocked") {
+          const blocked: PaseoProjectRemoveBlockedWorkspace[] = result.blocked;
+          const archived: string[] = result.removedWorkspaceIds;
+          return [renamed, archived, blocked.flatMap((entry) => entry.warnings[0].message)];
+        }
+        return [renamed, removed];
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [manage(server.paseo), manage(context.paseo), manage(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});
+
 describe("plugin workspace management SDK boundary", () => {
   it("types attention, recovery, labels and scripts for client and server plugins without wire fields", () => {
     expect(
