@@ -8,9 +8,18 @@ import type { Theme } from "@/styles/theme";
 const spinnerColor = (theme: Theme) => ({ color: theme.colors.foreground });
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const keepUntilSettled = () => {};
-const TOAST_IDS = { reconnecting: 1, updating: 2 } as const;
+// Negative IDs cannot collide with useToastHost's positive 1, 2, ... sequence.
+const TOAST_IDS = { reconnecting: -1, updating: -2 } as const;
 
 export type PanelProgress = keyof typeof TOAST_IDS;
+
+type PanelProgressToastProps = (
+  | { panel: "agent"; progress: PanelProgress | null }
+  | { panel: "terminal"; progress: "reconnecting" | null }
+) & {
+  toast?: ToastState | null;
+  onDismiss?: (id: number) => void;
+};
 
 /**
  * The pill over the top of a panel whose content waits on the host. It covers the content and
@@ -21,12 +30,7 @@ export function PanelProgressToast({
   progress,
   toast = null,
   onDismiss = keepUntilSettled,
-}: {
-  panel: "agent" | "terminal";
-  progress: PanelProgress | null;
-  toast?: ToastState | null;
-  onDismiss?: (id: number) => void;
-}) {
+}: PanelProgressToastProps) {
   const { t } = useTranslation();
   const label = progress ? t(`agentPanel.states.${progress}`) : null;
   const progressToast = useMemo<ToastState | null>(

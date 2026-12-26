@@ -97,6 +97,13 @@ export function createNativeTerminalOutputDrain(
     }
   }
 
+  function settlePendingReplayCommits(): void {
+    for (const operation of operations) {
+      if (operation.type === "restore-size") operation.onCommitted?.();
+    }
+    flushReplayCommits();
+  }
+
   // A replay erases the screen first, so a frame painted before its end would flash.
   function requestPaint(): void {
     if (disposed || replaying || paintFrame !== null) {
@@ -193,7 +200,7 @@ export function createNativeTerminalOutputDrain(
         replaying = true;
         generation++;
         replayDecoder.decode();
-        replayCommitWaiters.length = 0;
+        settlePendingReplayCommits();
         operations = [
           {
             type: "reset",
@@ -233,7 +240,7 @@ export function createNativeTerminalOutputDrain(
     clear(): void {
       if (disposed) return;
       generation += 1;
-      replayCommitWaiters.length = 0;
+      settlePendingReplayCommits();
       operations = [{ type: "restore-size" }, { type: "reset" }];
       queuedChars = 0;
       replayDecoder.decode();
@@ -255,14 +262,10 @@ export function createNativeTerminalOutputDrain(
     dispose(): void {
       disposed = true;
       generation += 1;
-      const pending = operations;
+      settlePendingReplayCommits();
       operations = [];
       queuedChars = 0;
       cancelPendingPaint();
-      for (const operation of pending) {
-        if (operation.type === "restore-size") operation.onCommitted?.();
-      }
-      flushReplayCommits();
       while (idleWaiters.length > 0) {
         idleWaiters.shift()?.();
       }

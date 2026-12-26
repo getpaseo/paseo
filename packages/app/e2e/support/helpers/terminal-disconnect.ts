@@ -5,6 +5,7 @@ import { visibleTerminal } from "./terminal-dsl";
 interface TerminalDisconnectWindow extends Window {
   __keptTerminal?: unknown;
   __terminalNotices?: string[];
+  __terminalNoticeObserver?: MutationObserver;
 }
 
 const HOST_NOT_CONNECTED = "Host is not connected";
@@ -37,35 +38,49 @@ export async function expectTerminalReconnected(
 
 /** Marks the view on screen, for `expectKeptTerminalView` to recognize it later. */
 export async function rememberTerminalView(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    (window as TerminalDisconnectWindow).__keptTerminal = window.__paseoTerminal;
+  const remembered = await page.evaluate(() => {
+    const terminal = window.__paseoTerminal;
+    if (!terminal) return false;
+    (window as TerminalDisconnectWindow).__keptTerminal = terminal;
+    return true;
   });
+  expect(remembered).toBe(true);
 }
 
 export async function expectKeptTerminalView(page: Page): Promise<void> {
-  const kept = await page.evaluate(
-    () => window.__paseoTerminal === (window as TerminalDisconnectWindow).__keptTerminal,
-  );
+  const kept = await page.evaluate(() => {
+    const remembered = (window as TerminalDisconnectWindow).__keptTerminal;
+    return Boolean(remembered) && window.__paseoTerminal === remembered;
+  });
   expect(kept).toBe(true);
 }
 
 /** Records every error or attach overlay that appears from now on, however briefly. */
 export async function watchTerminalNotices(page: Page): Promise<{ seen(): Promise<string[]> }> {
   await page.evaluate((forbidden) => {
+    const win = window as TerminalDisconnectWindow;
+    win.__terminalNoticeObserver?.disconnect();
     const notices: string[] = [];
-    (window as TerminalDisconnectWindow).__terminalNotices = notices;
+    win.__terminalNotices = notices;
     const record = (notice: string) => {
       if (!notices.includes(notice)) notices.push(notice);
     };
-    new MutationObserver(() => {
+    const observer = new MutationObserver(() => {
       const text = document.body.textContent ?? "";
       for (const notice of forbidden) if (text.includes(notice)) record(notice);
       if (document.querySelector('[data-testid="terminal-attach-loading"]')) record("attaching");
       if (document.querySelector('[data-testid="terminal-stream-error"]')) record("error row");
-    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    win.__terminalNoticeObserver = observer;
   }, FORBIDDEN_NOTICES);
   return {
     seen: () =>
-      page.evaluate(() => (window as TerminalDisconnectWindow).__terminalNotices ?? ["page lost"]),
+      page.evaluate(() => {
+        const win = window as TerminalDisconnectWindow;
+        win.__terminalNoticeObserver?.disconnect();
+        win.__terminalNoticeObserver = undefined;
+        return win.__terminalNotices ?? ["page lost"];
+      }),
   };
 }

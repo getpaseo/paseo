@@ -82,7 +82,10 @@ export type TerminalLocalFileLinkTarget = InlinePathTarget;
 export interface TerminalEmulatorHandle {
   find?: TerminalFindHandle;
   writeOutput: (data: TerminalOutputData) => void;
-  /** On `"end"`, may return a promise that resolves once the replay has committed to the view. */
+  /**
+   * Applies a replay event. On `"end"`, returns a promise that resolves once the
+   * replay has committed to the view, or `undefined` when the renderer is not mounted.
+   */
   replay: (event: import("@getpaseo/client").TerminalReplayEvent) => Promise<void> | void;
   paste: (text: string) => void;
   copySelection: (clipboard: TerminalClipboardWriter) => Promise<string>;
@@ -95,7 +98,7 @@ export interface TerminalEmulatorHandle {
 export interface TerminalEmulatorProps {
   ref: Ref<TerminalEmulatorHandle>;
   streamKey: string;
-  supportsTerminalInputModeReplay: boolean;
+  supportsTerminalInputModeReplay: boolean | null;
   characterWidths: TerminalCharacterWidths;
   testId?: string;
   terminalTheme: TerminalTheme;

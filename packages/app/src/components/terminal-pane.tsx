@@ -28,6 +28,7 @@ import {
   useHostRuntimeHelloRejection,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
+import { useHostFeatureAvailability } from "@/runtime/host-features";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useKeyboardShiftStyle } from "@/keyboard/shift";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
@@ -344,9 +345,9 @@ export function TerminalPane({
   const supportsTerminalRestoreModes = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.["terminal-restore-modes"] === true,
   );
-  const supportsTerminalInputModeReplay = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.serverInfo?.features?.["terminal-input-mode-replay"] === true,
+  const supportsTerminalInputModeReplay = useHostFeatureAvailability(
+    serverId,
+    "terminal-input-mode-replay",
   );
   const supportsTerminalSizeOwnership = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.["terminal-size-ownership"] === true,
@@ -378,7 +379,7 @@ export function TerminalPane({
     isAttaching,
     acceptsInput,
     error: streamError,
-  } = resolveTerminalConnectionView({ connection, isConnected });
+  } = resolveTerminalConnectionView({ connection, isConnected, isConnectionRefused });
   const [rendererReadyStreamKey, setRendererReadyStreamKey] = useState<string | null>(null);
   const [modifiers, setModifiers] = useState<ModifierState>(EMPTY_MODIFIERS);
   const [hasSelection, setHasSelection] = useState(false);
@@ -854,6 +855,9 @@ export function TerminalPane({
   });
 
   const pasteFile = useStableEvent((read: TerminalFileReader) => {
+    if (!client || !acceptsInput) {
+      return;
+    }
     const maxUploadBytes = getUploadMaxBytes(client);
     filePastes.add(read(maxUploadBytes), {
       maxUploadBytes,
@@ -876,6 +880,9 @@ export function TerminalPane({
   });
 
   const handleDroppedFiles = useStableEvent((items: DroppedItem[]) => {
+    if (!acceptsInput) {
+      return;
+    }
     const bridge = getDesktopHost();
     const paths: string[] = [];
     for (const item of items) {
@@ -968,6 +975,9 @@ export function TerminalPane({
   }, [clearPendingModifiers]);
 
   const handleTerminalPaste = useCallback(() => {
+    if (!acceptsInput) {
+      return;
+    }
     requestTerminalReflow();
     const image = pasteTerminalClipboard({
       clipboard: { readText: () => Clipboard.getStringAsync() },
@@ -977,7 +987,7 @@ export function TerminalPane({
       .then((pastedText) => (pastedText ? null : readNativeClipboardImage()));
     handleFilePaste(image);
     void image.catch(() => null).then(() => refreshClipboardAvailability());
-  }, [handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
+  }, [acceptsInput, handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
 
   const handleTerminalCopy = useCallback(() => {
     void emulatorRef.current
@@ -1217,10 +1227,7 @@ export function TerminalPane({
           </View>
         ) : null}
 
-        <PanelProgressToast
-          panel="terminal"
-          progress={isReconnecting && !isConnectionRefused ? "reconnecting" : null}
-        />
+        <PanelProgressToast panel="terminal" progress={isReconnecting ? "reconnecting" : null} />
       </FileDropZone>
 
       {streamError ? (

@@ -22,7 +22,7 @@ export interface GhosttyTerminalNative extends GhosttySearchNative {
   writeOutput(sessionId: string, data: Uint8Array): void;
   replayBegin(sessionId: string): void;
   replayData(sessionId: string, data: Uint8Array): void;
-  replayEnd(sessionId: string): void;
+  replayEnd(sessionId: string): Promise<void>;
   resize(sessionId: string, cols: number, rows: number): void;
   setTheme(sessionId: string, theme: TerminalPalette): void;
   clear(sessionId: string): void;
@@ -137,7 +137,7 @@ export class TerminalSession {
     this.options.native.writeOutput(this.id, data);
   }
 
-  replay(event: TerminalReplayEvent): void {
+  replay(event: TerminalReplayEvent): Promise<void> | void {
     const { native } = this.options;
     if (event.type === "begin") {
       this.replaying = true;
@@ -151,8 +151,9 @@ export class TerminalSession {
     }
     this.replaying = false;
     if (this.size) native.resize(this.id, this.size.cols, this.size.rows);
-    native.replayEnd(this.id);
+    const committed = native.replayEnd(this.id);
     this.reportSize({ shouldClaim: false });
+    return committed;
   }
 
   setTheme(theme: TerminalPalette): void {

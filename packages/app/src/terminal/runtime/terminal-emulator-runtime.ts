@@ -942,6 +942,7 @@ export class TerminalEmulatorRuntime {
   }
 
   clear(input?: { onCommitted?: () => void }): void {
+    this.replayBegin = null;
     this.outputOperations.push({
       type: "clear",
       data: EMPTY_TERMINAL_OUTPUT,
@@ -988,6 +989,7 @@ export class TerminalEmulatorRuntime {
       this.write({ data, suppressInput: true });
     }
     if (event.type === "end") {
+      if (!this.terminal) return Promise.resolve();
       return new Promise<void>((resolve) => {
         this.outputOperations.push({
           type: "fit",

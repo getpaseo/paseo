@@ -8,10 +8,12 @@ import {
 
 const ID = "terminal-1";
 const disconnected: TerminalConnectionEvent = { type: "disconnected" };
-const released = stream({ terminalId: null, isAttaching: false, error: null });
-const attaching = stream({ terminalId: ID, isAttaching: true, error: null });
-const attached = stream({ terminalId: ID, isAttaching: false, error: null });
-const failed = (error: string) => stream({ terminalId: ID, isAttaching: false, error });
+const released = stream({ terminalId: null, isAttaching: false, exited: false, error: null });
+const attaching = stream({ terminalId: ID, isAttaching: true, exited: false, error: null });
+const attached = stream({ terminalId: ID, isAttaching: false, exited: false, error: null });
+const exited = stream({ terminalId: ID, isAttaching: false, exited: true, error: null });
+const failed = (error: string) =>
+  stream({ terminalId: ID, isAttaching: false, exited: false, error });
 
 function stream(
   status: Extract<TerminalConnectionEvent, { type: "stream" }>["stream"],
@@ -19,9 +21,13 @@ function stream(
   return { type: "stream", stream: status };
 }
 
-function viewAfter(events: TerminalConnectionEvent[], isConnected = true) {
+function viewAfter(
+  events: TerminalConnectionEvent[],
+  isConnected = true,
+  isConnectionRefused = false,
+) {
   const connection = events.reduce(updateTerminalConnection, INITIAL_TERMINAL_CONNECTION);
-  return resolveTerminalConnectionView({ connection, isConnected });
+  return resolveTerminalConnectionView({ connection, isConnected, isConnectionRefused });
 }
 
 describe("terminal connection", () => {
@@ -65,7 +71,7 @@ describe("terminal connection", () => {
     });
   });
 
-  it("says nothing about a terminal that ended while the host was away", () => {
+  it("says nothing about a terminal that ended while the host was away or exited normally", () => {
     const gone = [disconnected, attaching, failed("Terminal not found")];
     const silent = {
       isReconnecting: false,
@@ -77,6 +83,24 @@ describe("terminal connection", () => {
     // Its tab can be left and shown again before it closes, which attaches once more.
     expect(viewAfter([...gone, released, attaching])).toEqual(silent);
     expect(viewAfter([...gone, attaching, failed("Terminal not found")])).toEqual(silent);
+    // Normal PTY exit in flight during reconnect or while live never flashes an error.
+    expect(viewAfter([disconnected, attaching, exited])).toEqual(silent);
+    expect(viewAfter([attaching, attached, exited])).toEqual(silent);
+  });
+
+  it("hides the reconnecting pill and keeps input disabled when the host refuses the connection", () => {
+    expect(viewAfter([attaching, attached, disconnected], false, true)).toEqual({
+      isReconnecting: false,
+      isAttaching: false,
+      acceptsInput: false,
+      error: null,
+    });
+    expect(viewAfter([attaching], false, true)).toEqual({
+      isReconnecting: false,
+      isAttaching: false,
+      acceptsInput: false,
+      error: null,
+    });
   });
 
   it("reports every other failure and keeps the view read-only", () => {
@@ -91,12 +115,6 @@ describe("terminal connection", () => {
       isAttaching: false,
       acceptsInput: false,
       error: "Snapshot read failed",
-    });
-    expect(viewAfter([attaching, attached, failed("Terminal exited")])).toEqual({
-      isReconnecting: false,
-      isAttaching: false,
-      acceptsInput: false,
-      error: "Terminal exited",
     });
   });
 });

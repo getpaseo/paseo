@@ -26,8 +26,9 @@ export function updateTerminalConnection(
 ): TerminalConnection {
   if (event.type === "disconnected") return { status: "reconnecting" };
 
-  const { terminalId, isAttaching, error } = event.stream;
+  const { terminalId, isAttaching, exited, error } = event.stream;
   const hostWasAway = current.status === "reconnecting" || current.status === "gone";
+  if (exited) return { status: "gone" };
   if (error !== null) {
     if (hostWasAway && error === TERMINAL_NOT_FOUND) return { status: "gone" };
     return { status: "failed", error };
@@ -49,14 +50,16 @@ export interface TerminalConnectionView {
 export function resolveTerminalConnectionView(input: {
   connection: TerminalConnection;
   isConnected: boolean;
+  isConnectionRefused?: boolean;
 }): TerminalConnectionView {
-  const { connection } = input;
+  const { connection, isConnected, isConnectionRefused = false } = input;
   // The connection's own state follows a render behind the host's.
-  const isReconnecting = !input.isConnected || connection.status === "reconnecting";
+  const isDisconnected = !isConnected || connection.status === "reconnecting";
+  const isReconnecting = isDisconnected && !isConnectionRefused;
   return {
     isReconnecting,
-    isAttaching: !isReconnecting && connection.status === "attaching",
-    acceptsInput: !isReconnecting && connection.status !== "gone" && connection.status !== "failed",
-    error: !isReconnecting && connection.status === "failed" ? connection.error : null,
+    isAttaching: !isDisconnected && connection.status === "attaching",
+    acceptsInput: !isDisconnected && connection.status !== "gone" && connection.status !== "failed",
+    error: !isDisconnected && connection.status === "failed" ? connection.error : null,
   };
 }

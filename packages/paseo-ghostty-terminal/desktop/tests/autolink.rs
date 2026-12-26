@@ -67,7 +67,19 @@ fn one_package_registers_a_view_and_a_binary_module() {
 
     assert!(call("replayBegin", vec![session("a")]).is_empty());
     assert!(call("replayData", vec![session("a"), bytes(b"\x1b[?1049h")]).is_empty());
-    let replayed = call("replayEnd", vec![session("a")]);
+    let end = module
+        .clone()
+        .call_promise(index("replayEnd"), vec![session("a")])
+        .unwrap();
+    let (done, finished) = mpsc::channel();
+    queue.post(Box::new(move || {
+        Box::pin(async move {
+            end.await.unwrap();
+            done.send(()).unwrap();
+        })
+    }));
+    finished.recv().unwrap();
+    let replayed = mode_changes();
     assert_eq!(replayed.len(), 1);
     assert!(matches!(
         field(&replayed[0], "alternateScreen"),

@@ -283,6 +283,7 @@ test("keeps the last picture until a replay is fully parsed", async () => {
     expect(painted).toEqual(["restored-one\nrestored-two\n\n"]);
   } finally {
     drain.dispose();
+    terminal.dispose();
   }
 });
 
@@ -535,6 +536,8 @@ test("holds captured geometry across mid-replay measurement changes", async () =
     );
   } finally {
     drain.dispose();
+    terminal.dispose();
+    expected.dispose();
   }
 });
 
@@ -571,3 +574,31 @@ test("resolves replay end only after the replacement frame paints", async () => 
     terminal.dispose();
   }
 });
+
+test.each(["begin", "clear"] as const)(
+  "settles a pending replay commit promise when superseded by %s",
+  async (action) => {
+    const frameRecorder = createFrameRecorder();
+    const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 20, scrollbackLines: 100 });
+    const drain = createNativeTerminalOutputDrain({
+      write: (chunk) => terminal.write(chunk),
+      reset: () => terminal.reset(),
+      restoreSize: () => {},
+      getViewportState: () => terminal.getViewportState(),
+      onPaint: () => {},
+      scheduleFrame: frameRecorder.scheduleFrame,
+      cancelFrame: frameRecorder.cancelFrame,
+    });
+    try {
+      drain.replay({ type: "begin", rows: 4, cols: 20 });
+      drain.replay({ type: "data", data: new TextEncoder().encode("old-prompt") });
+      const pending = drain.replay({ type: "end" });
+      if (action === "begin") drain.replay({ type: "begin", rows: 4, cols: 20 });
+      else drain.clear();
+      await expect(pending).resolves.toBeUndefined();
+    } finally {
+      drain.dispose();
+      terminal.dispose();
+    }
+  },
+);

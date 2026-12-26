@@ -110,6 +110,7 @@ function createHarness(input?: { client?: FakeTerminalStreamClient }) {
     client,
     onReplay: ({ replay }) => {
       replays.push(replay);
+      if (replay.type === "end") return Promise.resolve();
     },
     onExit: (terminalId) => exits.push(terminalId),
     getPreferredSize: () => ({ rows: 24, cols: 80 }),
@@ -144,6 +145,7 @@ describe("terminal-stream-controller", () => {
     ];
     for (const event of replay)
       harness.client.emit({ terminalId: "term-1", type: "replay", replay: event });
+    await flushAsyncWork();
     const outputData = terminalOutput(" world");
     harness.client.emit({
       terminalId: "term-1",
@@ -161,6 +163,7 @@ describe("terminal-stream-controller", () => {
     expect(harness.statuses.at(-1)).toEqual({
       terminalId: "term-1",
       isAttaching: false,
+      exited: false,
       error: null,
     });
   });
@@ -209,7 +212,12 @@ describe("terminal-stream-controller", () => {
 
     controller.setTerminal({ terminalId: "term-1" });
     await flushAsyncWork();
-    expect(statuses.at(-1)).toEqual({ terminalId: "term-1", isAttaching: true, error: null });
+    expect(statuses.at(-1)).toEqual({
+      terminalId: "term-1",
+      isAttaching: true,
+      exited: false,
+      error: null,
+    });
 
     client.emit({ terminalId: "term-1", type: "replay", replay: { type: "begin" } });
     client.emit({
@@ -217,33 +225,41 @@ describe("terminal-stream-controller", () => {
       type: "replay",
       replay: { type: "data", data: terminalOutput("new prompt") },
     });
-    expect(statuses.at(-1)).toEqual({ terminalId: "term-1", isAttaching: true, error: null });
+    expect(statuses.at(-1)).toEqual({
+      terminalId: "term-1",
+      isAttaching: true,
+      exited: false,
+      error: null,
+    });
 
     client.emit({ terminalId: "term-1", type: "replay", replay: { type: "end" } });
     await flushAsyncWork();
-    expect(statuses.at(-1)).toEqual({ terminalId: "term-1", isAttaching: true, error: null });
+    expect(statuses.at(-1)).toEqual({
+      terminalId: "term-1",
+      isAttaching: true,
+      exited: false,
+      error: null,
+    });
 
     commitReplay();
     await flushAsyncWork();
-    expect(statuses.at(-1)).toEqual({ terminalId: "term-1", isAttaching: false, error: null });
+    expect(statuses.at(-1)).toEqual({
+      terminalId: "term-1",
+      isAttaching: false,
+      exited: false,
+      error: null,
+    });
     controller.dispose();
   });
 
-  it("ignores a stale replay commit after detaching or disposing", async () => {
+  it("stays attaching when onReplay returns undefined for an unmounted renderer", async () => {
     const client = new FakeTerminalStreamClient();
     const statuses: TerminalStreamControllerStatus[] = [];
-    let commitReplay!: () => void;
     const controller = new TerminalStreamController({
       client,
       getPreferredSize: () => ({ rows: 24, cols: 80 }),
       onOutput: () => {},
-      onReplay: ({ replay }) => {
-        if (replay.type === "end") {
-          return new Promise<void>((resolve) => {
-            commitReplay = resolve;
-          });
-        }
-      },
+      onReplay: () => undefined,
       onStatusChange: (status) => statuses.push(status),
     });
     client.nextSubscribeResults.push({ terminalId: "term-1", error: null });
@@ -252,12 +268,54 @@ describe("terminal-stream-controller", () => {
     await flushAsyncWork();
     client.emit({ terminalId: "term-1", type: "replay", replay: { type: "begin" } });
     client.emit({ terminalId: "term-1", type: "replay", replay: { type: "end" } });
-    controller.setTerminal({ terminalId: null });
-    commitReplay();
     await flushAsyncWork();
 
-    expect(statuses.at(-1)).toEqual({ terminalId: null, isAttaching: false, error: null });
+    expect(statuses.at(-1)).toEqual({
+      terminalId: "term-1",
+      isAttaching: true,
+      exited: false,
+      error: null,
+    });
     controller.dispose();
+  });
+
+  it("ignores a stale replay commit after detaching or disposing", async () => {
+    for (const action of ["detach", "dispose"] as const) {
+      const client = new FakeTerminalStreamClient();
+      const statuses: TerminalStreamControllerStatus[] = [];
+      let commitReplay!: () => void;
+      const controller = new TerminalStreamController({
+        client,
+        getPreferredSize: () => ({ rows: 24, cols: 80 }),
+        onOutput: () => {},
+        onReplay: ({ replay }) => {
+          if (replay.type === "end") {
+            return new Promise<void>((resolve) => {
+              commitReplay = resolve;
+            });
+          }
+        },
+        onStatusChange: (status) => statuses.push(status),
+      });
+      client.nextSubscribeResults.push({ terminalId: "term-1", error: null });
+
+      controller.setTerminal({ terminalId: "term-1" });
+      await flushAsyncWork();
+      client.emit({ terminalId: "term-1", type: "replay", replay: { type: "begin" } });
+      client.emit({ terminalId: "term-1", type: "replay", replay: { type: "end" } });
+      if (action === "detach") controller.setTerminal({ terminalId: null });
+      else controller.dispose();
+      commitReplay();
+      await flushAsyncWork();
+
+      expect(statuses.at(-1)).toEqual({
+        terminalId: null,
+        isAttaching: false,
+        exited: false,
+        error: null,
+      });
+      controller.dispose();
+    }
   });
 
   it("clears attaching on subscribe response when restore mode is live", async () => {
@@ -275,7 +333,12 @@ describe("terminal-stream-controller", () => {
     controller.setTerminal({ terminalId: "term-1" });
     await flushAsyncWork();
 
-    expect(statuses.at(-1)).toEqual({ terminalId: "term-1", isAttaching: false, error: null });
+    expect(statuses.at(-1)).toEqual({
+      terminalId: "term-1",
+      isAttaching: false,
+      exited: false,
+      error: null,
+    });
     controller.dispose();
   });
 
@@ -293,11 +356,12 @@ describe("terminal-stream-controller", () => {
     expect(harness.statuses.at(-1)).toEqual({
       terminalId: "term-1",
       isAttaching: false,
+      exited: false,
       error: "network disconnected",
     });
   });
 
-  it("treats terminal exit as final and does not reconnect", async () => {
+  it("treats terminal exit as final without reporting an error", async () => {
     const harness = createHarness();
     harness.client.nextSubscribeResults.push({ terminalId: "term-1", error: null });
 
@@ -310,7 +374,8 @@ describe("terminal-stream-controller", () => {
     expect(harness.statuses.at(-1)).toEqual({
       terminalId: "term-1",
       isAttaching: false,
-      error: "Terminal exited",
+      exited: true,
+      error: null,
     });
   });
 
@@ -329,6 +394,7 @@ describe("terminal-stream-controller", () => {
       onOutput: (output) => harness.outputs.push(output),
       onReplay: ({ replay }) => {
         harness.replays.push(replay);
+        if (replay.type === "end") return Promise.resolve();
       },
     });
 
@@ -378,6 +444,7 @@ describe("terminal-stream-controller", () => {
     expect(harness.statuses.at(-1)).toEqual({
       terminalId: null,
       isAttaching: false,
+      exited: false,
       error: null,
     });
   });
@@ -395,6 +462,7 @@ it("reports observation failure without declaring the PTY exited, then allows re
   expect(h.statuses.at(-1)).toEqual({
     terminalId: "term-1",
     isAttaching: false,
+    exited: false,
     error: "Snapshot read failed",
   });
   expect(h.exits).toEqual([]);

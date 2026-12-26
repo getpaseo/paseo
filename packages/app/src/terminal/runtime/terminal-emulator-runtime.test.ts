@@ -518,6 +518,18 @@ describe("terminal-emulator-runtime", () => {
     expect(writeTexts).toEqual(["\x1bcrestored screen"]);
   });
 
+  it("resolves replay end immediately when unmounted and drops pending begin on clear", async () => {
+    const unmounted = new TerminalEmulatorRuntime();
+    unmounted.replay({ type: "begin" });
+    await expect(unmounted.replay({ type: "end" })).resolves.toBeUndefined();
+
+    const { runtime, writeTexts } = createRuntimeWithTerminal();
+    runtime.replay({ type: "begin" });
+    await new Promise<void>((resolve) => runtime.clear({ onCommitted: resolve }));
+    runtime.replay({ type: "data", data: terminalOutput("after clear") });
+    expect(writeTexts).toEqual(["after clear"]);
+  });
+
   it("forces a refit when resize is requested", () => {
     const runtime = new TerminalEmulatorRuntime();
     const fitAndEmitResize = vi.fn();
