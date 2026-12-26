@@ -123,6 +123,7 @@ describe("OpenAISTT", () => {
           response_format: "json",
           include: ["logprobs"],
         }),
+        expect.anything(),
       );
       const request = transcriptionsCreateMock.mock.calls[0][0];
       expect(request).not.toHaveProperty("language");
@@ -280,9 +281,13 @@ describe("OpenAISTT", () => {
   test("asks again with the same audio while the server is unreachable", async () => {
     vi.useFakeTimers();
     try {
-      transcriptionsCreateMock
-        .mockRejectedValueOnce(new APIConnectionError({ message: "refused" }))
-        .mockResolvedValueOnce({ text: "hello" });
+      stubReadableTranscription({ text: "hello" });
+      transcriptionsCreateMock.mockImplementationOnce(
+        async (request: { file: NodeJS.ReadableStream }) => {
+          await readUploadStream(request.file);
+          throw new APIConnectionError({ message: "refused" });
+        },
+      );
       const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
       const transcript = runSingleCommit(provider);
 
