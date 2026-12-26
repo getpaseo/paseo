@@ -11,7 +11,7 @@ import {
 } from "./agent-archive-reconciler";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
-import type { OwnedSubscription } from "@getpaseo/client";
+import type { OwnedSubscription, SyncPersistence } from "@getpaseo/client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import {
   createContext,
@@ -133,7 +133,11 @@ import {
 } from "@/composer/provider-switch";
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
 import { createAccountsReplica, type AccountsReplica } from "@/accounts/replica";
-import { ReplicaCache } from "@/runtime/replica-cache";
+import {
+  type CachedSyncEntry,
+  createReplicaSyncPersistence,
+  ReplicaCache,
+} from "@/runtime/replica-cache";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { createReplicaRowStore } from "@/runtime/replica-cache/row-store-factory";
 import {
@@ -693,6 +697,7 @@ export async function buildRoutedProbeClientConfig(params: {
   serverId: string;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
+  syncPersistence?: DaemonClientConfig["syncPersistence"];
   getClientId?: () => Promise<string>;
   resolveClientIdentity?: typeof resolveAppClientIdentity;
   probeScopeId?: string;
@@ -712,6 +717,7 @@ export async function buildRoutedProbeClientConfig(params: {
     appVersion: resolveAppVersion() ?? undefined,
     ...(params.capabilities ? { capabilities: params.capabilities } : {}),
     ...(params.trace ? { trace: params.trace } : {}),
+    ...(params.syncPersistence ? { syncPersistence: params.syncPersistence } : {}),
     createPluginClientBundleStore: createHostPluginClientBundleStore,
   };
 }
@@ -796,6 +802,7 @@ export function buildRuntimeClientConfig(input: {
   clientId: string;
   runtimeGeneration: number;
   capabilities?: DaemonClientConfig["capabilities"];
+  syncPersistence?: DaemonClientConfig["syncPersistence"];
   getConnectedOrigin: (serverId: string) => DaemonClient;
   getDeviceKeyStore?: () => DeviceKeyStore;
   /** Sign in with a new key, replacing this device's saved one once the host takes it. */
@@ -811,6 +818,7 @@ export function buildRuntimeClientConfig(input: {
     appVersion: resolveAppVersion() ?? undefined,
     runtimeGeneration,
     ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+    ...(input.syncPersistence ? { syncPersistence: input.syncPersistence } : {}),
     frameCodecs: createAppFrameCodecs(),
     trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
     logger: createHostLogger(() => host.serverId),
@@ -834,6 +842,7 @@ export function buildRuntimeClientConfig(input: {
 
 function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
+  createSyncPersistence?: (getServerId: () => string | undefined) => SyncPersistence,
 ): HostRuntimeControllerDeps {
   const browserHostRegistration = getDesktopBrowserHostRegistration();
   const appCapabilities = {
@@ -862,6 +871,9 @@ function createDefaultDeps(
           clientId,
           runtimeGeneration,
           capabilities: appCapabilities,
+          ...(createSyncPersistence
+            ? { syncPersistence: createSyncPersistence(() => host.serverId) }
+            : {}),
           getConnectedOrigin,
           getDeviceKeyStore: () => deviceKeys,
           enrollNewKey,
@@ -877,6 +889,9 @@ function createDefaultDeps(
             serverId: host.serverId,
             capabilities: appCapabilities,
             trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
+            ...(createSyncPersistence
+              ? { syncPersistence: createSyncPersistence(() => host.serverId) }
+              : {}),
           }),
         );
         try {
@@ -900,6 +915,7 @@ function createDefaultDeps(
           capabilities: appCapabilities,
           trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
           createPluginClientBundleStore: createHostPluginClientBundleStore,
+          ...(createSyncPersistence ? { createSyncPersistence } : {}),
         },
         { ...defaultDaemonConnectionDependencies, getDeviceKeyStore: () => deviceKeys },
       );
@@ -2412,6 +2428,8 @@ export class HostRuntimeStore {
   private lastConnectionStatusByServer = new Map<string, HostRuntimeConnectionStatus>();
   private lastOnlineEpochByServer = new Map<string, number>();
   private connectionStatusStartedAtByServer = new Map<string, number>();
+  private lastSyncAccountByServer = new Map<string, string | null>();
+  private reconciledServerIdByOld = new Map<string, string>();
   private directorySyncByServer = new Map<string, DirectorySync>();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
@@ -2432,14 +2450,22 @@ export class HostRuntimeStore {
     deps?: HostRuntimeControllerDeps;
     storage?: HostRuntimeStorage;
     replicaRowStore?: ReplicaRowStore;
+    appVersion?: string;
     revokePushNotifications?: typeof revokePushNotifications;
     onHostTrustReset?: (serverId: string) => void;
     deviceKeys?: AppDeviceKeyStore;
   }) {
     this.deviceKeys = input?.deviceKeys ?? getAppDeviceKeyStore();
-    this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
-    this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
+    this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore(), {
+      appVersion: input?.appVersion ?? resolveAppVersion() ?? "",
+    });
+    this.deps =
+      input?.deps ??
+      createDefaultDeps(
+        (serverId) => this.getClient(serverId),
+        (getServerId) => this.createSyncPersistenceForHost(getServerId),
+      );
     this.accounts = createAccountsReplica(this.replicaCache);
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
@@ -2762,6 +2788,8 @@ export class HostRuntimeStore {
     rekeyMap(this.lastConnectionStatusByServer, oldServerId, newServerId);
     rekeyMap(this.lastOnlineEpochByServer, oldServerId, newServerId);
     rekeyMap(this.connectionStatusStartedAtByServer, oldServerId, newServerId);
+    rekeyMap(this.lastSyncAccountByServer, oldServerId, newServerId);
+    this.reconciledServerIdByOld.set(oldServerId, newServerId);
     this.replicaCache.reconcileServerId(oldServerId, newServerId);
     projectIconCache.reconcileServerId(oldServerId, newServerId);
     this.directorySyncByServer.get(oldServerId)?.dispose();
@@ -3415,6 +3443,12 @@ export class HostRuntimeStore {
       this.lastConnectionStatusByServer.delete(serverId);
       this.lastOnlineEpochByServer.delete(serverId);
       this.connectionStatusStartedAtByServer.delete(serverId);
+      this.lastSyncAccountByServer.delete(serverId);
+      for (const [oldId, currentId] of this.reconciledServerIdByOld) {
+        if (oldId === serverId || currentId === serverId) {
+          this.reconciledServerIdByOld.delete(oldId);
+        }
+      }
       this.directorySyncByServer.get(serverId)?.dispose();
       this.directorySyncByServer.delete(serverId);
       this.timelineReplicaByServer.delete(serverId);
@@ -3541,8 +3575,71 @@ export class HostRuntimeStore {
     // disconnected; keep the last known value until the next handshake.
     const serverInfo = snapshot.client.getLastServerInfoMessage();
     if (serverInfo) {
+      const accountId = serverInfo.currentAccount?.id ?? null;
+      const hadPrevious = this.lastSyncAccountByServer.has(serverId);
+      const previousAccountId = this.lastSyncAccountByServer.get(serverId) ?? null;
+      if (!hadPrevious || previousAccountId !== accountId) {
+        this.lastSyncAccountByServer.set(serverId, accountId);
+        // Cache owns removing mismatched disk/pending rows; live registry entries reset
+        // independently at the account boundary so even rows evicted by the byte budget never
+        // outlive their account.
+        void this.replicaCache.reconcileSyncAccount(serverId, accountId);
+        if (hadPrevious) {
+          snapshot.client.resetSyncPartitions();
+        }
+      }
       sessionStore.updateSessionServerInfo(serverId, toDaemonServerInfo(serverInfo));
     }
+  }
+
+  private resolveCanonicalServerId(serverId: string): string {
+    let current = serverId;
+    const seen = new Set<string>();
+    while (this.reconciledServerIdByOld.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = this.reconciledServerIdByOld.get(current)!;
+    }
+    return current;
+  }
+
+  private createSyncPersistenceForHost(getRawServerId: () => string | undefined): SyncPersistence {
+    return createReplicaSyncPersistence({
+      replicaCache: this.replicaCache,
+      getServerId: () => {
+        const raw = getRawServerId();
+        return raw ? this.resolveCanonicalServerId(raw) : undefined;
+      },
+      getAccountId: () => {
+        const raw = getRawServerId();
+        if (!raw) return null;
+        const serverId = this.resolveCanonicalServerId(raw);
+        const serverInfo = this.getClient(serverId)?.getLastServerInfoMessage();
+        if (serverInfo) return serverInfo.currentAccount?.id ?? null;
+        return this.lastSyncAccountByServer.get(serverId) ?? null;
+      },
+    });
+  }
+
+  /** Synchronously reads a cached `"sync"` partition when the row store supports sync reads. */
+  readCachedSyncRowSync(
+    serverId: string,
+    partitionKey: string,
+  ): CachedSyncEntry | null | undefined {
+    const canonical = this.resolveCanonicalServerId(serverId);
+    if (!this.controllers.has(canonical) && !this.hostRegistryLoaded) {
+      return undefined;
+    }
+    return this.replicaCache.readSyncRowSync(canonical, partitionKey);
+  }
+
+  /** Reads a cached `"sync"` partition asynchronously for pre-handshake cold-start hydration. */
+  async readCachedSyncRow(serverId: string, partitionKey: string): Promise<CachedSyncEntry | null> {
+    let canonical = this.resolveCanonicalServerId(serverId);
+    if (!this.controllers.has(canonical) && !this.hostRegistryLoaded) {
+      await this.loadRegistry();
+      canonical = this.resolveCanonicalServerId(serverId);
+    }
+    return this.replicaCache.readSyncRow(canonical, partitionKey);
   }
 
   private clearHostReplica(serverId: string): void {
