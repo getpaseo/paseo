@@ -1,11 +1,15 @@
-import { createXtermReceiver, replayCursorPresentation } from "./test-utils/xterm-receiver.js";
+import {
+  createXtermReceiver,
+  replayCursorPresentation,
+  writeAndWait,
+} from "./test-utils/xterm-receiver.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import { createHeadlessTerminalEmulator } from "./headless-terminal.js";
 import { resolveTerminalPalette } from "./terminal-palette.js";
 import { readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, afterEach, onTestFinished, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import {
   buildTerminalEnvironment,
@@ -1432,22 +1436,34 @@ it.runIf(isPlatform("linux", "darwin"))(
   },
 );
 
+async function createReplaySource(size: { rows: number; cols: number }) {
+  const emulator = await createHeadlessTerminalEmulator({
+    rows: size.rows,
+    cols: size.cols,
+    scrollbackLines: 10_000,
+    palette: resolveTerminalPalette(undefined),
+    callbacks: {
+      onWritePty: () => {},
+      onTitleChange: () => {},
+      onCommandFinished: () => {},
+    },
+  });
+  onTestFinished(() => emulator.dispose());
+  return emulator;
+}
+
+function createTrackedXtermReceiver(size: { rows: number; cols: number }) {
+  const receiver = createXtermReceiver(size);
+  onTestFinished(() => receiver.dispose());
+  return receiver;
+}
+
 it.each([false, true])(
   "serializes styled Unicode, cursor presentation and modes directly (alternate=%s)",
   async (alternate) => {
     // Exercise the emulator's replay serializer directly. ConPTY renders program
     // output: it consumes input modes and need not publish a hidden cursor move.
-    const terminal = await createHeadlessTerminalEmulator({
-      rows: 4,
-      cols: 16,
-      scrollbackLines: 10000,
-      palette: resolveTerminalPalette(undefined),
-      callbacks: {
-        onWritePty: () => {},
-        onTitleChange: () => {},
-        onCommandFinished: () => {},
-      },
-    });
+    const terminal = await createReplaySource({ rows: 4, cols: 16 });
     const content =
       Array.from({ length: 8 }, (_, i) => "normal-" + i + "\r\n").join("") +
       (alternate ? "\x1b[?1049h\x1b[H" : "") +
@@ -1460,44 +1476,39 @@ it.each([false, true])(
     expect(ansi).not.toContain("NaN");
     expect(await replayCursorPresentation(data)).toEqual({ visible: false, styles: [5] });
     expect(terminal.getRetainedHistoryLines()).toBeGreaterThan(0);
-    const receiver = createXtermReceiver({ rows: 4, cols: 16 });
-    try {
-      await new Promise<void>((resolve) => receiver.write(data, resolve));
-      await new Promise<void>((resolve) => receiver.write(preamble, resolve));
-      expect(receiver.buffer.active.type).toBe(alternate ? "alternate" : "normal");
-      const lines = Array.from({ length: receiver.buffer.active.length }, (_, i) =>
-        receiver.buffer.active.getLine(i)!.translateToString(true),
-      );
-      expect(lines.join("\n")).toContain("界é🙂");
-      expect(lines.join("\n")).toContain("VIEW-READY");
-      const coloredIndex = lines.findIndex((line) => line.includes("界"));
-      const colored = receiver.buffer.active.getLine(coloredIndex)!.getCell(0)!;
-      expect(colored.getChars()).toBe("界");
-      expect(colored.getFgColor()).toBe(0xff8040);
-      expect(colored.isUnderline()).not.toBe(0);
-      expect(receiver.buffer.normal.getLine(0)!.translateToString(true)).toBe("normal-0");
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual({
-        row: 1,
-        col: 6,
-      });
-      expect(receiver.modes).toMatchObject({
-        applicationCursorKeysMode: true,
-        bracketedPasteMode: true,
-        wraparoundMode: false,
-        mouseTrackingMode: "vt200",
-      });
-      const modes = new TerminalInputModeTracker();
-      modes.feed(ansi + preamble);
-      expect(modes.getState()).toMatchObject({
-        kittyKeyboardFlags: 1,
-        win32InputMode: true,
-        applicationCursorKeys: true,
-        bracketedPaste: true,
-      });
-    } finally {
-      receiver.dispose();
-      terminal.dispose();
-    }
+    const receiver = createTrackedXtermReceiver({ rows: 4, cols: 16 });
+    await writeAndWait(receiver, data);
+    await writeAndWait(receiver, preamble);
+    expect(receiver.buffer.active.type).toBe(alternate ? "alternate" : "normal");
+    const lines = Array.from({ length: receiver.buffer.active.length }, (_, i) =>
+      receiver.buffer.active.getLine(i)!.translateToString(true),
+    );
+    expect(lines.join("\n")).toContain("界é🙂");
+    expect(lines.join("\n")).toContain("VIEW-READY");
+    const coloredIndex = lines.findIndex((line) => line.includes("界"));
+    const colored = receiver.buffer.active.getLine(coloredIndex)!.getCell(0)!;
+    expect(colored.getChars()).toBe("界");
+    expect(colored.getFgColor()).toBe(0xff8040);
+    expect(colored.isUnderline()).not.toBe(0);
+    expect(receiver.buffer.normal.getLine(0)!.translateToString(true)).toBe("normal-0");
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual({
+      row: 1,
+      col: 6,
+    });
+    expect(receiver.modes).toMatchObject({
+      applicationCursorKeysMode: true,
+      bracketedPasteMode: true,
+      wraparoundMode: false,
+      mouseTrackingMode: "vt200",
+    });
+    const modes = new TerminalInputModeTracker();
+    modes.feed(ansi + preamble);
+    expect(modes.getState()).toMatchObject({
+      kittyKeyboardFlags: 1,
+      win32InputMode: true,
+      applicationCursorKeys: true,
+      bracketedPaste: true,
+    });
   },
 );
 
@@ -1506,17 +1517,8 @@ it.each([
   { name: "SGR pixels", modes: "\x1b[?1016h", wheel: "\x1b[<64;80;90M" },
   { name: "disabled SGR", modes: "\x1b[?1006h\x1b[?1006l", wheel: "\x1b[M`*%" },
 ])("preserves $name wheel reports across repeated terminal replays", async (input) => {
-  const source = await createHeadlessTerminalEmulator({
-    rows: 10,
-    cols: 80,
-    palette: resolveTerminalPalette(undefined),
-    callbacks: {
-      onWritePty: () => {},
-      onTitleChange: () => {},
-      onCommandFinished: () => {},
-    },
-  });
-  const receiver = createXtermReceiver({ rows: 10, cols: 80 });
+  const source = await createReplaySource({ rows: 10, cols: 80 });
+  const receiver = createTrackedXtermReceiver({ rows: 10, cols: 80 });
   const wheel = {
     button: 4,
     action: 0,
@@ -1538,18 +1540,13 @@ it.each([
       };
     }
   )._core.mouseStateService;
-  try {
-    source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT");
-    for (let replay = 0; replay < 2; replay++) {
-      receiver.reset();
-      await new Promise<void>((resolve) => receiver.write(source.serializeReplay(), resolve));
-      expect(receiver.buffer.active.type).toBe("alternate");
-      expect(receiver.modes.mouseTrackingMode).toBe("drag");
-      expect(mouse.encodeMouseEvent(wheel)).toBe(input.wheel);
-    }
-  } finally {
-    receiver.dispose();
-    source.dispose();
+  source.write("\x1b[?1049h\x1b[?1002h" + input.modes + "TRANSCRIPT");
+  for (let replay = 0; replay < 2; replay++) {
+    receiver.reset();
+    await writeAndWait(receiver, source.serializeReplay());
+    expect(receiver.buffer.active.type).toBe("alternate");
+    expect(receiver.modes.mouseTrackingMode).toBe("drag");
+    expect(mouse.encodeMouseEvent(wheel)).toBe(input.wheel);
   }
 });
 
@@ -1651,32 +1648,17 @@ it.each(
 )(
   "replays a full-width row without losing cursor state ($alternate, pendingWrap=$pendingWrap)",
   async (input) => {
-    const source = await createHeadlessTerminalEmulator({
-      rows: 4,
-      cols: 16,
-      scrollbackLines: 10000,
-      palette: resolveTerminalPalette(undefined),
-      callbacks: {
-        onWritePty: () => {},
-        onTitleChange: () => {},
-        onCommandFinished: () => {},
-      },
-    });
-    const receiver = createXtermReceiver({ rows: 4, cols: 16 });
-    try {
-      source.write((input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position);
-      await new Promise<void>((resolve) => receiver.write(source.serializeReplay(), resolve));
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
-        input.cursor,
-      );
-      await new Promise<void>((resolve) => receiver.write("Z", resolve));
-      expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
-        input.after,
-      );
-    } finally {
-      receiver.dispose();
-      source.dispose();
-    }
+    const source = await createReplaySource({ rows: 4, cols: 16 });
+    const receiver = createTrackedXtermReceiver({ rows: 4, cols: 16 });
+    source.write((input.alternate ? "\x1b[?1049h" : "") + "x".repeat(16) + input.position);
+    await writeAndWait(receiver, source.serializeReplay());
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
+      input.cursor,
+    );
+    await writeAndWait(receiver, "Z");
+    expect({ row: receiver.buffer.active.cursorY, col: receiver.buffer.active.cursorX }).toEqual(
+      input.after,
+    );
   },
 );
 
