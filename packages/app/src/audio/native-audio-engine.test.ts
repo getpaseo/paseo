@@ -240,6 +240,9 @@ test("reentrant stopCapture from onVolumeLevel(0) awaits the same in-flight stop
   const primaryStop = engine.stopCapture();
   await stopBegins;
   expect(reentrantStop).not.toBeNull();
+  // Drain microtasks across a macrotask boundary while the stop gate is still held so an early
+  // return (e.g. awaiting a null promise) would have already flipped reentrantSettled to true.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(reentrantSettled).toBe(false);
 
   fake.finishStop();

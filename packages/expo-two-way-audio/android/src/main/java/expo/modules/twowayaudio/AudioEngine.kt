@@ -39,6 +39,7 @@ class AudioEngine (context: Context) {
     private val recordingLock = Any()
     private val eventOrderLock = Any()
     private var recordingState = RecordingState.IDLE
+    private var stopGeneration = 0L
     @Volatile private var activeRecorder: AudioRecord? = null
     private val drainCompletions = mutableListOf<() -> Unit>()
 
@@ -333,7 +334,11 @@ class AudioEngine (context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     @SuppressLint("MissingPermission")
-    private fun startRecording(requestFocus: Boolean = true): Boolean {
+    private fun startRecording(
+        requestFocus: Boolean = true,
+        expectedStopGeneration: Long? = null,
+    ): Boolean {
+        val startGeneration = expectedStopGeneration ?: synchronized(recordingLock) { stopGeneration }
         if (captureMode == CaptureMode.CONVERSATION) activateCommunicationRoute()
         if (requestFocus && !requestAudioFocus()) {
             handleAudioFocusBlocked()
@@ -374,12 +379,31 @@ class AudioEngine (context: Context) {
         }
 
         recorder.startRecording()
-        synchronized(recordingLock) {
-            activeRecorder = recorder
-            echoCanceler = tapEchoCanceler
-            noiseSuppressor = tapNoiseSuppressor
-            recordingState = RecordingState.RECORDING
-            captureSilenced = false
+        val cancelledByStop = synchronized(recordingLock) {
+            if (stopGeneration != startGeneration) {
+                true
+            } else {
+                activeRecorder = recorder
+                echoCanceler = tapEchoCanceler
+                noiseSuppressor = tapNoiseSuppressor
+                recordingState = RecordingState.RECORDING
+                captureSilenced = false
+                false
+            }
+        }
+        if (cancelledByStop) {
+            try {
+                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    recorder.stop()
+                }
+            } catch (_: Exception) {}
+            try {
+                recorder.release()
+            } catch (_: Exception) {}
+            tapEchoCanceler?.release()
+            tapNoiseSuppressor?.release()
+            releaseAudioSession()
+            return false
         }
         setCaptureSilenced(recorder.activeRecordingConfiguration?.isClientSilenced ?: false)
         startMicSampleTap(recorder, tapEchoCanceler, tapNoiseSuppressor)
@@ -527,6 +551,7 @@ class AudioEngine (context: Context) {
         val recorderToStop: AudioRecord?
         synchronized(recordingLock) {
             isRecordingBeforePause = false
+            stopGeneration += 1
             when (recordingState) {
                 RecordingState.IDLE -> return false
                 RecordingState.DRAINING -> {
@@ -551,6 +576,9 @@ class AudioEngine (context: Context) {
     }
 
     private fun stopRecordingImmediate() {
+        synchronized(recordingLock) {
+            stopGeneration += 1
+        }
         val retired = retireRecorder() ?: return
         try {
             if (retired.recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -667,10 +695,10 @@ class AudioEngine (context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     fun resumeRecordingAndPlayer() {
-        val wasRecordingBeforePause = synchronized(recordingLock) {
+        val (wasRecordingBeforePause, resumeGeneration) = synchronized(recordingLock) {
             val shouldResume = isRecordingBeforePause
             isRecordingBeforePause = false
-            shouldResume
+            Pair(shouldResume, stopGeneration)
         }
         // Only take the session back if something was actually live when we backgrounded. The
         // activity lifecycle listener calls this on every onResume, so requesting
@@ -681,7 +709,12 @@ class AudioEngine (context: Context) {
         }
         if (wasRecordingBeforePause) {
             // Returning from music controls must not pause music the user explicitly resumed.
-            if (!startRecording(requestFocus = captureMode == CaptureMode.CONVERSATION)) return
+            if (
+                !startRecording(
+                    requestFocus = captureMode == CaptureMode.CONVERSATION,
+                    expectedStopGeneration = resumeGeneration,
+                )
+            ) return
         } else {
             activateCommunicationRoute()
             if (!requestAudioFocus()) {
