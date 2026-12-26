@@ -710,6 +710,31 @@ struct MD_UNICODE_FOLD_INFO_tag {
         return (md_unicode_bsearch__(codepoint, PUNCT_MAP, SIZEOF_ARRAY(PUNCT_MAP)) >= 0);
     }
 
+    /* CJK punctuation: a character md4c's PUNCT_MAP treats as punctuation whose East Asian
+     * Width is W, F or H. This is the set the CJK-friendly amendment treats as word content
+     * when it precedes a delimiter run; see
+     * https://github.com/tats-u/markdown-cjk-friendly/blob/main/specification.md */
+    static int
+    md_is_cjk_punct__(unsigned codepoint)
+    {
+        return (codepoint >= 0x3001 && codepoint <= 0x3003) ||
+               (codepoint >= 0x3008 && codepoint <= 0x3011) ||
+               (codepoint >= 0x3014 && codepoint <= 0x301f) ||
+               codepoint == 0x3030 || codepoint == 0x303d ||
+               codepoint == 0x30a0 || codepoint == 0x30fb ||
+               (codepoint >= 0x31c0 && codepoint <= 0x31e5) ||
+               (codepoint >= 0xfe10 && codepoint <= 0xfe19) ||
+               (codepoint >= 0xfe30 && codepoint <= 0xfe52) ||
+               (codepoint >= 0xfe54 && codepoint <= 0xfe66) ||
+               (codepoint >= 0xfe68 && codepoint <= 0xfe6b) ||
+               (codepoint >= 0xff01 && codepoint <= 0xff0f) ||
+               (codepoint >= 0xff1a && codepoint <= 0xff20) ||
+               (codepoint >= 0xff3b && codepoint <= 0xff40) ||
+               (codepoint >= 0xff5b && codepoint <= 0xff65) ||
+               (codepoint >= 0xffe0 && codepoint <= 0xffe6) ||
+               (codepoint >= 0xffe8 && codepoint <= 0xffee);
+    }
+
     static void
     md_get_unicode_fold_info(unsigned codepoint, MD_UNICODE_FOLD_INFO* info)
     {
@@ -902,6 +927,7 @@ struct MD_UNICODE_FOLD_INFO_tag {
 
     #define ISUNICODEPUNCT(off)             md_is_unicode_punct__(md_decode_utf16le__(STR(off), ctx->size - (off), NULL))
     #define ISUNICODEPUNCTBEFORE(off)       md_is_unicode_punct__(md_decode_utf16le_before__(ctx, off))
+    #define ISUNICODECJKPUNCTBEFORE(off)    md_is_cjk_punct__(md_decode_utf16le_before__(ctx, off))
 
     static inline int
     md_decode_unicode(const CHAR* str, OFF off, SZ str_size, SZ* p_char_size)
@@ -983,6 +1009,7 @@ struct MD_UNICODE_FOLD_INFO_tag {
 
     #define ISUNICODEPUNCT(off)             md_is_unicode_punct__(md_decode_utf8__(STR(off), ctx->size - (off), NULL))
     #define ISUNICODEPUNCTBEFORE(off)       md_is_unicode_punct__(md_decode_utf8_before__(ctx, off))
+    #define ISUNICODECJKPUNCTBEFORE(off)    md_is_cjk_punct__(md_decode_utf8_before__(ctx, off))
 
     static inline unsigned
     md_decode_unicode(const CHAR* str, OFF off, SZ str_size, SZ* p_char_size)
@@ -996,6 +1023,7 @@ struct MD_UNICODE_FOLD_INFO_tag {
 
     #define ISUNICODEPUNCT(off)             ISPUNCT(off)
     #define ISUNICODEPUNCTBEFORE(off)       ISPUNCT((off)-1)
+    #define ISUNICODECJKPUNCTBEFORE(off)    0
 
     static inline void
     md_get_unicode_fold_info(unsigned codepoint, MD_UNICODE_FOLD_INFO* info)
@@ -3290,15 +3318,17 @@ md_collect_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, int table_m
                 OFF tmp = off+1;
                 int left_level;     /* What precedes: 0 = whitespace; 1 = punctuation; 2 = other char. */
                 int right_level;    /* What follows: 0 = whitespace; 1 = punctuation; 2 = other char. */
+                int left_cjk_punct = 0;  /* Preceded by CJK punctuation before an asterisk run. */
 
                 while(tmp < line->end  &&  CH(tmp) == ch)
                     tmp++;
 
                 if(off == line->beg  ||  ISUNICODEWHITESPACEBEFORE(off))
                     left_level = 0;
-                else if(ISUNICODEPUNCTBEFORE(off))
+                else if(ISUNICODEPUNCTBEFORE(off)) {
                     left_level = 1;
-                else
+                    left_cjk_punct = (ch == _T('*')  &&  ISUNICODECJKPUNCTBEFORE(off));
+                } else
                     left_level = 2;
 
                 if(tmp == line->end  ||  ISUNICODEWHITESPACE(tmp))
@@ -3317,7 +3347,7 @@ md_collect_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, int table_m
                 if(left_level != 0  ||  right_level != 0) {
                     unsigned flags = 0;
 
-                    if(left_level > 0  &&  left_level >= right_level)
+                    if(left_level > 0  &&  (left_level >= right_level  ||  left_cjk_punct))
                         flags |= MD_MARK_POTENTIAL_CLOSER;
                     if(right_level > 0  &&  right_level >= left_level)
                         flags |= MD_MARK_POTENTIAL_OPENER;
