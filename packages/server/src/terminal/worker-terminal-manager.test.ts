@@ -221,9 +221,12 @@ class FakeTerminalWorker extends EventEmitter {
     this.emit("message", message);
   }
 
-  /** Answers the latest create the way a worker that started the terminal does. */
-  completeCreate() {
-    const request = this.sentMessages.findLast((message) => message.type === "createTerminal");
+  /**
+   * Answers the latest create the way a worker that started the terminal does. A reconnected
+   * worker answers a create that was sent on its previous connection.
+   */
+  completeCreate(sentOn: FakeTerminalWorker = this) {
+    const request = sentOn.sentMessages.findLast((message) => message.type === "createTerminal");
     if (!request) throw new Error("createTerminal request not sent");
     const { id, cwd, workspaceId } = request.options;
     if (!id || !workspaceId) throw new Error("createTerminal request has no id or workspace");
@@ -1685,6 +1688,37 @@ it("frees the id of a timed-out create once the worker reports that it failed", 
   worker.completeCreate();
 
   await expect(retried).resolves.toMatchObject({ id: "terminal-a" });
+});
+
+// The worker answers listTerminals ahead of its create queue, so adoption misses a queued create.
+it("keeps the id of an unfinished create across a reconnect to the same worker", async () => {
+  const worker = new FakeTerminalWorker();
+  const reconnected = new FakeTerminalWorker();
+  manager = createWorkerTerminalManager({
+    requestTimeoutMs: 20,
+    worker,
+    reconnect: async () => reconnected,
+  });
+  const options = { id: "terminal-a", cwd: "/workspace", workspaceId: "ws-test" };
+  await expect(manager.createTerminal(options)).rejects.toThrow("request timed out");
+  worker.disconnect();
+  await expect
+    .poll(() => reconnected.sentMessages[0]?.type, { timeout: 10_000 })
+    .toBe("listTerminals");
+  reconnected.emitWorkerMessage({
+    type: "response",
+    requestId: reconnected.sentMessages[0]!.requestId,
+    ok: true,
+    result: [],
+  });
+
+  await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
+
+  const request = reconnected.completeCreate(worker);
+  expect(manager.getTerminal("terminal-a")).toBeDefined();
+  expect(
+    manager.validateTerminalActivityToken("terminal-a", request.options.activityToken ?? ""),
+  ).toBe("valid");
 });
 
 it("refuses an id that a draining worker's terminal holds", async () => {

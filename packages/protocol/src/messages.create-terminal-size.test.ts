@@ -53,16 +53,31 @@ describe("CreateTerminalRequest size", () => {
 });
 
 describe("CreateTerminalRequest terminalId", () => {
-  it.each(["3f1b2c64-8a1e-4d2f-9c3a-5b6d7e8f9a0b", "term_custom_1", "my-opaque-id"])(
-    "keeps the client-chosen id %s",
-    (terminalId) => {
-      expect(CreateTerminalRequestSchema.parse({ ...base, terminalId }).terminalId).toBe(
-        terminalId,
-      );
-    },
-  );
+  it.each([
+    "3f1b2c64-8a1e-4d2f-9c3a-5b6d7e8f9a0b",
+    "trm_0123456789abcdef",
+    "term_custom_1",
+    "my-opaque-id",
+    "x".repeat(256),
+  ])("keeps the client-chosen id %s", (terminalId) => {
+    expect(CreateTerminalRequestSchema.parse({ ...base, terminalId }).terminalId).toBe(terminalId);
+  });
 
-  it.each(["", "   ", "x".repeat(257)])("rejects the blank or oversized id %j", (terminalId) => {
+  it.each([
+    "",
+    "   ",
+    "x".repeat(257),
+    " term_a",
+    "term_a ",
+    "term_a\n",
+    "term a",
+    "term\u0000a",
+    "../term",
+    "term;ls",
+    "$HOME",
+    "term=a",
+    "térm",
+  ])("rejects the id %j", (terminalId) => {
     expect(() => CreateTerminalRequestSchema.parse({ ...base, terminalId })).toThrow();
   });
 });

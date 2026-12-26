@@ -3884,9 +3884,13 @@ export const CreateTerminalRequestSchema = z.object({
   workspaceId: z.string().optional(),
   name: z.string().optional(),
   // The new terminal's id, chosen by the client so it can refer to the terminal before the host
-  // answers. Opaque. Omitted by CLI/MCP/older clients, and the host picks one. A taken id is
-  // answered with error "terminal_id_in_use". Gate: server_info.features.terminalCreateWithId.
-  terminalId: z.string().trim().min(1).max(256).optional(),
+  // answers. Opaque; the charset keeps it safe in env vars, URLs and logs. Omitted by CLI/MCP/older
+  // clients, and the host picks one. A taken id is answered with error "terminal_id_in_use".
+  // Gate: server_info.features.terminalCreateWithId.
+  terminalId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,256}$/)
+    .optional(),
   agentId: z.string().optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),

@@ -610,6 +610,17 @@ test.each([
   },
 );
 
+test("a create without a terminal id is given a trm_ id", async () => {
+  const workspaceId = await createWorkspace("Host-chosen id");
+
+  const created = await client.createTerminal(cwd, undefined, undefined, {
+    ...echoProgram,
+    workspaceId,
+  });
+
+  expect(created.terminal?.id).toMatch(/^trm_[0-9a-f]{16}$/);
+});
+
 test("a second create with a taken terminal id is refused and leaves the first running", async () => {
   const workspaceId = await createWorkspace("Taken id");
   const terminalId = "my-opaque-id";

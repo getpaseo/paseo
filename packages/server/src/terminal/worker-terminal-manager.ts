@@ -1,5 +1,6 @@
 import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -593,10 +594,13 @@ export function createWorkerTerminalManager(
     onFinished?.();
   }
 
-  function rejectPendingRequests(error: Error): void {
+  function finishAllRequests(): void {
     for (const requestId of Array.from(onFinishedByRequestId.keys())) {
       finishRequest(requestId);
     }
+  }
+
+  function rejectPendingRequests(error: Error): void {
     for (const [requestId, pending] of pendingRequests) {
       clearTimeout(pending.timeout);
       pending.reject(error);
@@ -649,6 +653,7 @@ export function createWorkerTerminalManager(
         reconnecting = (async () => {
           const recovered = await reconnect();
           if (!recovered) {
+            finishAllRequests();
             for (const terminalId of Array.from(recordsById.keys())) {
               handleTerminalExitEvent({
                 type: "terminalExit",
@@ -680,6 +685,8 @@ export function createWorkerTerminalManager(
           reconnecting = null;
         });
         void reconnecting.catch(() => {});
+      } else {
+        finishAllRequests();
       }
     });
   }
@@ -860,7 +867,7 @@ export function createWorkerTerminalManager(
     async createTerminal(
       options: WorkerCreateTerminalOptions & { workspaceId: string },
     ): Promise<TerminalSession> {
-      const terminalId = options.id ?? randomUUID();
+      const terminalId = options.id ?? createTerminalId();
       // Refused here, not only in the worker: a worker that outlived an older daemon overwrites.
       if (recordsById.has(terminalId) || pendingCreationsById.has(terminalId)) {
         throw new TerminalIdInUseError();

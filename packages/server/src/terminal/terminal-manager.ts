@@ -10,9 +10,10 @@ import {
   type TerminalActivityTransition,
   type TerminalSession,
 } from "./terminal.js";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
 import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { resolve, sep } from "node:path";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
@@ -229,7 +230,7 @@ export function createTerminalManager(
   // A token is held from the start of a creation until the terminal is removed, so this also
   // sees a creation still in flight.
   function resolveNewTerminalId(requestedId: string | undefined): string {
-    const terminalId = requestedId ?? randomUUID();
+    const terminalId = requestedId ?? createTerminalId();
     if (terminalActivityTokenById.has(terminalId)) {
       throw new TerminalIdInUseError();
     }

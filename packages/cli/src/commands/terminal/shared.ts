@@ -94,7 +94,11 @@ function resolveTerminalIdentifier(idOrName: string, terminals: TerminalLike[]):
     return exactMatch.id;
   }
 
-  const prefixMatches = terminals.filter((terminal) => terminal.id.toLowerCase().startsWith(query));
+  // A `trm_` id is also found by the start of its random part.
+  const prefixMatches = terminals.filter((terminal) => {
+    const id = terminal.id.toLowerCase();
+    return id.startsWith(query) || id.startsWith(`trm_${query}`);
+  });
   if (prefixMatches.length === 1 && prefixMatches[0]) {
     return prefixMatches[0].id;
   }
