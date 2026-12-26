@@ -29,7 +29,6 @@ export interface HistoryStartSlotProps {
   hasOlderHistory: boolean;
   canLoadEarlier: boolean;
   onLoadEarlier: () => void;
-  onRetry: () => void;
 }
 
 /**
@@ -41,7 +40,6 @@ export const HistoryStartSlot = memo(function HistoryStartSlot({
   hasOlderHistory,
   canLoadEarlier,
   onLoadEarlier,
-  onRetry,
 }: HistoryStartSlotProps) {
   const { t } = useTranslation();
   const isLoadingOperation = isHistoryStartLoadingOperation(paginationState);
@@ -53,16 +51,12 @@ export const HistoryStartSlot = memo(function HistoryStartSlot({
         <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
       </View>
     );
-  } else if (hasOlderHistory && paginationState.status === "failed") {
-    content = (
-      <Button variant="ghost" size="sm" disabled={!canLoadEarlier} onPress={onRetry}>
-        {t("paneFind.retry")}
-      </Button>
-    );
   } else if (hasOlderHistory) {
+    const label =
+      paginationState.status === "failed" ? t("paneFind.retry") : t("loadOlderHistory.action");
     content = (
       <Button variant="ghost" size="sm" disabled={!canLoadEarlier} onPress={onLoadEarlier}>
-        {t("loadOlderHistory.action")}
+        {label}
       </Button>
     );
   }

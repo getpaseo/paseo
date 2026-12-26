@@ -25,7 +25,6 @@ describe("HistoryStartSlot", () => {
         hasOlderHistory
         canLoadEarlier
         onLoadEarlier={onLoadEarlier}
-        onRetry={noop}
       />,
     );
 
@@ -34,38 +33,49 @@ describe("HistoryStartSlot", () => {
     expect(onLoadEarlier).toHaveBeenCalledOnce();
   });
 
-  it("disables Load earlier during the painted window before authoritative sync so there is no dead click", () => {
+  it("disables Load earlier and Retry during the painted window before authoritative sync", () => {
     const onLoadEarlier = vi.fn();
-    const { getByRole } = render(
+    const { getByRole, rerender } = render(
       <HistoryStartSlot
         paginationState={DORMANT_VISIBLE}
         hasOlderHistory
         canLoadEarlier={false}
         onLoadEarlier={onLoadEarlier}
-        onRetry={noop}
       />,
     );
 
-    const button = getByRole("button", { name: "Load earlier" });
-    expect(button.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(button);
+    const loadButton = getByRole("button", { name: "Load earlier" });
+    expect(loadButton.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(loadButton);
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+
+    rerender(
+      <HistoryStartSlot
+        paginationState={FAILED_VISIBLE}
+        hasOlderHistory
+        canLoadEarlier={false}
+        onLoadEarlier={onLoadEarlier}
+      />,
+    );
+    const retryButton = getByRole("button", { name: "Retry" });
+    expect(retryButton.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(retryButton);
     expect(onLoadEarlier).not.toHaveBeenCalled();
   });
 
-  it("renders Retry when older history loading failed and calls onRetry", () => {
-    const onRetry = vi.fn();
+  it("renders Retry when older history loading failed and invokes the same manual load callback", () => {
+    const onLoadEarlier = vi.fn();
     const { getByRole } = render(
       <HistoryStartSlot
         paginationState={FAILED_VISIBLE}
         hasOlderHistory
         canLoadEarlier
-        onLoadEarlier={noop}
-        onRetry={onRetry}
+        onLoadEarlier={onLoadEarlier}
       />,
     );
 
     fireEvent.click(getByRole("button", { name: "Retry" }));
-    expect(onRetry).toHaveBeenCalledOnce();
+    expect(onLoadEarlier).toHaveBeenCalledOnce();
   });
 
   it("renders the spinner while loading and stays empty when no older history exists", () => {
@@ -75,7 +85,6 @@ describe("HistoryStartSlot", () => {
         hasOlderHistory
         canLoadEarlier
         onLoadEarlier={noop}
-        onRetry={noop}
       />,
     );
     expect(getByTestId("load-older-history-spinner")).toBeTruthy();
@@ -87,7 +96,6 @@ describe("HistoryStartSlot", () => {
         hasOlderHistory={false}
         canLoadEarlier
         onLoadEarlier={noop}
-        onRetry={noop}
       />,
     );
     expect(queryByRole("button")).toBeNull();

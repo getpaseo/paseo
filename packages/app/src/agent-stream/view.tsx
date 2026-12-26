@@ -361,13 +361,13 @@ function useTurnCollapseControl(input: {
         if (unfoldedTurnHostIds.size > 0) setUnfoldedTurnHostIds(new Set());
         return;
       }
-      if (trackedLiveTurn?.hostId !== nextLiveTurn?.hostId) {
+      if (trackedLiveTurn?.segmentKey !== nextLiveTurn?.segmentKey) {
         if (
           trackedLiveTurn &&
-          !unfoldedTurnHostIds.has(trackedLiveTurn.hostId) &&
+          !unfoldedTurnHostIds.has(trackedLiveTurn.segmentKey) &&
           input.toolCallExpansion.hasOpenDisclosure(trackedLiveTurn.callIds)
         ) {
-          setUnfoldedTurnHostIds(new Set(unfoldedTurnHostIds).add(trackedLiveTurn.hostId));
+          setUnfoldedTurnHostIds(new Set(unfoldedTurnHostIds).add(trackedLiveTurn.segmentKey));
         }
         setTrackedLiveTurn(nextLiveTurn);
         return;
@@ -826,9 +826,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const { setTurnExpanded } = turnCollapse;
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
-      const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);
-      if (hostId && !expandedTurnHostIds.has(hostId)) {
-        setTurnExpanded(hostId, true);
+      const disclosureKey = presentation.turns.disclosureKeyByFoldedMessageId.get(messageId);
+      if (disclosureKey && !expandedTurnHostIds.has(disclosureKey)) {
+        setTurnExpanded(disclosureKey, true);
         return true;
       }
       return revealLoadedHistory(messageId);

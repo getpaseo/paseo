@@ -1,4 +1,4 @@
-import { replicaPayloadBytes } from "@/runtime/replica-cache/payload-bytes";
+import { utf8ByteLength } from "@/utils/utf8-byte-length";
 import type { StreamItem } from "@/types/stream";
 import type { HistoryStartSettleOutcome } from "./history-start-settle-scheduler";
 
@@ -6,6 +6,7 @@ export const HISTORY_START_THRESHOLD_PX = 96;
 export const AUTO_LOAD_OLDER_MAX_ITEMS = 400;
 export const AUTO_LOAD_OLDER_MAX_BYTES = 512 * 1024;
 export const MAX_AUTO_FILL_PAGES = 3;
+const ESTIMATE_MAX_DEPTH = 12;
 
 const itemByteEstimates = new WeakMap<StreamItem, number>();
 
@@ -13,14 +14,14 @@ function estimateValueBytes(value: unknown, depth: number): number {
   if (value === null || value === undefined) return 4;
   switch (typeof value) {
     case "string":
-      return replicaPayloadBytes(value);
+      return utf8ByteLength(value);
     case "number":
       return 8;
     case "boolean":
       return 4;
     case "object": {
       if (value instanceof Date) return 24;
-      if (depth >= 12) return 32;
+      if (depth >= ESTIMATE_MAX_DEPTH) return 32;
       if (Array.isArray(value)) {
         let bytes = 2;
         for (const entry of value) bytes += estimateValueBytes(entry, depth + 1) + 1;
@@ -28,7 +29,7 @@ function estimateValueBytes(value: unknown, depth: number): number {
       }
       let bytes = 2;
       for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-        bytes += replicaPayloadBytes(key) + estimateValueBytes(entry, depth + 1) + 2;
+        bytes += utf8ByteLength(key) + estimateValueBytes(entry, depth + 1) + 2;
       }
       return bytes;
     }
@@ -38,8 +39,8 @@ function estimateValueBytes(value: unknown, depth: number): number {
 }
 
 /**
- * Real UTF-8 byte estimate for a StreamItem across all fields (including `tool_call` `payload.data`,
- * `plugin` `data`, and `todo_list` `items`), memoized per immutable item object.
+ * Recursive byte estimate for a StreamItem across all fields (UTF-8 string lengths plus fixed
+ * primitive estimates and a depth-12 cutoff), memoized per immutable item object.
  */
 export function estimateStreamItemBytes(item: StreamItem): number {
   const cached = itemByteEstimates.get(item);
@@ -50,9 +51,9 @@ export function estimateStreamItemBytes(item: StreamItem): number {
 }
 
 /**
- * Returns false once loaded history has reached the bounded auto-load ceiling (row count or UTF-8
- * bytes across all item payloads), so an underfilled split oversized turn stops auto-loading and
- * hands control to the explicit "Load earlier" action.
+ * Returns false once loaded history has reached the bounded auto-load ceiling (row count or
+ * estimated bytes across item payloads), so an underfilled split oversized turn stops
+ * auto-loading and hands control to the explicit "Load earlier" action.
  */
 export function isLoadedHistoryWithinAutoLoadBudget(items: readonly StreamItem[]): boolean {
   if (items.length >= AUTO_LOAD_OLDER_MAX_ITEMS) {
@@ -66,6 +67,17 @@ export function isLoadedHistoryWithinAutoLoadBudget(items: readonly StreamItem[]
     }
   }
   return true;
+}
+
+/**
+ * Shared eligibility rule for manual older-history actions ("Load earlier" and "Retry") across
+ * web and native strategies, matching `loadManual()`'s readiness check so there is no dead click.
+ */
+export function canManuallyLoadOlderHistory(input: {
+  isAuthoritativeHistoryReady: boolean;
+  progressKey: string | null;
+}): boolean {
+  return input.isAuthoritativeHistoryReady && input.progressKey !== null;
 }
 
 export interface HistoryStartPaginationInput {
@@ -145,7 +157,9 @@ export function createHistoryStartPagination(input: {
   ) => {
     fill = options.isFill;
     manual = options.isManual;
-    if (options.isFill && !geometry.isLocalHistoryReveal) {
+    // Count every automatic remote request in one place when it actually starts; local reveals
+    // and explicit user clicks ("Load earlier" / "Retry") do not spend the auto-fill budget.
+    if (!options.isManual && !geometry.isLocalHistoryReveal) {
       autoFillPages += 1;
     }
     requestedKey = geometry.progressKey;
@@ -248,9 +262,6 @@ export function createHistoryStartPagination(input: {
       } else if (!canAutoContinue(geometry)) {
         publish("dormant", true);
       } else {
-        // A filled viewport whose prepended page folded into an existing turn can still leave
-        // the scroll offset at history start; count remote continuations toward the same cap.
-        if (!geometry.isUnderfilled && !geometry.isLocalHistoryReveal) autoFillPages += 1;
         publish("ready");
         update();
       }

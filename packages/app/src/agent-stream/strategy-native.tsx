@@ -55,6 +55,7 @@ import type {
 } from "./strategy";
 import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
 import {
+  canManuallyLoadOlderHistory,
   isHistoryStartVisible,
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
@@ -907,7 +908,10 @@ function NativeStreamViewport(
     );
   }, [pluginFooters, renderLiveAuxiliary]);
 
-  const canLoadEarlier = isAuthoritativeHistoryReady && olderHistoryProgressKey !== null;
+  const canLoadEarlier = canManuallyLoadOlderHistory({
+    isAuthoritativeHistoryReady,
+    progressKey: olderHistoryProgressKey,
+  });
   const historyStartContent = useMemo(
     () => (
       <HistoryStartSlot
@@ -915,7 +919,6 @@ function NativeStreamViewport(
         hasOlderHistory={hasOlderHistory}
         canLoadEarlier={canLoadEarlier}
         onLoadEarlier={loadEarlierHistoryStart}
-        onRetry={loadEarlierHistoryStart}
       />
     ),
     [historyStartPaginationState, hasOlderHistory, canLoadEarlier, loadEarlierHistoryStart],

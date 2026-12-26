@@ -26,7 +26,10 @@ import { createReadingAnchor } from "./reading-anchor";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
-import { type HistoryStartPaginationInput } from "./history-start-pagination";
+import {
+  canManuallyLoadOlderHistory,
+  type HistoryStartPaginationInput,
+} from "./history-start-pagination";
 import { HISTORY_START_SLOT_HEIGHT_PX, HistoryStartSlot } from "./history-start-slot";
 import { useHistoryStartPagination } from "./use-history-start-pagination";
 import {
@@ -55,13 +58,6 @@ const CONTENT_PADDING_BOTTOM_PX = 16;
 const UPWARD_INPUT_EVIDENCE_TIMEOUT_MS = 100;
 const VIRTUALIZER_SCROLL_MARGIN_PX = HISTORY_START_SLOT_HEIGHT_PX + CONTENT_PADDING_TOP_PX;
 const MAX_SYNC_LAYOUT_PASSES = 16;
-
-function canManuallyLoadEarlier(
-  isAuthoritativeHistoryReady: boolean,
-  olderHistoryProgressKey: string | null,
-): boolean {
-  return isAuthoritativeHistoryReady && olderHistoryProgressKey !== null;
-}
 
 const streamRowsHostStyle: CSSProperties = { position: "relative", width: "100%" };
 
@@ -1739,10 +1735,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const liveAuxiliary = useMemo(() => {
     return renderLiveAuxiliary();
   }, [renderLiveAuxiliary]);
-  const canLoadEarlier = canManuallyLoadEarlier(
+  const canLoadEarlier = canManuallyLoadOlderHistory({
     isAuthoritativeHistoryReady,
-    olderHistoryProgressKey,
-  );
+    progressKey: olderHistoryProgressKey,
+  });
   const historyStartSlot = useMemo(
     () => (
       <HistoryStartSlot
@@ -1750,7 +1746,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         hasOlderHistory={hasOlderHistory}
         canLoadEarlier={canLoadEarlier}
         onLoadEarlier={loadEarlierHistoryStart}
-        onRetry={loadEarlierHistoryStart}
       />
     ),
     [historyStartPaginationState, hasOlderHistory, canLoadEarlier, loadEarlierHistoryStart],

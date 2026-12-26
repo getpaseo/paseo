@@ -330,6 +330,34 @@ describe("AgentStreamView flat live turn", () => {
     expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
   });
 
+  it("keeps a running segment unfolded when steered in the same runtime turn with a tool open", async () => {
+    const agentId = "agent-flat-open-steer";
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    const call1 = shellTool("c1", "cat src/webhooks.ts", "WEBHOOK_RETRY_LIMIT=5");
+    const lead = assistantReply("a1", "Checking the webhook config first.");
+    const steer: StreamItem = {
+      ...userPrompt("u2", "Also check the retry limit"),
+      timestamp: new Date("2026-04-20T00:00:04.000Z"),
+    };
+    const call2 = shellTool("c2", "rg retry src", "retry=3");
+
+    mountStream(<AgentStreamView {...baseProps(agentId, [prompt, call1, lead], [], true)} />);
+    const toolButton = container.querySelector(
+      '[data-testid="tool-call-badge"] [role="button"]',
+    ) as HTMLElement;
+    expect(toolButton).not.toBeNull();
+    act(() => toolButton.click());
+    await nextAnimationFrames();
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+
+    // Steer with a second prompt sharing turn-1: segment 1 must stay unfolded with call1 open.
+    renderLive(baseProps(agentId, [prompt, call1, lead, steer, call2], [], true));
+    await nextAnimationFrames();
+    expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    expect(container.textContent).toContain("Also check the retry limit");
+  });
+
   it("leaves a turn as it ran when the reader had a tool group open at turn end", async () => {
     const agentId = "agent-flat-open-group";
     const prompt = userPrompt("u1", "Fix webhook timeout");

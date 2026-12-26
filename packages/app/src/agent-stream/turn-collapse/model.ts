@@ -17,7 +17,8 @@ import { summarizeToolCalls, type OverviewSummary } from "@/tool-calls/detail-le
 
 /** The turn still running, and the ids of the calls the reader could have opened inside it. */
 export interface LiveTurnInfo {
-  hostId: string;
+  /** Identifies this running visual segment even when steered prompts share a runtime turnId. */
+  segmentKey: string;
   callIds: readonly string[];
 }
 
@@ -25,13 +26,13 @@ export interface TurnCollapse {
   tail: StreamItem[];
   /** Rows of expanded turns, which render inside the turn's indent rail. */
   nestedItemIds: ReadonlySet<string>;
-  /** The host of the turn a folded message belongs to, for surfaces that must reveal it. */
-  hostIdByFoldedMessageId: ReadonlyMap<string, string>;
-  /** Mounted rows replaced by a closed turn's host, for preserving the reading position. */
-  hostIdByHiddenRowId: ReadonlyMap<string, string>;
+  /** Maps a folded message ID to its turn's disclosure key (for setTurnExpanded). */
+  disclosureKeyByFoldedMessageId: ReadonlyMap<string, string>;
+  /** Maps a hidden row's ID to the mounted row ID that replaced it (for scroll restoration). */
+  replacementRowIdByHiddenRowId: ReadonlyMap<string, string>;
   /**
-   * The summary rows by host. A mounted row renders again only when its item changes, so a fold
-   * keeps the previous row object for a turn whose work and open state are unchanged.
+   * The summary rows by disclosure key. A mounted row renders again only when its item changes,
+   * so a fold keeps the previous row object for a turn whose work and open state are unchanged.
    */
   summaryRowsByHostId: ReadonlyMap<string, TurnSummaryItem>;
   /** The latest turn while it is running. Its rows render flat and fold when it ends. */
@@ -135,12 +136,12 @@ function staysVisibleWhenCollapsed(item: StreamItem): boolean {
   return isTurnTrigger(item) || kind === "compaction" || kind === "provider_switch";
 }
 
-function canHostSummary(item: StreamItem): boolean {
-  return (
-    item.kind === "user_message" ||
-    item.kind === "tool_call" ||
-    (item.kind === "plugin" && isTurnTrigger(item))
-  );
+function resolveSummaryHost(item: StreamItem | undefined): StreamItem | undefined {
+  if (!item) return undefined;
+  return item.kind === "user_message" ||
+    ((item.kind === "tool_call" || item.kind === "plugin") && isTurnTrigger(item))
+    ? item
+    : undefined;
 }
 
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {
@@ -185,31 +186,46 @@ function resolveTurnKey(input: {
   return nextItem?.turnId === turnId ? `turn:${turnId}:${replyId}` : `turn:${turnId}`;
 }
 
+function resolveLiveSegmentKey(input: {
+  summaryHost: StreamItem | undefined;
+  turnId: string | undefined;
+  firstItemId: string | undefined;
+}): string | undefined {
+  const { summaryHost, turnId, firstItemId } = input;
+  // A prompt/trigger row uniquely identifies its visual segment even when a steered follow-up
+  // prompt shares the same runtime turnId. Promptless live runs fall back to `turn:<turnId>`
+  // so an open disclosure survives if older pages later prepend the prompt.
+  if (summaryHost) return summaryHost.id;
+  if (turnId !== undefined) return `turn:${turnId}`;
+  return firstItemId;
+}
+
 function isTurnUnfolded(
   unfoldedHostIds: ReadonlySet<string>,
   turnKey: string,
-  host: StreamItem | undefined,
-  firstItemId: string,
+  liveSegmentKey: string | undefined,
 ): boolean {
   return (
     unfoldedHostIds.has(turnKey) ||
-    (host !== undefined && unfoldedHostIds.has(host.id)) ||
-    unfoldedHostIds.has(firstItemId)
+    (liveSegmentKey !== undefined && unfoldedHostIds.has(liveSegmentKey))
   );
 }
 
 function resolveLiveTurnInfo(input: {
-  host: StreamItem | undefined;
+  summaryHost: StreamItem | undefined;
   runItems: readonly StreamItem[];
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"];
 }): LiveTurnInfo | null {
-  const { host, runItems, getGroupedCalls } = input;
+  const { summaryHost, runItems, getGroupedCalls } = input;
   const first = runItems[0];
-  const liveTurnId = host?.turnId ?? first?.turnId;
-  const liveHostId = liveTurnId ? `turn:${liveTurnId}` : (host?.id ?? first?.id);
-  if (!liveHostId) return null;
+  const segmentKey = resolveLiveSegmentKey({
+    summaryHost,
+    turnId: summaryHost?.turnId ?? first?.turnId,
+    firstItemId: first?.id,
+  });
+  if (!segmentKey) return null;
   return {
-    hostId: liveHostId,
+    segmentKey,
     callIds: collectCallIds(runItems, getGroupedCalls),
   };
 }
@@ -232,24 +248,24 @@ function recordFoldedRowMappings(input: {
   turnKey: string;
   expanded: boolean;
   replacementRowId: string;
-  hostIdByFoldedMessageId: Map<string, string>;
+  disclosureKeyByFoldedMessageId: Map<string, string>;
   nestedItemIds: Set<string>;
-  hostIdByHiddenRowId: Map<string, string>;
+  replacementRowIdByHiddenRowId: Map<string, string>;
 }): void {
   const {
     revealed,
     turnKey,
     expanded,
     replacementRowId,
-    hostIdByFoldedMessageId,
+    disclosureKeyByFoldedMessageId,
     nestedItemIds,
-    hostIdByHiddenRowId,
+    replacementRowIdByHiddenRowId,
   } = input;
   for (const item of revealed) {
     if (staysVisibleWhenCollapsed(item)) continue;
-    hostIdByFoldedMessageId.set(getStreamItemMessageId(item), turnKey);
+    disclosureKeyByFoldedMessageId.set(getStreamItemMessageId(item), turnKey);
     if (expanded) nestedItemIds.add(item.id);
-    else hostIdByHiddenRowId.set(item.id, replacementRowId);
+    else replacementRowIdByHiddenRowId.set(item.id, replacementRowId);
   }
 }
 
@@ -276,18 +292,17 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const output: StreamItem[] = [];
   const summaryRowsByHostId = new Map<string, TurnSummaryItem>();
   const nestedItemIds = new Set<string>();
-  const hostIdByFoldedMessageId = new Map<string, string>();
-  const hostIdByHiddenRowId = new Map<string, string>();
+  const disclosureKeyByFoldedMessageId = new Map<string, string>();
+  const replacementRowIdByHiddenRowId = new Map<string, string>();
   let liveTurn: LiveTurnInfo | null = null;
 
   let runStart = 0;
   const flushRun = (runEnd: number) => {
-    const host = tail[runStart - 1];
-    const summaryHost = host && canHostSummary(host) ? host : undefined;
+    const summaryHost = resolveSummaryHost(tail[runStart - 1]);
     const isClosed = runEnd < tail.length || !input.isLatestTurnOpen;
     if (!isClosed && (summaryHost || runEnd > runStart)) {
       liveTurn = resolveLiveTurnInfo({
-        host,
+        summaryHost,
         runItems: tail.slice(runStart, runEnd),
         getGroupedCalls: input.getGroupedCalls,
       });
@@ -298,16 +313,21 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       return;
     }
     const reply = tail[replyIndex]!;
-    const turnId = reply.turnId ?? host?.turnId ?? tail[runStart]?.turnId;
+    const turnId = reply.turnId ?? summaryHost?.turnId ?? tail[runStart]?.turnId;
     const turnKey = resolveTurnKey({
       turnId,
       replyId: getStreamItemMessageId(reply),
       nextItem: tail[runEnd],
     });
+    const liveSegmentKey = resolveLiveSegmentKey({
+      summaryHost,
+      turnId,
+      firstItemId: tail[runStart]?.id,
+    });
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
     if (
-      isTurnUnfolded(input.unfoldedHostIds, turnKey, host, tail[runStart]!.id) ||
+      isTurnUnfolded(input.unfoldedHostIds, turnKey, liveSegmentKey) ||
       !hasFoldableWork(tools, folded)
     ) {
       output.push(...tail.slice(runStart, runEnd));
@@ -319,7 +339,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       anchor: summaryHost ?? folded[0]!,
       turnId,
       expanded,
-      isPartial: !summaryHost && runStart === 0 && input.hasOlderHistory === true,
+      isPartial: Boolean(!summaryHost && runStart === 0 && input.hasOlderHistory),
       tools,
       previous: input.previousSummaryRowsByHostId.get(turnKey),
     });
@@ -330,9 +350,9 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       turnKey,
       expanded,
       replacementRowId: summaryHost?.id ?? summary.id,
-      hostIdByFoldedMessageId,
+      disclosureKeyByFoldedMessageId,
       nestedItemIds,
-      hostIdByHiddenRowId,
+      replacementRowIdByHiddenRowId,
     });
     output.push(
       summary,
@@ -351,8 +371,14 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     }
     if (!(index === 0 && isTurnTrigger(item)) && !isTurnBoundary(previous, item)) continue;
     flushRun(index);
-    output.push(item);
-    runStart = index + 1;
+    if (isTurnTrigger(item)) {
+      output.push(item);
+      runStart = index + 1;
+    } else {
+      // A turn boundary without a trigger (for example, a new turnId starting directly with a
+      // work row after a preceding turn's reply) begins a promptless run at `item`.
+      runStart = index;
+    }
   }
   flushRun(tail.length);
 
@@ -360,8 +386,8 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     return {
       tail,
       nestedItemIds: EMPTY_IDS,
-      hostIdByFoldedMessageId: EMPTY_HOSTS,
-      hostIdByHiddenRowId: EMPTY_HOSTS,
+      disclosureKeyByFoldedMessageId: EMPTY_HOSTS,
+      replacementRowIdByHiddenRowId: EMPTY_HOSTS,
       summaryRowsByHostId: EMPTY_ROWS,
       liveTurn,
     };
@@ -369,8 +395,8 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   return {
     tail: output,
     nestedItemIds,
-    hostIdByFoldedMessageId,
-    hostIdByHiddenRowId,
+    disclosureKeyByFoldedMessageId,
+    replacementRowIdByHiddenRowId,
     summaryRowsByHostId,
     liveTurn,
   };

@@ -123,10 +123,11 @@ agent messages each start a fallback turn. This deterministic fallback is shared
 and presentation; it cannot recover historical batching or steering. An underfilled viewport
 auto-loads older history until the viewport fills, history is exhausted, the leading folded
 turn is partial (cut across pages), or loaded history reaches the client auto-load budget
-(item count, real UTF-8 payload bytes across all fields, or consecutive remote auto-fill
-pages). When auto-loading stops on a cut turn, the viewport reveals and shows a Load earlier
-control above the first row. The control stays disabled while a painted cache is waiting for
-host sync so it cannot trigger a dead click. Further history is user-driven.
+(item count, recursive payload byte estimate using UTF-8 string lengths with a depth-12 cutoff,
+or consecutive remote auto-fill pages). When auto-loading stops on a cut turn, the viewport
+reveals and shows a Load earlier control above the first row. The control stays disabled while
+a painted cache is waiting for host sync so it cannot trigger a dead click. Further history is
+user-driven.
 
 In Collapse turns, every finished turn that has a reply and work folds behind a summary row
 whether or not its prompt is loaded, keyed by `turn:<turnId>` (or the reply ID when `turnId`
