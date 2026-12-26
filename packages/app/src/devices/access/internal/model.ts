@@ -4,7 +4,10 @@ import type {
   AccessInvitationSummary,
   AccessPolicy,
 } from "@getpaseo/protocol/access";
-import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
+import type {
+  DaemonSessionSummary,
+  DaemonSessionTransport,
+} from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
 import { partitionSessions, sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
@@ -84,6 +87,8 @@ export interface DeviceView {
   lastUsedAt: string;
   isThisDevice: boolean;
   presence: DevicePresence;
+  /** How it is connected, or was until it dropped a moment ago. Empty when the host does not say. */
+  routes: DaemonSessionTransport[];
   /** Null when this device is not offered to be signed out. */
   signOut: SignOutEffects | null;
 }
@@ -353,15 +358,17 @@ function buildDeviceView(
       ? keyMatches || sessions?.some((session) => session.isCurrentSession) === true
       : credential.id === currentCredentialId;
   // A session kept with no sockets is a device that dropped and has not come back yet.
-  const isConnected = sessions?.some((session) => session.socketCount > 0) || isThisDevice;
+  const connected = sessions?.filter((session) => session.socketCount > 0) ?? [];
+  const latest = connected.length > 0 ? connected : (sessions ?? []);
   let presence: DevicePresence = "unknown";
-  if (isConnected) presence = "online";
+  if (connected.length > 0 || isThisDevice) presence = "online";
   else if (sessions !== null) presence = "offline";
   const device = {
     credentialId: credential.id,
     label: credential.label,
     lastUsedAt: credential.lastUsedAt,
     presence,
+    routes: latest.map((session) => session.transport),
   };
   // Signing out the device in use locks the user out, and so does signing it out before this
   // device knows which one it is.

@@ -374,8 +374,9 @@ test("signing out does not offer a way back on a host that refuses the device fo
   const daemon = await startIsolatedHostDaemon("pair-device-browser-sign-out-older-host", {
     mutableRelay: { enabled: true },
   });
-  const phone = await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" });
+  let phone: Awaited<ReturnType<typeof connectInvitedDevice>> | null = null;
   try {
+    phone = await connectInvitedDevice(daemon, { account: "Alex", device: "Alex's phone" });
     await stripServerFeature(page, {
       port: String(daemon.port),
       feature: "independentHostPassword",
@@ -396,7 +397,7 @@ test("signing out does not offer a way back on a host that refuses the device fo
       "All of their devices disconnect and lose their access.",
     );
   } finally {
-    await phone.close();
+    await phone?.close();
     await daemon.close();
   }
 });

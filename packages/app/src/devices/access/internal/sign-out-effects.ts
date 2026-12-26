@@ -6,21 +6,24 @@ import {
   signInRulesOf,
   type SignInStatus,
 } from "@getpaseo/protocol/sign-in-status";
-import { sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
+import type { LiveClients } from "@/devices/live-clients";
 import type { DeviceView } from "./model";
 
-type SignedOutDevice = Pick<DeviceView, "credentialId" | "label" | "lastUsedAt" | "presence">;
+type SignedOutDevice = Pick<
+  DeviceView,
+  "credentialId" | "label" | "lastUsedAt" | "presence" | "routes"
+>;
 
 /** What the app knows about a host that decides what a signed-out device can do on it. */
 export interface SignOutHost {
   policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">;
   passwordConfigured: boolean;
   independentHostPassword: boolean;
-  connections: LiveClients;
+  connections: Pick<LiveClients, "status">;
 }
 
 /** A device that needs an invite to come back. */
-export interface LockedOutDevice extends SignedOutDevice {
+export interface LockedOutDevice extends Omit<SignedOutDevice, "routes"> {
   /** How it is connected, or was until a moment ago. Null when the host holds no connection. */
   transport: DaemonSessionTransport | null;
 }
@@ -65,22 +68,13 @@ export function describeSignOut(
     };
   }
   const lockedOut = devices.flatMap<LockedOutDevice>((device) => {
-    const routes = routesOf(device.credentialId, connections);
+    const { credentialId, label, lastUsedAt, presence, routes } = device;
     const isLockedOut =
       routes.length > 0 ? !routes.some((route) => letsIn(route, open)) : !open.direct;
     if (!isLockedOut) return [];
-    const { credentialId, label, lastUsedAt, presence } = device;
     return [{ credentialId, label, lastUsedAt, presence, transport: routes[0] ?? null }];
   });
   return { kind: "may_return", signInAfter, connectionsStatus: "ready", lockedOut };
-}
-
-/** The routes a device is on, or was on when it dropped a moment ago. */
-function routesOf(credentialId: string, connections: LiveClients): DaemonSessionTransport[] {
-  if (connections.status !== "ready") return [];
-  const sessions = sessionsSignedInAs(connections.sessions, credentialId);
-  const connected = sessions.filter((session) => session.socketCount > 0);
-  return (connected.length > 0 ? connected : sessions).map((session) => session.transport);
 }
 
 /** Whether a device that brings nothing gets in this way. The host machine itself always does. */
