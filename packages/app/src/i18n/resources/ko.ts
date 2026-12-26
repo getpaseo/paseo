@@ -3924,6 +3924,7 @@ export const ko: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "에이전트 프로필",
+        backToProfiles: "에이전트 프로필로 돌아가기",
         sectionDescription:
           "빠르게 선택할 수 있고 에이전트가 작업을 위임할 때도 사용할 수 있는 에이전트 설정을 저장합니다",
         unavailable: "에이전트 프로필을 관리하려면 이 호스트에 연결하세요",

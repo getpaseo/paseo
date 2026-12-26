@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MutableRefObject,
-  type ReactElement,
-} from "react";
+import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import Plus from "lucide-react-native/icons/plus";
@@ -21,14 +13,11 @@ import { Button } from "@/components/ui/button";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useSettingsLeave, useSettingsUnsavedChanges } from "@/components/settings/unsaved-changes";
-import { useKeyedState } from "@/hooks/use-keyed-state";
+import { useLeaveAfterOwnAction } from "@/components/settings/unsaved-changes";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE } from "@/styles/theme";
-import { WindowChromeRegion } from "@/utils/desktop-window";
-import type { AgentProfileValue } from "../internal/profile-form-model";
 import { buildAgentProfileTags } from "../internal/profile-summary";
 import {
   useAgentProfileActions,
@@ -36,36 +25,21 @@ import {
 } from "../internal/use-agent-profile-actions";
 import { useAgentProfiles } from "../internal/use-agent-profiles";
 import {
-  useAgentProfileFormSession,
-  type AgentProfileFormSession,
-} from "../internal/use-profile-form-model";
-import { AGENT_PROFILE_DRAWER_WIDTH, AgentProfileDrawer } from "./agent-profile-drawer";
-import { AgentProfileEditModal } from "./agent-profile-edit-modal";
-import {
   AgentProfileRow,
   ROSTER_COL_PROFILE_WIDTH,
   ROSTER_COL_RUNTIME_WIDTH,
   ROSTER_TRAILING_WIDTH,
 } from "./agent-profile-row";
+import { AgentProfilesNotice, unavailableMessageKey } from "./agent-profiles-notice";
 
 const ThemedPlus = withUnistyles(Plus);
 const addButtonIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={foregroundIconColorMapping} />;
 
-/** Minimum pane width to host the right inspector drawer (as an overlay below docked threshold). */
-const DRAWER_OVERLAY_MIN_PANE_WIDTH = 940;
-/** Minimum pane width to dock the 440px drawer side-by-side without squeezing the 3-column table. */
-const DRAWER_DOCKED_MIN_PANE_WIDTH = 1320;
 /** Minimum roster width to keep the 3-column table readable; below this rows stack cleanly. */
 const WIDE_ROSTER_MIN_WIDTH = 720;
 
-type EditTarget = { mode: "create" } | { mode: "edit"; profileId: string };
-
 function profileKey(profile: AgentProfile): string {
   return profile.id;
-}
-
-function editTargetKey(target: EditTarget): string {
-  return target.mode === "edit" ? `edit:${target.profileId}` : "create";
 }
 
 function matchesProfileQuery(
@@ -121,7 +95,6 @@ function RosterCardContent({
   isFiltering,
   searchQuery,
   useCompactRows,
-  selectedProfileId,
   entries,
   renderDraggableItem,
   onDragEnd,
@@ -140,7 +113,6 @@ function RosterCardContent({
   isFiltering: boolean;
   searchQuery: string;
   useCompactRows: boolean;
-  selectedProfileId: string | null;
   entries: readonly ProviderSnapshotEntry[] | undefined;
   renderDraggableItem: (info: DraggableRenderItemInfo<AgentProfile>) => ReactElement;
   onDragEnd: (next: AgentProfile[]) => void;
@@ -199,7 +171,6 @@ function RosterCardContent({
               entries={entries}
               isFirst={index === 0}
               isLast={index === filteredProfiles.length - 1}
-              selected={selectedProfileId === profile.id}
               compactLayout={useCompactRows}
               reorderable={false}
               onEdit={onEditOpen}
@@ -231,39 +202,18 @@ function RosterCardContent({
   );
 }
 
-interface DiscardApprovalTicket {
-  token: number;
-  revision: number;
-}
-
 function useAgentProfileRosterActions({
   serverId,
   profiles,
-  confirmReplaceDraft,
-  editTarget,
-  applyDelayedEditTarget,
-  closeIfEditingProfile,
+  onOpenProfile,
 }: {
   serverId: string;
   profiles: AgentProfile[] | null | undefined;
-  confirmReplaceDraft: (action: (ticket: DiscardApprovalTicket) => void) => void;
-  editTarget: EditTarget | null;
-  applyDelayedEditTarget: (
-    expectedToken: number,
-    next: EditTarget | null,
-    options?: { approvedRevision?: number },
-  ) => void;
-  closeIfEditingProfile: (profileId: string) => void;
+  onOpenProfile: (profileId: string) => void;
 }) {
   const actions = useAgentProfileActions(serverId);
   const reportError = useReportAgentProfileWriteError();
-
-  const handleSave = useCallback(
-    async (value: AgentProfileValue) => {
-      await actions.save(editTarget?.mode === "edit" ? editTarget.profileId : null, value);
-    },
-    [actions, editTarget],
-  );
+  const leaveAfterOwnAction = useLeaveAfterOwnAction();
 
   // A write started from the list has no editor to show why it failed.
   const writeFromList = useCallback(
@@ -299,39 +249,15 @@ function useAgentProfileRosterActions({
     [actions, writeFromList],
   );
 
-  const duplicateThenOpen = useCallback(
-    (duplicate: AgentProfileFormSession["duplicate"]) => {
-      const copy = async (ticket: DiscardApprovalTicket) => {
-        const copyId = await duplicate();
-        if (copyId !== null) {
-          // Only open the copy if no newer editor session or draft edit happened since confirmation.
-          applyDelayedEditTarget(
-            ticket.token,
-            { mode: "edit", profileId: copyId },
-            { approvedRevision: ticket.revision },
-          );
-        }
-      };
-      confirmReplaceDraft((ticket) => void copy(ticket));
-    },
-    [applyDelayedEditTarget, confirmReplaceDraft],
-  );
-
   const handleDuplicate = useCallback(
-    (id: string) => duplicateThenOpen(() => writeFromList(() => actions.duplicate(id))),
-    [actions, duplicateThenOpen, writeFromList],
-  );
-
-  const removeThenClose = useCallback(
-    (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => {
-      const run = async () => {
-        if ((await actions.confirmRemove(profile)) && (await remove())) {
-          closeIfEditingProfile(profile.id);
-        }
+    (id: string) => {
+      const duplicate = async () => {
+        const copyId = await writeFromList(() => actions.duplicate(id));
+        if (copyId !== null) leaveAfterOwnAction(() => onOpenProfile(copyId));
       };
-      void run();
+      void duplicate();
     },
-    [actions, closeIfEditingProfile],
+    [actions, leaveAfterOwnAction, onOpenProfile, writeFromList],
   );
 
   const handleRemove = useCallback(
@@ -340,48 +266,24 @@ function useAgentProfileRosterActions({
       if (!profile) {
         return;
       }
-      removeThenClose(profile, async () => {
-        const removed = await writeFromList(async () => {
-          await actions.remove(id);
-          return true;
-        });
-        return removed ?? false;
-      });
+      const remove = async () => {
+        if (await actions.confirmRemove(profile)) {
+          await writeFromList(() => actions.remove(id));
+        }
+      };
+      void remove();
     },
-    [actions, profiles, removeThenClose, writeFromList],
+    [actions, profiles, writeFromList],
   );
 
   return {
-    handleSave,
     handleDragEnd,
     handleMoveUp,
     handleMoveDown,
     handleMoveToTop,
     handleDuplicate,
     handleRemove,
-    duplicateThenOpen,
-    removeThenClose,
   };
-}
-
-function resolveRosterLayout({
-  isCompact,
-  paneWidth,
-  hasTarget,
-}: {
-  isCompact: boolean;
-  paneWidth: number;
-  hasTarget: boolean;
-}) {
-  const canUseDrawer = !isCompact && paneWidth >= DRAWER_OVERLAY_MIN_PANE_WIDTH;
-  const dockDrawer = canUseDrawer && paneWidth >= DRAWER_DOCKED_MIN_PANE_WIDTH;
-  const drawerOpen = canUseDrawer && hasTarget;
-  // Overlay drawers sit above the right edge so clicking a row never reflows or crushes the table.
-  const availableRosterWidth =
-    drawerOpen && dockDrawer ? Math.max(0, paneWidth - AGENT_PROFILE_DRAWER_WIDTH) : paneWidth;
-  const useCompactRows =
-    isCompact || (availableRosterWidth > 0 && availableRosterWidth < WIDE_ROSTER_MIN_WIDTH);
-  return { canUseDrawer, dockDrawer, drawerOpen, useCompactRows };
 }
 
 function RosterBody({
@@ -402,15 +304,10 @@ function RosterBody({
   const { t } = useTranslation();
   if (!isAvailable) {
     return (
-      <View style={settingsStyles.card} testID="agent-profiles-unavailable">
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyText}>
-            {isConnected
-              ? t("settings.host.agentProfiles.unsupported")
-              : t("settings.host.agentProfiles.unavailable")}
-          </Text>
-        </View>
-      </View>
+      <AgentProfilesNotice
+        message={t(unavailableMessageKey(isConnected))}
+        testID="agent-profiles-unavailable"
+      />
     );
   }
   return (
@@ -434,291 +331,44 @@ function RosterBody({
   );
 }
 
-interface ActiveProfileFormHandle {
-  sessionToken: number;
-  isDirty: () => boolean;
-  draftRevision: () => number;
-}
-
 /**
- * Owns the active form session above drawer/modal framing so resizing across breakpoints
- * never remounts the form or discards unsaved edits.
- */
-function AgentProfileEditorHost({
-  serverId,
-  sessionToken,
-  mode,
-  profile,
-  canUseDrawer,
-  dockDrawer,
-  canStepPrev,
-  canStepNext,
-  activeFormRef,
-  onStepPrev,
-  onStepNext,
-  onClose,
-  onSaved,
-  onSave,
-  onDuplicate,
-  onRemove,
-}: {
-  serverId: string;
-  sessionToken: number;
-  mode: "create" | "edit";
-  profile?: AgentProfile;
-  canUseDrawer: boolean;
-  dockDrawer: boolean;
-  canStepPrev: boolean;
-  canStepNext: boolean;
-  activeFormRef: MutableRefObject<ActiveProfileFormHandle | null>;
-  onStepPrev: () => void;
-  onStepNext: () => void;
-  onClose: () => void;
-  onSaved: (savedToken: number) => void;
-  onSave: (value: AgentProfileValue) => Promise<void>;
-  onDuplicate: (duplicate: AgentProfileFormSession["duplicate"]) => void;
-  onRemove: (profile: AgentProfile, remove: AgentProfileFormSession["remove"]) => void;
-}): ReactElement {
-  const { t } = useTranslation();
-  const handleSaved = useCallback(() => onSaved(sessionToken), [onSaved, sessionToken]);
-  const session = useAgentProfileFormSession({
-    serverId,
-    mode,
-    profile,
-    onSave,
-    onSaved: handleSaved,
-  });
-
-  useEffect(() => {
-    const handle: ActiveProfileFormHandle = {
-      sessionToken,
-      isDirty: () => session.model.getState().isDirty,
-      draftRevision: () => session.model.getState().draftRevision,
-    };
-    activeFormRef.current = handle;
-    return () => {
-      if (activeFormRef.current === handle) {
-        activeFormRef.current = null;
-      }
-    };
-  }, [activeFormRef, session.model, sessionToken]);
-
-  useSettingsUnsavedChanges({
-    isDirty: session.isDirty,
-    title: t("settings.host.agentProfiles.discardTitle"),
-    message: t("settings.host.agentProfiles.discardMessage"),
-    confirmLabel: t("settings.host.agentProfiles.discardConfirm"),
-  });
-
-  if (canUseDrawer) {
-    return (
-      <AgentProfileDrawer
-        serverId={serverId}
-        mode={mode}
-        profile={profile}
-        session={session}
-        overlay={!dockDrawer}
-        canStepPrev={canStepPrev}
-        canStepNext={canStepNext}
-        onStepPrev={onStepPrev}
-        onStepNext={onStepNext}
-        onClose={onClose}
-        onSave={onSave}
-        onDuplicate={onDuplicate}
-        onRemove={onRemove}
-      />
-    );
-  }
-
-  return (
-    <AgentProfileEditModal
-      serverId={serverId}
-      visible
-      mode={mode}
-      profile={profile}
-      session={session}
-      onClose={onClose}
-      onSave={onSave}
-      onRemove={onRemove}
-    />
-  );
-}
-
-/**
- * Dedicated Host → Agent profiles page: wide 3-column roster paired with a right
- * inspector drawer on desktop (overlay on medium panes, docked side-by-side on wide panes)
- * and the Compact Progressive Sheet on narrow/mobile screens.
+ * Dedicated Host → Agent profiles page: the roster, three columns where there is room and stacked
+ * rows where there is not. A profile opens on its own page.
  */
 export function AgentProfilesPage({
   serverId,
   onBack,
+  onOpenProfile,
 }: {
   serverId: string;
   onBack?: () => void;
+  /** `null` opens the page for a new profile. */
+  onOpenProfile: (profileId: string | null) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { profiles, isSupported } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
-  const [editorState, setEditorState] = useState<{ target: EditTarget | null; token: number }>({
-    target: null,
-    token: 0,
-  });
-  const editTarget = editorState.target;
-  const editorTokenRef = useRef(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [paneWidth, setPaneWidth] = useState(0);
-  const activeFormRef = useRef<ActiveProfileFormHandle | null>(null);
-  const { confirmAction } = useSettingsLeave();
-
-  const getActiveForm = useCallback((): ActiveProfileFormHandle | null => {
-    const form = activeFormRef.current;
-    if (!form || form.sessionToken !== editorTokenRef.current) {
-      return null;
-    }
-    return form;
-  }, []);
-
-  const commitEditTarget = useCallback((next: EditTarget | null) => {
-    const nextToken = editorTokenRef.current + 1;
-    editorTokenRef.current = nextToken;
-    setEditorState({ target: next, token: nextToken });
-  }, []);
-
-  const applyDelayedEditTarget = useCallback(
-    (
-      expectedToken: number,
-      next: EditTarget | null,
-      options?: { approvedRevision?: number },
-    ): boolean => {
-      if (editorTokenRef.current !== expectedToken) {
-        return false;
-      }
-      if (options?.approvedRevision !== undefined) {
-        const form = getActiveForm();
-        if (form?.isDirty() && form.draftRevision() !== options.approvedRevision) {
-          return false;
-        }
-      }
-      commitEditTarget(next);
-      return true;
-    },
-    [commitEditTarget, getActiveForm],
-  );
-
-  const closeIfEditingProfile = useCallback((profileId: string) => {
-    setEditorState((current) => {
-      if (current.target?.mode !== "edit" || current.target.profileId !== profileId) {
-        return current;
-      }
-      const nextToken = editorTokenRef.current + 1;
-      editorTokenRef.current = nextToken;
-      return { target: null, token: nextToken };
-    });
-  }, []);
 
   const handlePaneLayout = useCallback((event: LayoutChangeEvent) => {
     setPaneWidth(event.nativeEvent.layout.width);
   }, []);
 
-  const { canUseDrawer, dockDrawer, drawerOpen, useCompactRows } = resolveRosterLayout({
-    isCompact,
-    paneWidth,
-    hasTarget: editTarget !== null,
-  });
+  const useCompactRows = isCompact || (paneWidth > 0 && paneWidth < WIDE_ROSTER_MIN_WIDTH);
 
-  const activeProfile = useMemo(() => {
-    if (editTarget?.mode !== "edit" || !profiles) {
-      return undefined;
-    }
-    return profiles.find((entry) => entry.id === editTarget.profileId);
-  }, [editTarget, profiles]);
-
-  const activeIndex = useMemo(() => {
-    if (!activeProfile || !profiles) {
-      return -1;
-    }
-    return profiles.findIndex((entry) => entry.id === activeProfile.id);
-  }, [activeProfile, profiles]);
-
-  /**
-   * Runs `action` once the draft may be replaced, unless the editor or its draft moved on while the
-   * question was open. The draft stays until `action` replaces it.
-   */
-  const confirmReplaceDraft = useCallback(
-    (action: (ticket: DiscardApprovalTicket) => void) => {
-      const token = editorTokenRef.current;
-      const revision = getActiveForm()?.draftRevision() ?? 0;
-      confirmAction(() => {
-        const isUnchanged =
-          editorTokenRef.current === token && (getActiveForm()?.draftRevision() ?? 0) === revision;
-        if (isUnchanged) action({ token, revision });
-      });
-    },
-    [confirmAction, getActiveForm],
-  );
-
-  const transitionTarget = useCallback(
-    (next: EditTarget | null) => confirmReplaceDraft(() => commitEditTarget(next)),
-    [commitEditTarget, confirmReplaceDraft],
-  );
-
-  const handleAddOpen = useCallback(() => transitionTarget({ mode: "create" }), [transitionTarget]);
-  const handleEditClose = useCallback(() => transitionTarget(null), [transitionTarget]);
-  const handleSavedClose = useCallback(
-    (savedToken: number) => applyDelayedEditTarget(savedToken, null),
-    [applyDelayedEditTarget],
-  );
-
-  const handleEditOpen = useCallback(
-    (id: string) => {
-      if (editTarget?.mode === "edit" && editTarget.profileId === id) {
-        return;
-      }
-      transitionTarget({ mode: "edit", profileId: id });
-    },
-    [editTarget, transitionTarget],
-  );
-
-  const handleStepPrev = useCallback(() => {
-    if (!profiles || activeIndex <= 0) {
-      return;
-    }
-    const prev = profiles[activeIndex - 1];
-    if (prev) {
-      transitionTarget({ mode: "edit", profileId: prev.id });
-    }
-  }, [activeIndex, profiles, transitionTarget]);
-
-  const handleStepNext = useCallback(() => {
-    if (!profiles || activeIndex < 0 || activeIndex >= profiles.length - 1) {
-      return;
-    }
-    const next = profiles[activeIndex + 1];
-    if (next) {
-      transitionTarget({ mode: "edit", profileId: next.id });
-    }
-  }, [activeIndex, profiles, transitionTarget]);
+  const handleAddOpen = useCallback(() => onOpenProfile(null), [onOpenProfile]);
 
   const {
-    handleSave,
     handleDragEnd,
     handleMoveUp,
     handleMoveDown,
     handleMoveToTop,
     handleDuplicate,
     handleRemove,
-    duplicateThenOpen,
-    removeThenClose,
-  } = useAgentProfileRosterActions({
-    serverId,
-    profiles,
-    confirmReplaceDraft,
-    editTarget,
-    applyDelayedEditTarget,
-    closeIfEditingProfile,
-  });
+  } = useAgentProfileRosterActions({ serverId, profiles, onOpenProfile });
 
   const formatFeatureCount = useCallback(
     (count: number) =>
@@ -745,7 +395,6 @@ export function AgentProfilesPage({
   }, [entries, formatFeatureCount, normalizedQuery, profiles, systemPromptLabel]);
 
   const totalCount = profiles?.length ?? 0;
-  const selectedProfileId = activeProfile?.id ?? null;
 
   const renderDraggableItem = useCallback(
     ({ item, index, isActive }: DraggableRenderItemInfo<AgentProfile>) => (
@@ -755,11 +404,10 @@ export function AgentProfilesPage({
         entries={entries}
         isFirst={index === 0}
         isLast={index === filteredProfiles.length - 1}
-        selected={selectedProfileId === item.id}
         dragging={isActive}
         compactLayout={useCompactRows}
         reorderable
-        onEdit={handleEditOpen}
+        onEdit={onOpenProfile}
         onDuplicate={handleDuplicate}
         onRemove={handleRemove}
         onMoveUp={handleMoveUp}
@@ -771,12 +419,11 @@ export function AgentProfilesPage({
       entries,
       filteredProfiles.length,
       handleDuplicate,
-      handleEditOpen,
       handleMoveDown,
       handleMoveToTop,
       handleMoveUp,
       handleRemove,
-      selectedProfileId,
+      onOpenProfile,
       serverId,
       useCompactRows,
     ],
@@ -802,99 +449,52 @@ export function AgentProfilesPage({
     );
   }, [handleAddOpen, isAvailable, profiles, t]);
 
-  // The editor keeps the profile it opened on, so one removed elsewhere leaves the draft on screen.
-  const [openedProfile, setOpenedProfile] = useKeyedState<AgentProfile | undefined>(
-    String(editorState.token),
-    undefined,
-  );
-  if (!openedProfile && activeProfile) {
-    setOpenedProfile(activeProfile);
-  }
-  const editorProfile = openedProfile ?? activeProfile;
-  const editorTarget =
-    editTarget && (editTarget.mode === "create" || editorProfile) ? editTarget : null;
-  const canStepNext = activeIndex >= 0 && activeIndex < totalCount - 1;
-
   return (
-    <View style={styles.splitContainer} onLayout={handlePaneLayout} testID="agent-profiles-page">
-      <WindowChromeRegion corners={drawerOpen ? "none" : "top-right"}>
-        <View style={styles.rosterPane}>
-          <PageLayout
-            title={t("settings.host.agentProfiles.sectionTitle")}
-            description={t("settings.host.agentProfiles.sectionDescription")}
-            onBack={onBack}
-            actions={headerActions}
-            width="wide"
-            titleTestID="settings-detail-header-title"
-            descriptionTestID="agent-profiles-description"
-            testID="settings-detail-scroll-body"
-          >
-            <RosterBody
-              isAvailable={isAvailable}
-              isConnected={isConnected}
-              totalCount={totalCount}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-            >
-              <RosterCardContent
-                serverId={serverId}
-                profilesLoaded={Boolean(profiles)}
-                totalCount={totalCount}
-                filteredProfiles={filteredProfiles}
-                isFiltering={isFiltering}
-                searchQuery={searchQuery}
-                useCompactRows={useCompactRows}
-                selectedProfileId={selectedProfileId}
-                entries={entries}
-                renderDraggableItem={renderDraggableItem}
-                onDragEnd={handleDragEnd}
-                onAddOpen={handleAddOpen}
-                onEditOpen={handleEditOpen}
-                onDuplicate={handleDuplicate}
-                onRemove={handleRemove}
-                onMoveUp={handleMoveUp}
-                onMoveDown={handleMoveDown}
-                onMoveToTop={handleMoveToTop}
-              />
-            </RosterBody>
-          </PageLayout>
-        </View>
-      </WindowChromeRegion>
-
-      {editorTarget ? (
-        <AgentProfileEditorHost
-          key={`${editTargetKey(editorTarget)}:${editorState.token}`}
-          sessionToken={editorState.token}
-          serverId={serverId}
-          mode={editorTarget.mode}
-          profile={editorProfile}
-          canUseDrawer={canUseDrawer}
-          dockDrawer={dockDrawer}
-          canStepPrev={activeIndex > 0}
-          canStepNext={canStepNext}
-          activeFormRef={activeFormRef}
-          onStepPrev={handleStepPrev}
-          onStepNext={handleStepNext}
-          onClose={handleEditClose}
-          onSaved={handleSavedClose}
-          onSave={handleSave}
-          onDuplicate={duplicateThenOpen}
-          onRemove={removeThenClose}
-        />
-      ) : null}
+    <View style={styles.pane} onLayout={handlePaneLayout} testID="agent-profiles-page">
+      <PageLayout
+        title={t("settings.host.agentProfiles.sectionTitle")}
+        description={t("settings.host.agentProfiles.sectionDescription")}
+        onBack={onBack}
+        actions={headerActions}
+        width="wide"
+        titleTestID="settings-detail-header-title"
+        descriptionTestID="agent-profiles-description"
+        testID="settings-detail-scroll-body"
+      >
+        <RosterBody
+          isAvailable={isAvailable}
+          isConnected={isConnected}
+          totalCount={totalCount}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+        >
+          <RosterCardContent
+            serverId={serverId}
+            profilesLoaded={Boolean(profiles)}
+            totalCount={totalCount}
+            filteredProfiles={filteredProfiles}
+            isFiltering={isFiltering}
+            searchQuery={searchQuery}
+            useCompactRows={useCompactRows}
+            entries={entries}
+            renderDraggableItem={renderDraggableItem}
+            onDragEnd={handleDragEnd}
+            onAddOpen={handleAddOpen}
+            onEditOpen={onOpenProfile}
+            onDuplicate={handleDuplicate}
+            onRemove={handleRemove}
+            onMoveUp={handleMoveUp}
+            onMoveDown={handleMoveDown}
+            onMoveToTop={handleMoveToTop}
+          />
+        </RosterBody>
+      </PageLayout>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  splitContainer: {
-    position: "relative",
-    flex: 1,
-    minWidth: 0,
-    minHeight: 0,
-    flexDirection: "row",
-  },
-  rosterPane: {
+  pane: {
     flex: 1,
     minWidth: 0,
     minHeight: 0,

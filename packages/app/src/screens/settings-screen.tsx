@@ -118,6 +118,7 @@ import {
   type SupportedLocale,
 } from "@/i18n/locales";
 import { retryLanguage } from "@/i18n/provider";
+import { AgentProfilePage } from "@/agent-profiles";
 import { PairDeviceHeaderAction } from "@/devices";
 import {
   HostDevicesPage,
@@ -167,6 +168,7 @@ import {
 } from "@/navigation/settings-presentation";
 import {
   leaveRemovedHostSettings,
+  openAgentProfileSettings,
   openProjectSettings,
   openProviderSettings,
   returnFromSettings,
@@ -262,6 +264,7 @@ function hostSectionOf(view: SettingsView): HostSectionSlug | null {
   if (view.kind === "host") return view.section;
   if (view.kind === "project") return "projects";
   if (view.kind === "provider") return "providers";
+  if (view.kind === "agentProfile") return "agent-profiles";
   return null;
 }
 
@@ -272,7 +275,7 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       // A list with item pages; SettingsScreen builds it with its open item.
       return null;
     case "agent-profiles":
-      // Rendered directly in SettingsScreen so AgentProfilesPage owns its wide PageLayout + drawer split.
+      // Rendered directly in SettingsScreen so AgentProfilesPage owns its wide PageLayout.
       return null;
     case "tools":
       return <HostToolsPage serverId={view.serverId} />;
@@ -1355,6 +1358,7 @@ function SettingsDetailPane({
   onBack,
   content,
   listAndItem,
+  onOpenAgentProfile,
 }: {
   view: SettingsView;
   isCompactLayout: boolean;
@@ -1364,9 +1368,11 @@ function SettingsDetailPane({
   content: React.ReactNode;
   /** A section with item pages lays itself out; `content` covers every other page. */
   listAndItem: React.ReactNode;
+  onOpenAgentProfile: (profileId: string | null) => void;
 }) {
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
-  const pageTitle = !isCompactLayout && view.kind === "clientHost" ? undefined : detailTitle;
+  const namesItsParent = view.kind === "clientHost" || view.kind === "agentProfile";
+  const pageTitle = !isCompactLayout && namesItsParent ? undefined : detailTitle;
 
   let page: React.ReactNode;
   if (isStandaloneAgentProfilesView) {
@@ -1374,6 +1380,7 @@ function SettingsDetailPane({
       <HostAgentProfilesPage
         serverId={view.serverId}
         onBack={isCompactLayout ? onBack : undefined}
+        onOpenProfile={onOpenAgentProfile}
       />
     );
   } else if (listAndItem) {
@@ -1381,7 +1388,7 @@ function SettingsDetailPane({
   } else {
     page = (
       <PageLayout
-        // A client host page draws its own title on desktop, naming the list it came from.
+        // An item page draws its own title on desktop, naming the list it came from.
         title={pageTitle}
         onBack={isCompactLayout ? onBack : undefined}
         actions={detailActions}
@@ -1446,7 +1453,12 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   // The host the four sections scope to: the host on the active view, otherwise
   // the picker choice, otherwise the connected local daemon, otherwise the first host.
   const activeHostServerId = useMemo(() => {
-    if (view.kind === "host" || view.kind === "project" || view.kind === "provider")
+    if (
+      view.kind === "host" ||
+      view.kind === "project" ||
+      view.kind === "provider" ||
+      view.kind === "agentProfile"
+    )
       return view.serverId;
     return resolveActiveHostServerId({
       selectedServerId: selectedSettingsHostServerId,
@@ -1630,6 +1642,14 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     [openListItem, view],
   );
 
+  const handleOpenAgentProfile = useCallback(
+    (profileId: string | null) => {
+      if (view.kind !== "host" && view.kind !== "agentProfile") return;
+      confirmLeave(() => openAgentProfileSettings(view.serverId, profileId));
+    },
+    [confirmLeave, view],
+  );
+
   const handleBackToWorkspace = useCallback(() => {
     const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
     confirmLeave(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
@@ -1651,6 +1671,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
       return t("settings.projects");
     }
     if (view.kind === "provider") return t("settings.hostSections.providers");
+    if (view.kind === "agentProfile") return t("settings.host.agentProfiles.sectionTitle");
     return undefined;
   })();
 
@@ -1683,6 +1704,16 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     }
     if (view.kind === "host") {
       return renderHostSettingsContent(view);
+    }
+    if (view.kind === "agentProfile") {
+      return (
+        <AgentProfilePage
+          serverId={view.serverId}
+          profileId={view.profileId}
+          onBack={handleBackFromDetail}
+          onOpenProfile={handleOpenAgentProfile}
+        />
+      );
     }
     if (view.kind === "section") {
       const item = SIDEBAR_SECTION_ITEMS.find((candidate) => candidate.id === view.section);
@@ -1840,7 +1871,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
 
   // Desktop split view and compact detail view share one wrapper tree around the
   // detail pane so resizing across the compact breakpoint never unmounts active
-  // detail screens or discards in-progress edits (e.g., Agent profiles drawer → sheet).
+  // detail screens or discards in-progress edits (e.g., a half-filled agent profile).
   return (
     <View style={styles.container} onLayout={onContentLayout}>
       <View style={desktopStyles.row}>
@@ -1866,6 +1897,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
           onBack={handleBackFromDetail}
           content={content}
           listAndItem={listAndItem}
+          onOpenAgentProfile={handleOpenAgentProfile}
         />
       </View>
     </View>
