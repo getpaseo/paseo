@@ -1,18 +1,28 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SettingsDetailRow } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { i18n } from "@/i18n/i18next";
 import { HostVoiceUnavailableView, VoiceDictationCard } from "./voice-page";
-import type { SpeechSiteSummary } from "./voice-settings";
 
 afterEach(cleanup);
 
 const NOOP = () => {};
-const STT_SUMMARY: SpeechSiteSummary = { kind: "local", model: "whisper-base" };
+
+function getBorderWidths(card: HTMLElement): number[] {
+  const widths: number[] = [];
+  for (const element of card.querySelectorAll<HTMLElement>("*")) {
+    const borderTop = Number.parseFloat(getComputedStyle(element).borderTopWidth);
+    if (borderTop > 0) {
+      widths.push(borderTop);
+    }
+  }
+  return widths;
+}
 
 describe("VoiceDictationCard mute audio row", () => {
-  it("renders the switch row when output mute is supported and toggles value", () => {
+  it("renders the switch row with two dividers when output mute is supported and toggles value", () => {
     const onChangeMuteAudio = vi.fn();
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -23,21 +33,21 @@ describe("VoiceDictationCard mute audio row", () => {
           isMuteAudioSupported
           muteAudioWhileDictating
           onChangeMuteAudio={onChangeMuteAudio}
-          sttSummary={STT_SUMMARY}
-          onOpenStt={NOOP}
-        />
+        >
+          <SettingsDetailRow label="Speech-to-text" summary="Local · whisper-base" onPress={NOOP} />
+        </VoiceDictationCard>
       </I18nextProvider>,
     );
 
     const card = view.getByTestId("voice-dictation-card");
     const toggle = view.getByRole("switch", { name: "Mute audio while dictating" });
-    expect(card.children).toHaveLength(3);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(getBorderWidths(card)).toEqual([1, 1]);
     fireEvent.click(toggle);
     expect(onChangeMuteAudio).toHaveBeenCalledWith(false);
   });
 
-  it("omits the row and leaves no empty divider wrapper when output mute is unsupported", () => {
+  it("omits the row and renders a single divider between Dictation and Speech-to-text when unsupported", () => {
     const view = render(
       <I18nextProvider i18n={i18n}>
         <VoiceDictationCard
@@ -47,15 +57,15 @@ describe("VoiceDictationCard mute audio row", () => {
           isMuteAudioSupported={false}
           muteAudioWhileDictating
           onChangeMuteAudio={NOOP}
-          sttSummary={STT_SUMMARY}
-          onOpenStt={NOOP}
-        />
+        >
+          <SettingsDetailRow label="Speech-to-text" summary="Local · whisper-base" onPress={NOOP} />
+        </VoiceDictationCard>
       </I18nextProvider>,
     );
 
     const card = view.getByTestId("voice-dictation-card");
     expect(view.queryByRole("switch", { name: "Mute audio while dictating" })).toBeNull();
-    expect(card.children).toHaveLength(2);
+    expect(getBorderWidths(card)).toEqual([1]);
   });
 
   it("stays accessible above the host alert when speech settings are unavailable", () => {

@@ -142,13 +142,6 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   );
   const sheetSite = sheet ? getSpeechSite(features, sheet.siteId) : null;
 
-  const dictationSummary = summarizeSpeechSite({
-    siteId: "dictation.stt",
-    site: getSpeechSite(features, "dictation.stt"),
-    envOverrides,
-    localModels: localModels.models,
-  });
-
   return (
     <View testID="voice-settings">
       <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
@@ -159,9 +152,9 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           isMuteAudioSupported={outputMute.isSupported}
           muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
           onChangeMuteAudio={setMuteAudioWhileDictating}
-          sttSummary={dictationSummary}
-          onOpenStt={openSheet}
-        />
+        >
+          {siteRow("dictation.stt", t("settings.voice.sites.dictationStt"))}
+        </VoiceDictationCard>
       </SettingsSection>
       <SettingsSection
         title={t("settings.voice.voiceMode.title")}
@@ -205,8 +198,7 @@ export function VoiceDictationCard({
   isMuteAudioSupported,
   muteAudioWhileDictating,
   onChangeMuteAudio,
-  sttSummary,
-  onOpenStt,
+  children,
 }: {
   dictationEnabled: boolean;
   dictationEnvVar: string | undefined;
@@ -214,8 +206,7 @@ export function VoiceDictationCard({
   isMuteAudioSupported: boolean;
   muteAudioWhileDictating: boolean;
   onChangeMuteAudio: (value: boolean) => void;
-  sttSummary: SpeechSiteSummary;
-  onOpenStt: (siteId: SpeechSiteId) => void;
+  children: React.ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -230,12 +221,7 @@ export function VoiceDictationCard({
       {isMuteAudioSupported ? (
         <MuteAudioWhileDictatingRow value={muteAudioWhileDictating} onChange={onChangeMuteAudio} />
       ) : null}
-      <SpeechSiteRow
-        siteId="dictation.stt"
-        label={t("settings.voice.sites.dictationStt")}
-        summary={sttSummary}
-        onOpen={onOpenStt}
-      />
+      {children}
     </SettingsCard>
   );
 }
