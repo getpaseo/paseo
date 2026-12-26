@@ -50,13 +50,6 @@ export function resolveTopBand(systemTop: number, layout: WindowLayout | null): 
   return { top, trailingObstruction: { width, height: Math.ceil(bottom - top) } };
 }
 
-/** True when the system reports a usable vertical bar rectangle on either horizontal edge. */
-function hasUsableVerticalBar(
-  layout: Pick<WindowLayout, "verticalBarEdge" | "verticalBar"> | null | undefined,
-): boolean {
-  return layout != null && layout.verticalBarEdge !== "none" && layout.verticalBar !== null;
-}
-
 /**
  * Resolves the top safe-area inset from the system top inset and measured window bars:
  * - When a top bar guide sits above the system top (e.g. unfolded Duo portrait), use `topBar.y`.
@@ -94,20 +87,6 @@ export interface DesktopDivisionLayout {
   sidebarWidth: number;
   gap: number;
   contentWidth: number;
-}
-
-export function resolveWorkspaceActionPlacement(
-  layout: WindowLayout | null,
-): "header" | "vertical-bar" {
-  return hasUsableVerticalBar(layout) ? "vertical-bar" : "header";
-}
-
-export function resolveWorkspaceBarActions(
-  headerVariant: "compact" | "full",
-): readonly ("tab-count" | "overflow" | "explorer")[] {
-  return headerVariant === "compact"
-    ? ["tab-count", "overflow", "explorer"]
-    : ["overflow", "explorer"];
 }
 
 /** One book-like partition owns allocation; horizontal folds retain the normal flow. */

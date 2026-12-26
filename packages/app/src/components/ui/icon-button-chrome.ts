@@ -61,6 +61,11 @@ const IconButtonChromeOrientationContext = createContext<IconButtonChromeOrienta
 /** A container owns the chrome of its icon actions, including custom menu and badge triggers. */
 export const IconButtonChromeProvider = IconButtonChromeContext.Provider;
 
+/** Reads the enclosing icon-button chrome scope (`"default" | "header-island" | "pill"`). */
+export function useIconButtonChromeScope(): IconButtonChromeScope {
+  return useContext(IconButtonChromeContext);
+}
+
 /** Published by `FloatingCapsule` so nested triggers receive axis-aligned concentric hitSlop. */
 export const IconButtonChromeOrientationProvider = IconButtonChromeOrientationContext.Provider;
 
