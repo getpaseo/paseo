@@ -1,0 +1,4 @@
+{
+  "id": "demo-usage",
+  "requirements": { "paseo": ">=0.11.0" }
+}
