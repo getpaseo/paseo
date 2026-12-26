@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
   schedules: {
+    searchPlaceholder: "Rechercher des planifications",
+    searchEmpty: "Aucune planification ne correspond à votre recherche",
+    clearSearch: "Effacer la recherche",
+    clearSearchLabel: "Effacer la recherche de planifications",
     title: "Planifications",
     active: "Actives",
     ended: "Terminées",
