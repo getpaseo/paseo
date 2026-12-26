@@ -17,6 +17,7 @@ import { PluginHostMenu } from "./host-menu";
 import { OfflineHosts } from "./host-states";
 import { installedPluginChoice, type InstallTarget } from "./install-target";
 import {
+  installedPluginIcon,
   installedVersion,
   listingAuthor,
   listingAuthorAvatar,
@@ -97,7 +98,7 @@ function useEntryRow({ entry, listing, directory }: EntryRowProps) {
   }, [directory, listingId, serverId]);
   return {
     name,
-    icon: listing?.icon,
+    icon: installedPluginIcon(entry.plugin) ?? listing?.icon,
     accessibilityLabel: name,
     onPress: open,
     onPrepareOpen: prepare,
