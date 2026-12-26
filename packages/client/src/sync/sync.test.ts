@@ -42,6 +42,10 @@ import { DaemonClientCore, type Logger } from "../daemon-client-core.js";
 import { OwnedSubscriptions } from "../connection/owned.js";
 import {
   createMemorySyncPersistence,
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+  parseSyncPartitionKey,
   SyncedStoreRegistry,
   SyncRpcError,
   type SyncHost,
@@ -463,21 +467,226 @@ describe("agent queue", () => {
     expect(again.snapshot().data?.items.map((item) => item.id)).toEqual(["m1"]);
   });
 
-  test("replaces a saved queue it can no longer fold onto with a fresh snapshot", async () => {
+  test("survives JSON persistence with byId Map and per-item seqs intact across reload", async () => {
+    const storage = jsonPersistence();
+    const fake = createDeferredHost({ updateType: TestDirectory.updateType });
+    const first = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const firstStore = first.store(TestDirectory, {});
+    cleanups.push(
+      firstStore.subscribe(() => {}),
+      () => first.clear(),
+    );
+    (await fake.request(1)).resolve({
+      requestId: "req-1",
+      subscriptionId: "sub-1",
+      sync: { mode: "snapshot", epoch: "e1", headSeq: 5 },
+      snapshot: {
+        items: [
+          { seq: 5, value: { id: "a", title: "Alpha v5", provider: "claude" } },
+          { seq: 3, value: { id: "b", title: "Beta v3", provider: "codex" } },
+        ],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => firstStore.getSnapshot().status).toBe("ready");
+    first.clear();
+
+    // Cold reload through JSON-only persistence: Map and private seq versions must survive.
+    const second = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const secondStore = second.store(TestDirectory, {});
+    cleanups.push(
+      secondStore.subscribe(() => {}),
+      () => second.clear(),
+    );
+    expect(secondStore.getSnapshot().status).toBe("stale");
+    expect(secondStore.getSnapshot().data?.byId).toBeInstanceOf(Map);
+    expect(secondStore.getSnapshot().data?.byId.get("a")?.title).toBe("Alpha v5");
+
+    const catchUp = await fake.request(2);
+    expect(catchUp.message.sync).toEqual({ epoch: "e1", afterSeq: 5 });
+    // Send a delta with an older seq (2) for "a" (already at seq 5) and a newer removal for "b".
+    catchUp.resolve({
+      requestId: "req-2",
+      subscriptionId: "sub-2",
+      sync: { mode: "changes", epoch: "e1", headSeq: 6 },
+      delta: {
+        upserts: [{ seq: 2, value: { id: "a", title: "Stale v2", provider: "claude" } }],
+        removals: [{ id: "b", seq: 6 }],
+      },
+      error: null,
+    });
+    await expect.poll(() => secondStore.getSnapshot().status).toBe("ready");
+    expect(secondStore.getSnapshot().data?.items.map((item) => `${item.id}:${item.title}`)).toEqual(
+      ["a:Alpha v5"],
+    );
+    expect(storage.deleted).toEqual([]);
+  });
+
+  test("replaces a saved queue it can no longer hydrate with a fresh snapshot", async () => {
     const { host, storage, client } = await openQueue();
     await client.close();
-    // JSON keeps no Map, so the saved state cannot take the changes the daemon sends next.
+    // Corrupt the stored snapshot so hydration fails and the client falls back to a fresh snapshot.
+    const key = JSON.stringify([AgentQueueCollection.prefix, "agent-1"]);
+    const saved = JSON.parse(storage.rows.get(key)!) as PersistedSyncState<unknown>;
+    storage.rows.set(key, JSON.stringify({ ...saved, state: null }));
+
     const returning = await connect(host, undefined, { persistence: storage.persistence });
 
     const queue = watch(returning.agentQueue("agent-1"));
     await queue.ready();
 
     expect(queue.snapshot().data?.items.map((item) => item.id)).toEqual(["m1"]);
-    expect(storage.deleted).toHaveLength(1);
+    expect(storage.deleted).toEqual([key]);
     const cursors = host
       .received("agent.queue.sync.request")
       .map((request) => "sync" in request && request.sync !== undefined);
-    expect(cursors).toEqual([false, true, false]);
+    expect(cursors).toEqual([false, false]);
+  });
+
+  test("paints stale and requests a fresh snapshot when hydrated with a null cursor", async () => {
+    const storage = jsonPersistence();
+    const fake = createDeferredHost({ updateType: TestDirectory.updateType });
+    const key = formatSyncPartitionKey(TestDirectory, {});
+    storage.rows.set(
+      key,
+      JSON.stringify({
+        cursor: null,
+        hasOlder: false,
+        state: {
+          items: [{ seq: 2, value: { id: "a", title: "Cached Alpha", provider: "claude" } }],
+          meta: null,
+        },
+      }),
+    );
+
+    const registry = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const store = registry.store(TestDirectory, {});
+    cleanups.push(
+      store.subscribe(() => {}),
+      () => registry.clear(),
+    );
+
+    expect(store.getSnapshot().status).toBe("stale");
+    expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Cached Alpha"]);
+    const request = await fake.request(1);
+    expect(request.message.sync).toBeUndefined();
+
+    request.resolve({
+      requestId: "req-1",
+      subscriptionId: "sub-1",
+      sync: { mode: "snapshot", epoch: "e2", headSeq: 1 },
+      snapshot: {
+        items: [{ seq: 1, value: { id: "a", title: "Fresh Alpha", provider: "claude" } }],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Fresh Alpha"]);
+  });
+
+  test("resetPartitions clears active views and pending overlays without deleting persisted rows, and restarts without cursor", async () => {
+    const storage = jsonPersistence();
+    const fake = createDeferredHost({ updateType: TestDirectory.updateType });
+    const registry = new SyncedStoreRegistry({ host: fake.host, persistence: storage.persistence });
+    const store = registry.store(TestDirectory, {});
+    cleanups.push(
+      store.subscribe(() => {}),
+      () => registry.clear(),
+    );
+
+    (await fake.request(1)).resolve({
+      requestId: "req-1",
+      subscriptionId: "sub-1",
+      sync: { mode: "snapshot", epoch: "e1", headSeq: 1 },
+      snapshot: {
+        items: [{ seq: 1, value: { id: "a", title: "Alice item", provider: "claude" } }],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+
+    // Stage an uncommitted optimistic overlay that builds a state even on a null base, plus an
+    // overlay on an unsubscribed partition — neither may survive an account reset.
+    store.optimistic({
+      key: "pending-alice",
+      apply: (state) => {
+        const nextItem = { id: "p", title: "Pending Alice", provider: "claude" };
+        const byId = new Map(state?.byId);
+        byId.set(nextItem.id, nextItem);
+        return { items: [...byId.values()], byId, meta: null };
+      },
+    });
+    const unsubscribed = registry.store(TestDirectory, { includeBackground: true });
+    unsubscribed.optimistic({
+      key: "unsub-alice",
+      apply: () => ({
+        items: [{ id: "u", title: "Unsubscribed Alice", provider: "claude" }],
+        byId: new Map([["u", { id: "u", title: "Unsubscribed Alice", provider: "claude" }]]),
+        meta: null,
+      }),
+    });
+    expect(store.getSnapshot().pending).toEqual(new Set(["pending-alice"]));
+
+    registry.resetPartitions();
+    expect(store.getSnapshot()).toMatchObject({
+      status: "loading",
+      data: null,
+      pending: new Set(),
+    });
+    expect(unsubscribed.getSnapshot()).toMatchObject({
+      status: "loading",
+      data: null,
+      pending: new Set(),
+    });
+    expect(storage.deleted).toEqual([]);
+
+    const restart = await fake.request(2);
+    expect(restart.message.sync).toBeUndefined();
+    restart.resolve({
+      requestId: "req-2",
+      subscriptionId: "sub-2",
+      sync: { mode: "snapshot", epoch: "e1", headSeq: 1 },
+      snapshot: {
+        items: [{ seq: 1, value: { id: "b", title: "Bob item", provider: "codex" } }],
+        meta: null,
+      },
+      error: null,
+    });
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(store.getSnapshot().data?.items.map((item) => item.title)).toEqual(["Bob item"]);
+    expect(store.getSnapshot().pending).toEqual(new Set());
+  });
+
+  test("partition codec preserves saved cursor metadata across encode and decode", () => {
+    const key = formatSyncPartitionKey(TestDirectory, {});
+    expect(parseSyncPartitionKey(key)).toEqual({ prefix: TestDirectory.prefix, key: "foreground" });
+    expect(parseSyncPartitionKey("not-json")).toBeNull();
+
+    let seenMeta: unknown = null;
+    const reducer = {
+      applySnapshot: (snapshot: unknown, meta: unknown) => {
+        seenMeta = meta;
+        return snapshot;
+      },
+      toSnapshot: (state: unknown) => state,
+    };
+    const encoded = encodePersistedSyncState(reducer, {
+      cursor: { epoch: "ep-9", afterSeq: 42 },
+      state: { ok: true },
+      hasOlder: true,
+      startSeq: 10,
+    });
+    expect(decodePersistedSyncState(reducer, encoded)).toEqual({ ok: true });
+    expect(seenMeta).toEqual({
+      mode: "snapshot",
+      epoch: "ep-9",
+      headSeq: 42,
+      hasOlder: true,
+      startSeq: 10,
+    });
   });
 
   test("keeps FIFO order and held state live, and catches up with changes after a reconnect", async () => {
@@ -893,10 +1102,12 @@ describe("optimistic overlays", () => {
     expect(second.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "b"]);
     expect(first.snapshot().pending).toEqual(new Set(["b"]));
 
-    // Persistence only keeps authoritative server state, never optimistic overlays.
+    // Persistence only keeps authoritative server state as a wire snapshot, never optimistic overlays.
     const persisted = await persistence.load(JSON.stringify([TestDirectory.prefix, "foreground"]));
     expect(
-      (persisted?.state as { items: DirectoryAgent[] } | undefined)?.items.map((item) => item.id),
+      (persisted?.state as { items: Array<{ value: DirectoryAgent }> } | undefined)?.items.map(
+        (item) => item.value.id,
+      ),
     ).toEqual(["a"]);
 
     pending.rollback();

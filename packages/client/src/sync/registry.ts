@@ -11,6 +11,11 @@ import type {
 } from "@getpaseo/protocol/sync/descriptor";
 import type { OwnedSubscription } from "../connection/owned.js";
 import { type CollectionState, createCollectionReducer } from "./collection-reducer.js";
+import {
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+} from "./partition-codec.js";
 import type { SyncReducer } from "./reducer.js";
 
 export type SyncStatus = "loading" | "stale" | "ready" | "retrying" | "error";
@@ -85,7 +90,8 @@ export interface SyncStreamStoreOptions<TSnapshot, TDelta, TLive, TState> extend
 
 /** What a cache keeps for a partition between subscriptions and across restarts. */
 export interface PersistedSyncState<TState> {
-  cursor: SyncCursor;
+  /** `null` keeps the cached state paintable as `stale` while requesting a fresh snapshot. */
+  cursor: SyncCursor | null;
   state: TState;
   hasOlder: boolean;
   startSeq?: number;
@@ -163,7 +169,7 @@ type AnyReducer = SyncReducer<unknown, unknown, unknown, unknown>;
 
 /** What a partition holds once it has data. */
 interface SyncView {
-  cursor: SyncCursor;
+  cursor: SyncCursor | null;
   state: unknown;
   hasOlder: boolean;
   startSeq?: number;
@@ -359,7 +365,10 @@ export class SyncedStoreRegistry {
     options: SyncStoreOptions & { reducer?: AnyReducer },
   ): SyncStore<TState> {
     const partition: Partition = {
-      key: JSON.stringify([resource.prefix, (resource.key as (args: unknown) => string)(args)]),
+      key: formatSyncPartitionKey(
+        resource as { readonly prefix: string; key(args: unknown): string },
+        args,
+      ),
       resource,
       args,
       reducer: options.reducer ?? this.collectionReducer(resource),
@@ -409,6 +418,27 @@ export class SyncedStoreRegistry {
   clear(): void {
     this.overlays.clear();
     for (const entry of Array.from(this.entries.values())) this.teardown(entry);
+  }
+
+  /**
+   * Resets every active partition's in-memory view and clears all account-owned optimistic
+   * overlays without issuing delayed persistence deletes, restarting active subscriptions from
+   * scratch (for example when the host switches accounts and the cache independently wipes rows).
+   */
+  resetPartitions(): void {
+    this.overlays.clear();
+    for (const entry of Array.from(this.entries.values())) {
+      this.detachSubscription(entry);
+      entry.view = null;
+      entry.hydrated = false;
+      this.reproject(entry, {
+        status: "loading",
+        hasOlder: false,
+        loadingOlder: false,
+        error: null,
+      });
+      if (entry.listeners.size > 0) this.start(entry);
+    }
   }
 
   private collectionReducer(resource: SyncDescriptor): AnyReducer {
@@ -484,7 +514,19 @@ export class SyncedStoreRegistry {
 
   private hydrate(entry: Entry, persisted: PersistedSyncState<unknown> | null): void {
     if (!persisted) return;
-    entry.view = { ...persisted };
+    let state: unknown;
+    try {
+      state = decodePersistedSyncState(entry.reducer, persisted);
+    } catch {
+      void this.persistence.delete(entry.key);
+      return;
+    }
+    entry.view = {
+      cursor: persisted.cursor,
+      state,
+      hasOlder: persisted.hasOlder,
+      ...(persisted.startSeq !== undefined ? { startSeq: persisted.startSeq } : {}),
+    };
     entry.hydrated = true;
     this.reproject(entry, { status: "stale", hasOlder: persisted.hasOlder });
   }
@@ -556,8 +598,8 @@ export class SyncedStoreRegistry {
     commitInSync = true,
   ): "applied" | "obsolete" | "blocked" {
     const view = entry.view;
-    if (!view) return "blocked";
-    const { cursor } = view;
+    const cursor = view?.cursor ?? null;
+    if (!view || !cursor) return "blocked";
     if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return "obsolete";
     if (frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq) return "blocked";
     if (!commitInSync) return "blocked";
@@ -752,7 +794,8 @@ export class SyncedStoreRegistry {
   private async loadOlder(entry: Entry): Promise<void> {
     const view = entry.view;
     const applyOlderPage = entry.reducer.applyOlderPage;
-    if (!view || !applyOlderPage || !view.hasOlder || view.startSeq === undefined) return;
+    if (!view || !view.cursor || !applyOlderPage || !view.hasOlder || view.startSeq === undefined)
+      return;
     if (entry.snapshot.loadingOlder) return;
     const generation = entry.generation;
     this.setSnapshot(entry, { loadingOlder: true });
@@ -767,7 +810,12 @@ export class SyncedStoreRegistry {
       if (generation !== entry.generation) return;
       const current = entry.view;
       const meta = requireMeta(entry, payload);
-      if (!current || meta.epoch !== current.cursor.epoch || payload.snapshot === undefined) {
+      if (
+        !current ||
+        !current.cursor ||
+        meta.epoch !== current.cursor.epoch ||
+        payload.snapshot === undefined
+      ) {
         // The history was replaced while the page was in flight; catch up instead.
         this.setSnapshot(entry, { loadingOlder: false });
         if (current) this.triggerCatchUp(entry, "epoch-recheck");
@@ -812,7 +860,7 @@ export class SyncedStoreRegistry {
     this.start(entry);
   }
 
-  private fail(entry: Entry, error: unknown, refused = isRefusal(error)): void {
+  private detachSubscription(entry: Entry): void {
     const sub = entry.sub;
     entry.sub = null;
     entry.unobserve?.();
@@ -820,7 +868,12 @@ export class SyncedStoreRegistry {
     entry.pending = null;
     entry.catchUpInFlight = null;
     entry.generation += 1;
+    this.clearRetry(entry);
     void sub?.release().catch(() => undefined);
+  }
+
+  private fail(entry: Entry, error: unknown, refused = isRefusal(error)): void {
+    this.detachSubscription(entry);
     const failure = error instanceof Error ? error : new Error(String(error));
     if (refused) {
       // The host refused this partition; whatever was cached no longer describes it.
@@ -854,16 +907,8 @@ export class SyncedStoreRegistry {
   private teardown(entry: Entry): void {
     if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
     this.dropCommitted(entry.key);
-    entry.generation += 1;
     entry.listeners.clear();
-    entry.pending = null;
-    entry.catchUpInFlight = null;
-    this.clearRetry(entry);
-    entry.unobserve?.();
-    entry.unobserve = null;
-    const sub = entry.sub;
-    entry.sub = null;
-    void sub?.release().catch(() => undefined);
+    this.detachSubscription(entry);
   }
 
   private clearRetry(entry: Entry): void {
@@ -877,12 +922,13 @@ export class SyncedStoreRegistry {
     options: { subscribe?: boolean; page?: SyncPageRequest },
     requestOptions?: SyncRequestOptions,
   ): Promise<SyncResponse> {
-    const page = options.page ?? defaultPage(partition, view);
+    const resumeCursor = view?.cursor ?? null;
+    const page = options.page ?? defaultPage(partition, resumeCursor);
     const message: SyncRequestMessage = {
       type: partition.resource.requestType,
       args: partition.args,
       ...(options.subscribe ? { subscribe: {} } : {}),
-      ...(view ? { sync: view.cursor } : {}),
+      ...(resumeCursor ? { sync: resumeCursor } : {}),
       ...(page ? { page } : {}),
     };
     return this.host
@@ -906,7 +952,7 @@ export class SyncedStoreRegistry {
     entry.view = view;
     this.pruneCommitted(entry.key, view.state, reconciledSeq);
     this.reproject(entry, { ...patch, hasOlder: view.hasOlder });
-    void this.persistence.save(entry.key, view);
+    void this.persistence.save(entry.key, encodePersistedSyncState(entry.reducer, view));
   }
 
   private snapshotOf(key: string): SyncSnapshot<unknown> {
@@ -1119,10 +1165,15 @@ function requireMeta(partition: Partition, payload: SyncResponse): SyncResponseM
   return payload.sync;
 }
 
-function defaultPage(partition: Partition, view: SyncView | null): SyncPageRequest | undefined {
+function defaultPage(
+  partition: Partition,
+  resumeCursor: SyncCursor | null,
+): SyncPageRequest | undefined {
   if (partition.resource.kind !== "stream") return undefined;
   const limit = partition.pageSize !== undefined ? { limit: partition.pageSize } : {};
-  if (view) return { direction: "after", cursor: view.cursor.afterSeq, ...limit };
+  if (resumeCursor) {
+    return { direction: "after", cursor: resumeCursor.afterSeq, ...limit };
+  }
   // Without a page size the host picks how much of the tail to send.
   return partition.pageSize !== undefined ? { direction: "tail", ...limit } : undefined;
 }
