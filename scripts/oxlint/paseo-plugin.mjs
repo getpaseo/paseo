@@ -1060,6 +1060,72 @@ function typeMatchesImported(typeNode, file, matcher) {
   return false;
 }
 
+const CONNECTION_STATE_NAMES = new Set([
+  "clientGeneration",
+  "connectionEpoch",
+  "connectionStatus",
+  "connectionStatusKey",
+  "isConnected",
+]);
+const QUERY_KEY_BINDING_RE = /queryKey$/i;
+const QUERY_KEY_BUILDER_RE = /(?:QueryKey|QueryRoot)$/;
+// Expressions that only pass a value on, so `const epoch = host?.connectionEpoch ?? 0` still names
+// the connection. A call or a literal object is something else made from it.
+const ALIASING_EXPRESSIONS = new Set([
+  "BinaryExpression",
+  "ChainExpression",
+  "ConditionalExpression",
+  "LogicalExpression",
+  "MemberExpression",
+  "TemplateLiteral",
+  "TSAsExpression",
+  "TSNonNullExpression",
+]);
+
+export const NO_CONNECTION_IN_QUERY_KEY_MESSAGE =
+  "Connection state in a query key starts an empty query every time the host goes away or comes " +
+  "back. Key the read by the host and what it reads, and read it with useHostQuery " +
+  "(@/data/host-query), which asks only while the host is online.";
+
+function isPropertyName(node) {
+  return (
+    node.parent.type === "MemberExpression" &&
+    node.parent.property === node &&
+    !node.parent.computed
+  );
+}
+
+function calledName(callee) {
+  if (callee.type === "Identifier") return callee.name;
+  return callee.type === "MemberExpression" ? (staticMemberName(callee) ?? "") : "";
+}
+
+function functionName(node) {
+  if (node.type === "FunctionDeclaration") return node.id?.name ?? "";
+  if (node.type !== "FunctionExpression" && node.type !== "ArrowFunctionExpression") return "";
+  return node.parent.type === "VariableDeclarator" ? (node.parent.id.name ?? "") : "";
+}
+
+function isQueryKeyPart(child, parent) {
+  if (parent.type === "Property") {
+    return parent.value === child && propertyName(parent.key) === "queryKey";
+  }
+  if (parent.type === "VariableDeclarator") {
+    return parent.init === child && QUERY_KEY_BINDING_RE.test(parent.id.name ?? "");
+  }
+  if (parent.type === "CallExpression") {
+    return parent.callee !== child && QUERY_KEY_BUILDER_RE.test(calledName(parent.callee));
+  }
+  return QUERY_KEY_BUILDER_RE.test(functionName(parent));
+}
+
+function isInQueryKey(node) {
+  for (let child = node; child.parent; child = child.parent) {
+    if (isQueryKeyPart(child, child.parent)) return true;
+  }
+  return false;
+}
+
 function typeHasMatchingProperty(typeNode, propName, file, matcher) {
   if (!typeNode) return false;
   if (typeNode.type === "TSTypeAnnotation") {
@@ -1365,9 +1431,46 @@ const noSideSafeAreaInsets = {
   },
 };
 
+/** The new name `node`'s value goes on under, through a `const` or a destructuring, if any. */
+function aliasBinding(node) {
+  const { parent } = node;
+  if (parent.type === "Property" && parent.key === node && parent.parent.type === "ObjectPattern") {
+    return parent.value.type === "AssignmentPattern" ? parent.value.left : parent.value;
+  }
+  let child = node;
+  while (ALIASING_EXPRESSIONS.has(child.parent.type)) child = child.parent;
+  const declarator = child.parent;
+  return declarator.type === "VariableDeclarator" && declarator.init === child
+    ? declarator.id
+    : null;
+}
+
+const noConnectionInQueryKey = {
+  create(context) {
+    const aliases = new Set();
+    function namesConnection(node) {
+      if (CONNECTION_STATE_NAMES.has(node.name)) return true;
+      if (isPropertyName(node)) return false;
+      const definition = findDefinition(node, context.sourceCode);
+      return Boolean(definition) && aliases.has(definition.name);
+    }
+    return {
+      Identifier(node) {
+        if (!namesConnection(node)) return;
+        const alias = aliasBinding(node);
+        if (alias) aliases.add(alias);
+        if (isInQueryKey(node)) {
+          context.report({ node, message: NO_CONNECTION_IN_QUERY_KEY_MESSAGE });
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
+    "no-connection-in-query-key": noConnectionInQueryKey,
     "no-raw-pid-liveness-assert": noRawPidLivenessAssert,
     "no-raw-pressable": noRawPressable,
     "no-raw-settings-row": noRawSettingsRow,

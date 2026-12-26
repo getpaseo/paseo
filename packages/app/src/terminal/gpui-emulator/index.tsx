@@ -144,11 +144,14 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
       terminalTheme,
       characterWidths,
       scrollbackLines,
+      allowPaste = true,
       fontFamily,
       fontSize,
       focusRequestToken = 0,
       resizeRequestToken = 0,
     } = props;
+    const allowPasteRef = useRef(allowPaste);
+    allowPasteRef.current = allowPaste;
     const surfaceRef = useRef<GhosttySurfaceHandle>(null);
     const presented = useRetainedPanelActive();
     const appShortcuts = useAppShortcuts();
@@ -217,7 +220,10 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
         find: session.find,
         writeOutput: (data) => session.writeOutput(data),
         replay: (event) => session.replay(event),
-        paste: (text) => surfaceRef.current?.paste(text),
+        paste: (text) => {
+          if (!allowPasteRef.current) return;
+          surfaceRef.current?.paste(text);
+        },
         copySelection: async (clipboard) => {
           const text = await session.getSelection();
           if (text) await clipboard.writeText(text);

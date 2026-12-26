@@ -32,10 +32,11 @@ import type {
   DragScrollContainerOptions,
   DraggableProps,
   DropAccepts,
+  DropContext,
   DropZoneProps,
   WindowRect,
 } from "../types";
-import type { DragSourceConfig } from "./driver/controllers";
+import type { DragHandleKeyboardBinding, DragSourceConfig } from "./driver/controllers";
 import { PointerDragHandle, PointerDriverHost } from "./driver/pointer-driver";
 import { DragOverlayPortal, DragOverlayPortalHost } from "./overlay-portal";
 import {
@@ -55,12 +56,13 @@ interface DragRuntimeValue {
 
 const DragRuntimeContext = createContext<DragRuntimeValue | null>(null);
 const ScrollScopeContext = createContext<readonly string[]>([]);
-const DropDepthContext = createContext<number>(0);
+export const DropDepthContext = createContext<number>(0);
+export const DragHandleKeyboardContext = createContext<DragHandleKeyboardBinding | null>(null);
 const previewStyle = RNStyleSheet.create({
   root: { position: "absolute", top: 0, left: 0, pointerEvents: "none" },
 }).root;
 
-function useDragRuntime(): DragRuntimeValue {
+export function useDragRuntime(): DragRuntimeValue {
   const runtime = useContext(DragRuntimeContext);
   if (!runtime) throw new Error("DnD components must be rendered inside <DragProvider>.");
   return runtime;
@@ -75,9 +77,12 @@ const DragPreviewFrame = memo(function DragPreviewFrame({
   x: SharedValue<number>;
   y: SharedValue<number>;
 }): ReactElement {
-  const anim = useAnimatedStyle(() => ({
-    transform: [{ translateX: x.value }, { translateY: y.value }],
-  }));
+  const anim = useAnimatedStyle(
+    () => ({
+      transform: [{ translateX: x.value }, { translateY: y.value }],
+    }),
+    [x, y],
+  );
   return (
     <Animated.View style={[previewStyle, anim]} testID="dnd-overlay-preview">
       {snapshot.renderPreview()}
@@ -119,7 +124,7 @@ export function DragProvider({ children }: { children: ReactNode }): ReactElemen
   );
 }
 
-function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): void {
+export function measureViewNode(node: unknown, cb: (r: WindowRect | null) => void): void {
   const list: unknown[] = [node];
   if (typeof node === "object" && node !== null) {
     for (const k of ["getScrollableNode", "getNativeScrollRef"] as const) {
@@ -215,9 +220,10 @@ export function Draggable<P extends DragPayload>({
   );
 }
 
-export const DragHandle = (props: DragHandleProps): ReactElement => (
-  <PointerDragHandle {...props} />
-);
+export const DragHandle = (props: DragHandleProps): ReactElement => {
+  const keyboard = useContext(DragHandleKeyboardContext);
+  return <PointerDragHandle {...props} keyboard={keyboard} />;
+};
 
 const matchesAccepts = <K extends keyof DragPayloadMap>(
   accepts: DropAccepts<K>,
@@ -225,23 +231,32 @@ const matchesAccepts = <K extends keyof DragPayloadMap>(
 ): p is Extract<DragPayload, { kind: K }> =>
   typeof accepts === "function" ? accepts(p) : accepts.some((k) => k === p.kind);
 
-export function DropZone<K extends keyof DragPayloadMap>({
+export interface DropTargetRegistrationOptions<K extends keyof DragPayloadMap> {
+  id: string;
+  accepts: DropAccepts<K>;
+  disabled?: boolean;
+  priority?: number;
+  viewRef: { current: View | null };
+  onEnter?: (ctx: DropContext<Extract<DragPayload, { kind: K }>>) => void;
+  onMove?: (ctx: DropContext<Extract<DragPayload, { kind: K }>>) => void;
+  onLeave?: () => void;
+  onDrop: (ctx: DropContext<Extract<DragPayload, { kind: K }>>) => void;
+}
+
+export function useDropTargetRegistration<K extends keyof DragPayloadMap>({
   id,
   accepts,
   disabled = false,
   priority = 0,
+  viewRef,
   onEnter,
   onMove,
   onLeave,
   onDrop,
-  style,
-  testID,
-  children,
-}: DropZoneProps<K>): ReactElement {
+}: DropTargetRegistrationOptions<K>): { depth: number; isOver: boolean; canDrop: boolean } {
   const { session } = useDragRuntime();
   const scrollIds = useContext(ScrollScopeContext);
   const depth = useContext(DropDepthContext);
-  const viewRef = useRef<View>(null);
   const getOver = useCallback(() => session.isTargetOver(id), [id, session]);
   const getCanDrop = useCallback(() => session.canTargetDrop(id), [id, session]);
   const isOver = useSyncExternalStore(session.subscribeState, getOver, getOver);
@@ -264,9 +279,37 @@ export function DropZone<K extends keyof DragPayloadMap>({
         };
       },
     }),
-    [accepts, depth, disabled, id, onDrop, onEnter, onLeave, onMove, priority, scrollIds],
+    [accepts, depth, disabled, id, onDrop, onEnter, onLeave, onMove, priority, scrollIds, viewRef],
   );
   useRegistrySlot(id, spec, session.registerTarget, session.updateTarget, session.unregisterTarget);
+  return { depth, isOver, canDrop };
+}
+
+export function DropZone<K extends keyof DragPayloadMap>({
+  id,
+  accepts,
+  disabled = false,
+  priority = 0,
+  onEnter,
+  onMove,
+  onLeave,
+  onDrop,
+  style,
+  testID,
+  children,
+}: DropZoneProps<K>): ReactElement {
+  const viewRef = useRef<View>(null);
+  const { depth, isOver, canDrop } = useDropTargetRegistration({
+    id,
+    accepts,
+    disabled,
+    priority,
+    viewRef,
+    onEnter,
+    onMove,
+    onLeave,
+    onDrop,
+  });
   return (
     <View ref={viewRef} collapsable={false} style={style} testID={testID}>
       <DropDepthContext.Provider value={depth + 1}>

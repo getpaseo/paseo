@@ -120,6 +120,60 @@ export function holdPasswordChange(gate: DaemonWebSocketGate): ClientRequestRout
   );
 }
 
+/** Submits a password change, drops the host mid-save, verifies the footer error, and retries after reconnect. */
+export async function changeHostPasswordAcrossDisconnect(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  passwords: { current: string; next: string },
+): Promise<void> {
+  const held = holdPasswordChange(gate);
+  try {
+    await submitHostPasswordChange(page, passwords);
+    await held.waitForHeldRequest();
+    await gate.drop();
+    await expectSheetLostConnection(page, "daemon-password");
+  } finally {
+    held.remove();
+  }
+  gate.restore();
+  await expectDevicesPageOnline(page);
+  await page.getByTestId("daemon-password-submit-button").click();
+  await expectHostPasswordSheetClosed(page);
+  await expectToast(page, "Password changed.");
+}
+
+/** Holds the next invite creation request until the test releases or drops it. */
+export function holdInviteCreate(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "access.invitation.create.request" ? "hold" : null),
+    "The invite creation is held",
+  );
+}
+
+/** Holds the host status read that refreshes invite addresses after reconnect. */
+export function holdInviteRefresh(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "daemon.get_status.request" ? "hold" : null),
+    "The invite refresh is held",
+  );
+}
+
+/** Holds the next profile name save until the test releases or drops it. */
+export function holdProfileUpdate(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "access.account.update.request" ? "hold" : null),
+    "The profile update is held",
+  );
+}
+
+/** Holds the access status read that confirms who is signed in after reconnect. */
+export function holdAccessStatusRefresh(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "access.status.get.request" ? "hold" : null),
+    "The access status refresh is held",
+  );
+}
+
 /** The password was submitted and its form is still open, waiting for the host. */
 export async function expectSettingHostPassword(page: Page): Promise<void> {
   const submit = page.getByRole("button", { name: "Setting...", exact: true });
@@ -366,9 +420,13 @@ export async function expectNoSharedAccess(page: Page): Promise<void> {
   await expect(sharedAccess(page)).toHaveCount(0);
 }
 
-/** The page lists this person again, which it does only while the host answers. */
+/** The page lists this person under Shared access. */
 export async function expectPersonListed(page: Page, name: string): Promise<void> {
-  await expect(sharedAccess(page).getByText(name, { exact: true })).toBeVisible();
+  await expect(
+    sharedAccess(page)
+      .getByTestId(/^devices-account-/)
+      .getByText(name, { exact: true }),
+  ).toBeVisible();
 }
 
 export async function expectNoDevices(page: Page): Promise<void> {
@@ -467,15 +525,68 @@ export async function expectSignOutError(page: Page, message: string): Promise<v
 /** The sheet is still open and says, without scrolling, that the change may not have been made. */
 export async function expectSheetLostConnection(
   page: Page,
-  sheet: SignOutSheet | "turn-on-access-control",
+  sheet:
+    | SignOutSheet
+    | "turn-on-access-control"
+    | "turn-off-access-control"
+    | "daemon-password"
+    | "pair-or-invite"
+    | "edit-profile",
 ): Promise<void> {
-  const error = page.getByTestId(`${sheet}-error`);
+  const errorTestId =
+    sheet === "daemon-password" ? "daemon-password-submit-error" : `${sheet}-error`;
+  const error = page.getByTestId(errorTestId);
   await expect(error).toBeVisible();
   await expect(error).toHaveText(
     "Connection lost. Paseo could not confirm that the change was made.",
   );
   await expect(error).toBeInViewport({ ratio: 1 });
   await expect.poll(() => isUncovered(error), "nothing is painted over the error").toBe(true);
+}
+
+export async function openAddDeviceForPerson(page: Page, name: string): Promise<void> {
+  await sharedAccess(page).getByRole("button", { name: "Add device", exact: true }).click();
+  await expect(page.getByTestId("pair-or-invite-sheet")).toContainText(`Add device for ${name}`);
+  await expect(page.getByTestId("pair-or-invite-create")).toBeEnabled();
+}
+
+export async function openEditProfile(page: Page): Promise<void> {
+  await page.getByTestId("devices-edit-profile").click();
+  await expect(page.getByTestId("edit-profile-sheet")).toBeVisible();
+}
+
+export async function submitProfileNameChange(page: Page, name: string): Promise<void> {
+  await page.getByTestId("edit-profile-name").fill(name);
+  await page.getByTestId("edit-profile-save").click();
+}
+
+export async function expectEditProfileClosed(page: Page): Promise<void> {
+  await expect(page.getByTestId("edit-profile-sheet")).toHaveCount(0);
+}
+
+export async function expectDevicesPageOnline(page: Page): Promise<void> {
+  await expect(page.getByTestId("devices-offline-banner")).toHaveCount(0);
+  await expect(page.getByTestId("host-connection-error")).toHaveCount(0);
+  await expect(page.getByTestId("devices-pair-button")).toBeEnabled();
+  await expect(page.getByTestId("devices-password-row").getByRole("button")).toBeEnabled();
+}
+
+export async function expectDevicesPageStayedMountedOffline(page: Page): Promise<void> {
+  await expect(page.getByText("Unable to load devices", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("host-connection-error")).toBeVisible();
+  await expect(page.getByTestId("devices-offline-banner")).toHaveCount(0);
+  await expect(page.getByTestId("devices-access-card")).toBeVisible();
+  await expect(page.getByTestId("devices-password-row").getByRole("button")).toBeDisabled();
+  await expect(page.getByTestId("devices-pair-button")).toBeDisabled();
+}
+
+export async function expectDevicesNeverLoadedOffline(page: Page): Promise<void> {
+  await expect(
+    page.getByText("Connect to this host to manage devices", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByTestId("devices-access-card")).toHaveCount(0);
+  await expect(page.getByTestId("devices-shared-access-card")).toHaveCount(0);
+  await expect(page.getByTestId("devices-your-account-card")).toHaveCount(0);
 }
 
 /** Whether a press on the middle of the element reaches it, and not something drawn over it. */

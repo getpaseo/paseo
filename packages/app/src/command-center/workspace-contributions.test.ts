@@ -507,4 +507,25 @@ describe("workspace command center contributions", () => {
       { name: "urgent", assigned: true },
     ]);
   });
+
+  it("keeps offline cached label choices disabled with a disconnected hint and skips assignment on run", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+    fixture.value.labelCatalog = [
+      { name: "bug", assigned: true, disabled: true, hint: "Host is not connected" },
+    ];
+
+    const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
+    const bug = contributions.find((item) => item.id === "workspace:label:bug");
+
+    expect(bug?.disabled).toBe(true);
+    expect(bug?.presentation).toMatchObject({
+      kind: "choice",
+      path: ["Labels", "bug"],
+      selected: true,
+      hint: "Host is not connected",
+    });
+
+    bug?.run?.();
+    expect(fixture.toggledLabels).toEqual([]);
+  });
 });

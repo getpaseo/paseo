@@ -38,6 +38,8 @@ import { SqliteTimelineBackend, timelineSchema } from "./internal/sqlite-backend
  * Testing entry point of the timeline module. Production code imports `./index.js`.
  */
 
+export { selectTimelinePage } from "./internal/page-selector.js";
+
 /** A backend tests can also ask for the rows rewinds retired, which stay stored. */
 export interface InspectableTimelineBackend extends AgentTimelineBackend {
   retiredRows(scope: TimelineScope): ProjectedTimelineRow[];
@@ -95,6 +97,13 @@ export async function switchProvider(timeline: AgentTimeline, scope: TimelineSco
   });
 }
 
+export {
+  readAllAgentTimelineItems,
+  readAllAgentTimelineRows,
+  readAllBackendRows,
+  readAllTimelineRows,
+} from "../test-utils/read-timeline.js";
+
 /**
  * Wraps a backend: defers every call by a turn of the event loop, the shape of an I/O-backed
  * store, records the committed appends and whole-history reads, and fails the next append,
@@ -102,7 +111,7 @@ export async function switchProvider(timeline: AgentTimeline, scope: TimelineSco
  */
 export class DeferredTimelineBackend implements AgentTimelineBackend {
   readonly appends: TimelineEntry[][] = [];
-  /** Reads that load every row: `readRows`, and a fetch with `limit: 0`. */
+  /** Reads that load every row: a fetch with `limit: 0`. */
   fullHistoryReads = 0;
   failNextAppend = false;
   failNextRetire = false;
@@ -243,10 +252,6 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     options: { afterSeq?: number; limit: number },
   ): Promise<ProjectedTimelineRow[]> {
     return this.defer(() => this.inner.rowsAfter(scope, options));
-  }
-  readRows(scope: TimelineScope): Promise<ProjectedTimelineRow[]> {
-    this.fullHistoryReads += 1;
-    return this.defer(() => this.inner.readRows(scope));
   }
   lastItem(scope: TimelineScope): Promise<AgentTimelineItem | null> {
     return this.defer(() => this.inner.lastItem(scope));

@@ -889,7 +889,7 @@ describe("AccessService", () => {
       name: "AccessError",
       code: "permission_denied",
     });
-    expect(open.service.isProtected()).toBe(false);
+    expect(open.service.isInviteMandatoryOn("direct")).toBe(false);
 
     // A proven device is enrolled atomically, so the caller can reconnect.
     const device = {
@@ -899,18 +899,18 @@ describe("AccessService", () => {
       clientType: "browser",
     };
     open.service.setPolicy({ ...remoteOwner, provenDevice: device }, { mode: "protected" });
-    expect(open.service.isProtected()).toBe(true);
+    expect(open.service.isInviteMandatoryOn("direct")).toBe(true);
 
     const local = await createHarness();
     local.service.setPolicy(
       { ...remoteOwner, transport: "local_ipc" as const },
       { mode: "protected" },
     );
-    expect(local.service.isProtected()).toBe(true);
+    expect(local.service.isInviteMandatoryOn("direct")).toBe(true);
 
     const withPassword = await createHarness({ password: "secret-pass" });
     withPassword.service.setPolicy(remoteOwner, { mode: "protected" });
-    expect(withPassword.service.isProtected()).toBe(true);
+    expect(withPassword.service.isInviteMandatoryOn("direct")).toBe(true);
   });
 
   test("a passwordless remote caller that requires invites over the relay keeps a way back in", async () => {
@@ -1307,6 +1307,149 @@ describe("AccessService", () => {
     });
 
     expect(removal).toMatchObject({ kind: "signed_in", stored: true });
+  });
+
+  test("answers isInviteMandatoryOn and isInviteMandatoryOnAnyRoute consistently across routes and policies", async () => {
+    const { service } = await createHarness();
+
+    expect({
+      local: service.isInviteMandatoryOn("local"),
+      direct: service.isInviteMandatoryOn("direct"),
+      relay: service.isInviteMandatoryOn("relay"),
+      any: service.isInviteMandatoryOnAnyRoute(),
+    }).toEqual({ local: false, direct: false, relay: false, any: false });
+
+    service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    expect({
+      local: service.isInviteMandatoryOn("local"),
+      direct: service.isInviteMandatoryOn("direct"),
+      relay: service.isInviteMandatoryOn("relay"),
+      any: service.isInviteMandatoryOnAnyRoute(),
+    }).toEqual({ local: false, direct: false, relay: true, any: true });
+    expect(await service.admitHttpRequest({ localIpc: false, bearerToken: null })).toEqual({
+      ok: true,
+      accountId: "owner",
+      authMethod: "unprotected",
+    });
+
+    service.setPolicy(LOCAL_OWNER, { mode: "protected" });
+    expect({
+      local: service.isInviteMandatoryOn("local"),
+      direct: service.isInviteMandatoryOn("direct"),
+      relay: service.isInviteMandatoryOn("relay"),
+      any: service.isInviteMandatoryOnAnyRoute(),
+    }).toEqual({ local: false, direct: true, relay: true, any: true });
+    expect(await service.admitHttpRequest({ localIpc: false, bearerToken: null })).toEqual({
+      ok: false,
+      status: 401,
+      throttled: false,
+    });
+  });
+
+  test("refuses acting-device enrollment when the caller's key belongs to another account across all three actions", async () => {
+    const createConflictingSetup = async () => {
+      const harness = await createHarness({ password: "secret-pass" });
+      const { service } = harness;
+      const collaborator = await admitNewAccount(
+        service,
+        "Collaborator",
+        ACCESS_PERMISSION_PRESETS.collaborator,
+      );
+      const collaboratorDevice = {
+        alg: "ed25519" as const,
+        publicKeyB64: collaborator.provenDevice.publicKeyB64,
+        label: "Shared Laptop",
+        clientType: "browser",
+      };
+      const ownerCaller = {
+        accountId: "owner",
+        permissions: OWNER_PERMISSIONS,
+        transport: "direct" as const,
+        provenDevice: collaboratorDevice,
+      };
+      return { service, collaborator, ownerCaller };
+    };
+
+    // 1. Turning on access control refuses and leaves policy open.
+    const onTurnOn = await createConflictingSetup();
+    expect(
+      thrown(() => onTurnOn.service.setPolicy(onTurnOn.ownerCaller, { mode: "protected" })),
+    ).toMatchObject({ name: "AccessError", code: "device_key_conflict" });
+    expect(onTurnOn.service.getPolicy()).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
+
+    // 2. Requiring invites over relay refuses and leaves policy open.
+    const onRelay = await createConflictingSetup();
+    expect(
+      thrown(() => onRelay.service.setPolicy(onRelay.ownerCaller, { relayRequiresAuth: true })),
+    ).toMatchObject({ name: "AccessError", code: "device_key_conflict" });
+    expect(onRelay.service.getPolicy()).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
+
+    // 3. Removing the host password where any route requires invites refuses as locked_out.
+    const onRemove = await createConflictingSetup();
+    onRemove.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    expect(onRemove.service.prepareForPasswordRemoval(onRemove.ownerCaller)).toEqual({
+      kind: "locked_out",
+    });
+    // Collaborator's saved sign-in remains untouched under its own account.
+    const accounts = onRemove.service.listAccounts(LOCAL_OWNER).accounts;
+    const ownerAccount = accounts.find((account) => account.id === "owner");
+    const collabAccount = accounts.find(
+      (account) => account.id === onRemove.collaborator.accountId,
+    );
+    expect(ownerAccount?.credentials).toEqual([]);
+    expect(collabAccount?.credentials?.map((c) => c.publicKeyB64)).toContain(
+      onRemove.collaborator.provenDevice.publicKeyB64,
+    );
+  });
+
+  test("never enrolls a local IPC caller during policy changes or password removal", async () => {
+    const harness = await createHarness({ password: "secret-pass" });
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Local Desktop",
+      clientType: "browser",
+    };
+    const localCaller = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "local_ipc" as const,
+      provenDevice: device,
+    };
+
+    const policyChange = harness.service.setPolicy(localCaller, { mode: "protected" });
+    expect(policyChange.enrolledCredential).toBeNull();
+    expect(harness.service.prepareForPasswordRemoval(localCaller)).toEqual({
+      kind: "no_sign_in_needed",
+    });
+    expect(harness.service.listAccounts(LOCAL_OWNER).accounts[0]?.credentials).toEqual([]);
+  });
+
+  test("admits a stale localCredential when passwordless and rejects a replayed localCredential when a password is set", async () => {
+    const open = await createHarness();
+    const withPassword = await createHarness({ password: "secret-pass" });
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientId: "cid-local-replay",
+      clientType: "browser" as const,
+      auth: { kind: "localCredential" as const, token: "stale" },
+    };
+
+    expect(await open.service.resolveHello({ hello })).toMatchObject({
+      kind: "admitted",
+      admission: { principalId: "owner", authMethod: "unprotected" },
+    });
+    expect(await withPassword.service.resolveHello({ hello })).toMatchObject({
+      kind: "rejected",
+      reason: "incorrect_password",
+    });
   });
 
   test("a socket admitted on open is answered at once, whatever its hello brings", async () => {
@@ -1766,7 +1909,7 @@ describe("AccessService", () => {
     service.subscribe((event) => seen.push(event.kind));
 
     expect(() => service.setPolicy(LOCAL_OWNER, { mode: "protected" })).not.toThrow();
-    expect(service.isProtected()).toBe(true);
+    expect(service.isInviteMandatoryOn("direct")).toBe(true);
     expect(seen).toContain("policy_changed");
 
     const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);

@@ -62,6 +62,7 @@ export {
   MAX_SYNC_ROW_BYTES,
   SYNC_PERSIST_RESOURCES,
   type SyncPersistenceResourceSpec,
+  toPersistedSyncState,
 } from "./sync-persistence";
 
 export type DirectoryReplicaMutation =

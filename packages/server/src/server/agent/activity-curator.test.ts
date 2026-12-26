@@ -8,6 +8,7 @@ import {
   TimelineHistoryChangedError,
   type TimelineWalkBackOptions,
 } from "./timeline/index.js";
+import { readAllTimelineRows } from "./timeline/testing.js";
 
 function toolCallItem(params: {
   callId: string;
@@ -556,7 +557,7 @@ second line'`,
       backgroundTaskItem({ status: "completed", log: "FINAL REPORT after the response" }),
       { type: "user_message", text: "Any findings?", messageId: "user-2" },
     ]);
-    expect((await store.readRows(scope))[1]).toMatchObject({ seqStart: 2, seqEnd: 4 });
+    expect((await readAllTimelineRows(store, scope))[1]).toMatchObject({ seqStart: 2, seqEnd: 4 });
 
     const result = await buildAgentForkContextAttachment({
       boundaryMessageId: "assistant-1",

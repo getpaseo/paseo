@@ -95,7 +95,7 @@ test("removes a host that never connected and became unreachable during sign-in"
 }) => {
   const password = "refusal remove password";
   const daemon = await startIsolatedHostDaemon("refusal-remove-unreachable", {
-    environment: { ...process.env, PASEO_PASSWORD: password },
+    environment: { PASEO_PASSWORD: password },
   });
   try {
     const network = await installDaemonWebSocketGate(page, { port: daemon.port });

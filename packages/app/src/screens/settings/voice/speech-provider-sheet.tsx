@@ -6,7 +6,12 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Text, View, type PressableStateCallbackType } from "react-native";
+import {
+  Text,
+  View,
+  type GestureResponderEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -23,6 +28,7 @@ import {
   SettingsRow,
   SettingsSelect,
 } from "@/components/settings";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { controlHeightForLayout } from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
@@ -143,18 +149,7 @@ export function SpeechProviderSheet({
       <SettingsCard>
         <ProviderRow state={state} model={model} />
       </SettingsCard>
-      {state.provider === "local" ? (
-        <>
-          {state.kind === "stt" ? (
-            <SettingsCard>
-              <LanguageField state={state} model={model} />
-            </SettingsCard>
-          ) : null}
-          <LocalModelList state={state} model={model} localModels={localModels} />
-        </>
-      ) : (
-        <OpenAiFields state={state} model={model} />
-      )}
+      <ProviderFields state={state} model={model} localModels={localModels} />
     </AdaptiveModalSheet>
   );
 }
@@ -162,6 +157,39 @@ export function SpeechProviderSheet({
 interface FormProps {
   state: SpeechProviderFormState;
   model: SpeechProviderFormModel;
+}
+
+function ProviderFields({
+  state,
+  model,
+  localModels,
+}: FormProps & { localModels: LocalSpeechModels }) {
+  const { t } = useTranslation();
+  if (state.provider === "local") {
+    return (
+      <>
+        {state.kind === "stt" ? (
+          <SettingsCard>
+            <LanguageField state={state} model={model} />
+          </SettingsCard>
+        ) : null}
+        <LocalModelList state={state} model={model} localModels={localModels} />
+      </>
+    );
+  }
+  if (state.provider === "openai") {
+    return <OpenAiFields state={state} model={model} />;
+  }
+  return (
+    <Alert
+      size="md"
+      variant="info"
+      title={t("settings.voice.unknownProvider", {
+        provider: state.unknownProviderId ?? "",
+      })}
+      testID="voice-unknown-provider-alert"
+    />
+  );
 }
 
 function setByHint(t: TFunction, source: SpeechProviderFieldSource): string | undefined {
@@ -175,16 +203,19 @@ function ProviderRow({ state, model }: FormProps) {
     () =>
       SPEECH_PROVIDERS.map((provider) => ({
         value: provider,
-        label: t(`settings.voice.providers.${provider}`),
+        label:
+          provider === "openai" && state.kind === "tts"
+            ? t("settings.voice.providers.openaiCompatible")
+            : t(`settings.voice.providers.${provider}`),
         disabled: source.readOnly,
       })),
-    [source.readOnly, t],
+    [source.readOnly, state.kind, t],
   );
   return (
     <SettingsRow label={t("settings.voice.provider")} hint={setByHint(t, source)}>
       <SegmentedControl<SpeechProvider>
         options={options}
-        value={state.provider}
+        value={state.provider === "unknown" ? null : state.provider}
         onValueChange={model.setProvider}
         testID="voice-provider-picker"
       />
@@ -210,76 +241,166 @@ function LanguageField({ state, model }: FormProps) {
 // OpenAI
 // ---------------------------------------------------------------------------
 
+function apiKeyPlaceholder(t: TFunction, state: SpeechProviderFormState): string {
+  if (state.hasSavedApiKey && !state.willClearApiKey) {
+    return t("settings.voice.openai.savedKeyPlaceholder");
+  }
+  if (state.kind === "tts" || state.isCustomBaseUrl) {
+    return t("settings.voice.openai.optionalKeyPlaceholder");
+  }
+  return t("settings.voice.openai.keyPlaceholder");
+}
+
+function apiKeyHint(t: TFunction, state: SpeechProviderFormState): string | undefined {
+  if (state.clearApiKey && state.apiKey.trim().length === 0) {
+    return t("settings.voice.openai.keyWillBeCleared");
+  }
+  if (state.apiKeyClearedByHostChange) {
+    return t("settings.voice.openai.keyClearedForNewHost");
+  }
+  return setByHint(t, state.fields.apiKey);
+}
+
+function ttsBaseUrlErrorMessage(t: TFunction, state: SpeechProviderFormState): string | undefined {
+  if (!state.showBaseUrlError) return undefined;
+  if (state.baseUrlError === "required") return t("settings.voice.openai.ttsBaseUrlRequiredError");
+  if (state.baseUrlError === "discontinued") {
+    return t("settings.voice.openai.ttsBaseUrlDiscontinuedError");
+  }
+  return t("settings.voice.openai.ttsBaseUrlInvalidError");
+}
+
 function OpenAiFields({ state, model }: FormProps) {
   const { t } = useTranslation();
+  const isTts = state.kind === "tts";
+  const apiKeyOptional = isTts || state.isCustomBaseUrl;
   const modelOptions = useMemo(
-    () => buildOpenAiModelOptions(state.kind, state.openAiModel),
-    [state.kind, state.openAiModel],
+    () =>
+      buildOpenAiModelOptions(state.kind, state.openAiModel, {
+        isCustomBaseUrl: state.isCustomBaseUrl,
+      }),
+    [state.isCustomBaseUrl, state.kind, state.openAiModel],
   );
   const voiceOptions = useMemo(() => buildOpenAiVoiceOptions(state.voice), [state.voice]);
   const apiKeyInfo = useMemo(
     () => (
       <SettingsInfoTip
         title={t("settings.voice.openai.apiKey")}
-        info={t("settings.voice.openai.apiKeyHint")}
+        info={
+          apiKeyOptional
+            ? t("settings.voice.openai.apiKeyOptionalHint")
+            : t("settings.voice.openai.apiKeyHint")
+        }
       />
     ),
-    [t],
+    [apiKeyOptional, t],
   );
   const baseUrlInfo = useMemo(
     () => (
       <SettingsInfoTip
         title={t("settings.voice.openai.baseUrl")}
-        info={t("settings.voice.openai.baseUrlHint")}
-      />
-    ),
-    [t],
-  );
-
-  return (
-    <SettingsCard>
-      <SettingsInput
-        label={t("settings.voice.openai.apiKey")}
-        labelAccessory={apiKeyInfo}
-        hint={setByHint(t, state.fields.apiKey)}
-        initialValue={state.apiKey}
-        onChangeText={model.setApiKey}
-        secureTextEntry
-        placeholder={
-          state.hasSavedApiKey
-            ? t("settings.voice.openai.savedKeyPlaceholder")
-            : t("settings.voice.openai.keyPlaceholder")
+        info={
+          isTts ? t("settings.voice.openai.ttsBaseUrlHint") : t("settings.voice.openai.baseUrlHint")
         }
       />
-      <SettingsInput
-        label={t("settings.voice.openai.baseUrl")}
-        labelAccessory={baseUrlInfo}
-        hint={setByHint(t, state.fields.baseUrl)}
-        initialValue={state.baseUrl}
-        onChangeText={model.setBaseUrl}
-        placeholder="https://api.openai.com/v1"
-      />
-      <SettingsSelect
-        label={t("settings.voice.model")}
-        hint={setByHint(t, state.fields.model)}
-        value={state.openAiModel}
-        options={modelOptions}
-        onValueChange={model.setOpenAiModel}
-        disabled={state.fields.model.readOnly}
-      />
-      {state.kind === "stt" ? (
-        <LanguageField state={state} model={model} />
-      ) : (
-        <SettingsSelect
-          label={t("settings.voice.voice")}
-          hint={setByHint(t, state.fields.voice)}
-          value={state.voice}
-          options={voiceOptions}
-          onValueChange={model.setVoice}
-          disabled={state.fields.voice.readOnly}
+    ),
+    [isTts, t],
+  );
+  const handleToggleClearApiKey = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation();
+      model.setClearApiKey(!state.clearApiKey);
+    },
+    [model, state.clearApiKey],
+  );
+  const canToggleClearApiKey =
+    state.hasSavedApiKey && state.apiKey.trim().length === 0 && !state.apiKeyClearedByHostChange;
+  const clearKeyLabel = state.clearApiKey
+    ? t("settings.voice.openai.keepKey")
+    : t("settings.voice.openai.clearKey");
+  const clearKeyAction = useMemo(
+    () =>
+      canToggleClearApiKey ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={handleToggleClearApiKey}
+          accessibilityLabel={clearKeyLabel}
+          style={styles.inlineTextAction}
+          testID="voice-api-key-clear"
+        >
+          {clearKeyLabel}
+        </Button>
+      ) : undefined,
+    [canToggleClearApiKey, clearKeyLabel, handleToggleClearApiKey],
+  );
+  const baseUrlError = ttsBaseUrlErrorMessage(t, state);
+  const baseUrlHint =
+    setByHint(t, state.fields.baseUrl) ??
+    (isTts && !baseUrlError ? t("settings.voice.openai.ttsBaseUrlRequiredHint") : undefined);
+
+  return (
+    <View style={styles.openAiSection}>
+      {state.isDiscontinuedTts ? (
+        <Alert
+          size="md"
+          variant="warning"
+          title={t("settings.voice.openai.ttsDiscontinued")}
+          testID="voice-tts-discontinued-banner"
         />
-      )}
-    </SettingsCard>
+      ) : null}
+      <SettingsCard>
+        <SettingsInput
+          label={t("settings.voice.openai.apiKey")}
+          labelAccessory={apiKeyInfo}
+          hint={apiKeyHint(t, state)}
+          initialValue={state.apiKey}
+          onChangeText={model.setApiKey}
+          secureTextEntry
+          placeholder={apiKeyPlaceholder(t, state)}
+          trailing={clearKeyAction}
+        />
+        <SettingsInput
+          label={t("settings.voice.openai.baseUrl")}
+          labelAccessory={baseUrlInfo}
+          hint={baseUrlHint}
+          error={baseUrlError}
+          initialValue={state.baseUrl}
+          onChangeText={model.setBaseUrl}
+          placeholder={isTts ? "https://your-server/v1" : "https://api.openai.com/v1"}
+        />
+        <SettingsSelect
+          label={t("settings.voice.model")}
+          hint={setByHint(t, state.fields.model)}
+          value={state.openAiModel}
+          options={modelOptions}
+          onValueChange={model.setOpenAiModel}
+          onCustomValue={model.setOpenAiModel}
+          disabled={state.fields.model.readOnly}
+          searchable
+          searchPlaceholder={t("settings.voice.openai.modelSearchPlaceholder")}
+          allowCustomValue
+          customValuePrefix={t("settings.voice.openai.customValuePrefix")}
+        />
+        {state.kind === "stt" ? (
+          <LanguageField state={state} model={model} />
+        ) : (
+          <SettingsSelect
+            label={t("settings.voice.voice")}
+            hint={setByHint(t, state.fields.voice)}
+            value={state.voice}
+            options={voiceOptions}
+            onValueChange={model.setVoice}
+            onCustomValue={model.setVoice}
+            disabled={state.fields.voice.readOnly}
+            searchable
+            searchPlaceholder={t("settings.voice.openai.voiceSearchPlaceholder")}
+            allowCustomValue
+            customValuePrefix={t("settings.voice.openai.customValuePrefix")}
+          />
+        )}
+      </SettingsCard>
+    </View>
   );
 }
 
@@ -542,6 +663,15 @@ function TrailingControls({ children }: { children: ReactNode }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  openAiSection: {
+    gap: theme.spacing[3],
+  },
+  inlineTextAction: {
+    flexShrink: 0,
+    marginVertical: -theme.spacing[1],
+    marginRight: -theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+  },
   footer: {
     flex: 1,
     flexDirection: "row",

@@ -286,6 +286,7 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
         epoch: state.epoch,
         minSeq: state.minSeq,
         nextSeq: state.nextSeq,
+        size: state.projection.size,
         retirementCount: state.retirementCount,
         activeSegmentStartSeq: state.projection.getActiveSegmentStartSeq(),
       },
@@ -306,10 +307,6 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     options: { afterSeq?: number; limit: number },
   ): ProjectedTimelineRow[] {
     return this.requireState(scope).projection.rowsAfter(options);
-  }
-
-  readRows(scope: TimelineScope): ProjectedTimelineRow[] {
-    return this.requireState(scope).projection.getRows().map(cloneRow);
   }
 
   lastItem(scope: TimelineScope): AgentTimelineItem | null {

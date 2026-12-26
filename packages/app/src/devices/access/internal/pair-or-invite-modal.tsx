@@ -30,7 +30,6 @@ const EXPIRY_KEYS: Record<InviteExpiry["unit"], string> = {
   hours: "devices.invite.expiresHours",
   days: "devices.invite.expiresDays",
 };
-const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
 const SNAP_POINTS: string[] = ["72%", "92%"];
 // A product name, the same in every language.
 const TAILSCALE_LABEL = "Tailscale";
@@ -97,38 +96,51 @@ function PairOrInviteSheet({
   let footer: React.ReactNode;
   if (sharing) {
     footer = (
-      <>
-        <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
-          {t("devices.invite.done")}
-        </Button>
-        {state.status !== "live" ? (
-          <Button variant="default" onPress={model.startOver} testID="pair-or-invite-create-new">
-            {t("devices.invite.createNew")}
+      <View style={styles.footer}>
+        <View style={styles.footerActions}>
+          <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
+            {t("devices.invite.done")}
           </Button>
-        ) : null}
-      </>
+          {state.status !== "live" ? (
+            <Button variant="default" onPress={model.startOver} testID="pair-or-invite-create-new">
+              {t("devices.invite.createNew")}
+            </Button>
+          ) : null}
+        </View>
+      </View>
     );
   } else {
+    // The error lives in the fixed footer so it stays visible above the buttons on compact sheets.
     footer = (
-      <>
-        <Button
-          variant="secondary"
-          onPress={onClose}
-          disabled={busy}
-          testID="pair-or-invite-cancel"
-        >
-          {t("common.actions.cancel")}
-        </Button>
-        <Button
-          variant="default"
-          onPress={handleCreate}
-          disabled={!state.canSubmit}
-          loading={busy}
-          testID="pair-or-invite-create"
-        >
-          {busy ? t("devices.invite.creating") : t("devices.invite.create")}
-        </Button>
-      </>
+      <View style={styles.footer}>
+        {state.submitError ? (
+          <Alert
+            size="sm"
+            variant="error"
+            description={submitErrorMessage(state.submitError, t)}
+            testID="pair-or-invite-error"
+          />
+        ) : null}
+        <View style={styles.footerActions}>
+          <Button
+            variant="secondary"
+            onPress={onClose}
+            disabled={busy}
+            testID="pair-or-invite-cancel"
+          >
+            {t("common.actions.cancel")}
+          </Button>
+          <Button
+            variant="default"
+            onPress={handleCreate}
+            disabled={!state.canSubmit}
+            loading={busy}
+            testID="pair-or-invite-create"
+          >
+            {busy ? t("devices.invite.creating") : t("devices.invite.create")}
+          </Button>
+        </View>
+      </View>
     );
   }
 
@@ -139,7 +151,6 @@ function PairOrInviteSheet({
       onClose={onClose}
       dismissible={!busy}
       footer={footer}
-      footerContainerStyle={FOOTER_END_ALIGNED}
       snapPoints={SNAP_POINTS}
       desktopMaxWidth={480}
       testID="pair-or-invite-sheet"
@@ -200,14 +211,6 @@ function FormStep({ form, onSubmit }: { form: InviteForm; onSubmit: () => void }
           testID="pair-or-invite-open-route"
         />
       ) : null}
-      {state.submitError ? (
-        <Alert
-          size="sm"
-          variant="error"
-          description={submitErrorMessage(state.submitError, t)}
-          testID="pair-or-invite-error"
-        />
-      ) : null}
       {state.relayIsOff ? <RelayOffAlert enableRelay={enableRelay} /> : null}
     </View>
   );
@@ -215,6 +218,7 @@ function FormStep({ form, onSubmit }: { form: InviteForm; onSubmit: () => void }
 
 function submitErrorMessage(error: InviteSubmitError, t: TFunction): string {
   if (error.kind === "noLink") return t("devices.invite.noLink");
+  if (error.kind === "connectionLost") return t("devices.access.changeConnectionLost");
   return error.message || t("devices.invite.createFailed");
 }
 
@@ -430,6 +434,16 @@ function EndedInvite({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  footer: {
+    flex: 1,
+    gap: theme.spacing[3],
+  },
+  footerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
+  },
   form: {
     gap: theme.spacing[4],
   },

@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  resolveDesktopDivisionLayout,
-  resolveWorkspaceActionPlacement,
-  resolveWorkspaceBarActions,
-  type WindowLayout,
-} from "@/window-layout";
+import { resolveDesktopDivisionLayout, type WindowLayout } from "@/window-layout";
 import {
   resolveDesktopSidebarInsetLeft,
   resolveDesktopSidebarInsetTop,
@@ -19,23 +14,6 @@ describe("desktop sidebar layout", () => {
     verticalBar: { x: 875, y: 160, width: 44, height: 450 },
     divisions: [{ x: 465, y: 0, width: 21, height: 669 }],
   };
-
-  it("places workspace action symbols in any reported leading or trailing vertical bar", () => {
-    expect(resolveWorkspaceActionPlacement(geometry)).toBe("vertical-bar");
-    expect(resolveWorkspaceActionPlacement(null)).toBe("header");
-    expect(resolveWorkspaceActionPlacement({ ...geometry, verticalBarEdge: "none" })).toBe(
-      "header",
-    );
-    expect(resolveWorkspaceActionPlacement({ ...geometry, verticalBar: null })).toBe("header");
-    expect(resolveWorkspaceActionPlacement({ ...geometry, verticalBarEdge: "leading" })).toBe(
-      "vertical-bar",
-    );
-  });
-
-  it("shows the tab count only for the compact header selection", () => {
-    expect(resolveWorkspaceBarActions("compact")).toEqual(["tab-count", "overflow", "explorer"]);
-    expect(resolveWorkspaceBarActions("full")).toEqual(["overflow", "explorer"]);
-  });
 
   it("allocates both panels around a live division without clamping to saved sidebar widths", () => {
     const input = {

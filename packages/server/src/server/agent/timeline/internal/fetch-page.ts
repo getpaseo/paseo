@@ -12,6 +12,7 @@ export interface TimelinePageHistory {
   /** 0 before any commit. */
   minSeq: number;
   nextSeq: number;
+  size: number;
   retirementCount: number;
   activeSegmentStartSeq: number;
 }
@@ -74,5 +75,6 @@ export function fetchTimelinePage(input: {
     retirements: page.retirements,
     retirementCount: history.retirementCount,
     activeSegmentStartSeq: history.activeSegmentStartSeq,
+    totalCount: history.size,
   };
 }

@@ -64,7 +64,6 @@ const TEST_LAUNCHER: NewTabLauncher = {
   showChanges: false,
   showPullRequest: false,
   showBrowser: false,
-  terminalDisabled: true,
   launch: NOOP,
 };
 const TEST_TABS: WorkspaceTabsProps["tabs"] = [

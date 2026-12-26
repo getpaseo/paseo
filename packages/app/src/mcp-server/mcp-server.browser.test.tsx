@@ -7,6 +7,9 @@ import type { DaemonPermission, McpServerStatus } from "@getpaseo/protocol/messa
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { ToastProvider } from "@/contexts/toast-context";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { createConnectedHostClient } from "@/test/connected-host";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 import { i18n } from "@/i18n/i18next";
 import { AccessSection } from "./access-section";
 import { ConnectAppSteps } from "./connect-app-sheet";
@@ -32,14 +35,24 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
+let mountedRuntime: HostRuntimeStore | null = null;
+const defaultTunnelProviders = async (): Promise<{ providers: TunnelProviderInfo[] }> => ({
+  providers: [],
+});
+let currentTunnelProviders = defaultTunnelProviders;
+
 function unmount() {
   act(() => root?.unmount());
   container?.remove();
   root = null;
   container = null;
+  mountedRuntime = null;
 }
 
-afterEach(unmount);
+afterEach(() => {
+  unmount();
+  currentTunnelProviders = defaultTunnelProviders;
+});
 
 function recordingModel(overrides: Partial<McpServerClient> = {}): {
   model: McpServerModel;
@@ -50,6 +63,9 @@ function recordingModel(overrides: Partial<McpServerClient> = {}): {
     subscribe: () => () => {},
     release: async () => {},
   });
+  if (overrides.listTunnelProviders) {
+    currentTunnelProviders = overrides.listTunnelProviders;
+  }
   const client: McpServerClient = {
     getLastServerInfoMessage: () => ({ features: { mcpServer: true, mcpServerOAuth: true } }),
     observeMcpServerStatus: observation,
@@ -89,15 +105,27 @@ function mount(node: React.ReactNode) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const scopes = createActionScopeStore();
   const actions = createActionRegistry({ scopes });
+  const fakeHostClient = createConnectedHostClient({
+    serverId: "srv-1",
+    answers: {
+      listTunnelProviders: async () => ({
+        requestId: "tunnel-providers",
+        ...(await currentTunnelProviders()),
+      }),
+    },
+  });
+  mountedRuntime = fakeHostRuntime({ "srv-1": { client: fakeHostClient } });
   act(() => {
     root?.render(
-      <ActionRegistryProvider actions={actions} scopes={scopes}>
-        <QueryClientProvider client={queryClient}>
-          <I18nextProvider i18n={i18n}>
-            <ToastProvider>{node}</ToastProvider>
-          </I18nextProvider>
-        </QueryClientProvider>
-      </ActionRegistryProvider>,
+      <HostRuntimeStoreProvider store={mountedRuntime!}>
+        <ActionRegistryProvider actions={actions} scopes={scopes}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <ToastProvider>{node}</ToastProvider>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </ActionRegistryProvider>
+      </HostRuntimeStoreProvider>,
     );
   });
 }

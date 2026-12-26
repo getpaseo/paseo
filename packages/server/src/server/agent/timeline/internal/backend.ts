@@ -272,7 +272,6 @@ export interface AgentTimelineBackend {
     scope: TimelineScope,
     options: { afterSeq?: number; limit: number },
   ): MaybePromise<ProjectedTimelineRow[]>;
-  readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;

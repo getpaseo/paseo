@@ -237,6 +237,7 @@ export class TerminalEmulatorRuntime {
     alt: false,
   };
   private characterWidths: TerminalCharacterWidths = "graphemes";
+  private allowPaste = true;
   private terminal: Terminal | null = null;
   private fitAddon: FitAddon | null = null;
   private searchAddon: SearchAddon | null = null;
@@ -456,6 +457,10 @@ export class TerminalEmulatorRuntime {
 
     // Ctrl+V: paste clipboard text, or the clipboard image when there is no text
     if (key === "v") {
+      if (!this.allowPaste) {
+        event.preventDefault();
+        return true;
+      }
       if (clipboardAvailable) {
         event.preventDefault();
         this.pasteClipboard(terminal);
@@ -760,9 +765,15 @@ export class TerminalEmulatorRuntime {
 
     this.attachKeyEventHandler(terminal);
 
-    // Cmd+V and context-menu paste arrive as DOM paste events. Take file-only
-    // pastes before xterm's own listener consumes them as empty text.
+    // Cmd+V and context-menu paste arrive as DOM paste events. Suppress all pastes
+    // while not live (before bracketed paste mode is known), and take file-only pastes
+    // before xterm's own listener consumes them as empty text.
     const filePasteHandler = (event: ClipboardEvent): void => {
+      if (!this.allowPaste) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const onFilePaste = this.callbacks.onFilePaste;
       const file = findFileOnlyPaste(event.clipboardData);
       if (!onFilePaste || !file) {
@@ -954,7 +965,14 @@ export class TerminalEmulatorRuntime {
     this.processOutputQueue();
   }
 
+  setAllowPaste(allowPaste: boolean): void {
+    this.allowPaste = allowPaste;
+  }
+
   paste(text: string): void {
+    if (!this.allowPaste) {
+      return;
+    }
     this.terminal?.paste(text);
   }
 

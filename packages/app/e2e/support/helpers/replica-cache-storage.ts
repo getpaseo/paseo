@@ -1,10 +1,15 @@
+import {
+  AgentQueueCollection,
+  formatSyncPartitionKey,
+  LiveHeartbeatCollection,
+} from "@getpaseo/client";
 import { expect, type Page } from "@playwright/test";
 
 const DATABASE_NAME = "paseo-replica-row-store";
 const STORE_NAME = "rows";
 const SINGLETON_ID = "singleton";
 
-type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint";
+type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint" | "sync";
 
 interface ReplicaRowRecord {
   serverId: string;
@@ -166,6 +171,55 @@ export async function waitForWorkspaceInReplicaCache(
       { timeout: 15_000 },
     )
     .toBe(true);
+}
+
+async function waitForSyncRowInReplicaCache(
+  page: Page,
+  partitionKey: string,
+  matches: (items: Array<{ value?: Record<string, unknown> }>) => boolean,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const rows = await page.evaluate(readRows, {
+          databaseName: DATABASE_NAME,
+          storeName: STORE_NAME,
+        });
+        const row = rows.find((entry) => entry.kind === "sync" && entry.id === partitionKey);
+        if (!row) return false;
+        try {
+          const parsed = JSON.parse(row.payload) as {
+            items?: Array<{ value?: Record<string, unknown> }>;
+          };
+          return Array.isArray(parsed.items) && matches(parsed.items);
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+}
+
+export async function waitForAgentQueueInReplicaCache(
+  page: Page,
+  agentId: string,
+  expectedText: string,
+): Promise<void> {
+  const partitionKey = formatSyncPartitionKey(AgentQueueCollection, { agentId });
+  await waitForSyncRowInReplicaCache(page, partitionKey, (items) =>
+    items.some((item) => item.value?.text === expectedText),
+  );
+}
+
+export async function waitForLiveHeartbeatInReplicaCache(
+  page: Page,
+  heartbeatId: string,
+): Promise<void> {
+  const partitionKey = formatSyncPartitionKey(LiveHeartbeatCollection, {});
+  await waitForSyncRowInReplicaCache(page, partitionKey, (items) =>
+    items.some((item) => item.value?.id === heartbeatId),
+  );
 }
 
 export async function writeReplicaCache(page: Page, value: ReplicaCacheRecord): Promise<void> {

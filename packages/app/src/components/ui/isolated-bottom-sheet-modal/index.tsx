@@ -79,6 +79,11 @@ type IsolatedBottomSheetModalProps = Omit<
    * `enablePanDownToClose` and consumes Back. Default true.
    */
   backdropDismissible?: boolean;
+  /**
+   * Called on backdrop press instead of auto-dismissing when `backdropDismissible` is false,
+   * so the owner can run pre-dismiss confirmation while keeping the sheet mounted.
+   */
+  onBackdropPress?: () => void;
   presentation?: "push" | "replace";
   /**
    * `none` keeps the sheet in the app-wide stack but never moves it: it appears in place and
@@ -143,6 +148,7 @@ export const IsolatedBottomSheetModal = forwardRef<
     contextBridge,
     backdropOpacity,
     backdropDismissible = true,
+    onBackdropPress,
     enableDismissOnClose = true,
     onClosed,
     waitFor,
@@ -176,9 +182,10 @@ export const IsolatedBottomSheetModal = forwardRef<
         {...backdropProps}
         opacity={backdropOpacity}
         pressBehavior={backdropPressBehavior(backdropDismissible, enableDismissOnClose)}
+        onPress={onBackdropPress}
       />
     ),
-    [backdropOpacity, backdropDismissible, enableDismissOnClose],
+    [backdropOpacity, backdropDismissible, enableDismissOnClose, onBackdropPress],
   );
   const modal = (
     <GorhomBottomSheetModal

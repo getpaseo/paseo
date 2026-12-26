@@ -1,7 +1,7 @@
 import { Image } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { useMemo, useEffect, useId, useRef } from "react";
-import { useFetchQueries } from "@/data/query";
+import { useLocalQueries } from "@/data/query";
 import { createAssistantImageFileAcquisition } from "@/assistant-image/file-acquisition";
 import {
   persistAttachmentFromBytes,
@@ -134,7 +134,7 @@ export function useMarkdownSource(
       unavailableMessage: "Image unavailable",
     });
   });
-  const results = useFetchQueries(
+  const results = useLocalQueries(
     acquisitions.map((acquisition, index) => ({
       queryKey: ["markdownImage", acquisition?.key ?? sources[index]],
       // A host that hasn't connected yet has no client. Its images stay pending until it does: the
@@ -198,7 +198,7 @@ export function useMarkdownSource(
     (source) =>
       resolved.get(source) ?? (/^(https?:|data:|blob:)/i.test(source) ? source : undefined),
   );
-  const decoded = useFetchQueries(
+  const decoded = useLocalQueries(
     displayUrls.map((uri, index) => ({
       queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
       refetchOnReconnect: true,

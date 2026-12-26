@@ -6,9 +6,13 @@ import type { TurnDetectionProvider } from "../../turn-detection-provider.js";
 import {
   DEFAULT_OPENAI_TTS_MODEL,
   isOpenAiEndpointUsable,
+  isOpenAiTtsEndpointUsable,
   type OpenAiSpeechProviderConfig,
   type OpenAiSttFeature,
 } from "./config.js";
+
+export const OPENAI_TTS_DISCONTINUED_MESSAGE =
+  "OpenAI discontinued Text-to-Speech on Jan 6, 2027. Switch to Local or set an OpenAI-compatible server URL.";
 import { OpenAISTT } from "./stt.js";
 import { OpenAITTS } from "./tts.js";
 
@@ -30,7 +34,7 @@ export function getOpenAiSpeechAvailability(
 ): OpenAiSpeechAvailability {
   return {
     stt: isOpenAiEndpointUsable(openaiConfig?.stt),
-    tts: isOpenAiEndpointUsable(openaiConfig?.tts),
+    tts: isOpenAiTtsEndpointUsable(openaiConfig?.tts),
     dictationStt: isOpenAiEndpointUsable(openaiConfig?.dictationStt),
   };
 }
@@ -52,13 +56,6 @@ export function validateOpenAiCredentialRequirements(params: {
     missingOpenAiCredentialsFor.push("voice.stt");
   }
   if (
-    providers.voiceTts.enabled !== false &&
-    providers.voiceTts.provider === "openai" &&
-    !availability.tts
-  ) {
-    missingOpenAiCredentialsFor.push("voice.tts");
-  }
-  if (
     providers.dictationStt.enabled !== false &&
     providers.dictationStt.provider === "openai" &&
     !availability.dictationStt
@@ -77,6 +74,24 @@ export function validateOpenAiCredentialRequirements(params: {
         missingOpenAiCredentialsFor,
       },
       "Invalid speech configuration: OpenAI provider selected but credentials are missing — speech features will be unavailable",
+    );
+  }
+
+  if (
+    providers.voiceTts.enabled !== false &&
+    providers.voiceTts.provider === "openai" &&
+    !availability.tts
+  ) {
+    logger.warn(
+      {
+        requestedProviders: {
+          dictationStt: providers.dictationStt.provider,
+          voiceStt: providers.voiceStt.provider,
+          voiceTts: providers.voiceTts.provider,
+        },
+        unavailableFeature: "voice.tts",
+      },
+      `Invalid speech configuration: ${OPENAI_TTS_DISCONTINUED_MESSAGE}`,
     );
   }
 }

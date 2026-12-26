@@ -65,6 +65,7 @@ import { WorkspacePinShortcutHandler } from "@/components/workspace-pin-shortcut
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
 import { WorkspaceArchiveUndoShortcutHost } from "@/workspace/archive-undo";
+import { LiveHeartbeatsHost } from "@/schedules/live-heartbeats";
 import { WorkspaceExplorerOpenGesture } from "@/mobile-panels/explorer-open-gesture";
 import { WorkspaceSwitchDeck } from "@/mobile-panels/switch-cover";
 import { ProviderSettingsHost } from "@/components/provider-settings-host";
@@ -535,6 +536,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     <>
       <AddHostFlowHost />
       <HostRefusalSheetHost />
+      <LiveHeartbeatsHost />
       <WorkspaceArchiveShortcutHandler />
       <AppearanceStyleBoundary>
         {!isCompactLayout && sidebarToggleOwner === "window" ? (

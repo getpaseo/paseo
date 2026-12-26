@@ -77,6 +77,7 @@ export function ProviderHeaderActions({
   entry,
   frame,
   onOpenProvider,
+  confirmDuplicate,
 }: {
   serverId: string;
   detail: ProviderDetailState;
@@ -84,9 +85,16 @@ export function ProviderHeaderActions({
   /** A sheet header's buttons are its own, larger than a page's. */
   frame: "page" | "sheet";
   onOpenProvider: (providerId: string) => void;
+  confirmDuplicate?: (action: () => void) => void;
 }) {
   const { t } = useTranslation();
-  const { menu, overlays } = useProviderMenu({ serverId, detail, entry, onOpenProvider });
+  const { menu, overlays } = useProviderMenu({
+    serverId,
+    detail,
+    entry,
+    onOpenProvider,
+    confirmDuplicate,
+  });
   return (
     <View style={styles.actions}>
       {frame === "sheet" ? (

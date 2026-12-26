@@ -1,5 +1,6 @@
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
@@ -131,10 +132,12 @@ function OverlayHosts({ children }: { children: ReactNode }) {
     <CoreActionsProvider>
       <ToastProvider>
         <PortalProvider>
-          <BottomSheetModalProvider>
-            {children}
-            <PortalHost name="modal" />
-          </BottomSheetModalProvider>
+          <DragProvider>
+            <BottomSheetModalProvider>
+              {children}
+              <PortalHost name="modal" />
+            </BottomSheetModalProvider>
+          </DragProvider>
         </PortalProvider>
       </ToastProvider>
     </CoreActionsProvider>

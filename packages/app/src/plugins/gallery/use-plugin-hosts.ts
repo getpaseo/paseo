@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/shallow";
 import type { PluginListItem } from "@getpaseo/protocol/messages";
-import { useFetchQueries } from "@/data/query";
+import { useHostQueries } from "@/data/host-query";
 import { useDaemonConfigs } from "@/hooks/use-daemon-config";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
@@ -93,10 +93,10 @@ export function usePluginHosts(): PluginHost[] {
   const canManage = useCanManageHosts(serverIds);
   const online = (serverId: string) =>
     statuses.get(serverId) === "online" && manages.get(serverId) === true;
-  const lists = useFetchQueries(
+  const lists = useHostQueries(
     serverIds.map((serverId) => pluginListQueryInput(serverId, online(serverId))),
   );
-  const updates = useFetchQueries(
+  const updates = useHostQueries(
     serverIds.map((serverId, index) =>
       pluginUpdatesQueryInput(
         serverId,

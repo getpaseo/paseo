@@ -232,9 +232,8 @@ export function SidebarDisplayPreferencesMenu({
   const showHostFilter = hosts.length > 1;
   // One project is the whole sidebar, so filtering to it is a no-op with a menu row attached.
   const showProjectFilter = allProjects.length > 1;
-  // Nothing to filter by means no row at all. The active-filter half is not redundant: the merged
-  // catalog only counts hosts that are online, so a host dropping off would otherwise take away
-  // the only way back to a filter that is still hiding workspaces.
+  // Nothing to filter by means no row at all. The active-filter half keeps a way back to a saved
+  // filter before any host's catalog has loaded.
   const showLabelFilter = labels.length > 0 || hasActiveSidebarLabelFilter(resolvedLabelFilter);
 
   const pages = useMemo<MenuPageDefinition[]>(() => {

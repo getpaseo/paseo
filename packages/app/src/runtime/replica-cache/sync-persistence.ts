@@ -11,8 +11,10 @@ import {
   ArchivedWorkspaceHead,
   ArchivedWorkspaceHeadItemSchema,
   ArchiveHeadMetaSchema,
+  LiveHeartbeatCollection,
   QueuedAgentMessagePayloadSchema,
 } from "@getpaseo/protocol/messages";
+import { ScheduleSummarySchema } from "@getpaseo/protocol/schedule/types";
 import type {
   SyncCollectionSnapshot,
   SyncCursor,
@@ -64,6 +66,14 @@ export const SYNC_PERSIST_RESOURCES: ReadonlyMap<string, SyncPersistenceResource
     {
       item: ArchivedWorkspaceHeadItemSchema,
       meta: ArchiveHeadMetaSchema,
+      max: 1,
+    },
+  ],
+  [
+    LiveHeartbeatCollection.prefix,
+    {
+      item: ScheduleSummarySchema,
+      meta: z.null(),
       max: 1,
     },
   ],
@@ -186,7 +196,8 @@ function isCollectionSnapshot(value: unknown): value is SyncCollectionSnapshot<u
   );
 }
 
-function toPersistedSyncState(entry: CachedSyncEntry): PersistedSyncState<unknown> {
+/** Projects a cached `"sync"` entry into `@getpaseo/client`'s persisted hydration envelope. */
+export function toPersistedSyncState(entry: CachedSyncEntry): PersistedSyncState<unknown> {
   return {
     cursor: entry.cursor,
     state: entry.state,

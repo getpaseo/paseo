@@ -164,6 +164,18 @@ fetches and grants live updates for that session. A current cursor receives an e
 catch-up response when nothing changed; idle sessions and unsubscribed sessions receive no label
 traffic. Workspace assignments stay on the workspace directory sequence.
 
+### App data-reading primitives
+
+All reads in `packages/app/src` go through one of three entry points (raw `useQuery`, `useQueries`, `useInfiniteQuery`, `useSuspenseQuery`, and `QueryObserver` are restricted to `packages/app/src/data/`):
+
+| Entry point                                                                          | Use when                                                                                  | Ownership                                                                                                                                                     |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@/sync` (`useSync`, `useSyncCollection`)                                            | The daemon owns a synced collection or stream                                             | Subscribes while visible, holds last data as `stale` offline, catches up from cursor on reconnect                                                             |
+| `@/data/host-query` (`useHostQuery`, `useHostQueries`, `hostQueryOptions`)           | Reading a host over `DaemonClient` on demand or via push invalidation                     | Resolves client from the host runtime, gates on online status, keeps last answer across disconnects, scopes `dataShape: "list"` placeholders to the same host |
+| `@/data/query` (`useLocalQuery`, `useLocalQueries`, `observeQuery`, `withFreshness`) | Reading device-local state (AsyncStorage, Electron bridge, local decode) or non-host RPCs | Requires explicit `dataShape` and freshness (`staleTimeMs: number \| "untilInvalidated"` or `immutableWhen`)                                                  |
+
+Query keys must name the host and resource, never connection state (`paseo/no-connection-in-query-key`).
+
 ### `packages/cli` — Command-line client
 
 Commander.js CLI with Docker-style commands. Common agent operations are also exposed at the top level (e.g. `paseo ls`, `paseo run`).

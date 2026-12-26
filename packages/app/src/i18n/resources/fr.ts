@@ -844,6 +844,8 @@ export const fr: TranslationResources = {
       fileUploaded: "Fichier envoyé",
       pasteFileFailed: "Impossible de coller le fichier : {{reason}}",
       uploadingFile: "Envoi du fichier…",
+      startFailedTitle: "Échec du démarrage du terminal",
+      directoryUnavailable: "Répertoire de l’espace de travail introuvable.",
     },
     sheet: {
       openAsTab: "Ouvrir dans un onglet",
@@ -980,8 +982,6 @@ export const fr: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "Le chemin de l’espace de travail n’est pas encore disponible",
         branchNameUnavailable: "Nom de la branche indisponible",
-        terminalQueued:
-          "Préparation de l’espace de travail, le terminal s’ouvrira dès qu’il sera prêt…",
         workspacePathCopiedLabel: "Chemin de l’espace de travail",
         branchNameCopiedLabel: "Nom de la branche",
       },
@@ -2033,6 +2033,7 @@ export const fr: TranslationResources = {
     chooseModelForCommands: "Sélectionnez un modèle pour afficher les commandes",
   },
   loadOlderHistory: {
+    action: "Charger plus ancien",
     failed: "Impossible de charger l’historique plus ancien",
   },
   imageAttachmentPicker: {
@@ -2443,6 +2444,11 @@ export const fr: TranslationResources = {
         changedSignedOutOther: "Mot de passe modifié. {{count}} autres sessions déconnectées.",
         removed: "Mot de passe de l’hôte supprimé",
       },
+    },
+    offline: {
+      reconnecting: "Reconnexion à l’hôte...",
+      hostOffline: "L’hôte est hors ligne",
+      unavailable: "Connectez-vous à cet hôte pour gérer les appareils",
     },
     connected: {
       title: "Appareils",
@@ -2947,6 +2953,7 @@ export const fr: TranslationResources = {
   },
   turnSummary: {
     details: "Voir les détails du tour",
+    partial: "Partiel",
     sentBy: "Envoyé par {{name}}",
     showMore: "Afficher plus",
     showLess: "Afficher moins",
@@ -3320,6 +3327,7 @@ export const fr: TranslationResources = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "Compatible OpenAI",
       },
       voice: "Voix",
       save: "Enregistrer",
@@ -3350,11 +3358,30 @@ export const fr: TranslationResources = {
       openai: {
         apiKey: "Clé d'API",
         apiKeyHint: "Enregistrée sur l'hôte, jamais réaffichée.",
+        apiKeyOptionalHint: "Facultatif. Enregistrée sur l'hôte, jamais réaffichée.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Facultatif",
         savedKeyPlaceholder: "Enregistrée",
+        clearKey: "Effacer",
+        keepKey: "Conserver",
+        keyWillBeCleared: "La clé enregistrée sera effacée lors de l'enregistrement.",
+        keyClearedForNewHost: "La clé enregistrée sera effacée pour le nouveau serveur.",
+        modelSearchPlaceholder: "Rechercher ou saisir un ID de modèle...",
+        voiceSearchPlaceholder: "Rechercher ou saisir un ID de voix...",
+        customValuePrefix: "Utiliser",
         missingKey: "Clé d'API manquante",
         baseUrl: "URL de base",
         baseUrlHint: "Pour les serveurs compatibles OpenAI. Laissez vide pour utiliser OpenAI.",
+        ttsBaseUrlHint: "URL de votre serveur de synthèse vocale compatible OpenAI.",
+        ttsBaseUrlRequiredHint: "Requise",
+        ttsBaseUrlRequiredError: "Saisissez une URL de serveur compatible OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "Le point de terminaison de synthèse vocale hébergé par OpenAI n'est plus disponible. Saisissez une autre URL de serveur.",
+        ttsBaseUrlInvalidError: "Saisissez une URL de serveur HTTP ou HTTPS valide.",
+        ttsDiscontinued:
+          "OpenAI a arrêté la synthèse vocale le 6 janvier 2027. Passez à Local ou saisissez une URL de serveur compatible OpenAI.",
+        ttsDiscontinuedShort: "Arrêté le 6 janv. 2027",
+        ttsServerUrlRequiredSummary: "URL du serveur requise",
       },
       models: {
         loading: "Chargement des modèles...",
@@ -4200,9 +4227,13 @@ export const fr: TranslationResources = {
       addErrorTitle: "Impossible d’ajouter le fournisseur",
       updateErrorTitle: "Impossible de mettre à jour le fournisseur",
       instance: {
-        saveField: "Enregistrer {{label}}",
         clear: "Effacer",
         clearField: "Effacer {{label}}",
+        undo: "Annuler",
+        undoClearField: "Annuler l’effacement de {{label}}",
+        discardTitle: "Ignorer les modifications ?",
+        discardMessage: "Vous avez des modifications non enregistrées pour ce fournisseur.",
+        discardConfirm: "Ignorer",
         notSet: "Non défini",
         settings: "Réglages",
         name: "Nom",

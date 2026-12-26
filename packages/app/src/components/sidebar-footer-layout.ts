@@ -1,3 +1,42 @@
+import { TOOLBAR_CONTROL_SIZES, type ControlSizing } from "@/components/ui/control-geometry";
+import {
+  FLOATING_CAPSULE_PITCH,
+  FLOATING_CONTROL_SIZE,
+  FLOATING_GAP,
+  FLOATING_RAIL,
+} from "@/components/ui/floating-control";
+import type { ToolbarStyle } from "@/components/ui/toolbar-chrome-model";
+
+/**
+ * Extra horizontal chrome consumed by two wide-touch `48pt` footer capsules (`40pt` pitch):
+ * two `8pt` capsule end allowances plus the `12pt` minimum gap between clusters.
+ */
+export const WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD =
+  2 * (FLOATING_CONTROL_SIZE - FLOATING_CAPSULE_PITCH) + FLOATING_GAP;
+
+/**
+ * Derives the footer row's pitch, horizontal rail padding, and capsule overhead from the resolved
+ * toolbar style so `resolveSidebarFooterLayout` stays aligned with the rendered chrome.
+ */
+export function resolveSidebarFooterMetrics(input: {
+  toolbarStyle: ToolbarStyle;
+  sizing: ControlSizing;
+  bareRowPadding: number;
+}): { controlSize: number; rowPadding: number; clusterOverhead: number } {
+  if (input.toolbarStyle === "pill") {
+    return {
+      controlSize: FLOATING_CAPSULE_PITCH,
+      rowPadding: FLOATING_RAIL,
+      clusterOverhead: WIDE_TOUCH_FOOTER_CLUSTER_OVERHEAD,
+    };
+  }
+  return {
+    controlSize: TOOLBAR_CONTROL_SIZES[input.sizing],
+    rowPadding: input.bareRowPadding,
+    clusterOverhead: 0,
+  };
+}
+
 /** The sidebar footer's icon line, in row order. */
 export const SIDEBAR_FOOTER_ACTIONS = [
   "add-project",
@@ -95,19 +134,20 @@ export function resolveSidebarFooterLayout<PluginAction extends string = never>(
   rowWidth: number;
   controlSize: number;
   rowPadding: number;
+  /** Extra horizontal chrome consumed by split pill capsules and their minimum gap (0 for bare icons). */
+  clusterOverhead?: number;
   actions: readonly SidebarFooterAction[];
   pluginActions?: readonly PluginAction[];
 }): SidebarFooterLayout<SidebarFooterAction | PluginAction> {
-  const { rowWidth, controlSize, rowPadding, pluginActions = [] } = input;
+  const { rowWidth, controlSize, rowPadding, clusterOverhead = 0, pluginActions = [] } = input;
   const actions = buildRowOrder(input.actions, pluginActions);
   // An unmeasured row stays empty: any guess would paint a clipped row for a frame on a narrow
   // sidebar before the real width arrives.
   if (rowWidth <= 0) {
     return { inline: [], overflow: [] };
   }
-  const slots = Math.floor(
-    (rowWidth - rowPadding * 2 + MEASUREMENT_TOLERANCE) / Math.max(controlSize, 1),
-  );
+  const availablePitchWidth = rowWidth - rowPadding * 2 - clusterOverhead + MEASUREMENT_TOLERANCE;
+  const slots = Math.max(0, Math.floor(availablePitchWidth / Math.max(controlSize, 1)));
   if (slots >= actions.length) {
     return { inline: actions, overflow: [] };
   }

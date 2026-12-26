@@ -138,11 +138,7 @@ import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
 } from "@/plugins/client-slash-commands/model";
-import {
-  useHostRuntimeAgentDirectoryStatus,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   deleteAttachments,
   persistAttachmentFromBlob,
@@ -210,11 +206,9 @@ import { usePluginAttachmentPicker } from "@/plugins";
 import { useKeyedObject, useKeyedState } from "@/hooks/use-keyed-state";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import type { WorkspaceFileComposerAttachment } from "@/attachments/types";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
-import {
-  resolveWorkspaceFileDrop,
-  type WorkspaceFileDragPayload,
-} from "@/attachments/workspace-file-drag";
+import { useWorkspaceFileDrop } from "@/attachments/workspace-file-dnd";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -734,10 +728,12 @@ function ComposerForgeBinding({
   const value = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
   const binding = useComposerForgeAutoAttach({ ...configuration, text: value });
   useImperativeHandle(ref, () => binding, [binding]);
-  useLayoutEffect(
-    () => onResolvingChange(binding.isResolving),
-    [binding.isResolving, onResolvingChange],
-  );
+  const lastReportedRef = useRef(false);
+  useEffect(() => {
+    if (lastReportedRef.current === binding.isResolving) return;
+    lastReportedRef.current = binding.isResolving;
+    onResolvingChange(binding.isResolving);
+  }, [binding.isResolving, onResolvingChange]);
   return null;
 }
 
@@ -985,7 +981,6 @@ function ComposerContentImpl({
   );
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
   const toast = useToast();
   const toastErrorRef = useRef(toast.error);
   toastErrorRef.current = toast.error;
@@ -995,8 +990,6 @@ function ComposerContentImpl({
   const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
-    isConnected,
-    agentDirectoryStatus,
   });
 
   const { settings: appSettings } = useAppSettings();
@@ -1451,18 +1444,11 @@ function ComposerContentImpl({
   );
 
   const handleWorkspaceFileDropped = useCallback(
-    (payload: WorkspaceFileDragPayload) => {
-      if (!workspaceId) {
-        return;
-      }
-      const attachment = resolveWorkspaceFileDrop({ payload, serverId, workspaceId });
-      if (!attachment) {
-        return;
-      }
+    (attachment: WorkspaceFileComposerAttachment) => {
       setSelectedAttachments((current) => appendWorkspaceFileAttachment(current, attachment));
       focusInput();
     },
-    [focusInput, serverId, setSelectedAttachments, workspaceId],
+    [focusInput, setSelectedAttachments],
   );
 
   useEffect(() => {
@@ -2341,15 +2327,21 @@ function ComposerContentImpl({
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
+  // A mode without attachments refuses files by any route, not only the button.
+  const isDropDisabled = isSubmitLoadingVisible || !mode.showAttachments;
   useFileDrop(
     {
       onFiles: handleImagesDropped,
       onGenericFiles: handleGenericFilesDropped,
-      onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    // A mode without attachments refuses files by any route, not only the button.
-    { disabled: isSubmitLoadingVisible || !mode.showAttachments },
+    { disabled: isDropDisabled },
   );
+  useWorkspaceFileDrop({
+    serverId,
+    workspaceId,
+    onDrop: handleWorkspaceFileDropped,
+    disabled: isDropDisabled,
+  });
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
@@ -2530,7 +2522,7 @@ function ComposerContentImpl({
           onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
+            {!isFullscreen && hasAgent ? (
               <ComposerQueueTrack
                 serverId={serverId}
                 agentId={agentId}

@@ -843,6 +843,8 @@ export const es: TranslationResources = {
       fileUploaded: "Archivo subido",
       pasteFileFailed: "No se pudo pegar el archivo: {{reason}}",
       uploadingFile: "Subiendo archivo…",
+      startFailedTitle: "No se pudo iniciar la terminal",
+      directoryUnavailable: "No se encontró el directorio del espacio de trabajo.",
     },
     sheet: {
       openAsTab: "Abrir como pestaña",
@@ -978,8 +980,6 @@ export const es: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "La rutaWorkspaceaún no está disponible",
         branchNameUnavailable: "Nombre de la sucursal no disponible",
-        terminalQueued:
-          "Preparando el espacio de trabajo, abriendo la terminal cuando esté listo...",
         workspacePathCopiedLabel: "RutaWorkspace",
         branchNameCopiedLabel: "Nombre de la sucursal",
       },
@@ -2018,6 +2018,7 @@ export const es: TranslationResources = {
     chooseModelForCommands: "Selecciona un modelo para ver los comandos",
   },
   loadOlderHistory: {
+    action: "Cargar anteriores",
     failed: "No se pudo cargar el historial anterior",
   },
   imageAttachmentPicker: {
@@ -2425,6 +2426,11 @@ export const es: TranslationResources = {
         changedSignedOutOther: "Contraseña cambiada. Se cerraron {{count}} sesiones más.",
         removed: "Contraseña del host eliminada",
       },
+    },
+    offline: {
+      reconnecting: "Reconectando al host...",
+      hostOffline: "El host está desconectado",
+      unavailable: "Conéctate a este host para administrar dispositivos",
     },
     connected: {
       title: "Dispositivos",
@@ -2925,6 +2931,7 @@ export const es: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalles del turno",
+    partial: "Parcial",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar más",
     showLess: "Mostrar menos",
@@ -3253,6 +3260,7 @@ export const es: TranslationResources = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "Compatible con OpenAI",
       },
       voice: "Voz",
       save: "Guardar",
@@ -3283,11 +3291,30 @@ export const es: TranslationResources = {
       openai: {
         apiKey: "Clave de API",
         apiKeyHint: "Se guarda en el host y no se vuelve a mostrar.",
+        apiKeyOptionalHint: "Opcional. Se guarda en el host y no se vuelve a mostrar.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Opcional",
         savedKeyPlaceholder: "Guardada",
+        clearKey: "Borrar",
+        keepKey: "Mantener",
+        keyWillBeCleared: "La clave guardada se borrará al guardar.",
+        keyClearedForNewHost: "La clave guardada se borrará para el nuevo servidor.",
+        modelSearchPlaceholder: "Buscar o escribir ID de modelo...",
+        voiceSearchPlaceholder: "Buscar o escribir ID de voz...",
+        customValuePrefix: "Usar",
         missingKey: "Falta la clave de API",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatibles con OpenAI. Déjala vacía para usar OpenAI.",
+        ttsBaseUrlHint: "URL de tu servidor de texto a voz compatible con OpenAI.",
+        ttsBaseUrlRequiredHint: "Obligatoria",
+        ttsBaseUrlRequiredError: "Introduce una URL de servidor compatible con OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "El endpoint alojado de texto a voz de OpenAI fue descontinuado. Introduce otra URL de servidor.",
+        ttsBaseUrlInvalidError: "Introduce una URL de servidor HTTP o HTTPS válida.",
+        ttsDiscontinued:
+          "OpenAI descontinuó el servicio de texto a voz el 6 de enero de 2027. Cambia a Local o introduce una URL de servidor compatible con OpenAI.",
+        ttsDiscontinuedShort: "Descontinuado el 6 ene 2027",
+        ttsServerUrlRequiredSummary: "URL del servidor obligatoria",
       },
       models: {
         loading: "Cargando modelos...",
@@ -4122,9 +4149,13 @@ export const es: TranslationResources = {
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "No se puede actualizar el proveedor",
       instance: {
-        saveField: "Guardar {{label}}",
         clear: "Borrar",
         clearField: "Borrar {{label}}",
+        undo: "Deshacer",
+        undoClearField: "Deshacer borrado de {{label}}",
+        discardTitle: "¿Descartar cambios?",
+        discardMessage: "Tienes cambios sin guardar en este proveedor.",
+        discardConfirm: "Descartar",
         notSet: "Sin definir",
         settings: "Ajustes",
         name: "Nombre",

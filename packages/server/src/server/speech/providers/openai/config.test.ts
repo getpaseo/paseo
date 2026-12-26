@@ -74,6 +74,85 @@ describe("resolveOpenAiSpeechConfig", () => {
       responseFormat: "pcm",
     });
   });
+  test("refuses official api.openai.com TTS even with an API key, empty baseUrl, or explicit api.openai.com", () => {
+    expect(
+      resolve(
+        {
+          features: {
+            voiceMode: {
+              tts: { provider: "openai", apiKey: "sk-test" },
+            },
+          },
+        },
+        { OPENAI_API_KEY: "sk-env", OPENAI_TTS_API_KEY: "sk-tts-env" },
+      )?.tts,
+    ).toBeUndefined();
+
+    expect(
+      resolve(
+        {
+          features: {
+            voiceMode: {
+              tts: { provider: "openai", apiKey: "sk-test", baseUrl: "https://api.openai.com/v1" },
+            },
+          },
+        },
+        { OPENAI_TTS_BASE_URL: "http://127.0.0.1:8880/v1" },
+      )?.tts,
+    ).toBeUndefined();
+
+    expect(
+      resolve(
+        {
+          features: {
+            voiceMode: {
+              tts: { provider: "openai" },
+            },
+          },
+        },
+        { OPENAI_TTS_BASE_URL: "https://API.OPENAI.COM/v1", OPENAI_TTS_API_KEY: "sk-tts-env" },
+      )?.tts,
+    ).toBeUndefined();
+  });
+  test("accepts custom TTS baseUrl from OPENAI_TTS_BASE_URL with or without an API key", () => {
+    const keyless = resolve({}, { OPENAI_TTS_BASE_URL: "http://127.0.0.1:8880/v1" });
+    expect(keyless?.tts).toEqual({
+      baseUrl: "http://127.0.0.1:8880/v1",
+      model: "tts-1",
+      voice: "alloy",
+      responseFormat: "pcm",
+    });
+
+    const keyed = resolve(
+      {},
+      { OPENAI_TTS_BASE_URL: "http://127.0.0.1:8880/v1", OPENAI_TTS_API_KEY: "tts-env-key" },
+    );
+    expect(keyed?.tts).toEqual({
+      apiKey: "tts-env-key",
+      baseUrl: "http://127.0.0.1:8880/v1",
+      model: "tts-1",
+      voice: "alloy",
+      responseFormat: "pcm",
+    });
+  });
+  test("loads legacy config.json with provider openai TTS and no baseUrl without throwing or mutating", () => {
+    const raw = {
+      features: {
+        voiceMode: {
+          enabled: true,
+          tts: { provider: "openai", apiKey: "sk-legacy", model: "tts-1", voice: "nova" },
+        },
+      },
+    };
+    const persisted = PersistedConfigSchema.parse(raw);
+    expect(persisted.features?.voiceMode?.tts).toEqual({
+      provider: "openai",
+      apiKey: "sk-legacy",
+      model: "tts-1",
+      voice: "nova",
+    });
+    expect(resolve(raw)?.tts).toBeUndefined();
+  });
   test("isolates site custom baseUrl from env OpenAI keys and allows keyless operation", () => {
     const result = resolve(
       {
@@ -276,7 +355,12 @@ describe("resolveOpenAiSpeechConfig", () => {
           dictation: { stt: { provider: "openai", model: "dictation", confidenceThreshold: -1 } },
           voiceMode: {
             stt: { provider: "openai", model: "voice", confidenceThreshold: -2 },
-            tts: { provider: "openai", model: "configured", voice: "Aiden" },
+            tts: {
+              provider: "openai",
+              baseUrl: "https://tts.example/v1",
+              model: "configured",
+              voice: "Aiden",
+            },
           },
         },
       },
@@ -294,7 +378,11 @@ describe("resolveOpenAiSpeechConfig", () => {
       confidenceThreshold: -3,
     });
     expect(result?.stt).toEqual({ apiKey: "key", model: "override", confidenceThreshold: -3 });
-    expect(result?.tts).toMatchObject({ model: "tts-override", voice: "Nova" });
+    expect(result?.tts).toMatchObject({
+      baseUrl: "https://tts.example/v1",
+      model: "tts-override",
+      voice: "Nova",
+    });
   });
   test("only configures endpoints with credentials and ignores unused TTS options", () => {
     const result = resolve(

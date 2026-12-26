@@ -29,6 +29,7 @@ export type TransportState =
 
 export type DictationTransportStreamEvent =
   | { type: "ack"; dictationId: string; ackSeq: number }
+  | { type: "partial"; dictationId: string; text: string }
   | { type: "error"; dictationId: string; error: DictationStreamError };
 
 export interface DictationTransportClient {
@@ -129,14 +130,16 @@ export class DictationTranscriptionTransport {
 
   private state: TransportState = { kind: "idle" };
   private readonly listeners = new Set<(state: TransportState) => void>();
+  private readonly partialListeners = new Set<(text: string) => void>();
 
   private streamEpoch = 0;
   private activeDictationId: string | null = null;
   private streamStarted = false;
   private nextSeq = 0;
-  private highestProgressSeq = -1;
+  private highestPartialLength = 0;
   private retryAttempt = 0;
   private finalizeRequested = false;
+  private latestPartialText = "";
 
   private cancelRetryTimer: (() => void) | null = null;
   private cancelFlushYield: (() => void) | null = null;
@@ -159,10 +162,21 @@ export class DictationTranscriptionTransport {
     return this.activeDictationId;
   }
 
+  getLatestPartialText(): string {
+    return this.latestPartialText;
+  }
+
   subscribe(listener: (state: TransportState) => void): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  subscribePartial(listener: (text: string) => void): () => void {
+    this.partialListeners.add(listener);
+    return () => {
+      this.partialListeners.delete(listener);
     };
   }
 
@@ -196,7 +210,7 @@ export class DictationTranscriptionTransport {
 
     this.reader = reader;
     this.retryAttempt = 0;
-    this.highestProgressSeq = -1;
+    this.highestPartialLength = 0;
     this.finalizeRequested = reader.isSealed();
     this.unsubscribeReader = reader.subscribe(() => this.handleReaderUpdate());
 
@@ -236,12 +250,41 @@ export class DictationTranscriptionTransport {
     void this.startStream();
   }
 
+  failCapture(reason: string, fallbackReader?: AudioBufferReader): boolean {
+    this.clearRetryTimer();
+    this.invalidateActiveStream({ cancelOnServer: true });
+
+    if (this.reader === null && fallbackReader !== undefined) {
+      this.reader = fallbackReader;
+      this.unsubscribeReader = fallbackReader.subscribe(() => this.handleReaderUpdate());
+    }
+
+    if (this.reader === null || this.reader.getChunkCount() === 0) {
+      this.detachReader();
+      this.retryAttempt = 0;
+      this.highestPartialLength = 0;
+      this.finalizeRequested = false;
+      this.setState({ kind: "idle" });
+      return false;
+    }
+
+    const trimmed = reason.trim();
+    this.finalizeRequested = true;
+    this.retryAttempt = 0;
+    this.setState({
+      kind: "failed",
+      reason: trimmed.length > 0 ? trimmed : FALLBACK_ERROR_REASON,
+      retryable: true,
+    });
+    return true;
+  }
+
   cancel(): void {
     this.clearRetryTimer();
     this.invalidateActiveStream({ cancelOnServer: true });
     this.detachReader();
     this.retryAttempt = 0;
-    this.highestProgressSeq = -1;
+    this.highestPartialLength = 0;
     this.finalizeRequested = false;
     this.setState({ kind: "idle" });
   }
@@ -255,6 +298,7 @@ export class DictationTranscriptionTransport {
     this.detachClientSubscriptions();
     this.client = null;
     this.listeners.clear();
+    this.partialListeners.clear();
   }
 
   private detachClientSubscriptions(): void {
@@ -294,6 +338,7 @@ export class DictationTranscriptionTransport {
     this.activeDictationId = null;
     this.streamStarted = false;
     this.nextSeq = 0;
+    this.latestPartialText = "";
     this.flushingEpoch = null;
     this.flushPromise = null;
     if (this.cancelFlushYield !== null) {
@@ -362,11 +407,22 @@ export class DictationTranscriptionTransport {
     }
 
     if (event.type === "ack") {
-      // Reset retries only when server acks strictly new chunk progress, preventing infinite
-      // loops when non-blocking ack(-1) or replayed acks precede repeated STT failures.
-      if (event.ackSeq >= 0 && event.ackSeq > this.highestProgressSeq) {
-        this.highestProgressSeq = event.ackSeq;
+      // Chunk acks fire on receipt before STT runs, so only non-empty partials prove
+      // transcription progress and reset the retry budget.
+      return;
+    }
+
+    if (event.type === "partial") {
+      // Only strictly longer active transcripts prove new progress; replaying an already-seen
+      // prefix from seq 0 after a restart must not replenish the retry budget.
+      const trimmedLength = event.text.trim().length;
+      if (trimmedLength > this.highestPartialLength) {
+        this.highestPartialLength = trimmedLength;
         this.retryAttempt = 0;
+      }
+      this.latestPartialText = event.text;
+      for (const listener of this.partialListeners) {
+        listener(event.text);
       }
       return;
     }
@@ -561,8 +617,9 @@ export class DictationTranscriptionTransport {
       return;
     }
 
+    const fallbackPartial = this.latestPartialText;
     this.invalidateActiveStream({ cancelOnServer: false });
-    const trimmed = result.text.trim();
+    const trimmed = result.text.trim() || fallbackPartial.trim();
     if (trimmed.length === 0) {
       this.setState({ kind: "empty", reason: "no-transcript" });
       return;

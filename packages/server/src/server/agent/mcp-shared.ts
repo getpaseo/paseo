@@ -11,7 +11,6 @@ import { curateAgentActivity } from "./activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { serializeAgentSnapshot } from "../messages.js";
 import { parseProviderModel } from "@getpaseo/protocol/provider-model";
-import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 
 export const CreateAgentSettingsInputSchema = z
   .object({
@@ -288,7 +287,4 @@ export function parseDurationString(input: string): number {
   return totalMs;
 }
 
-export function toScheduleSummary(schedule: z.infer<typeof StoredScheduleSchema>) {
-  const { runs: _runs, ...summary } = schedule;
-  return summary;
-}
+export { toScheduleSummary } from "../schedule/store.js";

@@ -14,7 +14,7 @@ import { Alert as InlineAlert } from "@/components/ui/alert";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
@@ -117,10 +117,15 @@ export function HostRefusalSheetHost() {
   );
 }
 
-/** Compact warning icon button in workspace headers that reopens `HostRefusalSheet`. */
-export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
+function HostRefusalHeaderButtonView({
+  serverId,
+  rejection,
+}: {
+  serverId: string;
+  rejection: DaemonHelloRejection;
+}) {
   const { t } = useTranslation();
-  const rejection = useHostRuntimeHelloRejection(serverId);
+  const glyphSize = useIconButtonChromeGlyphSize("large");
   const hosts = useHosts();
   const hostName = useMemo(
     () => hosts.find((entry) => entry.serverId === serverId)?.label?.trim() || serverId,
@@ -128,10 +133,8 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
   );
 
   const handlePress = useCallback(() => {
-    if (serverId) openHostRefusalSheet(serverId);
+    openHostRefusalSheet(serverId);
   }, [serverId]);
-
-  if (!serverId || !rejection) return null;
 
   const presentation = resolveHostRefusal({
     rejection,
@@ -151,9 +154,29 @@ export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
       accessibilityLabel={presentation.shortStatus}
       testID="workspace-refusal-header-button"
     >
-      <ThemedAlertTriangle size={iconButtonChromeGlyphSize("large")} />
+      <ThemedAlertTriangle size={glyphSize} />
     </HeaderToggleButton>
   );
+}
+
+/**
+ * Single subscription returning the compact warning button when `serverId` has an active hello
+ * rejection, or `null` so callers reserve a header/bar slot only when a trigger renders.
+ */
+export function useHostRefusalHeaderAction(serverId: string) {
+  const rejection = useHostRuntimeHelloRejection(serverId);
+  return useMemo(
+    () =>
+      serverId && rejection ? (
+        <HostRefusalHeaderButtonView serverId={serverId} rejection={rejection} />
+      ) : null,
+    [rejection, serverId],
+  );
+}
+
+/** Compact warning icon button in workspace headers that reopens `HostRefusalSheet`. */
+export function HostRefusalHeaderButton({ serverId }: { serverId: string }) {
+  return useHostRefusalHeaderAction(serverId);
 }
 
 function splitOpenUrlFooterAction(

@@ -40,7 +40,7 @@ describe("initializeOpenAiSpeechServices", () => {
       openaiConfig: {
         stt: { apiKey: "sk-test" },
         dictationStt: { apiKey: "sk-test" },
-        tts: { apiKey: "sk-test" },
+        tts: { apiKey: "sk-test", baseUrl: "https://tts.example/v1" },
       },
       existing: {
         turnDetectionService: null,
@@ -54,6 +54,43 @@ describe("initializeOpenAiSpeechServices", () => {
     expect(services.sttService).toBeInstanceOf(OpenAISTT);
     expect(services.dictationSttService).toBeInstanceOf(OpenAISTT);
     expect(services.ttsService).toBeInstanceOf(OpenAITTS);
+    expect(services.ttsService?.id).toBe("openai");
+  });
+
+  test("refuses to construct OpenAITTS for official api.openai.com and logs discontinued warning", () => {
+    const { logger, lines } = createCapturingLogger();
+    const providers = {
+      dictationStt: { provider: "local", explicit: false },
+      voiceTurnDetection: { provider: "local", explicit: false, enabled: false },
+      voiceStt: { provider: "local", explicit: false },
+      voiceTts: { provider: "openai", explicit: true },
+    } as const;
+
+    for (const openaiConfig of [
+      undefined,
+      { tts: { apiKey: "sk-test" } },
+      { tts: { apiKey: "sk-test", baseUrl: "https://api.openai.com/v1" } },
+    ]) {
+      lines.length = 0;
+      expect(getOpenAiSpeechAvailability(openaiConfig).tts).toBe(false);
+      validateOpenAiCredentialRequirements({ providers, openaiConfig, logger });
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("Jan 6, 2027");
+      expect(lines[0]).toContain("OpenAI-compatible");
+
+      const services = initializeOpenAiSpeechServices({
+        providers,
+        openaiConfig,
+        existing: {
+          turnDetectionService: null,
+          sttService: null,
+          ttsService: null,
+          dictationSttService: null,
+        },
+        logger,
+      });
+      expect(services.ttsService).toBeNull();
+    }
   });
 
   test("treats keyless custom baseUrl as available and initializes services without warning", () => {
@@ -376,7 +413,7 @@ describe("OpenAI speech wire protocol and header isolation", () => {
         },
       },
     });
-    const { envOverrides } = readSpeechSettings(persisted, {
+    const { envOverrides, features } = readSpeechSettings(persisted, {
       OPENAI_STT_BASE_URL: "http://127.0.0.1:8000/v1",
       OPENAI_STT_API_KEY: "stt-key",
       OPENAI_TTS_API_KEY: "tts-key",
@@ -386,6 +423,117 @@ describe("OpenAI speech wire protocol and header isolation", () => {
     expect(envOverrides["features.dictation.stt.apiKey"]).toBe("OPENAI_STT_API_KEY");
     expect(envOverrides["features.voiceMode.stt.apiKey"]).toBe("OPENAI_STT_API_KEY");
     expect(envOverrides["features.voiceMode.tts.apiKey"]).toBe("OPENAI_TTS_API_KEY");
+    expect(features.dictation.stt).toMatchObject({ provider: "openai", hasCustomBaseUrl: true });
+    expect(features.dictation.stt).not.toHaveProperty("baseUrl");
+    expect(features.voiceMode.stt).toMatchObject({ provider: "openai", hasCustomBaseUrl: false });
+    expect(features.voiceMode.tts).toMatchObject({ provider: "openai", hasCustomBaseUrl: false });
+  });
+
+  test("readSpeechSettings reports hasCustomBaseUrl from resolved env STT URL without exposing it", () => {
+    const persisted = PersistedConfigSchema.parse({
+      features: {
+        dictation: { stt: { provider: "openai" } },
+        voiceMode: { stt: { provider: "openai" } },
+      },
+    });
+
+    const officialEnv = readSpeechSettings(persisted, {
+      OPENAI_STT_BASE_URL: "https://api.openai.com/v1",
+    });
+    expect(officialEnv.envOverrides["features.dictation.stt.baseUrl"]).toBe("OPENAI_STT_BASE_URL");
+    expect(officialEnv.features.dictation.stt).toMatchObject({
+      provider: "openai",
+      hasCustomBaseUrl: false,
+    });
+    expect(officialEnv.features.dictation.stt).not.toHaveProperty("baseUrl");
+
+    const customEnv = readSpeechSettings(persisted, {
+      OPENAI_BASE_URL: "http://127.0.0.1:8000/v1",
+    });
+    expect(customEnv.envOverrides["features.voiceMode.stt.baseUrl"]).toBe("OPENAI_BASE_URL");
+    expect(customEnv.features.voiceMode.stt).toMatchObject({
+      provider: "openai",
+      hasCustomBaseUrl: true,
+    });
+    expect(customEnv.features.voiceMode.stt).not.toHaveProperty("baseUrl");
+  });
+
+  test("mergeSpeechSettingsPatch clears saved apiKey when clearing an explicit OpenAI URL falls back to a custom env URL", () => {
+    const persisted = PersistedConfigSchema.parse({
+      features: {
+        dictation: {
+          stt: {
+            provider: "openai",
+            apiKey: "sk-openai-secret",
+            baseUrl: "https://api.openai.com/v1",
+          },
+        },
+        voiceMode: {
+          stt: {
+            provider: "openai",
+            apiKey: "sk-custom-secret",
+            baseUrl: "https://a.example/v1",
+          },
+        },
+      },
+    });
+
+    const clearedToEnvCustom = mergeSpeechSettingsPatch(
+      persisted,
+      {
+        dictation: { stt: { provider: "openai", baseUrl: null } },
+        voiceMode: { stt: { provider: "openai", baseUrl: "https://a.example/v2" } },
+      },
+      { OPENAI_STT_BASE_URL: "http://127.0.0.1:8000/v1" },
+    );
+    expect(clearedToEnvCustom.features?.dictation?.stt).toEqual({ provider: "openai" });
+    expect(clearedToEnvCustom.features?.voiceMode?.stt).toEqual({
+      provider: "openai",
+      apiKey: "sk-custom-secret",
+      baseUrl: "https://a.example/v2",
+    });
+
+    const replacedKey = mergeSpeechSettingsPatch(
+      persisted,
+      {
+        dictation: { stt: { provider: "openai", baseUrl: null, apiKey: "sk-new-custom" } },
+      },
+      { OPENAI_STT_BASE_URL: "http://127.0.0.1:8000/v1" },
+    );
+    expect(replacedKey.features?.dictation?.stt).toEqual({
+      provider: "openai",
+      apiKey: "sk-new-custom",
+    });
+  });
+
+  test("readSpeechSettings reports hasCustomBaseUrl from resolved env TTS URL without exposing it", () => {
+    const persisted = PersistedConfigSchema.parse({
+      features: {
+        voiceMode: {
+          tts: { provider: "openai" },
+        },
+      },
+    });
+
+    const officialEnv = readSpeechSettings(persisted, {
+      OPENAI_TTS_BASE_URL: "https://api.openai.com/v1",
+    });
+    expect(officialEnv.envOverrides["features.voiceMode.tts.baseUrl"]).toBe("OPENAI_TTS_BASE_URL");
+    expect(officialEnv.features.voiceMode.tts).toMatchObject({
+      provider: "openai",
+      hasCustomBaseUrl: false,
+    });
+    expect(officialEnv.features.voiceMode.tts).not.toHaveProperty("baseUrl");
+
+    const customEnv = readSpeechSettings(persisted, {
+      OPENAI_BASE_URL: "http://127.0.0.1:8880/v1",
+    });
+    expect(customEnv.envOverrides["features.voiceMode.tts.baseUrl"]).toBe("OPENAI_BASE_URL");
+    expect(customEnv.features.voiceMode.tts).toMatchObject({
+      provider: "openai",
+      hasCustomBaseUrl: true,
+    });
+    expect(customEnv.features.voiceMode.tts).not.toHaveProperty("baseUrl");
   });
 
   test("keyed custom baseUrl preserves gpt-4o-transcribe protocol and omits org/project headers", async () => {

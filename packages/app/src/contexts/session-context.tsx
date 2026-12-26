@@ -31,11 +31,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useVoiceAudioEngineOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import type { AudioPlaybackSource } from "@/audio";
-import {
-  selectAgentTimelineState,
-  toDaemonServerInfo,
-  useSessionStore,
-} from "@/stores/session-store";
+import { toDaemonServerInfo, useSessionStore } from "@/stores/session-store";
 import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { sendOsNotification } from "@/utils/os-notifications";
 import { getIsAppVisible } from "@/utils/app-visibility";
@@ -319,15 +315,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           },
         });
         return observation;
-      },
-      readCursor: (agentId) => {
-        const timeline = selectAgentTimelineState(
-          useSessionStore.getState().sessions[serverId],
-          agentId,
-        );
-        return timeline.status === "synced" && timeline.range
-          ? { epoch: timeline.range.epoch, endSeq: timeline.range.endSeq }
-          : undefined;
       },
       fetchPage: (agentId, request, options) =>
         fetchWithAgentInitialization({

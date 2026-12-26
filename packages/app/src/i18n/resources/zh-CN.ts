@@ -837,6 +837,8 @@ export const zhCN: TranslationResources = {
       fileUploaded: "文件已上传",
       pasteFileFailed: "无法粘贴文件：{{reason}}",
       uploadingFile: "正在上传文件…",
+      startFailedTitle: "终端启动失败",
+      directoryUnavailable: "未找到工作区目录。",
     },
     sheet: {
       openAsTab: "作为标签页打开",
@@ -966,7 +968,6 @@ export const zhCN: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "工作区路径尚不可用",
         branchNameUnavailable: "分支名称不可用",
-        terminalQueued: "正在准备工作区，终端准备好后会打开...",
         workspacePathCopiedLabel: "工作区路径",
         branchNameCopiedLabel: "分支名称",
       },
@@ -1963,6 +1964,7 @@ export const zhCN: TranslationResources = {
     chooseModelForCommands: "选择模型以查看命令",
   },
   loadOlderHistory: {
+    action: "加载更早内容",
     failed: "无法加载更早历史",
   },
   imageAttachmentPicker: {
@@ -2352,6 +2354,11 @@ export const zhCN: TranslationResources = {
         changedSignedOutOther: "密码已更改。已登出 {{count}} 个其他会话。",
         removed: "主机密码已移除",
       },
+    },
+    offline: {
+      reconnecting: "正在重新连接到主机...",
+      hostOffline: "主机已离线",
+      unavailable: "连接到此主机以管理设备",
     },
     connected: {
       title: "设备",
@@ -2838,6 +2845,7 @@ export const zhCN: TranslationResources = {
   },
   turnSummary: {
     details: "查看轮次详情",
+    partial: "部分",
     sentBy: "由 {{name}} 发送",
     showMore: "展开",
     showLess: "收起",
@@ -3199,6 +3207,7 @@ export const zhCN: TranslationResources = {
       providers: {
         local: "本地",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI 兼容",
       },
       voice: "音色",
       save: "保存",
@@ -3229,11 +3238,29 @@ export const zhCN: TranslationResources = {
       openai: {
         apiKey: "API 密钥",
         apiKeyHint: "保存在主机上，不会再次显示。",
+        apiKeyOptionalHint: "可选。保存在主机上，不会再次显示。",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "可选",
         savedKeyPlaceholder: "已保存",
+        clearKey: "清除",
+        keepKey: "保留",
+        keyWillBeCleared: "保存后将清除已保存的密钥。",
+        keyClearedForNewHost: "切换至新服务器时将清除已保存的密钥。",
+        modelSearchPlaceholder: "搜索或输入模型 ID...",
+        voiceSearchPlaceholder: "搜索或输入音色 ID...",
+        customValuePrefix: "使用",
         missingKey: "缺少 API 密钥",
         baseUrl: "基础 URL",
         baseUrlHint: "用于兼容 OpenAI 的服务器。留空则使用 OpenAI。",
+        ttsBaseUrlHint: "兼容 OpenAI 的文字转语音服务器 URL。",
+        ttsBaseUrlRequiredHint: "必填",
+        ttsBaseUrlRequiredError: "请输入 OpenAI 兼容服务器 URL。",
+        ttsBaseUrlDiscontinuedError: "OpenAI 托管的文字转语音端点已停用。请输入其他服务器 URL。",
+        ttsBaseUrlInvalidError: "请输入有效的 HTTP 或 HTTPS 服务器 URL。",
+        ttsDiscontinued:
+          "OpenAI 已于 2027 年 1 月 6 日停用文字转语音服务。请切换至本地，或输入 OpenAI 兼容服务器 URL。",
+        ttsDiscontinuedShort: "已于 2027 年 1 月 6 日停用",
+        ttsServerUrlRequiredSummary: "需要服务器 URL",
       },
       models: {
         loading: "正在加载模型...",
@@ -4047,9 +4074,13 @@ export const zhCN: TranslationResources = {
       addErrorTitle: "无法添加提供商",
       updateErrorTitle: "无法更新提供商",
       instance: {
-        saveField: "保存{{label}}",
         clear: "清除",
         clearField: "清除{{label}}",
+        undo: "撤销",
+        undoClearField: "撤销清除{{label}}",
+        discardTitle: "放弃更改？",
+        discardMessage: "此提供商有未保存的更改。",
+        discardConfirm: "放弃",
         notSet: "未设置",
         settings: "设置",
         name: "名称",

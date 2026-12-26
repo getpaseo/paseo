@@ -1,3 +1,9 @@
+import {
+  DEFAULT_CUSTOM_STT_MODEL,
+  DEFAULT_OPENAI_STT_MODEL,
+  classifyOpenAiBaseUrl as classifySharedOpenAiBaseUrl,
+  getDefaultOpenAiSttModel,
+} from "@getpaseo/protocol/speech/openai-endpoint";
 import { OpenAI } from "openai";
 import { z } from "zod";
 
@@ -6,8 +12,7 @@ import type { RequestedSpeechProviders } from "../../speech-types.js";
 import type { STTConfig } from "./stt.js";
 import type { TTSConfig } from "./tts.js";
 
-export const DEFAULT_OPENAI_STT_MODEL = "gpt-transcribe";
-export const DEFAULT_CUSTOM_STT_MODEL = "whisper-1";
+export { DEFAULT_CUSTOM_STT_MODEL, DEFAULT_OPENAI_STT_MODEL };
 export const DEFAULT_OPENAI_TTS_MODEL = "tts-1";
 export type OpenAiSttFeature = "dictation" | "voiceMode";
 export type OpenAiEndpointKind = "official_openai" | "custom_compatible";
@@ -51,23 +56,11 @@ function firstEnvValue(
   return undefined;
 }
 
-function parseHostnameLowercase(url: string): string | undefined {
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return undefined;
-  }
-}
-
 export function classifyOpenAiBaseUrl(url: string | undefined): OpenAiEndpointKind {
-  const trimmed = firstNonEmptyString(url);
-  if (trimmed === undefined) {
-    return "official_openai";
-  }
-  if (parseHostnameLowercase(trimmed) === "api.openai.com") {
-    return "official_openai";
-  }
-  return "custom_compatible";
+  // Invalid URLs must stay isolated from host OpenAI credentials like custom endpoints.
+  return classifySharedOpenAiBaseUrl(url) === "official_openai"
+    ? "official_openai"
+    : "custom_compatible";
 }
 
 export function isGptTranscribeModel(model: string): boolean {
@@ -92,13 +85,14 @@ export function resolveOpenAiSttModel(
   configuredModel: string | undefined,
 ): string {
   const configured = firstNonEmptyString(configuredModel);
-  if (endpointKind === "official_openai") {
-    if (configured === undefined || isRetiringOpenAiSttModel(configured)) {
-      return DEFAULT_OPENAI_STT_MODEL;
-    }
-    return configured;
+  if (
+    endpointKind === "official_openai" &&
+    configured !== undefined &&
+    isRetiringOpenAiSttModel(configured)
+  ) {
+    return DEFAULT_OPENAI_STT_MODEL;
   }
-  return configured ?? DEFAULT_CUSTOM_STT_MODEL;
+  return configured ?? getDefaultOpenAiSttModel(endpointKind);
 }
 
 export function resolveOpenAiClientTarget(site: {
@@ -122,6 +116,15 @@ export function isOpenAiEndpointUsable(
   }
   const target = resolveOpenAiClientTarget(site);
   return target.endpointKind === "custom_compatible" || target.apiKey !== undefined;
+}
+
+export function isOpenAiTtsEndpointUsable(
+  site: { apiKey?: string; baseUrl?: string } | undefined,
+): boolean {
+  if (!site) {
+    return false;
+  }
+  return classifySharedOpenAiBaseUrl(site.baseUrl) === "custom_compatible";
 }
 
 export function createOpenAiClient(target: OpenAiClientTarget): OpenAI {
@@ -213,7 +216,8 @@ function resolveTts(
 ): Partial<TTSConfig> | undefined {
   const config = site?.provider === "openai" ? site : undefined;
   const endpoint = resolveOpenAiEndpoint("tts", config, env);
-  if (!isOpenAiEndpointUsable(endpoint)) {
+  // OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027).
+  if (!isOpenAiTtsEndpointUsable(endpoint)) {
     return undefined;
   }
   return {

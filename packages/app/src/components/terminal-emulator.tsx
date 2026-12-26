@@ -47,6 +47,7 @@ export default function TerminalEmulator({
   terminalTheme,
   scrollbackLines,
   characterWidths,
+  allowPaste = true,
   fontFamily,
   fontSize,
   swipeGesturesEnabled = false,
@@ -83,6 +84,8 @@ export default function TerminalEmulator({
   scrollbackLinesRef.current = scrollbackLines;
   const characterWidthsRef = useRef(characterWidths);
   characterWidthsRef.current = characterWidths;
+  const allowPasteRef = useRef(allowPaste);
+  allowPasteRef.current = allowPaste;
   fontFamilyRef.current = fontFamily;
   fontSizeRef.current = fontSize;
   const themeKey = useMemo(() => Object.values(terminalTheme).join("|"), [terminalTheme]);
@@ -120,7 +123,7 @@ export default function TerminalEmulator({
   pendingModifiersRef.current = pendingModifiers;
 
   const pasteText = useCallback((text: string) => {
-    if (text.length === 0) {
+    if (!allowPasteRef.current || text.length === 0) {
       return;
     }
     mountCallbacksRef.current.onInput?.(
@@ -177,6 +180,10 @@ export default function TerminalEmulator({
   useEffect(() => {
     runtimeRef.current?.setCharacterWidths({ widths: characterWidths });
   }, [characterWidths]);
+
+  useEffect(() => {
+    runtimeRef.current?.setAllowPaste(allowPaste);
+  }, [allowPaste]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -310,6 +317,7 @@ export default function TerminalEmulator({
     });
     runtime.setPendingModifiers({ pendingModifiers: pendingModifiersRef.current });
     runtime.setCharacterWidths({ widths: characterWidthsRef.current });
+    runtime.setAllowPaste(allowPasteRef.current);
     runtime.mount({
       root,
       host,

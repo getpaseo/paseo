@@ -1,10 +1,9 @@
 import { useMemo } from "react";
 import type { CheckoutCommitFile, ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useFetchQueries } from "@/data/query";
+import { useHostQueries } from "@/data/host-query";
 import { commitFileDiffQueryOptions } from "./commit-file-diff-query";
 import { useCheckoutCommitsQuery } from "@/git/use-commits-query";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 /**
  * Context needed to resolve a commit diff against a host: which daemon
@@ -60,8 +59,6 @@ export function useCommitDiffFiles(ctx: CommitDiffFilesContext): CommitDiffFiles
   const { serverId, cwd, sha, enabled = true } = ctx;
   const retainedPanelActive = useRetainedPanelActive();
   const queryEnabled = enabled && retainedPanelActive;
-  const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const commitsQuery = useCheckoutCommitsQuery({ serverId, cwd, enabled: queryEnabled });
   const commitsData = commitsQuery.status === "loaded" ? commitsQuery.data : null;
   const commitFiles = useMemo(() => {
@@ -72,20 +69,14 @@ export function useCommitDiffFiles(ctx: CommitDiffFilesContext): CommitDiffFiles
   }, [commitsData, sha]);
 
   const fileDiffsEnabled =
-    queryEnabled &&
-    commitsQuery.status === "loaded" &&
-    Boolean(cwd) &&
-    Boolean(sha) &&
-    Boolean(client) &&
-    isConnected;
-  const fileDiffResults = useFetchQueries(
+    queryEnabled && commitsQuery.status === "loaded" && Boolean(cwd) && Boolean(sha);
+  const fileDiffResults = useHostQueries(
     commitFiles.map((file) =>
       commitFileDiffQueryOptions({
         serverId,
         cwd,
         sha,
         path: file.path,
-        client,
         enabled: fileDiffsEnabled,
       }),
     ),

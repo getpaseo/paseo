@@ -10,3 +10,14 @@ export interface PaseoRequestOptions {
 export function toRequestOptions(options: PaseoRequestOptions | undefined): DaemonRequestOptions {
   return { requestId: options?.requestId, timeout: options?.timeoutMs };
 }
+
+export function toRequestAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error && signal.reason.name === "AbortError") {
+    return signal.reason;
+  }
+  const message =
+    typeof signal.reason === "string" && signal.reason.length > 0
+      ? signal.reason
+      : "The operation was aborted";
+  return Object.assign(new Error(message), { name: "AbortError" });
+}

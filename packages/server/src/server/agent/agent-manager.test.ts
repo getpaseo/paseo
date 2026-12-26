@@ -34,6 +34,8 @@ import { seedCommittedProviderSwitch } from "./test-utils/agent-loading.js";
 import {
   DeferredTimelineBackend,
   openTestTimelineDatabase,
+  readAllAgentTimelineItems,
+  readAllAgentTimelineRows,
   TIMELINE_CONTRACT_BACKENDS,
 } from "./timeline/testing.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
@@ -836,7 +838,7 @@ test("commits timeline items through an injected asynchronous backend", async ()
     expect(backend.appends.flat()).toContainEqual(
       expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),
     );
-    await expect(manager.getTimelineRows(agent.id)).resolves.toContainEqual(
+    await expect(readAllAgentTimelineRows(manager, agent.id)).resolves.toContainEqual(
       expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),
     );
   } finally {
@@ -950,7 +952,7 @@ test("an accepted prompt the timeline fails to commit surfaces a history error",
       lastError: "Conversation history could not be saved: disk full",
       attention: { requiresAttention: true, attentionReason: "error" },
     });
-    expect(await manager.getTimeline(agent.id)).toEqual([earlier]);
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([earlier]);
     expect(published).toEqual([earlier]);
     expect(logs).toContainEqual(
       expect.objectContaining({
@@ -965,7 +967,7 @@ test("an accepted prompt the timeline fails to commit surfaces a history error",
     await manager.flush();
     expect(manager.getAgent(agent.id)).toMatchObject({ lifecycle: "idle" });
     expect(manager.getAgent(agent.id)?.lastError).toBeUndefined();
-    expect(await manager.getTimeline(agent.id)).toEqual([
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
       earlier,
       expect.objectContaining({ type: "user_message", clientMessageId: "again-client" }),
     ]);
@@ -1376,7 +1378,7 @@ test("resuming retries the history import after a stream failure and imports it 
 
     // The second resume found the history and did not read the provider's again.
     expect(attempts).toBe(2);
-    expect(await manager.getTimeline(agent.id)).toEqual([
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
       { type: "user_message", text: "hello", messageId: "provider-1" },
       { type: "assistant_message", text: "provider history" },
     ]);
@@ -1454,7 +1456,7 @@ test("unavailable steer interrupts once and starts one replacement turn", async 
     await manager.waitForAgentRunStart(agentId);
     expect(session.interruptCount).toBe(1);
     expect(session.startCount).toBe(2);
-    expect(await manager.getTimeline(agentId)).toContainEqual(
+    expect(await readAllAgentTimelineItems(manager, agentId)).toContainEqual(
       expect.objectContaining({ type: "user_message", clientMessageId: "replacement-client" }),
     );
   } finally {
@@ -1711,7 +1713,7 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
       provider: "codex",
       turnId: "active-turn-1",
     });
-    expect(await manager.getTimeline(agent.id)).not.toContainEqual(
+    expect(await readAllAgentTimelineItems(manager, agent.id)).not.toContainEqual(
       expect.objectContaining({ type: "assistant_message", text: "terminal output" }),
     );
 
@@ -2058,7 +2060,7 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
     expect(session.interruptCount).toBe(0);
     expect(session.startPrompts).not.toContain("hello");
     expect(
-      (await manager.getTimeline(agent.id)).some(
+      (await readAllAgentTimelineItems(manager, agent.id)).some(
         (item) => item.type === "user_message" && item.clientMessageId === "hello-client",
       ),
     ).toBe(false);
@@ -2207,7 +2209,7 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
     expect(session.interruptCount).toBe(0);
     expect(manager.getAgent(agent.id)?.activeTurnId).toBe("active-turn-0");
     expect(manager.getAgent(agent.id)?.activeForegroundTurnId).toBeNull();
-    expect(await manager.getTimeline(agent.id)).toContainEqual(
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toContainEqual(
       expect.objectContaining({
         type: "user_message",
         text: "autonomous follow-up",
@@ -2315,7 +2317,7 @@ test.each([
       expect(fakeSession.controlRequests).toEqual([]);
       expect(fakeSession.steerCalls).toEqual([]);
       expect(manager.getAgent(agent.id)?.activeTurnId).toBe(turnId);
-      expect(await manager.getTimeline(agent.id)).toContainEqual(
+      expect(await readAllAgentTimelineItems(manager, agent.id)).toContainEqual(
         expect.objectContaining({
           type: "user_message",
           text: "/keepwarm on",
@@ -2342,7 +2344,7 @@ test("isolated rewind falls back from steering to the normal replacement path", 
     await manager.waitForAgentRunStart(agentId);
     expect(session.interruptCount).toBe(2);
     expect(session.startPrompts).toContain("/rewind submitted-message-id");
-    expect(await manager.getTimeline(agentId)).toContainEqual(
+    expect(await readAllAgentTimelineItems(manager, agentId)).toContainEqual(
       expect.objectContaining({ type: "user_message", clientMessageId: "rewind-client" }),
     );
   } finally {
@@ -2358,7 +2360,7 @@ test("missing steer operation interrupts once and starts one replacement turn", 
     await manager.waitForAgentRunStart(agentId);
     expect(session.interruptCount).toBe(1);
     expect(session.startCount).toBe(2);
-    expect(await manager.getTimeline(agentId)).toContainEqual(
+    expect(await readAllAgentTimelineItems(manager, agentId)).toContainEqual(
       expect.objectContaining({ type: "user_message", clientMessageId: "replacement-client" }),
     );
   } finally {
@@ -2398,7 +2400,7 @@ test("ambiguous steer failure leaves the active turn untouched", async () => {
     ).rejects.toThrow("connection lost after delivery");
     expect(session.interruptCount).toBe(0);
     expect(session.startCount).toBe(1);
-    expect(await manager.getTimeline(agent.id)).not.toContainEqual(
+    expect(await readAllAgentTimelineItems(manager, agent.id)).not.toContainEqual(
       expect.objectContaining({ clientMessageId: "ambiguous-client" }),
     );
   } finally {
@@ -2432,7 +2434,7 @@ test("steering records concurrent early echoes as canonical submitted prompts", 
       manager.steerAgentRun(agent.id, "one", { clientMessageId: "client-one" }),
       manager.steerAgentRun(agent.id, "two", { clientMessageId: "client-two" }),
     ]);
-    const rows = (await manager.getTimeline(agent.id)).filter(
+    const rows = (await readAllAgentTimelineItems(manager, agent.id)).filter(
       (item) => item.type === "user_message",
     );
     expect(rows).toEqual(
@@ -6397,7 +6399,7 @@ test("a prompt after provider replacement reopens the stale session", async () =
     const result = await manager.waitForAgentEvent(created.id);
     expect(result.status).toBe("idle");
     expect(replacement.resumeOverrides).toHaveLength(1);
-    const timeline = await manager.getTimeline(created.id);
+    const timeline = await readAllAgentTimelineItems(manager, created.id);
     expect(timeline.filter((item) => item.type === "user_message")).toMatchObject([
       { text: "continue after reload", clientMessageId: "stale-session-retry" },
     ]);
@@ -7008,7 +7010,7 @@ test("importProviderSession imports the selected session without listing and pub
     },
   });
   expect(imported.lifecycle).toBe("idle");
-  expect(await manager.getTimeline(imported.id)).toEqual([
+  expect(await readAllAgentTimelineItems(manager, imported.id)).toEqual([
     { type: "user_message", text: "Trace provider imports" },
     { type: "assistant_message", text: "Done" },
     limitAgentTimelineItemContent({
@@ -7323,17 +7325,17 @@ test("reloadAgentSession preserves timeline and does not force history replay", 
     type: "assistant_message",
     text: "keep this timeline in memory",
   });
-  const beforeReload = await manager.getTimeline(snapshot.id);
+  const beforeReload = await readAllAgentTimelineItems(manager, snapshot.id);
   expect(beforeReload).toHaveLength(1);
 
   await manager.reloadAgentSession(snapshot.id, {
     systemPrompt: "reloaded prompt",
   });
-  const afterReload = await manager.getTimeline(snapshot.id);
+  const afterReload = await readAllAgentTimelineItems(manager, snapshot.id);
   expect(afterReload).toEqual(beforeReload);
 
   expect(await manager.reconcileProviderHistory(snapshot.id)).toEqual({ kind: "unchanged" });
-  expect(await manager.getTimeline(snapshot.id)).toEqual(beforeReload);
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toEqual(beforeReload);
 });
 
 test("Reload agent keeps provider children and ends the running ones", async () => {
@@ -8634,7 +8636,7 @@ test("an internal agent's history stays out of the daemon database", async () =>
   await manager.appendTimelineItem(visible.id, reply);
   await manager.flush();
 
-  expect(await manager.getTimeline(internal.id)).toEqual([reply]);
+  expect(await readAllAgentTimelineItems(manager, internal.id)).toEqual([reply]);
   const storedAgents = database.read((sql) =>
     sql
       .all<{ agent_id: string }>("SELECT agent_id FROM timeline_scopes")
@@ -8681,7 +8683,7 @@ test("reopening an agent the provider never gave a session keeps its saved histo
     logger,
   });
 
-  expect(await second.manager.getTimeline(agent.id)).toEqual([reply]);
+  expect(await readAllAgentTimelineItems(second.manager, agent.id)).toEqual([reply]);
 });
 
 test("markAgentUnread restores error attention on a read errored agent", async () => {
@@ -9018,7 +9020,7 @@ test("fetchTimeline returns a bounded reset window when cursor epoch is stale", 
   expect(older.hasOlder).toBe(true);
 });
 
-test("getTimelineRows falls back to the in-memory timeline when no durable store is configured", async () => {
+test("walkTimelineBack falls back to the in-memory timeline when no durable store is configured", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-timeline-rows-fallback-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
@@ -9049,7 +9051,7 @@ test("getTimelineRows falls back to the in-memory timeline when no durable store
     text: "row two",
   });
 
-  await expect(manager.getTimelineRows(snapshot.id)).resolves.toEqual([
+  await expect(readAllAgentTimelineRows(manager, snapshot.id)).resolves.toEqual([
     {
       seq: 2,
       seqStart: 1,
@@ -9101,7 +9103,7 @@ test("getAgent does not expose committed history internals once manager owns the
   expect("timelineRows" in live).toBe(false);
   expect("timelineNextSeq" in live).toBe(false);
 
-  expect(await manager.getTimeline(snapshot.id)).toEqual([
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toEqual([
     {
       type: "user_message",
       text: "hello boundary",
@@ -9198,7 +9200,7 @@ test("streams coalesced assistant chunks and retains the projected message", asy
     epoch: expect.any(String),
   });
 
-  expect(await manager.getTimeline(snapshot.id)).toEqual([
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toEqual([
     {
       type: "assistant_message",
       text: "final reply",
@@ -9413,7 +9415,7 @@ test("history import preserves assistant chunk, reasoning, and tool timeline his
 
   const snapshot = await resumeWithProviderHistory(manager, workdir);
 
-  expect(await manager.getTimeline(snapshot.id)).toEqual([
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toEqual([
     { type: "assistant_message", text: "chunk one chunk two" },
     { type: "reasoning", text: "internal" },
     {
@@ -9492,7 +9494,7 @@ test("history import preserves reasoning between assistant chunks", async () => 
 
   const snapshot = await resumeWithProviderHistory(manager, workdir);
 
-  expect(await manager.getTimeline(snapshot.id)).toEqual([
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toEqual([
     {
       type: "assistant_message",
       text: "before reasoning ",
@@ -10281,7 +10283,7 @@ test("applies live autonomous events and preserves usage omitted from completion
     contextWindowMaxTokens: 200_000,
     contextWindowUsedTokens: 175,
   });
-  expect(await manager.getTimeline(snapshot.id)).toContainEqual({
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toContainEqual({
     type: "assistant_message",
     text: "AUTONOMOUS_PUMP_MESSAGE",
   });
@@ -10344,7 +10346,7 @@ test("ignores stale autonomous terminals without lowering the active turn lifecy
     name: "Current turn permission",
     kind: "tool",
   });
-  const timelineBeforeStaleTerminals = await manager.getTimeline(snapshot.id);
+  const timelineBeforeStaleTerminals = await readAllAgentTimelineItems(manager, snapshot.id);
 
   const staleTerminals: AgentStreamEvent[] = [
     {
@@ -10380,7 +10382,9 @@ test("ignores stale autonomous terminals without lowering the active turn lifecy
     expect(stillRunning?.lastError).toBeUndefined();
     expect(stillRunning?.lastUsage).toEqual({ inputTokens: 7 });
     expect(stillRunning?.pendingPermissions.has("turn-b-permission")).toBe(true);
-    expect(await manager.getTimeline(snapshot.id)).toEqual(timelineBeforeStaleTerminals);
+    expect(await readAllAgentTimelineItems(manager, snapshot.id)).toEqual(
+      timelineBeforeStaleTerminals,
+    );
   }
 
   capturedSession!.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-b" });
@@ -10425,7 +10429,7 @@ test("preserves terminal fallback when no active turn identity was observed", as
     expect(failed?.lifecycle).toBe("error");
     expect(failed?.lastError).toBe("untracked failure");
   });
-  expect(await manager.getTimeline(snapshot.id)).toContainEqual(
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toContainEqual(
     expect.objectContaining({
       type: "assistant_message",
       text: expect.stringContaining("untracked failure"),
@@ -10732,7 +10736,7 @@ test("autonomous events arriving during foreground run are processed via subscri
   });
 
   await vi.waitFor(async () =>
-    expect(await manager.getTimeline(snapshot.id)).toContainEqual({
+    expect(await readAllAgentTimelineItems(manager, snapshot.id)).toContainEqual({
       type: "assistant_message",
       text: "AUTONOMOUS_DURING_FOREGROUND",
     }),
@@ -10758,7 +10762,7 @@ test("autonomous events arriving during foreground run are processed via subscri
   ).toBe(false);
 
   // Autonomous timeline item should still be recorded in the agent timeline
-  expect(await manager.getTimeline(snapshot.id)).toContainEqual({
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toContainEqual({
     type: "assistant_message",
     text: "AUTONOMOUS_DURING_FOREGROUND",
   });
@@ -10839,7 +10843,7 @@ test("subscribe error isolation: throwing subscriber does not break event flow",
   expect(receivedEvents).toContain("turn_started");
   expect(receivedEvents).toContain("timeline");
   expect(receivedEvents).toContain("turn_completed");
-  expect(await manager.getTimeline(snapshot.id)).toContainEqual({
+  expect(await readAllAgentTimelineItems(manager, snapshot.id)).toContainEqual({
     type: "assistant_message",
     text: "EVENT_AFTER_ERROR",
   });
@@ -11955,7 +11959,7 @@ test("streamAgent clears pending run when startTurn fails before a turn id exist
       clientMessageId: "rejected-prompt",
     }),
   ).rejects.toThrow("Invalid request: missing field `text`");
-  expect(await manager.getTimeline(agent.id)).toEqual([
+  expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
     {
       type: "user_message",
       text: "fail before turn id",
@@ -12020,7 +12024,7 @@ test("canceling a pending Codex start settles as canceled without accepting its 
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
     expect(events.map((event) => event.type)).toEqual(["timeline", "turn_canceled"]);
     // The canceled attempt stays in history like a rejected one, without being delivered.
-    expect(await manager.getTimeline(agent.id)).toEqual([
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
       {
         type: "user_message",
         text: "Canceled prompt",
@@ -12223,7 +12227,9 @@ test("a sender's start wait follows its prompt across a stale-session retry", as
     expect(client.resumeOverrides).toHaveLength(1);
     expect(startedTurns).toHaveLength(1);
     expect(
-      (await manager.getTimeline(agent.id)).filter((item) => item.type === "user_message"),
+      (await readAllAgentTimelineItems(manager, agent.id)).filter(
+        (item) => item.type === "user_message",
+      ),
     ).toEqual([
       expect.objectContaining({ text: "Retry this prompt", clientMessageId: "stale-start-wait" }),
     ]);
@@ -12278,7 +12284,9 @@ test("a sender's start wait follows its prompt when the session is stale before 
     await expect(senderWait).resolves.toBeUndefined();
     await client.waitForRetryStart();
     expect(
-      (await manager.getTimeline(agent.id)).filter((item) => item.type === "user_message"),
+      (await readAllAgentTimelineItems(manager, agent.id)).filter(
+        (item) => item.type === "user_message",
+      ),
     ).toEqual([
       expect.objectContaining({
         text: "Retry this prompt",
@@ -12386,7 +12394,7 @@ test("a sender's start wait rejects when Stop cancels its pending stale-session 
     await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
     await rejection;
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
-    expect(await manager.getTimeline(agent.id)).toEqual([]);
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([]);
   } finally {
     releaseStart.resolve();
     retryCanceled.resolve();
@@ -12438,7 +12446,9 @@ test("a sender's start wait never adopts an unlinked run after a stale start", a
     }
     await rejection;
     expect(
-      (await manager.getTimeline(agent.id)).filter((item) => item.type === "user_message"),
+      (await readAllAgentTimelineItems(manager, agent.id)).filter(
+        (item) => item.type === "user_message",
+      ),
     ).toEqual([]);
   } finally {
     releaseStart.resolve();
@@ -12809,7 +12819,7 @@ test("importing archived history preserves the last effective thinking option", 
       purpose: "history",
     });
 
-    expect(await manager.getTimeline(agentId)).toEqual([reply]);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([reply]);
     expect(source.kind === "live" && toAgentPayload(source.agent).effectiveThinkingOptionId).toBe(
       "low",
     );
@@ -13684,7 +13694,7 @@ test("turn_failed emits a system error assistant timeline message and keeps erro
   expect(snapshot?.lifecycle).toBe("error");
   expect(snapshot?.lastError).toBe("invalid model id");
 
-  const systemErrors = (await manager.getTimeline(agent.id)).filter(
+  const systemErrors = (await readAllAgentTimelineItems(manager, agent.id)).filter(
     (item): item is Extract<AgentTimelineItem, { type: "assistant_message" }> =>
       item.type === "assistant_message" && item.text.includes("[System Error]"),
   );
@@ -13758,7 +13768,7 @@ test("turn_failed surfaces provider code and diagnostic in system error message"
 
   expect(manager.getAgent(agent.id)?.lastError).toBe("Provider execution failed");
 
-  const systemError = (await manager.getTimeline(agent.id)).find(
+  const systemError = (await readAllAgentTimelineItems(manager, agent.id)).find(
     (item): item is Extract<AgentTimelineItem, { type: "assistant_message" }> =>
       item.type === "assistant_message" && item.text.includes("[System Error]"),
   );
@@ -14733,7 +14743,7 @@ test("concurrent agent loads share one provider history import", async () => {
     await Promise.all([firstLoad, secondLoad]);
 
     expect(historyReads).toBe(1);
-    expect(await manager.getTimeline(agent.id)).toEqual([
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
       { type: "assistant_message", text: "Recovered history" },
     ]);
     // The import is the agent's starting history, which clients fetch; it is not live output.
@@ -15096,7 +15106,7 @@ test("close drains provider tool cleanup before retiring the runtime", async () 
     await manager.flush();
     // Closing keeps the agent's history, so the cancellations close emitted are read back from it.
     expect(
-      (await manager.getTimeline(agent.id))
+      (await readAllAgentTimelineItems(manager, agent.id))
         .filter((item) => item.type === "tool_call")
         .map((item) => ({ callId: item.callId, status: item.status })),
     ).toEqual([
@@ -15212,7 +15222,7 @@ test("history import keeps provider user_message items when no canonical user hi
 
   const snapshot = await resumeWithProviderHistory(manager, workdir);
 
-  const timeline = await manager.getTimeline(snapshot.id);
+  const timeline = await readAllAgentTimelineItems(manager, snapshot.id);
   const userMessages = timeline.filter((item) => item.type === "user_message");
   const assistantMessages = timeline.filter((item) => item.type === "assistant_message");
   expect(userMessages).toHaveLength(2);
@@ -15335,7 +15345,7 @@ test("provider user_message is recorded from the live stream", async () => {
 
   await manager.runAgent(snapshot.id, { text: "do something" });
 
-  const timeline = await manager.getTimeline(snapshot.id);
+  const timeline = await readAllAgentTimelineItems(manager, snapshot.id);
   const userMessages = timeline.filter((item) => item.type === "user_message");
 
   // Provider's user_message should be recorded (no canonical to dedup against)
@@ -16103,7 +16113,7 @@ test("system-injected prompts appear as trigger tools in the live timeline", asy
 
   await manager.runAgent(snapshot.id, { text: "do something" });
 
-  const timeline = await manager.getTimeline(snapshot.id);
+  const timeline = await readAllAgentTimelineItems(manager, snapshot.id);
   expect(timeline).toContainEqual(
     expect.objectContaining({ type: "tool_call", name: "heartbeat", status: "completed" }),
   );
@@ -16143,7 +16153,7 @@ test("system-injected prompts appear as trigger tools during history replay", as
 
   const snapshot = await resumeWithProviderHistory(manager, workdir);
 
-  const timeline = await manager.getTimeline(snapshot.id);
+  const timeline = await readAllAgentTimelineItems(manager, snapshot.id);
   expect(timeline).toContainEqual(
     expect.objectContaining({ type: "tool_call", name: "heartbeat", status: "completed" }),
   );
@@ -16202,9 +16212,9 @@ test("a completed turn's metrics go out with the turn and stay on its footer row
   expect((await manager.fetchTimeline(agent.id)).rows.filter((row) => row.turnMetrics)).toEqual([
     expect.objectContaining(stamped),
   ]);
-  expect((await manager.getTimelineRows(agent.id)).filter((row) => row.turnMetrics)).toEqual([
-    expect.objectContaining(stamped),
-  ]);
+  expect(
+    (await readAllAgentTimelineRows(manager, agent.id)).filter((row) => row.turnMetrics),
+  ).toEqual([expect.objectContaining(stamped)]);
   await manager.closeAgent(agent.id);
 });
 
@@ -16540,7 +16550,7 @@ test("onWorkspaceStateMayHaveChanged is called for a finished command that has n
 
   expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledTimes(1);
   expect(onWorkspaceStateMayHaveChanged).toHaveBeenCalledWith({ cwd: workdir });
-  const timeline = await manager.getTimeline(snapshot.id);
+  const timeline = await readAllAgentTimelineItems(manager, snapshot.id);
   expect(timeline.filter((item) => item.type === "tool_call")).toEqual([]);
 });
 
@@ -16719,14 +16729,14 @@ test("commits startup notices once on create and after restored history", async 
   try {
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     ids.push(created.id);
-    expect((await manager.getTimelineRows(created.id)).map((row) => row.item)).toEqual([notice]);
+    expect(await readAllAgentTimelineItems(manager, created.id)).toEqual([notice]);
     const resumed = await manager.resumeAgentFromPersistence({
       provider: "codex",
       sessionId: "existing",
       metadata: { cwd: workdir },
     });
     ids.push(resumed.id);
-    expect((await manager.getTimelineRows(resumed.id)).map((row) => row.item)).toEqual([
+    expect(await readAllAgentTimelineItems(manager, resumed.id)).toEqual([
       history,
       limitedToolOutput,
       notice,
@@ -16759,14 +16769,14 @@ test("keeps startup notices once across reload and archive/unarchive", async () 
   try {
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     agentId = created.id;
-    expect((await manager.getTimelineRows(agentId)).map((row) => row.item)).toEqual([notice]);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([notice]);
 
     await manager.reloadAgentSession(agentId);
-    expect((await manager.getTimelineRows(agentId)).map((row) => row.item)).toEqual([notice]);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([notice]);
 
     await manager.archiveAgent(agentId);
     await manager.unarchiveSnapshot(agentId);
-    expect((await manager.getTimelineRows(agentId)).map((row) => row.item)).toEqual([notice]);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual([notice]);
   } finally {
     if (agentId) await manager.closeAgent(agentId);
     await storage.flush();
@@ -16867,7 +16877,7 @@ test.each(["live", "history"])(
           })
         : await resumeWithProviderHistory(manager, workdir);
     if (path === "live") await manager.runAgent(agent.id, { text: "start" });
-    expect(await manager.getTimeline(agent.id)).toContainEqual(
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toContainEqual(
       expect.objectContaining({
         type: "tool_call",
         callId: "paseo-agent-message:delivery-1",
@@ -16886,7 +16896,9 @@ test.each(["live", "history"])(
       }),
     );
     expect(
-      (await manager.getTimeline(agent.id)).filter((entry) => entry.type === "user_message"),
+      (await readAllAgentTimelineItems(manager, agent.id)).filter(
+        (entry) => entry.type === "user_message",
+      ),
     ).toEqual([]);
     expect(manager.getAgent(agent.id)?.lastUserMessageAt).toBeNull();
   },
@@ -16923,7 +16935,9 @@ test.each([false, true])(
       })) {
       }
       expect(
-        (await manager.getTimeline(agent.id)).filter((item) => item.type === "tool_call"),
+        (await readAllAgentTimelineItems(manager, agent.id)).filter(
+          (item) => item.type === "tool_call",
+        ),
       ).toEqual([
         expect.objectContaining({
           callId: "paseo-agent-message:accepted-delivery",
@@ -16931,7 +16945,9 @@ test.each([false, true])(
         }),
       ]);
       expect(
-        (await manager.getTimeline(agent.id)).filter((item) => item.type === "user_message"),
+        (await readAllAgentTimelineItems(manager, agent.id)).filter(
+          (item) => item.type === "user_message",
+        ),
       ).toEqual([]);
       expect(manager.getAgent(agent.id)?.lastUserMessageAt).toBeNull();
     } finally {
@@ -16968,7 +16984,9 @@ test("a rejected agent prompt never becomes a delivered notification", async () 
     });
     await expect(run.next()).rejects.toThrow("provider rejected delivery");
     expect(
-      (await manager.getTimeline(agent.id)).filter((item) => item.type === "tool_call"),
+      (await readAllAgentTimelineItems(manager, agent.id)).filter(
+        (item) => item.type === "tool_call",
+      ),
     ).toEqual([]);
     expect(manager.getAgent(agent.id)?.lastUserMessageAt).toBeNull();
   } finally {
@@ -17006,7 +17024,7 @@ test.each([false, true])(
         clientMessageId: delivery.messageId,
       })) {
       }
-      expect(await manager.getTimeline(agent.id)).toEqual([
+      expect(await readAllAgentTimelineItems(manager, agent.id)).toEqual([
         {
           type: "user_message",
           text: example,
@@ -17084,7 +17102,7 @@ test.each([false, true])(
       author: ALEX_AUTHOR,
     };
     expect(live.filter((item) => item.type === "user_message")).toEqual([expected]);
-    expect(await first.manager.getTimeline(agent.id)).toEqual([expected]);
+    expect(await readAllAgentTimelineItems(first.manager, agent.id)).toEqual([expected]);
     await first.manager.closeAgent(agent.id);
     await first.manager.flush();
 
@@ -17099,7 +17117,7 @@ test.each([false, true])(
       agentStorage: second.storage,
       logger,
     });
-    expect(await second.manager.getTimeline(agent.id)).toEqual([expected]);
+    expect(await readAllAgentTimelineItems(second.manager, agent.id)).toEqual([expected]);
   },
 );
 
@@ -17149,7 +17167,7 @@ test("an initial prompt created without a message id keeps the author who sent i
 
   const liveMessage = live.find((item) => item.type === "user_message");
   expect(liveMessage).toMatchObject({ text: "Ship it", author: ALEX_AUTHOR });
-  const recorded = await first.manager.getTimeline(agent.id);
+  const recorded = await readAllAgentTimelineItems(first.manager, agent.id);
   expect(recorded).toEqual([liveMessage]);
   await first.manager.closeAgent(agent.id);
   await first.manager.flush();
@@ -17165,7 +17183,7 @@ test("an initial prompt created without a message id keeps the author who sent i
     agentStorage: second.storage,
     logger,
   });
-  expect(await second.manager.getTimeline(agent.id)).toEqual(recorded);
+  expect(await readAllAgentTimelineItems(second.manager, agent.id)).toEqual(recorded);
 });
 
 test("each person's prompt in a queued batch keeps its own author, and agents' and schedules' messages get none", async () => {
@@ -17196,7 +17214,7 @@ test("each person's prompt in a queued batch keeps its own author, and agents' a
       ]),
     })) {
     }
-    const timeline = await manager.getTimeline(agent.id);
+    const timeline = await readAllAgentTimelineItems(manager, agent.id);
     expect(
       timeline.flatMap((item) =>
         item.type === "user_message" ? [{ id: item.clientMessageId, author: item.author }] : [],
@@ -17292,7 +17310,7 @@ test("an echoed prompt takes its author only from its own agent's submission", a
       clientMessageId: "other-lead",
     })) {
     }
-    const echoed = (await manager.getTimeline(otherAgent.id)).filter(
+    const echoed = (await readAllAgentTimelineItems(manager, otherAgent.id)).filter(
       (item) => item.type === "user_message" && item.clientMessageId === "shared-id",
     );
     expect(echoed).toHaveLength(1);
@@ -17386,7 +17404,7 @@ test("two agents submitting prompts under the same id do not erase each other's 
     }
     releaseFirstTurn();
     await alexRun;
-    const prompts = (await manager.getTimeline(alexAgent.id)).filter(
+    const prompts = (await readAllAgentTimelineItems(manager, alexAgent.id)).filter(
       (item) => item.type === "user_message",
     );
     expect(prompts).toEqual([
@@ -17459,7 +17477,7 @@ test.each([
       type: "assistant_message",
       text: "A long conversation".repeat(10_000),
     });
-    expect(await manager.getTimeline(agent.id)).toHaveLength(1);
+    expect(await readAllAgentTimelineItems(manager, agent.id)).toHaveLength(1);
     const readsBeforeDispatch = timelineStore.fullHistoryReads;
     const session = client.sessions[0]!;
     session.pushEvent({ type: "turn_started", provider: "codex", turnId: "hook-turn" });
@@ -17539,7 +17557,7 @@ test.each(["live", "history", "accepted"] as const)(
         }
       } else await manager.runAgent(agent.id, { text: "start" });
       expect(
-        (await manager.getTimeline(agent.id))
+        (await readAllAgentTimelineItems(manager, agent.id))
           .filter((row) => row.type === "tool_call")
           .map((row) => ({ callId: row.callId, name: row.name, agentMessage: row.agentMessage })),
       ).toEqual([
@@ -17555,7 +17573,9 @@ test.each(["live", "history", "accepted"] as const)(
         { callId: "paseo-agent-message:finish", name: "agent_finished", agentMessage: undefined },
       ]);
       expect(
-        (await manager.getTimeline(agent.id)).filter((row) => row.type === "user_message"),
+        (await readAllAgentTimelineItems(manager, agent.id)).filter(
+          (row) => row.type === "user_message",
+        ),
       ).toEqual([]);
       expect(manager.getAgent(agent.id)?.lastUserMessageAt).toBeNull();
     } finally {
@@ -17601,7 +17621,7 @@ test("the last assistant message is the newest turn's reply, not joined to the p
     reply("turn-2", "message-2", "New status.");
     session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
     await vi.waitFor(async () =>
-      expect((await manager.getTimeline(agent.id)).at(-1)).toMatchObject({
+      expect((await readAllAgentTimelineItems(manager, agent.id)).at(-1)).toMatchObject({
         messageId: "message-2",
       }),
     );
@@ -21001,7 +21021,7 @@ test("bundled user messages keep distinct row messageIds while preserving outer 
     await manager.waitForAgentRunStart(agent.id);
     await vi.waitFor(() => expect(manager.hasInFlightRun(agent.id)).toBe(false));
 
-    const rows = (await manager.getTimeline(agent.id)).filter(
+    const rows = (await readAllAgentTimelineItems(manager, agent.id)).filter(
       (item): item is Extract<typeof item, { type: "user_message" }> =>
         item.type === "user_message",
     );
@@ -21026,7 +21046,7 @@ test("bundled user messages keep distinct row messageIds while preserving outer 
       },
     );
     expect(await manager.reconcileProviderHistory(agent.id)).toEqual({ kind: "appended" });
-    const reconciledTexts = (await manager.getTimeline(agent.id))
+    const reconciledTexts = (await readAllAgentTimelineItems(manager, agent.id))
       .filter((item) => item.type === "user_message" || item.type === "assistant_message")
       .map((item) => item.text);
     expect(reconciledTexts).toEqual([
@@ -21087,7 +21107,7 @@ test("initialTimeline preserves outer providerMessageId across split bundled use
     workspaceId: undefined,
   });
   try {
-    const importedRows = (await manager.getTimeline(agent.id)).filter(
+    const importedRows = (await readAllAgentTimelineItems(manager, agent.id)).filter(
       (item): item is Extract<typeof item, { type: "user_message" }> =>
         item.type === "user_message",
     );
@@ -21205,7 +21225,7 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
       // drain
     }
 
-    const userRows = (await manager.getTimeline(agent.id)).filter(
+    const userRows = (await readAllAgentTimelineItems(manager, agent.id)).filter(
       (item): item is Extract<typeof item, { type: "user_message" }> =>
         item.type === "user_message",
     );
@@ -21232,7 +21252,7 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
       ]),
     });
     await expect(rejectedStream.next()).rejects.toThrow("provider refused batch");
-    const allUserRows = (await manager.getTimeline(agent.id)).filter(
+    const allUserRows = (await readAllAgentTimelineItems(manager, agent.id)).filter(
       (item): item is Extract<typeof item, { type: "user_message" }> =>
         item.type === "user_message",
     );

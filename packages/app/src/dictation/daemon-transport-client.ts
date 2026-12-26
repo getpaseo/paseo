@@ -56,6 +56,14 @@ export function createDaemonDictationTransportClient(
           });
           return;
         }
+        if (message.type === "dictation_stream_partial") {
+          listener({
+            type: "partial",
+            dictationId: message.payload.dictationId,
+            text: message.payload.text ?? "",
+          });
+          return;
+        }
         if (message.type === "dictation_stream_error") {
           listener({
             type: "error",

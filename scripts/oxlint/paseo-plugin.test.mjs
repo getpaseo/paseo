@@ -888,3 +888,58 @@ test("repository config enforces window-geometry and side-safe-area guards outsi
     assert.equal(allowed.failed, false, allowed.output);
   }
 });
+
+const QUERY_KEY_RULE = "paseo/no-connection-in-query-key";
+
+for (const [name, source] of [
+  [
+    "a key listing the connection epoch",
+    "export const q = (connectionEpoch) => ({ queryKey: ['status', connectionEpoch] });\n",
+  ],
+  [
+    "a member read inside a key",
+    "export const q = (host) => ({ queryKey: ['route', host?.clientGeneration ?? 0] });\n",
+  ],
+  [
+    "a key bound to a variable",
+    "export function q(isConnected) {\n  const statusQueryKey = ['status', isConnected];\n  return statusQueryKey;\n}\n",
+  ],
+  [
+    "a key builder's argument",
+    "import { statusQueryKey } from './keys';\nexport const q = (s) => statusQueryKey(s.connectionStatus);\n",
+  ],
+  [
+    "a key builder's own parameter",
+    "export function statusQueryRoot(connectionEpoch) {\n  return ['status', connectionEpoch];\n}\n",
+  ],
+  [
+    "a value renamed through a const",
+    "export function q(host) {\n  const epoch = host?.connectionEpoch ?? 0;\n  return { queryKey: ['status', epoch] };\n}\n",
+  ],
+  [
+    "a value renamed by destructuring",
+    "export function q(host) {\n  const { connectionEpoch: epoch = 0 } = host;\n  return { queryKey: ['status', epoch] };\n}\n",
+  ],
+  [
+    "a parameter renamed by destructuring",
+    "export function q({ connectionEpoch: epoch }) {\n  return { queryKey: ['status', epoch] };\n}\n",
+  ],
+]) {
+  test(`${name} is reported`, () => {
+    const result = lint(source, QUERY_KEY_RULE, undefined, "probe.ts");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-connection-in-query-key/);
+  });
+}
+
+test("connection state outside a query key is allowed", () => {
+  const source =
+    "export function q(serverId, isConnected, read, host) {\n" +
+    "  const { connectionEpoch: epoch, label } = host;\n" +
+    "  const online = isConnected && epoch > 0;\n" +
+    "  const answer = read(serverId, online);\n" +
+    "  return { queryKey: ['status', serverId, label, answer.id], enabled: online };\n" +
+    "}\n";
+  const result = lint(source, QUERY_KEY_RULE, undefined, "probe.ts");
+  assert.equal(result.failed, false, result.output);
+});

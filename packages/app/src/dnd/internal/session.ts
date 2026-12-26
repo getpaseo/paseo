@@ -61,6 +61,13 @@ export interface OverlaySnapshot {
   renderPreview: () => ReactNode;
 }
 
+export interface ActiveDragInfo {
+  dragId: number;
+  sourceId: string;
+  startPointer: { x: number; y: number };
+  pointer: DragPointer;
+}
+
 type Ref = { id: string; token: number } | null;
 interface ScrollMetrics {
   offset: number;
@@ -350,6 +357,15 @@ export function createDragSession(options?: {
 
   return {
     getStatus: (): "idle" | "active" => (active ? "active" : "idle"),
+    getActiveDrag: (): ActiveDragInfo | null =>
+      active
+        ? {
+            dragId: active.dragId,
+            sourceId: active.sourceId,
+            startPointer: { x: active.sx, y: active.sy },
+            pointer: { ...active.pointer },
+          }
+        : null,
     isDraggingSource: (id: string) => active?.sourceId === id,
     isTargetOver: (id: string) => active?.hovered?.id === id,
     canTargetDrop: (id: string) => Boolean(active && matched.has(id)),

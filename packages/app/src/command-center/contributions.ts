@@ -46,6 +46,8 @@ export interface CommandCenterChoicePresentation {
   path: readonly [string, ...string[]];
   icon?: CommandCenterIcon;
   selected: boolean;
+  /** Quiet trailing hint explaining why the choice cannot currently run (e.g. host offline). */
+  hint?: string;
   testId?: string;
 }
 
@@ -70,6 +72,8 @@ interface CommandCenterContributionBase {
   rank: number;
   keywords: readonly string[];
   visibility: "always" | "query";
+  /** Visible for reference, but selecting it does not run or close Command Center. */
+  disabled?: boolean;
   presentation: CommandCenterContributionPresentation;
 }
 

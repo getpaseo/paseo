@@ -600,6 +600,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
           epoch: record.epoch,
           minSeq: record.min_seq,
           nextSeq: record.next_seq,
+          size: record.active_count,
           retirementCount: record.retirement_count,
           activeSegmentStartSeq: record.active_segment_start_seq,
         },
@@ -639,10 +640,6 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
           : sql.all<RowRecord>(ROWS_AFTER_SQL, id, options.afterSeq, limit);
       return records.map((record) => withText(sql, id, parseRow(record)));
     });
-  }
-
-  readRows(scope: TimelineScope): ProjectedTimelineRow[] {
-    return this.database.read((sql) => readActiveRows(sql, requireScope(sql, scope).id, {}));
   }
 
   lastItem(scope: TimelineScope): AgentTimelineItem | null {

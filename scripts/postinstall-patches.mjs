@@ -136,6 +136,9 @@ const patchedPackages = [
   // The native pixel regression is included in the patch; preserve the separate transform hunks.
   // Android lengths: retain until upstream ignores invalid lengths such as `-inf` instead of throwing.
   // Android paths: retain until upstream stops at malformed path data instead of throwing.
+  // Android icon bitmap cache: shares rendered bitmaps across identical static SVG icons behind a
+  // bounded LRU cache (SvgBitmapCache) with deferred PathView parsing, trim-memory/config eviction,
+  // and uncached fallback for oversized or unsupported SVGs. Covered by SvgBitmapCacheTest.
   {
     nodeModulesPath: "packages/app/node_modules/react-native-svg",
     patchPrefix: "react-native-svg+",

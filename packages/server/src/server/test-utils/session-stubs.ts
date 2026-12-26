@@ -7,6 +7,9 @@ import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AccessService } from "../access/index.js";
+import type { ResolvedDaemonAuthConfig } from "../auth.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { CreationService } from "../creation/index.js";
 import { closeAfterTest, openTestReceiptDatabase } from "./receipt-stores.js";
 import { FileObserver } from "../file-explorer/observer.js";
@@ -106,8 +109,32 @@ export function asPushNotifications(
   return createStub<SessionOptions["pushNotifications"]>(stub);
 }
 
-export function asScheduleService(): SessionOptions["scheduleService"] {
-  return createStub<SessionOptions["scheduleService"]>({});
+export function asScheduleService(
+  stub: Partial<SessionOptions["scheduleService"]> = {},
+): SessionOptions["scheduleService"] {
+  return createStub<SessionOptions["scheduleService"]>({
+    listLiveAgentHeartbeats: async () => [],
+    onLiveHeartbeatsChanged: () => () => {},
+    ...stub,
+  });
+}
+
+export function asLiveHeartbeats(
+  stub: Partial<SessionOptions["liveHeartbeats"]> = {},
+): SessionOptions["liveHeartbeats"] {
+  return createStub<SessionOptions["liveHeartbeats"]>({
+    read: async () => ({
+      mode: "snapshot",
+      epoch: "test-epoch",
+      headSeq: 0,
+      reason: "no_cursor",
+      snapshot: { items: [], meta: null },
+    }),
+    subscribe: () => () => {},
+    flush: async () => {},
+    close: () => {},
+    ...stub,
+  });
 }
 
 export function asCheckoutDiffManager(stub: {
@@ -413,6 +440,34 @@ export function createTestCreationService(): SessionOptions["creationService"] {
 /** The host resources `VoiceAssistantWebSocketServer` takes in its config. */
 export function createTestServerResources() {
   return { ...createTestProjectConfigResources(), database: openTestReceiptDatabase() };
+}
+
+/** A real `AccessService` + `DaemonPasswordStore` backed by the test database. */
+export function createTestServerAuth(options?: {
+  database?: ReturnType<typeof openTestReceiptDatabase>;
+  password?: string;
+  passwordStore?: DaemonPasswordStore;
+  paseoHome?: string;
+  serverId?: string;
+}): ResolvedDaemonAuthConfig {
+  const database = options?.database ?? openTestReceiptDatabase();
+  const passwordStore =
+    options?.passwordStore ??
+    new DaemonPasswordStore({
+      initialHash: options?.password || undefined,
+    });
+  const accessService = new AccessService({
+    database,
+    paseoHome: options?.paseoHome ?? "/tmp/paseo-test",
+    serverId: options?.serverId ?? "srv-test",
+    daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+    passwordStore,
+  });
+  return {
+    ...(options?.password ? { password: options.password } : {}),
+    passwordStore,
+    accessService,
+  };
 }
 
 /** Session fixtures without agent-originated sends still own the delivery lifetime. */

@@ -33,12 +33,15 @@ export function useProviderMenu({
   detail,
   entry,
   onOpenProvider,
+  confirmDuplicate,
 }: {
   serverId: string;
   detail: ProviderDetailState;
   entry: ProviderEntry;
   /** Opens the provider a Duplicate made. */
   onOpenProvider: (providerId: string) => void;
+  /** Guards opening Duplicate when the current provider has unsaved settings edits. */
+  confirmDuplicate?: (action: () => void) => void;
 }): {
   menu: { label: string; items: ReactNode; disabled: boolean };
   overlays: ReactNode;
@@ -50,7 +53,11 @@ export function useProviderMenu({
   const duplication = useSheetOpening();
   const commandEdit = useSheetOpening();
   const { t } = useTranslation();
-  const { close: closeDuplication } = duplication;
+  const { open: openDuplicationSheet, close: closeDuplication } = duplication;
+  const openDuplication = useCallback(() => {
+    if (confirmDuplicate) confirmDuplicate(openDuplicationSheet);
+    else openDuplicationSheet();
+  }, [confirmDuplicate, openDuplicationSheet]);
   const handleDuplicated = useCallback(
     (providerId: string) => {
       closeDuplication();
@@ -75,7 +82,7 @@ export function useProviderMenu({
           <DropdownMenuItem
             key={item.kind}
             leading={duplicateIcon}
-            onSelect={duplication.open}
+            onSelect={openDuplication}
             testID="provider-duplicate"
           >
             {t("settings.providers.instance.duplicate")}

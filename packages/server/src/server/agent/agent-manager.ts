@@ -143,7 +143,6 @@ import type { AgentOwner } from "./agent-owner.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
-  AgentTimelineRow,
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
@@ -2813,17 +2812,6 @@ export class AgentManager {
     // Loading during reload must wait for the replacement, not resume another writer.
     await this.lifecycleMutationTails.get(agentId)?.settled;
     await this.inFlightAgentCloses?.get(agentId)?.catch(() => undefined);
-  }
-
-  async getTimeline(id: string): Promise<AgentTimelineItem[]> {
-    await this.requireHistory(id);
-    const rows = await this.timeline.readRows({ agentId: id });
-    return rows.map((row) => row.item);
-  }
-
-  async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
-    await this.requireHistory(id);
-    return await this.timeline.readRows({ agentId: id });
   }
 
   /** The agent's timeline head, including its displayed row count, without reading any row. */

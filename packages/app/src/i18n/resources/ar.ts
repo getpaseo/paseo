@@ -845,6 +845,8 @@ export const ar: TranslationResources = {
       fileUploaded: "تم رفع الملف",
       pasteFileFailed: "تعذر لصق الملف: {{reason}}",
       uploadingFile: "جارٍ رفع الملف…",
+      startFailedTitle: "تعذّر بدء الوحدة الطرفية",
+      directoryUnavailable: "لم يتم العثور على دليل مساحة العمل.",
     },
     sheet: {
       openAsTab: "فتح كعلامة تبويب",
@@ -979,7 +981,6 @@ export const ar: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "مسار Workspace غير متاح بعد",
         branchNameUnavailable: "اسم الفرع غير متوفر",
-        terminalQueued: "تحضير مساحة العمل، وفتح الوحدة الطرفية عندما تكون جاهزة...",
         workspacePathCopiedLabel: "مسار Workspace",
         branchNameCopiedLabel: "اسم الفرع",
       },
@@ -1995,6 +1996,7 @@ export const ar: TranslationResources = {
     chooseModelForCommands: "اختر نموذجًا لعرض الأوامر",
   },
   loadOlderHistory: {
+    action: "تحميل الأقدم",
     failed: "تعذر تحميل السجل الأقدم",
   },
   imageAttachmentPicker: {
@@ -2396,6 +2398,11 @@ export const ar: TranslationResources = {
         changedSignedOutOther: "تم تغيير كلمة المرور. تم تسجيل خروج {{count}} جلسات أخرى.",
         removed: "تمت إزالة كلمة مرور المضيف",
       },
+    },
+    offline: {
+      reconnecting: "جارٍ إعادة الاتصال بالمضيف...",
+      hostOffline: "المضيف غير متصل",
+      unavailable: "اتصل بهذا المضيف لإدارة الأجهزة",
     },
     connected: {
       title: "الأجهزة",
@@ -2890,6 +2897,7 @@ export const ar: TranslationResources = {
   },
   turnSummary: {
     details: "عرض تفاصيل الجولة",
+    partial: "جزئي",
     sentBy: "أرسلها {{name}}",
     showMore: "عرض المزيد",
     showLess: "عرض أقل",
@@ -3252,6 +3260,7 @@ export const ar: TranslationResources = {
       providers: {
         local: "محلي",
         openai: "OpenAI",
+        openaiCompatible: "متوافق مع OpenAI",
       },
       voice: "الصوت",
       save: "حفظ",
@@ -3282,11 +3291,30 @@ export const ar: TranslationResources = {
       openai: {
         apiKey: "مفتاح API",
         apiKeyHint: "يُحفظ على المضيف ولا يُعرض مرة أخرى.",
+        apiKeyOptionalHint: "اختياري. يُحفظ على المضيف ولا يُعرض مرة أخرى.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "اختياري",
         savedKeyPlaceholder: "محفوظ",
+        clearKey: "مسح",
+        keepKey: "الإبقاء",
+        keyWillBeCleared: "سيتم مسح المفتاح المحفوظ عند الحفظ.",
+        keyClearedForNewHost: "سيتم مسح المفتاح المحفوظ للخادم الجديد.",
+        modelSearchPlaceholder: "ابحث أو أدخل معرّف النموذج...",
+        voiceSearchPlaceholder: "ابحث أو أدخل معرّف الصوت...",
+        customValuePrefix: "استخدام",
         missingKey: "مفتاح API مفقود",
         baseUrl: "عنوان URL الأساسي",
         baseUrlHint: "للخوادم المتوافقة مع OpenAI. اتركه فارغًا لاستخدام OpenAI.",
+        ttsBaseUrlHint: "عنوان URL لخادم تحويل النص إلى كلام المتوافق مع OpenAI.",
+        ttsBaseUrlRequiredHint: "مطلوب",
+        ttsBaseUrlRequiredError: "أدخل عنوان URL لخادم متوافق مع OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "تم إيقاف نقطة نهاية تحويل النص إلى كلام المستضافة من OpenAI. أدخل عنوان خادم آخر.",
+        ttsBaseUrlInvalidError: "أدخل عنوان URL صالحًا يبدأ بـ HTTP أو HTTPS.",
+        ttsDiscontinued:
+          "أوقفت OpenAI خدمة تحويل النص إلى كلام في 6 يناير 2027. بدّل إلى محلي أو أدخل عنوان خادم متوافقًا مع OpenAI.",
+        ttsDiscontinuedShort: "متوقف منذ 6 يناير 2027",
+        ttsServerUrlRequiredSummary: "مطلوب عنوان الخادم",
       },
       models: {
         loading: "جارٍ تحميل النماذج...",
@@ -4107,9 +4135,13 @@ export const ar: TranslationResources = {
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "غير قادر على تحديث الموفر",
       instance: {
-        saveField: "حفظ {{label}}",
         clear: "مسح",
         clearField: "مسح {{label}}",
+        undo: "تراجع",
+        undoClearField: "التراجع عن مسح {{label}}",
+        discardTitle: "تجاهل التغييرات؟",
+        discardMessage: "لديك تغييرات غير محفوظة في هذا المزوّد.",
+        discardConfirm: "تجاهل",
         notSet: "غير معيّن",
         settings: "الإعدادات",
         name: "الاسم",

@@ -6,7 +6,14 @@ import React, { memo, useCallback, useRef, useState } from "react";
 import { AppRegistry, Pressable, ScrollView, Text, View } from "react-native";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
-import { Draggable, DragHandle, DragProvider, DropZone, useDragScrollContainer } from "../src/dnd";
+import {
+  Draggable,
+  DragHandle,
+  DragProvider,
+  DropZone,
+  SortableList,
+  useDragScrollContainer,
+} from "../src/dnd";
 
 UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
@@ -97,7 +104,15 @@ function ScrolledZones({ onZoneDrop }) {
   );
 }
 
+const INITIAL_SORTABLE = [
+  { id: "s1", label: "One" },
+  { id: "s2", label: "Two" },
+  { id: "s3", label: "Three" },
+];
+const sortableKey = (item) => item.id;
+
 function DndRegressionScene() {
+  const [sortableItems, setSortableItems] = useState(INITIAL_SORTABLE);
   const [state, setState] = useState({
     drops: [],
     cancels: 0,
@@ -106,7 +121,32 @@ function DndRegressionScene() {
     tabPresses: 0,
     previewRenders: 0,
     siblingRenders: 0,
+    sortableReorders: 0,
   });
+
+  const onSortableReorder = useCallback((next) => {
+    setSortableItems(next);
+    setState((prev) => ({
+      ...prev,
+      sortableReorders: prev.sortableReorders + 1,
+    }));
+  }, []);
+
+  const renderSortableItem = useCallback(
+    ({ item, isDragging }) => (
+      <View style={styles.sortableRow} testID={`sortable-row-${item.id}`}>
+        <DragHandle
+          accessibilityLabel={`Reorder ${item.label}`}
+          style={styles.sortableHandle}
+          testID={`sortable-handle-${item.id}`}
+        >
+          <Text style={styles.label}>{isDragging ? "*" : "::"}</Text>
+        </DragHandle>
+        <Text style={styles.label}>{`${item.id}:${isDragging ? "dragging" : "idle"}`}</Text>
+      </View>
+    ),
+    [],
+  );
 
   const recordDrop = useCallback((zone, ctx) => {
     setState((prev) => ({
@@ -232,9 +272,25 @@ function DndRegressionScene() {
         </DropZone>
 
         <ScrolledZones onZoneDrop={recordDrop} />
+
+        <View style={styles.sortableBox}>
+          <SortableList
+            data={sortableItems}
+            keyExtractor={sortableKey}
+            renderItem={renderSortableItem}
+            onReorder={onSortableReorder}
+            handleOnly
+            testID="gpui-sortable"
+          />
+          <View focusable style={styles.blurTarget} testID="sortable-blur-target">
+            <Text style={styles.label}>Blur Target</Text>
+          </View>
+        </View>
       </View>
       <View style={styles.telemetryBox}>
-        <Text testID="dnd-telemetry">{JSON.stringify(state)}</Text>
+        <Text testID="dnd-telemetry">
+          {JSON.stringify({ ...state, sortableOrder: sortableItems.map(sortableKey) })}
+        </Text>
       </View>
     </View>
   );
@@ -356,6 +412,34 @@ const styles = StyleSheet.create((theme) => ({
   telemetryBox: {
     height: 40,
     overflow: "hidden",
+  },
+  sortableBox: {
+    position: "absolute",
+    left: 20,
+    top: 170,
+    width: 220,
+  },
+  sortableRow: {
+    height: 40,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: theme.colors.surface2,
+    marginBottom: 4,
+  },
+  sortableHandle: {
+    width: 44,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: theme.colors.surface3,
+  },
+  blurTarget: {
+    marginTop: 8,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: theme.colors.surface1,
   },
 }));
 

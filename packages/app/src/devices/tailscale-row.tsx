@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/contexts/toast-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -171,9 +171,14 @@ function useTailscale(serverId: string, client: HostClient) {
     return tailscale;
   }, [client]);
 
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey,
-    queryFn: fetchStatus,
+    read: async (hostClient) => {
+      const { tailscale } = await hostClient.getDaemonStatus({ includeProviders: false });
+      if (!tailscale) throw new Error("Host did not report Tailscale status");
+      return tailscale;
+    },
     // Tailscale can come up after the host does; polling and returning to the window pick it up.
     refetchInterval: 2_000,
     refetchOnWindowFocus: true,
