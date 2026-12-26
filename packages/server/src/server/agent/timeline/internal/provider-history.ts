@@ -1,3 +1,7 @@
+import {
+  limitAgentTimelineItemContent,
+  limitAgentTimelineText,
+} from "../../agent-timeline-content.js";
 import type { ProjectedTimelineRow } from "../../timeline-projection.js";
 import type { TimelineEntry, TimelinePrompt } from "./backend.js";
 
@@ -11,7 +15,12 @@ interface Prompt {
   text: string;
 }
 
+interface OwnedPrompt extends Prompt {
+  usesProviderPromptText: boolean;
+}
+
 interface ProviderPrompt extends Prompt {
+  comparisonText: string;
   start: number;
   clientMessageId?: string;
 }
@@ -24,6 +33,7 @@ interface ProviderPrompt extends Prompt {
 export function planProviderHistory(input: {
   rows: readonly ProjectedTimelineRow[];
   prompts: readonly TimelinePrompt[];
+  /** Original (unbounded) provider entries with `providerMessageId` resolved. */
   provider: readonly TimelineEntry[];
   activeSegmentStartSeq?: number;
 }): ProviderHistoryPlan {
@@ -53,7 +63,7 @@ export function planProviderHistory(input: {
   ) {
     return { kind: "diverged", reason: "The provider history has two prompts with one id" };
   }
-  if (owned.prompts.some((prompt, index) => !samePrompt(prompt, provider[index]))) {
+  if (owned.prompts.some((prompt, index) => !matchesOwnedPrompt(prompt, provider[index]))) {
     return { kind: "diverged", reason: "The provider history has different prompts" };
   }
 
@@ -68,9 +78,9 @@ export function planProviderHistory(input: {
 function ownedPrompts(
   rows: readonly ProjectedTimelineRow[],
   prompts: readonly TimelinePrompt[],
-): { prompts: Prompt[]; trailingUndeliveredPrompt: boolean } {
+): { prompts: OwnedPrompt[]; trailingUndeliveredPrompt: boolean } {
   const promptsBySeq = new Map(prompts.map((prompt) => [prompt.seqStart, prompt]));
-  const acknowledged: Prompt[] = [];
+  const acknowledged: OwnedPrompt[] = [];
   let trailingUndeliveredPrompt = false;
   for (const row of rows) {
     if (row.item.type !== "user_message") continue;
@@ -81,6 +91,7 @@ function ownedPrompts(
       acknowledged.push({
         id: prompt.providerMessageId ?? prompt.messageId,
         text: row.providerPromptText ?? row.item.text,
+        usesProviderPromptText: row.providerPromptText !== undefined,
       });
     }
   }
@@ -92,9 +103,14 @@ function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
   entries.forEach((entry, start) => {
     const { item } = entry;
     if (item.type !== "user_message") return;
+    // Derive both the item-bounded display text and standalone-bounded comparison text from the
+    // same entry so callers cannot pass misaligned arrays.
+    const boundedItem = limitAgentTimelineItemContent(item);
+    const boundedText = boundedItem.type === "user_message" ? boundedItem.text : item.text;
     const prompt: ProviderPrompt = {
       id: entry.providerMessageId ?? item.messageId,
-      text: item.text,
+      text: boundedText,
+      comparisonText: limitAgentTimelineText(entry.providerPromptText ?? item.text),
       start,
       clientMessageId: item.clientMessageId,
     };
@@ -112,6 +128,13 @@ function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {
     prompts.push(prompt);
   });
   return prompts;
+}
+
+function matchesOwnedPrompt(owned: OwnedPrompt, provider: ProviderPrompt): boolean {
+  return (
+    owned.id === provider.id &&
+    owned.text === (owned.usesProviderPromptText ? provider.comparisonText : provider.text)
+  );
 }
 
 function samePrompt(a: Prompt, b: Prompt): boolean {

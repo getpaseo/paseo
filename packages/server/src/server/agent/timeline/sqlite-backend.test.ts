@@ -602,3 +602,359 @@ describe("SQLite timeline reads", () => {
     database.close();
   });
 });
+
+describe("timeline write byte bounds", () => {
+  it("bounds 5 MB providerPromptText on ingest and attachProviderMessageId in SQLite and Memory", async () => {
+    const database = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(database);
+    const memory = new MemoryTimelineBackend();
+    const hugePrompt = "p".repeat(5 * 1024 * 1024);
+
+    for (const backend of [memory, sqlite]) {
+      const timeline = new AgentTimeline(backend);
+      await timeline.create(scope, { epoch: "e" });
+      await timeline.ingest(
+        scope,
+        entry(
+          { type: "user_message", text: "short", messageId: "m1" },
+          { providerPromptText: hugePrompt },
+        ),
+      );
+      await timeline.ingest(
+        scope,
+        entry({ type: "user_message", text: "short", messageId: "m2", clientMessageId: "c2" }),
+      );
+      await timeline.attachProviderMessageId(scope, "c2", "p2", {
+        providerPromptText: hugePrompt,
+      });
+
+      const rows = await timeline.readRows(scope);
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(
+          Buffer.byteLength(JSON.stringify(row.providerPromptText), "utf8"),
+        ).toBeLessThanOrEqual(256 * 1024);
+        expect(row.providerPromptText?.startsWith("p")).toBe(true);
+      }
+      await timeline.close();
+    }
+
+    const storedRows = database.read((sql) =>
+      sql.all<{ bytes: number }>("SELECT octet_length(row) AS bytes FROM timeline_rows"),
+    );
+    expect(storedRows).toHaveLength(2);
+    for (const stored of storedRows) {
+      expect(stored.bytes).toBeLessThanOrEqual(256 * 1024 + 1024);
+    }
+    database.close();
+  });
+
+  it.each(["assistant_message", "reasoning"] as const)(
+    "bounds 10,000 x 1 KB streamed %s chunks at write time in SQLite and Memory",
+    async (itemType) => {
+      const database = openTestTimelineDatabase();
+      const sqlite = new SqliteTimelineBackend(database);
+      const memory = new MemoryTimelineBackend();
+      const chunk = "a".repeat(1024);
+      const totalChunks = 10_000;
+
+      for (const backend of [memory, sqlite]) {
+        const timeline = new AgentTimeline(backend);
+        await timeline.create(scope, { epoch: "e" });
+        const entries = Array.from({ length: totalChunks }, () =>
+          entry({ type: itemType, text: chunk }),
+        );
+        await timeline.append(scope, entries);
+        await timeline.close();
+      }
+
+      const stored = database.read((sql) =>
+        sql.get<{ count: number; contentBytes: number }>(
+          "SELECT COUNT(*) AS count, COALESCE(SUM(octet_length(text_json) - 2), 0) AS contentBytes FROM timeline_text",
+        ),
+      )!;
+      expect(stored.contentBytes).toBeLessThanOrEqual(256 * 1024);
+      expect(stored.count).toBeLessThan(1_000);
+
+      const sqliteRows = sqlite.readRows(scope);
+      const memoryRows = memory.readRows(scope);
+      expect(sqliteRows).toEqual(memoryRows);
+      expect(sqliteRows).toHaveLength(1);
+      expect(sqliteRows[0]!.seqEnd).toBe(totalChunks);
+      expect(Buffer.byteLength(JSON.stringify(sqliteRows[0]!.item), "utf8")).toBeLessThanOrEqual(
+        256 * 1024,
+      );
+      const text = sqliteRows[0]!.item.type === itemType ? sqliteRows[0]!.item.text : "";
+      expect(text.startsWith(chunk)).toBe(true);
+      expect(text.endsWith("…[truncated]")).toBe(true);
+      database.close();
+    },
+  );
+
+  it("bounds streamed CJK, control-char, and notification-interrupted assistant chunks", async () => {
+    const database = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(database);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      const timeline = new AgentTimeline(backend);
+      await timeline.create(scope, { epoch: "e" });
+      for (let i = 0; i < 400; i += 1) {
+        await timeline.append(scope, [
+          entry({ type: "assistant_message", messageId: "m-cjk", text: "中".repeat(500) }),
+          entry({ type: "notification", level: "info", message: "note" }),
+        ]);
+      }
+      await timeline.append(scope, [
+        entry({ type: "user_message", text: "next", messageId: "u2" }),
+      ]);
+      for (let i = 0; i < 200; i += 1) {
+        await timeline.append(scope, [entry({ type: "reasoning", text: "\u0000".repeat(500) })]);
+      }
+      await timeline.close();
+    }
+
+    const stored = database.read((sql) =>
+      sql.all<{ seq_start: number; contentBytes: number }>(
+        "SELECT seq_start, SUM(octet_length(text_json) - 2) AS contentBytes FROM timeline_text GROUP BY seq_start ORDER BY seq_start",
+      ),
+    );
+    expect(stored).toHaveLength(2);
+    for (const row of stored) {
+      expect(row.contentBytes).toBeLessThanOrEqual(256 * 1024);
+    }
+
+    const sqliteRows = sqlite.readRows(scope);
+    const memoryRows = memory.readRows(scope);
+    expect(sqliteRows).toEqual(memoryRows);
+    const assistant = sqliteRows.find((row) => row.item.type === "assistant_message");
+    const reasoning = sqliteRows.find((row) => row.item.type === "reasoning");
+    expect(
+      assistant?.item.type === "assistant_message" &&
+        assistant.item.text.startsWith("中".repeat(500)),
+    ).toBe(true);
+    expect(
+      assistant?.item.type === "assistant_message" && assistant.item.text.endsWith("…[truncated]"),
+    ).toBe(true);
+    expect(
+      reasoning?.item.type === "reasoning" && reasoning.item.text.startsWith("\u0000".repeat(500)),
+    ).toBe(true);
+    expect(
+      reasoning?.item.type === "reasoning" && reasoning.item.text.endsWith("…[truncated]"),
+    ).toBe(true);
+    database.close();
+  });
+
+  it("reconciles identical 5 MiB prompts through a later turn", async () => {
+    const database = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(database);
+    const memory = new MemoryTimelineBackend();
+    const hugePrompt = "p".repeat(5 * 1024 * 1024);
+
+    for (const backend of [memory, sqlite]) {
+      const timeline = new AgentTimeline(backend);
+      await timeline.create(scope, { epoch: "e" });
+      await timeline.ingest(
+        scope,
+        entry({ type: "user_message", text: hugePrompt, messageId: "c1", clientMessageId: "c1" }),
+      );
+      await timeline.attachProviderMessageId(scope, "c1", "p1", {
+        providerPromptText: hugePrompt,
+      });
+      await timeline.append(scope, [entry({ type: "assistant_message", text: "Done" })]);
+
+      const reconciled = await timeline.reconcileProviderHistory(scope, [
+        entry({ type: "user_message", text: hugePrompt, messageId: "p1" }),
+        entry({ type: "assistant_message", text: "Done" }),
+        entry({ type: "user_message", text: "follow-up", messageId: "p2" }),
+        entry({ type: "assistant_message", text: "Next" }),
+      ]);
+      expect(reconciled.kind).toBe("appended");
+      const rows = await timeline.readRows(scope);
+      expect(rows.at(-1)?.item).toEqual({ type: "assistant_message", text: "Next" });
+      await timeline.close();
+    }
+    database.close();
+  });
+
+  it("bounds merged tool-call updates in both Memory and SQLite", async () => {
+    const database = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(database);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      const timeline = new AgentTimeline(backend);
+      await timeline.create(scope, { epoch: "e" });
+      await timeline.append(scope, [
+        entry({
+          type: "tool_call",
+          callId: "call-1",
+          name: "shell",
+          status: "running",
+          error: null,
+          detail: { type: "shell", command: "ls", output: "" },
+          metadata: { first: "a".repeat(40_000) },
+        }),
+        entry({
+          type: "tool_call",
+          callId: "call-1",
+          name: "shell",
+          status: "completed",
+          error: null,
+          detail: { type: "shell", command: "ls", output: "" },
+          metadata: { second: "b".repeat(40_000) },
+        }),
+      ]);
+      const rows = await timeline.readRows(scope);
+      expect(rows).toHaveLength(1);
+      const item = rows[0]!.item;
+      expect(Buffer.byteLength(JSON.stringify(item), "utf8")).toBeLessThanOrEqual(64 * 1024);
+      expect(item.type).toBe("tool_call");
+      if (item.type === "tool_call") {
+        expect(
+          typeof item.metadata?.first === "string" && item.metadata.first.startsWith("a"),
+        ).toBe(true);
+        expect(
+          typeof item.metadata?.second === "string" && item.metadata.second.startsWith("b"),
+        ).toBe(true);
+      }
+      await timeline.close();
+    }
+
+    const stored = database.read((sql) =>
+      sql.get<{ bytes: number }>("SELECT octet_length(row) AS bytes FROM timeline_rows"),
+    )!;
+    expect(stored.bytes).toBeLessThanOrEqual(64 * 1024 + 1024);
+    database.close();
+  });
+
+  it("truncates split surrogate pairs identically in SQLite and Memory", async () => {
+    const database = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(database);
+    const memory = new MemoryTimelineBackend();
+    const chunks = ["\ud83d", "\ude00", "a".repeat(262_100)];
+
+    for (const backend of [memory, sqlite]) {
+      const timeline = new AgentTimeline(backend);
+      await timeline.create(scope, { epoch: "e" });
+      for (const text of chunks) {
+        await timeline.append(scope, [entry({ type: "assistant_message", text })]);
+      }
+      await timeline.close();
+    }
+
+    const sqliteRows = sqlite.readRows(scope);
+    const memoryRows = memory.readRows(scope);
+    expect(sqliteRows).toEqual(memoryRows);
+    expect(
+      sqliteRows[0]!.item.type === "assistant_message" &&
+        sqliteRows[0]!.item.text.endsWith("…[truncated]"),
+    ).toBe(true);
+    database.close();
+  });
+
+  it("preserves a visible truncation marker when a full stream overflows", async () => {
+    const database = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(database);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      const timeline = new AgentTimeline(backend);
+      await timeline.create(scope, { epoch: "e" });
+      await timeline.append(scope, [
+        entry({ type: "assistant_message", text: "a".repeat(262_104) }),
+        entry({ type: "assistant_message", text: "last paragraph" }),
+      ]);
+      await timeline.close();
+    }
+
+    const sqliteRows = sqlite.readRows(scope);
+    const memoryRows = memory.readRows(scope);
+    expect(sqliteRows).toEqual(memoryRows);
+    expect(sqliteRows[0]!.item.type).toBe("assistant_message");
+    if (sqliteRows[0]!.item.type === "assistant_message") {
+      expect(sqliteRows[0]!.item.text.endsWith("…[truncated]")).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(sqliteRows[0]!.item), "utf8")).toBeLessThanOrEqual(
+        256 * 1024,
+      );
+    }
+    database.close();
+  });
+
+  it("tracks streamed byte counts incrementally without re-reading timeline_text per chunk", async () => {
+    const raw = openTestTimelineDatabase();
+    let textReads = 0;
+    const countTextRead = (query: string): void => {
+      if (/\bfrom\s+timeline_text\b/i.test(query)) textReads += 1;
+    };
+    const instrumented: DaemonDatabase = {
+      write: (fn) =>
+        raw.write((sql) =>
+          fn({
+            ...sql,
+            get: (query, ...params) => {
+              countTextRead(query);
+              return sql.get(query, ...params);
+            },
+            all: (query, ...params) => {
+              countTextRead(query);
+              return sql.all(query, ...params);
+            },
+            iterate: (query, ...params) => {
+              countTextRead(query);
+              return sql.iterate(query, ...params);
+            },
+          }),
+        ),
+      read: (fn) => raw.read(fn),
+      close: () => raw.close(),
+    };
+    const sqlite = new SqliteTimelineBackend(instrumented);
+    const timeline = new AgentTimeline(sqlite);
+    await timeline.create(scope, { epoch: "e" });
+
+    for (let i = 0; i < 1_000; i += 1) {
+      await timeline.append(scope, [entry({ type: "assistant_message", text: "x".repeat(16) })]);
+    }
+    expect(textReads).toBe(0);
+    await timeline.close();
+
+    // A reopened backend reads timeline_text to recover once, then caches the count for later chunks.
+    const reopened = new AgentTimeline(new SqliteTimelineBackend(instrumented));
+    await reopened.append(scope, [entry({ type: "assistant_message", text: "y".repeat(16) })]);
+    expect(textReads).toBeGreaterThan(0);
+    const afterReopen = textReads;
+    for (let i = 0; i < 10; i += 1) {
+      await reopened.append(scope, [entry({ type: "assistant_message", text: "z".repeat(16) })]);
+    }
+    expect(textReads).toBe(afterReopen);
+    await reopened.close();
+    raw.close();
+  });
+
+  it("keeps appending after a chunk that literally ends with the truncation marker", async () => {
+    const database = openTestTimelineDatabase();
+    const sqlite = new SqliteTimelineBackend(database);
+    const memory = new MemoryTimelineBackend();
+
+    for (const backend of [memory, sqlite]) {
+      const timeline = new AgentTimeline(backend);
+      await timeline.create(scope, { epoch: "e" });
+      await timeline.append(scope, [
+        entry({ type: "assistant_message", text: "hello …[truncated]" }),
+        entry({ type: "assistant_message", text: " world" }),
+      ]);
+      await timeline.close();
+    }
+
+    expect(sqlite.readRows(scope)[0]!.item).toEqual({
+      type: "assistant_message",
+      text: "hello …[truncated] world",
+    });
+    expect(memory.readRows(scope)[0]!.item).toEqual({
+      type: "assistant_message",
+      text: "hello …[truncated] world",
+    });
+    database.close();
+  });
+});

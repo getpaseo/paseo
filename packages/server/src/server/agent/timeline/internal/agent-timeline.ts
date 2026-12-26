@@ -6,7 +6,10 @@ import type {
   AgentTimelineItem,
   ConversationRewindCut,
 } from "../../agent-sdk-types.js";
-import { limitAgentTimelineItemContent } from "../../agent-timeline-content.js";
+import {
+  limitAgentTimelineItemContent,
+  limitAgentTimelineText,
+} from "../../agent-timeline-content.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -279,7 +282,7 @@ export class AgentTimeline {
       const plan = planProviderHistory({
         rows: await this.backendFor(scope).readRows(scope),
         prompts: await this.prompts(scope),
-        provider: entries.map(providerHistoryEntry),
+        provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
       if (plan.kind !== "append") return plan;
@@ -434,12 +437,19 @@ export class AgentTimeline {
     providerMessageId: string,
     options?: { providerPromptText?: string },
   ): Promise<AgentTimelineRow | null> {
+    const boundedOptions =
+      options?.providerPromptText !== undefined
+        ? {
+            ...options,
+            providerPromptText: limitAgentTimelineText(options.providerPromptText),
+          }
+        : options;
     return this.run(scope, () =>
       this.backendFor(scope).attachProviderMessageId(
         scope,
         clientMessageId,
         providerMessageId,
-        options,
+        boundedOptions,
       ),
     );
   }
@@ -802,16 +812,28 @@ export class AgentTimeline {
 function settledOperation(): void {}
 
 function boundEntry(entry: TimelineEntry): TimelineEntry {
-  return { ...entry, item: limitAgentTimelineItemContent(entry.item) };
+  const item = limitAgentTimelineItemContent(entry.item);
+  if (entry.providerPromptText === undefined) {
+    return item === entry.item ? entry : { ...entry, item };
+  }
+  const providerPromptText = limitAgentTimelineText(entry.providerPromptText);
+  if (item === entry.item && providerPromptText === entry.providerPromptText) {
+    return entry;
+  }
+  return { ...entry, item, providerPromptText };
 }
 
 /** Replay proves delivery even when the provider includes Paseo's original client ID. */
-function providerHistoryEntry(entry: TimelineEntry): TimelineEntry {
+function withProviderMessageId(entry: TimelineEntry): TimelineEntry {
   const { item } = entry;
   const providerMessageId =
     entry.providerMessageId ??
     (item.type === "user_message" && item.clientMessageId ? item.messageId : undefined);
-  return boundEntry({ ...entry, ...(providerMessageId ? { providerMessageId } : {}) });
+  return { ...entry, ...(providerMessageId ? { providerMessageId } : {}) };
+}
+
+function providerHistoryEntry(entry: TimelineEntry): TimelineEntry {
+  return boundEntry(withProviderMessageId(entry));
 }
 
 interface PublishFailure {
