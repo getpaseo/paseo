@@ -465,6 +465,47 @@ describe("searchDirectoryEntries", () => {
     ).resolves.toEqual([]);
   });
 
+  it.skipIf(isWindows)(
+    "evicts the older listing when two directories exceed the child budget",
+    async () => {
+      const first = path.join(searchRoot, "first");
+      const small = path.join(searchRoot, "small");
+      mkdirSync(small);
+      const second = path.join(searchRoot, "second");
+      mkdirSync(first);
+      mkdirSync(second);
+      const reads: string[] = [];
+      const children = Array.from({ length: 100_000 }, (_, i) => ({
+        name: `other-${i}`,
+        kind: "file" as const,
+      }));
+      const readDirectory: ReadDirectory = async (directory) => {
+        reads.push(directory);
+        if (directory === small) return [{ name: "match-small", kind: "file" }];
+        return [{ name: `match-${path.basename(directory)}`, kind: "file" }, ...children];
+      };
+      async function search(root: string) {
+        const entries = await searchDirectoryEntries({
+          root,
+          query: "match",
+          pathFormat: "relative",
+          maxEntriesScanned: 10,
+          includeFiles: true,
+          readDirectory,
+        });
+        return entries.map((entry) => entry.path);
+      }
+
+      expect(await search(first)).toEqual(["match-first"]);
+      expect(await search(small)).toEqual(["match-small"]);
+      expect(await search(first)).toEqual(["match-first"]);
+      expect(await search(second)).toEqual(["match-second"]);
+      expect(await search(second)).toEqual(["match-second"]);
+      expect(await search(first)).toEqual(["match-first"]);
+      expect(reads).toEqual([first, small, second, first]);
+    },
+  );
+
   it("refreshes a cached directory after a child is created", async () => {
     const dynamicRoot = path.join(searchRoot, "dynamic-cache-root");
     mkdirSync(dynamicRoot);
