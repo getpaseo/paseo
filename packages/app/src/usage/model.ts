@@ -264,11 +264,23 @@ export function resolveUsageView(
   t: TFunction = i18n.t,
 ): UsageView {
   const { hostLabel, isConnected, supportsUsage, query, refreshState } = input;
-  if (!isConnected)
+  if (!isConnected) {
+    if (input.enabled === false) {
+      return { kind: "off", message: t("providerUsage.off", { host: hostLabel }) };
+    }
+    if (query?.data) {
+      return {
+        kind: "ready",
+        reports: query.data,
+        isRefreshing: query.isFetching || refreshState === "pending",
+        refreshFailed: refreshState === "failed",
+      };
+    }
     return {
       kind: "unavailable",
       message: t("providerUsage.hostUnavailable", { host: hostLabel }),
     };
+  }
   if (!supportsUsage) {
     return {
       kind: "unavailable",
@@ -304,12 +316,18 @@ export type AgentUsageView =
 export function resolveAgentUsageView(
   input: {
     canReport: boolean;
+    isConnected?: boolean;
     query: UsageQueryState;
   },
   t: TFunction = i18n.t,
 ): AgentUsageView {
-  const { canReport, query } = input;
+  const { canReport, isConnected = true, query } = input;
   if (!canReport) return { kind: "none" };
+  if (!isConnected) {
+    return query.data && query.data.length > 0
+      ? { kind: "ready", reports: query.data }
+      : { kind: "none" };
+  }
   // A failed request keeps the reports from before it, or those that streamed in before it failed;
   // shown alone they would pass for the agent's complete, current usage.
   if (query.error) {
@@ -368,7 +386,7 @@ export function resolveUsageModalHostId(choice: UsageHostChoice): string | null 
   const connected = choice.hosts.filter((host) => host.isConnected);
   const picked = connected.find((host) => host.serverId === choice.pickedServerId);
   const reporting = resolveUsageHostId({ ...choice, hosts: connected });
-  return picked?.serverId ?? reporting ?? connected[0]?.serverId ?? null;
+  return picked?.serverId ?? reporting ?? connected[0]?.serverId ?? resolveUsageHostId(choice);
 }
 
 export interface UsageSnapshot {

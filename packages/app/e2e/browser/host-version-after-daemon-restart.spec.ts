@@ -47,9 +47,13 @@ test("host page shows the restarted daemon's version without reloading", async (
       return version;
     });
 
-  await test.step("the last known version remains on the host page when the host stops", async () => {
+  await test.step("the last known version remains on the host page and help menu when the host stops", async () => {
     await host.stop();
     await expect(hostIdentity(page)).toContainText("Error");
+    await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toBeVisible();
+    await page.getByRole("button", { name: "Back" }).click();
+    await expectHelpHostVersion(page, host.serverId, PREVIOUS_VERSION);
+    await openHostPage(page, host);
     await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toBeVisible();
   });
 

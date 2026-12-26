@@ -332,6 +332,7 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
  */
 export function useAgentUsage(serverId: string, agentId: string): AgentUsageView {
   const queryClient = useQueryClient();
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const canReport = useHostReportsUsage(serverId);
   const usageScopeKey = useAgentUsageScopeKey(serverId, agentId);
   const queryKey = agentUsageQueryKey(serverId, agentId, usageScopeKey);
@@ -352,17 +353,16 @@ export function useAgentUsage(serverId: string, agentId: string): AgentUsageView
     retry: false,
     staleTimeMs: REPORTS_STALE_TIME_MS,
   });
-  useLiveUsageReports(serverId, canReport);
+  useLiveUsageReports(serverId, isConnected && canReport);
   const { t } = useTranslation();
-  return resolveAgentUsageView({ canReport, query: toQueryState(query) }, t);
+  return resolveAgentUsageView({ canReport, isConnected, query: toQueryState(query) }, t);
 }
 
-/** Whether a host is connected and reports usage, read without fetching anything. */
+/** Whether a host reports usage (even while transiently away), read without fetching anything. */
 export function useHostReportsUsage(serverId: string): boolean {
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useSessionStore((state) => supportsUsage(state.sessions[serverId]));
   const setting = useUsageSetting(serverId);
-  return isConnected && isSupported && setting.enabled;
+  return isSupported && setting.enabled;
 }
 
 /** Every host with whether it is connected and reports usage, in host order. */

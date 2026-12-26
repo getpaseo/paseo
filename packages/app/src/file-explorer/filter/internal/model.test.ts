@@ -90,4 +90,29 @@ describe("resolveFileFilterView", () => {
       message: "Host disconnected",
     });
   });
+
+  it("keeps cached matches and cached empty results while offline", () => {
+    expect(resolve({ isOffline: true, error: "Host is not connected" })).toMatchObject({
+      status: "results",
+      matches: [
+        { path: "data/nested/report.csv" },
+        { path: "README.md" },
+        { path: ".github/release" },
+      ],
+    });
+    expect(
+      resolve({
+        isOffline: true,
+        response: { query: "re", entries: [] },
+        error: "Host is not connected",
+      }),
+    ).toEqual({ status: "empty" });
+    expect(
+      resolve({
+        isOffline: true,
+        response: undefined,
+        error: "Host is not connected",
+      }),
+    ).toEqual({ status: "error", message: "Host is not connected" });
+  });
 });

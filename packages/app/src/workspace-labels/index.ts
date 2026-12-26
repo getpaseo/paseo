@@ -73,7 +73,7 @@ export function projectWorkspaceLabels(
 ): WorkspaceLabelProjection {
   const hosts = Object.values(hostsById);
   const catalogs = hosts
-    .filter((host) => host.status === "online")
+    .filter((host) => host.status !== "unsupported")
     .map((host) => ({ serverId: host.serverId, labels: host.labels }));
   return {
     hosts,

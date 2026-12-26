@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
+import { connectReconnectingHost } from "@/test/reconnecting-host";
 import { useSessionStore } from "@/stores/session-store";
 import { startArchiveDaemon } from "@/test/archive-daemon";
 import { connectDaemonClient, settle, syncAnswers } from "@/test/sync-host";
@@ -97,4 +98,52 @@ test("stays pending, with no load error, while retrying a host that has answered
 
   daemon.failAgentHeadReads(null);
   await act(() => vi.waitFor(() => expect(result.current.agents).toHaveLength(2)));
+});
+
+test("keeps compat fallback archived agents across disconnect and failed reconnect refresh", async () => {
+  let failReads = false;
+  const serverId = "archived-agents-compat";
+  const connection = await connectReconnectingHost({
+    serverId,
+    features: { archivedAgentsFilter: true },
+    answers: {
+      fetchAgentHistory: async () => {
+        if (failReads) throw new Error("SQLITE_BUSY");
+        return {
+          requestId: "hist-1",
+          entries: [
+            {
+              agent: {
+                id: "agent-arch-1",
+                workspaceId: "ws-compat",
+                title: "Compat archived agent",
+                provider: "claude",
+                archivedAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            },
+          ],
+          pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+        } as never;
+      },
+    },
+  });
+
+  const { result } = connection.render(() =>
+    useLatestArchivedAgents({ serverId, workspaceId: "ws-compat" }, 5),
+  );
+  await act(() =>
+    vi.waitFor(() => expect(titles(result.current.agents)).toEqual(["Compat archived agent"])),
+  );
+  expect(result.current.error).toBeNull();
+
+  await connection.disconnect();
+  expect(titles(result.current.agents)).toEqual(["Compat archived agent"]);
+  expect(result.current.error).toBeNull();
+
+  failReads = true;
+  await connection.reconnect();
+  await flush();
+  expect(titles(result.current.agents)).toEqual(["Compat archived agent"]);
+  expect(result.current.error).toBeNull();
 });

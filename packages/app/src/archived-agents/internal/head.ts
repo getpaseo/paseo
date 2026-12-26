@@ -180,6 +180,6 @@ function useFetchedArchivedAgents(
   return {
     agents: enabled ? (query.data ?? NO_AGENTS) : NO_AGENTS,
     pending: enabled && query.isLoading,
-    error: enabled && query.error ? toErrorMessage(query.error) : null,
+    error: enabled && query.data === undefined && query.error ? toErrorMessage(query.error) : null,
   };
 }

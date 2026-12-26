@@ -48,7 +48,9 @@ import {
   useWorkspaceLabelProjection,
   workspaceLabelErrorMessage,
   workspaceLabels,
+  type WorkspaceLabelHostSnapshot,
 } from "@/workspace-labels";
+import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
 import { getLabelCommandCenterIcon } from "@/workspace-labels/command-center-icon";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { getCommandCenterIcon } from "./icon";
@@ -106,6 +108,29 @@ function staticIcon(element: ReactElement | undefined): CommandCenterIcon | unde
 }
 
 /**
+ * Resolves the Command Center workspace label choices for a host. Returns null while the host's
+ * catalog has not loaded (or is unsupported), while keeping cached labels visible across
+ * transient disconnects.
+ */
+export function resolveWorkspaceLabelCatalog(input: {
+  labelHost: Pick<WorkspaceLabelHostSnapshot, "status"> | undefined;
+  labelDefinitions: readonly WorkspaceLabelDefinition[];
+  assignedLabels: readonly string[] | undefined;
+}): readonly WorkspaceCommandCenterLabelChoice[] | null {
+  const { labelHost, labelDefinitions, assignedLabels } = input;
+  if (!assignedLabels || !labelHost || labelHost.status === "unsupported") return null;
+  if (labelHost.status === "offline" && labelDefinitions.length === 0) return null;
+  return buildWorkspaceLabelPickerRows({
+    labels: labelDefinitions,
+    assigned: assignedLabels,
+  }).map((row) => ({
+    name: row.name,
+    assigned: row.assigned,
+    icon: getLabelCommandCenterIcon(row.color),
+  }));
+}
+
+/**
  * The label catalog and its toggle callback, pulled out of `useWorkspaceCommandCenterActions` to
  * keep that hook under the complexity limit. Null while the host's catalog hasn't loaded, so the
  * group is omitted rather than shown empty — the same rule `WorkspaceLabelPickerPage` follows for
@@ -124,17 +149,8 @@ function useWorkspaceLabelCatalog(
   const toast = useToast();
   const assignedLabels = fields?.labels;
   const labelCatalog = useMemo<readonly WorkspaceCommandCenterLabelChoice[] | null>(
-    () =>
-      labelHost?.status === "online" && assignedLabels
-        ? buildWorkspaceLabelPickerRows({ labels: labelDefinitions, assigned: assignedLabels }).map(
-            (row) => ({
-              name: row.name,
-              assigned: row.assigned,
-              icon: getLabelCommandCenterIcon(row.color),
-            }),
-          )
-        : null,
-    [assignedLabels, labelDefinitions, labelHost?.status],
+    () => resolveWorkspaceLabelCatalog({ labelHost, labelDefinitions, assignedLabels }),
+    [assignedLabels, labelDefinitions, labelHost],
   );
   const toggleLabel = useCallback(
     async (name: string, assigned: boolean) => {
