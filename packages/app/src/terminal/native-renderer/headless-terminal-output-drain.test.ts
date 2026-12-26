@@ -255,6 +255,37 @@ describe("native terminal output drain", () => {
   });
 });
 
+test("keeps the last picture until a replay is fully parsed", async () => {
+  const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 40, scrollbackLines: 100 });
+  const painted: string[] = [];
+  let replayEnded = false;
+  const drain = createNativeTerminalOutputDrain({
+    restoreSize: () => {
+      replayEnded = true;
+    },
+    write: (text) => terminal.write(text),
+    reset: () => terminal.reset(),
+    getViewportState: () => terminal.getViewportState(),
+    onPaint: (state) =>
+      painted.push(replayEnded ? state.grid.map(rowText).join("\n") : "too early"),
+    chunkChars: 8,
+    scheduleFrame: (paint) => {
+      queueMicrotask(paint);
+      return 0;
+    },
+  });
+  try {
+    drain.replay({ type: "begin" });
+    drain.replay({ type: "data", data: new TextEncoder().encode("restored-one\r\nrestored-two") });
+    drain.replay({ type: "end" });
+    await drain.flush();
+    await Promise.resolve();
+    expect(painted).toEqual(["restored-one\nrestored-two\n\n"]);
+  } finally {
+    drain.dispose();
+  }
+});
+
 test("replays split Unicode and ANSI with one reset then live output", async () => {
   const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 40, scrollbackLines: 1000 });
   let resets = 0;

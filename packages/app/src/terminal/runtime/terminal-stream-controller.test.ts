@@ -1,5 +1,6 @@
 import { resolveTerminalRestoreOptions } from "./terminal-restore-options";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { DaemonRpcError } from "@getpaseo/client";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -50,7 +51,13 @@ class FakeTerminalStreamClient implements TerminalStreamControllerClient {
     };
     this.listeners.add(listener);
     const ready = result.error
-      ? Promise.reject(new Error(result.error))
+      ? Promise.reject(
+          new DaemonRpcError({
+            requestId: subscriptionId,
+            requestType: "subscribe_terminal_request",
+            error: result.error,
+          }),
+        )
       : Promise.resolve({
           terminalId,
           subscriptionId,
@@ -154,6 +161,29 @@ describe("terminal-stream-controller", () => {
       isAttaching: false,
       error: null,
     });
+  });
+
+  it("delivers a replay whole, and drops one the connection cut short", async () => {
+    const harness = createHarness();
+    harness.client.nextSubscribeResults.push({ terminalId: "term-1" }, { terminalId: "term-1" });
+    const begin = { type: "begin", rows: 24, cols: 80 } as const;
+    const data = { type: "data", data: terminalOutput("restored") } as const;
+    const end = { type: "end" } as const;
+    const emit = (replay: import("@getpaseo/client").TerminalReplayEvent) =>
+      harness.client.emit({ terminalId: "term-1", type: "replay", replay });
+
+    harness.controller.setTerminal({ terminalId: "term-1" });
+    emit(begin);
+    emit(data);
+    harness.controller.setTerminal({ terminalId: null });
+    harness.controller.setTerminal({ terminalId: "term-1" });
+    expect(harness.replays).toEqual([]);
+
+    emit(begin);
+    emit(data);
+    expect(harness.replays).toEqual([]);
+    emit(end);
+    expect(harness.replays).toEqual([begin, data, end]);
   });
 
   it("surfaces subscribe failures without retrying", async () => {

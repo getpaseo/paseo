@@ -90,8 +90,9 @@ export function createNativeTerminalOutputDrain(
     }
   }
 
+  // A replay erases the screen first, so a frame painted before its end would flash.
   function requestPaint(): void {
-    if (disposed || paintFrame !== null) {
+    if (disposed || replaying || paintFrame !== null) {
       return;
     }
     paintFrame = scheduleFrame(() => {

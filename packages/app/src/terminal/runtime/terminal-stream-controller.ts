@@ -1,7 +1,9 @@
+import type { TerminalReplayEvent } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SubscribeTerminalRequest } from "@getpaseo/protocol/messages";
 import type { TerminalOutputData } from "@/components/terminal-emulator-contract";
 import { i18n } from "@/i18n/i18next";
+import { messageOf } from "@/utils/message-of";
 
 export type TerminalStreamControllerClient = Pick<
   DaemonClient,
@@ -24,10 +26,8 @@ export interface TerminalStreamControllerOptions {
   getPreferredSize: () => TerminalStreamControllerSize | null;
   onOutput: (input: { terminalId: string; data: TerminalOutputData }) => void;
   onExit?: (terminalId: string) => void;
-  onReplay?: (input: {
-    terminalId: string;
-    replay: import("@getpaseo/client").TerminalReplayEvent;
-  }) => void;
+  /** Called for every event of a replay in one go, once its end has arrived. */
+  onReplay?: (input: { terminalId: string; replay: TerminalReplayEvent }) => void;
   getRestoreOptions?: () => SubscribeTerminalRequest["restore"] | undefined;
   onStatusChange?: (status: TerminalStreamControllerStatus) => void;
 }
@@ -37,6 +37,9 @@ const TERMINAL_EXITED_ERROR = "Terminal exited";
 export class TerminalStreamController {
   private subscription: ReturnType<DaemonClient["observeTerminal"]> | null = null;
   private terminalId: string | null = null;
+  // A replay starts by erasing the screen. Held until it is whole, it cannot leave a kept
+  // terminal blank while it downloads, or half drawn when the connection drops again.
+  private replay: TerminalReplayEvent[] = [];
   private disposed = false;
 
   constructor(private readonly options: TerminalStreamControllerOptions) {}
@@ -46,7 +49,7 @@ export class TerminalStreamController {
       return;
     }
     if (event.type === "replay") {
-      this.options.onReplay?.({ terminalId: event.terminalId, replay: event.replay });
+      this.receiveReplay(event.terminalId, event.replay);
       return;
     }
     if (event.type === "output" && event.data.length > 0) {
@@ -54,12 +57,22 @@ export class TerminalStreamController {
     }
   };
 
+  private receiveReplay(terminalId: string, event: TerminalReplayEvent): void {
+    if (event.type === "begin") this.replay = [];
+    this.replay.push(event);
+    if (event.type !== "end") return;
+    const events = this.replay;
+    this.replay = [];
+    for (const replay of events) this.options.onReplay?.({ terminalId, replay });
+  }
+
   setTerminal(input: { terminalId: string | null }): void {
     if (this.disposed || input.terminalId === this.terminalId) {
       return;
     }
     const nextTerminalId = input.terminalId;
     this.terminalId = nextTerminalId;
+    this.replay = [];
     void this.subscription?.release().catch(console.error);
     this.subscription = null;
     if (!nextTerminalId) {
@@ -133,7 +146,7 @@ export class TerminalStreamController {
       terminalId,
       isAttaching: false,
       error:
-        error instanceof Error ? error.message : i18n.t("workspace.terminal.unableToSubscribe"),
+        error instanceof Error ? messageOf(error) : i18n.t("workspace.terminal.unableToSubscribe"),
     });
   }
 

@@ -314,9 +314,10 @@ describe("terminal-emulator-runtime", () => {
     const { runtime, writeTexts } = createRuntimeWithTerminal();
     runtime.replay({ type: "begin" });
     runtime.replay({ type: "data", data: terminalOutput("stuck") });
-    expect(writeTexts).toEqual(["\x1bc"]);
+    runtime.replay({ type: "data", data: terminalOutput("next") });
+    expect(writeTexts).toEqual(["\x1bcstuck"]);
     vi.advanceTimersByTime(5000);
-    expect(writeTexts).toEqual(["\x1bc", "stuck"]);
+    expect(writeTexts).toEqual(["\x1bcstuck", "next"]);
   });
 
   it("reports input mode changes from terminal output and resets them on snapshots", () => {
@@ -340,6 +341,7 @@ describe("terminal-emulator-runtime", () => {
 
     runtime.write({ data: terminalOutput("\x1b[>7u") });
     runtime.replay({ type: "begin", rows: 2, cols: 8 });
+    runtime.replay({ type: "data", data: terminalOutput("\x1b[?2004h") });
     // The plain write reports kitty flags synchronously during drain; the snapshot resets
     // them only after its barrier gate (the sentinel write callback) resolves.
     expect(inputModeChanges).toEqual([
@@ -353,7 +355,7 @@ describe("terminal-emulator-runtime", () => {
 
     expect(inputModeChanges).toEqual([
       { kittyKeyboardFlags: 7, win32InputMode: false, bracketedPaste: false },
-      { kittyKeyboardFlags: 0, win32InputMode: false, bracketedPaste: false },
+      { kittyKeyboardFlags: 0, win32InputMode: false, bracketedPaste: true },
     ]);
   });
 
@@ -404,9 +406,7 @@ describe("terminal-emulator-runtime", () => {
     runtime.replay({ type: "end" });
     expect(writeTexts).toEqual(["before-a", "before-b"]);
     writeCallbacks[2]?.();
-    expect(writeTexts).toEqual(["before-a", "before-b", "\x1bc"]);
-    writeCallbacks[3]?.();
-    expect(writeTexts).toEqual(["before-a", "before-b", "\x1bc", "snap"]);
+    expect(writeTexts).toEqual(["before-a", "before-b", "\x1bcsnap"]);
     expect(terminal.resetCalls).toBe(0);
   });
 
@@ -420,6 +420,7 @@ describe("terminal-emulator-runtime", () => {
     // No plain writes precede this barrier (mount), so there is nothing to gate: it starts
     // at once with no sentinel, flipping suppressInput synchronously.
     runtime.replay({ type: "begin" });
+    runtime.replay({ type: "data", data: terminalOutput("snap") });
     expect(readSuppressInput()).toBe(true);
 
     // writeCallbacks[0] is the barrier's own snapshot write; committing it restores input.
@@ -435,6 +436,7 @@ describe("terminal-emulator-runtime", () => {
     // A plain write is now ungated, so the following barrier must wait on the sentinel.
     runtime.write({ data: terminalOutput("output") });
     runtime.replay({ type: "begin" });
+    runtime.replay({ type: "data", data: terminalOutput("snap") });
 
     // The plain write commits first. Only the following sentinel opens the barrier.
     expect(readSuppressInput()).toBe(false);
@@ -475,9 +477,7 @@ describe("terminal-emulator-runtime", () => {
     const remounted = attachStubTerminal(runtime);
     runtime.replay({ type: "begin" });
     runtime.replay({ type: "data", data: terminalOutput("restored screen") });
-    expect(remounted.writeTexts).toEqual(["\x1bc"]);
-    remounted.writeCallbacks[0]?.();
-    expect(remounted.writeTexts).toEqual(["\x1bc", "restored screen"]);
+    expect(remounted.writeTexts).toEqual(["\x1bcrestored screen"]);
   });
 
   it("parses replay chunks serially without synchronously resetting the terminal", () => {
@@ -487,11 +487,17 @@ describe("terminal-emulator-runtime", () => {
     runtime.replay({ type: "data", data: terminalOutput("\r\n$") });
     runtime.replay({ type: "end" });
     expect(terminal.resetCalls).toBe(0);
-    expect(writeTexts).toEqual(["\x1bc"]);
+    // A frame can be painted between two writes, so the erase never goes out alone.
+    expect(writeTexts).toEqual(["\x1bchi"]);
     writeCallbacks[0]?.();
-    expect(writeTexts).toEqual(["\x1bc", "hi"]);
-    writeCallbacks[1]?.();
-    expect(writeTexts).toEqual(["\x1bc", "hi", "\r\n$"]);
+    expect(writeTexts).toEqual(["\x1bchi", "\r\n$"]);
+  });
+
+  it("erases the terminal when the replay has nothing to draw", () => {
+    const { runtime, writeTexts } = createRuntimeWithTerminal();
+    runtime.replay({ type: "begin" });
+    runtime.replay({ type: "end" });
+    expect(writeTexts).toEqual(["\x1bc"]);
   });
 
   it("restores worker-rendered ANSI through the replay lifecycle", () => {
@@ -501,7 +507,7 @@ describe("terminal-emulator-runtime", () => {
     runtime.replay({ type: "end" });
     writeCallbacks[0]?.();
     expect(terminal.resetCalls).toBe(0);
-    expect(writeTexts).toEqual(["\x1bc", "restored screen"]);
+    expect(writeTexts).toEqual(["\x1bcrestored screen"]);
   });
 
   it("forces a refit when resize is requested", () => {
