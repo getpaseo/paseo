@@ -4128,7 +4128,7 @@ export function useHostRuntimeIsDirectoryLoading(serverId: string): boolean {
 }
 
 export function useHosts(): HostProfile[] {
-  const store = getHostRuntimeStore();
+  const store = useHostRuntimeStore();
   return useSyncExternalStore(
     (onStoreChange) => store.subscribeHostList(onStoreChange),
     () => store.getHosts(),
@@ -4146,7 +4146,7 @@ export function useHostRegistryStatus(): HostRegistryStatus {
 }
 
 export function useHostRegistryLoaded(): boolean {
-  const store = getHostRuntimeStore();
+  const store = useHostRuntimeStore();
   return useSyncExternalStore(
     (onStoreChange) => store.subscribeHostList(onStoreChange),
     () => store.isHostRegistryLoaded(),
