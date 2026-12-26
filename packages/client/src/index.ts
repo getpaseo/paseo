@@ -194,6 +194,7 @@ export type { PaseoRequestOptions };
 export {
   AgentProviderSwitchError,
   DaemonRpcError,
+  DictationStreamError,
   HostFeatureUnsupportedError,
   buildDeviceAuthTranscript,
   createMemoryDeviceKeyStore,
@@ -207,6 +208,7 @@ export {
   type AccessSessionEvictTarget,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type DictationStreamErrorOptions,
   type PerDaemonDeviceKeys,
 } from "./daemon-client.js";
 export type {

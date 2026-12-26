@@ -383,7 +383,7 @@ function fakeDictationDaemon() {
     startDictationStream: async (dictationId) => {
       started.push(dictationId);
     },
-    sendDictationStreamChunk: (dictationId, seq) => {
+    sendDictationStreamChunk: async (dictationId, seq) => {
       chunkStreams.push(dictationId);
       queueMicrotask(() => {
         for (const listener of listeners) {
