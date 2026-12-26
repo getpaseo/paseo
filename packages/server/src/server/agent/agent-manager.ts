@@ -1014,6 +1014,16 @@ interface StreamEventDispatch {
   flags: StreamEventFlags;
 }
 
+type PermissionRequestedEvent = Extract<AgentStreamEvent, { type: "permission_requested" }>;
+
+/** An early permission response waiting on the provider, plus the request event it suppressed. */
+interface EarlyPermissionAnswer {
+  /** The permission_requested event, once the stream reaches the manager. */
+  event: PermissionRequestedEvent | null;
+  /** Whether the provider accepted the early response. */
+  accepted: boolean;
+}
+
 interface ManagedAgentBase {
   id: string;
   provider: AgentProvider;
@@ -1054,6 +1064,8 @@ interface ManagedAgentBase {
   inFlightPermissionResponses: Set<string>;
   /** Requests the tool policy answered, whose resolution no client has to hear about. */
   policyAnsweredPermissions: Set<string>;
+  /** Requests answered before they became pending, such as from an agent.permission.before hook. */
+  answeredBeforePending: Map<string, EarlyPermissionAnswer>;
   /** Claims the next turn across a replacement or ready queued follow-up without falsifying raw lifecycle. */
   pendingTurnClaim: "replacement" | "queued_follow_up" | null;
   persistence: AgentPersistenceHandle | null;
@@ -7094,11 +7106,22 @@ export class AgentManager {
     if (agent.inFlightPermissionResponses.has(requestId)) {
       throw new Error("A response to this permission request is already being submitted");
     }
+    const answeredBeforePending = !agent.pendingPermissions.has(requestId);
+    if (answeredBeforePending) {
+      agent.answeredBeforePending.set(requestId, { event: null, accepted: false });
+    }
     agent.inFlightPermissionResponses.add(requestId);
     const restoreCaller = this.swapPermissionCaller(agent, requestId, options?.caller);
 
     try {
       const result = await agent.session.respondToPermission(requestId, response);
+      const earlyAnswer = answeredBeforePending
+        ? agent.answeredBeforePending.get(requestId)
+        : undefined;
+      if (earlyAnswer) {
+        if (earlyAnswer.event) agent.answeredBeforePending.delete(requestId);
+        else earlyAnswer.accepted = true;
+      }
       agent.pendingPermissions.delete(requestId);
 
       try {
@@ -7123,6 +7146,11 @@ export class AgentManager {
       return result;
     } catch (error) {
       restoreCaller();
+      if (answeredBeforePending) {
+        const earlyAnswer = agent.answeredBeforePending.get(requestId);
+        agent.answeredBeforePending.delete(requestId);
+        if (earlyAnswer?.event) this.restoreEarlyPermissionRequest(agent, earlyAnswer.event);
+      }
       throw error;
     } finally {
       agent.inFlightPermissionResponses.delete(requestId);
@@ -8366,6 +8394,7 @@ export class AgentManager {
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
       policyAnsweredPermissions: new Set(),
+      answeredBeforePending: new Map(),
       pendingTurnClaim: null,
       activeForegroundTurnId: null,
       activeTurnId: null,
@@ -8425,6 +8454,7 @@ export class AgentManager {
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
       policyAnsweredPermissions: new Set(),
+      answeredBeforePending: new Map(),
       pendingTurnClaim: null,
       foregroundTurnWaiters: new Set(),
       finalizedForegroundTurnIds: new Set(),
@@ -9466,6 +9496,16 @@ export class AgentManager {
       flags.shouldNotifyWaiters = false;
       return;
     }
+    const earlyAnswer = options?.fromHistory
+      ? undefined
+      : agent.answeredBeforePending.get(event.request.id);
+    if (earlyAnswer) {
+      if (earlyAnswer.accepted) agent.answeredBeforePending.delete(event.request.id);
+      else earlyAnswer.event = event;
+      flags.shouldDispatchEvent = false;
+      flags.shouldNotifyWaiters = false;
+      return;
+    }
 
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
     agent.pendingPermissions.set(event.request.id, event.request);
@@ -9474,6 +9514,25 @@ export class AgentManager {
       this.broadcastAgentAttention(agent, "permission");
     }
     this.emitState(agent);
+  }
+
+  /** Puts a request whose early response failed back in front of clients. */
+  private restoreEarlyPermissionRequest(
+    agent: ActiveManagedAgent,
+    event: PermissionRequestedEvent,
+  ): void {
+    const hadPendingPermissions = agent.pendingPermissions.size > 0;
+    agent.pendingPermissions.set(event.request.id, event.request);
+    this.refreshSessionPersistence(agent);
+    if (!hadPendingPermissions && raisesAttention(agent)) {
+      this.broadcastAgentAttention(agent, "permission");
+    }
+    this.emitState(agent);
+    this.dispatchStream(agent.id, event, {
+      timestamp: new Date().toISOString(),
+      caller: this.getTurnCaller(agent, event.turnId) ?? SYSTEM_PLUGIN_CALLER,
+    });
+    this.runs.notifyAgentWaiters(agent, event);
   }
 
   private async applyAutomaticPermissionResponse(
@@ -9603,6 +9662,7 @@ export class AgentManager {
   }): void {
     const { agent, event, eventTurnId, options, flags } = params;
     agent.pendingPermissions.delete(event.requestId);
+    agent.answeredBeforePending.delete(event.requestId);
     this.refreshSessionPersistence(agent);
     if (agent.policyAnsweredPermissions.delete(event.requestId)) {
       agent.permissionCallers.delete(event.requestId);
