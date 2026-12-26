@@ -136,7 +136,10 @@ export interface WorkspaceHostPort {
   clipboard: { copy(text: string): Promise<void> };
   /** The provider session an agent on `serverId` can be resumed from, or null when it has none. */
   agents: {
-    resumeSource(serverId: string, agentId: string): { provider: string; sessionId: string } | null;
+    resumeSource(
+      serverId: string,
+      agentId: string,
+    ): { provider: string; sessionId: string; pluginPersistence?: unknown } | null;
   };
   terminals: {
     /**

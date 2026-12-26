@@ -56,6 +56,7 @@ export function createWorkspaceCopyCommands({
         id: "resume",
         sessionId: source.sessionId,
         providers: live()?.providers,
+        pluginPersistence: source.pluginPersistence,
       });
       if (!command) {
         reportUnavailable("resumeCommand");
