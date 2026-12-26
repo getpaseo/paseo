@@ -275,8 +275,10 @@ gaining the Android view moves the field to another parent, which blurs it.
 
 `packages/app/index.ts` imports the module right after `install-early`, before anything that loads
 React Native's renderer. The app throws at startup when the renderer does not take the wrapped
-function. `react-native-source.test.ts` reads React Native's own source and fails when an upgrade
-changes what the module relies on.
+function. `react-native-source.test.ts` reads React Native's own source and catches the known ways an
+upgrade can break this. It does not cover every reason a view can have an Android view. When you
+upgrade React Native, also set a breakpoint on `PreAllocateViewMountItem.execute`, open a few chats,
+and check that `fabricComponentName` is never `RCTView`.
 
 Three things get past it. The tests cover the first two. Check the third yourself:
 
