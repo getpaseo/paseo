@@ -260,16 +260,11 @@ describe("reorder-order-hold", () => {
 });
 
 describe("keyboard-reorder", () => {
-  function keyEvent(
-    key: string,
-    opts?: { targetTagName?: string | null; isContentEditable?: boolean },
-  ) {
+  function keyEvent(key: string) {
     let prevented = false;
     return {
       event: {
         key,
-        targetTagName: opts?.targetTagName ?? null,
-        isContentEditable: opts?.isContentEditable ?? false,
         preventDefault: () => {
           prevented = true;
         },
@@ -278,8 +273,9 @@ describe("keyboard-reorder", () => {
     };
   }
 
-  it("supports Space/Enter lift & drop, vertical ArrowUp/Down, horizontal ArrowLeft/Right, Escape cancel, disabled cancel, and input/button pass-through", () => {
-    const commits: Array<{ key: string; from: number; to: number }> = [];
+  it("supports Space/Enter lift & drop, vertical ArrowUp/Down, horizontal ArrowLeft/Right, Escape cancel, disabled cancel, and stale-order cancel on mid-lift insertions", () => {
+    const commits: Array<{ key: string; from: number; to: number; liftKeys: readonly string[] }> =
+      [];
     const moves: Array<{ key: string | null; from: number; to: number }> = [];
     const ctrl = createKeyboardReorderController({
       keys: ["a", "b", "c"],
@@ -288,20 +284,10 @@ describe("keyboard-reorder", () => {
       onMovePreview: (activeKey, fromIndex, toIndex) => {
         moves.push({ key: activeKey, from: fromIndex, to: toIndex });
       },
-      onCommit: (key, from, to) => {
-        commits.push({ key, from, to });
+      onCommit: (key, from, to, liftKeys) => {
+        commits.push({ key, from, to, liftKeys });
       },
     });
-
-    // Pass-through for <input>, <button>, <textarea>, <select>, contentEditable
-    for (const tag of ["INPUT", "BUTTON", "TEXTAREA", "SELECT"]) {
-      const k = keyEvent(" ", { targetTagName: tag });
-      expect(ctrl.handleKeyDown("a", k.event)).toBe(false);
-      expect(k.wasPrevented()).toBe(false);
-    }
-    const editable = keyEvent("Enter", { targetTagName: "DIV", isContentEditable: true });
-    expect(ctrl.handleKeyDown("a", editable.event)).toBe(false);
-    expect(editable.wasPrevented()).toBe(false);
 
     // Space lifts item "a" at index 0
     const lift = keyEvent(" ");
@@ -324,10 +310,10 @@ describe("keyboard-reorder", () => {
     expect(ctrl.handleKeyDown("a", down2.event)).toBe(true);
     expect(ctrl.getState().currentIndex).toBe(2);
 
-    // Enter drops and commits (0 -> 2)
+    // Enter drops and commits (0 -> 2) with exact liftKeys snapshot
     const drop = keyEvent("Enter");
     expect(ctrl.handleKeyDown("a", drop.event)).toBe(true);
-    expect(commits).toEqual([{ key: "a", from: 0, to: 2 }]);
+    expect(commits).toEqual([{ key: "a", from: 0, to: 2, liftKeys: ["a", "b", "c"] }]);
     expect(ctrl.getState().activeKey).toBeNull();
     expect(ctrl.getState().announcement).toContain("3 of 3");
 
@@ -341,7 +327,27 @@ describe("keyboard-reorder", () => {
     expect(commits).toHaveLength(1);
     expect(ctrl.getState().announcement.toLowerCase()).toContain("cancel");
 
+    // Mid-lift insertion after lifted item ("a" in [a, b, c] -> [a, x, b, c]) cancels cleanly
+    ctrl.syncList({ keys: ["a", "b", "c"], axis: "vertical", disabled: false });
+    expect(ctrl.handleKeyDown("a", keyEvent(" ").event)).toBe(true);
+    expect(ctrl.handleKeyDown("a", keyEvent("ArrowDown").event)).toBe(true);
+    ctrl.syncList({ keys: ["a", "x", "b", "c"], axis: "vertical", disabled: false });
+    expect(ctrl.getState().activeKey).toBeNull();
+    expect(ctrl.getState().announcement.toLowerCase()).toContain("cancel");
+    expect(moves.at(-1)).toEqual({ key: null, from: -1, to: -1 });
+    expect(commits).toHaveLength(1);
+
+    // Mid-lift prepend shifting lifted item's own index ([a, b, c] -> [x, a, b, c]) cancels cleanly
+    ctrl.syncList({ keys: ["a", "b", "c"], axis: "vertical", disabled: false });
+    expect(ctrl.handleKeyDown("a", keyEvent(" ").event)).toBe(true);
+    expect(ctrl.handleKeyDown("a", keyEvent("ArrowDown").event)).toBe(true);
+    ctrl.syncList({ keys: ["x", "a", "b", "c"], axis: "vertical", disabled: false });
+    expect(ctrl.getState().activeKey).toBeNull();
+    expect(ctrl.getState().announcement.toLowerCase()).toContain("cancel");
+    expect(commits).toHaveLength(1);
+
     // Disabling the list mid-lift cancels cleanly without committing
+    ctrl.syncList({ keys: ["b", "c", "a"], axis: "horizontal", disabled: false });
     expect(ctrl.handleKeyDown("b", keyEvent(" ").event)).toBe(true);
     expect(ctrl.handleKeyDown("b", keyEvent("ArrowRight").event)).toBe(true);
     expect(ctrl.getState().activeKey).toBe("b");

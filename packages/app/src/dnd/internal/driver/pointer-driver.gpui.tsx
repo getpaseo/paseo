@@ -164,13 +164,20 @@ export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
     if (!hasKeyboard) return undefined;
     return {
       focusable,
-      onKeyDown: (event: { nativeEvent?: GpuiKeyDownNativeEvent; preventDefault?: () => void }) => {
+      onKeyDown: (event: {
+        nativeEvent?: GpuiKeyDownNativeEvent;
+        preventDefault?: () => void;
+        stopPropagation?: () => void;
+      }) => {
         const key = event.nativeEvent?.key;
         if (!key) return;
-        keyboardRef.current?.onKeyDown({
+        const handled = keyboardRef.current?.onKeyDown({
           key,
           preventDefault: () => event.preventDefault?.(),
         });
+        if (handled) {
+          event.stopPropagation?.();
+        }
       },
       onBlur: () => {
         keyboardRef.current?.onBlur?.();

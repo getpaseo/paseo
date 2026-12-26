@@ -32,6 +32,8 @@ interface Telemetry {
   tabPresses: number;
   previewRenders: number;
   siblingRenders: number;
+  sortableReorders: number;
+  sortableOrder: string[];
 }
 
 let driver: GpuiDriver;
@@ -228,6 +230,63 @@ test.skipIf(!endpoint || !dndScene)(
     const afterEscape = await readTelemetry();
     expect(afterEscape.drops.length).toBe(before.drops.length + 2);
     expect(afterEscape.tabPresses).toBe(before.tabPresses);
+  },
+  30_000,
+);
+
+test.skipIf(!endpoint || !dndScene)(
+  "SortableList DragHandle supports GPUI focus, keyboard lift/move/commit, blur cancel, and mouse reorder",
+  async () => {
+    const handle1 = await boxOf("sortable-handle-s1");
+    const blurBox = await boxOf("sortable-blur-target");
+
+    // 1. Focus s1 handle, lift with Space, move down once, commit with Enter -> [s2, s1, s3].
+    await driver.clickAt(center(handle1));
+    await driver.pressKey("space");
+    await expect
+      .poll(async () => {
+        const [live] = await driver.query("testID", "gpui-sortable-live-region", {
+          exact: true,
+          includeHidden: true,
+        });
+        return live ? await driver.getText(live.tag) : "";
+      })
+      .toContain("Picked up");
+    await driver.pressKey("down");
+    await driver.pressKey("enter");
+    await expect
+      .poll(async () => (await readTelemetry()).sortableOrder, { timeout: 5_000 })
+      .toEqual(["s2", "s1", "s3"]);
+
+    // 2. Lift s2 handle, move down, then blur focus to another focusable view -> cancels without committing.
+    const handle2 = await boxOf("sortable-handle-s2");
+    await driver.clickAt(center(handle2));
+    await driver.pressKey("space");
+    await driver.pressKey("down");
+    await driver.clickAt(center(blurBox));
+    await expect
+      .poll(async () => {
+        const [live] = await driver.query("testID", "gpui-sortable-live-region", {
+          exact: true,
+          includeHidden: true,
+        });
+        return live ? await driver.getText(live.tag) : "";
+      })
+      .toContain("cancelled");
+    expect((await readTelemetry()).sortableOrder).toEqual(["s2", "s1", "s3"]);
+
+    // 3. Mouse drag s3 handle upward past s2 -> commits [s3, s2, s1].
+    const handle3 = await boxOf("sortable-handle-s3");
+    const topTarget = center(await boxOf("sortable-handle-s2"));
+    const from3 = center(handle3);
+    await driver.request("mouseMove", { ...from3 });
+    await driver.request("mouseDown", { ...from3 });
+    await driver.request("mouseMove", { x: from3.x, y: from3.y - 10, button: "left" });
+    await driver.request("mouseMove", { x: from3.x, y: topTarget.y - 4, button: "left" });
+    await driver.request("mouseUp", { x: from3.x, y: topTarget.y - 4 });
+    await expect
+      .poll(async () => (await readTelemetry()).sortableOrder, { timeout: 5_000 })
+      .toEqual(["s3", "s2", "s1"]);
   },
   30_000,
 );

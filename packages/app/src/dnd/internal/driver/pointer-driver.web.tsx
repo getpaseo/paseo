@@ -132,6 +132,19 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   );
 }
 
+const INTERACTIVE_DESCENDANT_SELECTOR =
+  "input, textarea, select, button, [contenteditable='true'], [contenteditable='']";
+
+export function isInteractiveHandleDescendant(
+  handleEl: Element,
+  target: EventTarget | null,
+): boolean {
+  if (!(target instanceof HTMLElement) || target === handleEl) return false;
+  if (target.isContentEditable) return true;
+  const interactive = target.closest(INTERACTIVE_DESCENDANT_SELECTOR);
+  return Boolean(interactive && interactive !== handleEl);
+}
+
 export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const ctrl = useContext(WebHandleContext);
   const ref = useRef<View>(null);
@@ -150,18 +163,9 @@ export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       const keyboard = keyboardRef.current;
-      if (!keyboard) return;
-      const target = e.target instanceof HTMLElement ? e.target : null;
-      let targetTagName: string | null = null;
-      if (target && target !== el) {
-        const interactive = target.closest("input, textarea, select, button");
-        targetTagName = interactive && interactive !== el ? interactive.tagName : target.tagName;
-      }
-      const isContentEditable = Boolean(target && target !== el && target.isContentEditable);
+      if (!keyboard || isInteractiveHandleDescendant(el, e.target)) return;
       const handled = keyboard.onKeyDown({
         key: e.key,
-        targetTagName,
-        isContentEditable,
         preventDefault: () => e.preventDefault(),
       });
       if (handled) {

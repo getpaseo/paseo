@@ -67,8 +67,10 @@ interface ActivePointerDrag {
   hasLiveTargetRect: boolean;
   hasScrolledSinceBegin: boolean;
   anchorSource: "none" | "layout" | "measured";
-  rawRowRects: Map<string, WindowRect>;
+  activeRawRect: WindowRect | null;
+  pendingRowRects: Map<string, WindowRect>;
   slots: SortableItemSlot[];
+  slotsDirty: boolean;
 }
 
 const isValidRect = (r: WindowRect | null | undefined): r is WindowRect =>
@@ -170,31 +172,35 @@ export function createSortableController(initial: SortableControllerConfig) {
     }
   };
 
-  const refreshSlotsFromRawRects = (drag: ActivePointerDrag) => {
-    if (drag.hasScrolledSinceBegin || !drag.snapshotListRect || drag.rawRowRects.size === 0) {
+  const storeRelativeRowRect = (listRect: WindowRect, key: string, rect: WindowRect) => {
+    rowLayouts.set(key, {
+      x: rect.x - listRect.x,
+      y: rect.y - listRect.y,
+      width: rect.width,
+      height: rect.height,
+    });
+  };
+
+  const drainPendingRowRects = (drag: ActivePointerDrag) => {
+    if (drag.hasScrolledSinceBegin || !drag.snapshotListRect || drag.pendingRowRects.size === 0) {
       return;
     }
-    for (const [key, rect] of drag.rawRowRects) {
-      rowLayouts.set(key, {
-        x: rect.x - drag.snapshotListRect.x,
-        y: rect.y - drag.snapshotListRect.y,
-        width: rect.width,
-        height: rect.height,
-      });
+    for (const [key, rect] of drag.pendingRowRects) {
+      storeRelativeRowRect(drag.snapshotListRect, key, rect);
     }
-    drag.slots = buildSlotsFromLayouts(drag.dragStartKeys);
+    drag.pendingRowRects.clear();
+    drag.slotsDirty = true;
   };
 
   const tryResolvePreviewAnchor = (drag: ActivePointerDrag) => {
     if (!drag.startPointer) return;
-    const rawActive = drag.rawRowRects.get(drag.key);
-    if (rawActive && !drag.hasScrolledSinceBegin && drag.anchorSource !== "measured") {
+    if (drag.activeRawRect && !drag.hasScrolledSinceBegin && drag.anchorSource !== "measured") {
       drag.anchorSource = "measured";
       setPreviewAnchor({
-        width: rawActive.width,
-        height: rawActive.height,
-        offsetX: rawActive.x - drag.startPointer.x,
-        offsetY: rawActive.y - drag.startPointer.y,
+        width: drag.activeRawRect.width,
+        height: drag.activeRawRect.height,
+        offsetX: drag.activeRawRect.x - drag.startPointer.x,
+        offsetY: drag.activeRawRect.y - drag.startPointer.y,
       });
       return;
     }
@@ -241,10 +247,10 @@ export function createSortableController(initial: SortableControllerConfig) {
         );
       }
     },
-    onCommit: (movedKey, fromIndex, toIndex) => {
+    onCommit: (movedKey, fromIndex, toIndex, liftKeys) => {
       resetDisplacements();
       setIndicatorState(null);
-      onCommitReorder(movedKey, fromIndex, toIndex, keys);
+      onCommitReorder(movedKey, fromIndex, toIndex, liftKeys);
     },
   });
 
@@ -257,39 +263,57 @@ export function createSortableController(initial: SortableControllerConfig) {
     }
   };
 
+  const resolvePointerDestination = (
+    drag: ActivePointerDrag,
+    pointer: { x: number; y: number },
+    listRect: WindowRect,
+  ): { targetIndex: number; indicatorIndex: number | null } | null => {
+    if (drag.slotsDirty || drag.slots.length === 0) {
+      drag.slots = buildSlotsFromLayouts(drag.dragStartKeys);
+      drag.slotsDirty = false;
+    }
+    if (drag.slots.length === 0) return null;
+    const localPointer = axis === "vertical" ? pointer.y - listRect.y : pointer.x - listRect.x;
+    if (feedback === "indicator") {
+      const insertionIndex = computeInsertionIndex(localPointer, drag.slots);
+      const targetIndex = insertionIndexToTargetIndex(
+        insertionIndex,
+        drag.fromIndex,
+        drag.slots.length,
+      );
+      return {
+        targetIndex,
+        indicatorIndex: targetIndex === drag.fromIndex ? null : insertionIndex,
+      };
+    }
+    return {
+      targetIndex: computeTargetIndex(localPointer, drag.slots, drag.fromIndex),
+      indicatorIndex: null,
+    };
+  };
+
   const updatePointerTarget = (
     drag: ActivePointerDrag,
     pointer: { x: number; y: number },
     listRect: WindowRect,
   ) => {
-    if (drag.slots.length === 0) {
-      drag.slots = buildSlotsFromLayouts(drag.dragStartKeys);
-    }
-    if (drag.slots.length === 0) return;
-    const localPointer = axis === "vertical" ? pointer.y - listRect.y : pointer.x - listRect.x;
+    const dest = resolvePointerDestination(drag, pointer, listRect);
+    if (!dest) return;
     if (feedback === "indicator") {
-      const insertionIndex = computeInsertionIndex(localPointer, drag.slots);
-      const nextTarget = insertionIndexToTargetIndex(
-        insertionIndex,
-        drag.fromIndex,
-        drag.slots.length,
-      );
-      drag.targetIndex = nextTarget;
-      const indicatorIndex = nextTarget === drag.fromIndex ? null : insertionIndex;
+      drag.targetIndex = dest.targetIndex;
       setIndicatorState(
-        indicatorIndex === null
+        dest.indicatorIndex === null
           ? null
           : {
-              index: indicatorIndex,
-              offset: computeIndicatorOffset(drag.slots, indicatorIndex),
+              index: dest.indicatorIndex,
+              offset: computeIndicatorOffset(drag.slots, dest.indicatorIndex),
             },
       );
       return;
     }
-    const nextTarget = computeTargetIndex(localPointer, drag.slots, drag.fromIndex);
-    if (nextTarget !== drag.targetIndex) {
-      drag.targetIndex = nextTarget;
-      applyDisplacements(drag.slots, drag.fromIndex, nextTarget);
+    if (dest.targetIndex !== drag.targetIndex) {
+      drag.targetIndex = dest.targetIndex;
+      applyDisplacements(drag.slots, drag.fromIndex, dest.targetIndex);
     }
   };
 
@@ -316,7 +340,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       rowLayouts.set(key, box);
       if (activeDrag) {
         if (activeDrag.slots.length < activeDrag.dragStartKeys.length) {
-          activeDrag.slots = buildSlotsFromLayouts(activeDrag.dragStartKeys);
+          activeDrag.slotsDirty = true;
         }
         tryResolvePreviewAnchor(activeDrag);
       }
@@ -360,8 +384,10 @@ export function createSortableController(initial: SortableControllerConfig) {
         hasLiveTargetRect: false,
         hasScrolledSinceBegin: false,
         anchorSource: "none",
-        rawRowRects: new Map(),
+        activeRawRect: null,
+        pendingRowRects: new Map(),
         slots: buildSlotsFromLayouts(keys),
+        slotsDirty: false,
       };
       return dragSeq;
     },
@@ -371,7 +397,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       const copy = { ...rect };
       if (!activeDrag.snapshotListRect) {
         activeDrag.snapshotListRect = copy;
-        refreshSlotsFromRawRects(activeDrag);
+        drainPendingRowRects(activeDrag);
       }
       // Never overwrite a live (potentially scroll-shifted) targetRect from DragSession.
       if (!activeDrag.hasLiveTargetRect) {
@@ -383,8 +409,16 @@ export function createSortableController(initial: SortableControllerConfig) {
     applyMeasuredRowRect: (dragSeq: number, itemKey: string, rect: WindowRect | null) => {
       if (!activeDrag || activeDrag.dragSeq !== dragSeq || !isValidRect(rect)) return;
       if (activeDrag.hasScrolledSinceBegin) return;
-      activeDrag.rawRowRects.set(itemKey, { ...rect });
-      refreshSlotsFromRawRects(activeDrag);
+      const copy = { ...rect };
+      if (itemKey === activeDrag.key) {
+        activeDrag.activeRawRect = copy;
+      }
+      if (activeDrag.snapshotListRect) {
+        storeRelativeRowRect(activeDrag.snapshotListRect, itemKey, copy);
+        activeDrag.slotsDirty = true;
+      } else {
+        activeDrag.pendingRowRects.set(itemKey, copy);
+      }
       tryResolvePreviewAnchor(activeDrag);
     },
 
@@ -415,24 +449,8 @@ export function createSortableController(initial: SortableControllerConfig) {
       if (!activeDrag || ctx.payload.groupId !== initial.listId) return;
       const drag = activeDrag;
       const rect = isValidRect(ctx.targetRect) ? ctx.targetRect : drag.liveListRect;
-      let finalTarget = drag.targetIndex;
-      if (rect) {
-        if (drag.slots.length === 0) {
-          drag.slots = buildSlotsFromLayouts(drag.dragStartKeys);
-        }
-        if (drag.slots.length > 0) {
-          const localPointer =
-            axis === "vertical" ? ctx.pointer.y - rect.y : ctx.pointer.x - rect.x;
-          finalTarget =
-            feedback === "indicator"
-              ? insertionIndexToTargetIndex(
-                  computeInsertionIndex(localPointer, drag.slots),
-                  drag.fromIndex,
-                  drag.slots.length,
-                )
-              : computeTargetIndex(localPointer, drag.slots, drag.fromIndex);
-        }
-      }
+      const resolved = rect ? resolvePointerDestination(drag, ctx.pointer, rect) : null;
+      const finalTarget = resolved ? resolved.targetIndex : drag.targetIndex;
       const { key, fromIndex, dragStartKeys } = drag;
       clearPointerDrag();
       if (finalTarget !== fromIndex) {

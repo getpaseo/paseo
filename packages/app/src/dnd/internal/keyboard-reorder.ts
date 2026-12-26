@@ -1,12 +1,12 @@
 import type { ScrollAxis } from "../types";
 import type { DragHandleKeyEvent } from "./driver/controllers";
-
-const INTERACTIVE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT", "BUTTON"]);
+import { sameKeyOrder } from "./reorder-order-hold";
 
 export interface KeyboardReorderState {
   activeKey: string | null;
   originIndex: number;
   currentIndex: number;
+  liftKeys: readonly string[];
   announcement: string;
 }
 
@@ -15,13 +15,12 @@ export interface KeyboardReorderConfig {
   axis: ScrollAxis;
   disabled: boolean;
   onMovePreview?: (activeKey: string | null, fromIndex: number, toIndex: number) => void;
-  onCommit: (movedKey: string, fromIndex: number, toIndex: number) => void;
-}
-
-export function shouldIgnoreKeyboardTarget(event: DragHandleKeyEvent): boolean {
-  if (event.isContentEditable) return true;
-  if (!event.targetTagName) return false;
-  return INTERACTIVE_TAGS.has(event.targetTagName.toUpperCase());
+  onCommit: (
+    movedKey: string,
+    fromIndex: number,
+    toIndex: number,
+    liftKeys: readonly string[],
+  ) => void;
 }
 
 function isLiftDropKey(key: string): boolean {
@@ -47,6 +46,7 @@ export function createKeyboardReorderController(initial: KeyboardReorderConfig) 
     activeKey: null,
     originIndex: -1,
     currentIndex: -1,
+    liftKeys: [],
     announcement: "",
   };
   const listeners = new Set<() => void>();
@@ -65,11 +65,12 @@ export function createKeyboardReorderController(initial: KeyboardReorderConfig) 
   const cancel = (announce: boolean) => {
     if (state.activeKey === null) return;
     const originPos = state.originIndex + 1;
-    const total = keys.length;
+    const total = state.liftKeys.length || keys.length;
     setState({
       activeKey: null,
       originIndex: -1,
       currentIndex: -1,
+      liftKeys: [],
       announcement: announce
         ? `Reordering cancelled. Item returned to position ${originPos} of ${total}.`
         : state.announcement,
@@ -90,17 +91,13 @@ export function createKeyboardReorderController(initial: KeyboardReorderConfig) 
       axis = next.axis;
       disabled = next.disabled;
       if (state.activeKey === null) return;
-      if (disabled) {
-        cancel(true);
-        return;
-      }
-      const nextOrigin = keys.indexOf(state.activeKey);
-      if (nextOrigin < 0) {
+      // Cancel cleanly whenever the list is disabled or the key sequence changes mid-lift,
+      // preventing stale neighbor moves or misleading drop announcements.
+      if (disabled || !sameKeyOrder(next.keys, state.liftKeys)) {
         cancel(true);
       }
     },
     handleKeyDown: (itemKey: string, event: DragHandleKeyEvent): boolean => {
-      if (shouldIgnoreKeyboardTarget(event)) return false;
       if (disabled) {
         if (state.activeKey !== null) cancel(true);
         return false;
@@ -111,19 +108,21 @@ export function createKeyboardReorderController(initial: KeyboardReorderConfig) 
           const index = keys.indexOf(itemKey);
           if (index < 0 || keys.length <= 1) return false;
           event.preventDefault();
+          const liftKeys = keys.slice();
           setState({
             activeKey: itemKey,
             originIndex: index,
             currentIndex: index,
-            announcement: `Picked up item at position ${index + 1} of ${keys.length}. Use arrow keys to move, Space or Enter to drop, Escape to cancel.`,
+            liftKeys,
+            announcement: `Picked up item at position ${index + 1} of ${liftKeys.length}. Use arrow keys to move, Space or Enter to drop, Escape to cancel.`,
           });
           initial.onMovePreview?.(itemKey, index, index);
           return true;
         }
         if (state.activeKey !== itemKey) return false;
         event.preventDefault();
-        const { activeKey, originIndex, currentIndex } = state;
-        const total = keys.length;
+        const { activeKey, originIndex, currentIndex, liftKeys } = state;
+        const total = liftKeys.length;
         const droppedAnnouncement =
           currentIndex === originIndex
             ? `Dropped item at its original position ${originIndex + 1} of ${total}.`
@@ -132,11 +131,12 @@ export function createKeyboardReorderController(initial: KeyboardReorderConfig) 
           activeKey: null,
           originIndex: -1,
           currentIndex: -1,
+          liftKeys: [],
           announcement: droppedAnnouncement,
         });
         initial.onMovePreview?.(null, -1, -1);
         if (currentIndex !== originIndex) {
-          initial.onCommit(activeKey, originIndex, currentIndex);
+          initial.onCommit(activeKey, originIndex, currentIndex, liftKeys);
         }
         return true;
       }
@@ -153,13 +153,17 @@ export function createKeyboardReorderController(initial: KeyboardReorderConfig) 
       if (delta === 0) return false;
 
       event.preventDefault();
-      const nextIndex = Math.max(0, Math.min(keys.length - 1, state.currentIndex + delta));
+      const nextIndex = Math.max(
+        0,
+        Math.min(state.liftKeys.length - 1, state.currentIndex + delta),
+      );
       if (nextIndex !== state.currentIndex) {
         setState({
           activeKey: state.activeKey,
           originIndex: state.originIndex,
           currentIndex: nextIndex,
-          announcement: `Moved to position ${nextIndex + 1} of ${keys.length}.`,
+          liftKeys: state.liftKeys,
+          announcement: `Moved to position ${nextIndex + 1} of ${state.liftKeys.length}.`,
         });
         initial.onMovePreview?.(state.activeKey, state.originIndex, nextIndex);
       }

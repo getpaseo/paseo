@@ -459,11 +459,6 @@ describe("SortableList browser behavior", () => {
               <Text>grip</Text>
               {item.id === "k1" ? <input data-testid="nested-input" type="text" /> : null}
             </DragHandle>
-            {item.id === "k2" ? (
-              <button data-testid="row-button" type="button">
-                btn
-              </button>
-            ) : null}
             <Text>{item.label}</Text>
           </View>
         ),
@@ -489,14 +484,29 @@ describe("SortableList browser behavior", () => {
 
     mount(<KeyboardScene />);
 
-    // Nested <input> inside handle and sibling <button> on row pass Space/Enter through without lifting
+    // Nested <input>, nested <button>, and a <span> inside that nested <button> inside the handle
+    // must all pass cancelable Space/Enter events through unhandled without lifting the row.
     const liveRegion = byId("kbd-list-live-region");
+    const nestedBtn = document.createElement("button");
+    nestedBtn.type = "button";
+    const nestedBtnSpan = document.createElement("span");
+    nestedBtnSpan.textContent = "btn";
+    nestedBtn.appendChild(nestedBtnSpan);
+    byId("khandle-k2").appendChild(nestedBtn);
+
+    const inputKey = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
+    const btnKey = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    const spanKey = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
     act(() => {
-      byId("nested-input").dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
-      byId("row-button").dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
+      byId("nested-input").dispatchEvent(inputKey);
+      nestedBtn.dispatchEvent(btnKey);
+      nestedBtnSpan.dispatchEvent(spanKey);
     });
+    expect([inputKey.defaultPrevented, btnKey.defaultPrevented, spanKey.defaultPrevented]).toEqual([
+      false,
+      false,
+      false,
+    ]);
     expect(liveRegion.textContent).toBe("");
 
     // Space lifts k1, ArrowDown twice moves to position 3, Enter drops and commits

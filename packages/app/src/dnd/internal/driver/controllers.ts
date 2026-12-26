@@ -7,8 +7,6 @@ import type { ActivateDragInput, DragSession } from "../session";
 
 export interface DragHandleKeyEvent {
   key: string;
-  targetTagName?: string | null;
-  isContentEditable?: boolean;
   preventDefault: () => void;
 }
 
