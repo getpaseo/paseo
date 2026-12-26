@@ -1,142 +1,15 @@
 import { describe, expect, it } from "vitest";
-import {
-  createAudioCaptureTwoWayAudio,
-  type AudioCaptureModule,
-} from "@/audio/audio-capture-module";
-import type {
-  AudioEngine,
-  AudioEngineCallbacks,
-  AudioEngineOptions,
-} from "@/audio/audio-engine-types";
-import { createNativeAudioEngine, type NativeAudioEngineDeps } from "@/audio/native-audio-engine";
+import { createAudioCaptureTwoWayAudio } from "@/audio/audio-capture-module";
+import type { AudioEngine, AudioEngineCallbacks } from "@/audio/audio-engine-types";
+import { createNativeAudioEngine } from "@/audio/native-audio-engine";
 import { createDeferred, type Deferred } from "@/test-utils/deferred";
+import { fakeAudioCapture, fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
 import { createNativeDictationAudioSource } from "./audio-source.native";
-
-type Listener<T> = (event: T) => void;
-
-function createFakeTwoWayAudio() {
-  const listeners = {
-    mic: new Set<Listener<{ data: Uint8Array }>>(),
-    volume: new Set<Listener<{ data: number }>>(),
-    interruption: new Set<Listener<{ data: string }>>(),
-  };
-  let engine: { recording: boolean; sessionActive: boolean } | null = null;
-  let initializeCount = 0;
-  let tearDownCount = 0;
-
-  const native: NativeAudioEngineDeps["native"] = {
-    async initialize() {
-      initializeCount += 1;
-      engine ??= { recording: false, sessionActive: false };
-      return true;
-    },
-    tearDown() {
-      tearDownCount += 1;
-      engine = null;
-    },
-    toggleRecording(value: boolean) {
-      if (!engine) return false;
-      engine.recording = value;
-      if (value) engine.sessionActive = true;
-      return value;
-    },
-    startDictation() {
-      if (!engine) return false;
-      engine.recording = true;
-      engine.sessionActive = true;
-      return true;
-    },
-    releaseAudioSession() {
-      if (engine && !engine.recording) engine.sessionActive = false;
-    },
-    playPCMData() {},
-    resumePlayback() {},
-    stopPlayback() {},
-    async getMicrophonePermissionsAsync() {
-      return { granted: true };
-    },
-    async requestMicrophonePermissionsAsync() {
-      return { granted: true };
-    },
-    addExpoTwoWayAudioEventListener(event: string, listener: unknown) {
-      let set: Set<unknown>;
-      if (event === "onMicrophoneData") {
-        set = listeners.mic;
-      } else if (event === "onInputVolumeLevelData") {
-        set = listeners.volume;
-      } else {
-        set = listeners.interruption;
-      }
-      set.add(listener);
-      return { remove: () => void set.delete(listener) };
-    },
-  };
-
-  return {
-    native,
-    hasEngine: () => engine !== null,
-    isRecording: () => engine?.recording ?? false,
-    listenerCount: () => listeners.mic.size + listeners.volume.size + listeners.interruption.size,
-    initializeCount: () => initializeCount,
-    tearDownCount: () => tearDownCount,
-    emitMic: (data: Uint8Array) => listeners.mic.forEach((l) => l({ data })),
-    emitVolume: (data: number) => listeners.volume.forEach((l) => l({ data })),
-    emitInterruption: (data: string) => listeners.interruption.forEach((l) => l({ data })),
-  };
-}
-
-function createFakeGpuiCaptureModule() {
-  const listeners = {
-    data: new Set<Listener<{ data: string }>>(),
-    volume: new Set<Listener<{ data: number }>>(),
-    error: new Set<Listener<{ code: string; message: string }>>(),
-  };
-  let capturing = false;
-
-  const module: AudioCaptureModule = {
-    async getPermission() {
-      return "granted";
-    },
-    async requestPermission() {
-      return "granted";
-    },
-    async start() {
-      capturing = true;
-    },
-    async stop() {
-      capturing = false;
-    },
-    onMicrophoneData(listener) {
-      listeners.data.add(listener);
-      return { remove: () => void listeners.data.delete(listener) };
-    },
-    onInputVolumeLevelData(listener) {
-      listeners.volume.add(listener);
-      return { remove: () => void listeners.volume.delete(listener) };
-    },
-    onCaptureError(listener) {
-      listeners.error.add(listener);
-      return { remove: () => void listeners.error.delete(listener) };
-    },
-  };
-
-  return {
-    module,
-    isCapturing: () => capturing,
-    listenerCount: () => listeners.data.size + listeners.volume.size + listeners.error.size,
-    emitChunk: (pcm: Uint8Array) =>
-      listeners.data.forEach((l) => l({ data: Buffer.from(pcm).toString("base64") })),
-    emitVolume: (level: number) => listeners.volume.forEach((l) => l({ data: level })),
-    emitError: (code: string) => listeners.error.forEach((l) => l({ code, message: code })),
-  };
-}
 
 interface FakeEngineHandle {
   callbacks: AudioEngineCallbacks;
-  options: AudioEngineOptions | undefined;
-  startGate: Deferred<void> | null;
+  options: Parameters<typeof createNativeAudioEngine>[2];
   stopGate: Deferred<void> | null;
-  stopped: boolean;
   destroyed: boolean;
 }
 
@@ -145,14 +18,12 @@ function createControlledEngineFactory() {
 
   const createEngine = (
     callbacks: AudioEngineCallbacks,
-    options?: AudioEngineOptions,
+    options?: Parameters<typeof createNativeAudioEngine>[2],
   ): AudioEngine => {
     const handle: FakeEngineHandle = {
       callbacks,
       options,
-      startGate: null,
       stopGate: null,
-      stopped: false,
       destroyed: false,
     };
     engines.push(handle);
@@ -162,13 +33,8 @@ function createControlledEngineFactory() {
       async destroy() {
         handle.destroyed = true;
       },
-      async startCapture() {
-        if (handle.startGate) {
-          await handle.startGate.promise;
-        }
-      },
+      async startCapture() {},
       async stopCapture() {
-        handle.stopped = true;
         if (handle.stopGate) {
           await handle.stopGate.promise;
         }
@@ -187,7 +53,7 @@ function createControlledEngineFactory() {
 
 describe("createNativeDictationAudioSource", () => {
   it("emits raw Uint8Array PCM16 segments without base64 roundtrip on TwoWayAudio", async () => {
-    const fake = createFakeTwoWayAudio();
+    const fake = fakeTwoWayAudio();
     const segments: Uint8Array[] = [];
     const volumes: number[] = [];
 
@@ -225,7 +91,7 @@ describe("createNativeDictationAudioSource", () => {
   });
 
   it("emits raw Uint8Array PCM16 segments cleanly through GPUI audio-capture adapter", async () => {
-    const capture = createFakeGpuiCaptureModule();
+    const capture = fakeAudioCapture();
     const twoWay = createAudioCaptureTwoWayAudio(capture.module);
     const segments: Uint8Array[] = [];
 
@@ -379,7 +245,7 @@ describe("createNativeDictationAudioSource", () => {
   });
 
   it("handles external interruption once, destroys capture, and ignores late interruptions", async () => {
-    const fake = createFakeTwoWayAudio();
+    const fake = fakeTwoWayAudio();
     const segments: Uint8Array[] = [];
     let interruptions = 0;
 
@@ -400,11 +266,12 @@ describe("createNativeDictationAudioSource", () => {
 
     await source.start();
     fake.emitVolume(0.5);
+    const tornDown = fake.nextTearDown();
     fake.emitInterruption("blocked");
     fake.emitInterruption("blocked");
     fake.emitMic(Uint8Array.from([5, 6, 7]));
 
-    await Promise.resolve();
+    await tornDown;
 
     expect(interruptions).toBe(1);
     expect(source.getVolume()).toBe(0);
@@ -414,7 +281,7 @@ describe("createNativeDictationAudioSource", () => {
   });
 
   it("cleans up on multiple start/stop cycles and destroy()", async () => {
-    const fake = createFakeTwoWayAudio();
+    const fake = fakeTwoWayAudio();
     const segments: Uint8Array[] = [];
 
     const source = createNativeDictationAudioSource(
@@ -441,8 +308,8 @@ describe("createNativeDictationAudioSource", () => {
     ]);
     expect(fake.listenerCount()).toBe(0);
     expect(fake.hasEngine()).toBe(false);
-    expect(fake.initializeCount()).toBe(3);
-    expect(fake.tearDownCount()).toBe(3);
+    expect(fake.calls.initialize).toBe(3);
+    expect(fake.calls.tearDown).toBe(3);
 
     await source.start();
     await source.destroy();

@@ -1,123 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createDeferred, type Deferred } from "@/test-utils/deferred";
+import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 import { createDictationAudioSource } from "./audio-source.web";
-
-interface HeldCloseEntry {
-  gate: Deferred<void>;
-  started: Deferred<void>;
-  settled: Deferred<void>;
-}
-
-function installSyntheticMicrophone() {
-  const fixtureContext = new AudioContext();
-  const { stream } = fixtureContext.createMediaStreamDestination();
-  const originalGetUserMedia = Object.getOwnPropertyDescriptor(
-    navigator.mediaDevices,
-    "getUserMedia",
-  );
-  const originalCreateMediaStreamSource = AudioContext.prototype.createMediaStreamSource;
-  const originalCreateScriptProcessor = AudioContext.prototype.createScriptProcessor;
-  const originalClose = AudioContext.prototype.close;
-  const tracks: MediaStreamTrack[] = [];
-  const closeQueue: HeldCloseEntry[] = [];
-  const heldCloses: HeldCloseEntry[] = [];
-  const unheldCloses: Array<Promise<void>> = [];
-  let latestProcessor: ScriptProcessorNode | null = null;
-  let failCreateMediaStreamSource = false;
-
-  Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
-    configurable: true,
-    value: async () => {
-      const opening = stream.clone();
-      tracks.push(...opening.getTracks());
-      return opening;
-    },
-  });
-
-  AudioContext.prototype.createMediaStreamSource = function (...args) {
-    if (failCreateMediaStreamSource) {
-      throw new Error("MediaStreamAudioSourceNode unavailable");
-    }
-    return originalCreateMediaStreamSource.apply(this, args);
-  };
-
-  AudioContext.prototype.createScriptProcessor = function (...args) {
-    const processor = originalCreateScriptProcessor.apply(this, args);
-    latestProcessor = processor;
-    return processor;
-  };
-
-  AudioContext.prototype.close = function () {
-    const pending = closeQueue.shift();
-    if (!pending) {
-      const closed = originalClose.call(this);
-      unheldCloses.push(closed);
-      return closed;
-    }
-    heldCloses.push(pending);
-    pending.started.resolve();
-    return (async () => {
-      await pending.gate.promise;
-      await originalClose.call(this);
-      pending.settled.resolve();
-    })();
-  };
-
-  onTestFinished(async () => {
-    for (const pending of closeQueue) {
-      pending.gate.resolve();
-    }
-    for (const pending of heldCloses) {
-      pending.gate.resolve();
-    }
-    await Promise.allSettled([
-      ...unheldCloses,
-      ...heldCloses.map((pending) => pending.settled.promise),
-    ]);
-    AudioContext.prototype.createMediaStreamSource = originalCreateMediaStreamSource;
-    AudioContext.prototype.createScriptProcessor = originalCreateScriptProcessor;
-    AudioContext.prototype.close = originalClose;
-    if (originalGetUserMedia) {
-      Object.defineProperty(navigator.mediaDevices, "getUserMedia", originalGetUserMedia);
-    } else {
-      Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
-    }
-    for (const track of tracks) {
-      track.stop();
-    }
-    await originalClose.call(fixtureContext);
-  });
-
-  return {
-    setFailCreateMediaStreamSource(value: boolean) {
-      failCreateMediaStreamSource = value;
-    },
-    holdNextClose() {
-      const entry: HeldCloseEntry = {
-        gate: createDeferred<void>(),
-        started: createDeferred<void>(),
-        settled: createDeferred<void>(),
-      };
-      closeQueue.push(entry);
-      return {
-        started: entry.started.promise,
-        release: () => entry.gate.resolve(),
-        settled: entry.settled.promise,
-      };
-    },
-    deliverPcmFrame(sampleCount = 4096) {
-      if (!latestProcessor?.onaudioprocess) {
-        throw new Error("Expected active ScriptProcessorNode");
-      }
-      const inputBuffer = fixtureContext.createBuffer(1, sampleCount, fixtureContext.sampleRate);
-      inputBuffer.getChannelData(0).fill(0.25);
-      latestProcessor.onaudioprocess({ inputBuffer } as AudioProcessingEvent);
-    },
-    endLatestTrack() {
-      tracks.at(-1)?.dispatchEvent(new Event("ended"));
-    },
-  };
-}
 
 function createPcm16WavBlob(samples: Int16Array, sampleRate = 16000): Blob {
   const dataSize = samples.byteLength;
@@ -186,6 +70,31 @@ describe("createDictationAudioSource (web)", () => {
     expect(segments).toEqual([]);
   });
 
+  it("stops every track returned to a start that was destroyed while waiting for permission", async () => {
+    const mic = installSyntheticMicrophone();
+    const segments: Uint8Array[] = [];
+    const permission = mic.holdNextGetUserMedia();
+
+    const source = createDictationAudioSource({
+      onPcmSegment: (pcm) => segments.push(pcm),
+    });
+
+    const startPromise = source.start();
+    await permission.started;
+
+    await source.destroy();
+    permission.release();
+    await permission.settled;
+    await startPromise;
+
+    const returnedTracks = mic.getTracks();
+    expect(returnedTracks.length).toBeGreaterThan(0);
+    for (const track of returnedTracks) {
+      expect(track.readyState).toBe("ended");
+    }
+    expect(segments).toEqual([]);
+  });
+
   it("isolates capture generations so Recording A's delayed flush never reaches Recording B", async () => {
     const mic = installSyntheticMicrophone();
     const segments: Uint8Array[] = [];
@@ -241,13 +150,16 @@ describe("createDictationAudioSource (web)", () => {
     expect(segments).toEqual([]);
   });
 
-  it("supports MediaRecorder fallback emitting raw Uint8Array WAV PCM and respecting discard", async () => {
+  it("supports MediaRecorder fallback emitting raw Uint8Array WAV PCM and suppressing late errors", async () => {
     const mic = installSyntheticMicrophone();
     mic.setFailCreateMediaStreamSource(true);
 
     const originalMediaRecorder = (window as Window & { MediaRecorder?: typeof MediaRecorder })
       .MediaRecorder;
-    const stopGateRef: { current: Deferred<void> | null } = { current: null };
+    const stopGateRef: { current: Deferred<void> | null; failOnStop: boolean } = {
+      current: null,
+      failOnStop: false,
+    };
 
     class FakeMediaRecorder extends EventTarget {
       state: RecordingState = "inactive";
@@ -259,6 +171,10 @@ describe("createDictationAudioSource (web)", () => {
       stop() {
         this.state = "inactive";
         const emit = () => {
+          if (stopGateRef.failOnStop) {
+            this.dispatchEvent(new Event("error"));
+            return;
+          }
           const pcm = new Int16Array(400);
           pcm.fill(1234);
           this.ondataavailable?.({ data: createPcm16WavBlob(pcm, 16000) } as BlobEvent);
@@ -280,8 +196,10 @@ describe("createDictationAudioSource (web)", () => {
     });
 
     const segments: Uint8Array[] = [];
+    const errors: Error[] = [];
     const source = createDictationAudioSource({
       onPcmSegment: (pcm) => segments.push(pcm),
+      onError: (err) => errors.push(err),
     });
 
     await source.start();
@@ -290,16 +208,21 @@ describe("createDictationAudioSource (web)", () => {
     expect(segments[0]).toBeInstanceOf(Uint8Array);
     expect(segments[0].byteLength).toBe(800);
 
-    // Discard during in-flight MediaRecorder stop suppresses decoded PCM.
+    // Discard during in-flight MediaRecorder stop suppresses decoded PCM and late errors.
     segments.length = 0;
     stopGateRef.current = createDeferred<void>();
+    stopGateRef.failOnStop = true;
     await source.start();
     const stopPromise = source.stop();
     await source.stop({ discard: true });
+    await source.start();
     stopGateRef.current.resolve();
     await stopPromise;
 
     expect(segments).toEqual([]);
+    expect(errors).toEqual([]);
+
+    await source.stop({ discard: true });
   });
 
   it("handles multiple start/stop cycles and destroy()", async () => {

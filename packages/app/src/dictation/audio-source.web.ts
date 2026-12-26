@@ -3,6 +3,7 @@ import { resampleToPcm16 } from "@/audio/pcm";
 import { isElectronRuntime } from "@/desktop/host";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
 
+import { createAudioSourceLifecycle } from "./audio-source-lifecycle";
 import type {
   DictationAudioSourceConfig,
   DictationAudioSourceController,
@@ -177,6 +178,9 @@ async function finalizeRecorderStoppedPromise(input: {
       emitPcmSegments(resampleToPcm16(floatPcm, decoded.sampleRate, OUTPUT_SAMPLE_RATE));
     }
   } catch (err) {
+    if (!shouldFlush()) {
+      return;
+    }
     onError?.(err instanceof Error ? err : new Error(String(err)));
   }
 }
@@ -210,17 +214,8 @@ async function requestMicrophone(): Promise<MediaStream> {
 export function createDictationAudioSource(
   config: DictationAudioSourceConfig,
 ): DictationAudioSourceController {
-  let volume = 0;
-  let activeGeneration = 0;
+  const lifecycle = createAudioSourceLifecycle(config);
   let state = createEmptyAudioSourceState();
-
-  const setVolume = (next: number) => {
-    if (volume === next) {
-      return;
-    }
-    volume = next;
-    config.onVolumeChange?.(next);
-  };
 
   const emitPcmSegments = (pcm: Int16Array) => {
     let pending = pcm;
@@ -237,15 +232,15 @@ export function createDictationAudioSource(
   const stop = async (options?: DictationAudioSourceStopOptions): Promise<void> => {
     const discard = options?.discard ?? false;
     if (discard) {
-      // Invalidate any pending finalize/close from an earlier non-discard stop()
-      // even when active state has already been emptied.
-      activeGeneration += 1;
+      // Invalidate any pending permission request, finalize, or close from an earlier
+      // start() or non-discard stop(), even when active state has already been emptied.
+      lifecycle.invalidate();
     }
     // Snapshot and reset active state synchronously before any await so a concurrent
     // start() owns fresh state and cannot be clobbered when this teardown completes.
     const snapshot = state;
     state = createEmptyAudioSourceState();
-    setVolume(0);
+    lifecycle.setVolume(0);
 
     const {
       generation,
@@ -260,7 +255,7 @@ export function createDictationAudioSource(
       recorder,
     } = snapshot;
 
-    const shouldFlush = () => !discard && generation > 0 && generation === activeGeneration;
+    const shouldFlush = () => !discard && lifecycle.isCurrent(generation);
 
     detachEndedListeners?.();
     disconnectDictationAudioGraph({ processor, source, gain, stream });
@@ -299,7 +294,12 @@ export function createDictationAudioSource(
     const tracks = stream.getAudioTracks();
     let handled = false;
     const handleEnded = () => {
-      if (handled || state.generation !== generation || !state.started) {
+      if (
+        handled ||
+        !lifecycle.isCurrent(generation) ||
+        state.generation !== generation ||
+        !state.started
+      ) {
         return;
       }
       handled = true;
@@ -330,9 +330,13 @@ export function createDictationAudioSource(
       throw new AudioCaptureStartError("unsupported", "Browser audio capture is unavailable.");
     }
 
+    const generation = lifecycle.begin();
     const stream = await requestMicrophone();
+    if (!lifecycle.isCurrent(generation)) {
+      disconnectDictationAudioGraph({ processor: null, source: null, gain: null, stream });
+      return;
+    }
     const context = new AudioContextCtor();
-    const generation = (activeGeneration += 1);
     const detachEndedListeners = watchStreamEnded(stream, generation);
 
     try {
@@ -346,7 +350,7 @@ export function createDictationAudioSource(
       state.mode = "pcm";
 
       processor.onaudioprocess = (event) => {
-        if (!state.started || state.generation !== generation) {
+        if (!state.started || !lifecycle.isCurrent(generation) || state.generation !== generation) {
           return;
         }
         const input = event.inputBuffer.getChannelData(0);
@@ -358,7 +362,7 @@ export function createDictationAudioSource(
         }
         const rms = Math.sqrt(sumSquares / Math.max(1, input.length));
         const normalized = Math.min(1, Math.max(0, rms * 2));
-        setVolume(normalized);
+        lifecycle.setVolume(normalized);
 
         const next = resampleToPcm16(input, context.sampleRate, OUTPUT_SAMPLE_RATE);
         state.pending = concatInt16(state.pending, next);
@@ -470,7 +474,7 @@ export function createDictationAudioSource(
     start,
     stop,
     destroy: () => stop({ discard: true }),
-    getVolume: () => volume,
-    isPaused: () => false,
+    getVolume: lifecycle.getVolume,
+    isPaused: lifecycle.isPaused,
   };
 }
