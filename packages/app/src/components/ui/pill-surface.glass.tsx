@@ -1,8 +1,12 @@
 import { forwardRef, type ComponentType, type Ref } from "react";
-import { View, type ColorValue, type ViewProps } from "react-native";
+import { type ColorValue, type View, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
-import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "./floating-control";
+import {
+  FLOATING_CHROME_BORDER_WIDTH,
+  FLOATING_CONTROL_SIZE,
+  FLOATING_GAP,
+} from "./floating-control";
 import {
   pillGlassThemeProps,
   resolvePillMaterial,
@@ -11,7 +15,7 @@ import {
   type PillMaterial,
   type PillSurfaceProps,
 } from "./pill-surface-model";
-import { SolidPillSurface } from "./pill-surface.solid";
+import { PillHighlightOverlay, SolidPillGroup, SolidPillSurface } from "./pill-surface.solid";
 
 export interface GlassViewAdapterProps extends ViewProps {
   glassEffectStyle?: "regular" | "clear" | "none";
@@ -83,6 +87,7 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
       children,
       tone = "raised",
       interactive = true,
+      highlightedOverlayStyle,
       disabled = false,
       pointerEvents,
       style,
@@ -98,22 +103,19 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
         style={[styles.glass, disabled && styles.disabled, style]}
         testID={testID}
       >
+        {highlightedOverlayStyle ? (
+          <PillHighlightOverlay animatedStyle={highlightedOverlayStyle} />
+        ) : null}
         {children}
       </ThemedGlassView>
     );
   });
 
-  const PillGroup = forwardRef<View, PillGroupProps>(function PillGroup(
-    { children, spacing = FLOATING_GAP, pointerEvents, style, testID },
-    ref,
-  ) {
+  const PillGroup = forwardRef<View, PillGroupProps>(function PillGroup(props, ref) {
     if (getPillMaterial() !== "glass") {
-      return (
-        <View ref={ref} pointerEvents={pointerEvents} style={style} testID={testID}>
-          {children}
-        </View>
-      );
+      return <SolidPillGroup ref={ref} {...props} />;
     }
+    const { children, spacing = FLOATING_GAP, pointerEvents, style, testID } = props;
     return (
       <GlassContainer
         ref={ref}
@@ -133,6 +135,10 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
 const styles = StyleSheet.create((theme) => ({
   glass: {
     borderRadius: FLOATING_CONTROL_SIZE / 2,
+    // Keep the same 1px box-model inset as SolidPillSurface's hairline border while drawing no
+    // visible border, so capsule insets and edge-aligned overlays match across materials.
+    borderWidth: FLOATING_CHROME_BORDER_WIDTH,
+    borderColor: "transparent",
   },
   disabled: {
     opacity: theme.opacity[50],

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   arrivePanelPosition,
   createPanelPositionSink,
+  getNativeOverlayOpacityInterpolation,
   PANEL_SLIDE_DURATION_MS,
-  resolveNativeOverlayOpacityRange,
   samplePanelPosition,
   type PanelPosition,
   type PanelPositionSurface,
@@ -75,21 +75,47 @@ describe("panel position", () => {
     expect(calls).toEqual(["slide -1"]);
   });
 
-  it("keeps native overlay opacity at 1 on iOS so UIGlassEffect initializes on cold launch", () => {
+  it("keeps native overlay opacity at 1 on iOS across all anchors while hiding closed Android overlays at center", () => {
+    const iosLeft = getNativeOverlayOpacityInterpolation({
+      docked: false,
+      isLeft: true,
+      platformOs: "ios",
+    });
+    expect(iosLeft.inputRange[0]).toBe(-1);
+    expect(iosLeft.inputRange[2]).toBe(0);
+    expect(iosLeft.outputRange).toEqual([1, 1, 1, 1]);
+
+    const iosRight = getNativeOverlayOpacityInterpolation({
+      docked: false,
+      isLeft: false,
+      platformOs: "ios",
+    });
+    expect(iosRight.inputRange[1]).toBe(0);
+    expect(iosRight.inputRange[3]).toBe(1);
+    expect(iosRight.outputRange).toEqual([1, 1, 1, 1]);
+
+    const androidLeft = getNativeOverlayOpacityInterpolation({
+      docked: false,
+      isLeft: true,
+      platformOs: "android",
+    });
+    expect(androidLeft.inputRange.length).toBe(androidLeft.outputRange.length);
+    expect(androidLeft.outputRange[androidLeft.inputRange.indexOf(-1)]).toBe(1);
+    expect(androidLeft.outputRange[androidLeft.inputRange.indexOf(0)]).toBe(0);
+    expect(androidLeft.outputRange[androidLeft.inputRange.indexOf(1)]).toBe(0);
+
+    const androidRight = getNativeOverlayOpacityInterpolation({
+      docked: false,
+      isLeft: false,
+      platformOs: "android",
+    });
+    expect(androidRight.outputRange[androidRight.inputRange.indexOf(-1)]).toBe(0);
+    expect(androidRight.outputRange[androidRight.inputRange.indexOf(0)]).toBe(0);
+    expect(androidRight.outputRange[androidRight.inputRange.indexOf(1)]).toBe(1);
+
     expect(
-      resolveNativeOverlayOpacityRange({ docked: false, isLeft: true, platformOs: "ios" }),
-    ).toEqual([1, 1, 1, 1]);
-    expect(
-      resolveNativeOverlayOpacityRange({ docked: false, isLeft: false, platformOs: "ios" }),
-    ).toEqual([1, 1, 1, 1]);
-    expect(
-      resolveNativeOverlayOpacityRange({ docked: false, isLeft: true, platformOs: "android" }),
-    ).toEqual([1, 1, 0, 0]);
-    expect(
-      resolveNativeOverlayOpacityRange({ docked: false, isLeft: false, platformOs: "android" }),
-    ).toEqual([0, 0, 1, 1]);
-    expect(
-      resolveNativeOverlayOpacityRange({ docked: true, isLeft: true, platformOs: "android" }),
+      getNativeOverlayOpacityInterpolation({ docked: true, isLeft: true, platformOs: "android" })
+        .outputRange,
     ).toEqual([1, 1, 1, 1]);
   });
 });

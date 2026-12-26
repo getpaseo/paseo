@@ -1,11 +1,5 @@
-import { forwardRef, useCallback, useMemo, type ReactNode } from "react";
-import {
-  Text,
-  View,
-  type PressableStateCallbackType,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
+import { forwardRef, useMemo, useState, type ReactNode } from "react";
+import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import type { LucideIcon } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -13,12 +7,11 @@ import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   FLOATING_CAPSULE_END_INSET,
-  FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
 } from "./floating-control";
-import { getPillMaterial, PillSurface } from "./pill-surface";
+import { PillSurface } from "./pill-surface";
 
 export { FLOATING_ACTION_BUTTON_CLEARANCE, floatingActionsClearance } from "./floating-control";
 
@@ -50,21 +43,15 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
   ref,
 ) {
   const isCompact = useIsCompactFormFactor();
-  const isGlass = getPillMaterial() === "glass";
+  const [pressed, setPressed] = useState(false);
   const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
-  const buttonStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.buttonInner,
-      label && styles.labeled,
-      !isGlass && pressed && (tone === "primary" ? styles.primaryPressed : styles.pressed),
-    ],
-    [isGlass, label, tone],
-  );
+  const buttonStyle = useMemo(() => [styles.buttonInner, label ? styles.labeled : null], [label]);
   return (
     <PillSurface
       tone={tone}
       interactive={!disabled}
       disabled={disabled}
+      pressed={pressed}
       style={[styles.buttonSurface, label && styles.labeledSurface, style]}
     >
       <PressHighlight
@@ -73,6 +60,7 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
         accessibilityLabel={accessibilityLabel}
         accessibilityState={accessibilityState}
         disabled={disabled}
+        onHighlightChange={setPressed}
         onPress={onPress}
         style={buttonStyle}
         testID={testID}
@@ -125,13 +113,8 @@ export function FloatingCapsule({
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
-  const isGlass = getPillMaterial() === "glass";
   return (
-    <PillSurface
-      floating={floating}
-      style={[styles.capsule, isGlass && styles.capsuleGlass, style]}
-      testID={testID}
-    >
+    <PillSurface floating={floating} style={[styles.capsule, style]} testID={testID}>
       {children}
     </PillSurface>
   );
@@ -162,23 +145,13 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
   },
-  capsuleGlass: {
-    // Glass omits the 1px solid hairline; add it back so end buttons stay concentric at 4px inset.
-    paddingHorizontal: FLOATING_CAPSULE_END_INSET + FLOATING_CHROME_BORDER_WIDTH,
-  },
   labeled: {
     paddingHorizontal: theme.spacing[4],
     flexDirection: "row",
     gap: theme.spacing[2],
   },
-  primaryPressed: {
-    backgroundColor: theme.colors.accentBright,
-  },
   label: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   primaryLabel: { color: theme.colors.accentForeground, fontSize: theme.fontSize.base },
-  pressed: {
-    backgroundColor: theme.colors.surface3,
-  },
   glyph: {
     color: theme.colors.foreground,
   },

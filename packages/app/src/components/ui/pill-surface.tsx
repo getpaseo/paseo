@@ -1,5 +1,3 @@
-import { forwardRef } from "react";
-import { View } from "react-native";
 import {
   resolvePillMaterial,
   type PillGroupProps,
@@ -7,7 +5,7 @@ import {
   type PillSurfaceProps,
   type PillTone,
 } from "./pill-surface-model";
-import { SolidPillSurface } from "./pill-surface.solid";
+import { SolidPillGroup, SolidPillSurface } from "./pill-surface.solid";
 
 export {
   resolvePillMaterial,
@@ -26,13 +24,4 @@ export function getPillMaterial(): PillMaterial {
 export const PillSurface = SolidPillSurface;
 
 /** Groups adjacent pill surfaces; renders a plain `View` off iOS 26+. */
-export const PillGroup = forwardRef<View, PillGroupProps>(function PillGroup(
-  { children, pointerEvents, style, testID },
-  ref,
-) {
-  return (
-    <View ref={ref} pointerEvents={pointerEvents} style={style} testID={testID}>
-      {children}
-    </View>
-  );
-});
+export const PillGroup = SolidPillGroup;

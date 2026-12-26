@@ -24,13 +24,12 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { scheduleOnRN } from "react-native-worklets";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import {
-  FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
   FLOATING_RAIL,
 } from "@/components/ui/floating-control";
 import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
-import { getPillMaterial, PillSurface } from "@/components/ui/pill-surface";
+import { PillSurface } from "@/components/ui/pill-surface";
 import { isWeb } from "@/constants/platform";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { HostBadge } from "@/hosts/host-badge";
@@ -334,9 +333,12 @@ export function FloatingPlusLauncher({
     [pillProgress0, pillProgress1, pillProgress2],
   );
 
-  const isGlass = getPillMaterial() === "glass";
   const plusButton = (
-    <PillSurface tone="primary" style={styles.plusButtonSurface}>
+    <PillSurface
+      tone="primary"
+      pressedOverlayStyle={plusPressedStyle}
+      style={styles.plusButtonSurface}
+    >
       <GestureDetector gesture={gesture}>
         <View
           accessible
@@ -349,14 +351,6 @@ export function FloatingPlusLauncher({
           style={styles.plusButtonInner}
           testID="sidebar-global-new-workspace"
         >
-          {!isGlass ? (
-            <Animated.View
-              pointerEvents="none"
-              style={[rnStyles.plusPressedOverlay, plusPressedStyle]}
-            >
-              <View style={styles.plusButtonPressedFill} />
-            </Animated.View>
-          ) : null}
           <Animated.View style={plusGlyphStyle}>
             <ThemedPlus size={glyphSize} uniProps={accentForegroundColorMapping} />
           </Animated.View>
@@ -456,24 +450,15 @@ const FloatingLauncherPill = memo(function FloatingLauncherPill({
     [hostBadgeMaxWidth],
   );
 
-  const isGlass = getPillMaterial() === "glass";
-
   return (
     <Animated.View pointerEvents="none" style={[rnStyles.pillMotion, motionStyle]}>
       <PillSurface
         interactive={false}
-        style={[styles.pillSurface, !isGlass && styles.pillSurfaceShadow, pillMaxWidthStyle]}
+        elevated
+        highlightedOverlayStyle={activeOverlayStyle}
+        style={[styles.pillSurface, pillMaxWidthStyle]}
         testID={`floating-pill-${combo.key}`}
       >
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            isGlass ? rnStyles.pillActiveOverlayGlass : rnStyles.pillActiveOverlay,
-            activeOverlayStyle,
-          ]}
-        >
-          <View style={styles.pillActiveFill} />
-        </Animated.View>
         <ProjectStatusIndicator
           iconDataUri={combo.iconDataUri}
           displayName={combo.projectName}
@@ -518,27 +503,6 @@ const rnStyles = RNStyleSheet.create({
   pillMotion: {
     alignItems: "flex-end",
   },
-  pillActiveOverlay: {
-    position: "absolute",
-    top: -FLOATING_CHROME_BORDER_WIDTH,
-    left: -FLOATING_CHROME_BORDER_WIDTH,
-    right: -FLOATING_CHROME_BORDER_WIDTH,
-    bottom: -FLOATING_CHROME_BORDER_WIDTH,
-  },
-  pillActiveOverlayGlass: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-  },
-  plusPressedOverlay: {
-    position: "absolute",
-    top: -FLOATING_CHROME_BORDER_WIDTH,
-    left: -FLOATING_CHROME_BORDER_WIDTH,
-    right: -FLOATING_CHROME_BORDER_WIDTH,
-    bottom: -FLOATING_CHROME_BORDER_WIDTH,
-  },
 });
 
 const styles = StyleSheet.create((theme) => ({
@@ -556,13 +520,6 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     position: "relative",
   },
-  plusButtonPressedFill: {
-    flex: 1,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accentBright,
-    borderWidth: FLOATING_CHROME_BORDER_WIDTH,
-    borderColor: theme.colors.accentBright,
-  },
   pillSurface: {
     height: FLOATING_CONTROL_SIZE,
     paddingLeft: 14,
@@ -571,16 +528,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     position: "relative",
-  },
-  pillSurfaceShadow: {
-    ...theme.shadow.md,
-  },
-  pillActiveFill: {
-    flex: 1,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface4,
-    borderWidth: 1.5,
-    borderColor: theme.colors.borderFocus,
   },
   pillProjectName: {
     color: theme.colors.foreground,

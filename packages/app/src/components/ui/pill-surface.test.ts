@@ -8,6 +8,11 @@ const APP_ROOT = path.resolve(__dirname, "../../..");
 const REPO_ROOT = path.resolve(APP_ROOT, "../..");
 const ALLOWED_GLASS_IMPORTER = path.resolve(APP_ROOT, "src/components/ui/pill-surface.ios.tsx");
 
+// Matches static imports, side-effect imports, re-exports, dynamic imports, and require() calls
+// targeting `expo-glass-effect` or any subpath under it.
+const GLASS_IMPORT_PATTERN =
+  /(?:(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?|import\s*\(\s*|require\s*\(\s*)["']expo-glass-effect(?:\/[^"']*)?["']/;
+
 function walkSourceFiles(dir: string): string[] {
   const results: string[] = [];
   if (!fs.existsSync(dir)) return results;
@@ -65,18 +70,24 @@ describe("pillGlassThemeProps", () => {
 });
 
 describe("expo-glass-effect platform isolation", () => {
-  it("restricts expo-glass-effect imports solely to pill-surface.ios.tsx and forbids .native.tsx", () => {
+  it("restricts all expo-glass-effect imports solely to pill-surface.ios.tsx and forbids .native.tsx", () => {
+    // Sanity-check the scanner against every module import syntax that Metro bundles.
+    expect(GLASS_IMPORT_PATTERN.test('import { GlassView } from "expo-glass-effect";')).toBe(true);
+    expect(GLASS_IMPORT_PATTERN.test('import "expo-glass-effect";')).toBe(true);
+    expect(GLASS_IMPORT_PATTERN.test('const m = await import("expo-glass-effect");')).toBe(true);
+    expect(GLASS_IMPORT_PATTERN.test('export * from "expo-glass-effect/build/GlassView";')).toBe(
+      true,
+    );
+    expect(GLASS_IMPORT_PATTERN.test('require("expo-glass-effect")')).toBe(true);
+
     const sourceFiles = [
       ...walkSourceFiles(path.join(APP_ROOT, "src")),
       ...walkSourceFiles(path.join(APP_ROOT, "gpui")),
     ].filter((file) => !file.endsWith(".test.ts") && !file.endsWith(".test.tsx"));
 
-    const glassImporters = sourceFiles.filter((file) => {
-      const content = fs.readFileSync(file, "utf8");
-      return /from\s+["']expo-glass-effect["']|require\(\s*["']expo-glass-effect["']\s*\)/.test(
-        content,
-      );
-    });
+    const glassImporters = sourceFiles.filter((file) =>
+      GLASS_IMPORT_PATTERN.test(fs.readFileSync(file, "utf8")),
+    );
 
     expect(glassImporters).toEqual([ALLOWED_GLASS_IMPORTER]);
 
@@ -86,11 +97,12 @@ describe("expo-glass-effect platform isolation", () => {
     expect(nativePillFiles).toEqual([]);
   });
 
-  it("declares expo-glass-effect in packages/app and hoists a single deduped copy in package-lock.json", () => {
+  it("pins expo-glass-effect in packages/app and hoists a single deduped copy in package-lock.json", () => {
     const appPkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
     };
-    expect(appPkg.dependencies?.["expo-glass-effect"]).toBe("~57.0.5");
+    const pinnedVersion = appPkg.dependencies?.["expo-glass-effect"];
+    expect(pinnedVersion).toMatch(/^\d+\.\d+\.\d+$/);
 
     const lockfile = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "package-lock.json"), "utf8"),
@@ -102,7 +114,7 @@ describe("expo-glass-effect platform isolation", () => {
     );
 
     expect(glassLockEntries.map(([pkgPath, meta]) => [pkgPath, meta.version])).toEqual([
-      ["node_modules/expo-glass-effect", "57.0.5"],
+      ["node_modules/expo-glass-effect", pinnedVersion],
     ]);
   });
 });

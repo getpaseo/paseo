@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { StyleProp, ViewProps, ViewStyle } from "react-native";
+import type { AnimatedStyle } from "react-native-reanimated";
 import type { Theme } from "@/styles/theme";
 
 export type PillMaterial = "glass" | "solid";
@@ -44,6 +45,24 @@ export interface PillSurfaceProps {
    * header). Defaults to `true`.
    */
   floating?: boolean;
+  /** Stronger elevation shadow on solid surfaces (e.g. stacked quick-launch pills over a scrim). */
+  elevated?: boolean;
+  /**
+   * React-driven pressed state for controls like `FloatingButton`. Applied as a solid press fill
+   * off iOS 26+ and suppressed on Liquid Glass where native `isInteractive` owns press feedback.
+   */
+  pressed?: boolean;
+  /**
+   * UI-thread animated opacity style for gesture-driven press feedback (e.g. `FloatingPlusLauncher`).
+   * Rendered on solid surfaces and suppressed on Liquid Glass where native `isInteractive` handles
+   * touch highlights.
+   */
+  pressedOverlayStyle?: AnimatedStyle<ViewStyle>;
+  /**
+   * UI-thread animated opacity style for active selection/scrub highlights (e.g. long-press
+   * launcher pills), aligned by the surface to its outer pill edge.
+   */
+  highlightedOverlayStyle?: AnimatedStyle<ViewStyle>;
   /** Dims the surface with standard disabled opacity and suppresses interactive glass highlights. */
   disabled?: boolean;
   pointerEvents?: ViewProps["pointerEvents"];

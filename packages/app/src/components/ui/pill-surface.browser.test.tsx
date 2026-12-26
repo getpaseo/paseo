@@ -4,46 +4,38 @@ import { Text, View } from "react-native";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
-import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "./floating-control";
+import {
+  FLOATING_CHROME_BORDER_WIDTH,
+  FLOATING_CONTROL_SIZE,
+  FLOATING_GAP,
+} from "./floating-control";
 import { getPillMaterial, PillGroup, PillSurface } from "./pill-surface";
 import {
   createGlassPillSurface,
   type GlassContainerAdapterProps,
+  type GlassSurfaceAdapter,
   type GlassViewAdapterProps,
 } from "./pill-surface.glass";
 
-interface RecordedGlassViewRender {
-  glassEffectStyle: GlassViewAdapterProps["glassEffectStyle"];
-  isInteractive: GlassViewAdapterProps["isInteractive"];
-  colorScheme: GlassViewAdapterProps["colorScheme"];
-  tintColor: GlassViewAdapterProps["tintColor"];
-  testID: GlassViewAdapterProps["testID"];
-}
-
-interface RecordedGlassContainerRender {
-  spacing: GlassContainerAdapterProps["spacing"];
-  testID: GlassContainerAdapterProps["testID"];
-}
-
-function createFakeGlassAdapter(available: boolean) {
-  const viewRenders: RecordedGlassViewRender[] = [];
-  const containerRenders: RecordedGlassContainerRender[] = [];
-
+function createFakeGlassAdapter(available: boolean): GlassSurfaceAdapter {
   const FakeGlassView = forwardRef<View, GlassViewAdapterProps>(function FakeGlassView(
     { glassEffectStyle, isInteractive, colorScheme, tintColor, testID, style, children, ...rest },
     ref,
   ) {
-    viewRenders.push({ glassEffectStyle, isInteractive, colorScheme, tintColor, testID });
     return (
       <View
         ref={ref}
         style={style}
         testID={testID}
-        data-glass-view="true"
-        data-glass-style={glassEffectStyle}
-        data-glass-interactive={String(Boolean(isInteractive))}
-        data-glass-color-scheme={colorScheme ?? ""}
-        data-glass-tint={typeof tintColor === "string" ? tintColor : ""}
+        {...({
+          dataSet: {
+            glassView: "true",
+            glassStyle: glassEffectStyle ?? "",
+            glassInteractive: String(Boolean(isInteractive)),
+            glassColorScheme: colorScheme ?? "",
+            glassTint: typeof tintColor === "string" ? tintColor : "",
+          },
+        } as Record<string, unknown>)}
         {...rest}
       >
         {children}
@@ -53,14 +45,17 @@ function createFakeGlassAdapter(available: boolean) {
 
   const FakeGlassContainer = forwardRef<View, GlassContainerAdapterProps>(
     function FakeGlassContainer({ spacing, testID, style, children, ...rest }, ref) {
-      containerRenders.push({ spacing, testID });
       return (
         <View
           ref={ref}
           style={style}
           testID={testID}
-          data-glass-container="true"
-          data-glass-spacing={String(spacing ?? "")}
+          {...({
+            dataSet: {
+              glassContainer: "true",
+              glassSpacing: String(spacing ?? ""),
+            },
+          } as Record<string, unknown>)}
           {...rest}
         >
           {children}
@@ -70,13 +65,22 @@ function createFakeGlassAdapter(available: boolean) {
   );
 
   return {
-    viewRenders,
-    containerRenders,
-    adapter: {
-      isLiquidGlassAvailable: () => available,
-      GlassView: FakeGlassView,
-      GlassContainer: FakeGlassContainer,
-    },
+    isLiquidGlassAvailable: () => available,
+    GlassView: FakeGlassView,
+    GlassContainer: FakeGlassContainer,
+  };
+}
+
+function readGlassNode(container: HTMLElement, testID: string) {
+  const element = container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+  expect(element, `Expected mounted element with testID="${testID}"`).not.toBeNull();
+  return {
+    element: element!,
+    isGlassView: element!.getAttribute("data-glass-view") === "true",
+    glassEffectStyle: element!.getAttribute("data-glass-style"),
+    isInteractive: element!.getAttribute("data-glass-interactive") === "true",
+    colorScheme: element!.getAttribute("data-glass-color-scheme"),
+    tintColor: element!.getAttribute("data-glass-tint"),
   };
 }
 
@@ -100,13 +104,16 @@ afterEach(() => {
 });
 
 describe("default PillSurface and PillGroup (non-iOS)", () => {
-  it("resolves solid material and renders floatingChrome styling without GlassView", () => {
+  it("resolves solid material, applies pressed feedback, and renders floatingChrome styling without GlassView", () => {
     expect(getPillMaterial()).toBe("solid");
     act(() =>
       root.render(
         <PillGroup testID="pill-group">
           <PillSurface testID="raised-pill">
             <Text>Raised</Text>
+          </PillSurface>
+          <PillSurface pressed testID="pressed-pill">
+            <Text>Pressed</Text>
           </PillSurface>
           <PillSurface tone="primary" testID="primary-pill">
             <Text>Primary</Text>
@@ -120,12 +127,16 @@ describe("default PillSurface and PillGroup (non-iOS)", () => {
 
     const group = host.querySelector<HTMLElement>('[data-testid="pill-group"]')!;
     const raised = host.querySelector<HTMLElement>('[data-testid="raised-pill"]')!;
+    const pressed = host.querySelector<HTMLElement>('[data-testid="pressed-pill"]')!;
     const primary = host.querySelector<HTMLElement>('[data-testid="primary-pill"]')!;
     const disabled = host.querySelector<HTMLElement>('[data-testid="disabled-pill"]')!;
 
     expect(group.getAttribute("data-glass-container")).toBeNull();
     expect(raised.getAttribute("data-glass-view")).toBeNull();
-    expect(getComputedStyle(raised).borderTopWidth).toBe("1px");
+    expect(getComputedStyle(raised).borderTopWidth).toBe(`${FLOATING_CHROME_BORDER_WIDTH}px`);
+    expect(getComputedStyle(pressed).backgroundColor).not.toBe(
+      getComputedStyle(raised).backgroundColor,
+    );
     expect(getComputedStyle(primary).backgroundColor).not.toBe(
       getComputedStyle(raised).backgroundColor,
     );
@@ -134,9 +145,8 @@ describe("default PillSurface and PillGroup (non-iOS)", () => {
 });
 
 describe("iOS Liquid Glass PillSurface and PillGroup", () => {
-  it("renders GlassView with regular style, explicit theme colorScheme, accent tint for primary, and GlassContainer spacing when available", () => {
-    const fake = createFakeGlassAdapter(true);
-    const ios = createGlassPillSurface(fake.adapter);
+  it("renders mounted GlassView controls with explicit theme colorScheme, accent tint, transparent box border, and live theme updates", () => {
+    const ios = createGlassPillSurface(createFakeGlassAdapter(true));
 
     expect(ios.getPillMaterial()).toBe("glass");
 
@@ -145,7 +155,6 @@ describe("iOS Liquid Glass PillSurface and PillGroup", () => {
       UnistylesRuntime.setTheme("darkTeal");
       UnistylesRuntime.setTheme("light");
     });
-    fake.viewRenders.length = 0;
 
     act(() =>
       root.render(
@@ -166,73 +175,60 @@ describe("iOS Liquid Glass PillSurface and PillGroup", () => {
       ),
     );
 
-    expect(fake.containerRenders.at(-1)).toEqual({
-      spacing: FLOATING_GAP,
-      testID: "ios-group",
-    });
+    const groupEl = host.querySelector<HTMLElement>('[data-testid="ios-group"]')!;
+    expect(groupEl.getAttribute("data-glass-container")).toBe("true");
+    expect(groupEl.getAttribute("data-glass-spacing")).toBe(String(FLOATING_GAP));
 
-    const latestByTestID = new Map(fake.viewRenders.map((entry) => [entry.testID, entry]));
-    expect(latestByTestID.get("ios-raised")).toEqual({
-      glassEffectStyle: "regular",
-      isInteractive: true,
-      colorScheme: "light",
-      tintColor: undefined,
-      testID: "ios-raised",
-    });
-    expect(latestByTestID.get("ios-primary")).toEqual({
-      glassEffectStyle: "regular",
-      isInteractive: true,
-      colorScheme: "light",
-      tintColor: lightTheme.colors.accent,
-      testID: "ios-primary",
-    });
-    expect(latestByTestID.get("ios-static")?.isInteractive).toBe(false);
-    expect(latestByTestID.get("ios-disabled")?.isInteractive).toBe(false);
+    const raisedLight = readGlassNode(host, "ios-raised");
+    expect(raisedLight.isGlassView).toBe(true);
+    expect(raisedLight.glassEffectStyle).toBe("regular");
+    expect(raisedLight.isInteractive).toBe(true);
+    expect(raisedLight.colorScheme).toBe("light");
+    expect(raisedLight.tintColor).toBe("");
+    expect(getComputedStyle(raisedLight.element).borderTopLeftRadius).toBe(
+      `${FLOATING_CONTROL_SIZE / 2}px`,
+    );
+    expect(getComputedStyle(raisedLight.element).borderTopWidth).toBe(
+      `${FLOATING_CHROME_BORDER_WIDTH}px`,
+    );
 
-    const raisedEl = host.querySelector<HTMLElement>('[data-testid="ios-raised"]')!;
-    expect(getComputedStyle(raisedEl).borderTopLeftRadius).toBe(`${FLOATING_CONTROL_SIZE / 2}px`);
-    const disabledEl = host.querySelector<HTMLElement>('[data-testid="ios-disabled"]')!;
-    expect(getComputedStyle(disabledEl).opacity).toBe("0.5");
+    const primaryLight = readGlassNode(host, "ios-primary");
+    expect(primaryLight.colorScheme).toBe("light");
+    expect(primaryLight.tintColor).toBe(lightTheme.colors.accent);
+    expect(primaryLight.isInteractive).toBe(true);
 
-    // Live theme switch updates explicit colorScheme and primary tintColor without falling back to "auto".
-    fake.viewRenders.length = 0;
+    expect(readGlassNode(host, "ios-static").isInteractive).toBe(false);
+
+    const disabledLight = readGlassNode(host, "ios-disabled");
+    expect(disabledLight.isInteractive).toBe(false);
+    expect(getComputedStyle(disabledLight.element).opacity).toBe("0.5");
+
+    // Live theme switch updates every mounted glass node without falling back to "auto".
     act(() => {
       UnistylesRuntime.setTheme("darkTeal");
     });
 
-    const afterDark = new Map(fake.viewRenders.map((entry) => [entry.testID, entry]));
-    expect(afterDark.get("ios-raised")).toEqual({
-      glassEffectStyle: "regular",
-      isInteractive: true,
-      colorScheme: "dark",
-      tintColor: undefined,
-      testID: "ios-raised",
-    });
-    expect(afterDark.get("ios-primary")).toEqual({
-      glassEffectStyle: "regular",
-      isInteractive: true,
-      colorScheme: "dark",
-      tintColor: darkTheme.colors.accent,
-      testID: "ios-primary",
-    });
+    const raisedDark = readGlassNode(host, "ios-raised");
+    expect(raisedDark.colorScheme).toBe("dark");
+    expect(raisedDark.tintColor).toBe("");
+    const primaryDark = readGlassNode(host, "ios-primary");
+    expect(primaryDark.colorScheme).toBe("dark");
+    expect(primaryDark.tintColor).toBe(darkTheme.colors.accent);
 
-    fake.viewRenders.length = 0;
     act(() => {
       UnistylesRuntime.setTheme("darkPureBlack");
     });
-    const afterPureBlack = new Map(fake.viewRenders.map((entry) => [entry.testID, entry]));
-    expect(afterPureBlack.get("ios-primary")).toEqual({
-      glassEffectStyle: "regular",
-      isInteractive: true,
-      colorScheme: "dark",
-      tintColor: darkPureBlackTheme.colors.accent,
-      testID: "ios-primary",
-    });
+
+    const raisedPureBlack = readGlassNode(host, "ios-raised");
+    expect(raisedPureBlack.colorScheme).toBe("dark");
+    expect(raisedPureBlack.tintColor).toBe("");
+    const primaryPureBlack = readGlassNode(host, "ios-primary");
+    expect(primaryPureBlack.colorScheme).toBe("dark");
+    expect(primaryPureBlack.tintColor).toBe(darkPureBlackTheme.colors.accent);
   });
 
   it("falls back to solid floatingChrome and plain View on iOS < 26 when Liquid Glass is unavailable", () => {
-    const fake = createFakeGlassAdapter(false);
-    const ios = createGlassPillSurface(fake.adapter);
+    const ios = createGlassPillSurface(createFakeGlassAdapter(false));
 
     expect(ios.getPillMaterial()).toBe("solid");
 
@@ -249,12 +245,14 @@ describe("iOS Liquid Glass PillSurface and PillGroup", () => {
       ),
     );
 
-    expect(fake.viewRenders).toEqual([]);
-    expect(fake.containerRenders).toEqual([]);
-
+    const groupEl = host.querySelector<HTMLElement>('[data-testid="ios18-group"]')!;
     const raisedEl = host.querySelector<HTMLElement>('[data-testid="ios18-raised"]')!;
     const primaryEl = host.querySelector<HTMLElement>('[data-testid="ios18-primary"]')!;
-    expect(getComputedStyle(raisedEl).borderTopWidth).toBe("1px");
+
+    expect(groupEl.getAttribute("data-glass-container")).toBeNull();
+    expect(raisedEl.getAttribute("data-glass-view")).toBeNull();
+    expect(primaryEl.getAttribute("data-glass-view")).toBeNull();
+    expect(getComputedStyle(raisedEl).borderTopWidth).toBe(`${FLOATING_CHROME_BORDER_WIDTH}px`);
     expect(getComputedStyle(primaryEl).backgroundColor).not.toBe(
       getComputedStyle(raisedEl).backgroundColor,
     );

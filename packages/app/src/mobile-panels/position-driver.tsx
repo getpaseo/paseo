@@ -3,9 +3,9 @@ import { Animated, Easing, Platform } from "react-native";
 import { getMobilePanelFrame } from "./model";
 import {
   createPanelPositionSink,
+  getNativeOverlayOpacityInterpolation,
   PANEL_SLIDE_BEZIER,
   PANEL_SLIDE_DURATION_MS,
-  resolveNativeOverlayOpacityRange,
   type PanelPosition,
   type PanelProjection,
 } from "./position";
@@ -54,8 +54,6 @@ export const PanelMotionView = Animated.View;
 
 // `getMobilePanelFrame` is linear between these positions.
 const ANCHORS = [-1, 0, 1];
-// A hidden overlay turns opaque on the first frame off center, on its own side only.
-const EDGE = 0.001;
 
 export function usePanelMotionStyles(
   { value }: PanelPositionDriver,
@@ -78,8 +76,7 @@ export function usePanelMotionStyles(
     });
     // Hidden overlays stay laid out: collapsing them makes Android spring retained scroll offsets
     // back to zero on touch cancellation or release.
-    const visibleRange = isLeft ? [-1, -EDGE, 0, 1] : [-1, 0, EDGE, 1];
-    const overlayOpacity = resolveNativeOverlayOpacityRange({
+    const overlayOpacity = getNativeOverlayOpacityInterpolation({
       docked,
       isLeft,
       platformOs: Platform.OS,
@@ -87,7 +84,9 @@ export function usePanelMotionStyles(
     return {
       panel: { transform: [{ translateX: interpolate(ANCHORS, translateX) }] },
       backdrop: { opacity: interpolate(ANCHORS, backdropOpacity) },
-      overlay: { opacity: interpolate(visibleRange, [...overlayOpacity]) },
+      overlay: {
+        opacity: interpolate([...overlayOpacity.inputRange], [...overlayOpacity.outputRange]),
+      },
     };
   }, [docked, isLeft, value, width]);
   return { ...styles, dockedShared };
