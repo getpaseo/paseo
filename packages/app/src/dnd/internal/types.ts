@@ -6,22 +6,43 @@ export interface MeasuredTargetRect {
   readonly depth: number;
 }
 
-export interface DropTargetRegistration {
+export interface DropTargetRegistrationInput<P extends DragPayload = DragPayload> {
+  readonly id: string;
+  readonly priority: number;
+  readonly disabled: boolean;
+  readonly accepts: (payload: DragPayload) => payload is P;
+  readonly getNode: () => unknown;
+  /** Explicit tree depth for native/GPUI views where DOM ancestor traversal is unavailable. */
+  readonly depth?: number;
+  /** Explicit enclosing scroll container ID for native/GPUI views where DOM `.contains()` is unavailable. */
+  readonly scrollContainerId?: string;
+  readonly onEnter?: (ctx: DropContext<P>) => void;
+  readonly onMove?: (ctx: DropContext<P>) => void;
+  readonly onLeave?: () => void;
+  readonly onDrop: (ctx: DropContext<P>) => void;
+}
+
+/**
+ * Type-erased internal dispatch record stored inside the registry.
+ *
+ * `accepts` is checked before invoking `dispatchEnter` / `dispatchMove` / `dispatchDrop`, so
+ * typed callbacks from `DropTargetRegistrationInput<P>` never require caller-side casts.
+ */
+export interface StoredDropTargetRegistration {
   readonly id: string;
   readonly priority: number;
   readonly disabled: boolean;
   readonly sequence: number;
   readonly token: symbol;
-  readonly accepts: (payload: DragPayload) => boolean;
-  readonly getNode: () => unknown;
+  readonly depth?: number;
   readonly scrollContainerId?: string;
-  readonly onEnter?: (ctx: DropContext) => void;
-  readonly onMove?: (ctx: DropContext) => void;
+  readonly getNode: () => unknown;
+  readonly accepts: (payload: DragPayload) => boolean;
+  readonly dispatchEnter: (ctx: DropContext) => void;
+  readonly dispatchMove: (ctx: DropContext) => void;
   readonly onLeave?: () => void;
-  readonly onDrop: (ctx: DropContext) => void;
+  readonly dispatchDrop: (ctx: DropContext) => void;
 }
-
-export type DropTargetRegistrationInput = Omit<DropTargetRegistration, "sequence" | "token">;
 
 export interface ScrollContainerMetrics {
   scrollOffset: number;
@@ -59,7 +80,7 @@ export interface SnapshottedDropTarget {
   readonly depth: number;
   scrollContainers: SnapshottedScrollContainer[];
   rect: WindowRect;
-  registration: DropTargetRegistration;
+  registration: StoredDropTargetRegistration;
 }
 
 export interface RegistrationHandle<TInput> {
@@ -72,15 +93,15 @@ export interface OverlayPositionSink {
   setPosition: (x: number, y: number) => void;
 }
 
-export interface DragActivationInput {
+export interface DragActivationInput<P extends DragPayload = DragPayload> {
   readonly sourceId: string;
-  readonly payload: DragPayload;
+  readonly payload: P;
   readonly startX: number;
   readonly startY: number;
   readonly axis?: DragAxis;
-  readonly renderPreview?: (payload: DragPayload) => ReactNode;
-  readonly onDragStart?: (payload: DragPayload) => void;
-  readonly onDragEnd?: (result: DragEndResult) => void;
+  readonly renderPreview?: (payload: P) => ReactNode;
+  readonly onDragStart?: (payload: P) => void;
+  readonly onDragEnd?: (result: DragEndResult<P>) => void;
   readonly cleanup?: () => void;
 }
 
@@ -101,11 +122,9 @@ export type DragSessionState =
       readonly startX: number;
       readonly startY: number;
       readonly hoveredTargetId: string | null;
-      readonly renderPreview?: (payload: DragPayload) => ReactNode;
     };
 
 export interface DragPreviewSnapshot {
   readonly dragId: number;
-  readonly payload: DragPayload;
-  readonly renderPreview: (payload: DragPayload) => ReactNode;
+  readonly render: () => ReactNode;
 }

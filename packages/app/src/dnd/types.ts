@@ -8,6 +8,7 @@ import type {
   ViewStyle,
 } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
+import type { WorkspaceFileSelection } from "@/attachments/types";
 
 /** Discriminated union of in-app drag payloads (extensible via module augmentation). */
 export interface DragPayloadMap {
@@ -15,7 +16,7 @@ export interface DragPayloadMap {
     serverId: string;
     workspaceId: string;
     path: string;
-    selection?: { startLine: number; endLine: number };
+    selection?: WorkspaceFileSelection;
   };
   "workspace-tab": { paneId: string; tabId: string };
   "sortable-item": { groupId: string; itemId: string; index: number };

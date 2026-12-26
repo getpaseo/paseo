@@ -37,7 +37,7 @@ export function createDragSession(options: DragSessionOptions = {}) {
   let pointer: DragPointer = { x: 0, y: 0, dx: 0, dy: 0 };
   let pendingCleanup: (() => void) | null = null;
   let activeCleanup: (() => void) | null = null;
-  let activeOnDragEnd: ((result: DragEndResult) => void) | null = null;
+  let activeDispatchDragEnd: ((dropped: boolean) => void) | null = null;
   let activeHovered: SnapshottedDropTarget | null = null;
   let previewSnapshot: DragPreviewSnapshot | null = null;
 
@@ -62,12 +62,12 @@ export function createDragSession(options: DragSessionOptions = {}) {
       previous?.registration.onLeave?.();
       if (hit) {
         const ctx = buildDropContext(hit, state.payload, pointer);
-        hit.registration.onEnter?.(ctx);
-        hit.registration.onMove?.(ctx);
+        hit.registration.dispatchEnter(ctx);
+        hit.registration.dispatchMove(ctx);
       }
       return;
     }
-    if (hit) hit.registration.onMove?.(buildDropContext(hit, state.payload, pointer));
+    if (hit) hit.registration.dispatchMove(buildDropContext(hit, state.payload, pointer));
   }
 
   const autoScroller = createAutoScroller({
@@ -85,24 +85,24 @@ export function createDragSession(options: DragSessionOptions = {}) {
   function resetActive() {
     const previousHovered = activeHovered;
     const cleanup = activeCleanup;
-    const onDragEnd = activeOnDragEnd;
+    const dispatchDragEnd = activeDispatchDragEnd;
     autoScroller.stop();
     registry.clearSnapshots();
     activeCleanup = null;
-    activeOnDragEnd = null;
+    activeDispatchDragEnd = null;
     activeHovered = null;
     previewSnapshot = null;
     state = IDLE_STATE;
     overlaySink?.setActive(false);
     emit();
     cleanup?.();
-    return { previousHovered, onDragEnd };
+    return { previousHovered, dispatchDragEnd };
   }
 
   return {
-    registerTarget(
-      input: DropTargetRegistrationInput,
-    ): RegistrationHandle<DropTargetRegistrationInput> {
+    registerTarget<P extends DragPayload>(
+      input: DropTargetRegistrationInput<P>,
+    ): RegistrationHandle<DropTargetRegistrationInput<P>> {
       const handle = registry.registerTarget(input);
       return {
         update(next) {
@@ -173,45 +173,46 @@ export function createDragSession(options: DragSessionOptions = {}) {
       releasePendingCleanup();
     },
 
-    activate(input: DragActivationInput): boolean {
+    activate<P extends DragPayload>(input: DragActivationInput<P>): boolean {
       if (state.status === "active") return false;
-      // Pending phase always ends on activation; release any pending-only listeners before
-      // installing active-drag resources.
       if (state.status === "pending") releasePendingCleanup();
 
       const dragId = nextDragId++;
+      const payload = input.payload;
+      const renderPreview = input.renderPreview;
+      const onDragEnd = input.onDragEnd;
+
       pointer = { x: input.startX, y: input.startY, dx: 0, dy: 0 };
       activeCleanup = input.cleanup ?? null;
-      activeOnDragEnd = input.onDragEnd ?? null;
-      activeHovered = null;
-      previewSnapshot = input.renderPreview
-        ? { dragId, payload: input.payload, renderPreview: input.renderPreview }
+      activeDispatchDragEnd = onDragEnd
+        ? (dropped: boolean) => onDragEnd({ payload, dropped } as DragEndResult<P>)
         : null;
+      activeHovered = null;
+      previewSnapshot = renderPreview ? { dragId, render: () => renderPreview(payload) } : null;
       state = {
         status: "active",
         dragId,
         sourceId: input.sourceId,
-        payload: input.payload,
+        payload,
         axis: input.axis ?? "both",
         startX: input.startX,
         startY: input.startY,
         hoveredTargetId: null,
-        renderPreview: input.renderPreview,
       };
 
-      void registry.snapshotForDrag({
-        dragId,
-        payload: input.payload,
-        onAsyncSnapshotReady(readyDragId) {
-          if (state.status !== "active" || state.dragId !== readyDragId) return;
+      const pendingSnapshot = registry.snapshotForDrag(dragId, payload);
+      if (pendingSnapshot) {
+        void pendingSnapshot.then(() => {
+          if (state.status !== "active" || state.dragId !== dragId) return;
           evaluateHitTest();
           autoScroller.updatePointer(pointer.x, pointer.y);
-        },
-      });
+          return;
+        });
+      }
       overlaySink?.setPosition(pointer.x, pointer.y);
       overlaySink?.setActive(true);
       emit();
-      input.onDragStart?.(input.payload);
+      input.onDragStart?.(payload);
       if (state.status === "active" && state.dragId === dragId) {
         evaluateHitTest();
         autoScroller.updatePointer(pointer.x, pointer.y);
@@ -232,15 +233,15 @@ export function createDragSession(options: DragSessionOptions = {}) {
       const activePayload: DragPayload = state.payload;
       const finalPointer: DragPointer = { ...pointer };
       const hit = hitTestTargets(registry.getSnapshottedTargets(), finalPointer, activePayload);
-      const { previousHovered, onDragEnd } = resetActive();
+      const { previousHovered, dispatchDragEnd } = resetActive();
       if (previousHovered && (!hit || hit.id !== previousHovered.id)) {
         previousHovered.registration.onLeave?.();
       }
       if (hit) {
-        hit.registration.onDrop(buildDropContext(hit, activePayload, finalPointer));
+        hit.registration.dispatchDrop(buildDropContext(hit, activePayload, finalPointer));
         hit.registration.onLeave?.();
       }
-      onDragEnd?.({ payload: activePayload, dropped: hit !== null });
+      dispatchDragEnd?.(hit !== null);
       return hit !== null;
     },
 
@@ -251,10 +252,9 @@ export function createDragSession(options: DragSessionOptions = {}) {
         releasePendingCleanup();
         return;
       }
-      const activePayload: DragPayload = state.payload;
-      const { previousHovered, onDragEnd } = resetActive();
+      const { previousHovered, dispatchDragEnd } = resetActive();
       previousHovered?.registration.onLeave?.();
-      onDragEnd?.({ payload: activePayload, dropped: false });
+      dispatchDragEnd?.(false);
     },
 
     cancelSource(sourceId: string): void {
