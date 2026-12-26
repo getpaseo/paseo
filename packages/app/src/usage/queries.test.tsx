@@ -45,6 +45,16 @@ describe("useUsageHostReports", () => {
     expect(result.current.settled).toBe(true);
   });
 
+  it("is settled while no host reports usage", async () => {
+    const { host, connection } = await connectUsageHost("usage-none");
+
+    const { result } = connection.render(() => useUsageHostReports({ serverId: null }));
+
+    expect(result.current.settled).toBe(true);
+    expect(result.current.reports).toEqual([]);
+    expect(host.reads).toBe(0);
+  });
+
   it("is settled for a host that is away and has no reports, without asking it", async () => {
     const { host, connection } = await connectUsageHost("usage-away");
     await connection.disconnect();
