@@ -184,14 +184,16 @@ describe("probeExecutable", () => {
     "checks the executable on disk when the version probe runs out of descriptors",
     () => {
       // Limit only the child so the test cannot exhaust the runner's descriptors.
+      const descriptorLimit = "128";
       execFileSync("/bin/sh", [
         "-c",
-        'ulimit -n 128 && exec "$@"',
+        `ulimit -n ${descriptorLimit} && exec "$@"`,
         "probe",
         process.execPath,
         "--import",
         "tsx",
         path.join(import.meta.dirname, "test-utils/probe-emfile.ts"),
+        descriptorLimit,
       ]);
     },
   );
