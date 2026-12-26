@@ -169,6 +169,89 @@ describe("normalizePersistedState", () => {
     expect(normalizePersistedState("nope")).toEqual({ drafts: {} });
     expect(normalizePersistedState({ drafts: [] })).toEqual({ drafts: {} });
   });
+
+  it("matches SerializedReviewDraftStateSchema across valid, unknown-key, datetime, and edge-case inputs", () => {
+    const zodNormalize = (input: unknown): ReviewDraftStoreState => {
+      const result = SerializedReviewDraftStateSchema.safeParse(input);
+      return { drafts: result.success ? result.data.drafts : {} };
+    };
+
+    const validTimestamps = [
+      "2026-04-21T00:00Z",
+      "2026-04-21T23:59:59Z",
+      "2026-04-21T00:00:00.1Z",
+      "2026-04-21T00:00:00.123456789Z",
+      "2026-04-21T12:34:56+08:00",
+      "2026-04-21T12:34:56.789-05:30",
+      "2024-02-29T00:00:00Z",
+      "2000-02-29T00:00:00+00:00",
+    ];
+    const invalidTimestamps = [
+      "",
+      "2026-04-21",
+      "2026-04-21T00:00:00",
+      "2026-04-21T00:00:00z",
+      "2026-04-21 00:00:00Z",
+      "2026-02-29T00:00:00Z",
+      "1900-02-29T00:00:00Z",
+      "2026-04-31T00:00:00Z",
+      "2026-13-01T00:00:00Z",
+      "2026-00-10T00:00:00Z",
+      "2026-04-00T00:00:00Z",
+      "2026-04-21T24:00:00Z",
+      "2026-04-21T00:60:00Z",
+      "2026-04-21T00:00:60Z",
+      "2026-04-21T00:00:00.Z",
+      "2026-04-21T00:00.123Z",
+      "2026-04-21T00:00:00+24:00",
+      "2026-04-21T00:00:00+08:60",
+      "2026-04-21T00:00:00+0800",
+      "2026-04-21T00:00:00Z ",
+    ];
+
+    const nullProtoDrafts = Object.create(null) as Record<string, ReviewDraftComment[]>;
+    nullProtoDrafts["review:null-proto"] = [makeComment()];
+
+    const withProtoKey = JSON.parse(
+      `{"drafts":{"__proto__":[123],"review:k":[${JSON.stringify(makeComment())}]}}`,
+    );
+
+    const cases: unknown[] = [
+      ...validTimestamps.map((ts) => ({
+        drafts: { "review:k": [makeComment({ createdAt: ts, updatedAt: ts })] },
+      })),
+      ...invalidTimestamps.map((ts) => ({
+        drafts: { "review:k": [makeComment({ createdAt: ts })] },
+      })),
+      // Unknown keys rejected by strictObject at both top level and comment level
+      { drafts: {}, extra: 1 },
+      { drafts: {}, extra: undefined },
+      { drafts: { "review:k": [{ ...makeComment(), extra: true }] } },
+      { drafts: { "review:k": [{ ...makeComment(), extra: undefined }] } },
+      // activeModesByScope validation
+      { drafts: { "review:k": [makeComment()] }, activeModesByScope: undefined },
+      { drafts: { "review:k": [makeComment()] }, activeModesByScope: { s: "base" } },
+      { drafts: { "review:k": [makeComment()] }, activeModesByScope: { s: "uncommitted" } },
+      { drafts: { "review:k": [makeComment()] }, activeModesByScope: { s: "all" } },
+      { drafts: { "review:k": [makeComment()] }, activeModesByScope: [] },
+      // lineNumber and side edge cases
+      { drafts: { "review:k": [makeComment({ side: "old" })] } },
+      { drafts: { "review:k": [makeComment({ side: "both" as ReviewDraftComment["side"] })] } },
+      { drafts: { "review:k": [makeComment({ lineNumber: 0 })] } },
+      { drafts: { "review:k": [makeComment({ lineNumber: -5 })] } },
+      { drafts: { "review:k": [makeComment({ lineNumber: 1.5 })] } },
+      { drafts: { "review:k": [makeComment({ lineNumber: Number.MAX_SAFE_INTEGER })] } },
+      { drafts: { "review:k": [makeComment({ lineNumber: Number.MAX_SAFE_INTEGER + 1 })] } },
+      { drafts: { "review:k": [makeComment({ lineNumber: Number.NaN })] } },
+      // Null-prototype and __proto__ keys
+      { drafts: nullProtoDrafts },
+      withProtoKey,
+    ];
+
+    for (const input of cases) {
+      expect(normalizePersistedState(input)).toEqual(zodNormalize(input));
+    }
+  });
 });
 
 describe("serializeReviewDraftState", () => {
