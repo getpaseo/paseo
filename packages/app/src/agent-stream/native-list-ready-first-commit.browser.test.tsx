@@ -41,7 +41,61 @@ const originalMeasure = UIManager.measure;
 const originalOS = Platform.OS;
 const originalResizeObserver = globalThis.ResizeObserver;
 
+const observerGate = {
+  suppressed: false,
+  deliveredCount: 0,
+  observedTargets: new Set<Element>(),
+  pending: [] as Array<() => void>,
+  suppress() {
+    this.suppressed = true;
+    this.deliveredCount = 0;
+    this.observedTargets.clear();
+    this.pending.length = 0;
+  },
+  release() {
+    this.suppressed = false;
+    for (const flush of this.pending.splice(0)) {
+      flush();
+    }
+  },
+};
+
+class GatedResizeObserver implements ResizeObserver {
+  private readonly inner: ResizeObserver;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.inner = new originalResizeObserver((entries, observer) => {
+      if (observerGate.suppressed) {
+        observerGate.pending.push(() => {
+          observerGate.deliveredCount += 1;
+          callback(entries, observer);
+        });
+        return;
+      }
+      observerGate.deliveredCount += 1;
+      callback(entries, observer);
+    });
+  }
+
+  observe(target: Element, options?: ResizeObserverOptions): void {
+    observerGate.observedTargets.add(target);
+    this.inner.observe(target, options);
+  }
+
+  unobserve(target: Element): void {
+    observerGate.observedTargets.delete(target);
+    this.inner.unobserve(target);
+  }
+
+  disconnect(): void {
+    this.inner.disconnect();
+  }
+}
+
 beforeAll(async () => {
+  // Install the gated ResizeObserver before any react-native-web View renders so
+  // `useElementLayout`'s module-scoped singleton observer consults `observerGate`.
+  globalThis.ResizeObserver = GatedResizeObserver;
   // Match React Native Fabric's synchronous `measure()` and C++ `RuntimeScheduler`.
   (globalThis as { nativeFabricUIManager?: unknown }).nativeFabricUIManager = {};
   const schedulerMod = (await import("scheduler" as string)) as Record<string, unknown>;
@@ -78,6 +132,7 @@ afterAll(() => {
   }
   UIManager.measure = originalMeasure;
   (Platform as { OS: string }).OS = originalOS;
+  globalThis.ResizeObserver = originalResizeObserver;
 });
 
 let root: Root;
@@ -93,7 +148,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  globalThis.ResizeObserver = originalResizeObserver;
+  observerGate.release();
   vi.restoreAllMocks();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   act(() => root.unmount());
@@ -155,57 +210,6 @@ function LifecycleProbe({ onCommit, onEffects }: { onCommit: () => void; onEffec
     onEffects();
   }, [onEffects]);
   return null;
-}
-
-function suppressResizeObserver() {
-  let released = false;
-  let deliveredCount = 0;
-  const pending: Array<() => void> = [];
-
-  class SuppressedResizeObserver implements ResizeObserver {
-    private readonly inner: ResizeObserver;
-
-    constructor(callback: ResizeObserverCallback) {
-      this.inner = new originalResizeObserver((entries, observer) => {
-        if (released) {
-          deliveredCount += 1;
-          callback(entries, observer);
-          return;
-        }
-        pending.push(() => {
-          deliveredCount += 1;
-          callback(entries, observer);
-        });
-      });
-    }
-
-    observe(target: Element, options?: ResizeObserverOptions): void {
-      this.inner.observe(target, options);
-    }
-
-    unobserve(target: Element): void {
-      this.inner.unobserve(target);
-    }
-
-    disconnect(): void {
-      this.inner.disconnect();
-    }
-  }
-
-  globalThis.ResizeObserver = SuppressedResizeObserver;
-
-  return {
-    get deliveredCount() {
-      return deliveredCount;
-    },
-    release() {
-      released = true;
-      for (const flush of pending.splice(0)) {
-        flush();
-      }
-      globalThis.ResizeObserver = originalResizeObserver;
-    },
-  };
 }
 
 interface MountListOptions {
@@ -424,10 +428,10 @@ describe("Fabric list_ready at first commit", () => {
   });
 
   it("settles a revisit with exact cached heights ahead of passive effects while ResizeObserver delivery is suppressed", async () => {
-    // Suppress ResizeObserver so react-native-web's native onLayout / onContentSizeChange cannot
-    // deliver before we release it. Readiness must come solely from EndPinnedScrollView's
-    // post-commit committed-size read.
-    const observerGate = suppressResizeObserver();
+    // Suppress the cached ResizeObserver singleton used by react-native-web's `useElementLayout`
+    // so native onLayout / onContentSizeChange cannot deliver before release. Readiness must come
+    // solely from EndPinnedScrollView's post-commit committed-size read.
+    observerGate.suppress();
     let observerDeliveriesAtReady = -1;
     const rows = makeRows(8, 90, 90);
 
@@ -441,6 +445,11 @@ describe("Fabric list_ready at first commit", () => {
 
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
+
+    const scroller = host.querySelector<HTMLElement>('[data-testid="fabric-list"]');
+    const contentNode = scroller?.firstElementChild as Element | null;
+    expect(contentNode).not.toBeNull();
+    expect(observerGate.observedTargets.has(contentNode!)).toBe(true);
     expect(order).toEqual(["commit", "task end", "list ready", "effects"]);
     expect(observerDeliveriesAtReady).toBe(0);
     expect(observerGate.deliveredCount).toBe(0);
