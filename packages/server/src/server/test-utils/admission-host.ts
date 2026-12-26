@@ -380,6 +380,11 @@ function pluginOptions({ daemonVersion, directories }: HostPlugins) {
   return { daemonVersion, pluginsEnabled: true, plugins: Object.fromEntries(entries) };
 }
 
+/** Each route gets its own: what one route's case does with it must not reach the next. */
+async function perRoute<T>(create: () => Promise<T>): Promise<Record<Route, T>> {
+  return { socket: await create(), direct: await create(), relay: await create() };
+}
+
 async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<SeededHome> {
   const operator = await host.operator();
   const permissions = [...ACCESS_PERMISSION_PRESETS.collaborator];
@@ -404,22 +409,16 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
   const owner = await signInByInvitation({ existingAccount: "owner" });
   const teammate = await signInByInvitation({ newAccount: "Teammate" });
 
-  async function revokedDevices(): Promise<Record<Route, DeviceKey>> {
-    const revoked = async () => {
-      const device = await signInByInvitation({ existingAccount: teammate.accountId });
-      await operator.revokeAccessCredential(device.credentialId);
-      return device.key;
-    };
-    return { socket: await revoked(), direct: await revoked(), relay: await revoked() };
+  async function revokedDevice(): Promise<DeviceKey> {
+    const device = await signInByInvitation({ existingAccount: teammate.accountId });
+    await operator.revokeAccessCredential(device.credentialId);
+    return device.key;
   }
 
-  async function revokedAccountDevices(): Promise<Record<Route, DeviceKey>> {
-    const revoked = async () => {
-      const device = await signInByInvitation({ newAccount: "Former teammate" });
-      await operator.revokeAccessAccount(device.accountId);
-      return device.key;
-    };
-    return { socket: await revoked(), direct: await revoked(), relay: await revoked() };
+  async function revokedAccountDevice(): Promise<DeviceKey> {
+    const device = await signInByInvitation({ newAccount: "Former teammate" });
+    await operator.revokeAccessAccount(device.accountId);
+    return device.key;
   }
 
   async function unusedInvitation(): Promise<string> {
@@ -431,19 +430,14 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
     return created.token;
   }
 
-  const revoked = await revokedDevices();
-  const revokedForPasswordSignIn = await revokedDevices();
-  const revokedForKeptPassword = await revokedDevices();
-  const revokedForInvitation = await revokedDevices();
-  const revokedAccount = await revokedAccountDevices();
-  const unusedInvitations = async () => ({
-    socket: await unusedInvitation(),
-    direct: await unusedInvitation(),
-    relay: await unusedInvitation(),
-  });
-  const invitations = await unusedInvitations();
-  const invitationsBesideWrongPassword = await unusedInvitations();
-  const invitationsForRemovedSignIn = await unusedInvitations();
+  const revoked = await perRoute(revokedDevice);
+  const revokedForPasswordSignIn = await perRoute(revokedDevice);
+  const revokedForKeptPassword = await perRoute(revokedDevice);
+  const revokedForInvitation = await perRoute(revokedDevice);
+  const revokedAccount = await perRoute(revokedAccountDevice);
+  const invitations = await perRoute(unusedInvitation);
+  const invitationsBesideWrongPassword = await perRoute(unusedInvitation);
+  const invitationsForRemovedSignIn = await perRoute(unusedInvitation);
 
   if (stored !== "off") {
     await operator.setAccessPolicy(STORED_ACCESS_PATCH[stored]);

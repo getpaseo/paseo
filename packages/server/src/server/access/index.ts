@@ -83,6 +83,12 @@ export interface AccessAdmission {
   provenDevice?: ProvenDeviceIdentity;
 }
 
+/** An admission a saved sign-in gives: it always names the account and the sign-in. */
+interface SignInAdmission extends AccessAdmission {
+  accountId: string;
+  credentialId: string;
+}
+
 export type AccessHttpAdmissionResult =
   | { ok: true; accountId: "owner" }
   | { ok: false; status: 401 | 429; throttled: boolean };
@@ -502,7 +508,7 @@ export class AccessService {
   private buildDeviceAdmission(
     signIn: Pick<ResolvedDeviceCredential, "account" | "credential">,
     provenDevice: ProvenDeviceIdentity,
-  ): AccessAdmission {
+  ): SignInAdmission {
     return {
       principalId: signIn.account.id,
       accountId: signIn.account.id,
@@ -716,7 +722,7 @@ export class AccessService {
    * The saved sign-in a device key holds. A removed one, signed out or gone with its account, is
    * none: the device gets the answer a device without one gets.
    */
-  private findSignIn(provenDevice: ProvenDeviceIdentity): AccessAdmission | null {
+  private findSignIn(provenDevice: ProvenDeviceIdentity): SignInAdmission | null {
     const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
     if (!signIn || signIn.account.revokedAt !== null || signIn.credential.revokedAt !== null) {
       return null;
@@ -925,7 +931,7 @@ export class AccessService {
       return { kind: "locked_out" };
     }
     const signIn = this.findSignIn(provenDevice);
-    if (signIn?.credentialId) {
+    if (signIn) {
       // A key that has since joined another account is not this caller's way back in.
       if (signIn.accountId !== caller.accountId) return { kind: "locked_out" };
       return { kind: "signed_in", credentialId: signIn.credentialId, stored: false };
