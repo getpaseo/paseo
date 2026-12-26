@@ -54,11 +54,10 @@ afterEach(() => {
   currentTunnelProviders = defaultTunnelProviders;
 });
 
-function recordingModel(overrides: Partial<McpServerClient> = {}): {
-  model: McpServerModel;
-  calls: unknown[];
-} {
-  const calls: unknown[] = [];
+function fakeMcpClient(
+  overrides: Partial<McpServerClient> = {},
+  calls: unknown[] = [],
+): McpServerClient {
   const observation = () => ({
     subscribe: () => () => {},
     release: async () => {},
@@ -66,7 +65,7 @@ function recordingModel(overrides: Partial<McpServerClient> = {}): {
   if (overrides.listTunnelProviders) {
     currentTunnelProviders = overrides.listTunnelProviders;
   }
-  const client: McpServerClient = {
+  return {
     getLastServerInfoMessage: () => ({ features: { mcpServer: true, mcpServerOAuth: true } }),
     observeMcpServerStatus: observation,
     observeMcpServerAccess: observation,
@@ -92,6 +91,14 @@ function recordingModel(overrides: Partial<McpServerClient> = {}): {
     },
     ...overrides,
   };
+}
+
+function recordingModel(overrides: Partial<McpServerClient> = {}): {
+  model: McpServerModel;
+  calls: unknown[];
+} {
+  const calls: unknown[] = [];
+  const client = fakeMcpClient(overrides, calls);
   const model = createMcpServerModel({ getClient: () => client, subscribe: () => () => {} });
   model.subscribe(() => {});
   return { model, calls };
@@ -498,8 +505,7 @@ describe("server settings", () => {
         return () => listeners.delete(listener);
       },
     });
-    const fakeClient: McpServerClient = {
-      getLastServerInfoMessage: () => ({ features: { mcpServer: true, mcpServerOAuth: true } }),
+    const fakeClient = fakeMcpClient({
       observeMcpServerStatus: () => ({
         subscribe: (observer) => {
           observer.snapshot({ status: fakeStatus({ enabled: true }) });
@@ -514,18 +520,7 @@ describe("server settings", () => {
         },
         release: async () => {},
       }),
-      configureMcpServer: async () => fakeStatus(),
-      listTunnelProviders: async () => ({ providers: [] }),
-      createMcpServerToken: async () => {
-        throw new Error("not used");
-      },
-      revokeMcpServerCredential: async () => true,
-      decideMcpServerApproval: async () => {},
-      createMcpServerApprovalCode: async () => ({
-        code: "ABCDE-FGHJK",
-        expiresAt: "2026-01-01T00:10:00.000Z",
-      }),
-    };
+    });
     emitHost(fakeClient);
     mount(<McpServerSettings serverId="srv-1" model={model} />);
     expect(byTestId("mcp-server-status").textContent).toContain("Listening");

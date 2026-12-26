@@ -26,6 +26,7 @@ import {
 } from "./listing";
 import {
   pluginExceptions,
+  readyOutdatedCopies,
   type HostCopy,
   type PluginAcrossHosts,
   type PluginHost,
@@ -140,10 +141,7 @@ function UpdateRow(props: EntryRowProps) {
   const { progress, updateError } = usePluginActivity(gallery, { pluginId: entry.id }, entry);
   const meta = useUpdateMeta(gallery, entry.outdated);
   const { commands } = gallery;
-  const readyOutdated = useMemo(
-    () => entry.outdated.filter((copy) => copy.host.state === "ready"),
-    [entry.outdated],
-  );
+  const readyOutdated = useMemo(() => readyOutdatedCopies(entry), [entry]);
   const update = useCallback(() => commands.update(readyOutdated), [commands, readyOutdated]);
   const label = updateError
     ? t("settings.plugins.gallery.actions.retry")
@@ -337,10 +335,7 @@ export function InstalledTab({
   const normalizedQuery = query.trim().toLowerCase();
   const rows = plugins.map((entry) => ({ entry, ...listingOf(entry, directory) }));
   const updates = rows.filter(({ entry }) => entry.outdated.length > 0);
-  const readyOutdated = useMemo(
-    () => plugins.flatMap((entry) => entry.outdated.filter((copy) => copy.host.state === "ready")),
-    [plugins],
-  );
+  const readyOutdated = useMemo(() => plugins.flatMap(readyOutdatedCopies), [plugins]);
   const shown = rows.filter(({ entry, listing }) =>
     matchesInstalledQuery(entry.plugin, listing, i18n.language, normalizedQuery),
   );

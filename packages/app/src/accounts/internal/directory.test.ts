@@ -103,7 +103,7 @@ describe("createAccountDirectories", () => {
     expect(host.streams).toHaveLength(1);
 
     host.streams[0].send([account("a", "Alex")]);
-    expect(directories.read(connection)?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
+    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
       "Alex",
     ]);
     expect(devicesChanged).toEqual(["d"]);
@@ -117,7 +117,7 @@ describe("createAccountDirectories", () => {
 
     stopChat();
     expect(host.streams[0].released).toBe(true);
-    expect(directories.read(connection)?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
+    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
       "Alexandra",
     ]);
   });
@@ -166,26 +166,22 @@ describe("createAccountDirectories", () => {
 
     const stopFirst = directories.subscribe(first, () => {});
     host.streams[0].send([account("a", "Alex")]);
-    expect(directories.read(first)?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["a"]);
+    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["a"]);
 
     directories.subscribe(reconnected, () => {});
     // New stream opens on reconnect, previous stream is released, cached snapshot stays visible.
     expect(host.streams).toHaveLength(2);
     expect(host.streams[0].released).toBe(true);
-    expect(directories.read(reconnected)?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
-      "a",
-    ]);
+    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["a"]);
 
     directories.subscribe(other, () => {});
     expect(host.streams).toHaveLength(3);
-    expect(directories.read(other)).toBeNull();
+    expect(directories.read("other")).toBeNull();
 
     host.streams[1].send([account("b", "Bea")]);
-    expect(directories.read(reconnected)?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
-      "b",
-    ]);
-    expect(directories.read(reconnected)?.epoch).toBe(2);
-    expect(directories.read(other)).toBeNull();
+    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual(["b"]);
+    expect(directories.read("host")?.epoch).toBe(2);
+    expect(directories.read("other")).toBeNull();
     stopFirst();
   });
 
@@ -219,7 +215,7 @@ describe("createAccountDirectories", () => {
     directories.follow(reconnected, (snapshot) => inviteFormSaw.push(idsOf(snapshot)));
 
     expect(names()).toEqual(["Mo", "Alex"]);
-    expect(directories.read(reconnected)?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
+    expect(directories.read("host")?.snapshot?.accounts.map((entry) => entry.id)).toEqual([
       "owner",
       "alex",
     ]);
@@ -240,7 +236,7 @@ describe("createAccountDirectories", () => {
 
     host.streams[0].fail(new Error("lost"));
 
-    expect(directories.read(connection)).toMatchObject({
+    expect(directories.read("host")).toMatchObject({
       snapshot: { accounts: [account("owner", "Mo"), account("alex", "Alex")] },
       error: "lost",
     });

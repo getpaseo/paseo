@@ -115,7 +115,7 @@ export function openAuthentication(
   let closed = false;
   let generation = 0;
   let attemptRevision = 0;
-  let activeClient = ports.client;
+  let activeClient: AuthenticationPorts["client"] = null;
   const listeners = new Set<() => void>();
   const cleanups: Array<() => void> = [];
   let releaseSources = () => {};
@@ -259,23 +259,20 @@ export function openAuthentication(
     releaseConnection = () => {};
     releaseAttempt();
     releaseAttempt = () => {};
+    generation++;
     activeClient = nextClient;
     if (!nextClient) {
       publish({ online: false, pending: null });
       return;
     }
+    publish({ pending: null });
     observeSources(nextClient);
     releaseConnection = nextClient.subscribeConnectionStatus(({ status }) =>
       publish({ online: status === "connected" }),
     );
     if (state.attemptId) observeAttempt(state.attemptId);
   };
-  if (activeClient) {
-    observeSources(activeClient);
-    releaseConnection = activeClient.subscribeConnectionStatus(({ status }) =>
-      publish({ online: status === "connected" }),
-    );
-  }
+  attachClient(ports.client);
   void ports.attempts
     .read()
     .then((receipt) => {

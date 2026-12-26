@@ -691,3 +691,22 @@ test("attachClient keeps loaded source and attempt across transient null client 
   expect(second.observed).toEqual(["attempt"]);
   model.close();
 });
+
+test("a direct client swap clears pending so dismissing a confirmation never freezes controls", async () => {
+  const first = harness();
+  const confirm = deferred<boolean>();
+  first.ports.confirmMutation = () => confirm.promise;
+  const model = await started(first);
+  const disconnecting = model.disconnect();
+  expect(model.getState().pending).toBe("Disconnect");
+
+  const second = harness();
+  model.attachClient(second.ports.client);
+  expect(model.getState().pending).toBeNull();
+
+  confirm.resolve(false);
+  await disconnecting;
+  expect(model.getState().pending).toBeNull();
+  expect(model.getState().online).toBe(true);
+  model.close();
+});

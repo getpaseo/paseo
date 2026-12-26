@@ -74,20 +74,21 @@ export interface DirectoryConnection extends DirectoryKey {
 
 export interface AccountDirectories {
   /**
-   * Watches one connection's directory. Every watcher of the same connection shares one stream,
-   * which opens with the first and closes with the last.
+   * Watches a host's directory. Every watcher of the same host shares one stream, which opens
+   * with the first and closes with the last. A new epoch or client refreshes the stream while
+   * keeping the previous snapshot in place.
    */
   subscribe(connection: DirectoryConnection, onChange: () => void): () => void;
   /**
-   * Watches like `subscribe` and hands over every snapshot as it arrives, starting with the one
-   * already read. For a reader that compares one snapshot with the next and must not miss any.
+   * Watches like `subscribe` and hands over every distinct snapshot as it arrives, starting with
+   * the cached one. Failed refreshes never re-emit a stale snapshot.
    */
   follow(
     connection: DirectoryConnection,
     listener: (snapshot: AccessAccountsSnapshot) => void,
   ): () => void;
-  /** What has arrived for this connection, null until it does and once nobody watches it. */
-  read(key: DirectoryKey): Directory | null;
+  /** The latest directory received for this host, retained across disconnects and unmounts. */
+  read(serverId: string): Directory | null;
 }
 
 interface Entry {
@@ -148,12 +149,12 @@ export function createAccountDirectories(): AccountDirectories {
     };
   };
 
-  const read: AccountDirectories["read"] = (key) => entries.get(key.serverId)?.directory ?? null;
+  const read: AccountDirectories["read"] = (serverId) => entries.get(serverId)?.directory ?? null;
 
   const follow: AccountDirectories["follow"] = (connection, listener) => {
     let delivered: AccessAccountsSnapshot | null = null;
     const deliver = () => {
-      const snapshot = read(connection)?.snapshot;
+      const snapshot = read(connection.serverId)?.snapshot;
       if (snapshot && snapshot !== delivered) {
         delivered = snapshot;
         listener(snapshot);
@@ -181,8 +182,9 @@ function useDirectoryConnection(serverId: string): DirectoryConnection | null {
 }
 
 /**
- * The accounts directory of a host, shared by every reader on this connection: Devices and every
- * chat read one stream. With `enabled` false (a host without accounts) nothing is opened.
+ * The accounts directory of a host, shared by every reader on this host: Devices and every chat
+ * read one stream. With `enabled` false (offline or unsupported host) no stream opens, while any
+ * cached snapshot for the host remains readable.
  */
 export function useAccountDirectory(serverId: string, enabled: boolean): Directory | null {
   const connection = useDirectoryConnection(serverId);
@@ -190,10 +192,7 @@ export function useAccountDirectory(serverId: string, enabled: boolean): Directo
     if (!enabled || !connection) return () => () => {};
     return (onChange: () => void) => directories.subscribe(connection, onChange);
   }, [connection, enabled]);
-  const read = useMemo(
-    () => (enabled && connection ? () => directories.read(connection) : () => null),
-    [connection, enabled],
-  );
+  const read = useMemo(() => () => directories.read(serverId), [serverId]);
   return useSyncExternalStore(subscribe, read, read);
 }
 

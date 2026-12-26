@@ -371,20 +371,19 @@ function ProjectSettingsBody({
         trailing={editButton}
       />
 
-      {client ? (
-        <ProjectEditSheet
-          // A new instance per open seeds the form from the project as it stands now.
-          key={`${selectedHost.serverId}:${selectedHost.projectId}:${editSessionId}`}
-          visible={isEditSheetOpen}
-          onClose={closeEditSheet}
-          serverId={selectedHost.serverId}
-          projectId={selectedHost.projectId}
-          projectViewKey={project.viewKey}
-          client={client}
-          supportsCustomIcon={supportsCustomIcon}
-          snapshot={editSnapshot}
-        />
-      ) : null}
+      <ProjectEditSheet
+        // A new instance per open seeds the form from the project as it stands now.
+        key={`${selectedHost.serverId}:${selectedHost.projectId}:${editSessionId}`}
+        visible={isEditSheetOpen}
+        onClose={closeEditSheet}
+        serverId={selectedHost.serverId}
+        projectId={selectedHost.projectId}
+        projectViewKey={project.viewKey}
+        client={client}
+        isOffline={isOffline}
+        supportsCustomIcon={supportsCustomIcon}
+        snapshot={editSnapshot}
+      />
 
       {isOffline && loadedConfig ? (
         <View style={styles.calloutWrap}>

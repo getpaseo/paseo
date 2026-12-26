@@ -118,12 +118,16 @@ function Account({
 function accountViewFlags(state: AuthenticationState) {
   const envOverride = isEnvOverrideStatus(state.source?.status);
   const activeAttempt = isActiveAttempt(state.attempt);
+  const notice =
+    state.notice && !(envOverride && state.notice.kind !== "error") ? state.notice : null;
+  const attempt = state.attempt && (!envOverride || activeAttempt) ? state.attempt : null;
+  const controlsSource = !activeAttempt ? state.source : null;
   return {
     disabled: !state.online || !!state.pending || state.recovering,
     showOfflinePlaceholder: !state.online && !state.sourcesLoaded && !state.attempt,
-    showNotice: Boolean(state.notice && !(envOverride && state.notice.kind !== "error")),
-    showAttempt: Boolean(state.attempt && (!envOverride || activeAttempt)),
-    showControls: !activeAttempt && Boolean(state.source),
+    notice,
+    attempt,
+    controlsSource,
   };
 }
 
@@ -137,7 +141,7 @@ function AccountView({
   const state = useSyncExternalStore(model.subscribe, model.getState);
   const compact = useIsCompactFormFactor();
   const size = compact ? "md" : "sm";
-  const { disabled, showOfflinePlaceholder, showNotice, showAttempt, showControls } =
+  const { disabled, showOfflinePlaceholder, notice, attempt, controlsSource } =
     accountViewFlags(state);
   if (showOfflinePlaceholder) {
     return <Alert description="Host offline. Reconnect to manage this account." />;
@@ -146,28 +150,26 @@ function AccountView({
     <SettingsSection title={state.source?.label ?? "Provider account"}>
       <View style={styles.content}>
         <AccountStatus state={state} providerReady={entry.status === "ready"} />
-        {showNotice ? (
-          <Alert variant={state.notice!.kind} description={state.notice!.message} />
-        ) : null}
+        {notice ? <Alert variant={notice.kind} description={notice.message} /> : null}
         {state.pending ? (
           <Text style={styles.muted} accessibilityLiveRegion="polite">
             {state.pending}...
           </Text>
         ) : null}
         {state.recovering ? <Text style={styles.muted}>Restoring sign-in...</Text> : null}
-        {showAttempt ? (
+        {attempt ? (
           <AttemptView
             model={model}
             state={state}
-            attempt={state.attempt!}
+            attempt={attempt}
             size={size}
             disabled={disabled}
           />
         ) : null}
-        {showControls ? (
+        {controlsSource ? (
           <SourceControls
             model={model}
-            source={state.source!}
+            source={controlsSource}
             state={state}
             size={size}
             disabled={disabled}

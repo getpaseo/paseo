@@ -978,7 +978,8 @@ test("no-connection-gated-render allows cached-data checks, non-component callba
     "  if (!isOnline && data.length === 0) return <span>Offline</span>;\n" +
     "  if (!webview.isConnected) return null;\n" +
     "  const onPress = () => {\n" +
-    "    if (!isConnected) return;\n" +
+    "    if (!isConnected) return null;\n" +
+    "    return <span />;\n" +
     "  };\n" +
     "  return <button disabled={!isConnected} onClick={onPress}>{data}</button>;\n" +
     "}\n";

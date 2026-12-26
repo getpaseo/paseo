@@ -175,6 +175,11 @@ export function cachedPluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAc
   return collectPluginsAcrossHosts(displayableHosts(hosts));
 }
 
+/** Copies whose update can be applied right now because their host is ready. */
+export function readyOutdatedCopies(entry: PluginAcrossHosts): HostCopy[] {
+  return entry.outdated.filter((copy) => copy.host.state === "ready");
+}
+
 function collectPluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHosts[] {
   const copiesById = new Map<string, HostCopy[]>();
   for (const host of hosts) {
