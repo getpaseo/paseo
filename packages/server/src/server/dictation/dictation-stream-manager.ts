@@ -718,8 +718,10 @@ export class DictationStreamManager {
     };
   }
 
+  // Audio can still be waiting for the model, or for missing chunks, when Stop is pressed. It is
+  // split like live audio, or a long recording becomes one segment that reports nothing for minutes.
   private maybeAutoCommitDictationSegment(state: DictationStreamState): void {
-    if (state.finishRequested) {
+    if (state.finishSealed) {
       return;
     }
     if (state.autoCommitBytes <= 0 || state.bytesSinceCommit < state.autoCommitBytes) {

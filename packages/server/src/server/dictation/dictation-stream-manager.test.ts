@@ -1001,6 +1001,43 @@ describe("DictationStreamManager (non-blocking start)", () => {
     });
   });
 
+  it("still splits a recording that was finished while stt.connect() was pending", async () => {
+    const session = new GatedRealtimeSession();
+    const emitted: DictationStreamOutboundMessage[] = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      finalTimeoutMs: 1000,
+      autoCommitSeconds: 1,
+    });
+
+    // Three seconds and a half of audio, all of it received before the model is loaded.
+    await manager.handleStart("d-long", "audio/pcm;rate=24000;bits=16");
+    for (let seq = 0; seq < 7; seq += 1) {
+      await manager.handleChunk({
+        dictationId: "d-long",
+        seq,
+        audioBase64: buildPcmBase64(5000, 12000),
+        format: "audio/pcm;rate=24000;bits=16",
+      });
+    }
+    const finish = manager.handleFinish("d-long", 6);
+    await session.resolveAndFlush();
+    await finish;
+
+    expect(session.commitCalls).toBe(4);
+    const accepted = emitted.find((msg) => msg.type === "dictation_stream_finish_accepted");
+    expect(accepted?.payload).toEqual({ dictationId: "d-long", timeoutMs: 1000 + 4 * 15_000 });
+
+    for (let index = 0; index < 4; index += 1) {
+      session.emitCommitted(`seg-${index}`);
+      session.emitTranscript(`seg-${index}`, `part${index}`, true);
+    }
+    await vi.waitFor(() => expect(finalsFrom(emitted)).toEqual(["part0 part1 part2 part3"]));
+  });
+
   it("unblocks pending handleFinish immediately on cancel without hanging or emitting late errors", async () => {
     const session = new GatedRealtimeSession();
     const emitted: DictationStreamOutboundMessage[] = [];
