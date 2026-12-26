@@ -77,8 +77,7 @@ export function createProjectActions(input: {
       // COMPAT(projectAdd): added in v0.1.97, drop the gate when floor >= v0.1.97.
       requireHostFeature(client, "projectAdd", "Update the host to add projects.");
       const { requestId, timeout } = toRequestOptions(options);
-      const { project, error } = await client.addProject(cwd, requestId, timeout);
-      if (!project) throw new Error(error ?? "The host did not add the project");
+      const { project } = await client.addProject(cwd, requestId, timeout);
       return project;
     },
     rename: async (projectId, customName, options) => {

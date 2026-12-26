@@ -1466,6 +1466,10 @@ export interface RenameTerminalInput {
 }
 type OpenProjectPayload = OpenProjectResponseMessage["payload"];
 type ProjectAddPayload = ProjectAddResponse["payload"];
+type ProjectAddedPayload = ProjectAddPayload & {
+  project: NonNullable<ProjectAddPayload["project"]>;
+  error: null;
+};
 export type ProjectCreateDirectoryPayload = ProjectCreateDirectoryResponse["payload"];
 export type WorkspaceGithubSearchRepositoriesPayload =
   WorkspaceGithubSearchRepositoriesResponse["payload"];
@@ -1596,6 +1600,22 @@ export interface RemoveProjectOptions {
   requestId?: string;
   /** Waits without a deadline when omitted. */
   timeout?: number;
+}
+
+export class ProjectAddError extends Error {
+  /** The host's own reason, or null when it gave none. */
+  readonly reason: string | null;
+  readonly errorCode: NonNullable<ProjectAddPayload["errorCode"]> | null;
+
+  constructor(input: {
+    reason: string | null;
+    errorCode: NonNullable<ProjectAddPayload["errorCode"]> | null;
+  }) {
+    super(input.reason ?? "Project creation failed");
+    this.name = "ProjectAddError";
+    this.reason = input.reason;
+    this.errorCode = input.errorCode;
+  }
 }
 
 export class ProjectRemoveBlockedError extends Error {
@@ -3981,8 +4001,12 @@ export class DaemonClientCore {
     });
   }
 
-  async addProject(cwd: string, requestId?: string, timeout?: number): Promise<ProjectAddPayload> {
-    return this.sendCorrelatedSessionRequest({
+  async addProject(
+    cwd: string,
+    requestId?: string,
+    timeout?: number,
+  ): Promise<ProjectAddedPayload> {
+    const payload = await this.sendCorrelatedSessionRequest({
       requestId,
       timeout,
       message: {
@@ -3991,6 +4015,11 @@ export class DaemonClientCore {
       },
       responseType: "project.add.response",
     });
+    const { project, error } = payload;
+    if (error || !project) {
+      throw new ProjectAddError({ reason: error, errorCode: payload.errorCode ?? null });
+    }
+    return { ...payload, project, error: null };
   }
 
   async createProjectDirectory(
