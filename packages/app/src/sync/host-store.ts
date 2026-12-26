@@ -13,7 +13,8 @@ import {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { SyncDescriptor } from "@getpaseo/protocol/sync/descriptor";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { type CachedSyncEntry, toPersistedSyncState } from "@/runtime/replica-cache";
 
 export type SyncFeature = keyof NonNullable<ServerInfoStatusPayload["features"]>;
 
@@ -39,17 +40,17 @@ export interface HostSyncConnection<Client extends SyncClient = SyncClient> {
   readCachedSync?(partitionKey: string): Promise<HydratedSyncSnapshot | null>;
 }
 
-export function hostRuntimeSyncHost(serverId: string): HostSyncConnection<DaemonClient> {
-  const runtime = getHostRuntimeStore();
-  const toHydrated = (
-    entry: Awaited<ReturnType<typeof runtime.readCachedSyncRow>>,
-  ): HydratedSyncSnapshot | null =>
-    entry
-      ? {
-          persisted: { cursor: entry.cursor, state: entry.state, hasOlder: entry.hasOlder },
-          accountId: entry.accountId,
-        }
-      : null;
+export type HostRuntimeSyncSource = Pick<
+  HostRuntimeStore,
+  "getClient" | "subscribe" | "readCachedSyncRowSync" | "readCachedSyncRow"
+>;
+
+export function hostRuntimeSyncHost(
+  serverId: string,
+  runtime: HostRuntimeSyncSource = getHostRuntimeStore(),
+): HostSyncConnection<DaemonClient> {
+  const toHydrated = (entry: CachedSyncEntry | null): HydratedSyncSnapshot | null =>
+    entry ? { persisted: toPersistedSyncState(entry), accountId: entry.accountId } : null;
   return {
     getClient: () => runtime.getClient(serverId),
     subscribe: (listener) => runtime.subscribe(serverId, listener),
@@ -251,15 +252,11 @@ export function createHostSyncStore(
       });
   };
 
-  // Attempt synchronous hydration during construction so SQLite WAL paints `stale` on frame 1
-  // before `useSyncExternalStore` even mounts its subscription.
+  // Attempt synchronous pre-handshake hydration during construction so SQLite WAL paints `stale`
+  // on frame 1 before `useSyncExternalStore` mounts its subscription. When `serverInfo` is already
+  // present, `subscribe()` attaches directly to the client and avoids decoding the same row twice.
   const initialServerInfo = host.getClient()?.getLastServerInfoMessage() ?? null;
-  if (
-    active &&
-    hydrationReducer &&
-    !isFeatureUnsupported(initialServerInfo) &&
-    host.readCachedSyncSync
-  ) {
+  if (active && hydrationReducer && initialServerInfo === null && host.readCachedSyncSync) {
     const syncCached = host.readCachedSyncSync(partitionKey);
     if (syncCached !== undefined) applyHydrated(syncCached);
   }

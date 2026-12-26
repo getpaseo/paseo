@@ -5,7 +5,6 @@ import {
   type SyncSnapshot,
   type SyncStore,
 } from "@getpaseo/client";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { IDBKeyRange as FakeIDBKeyRange, indexedDB as fakeIndexedDb } from "fake-indexeddb";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,7 +21,7 @@ import { createIndexedDbReplicaRowStore } from "@/runtime/replica-cache/row-stor
 import { createDeferred } from "@/test-utils/deferred";
 import {
   createHostSyncStore,
-  type HostSyncConnection,
+  hostRuntimeSyncHost,
   type HydratedSyncSnapshot,
   type SyncClient,
 } from "./host-store";
@@ -100,6 +99,7 @@ async function startLoopbackSyncServer(options: { port?: number; accountId: stri
   let queueIds = ["m1", "m2"];
   let archiveIds = ["ws-1"];
   let epoch = "epoch-1";
+  let offline = false;
   let holdSyncReplies: ReturnType<typeof createDeferred<void>> | null = null;
   const server = new WebSocketServer({ host: "127.0.0.1", port: options.port ?? 0 });
   await new Promise<void>((resolve) => server.once("listening", resolve));
@@ -112,6 +112,10 @@ async function startLoopbackSyncServer(options: { port?: number; accountId: stri
   };
 
   server.on("connection", (ws) => {
+    if (offline) {
+      ws.terminate();
+      return;
+    }
     sockets.add(ws);
     ws.on("close", () => sockets.delete(ws));
     ws.on("message", async (raw) => {
@@ -220,34 +224,16 @@ async function startLoopbackSyncServer(options: { port?: number; accountId: stri
         holdSyncReplies = null;
       };
     },
+    setOffline(next: boolean) {
+      offline = next;
+      if (offline) {
+        for (const ws of sockets) ws.terminate();
+      }
+    },
     dropAllSockets() {
       for (const ws of sockets) ws.close();
     },
     close,
-  };
-}
-
-function syncHostForRuntime(
-  runtime: HostRuntimeStore,
-  serverId: string,
-): HostSyncConnection<DaemonClient> {
-  const toHydrated = (
-    entry: Awaited<ReturnType<HostRuntimeStore["readCachedSyncRow"]>>,
-  ): HydratedSyncSnapshot | null =>
-    entry
-      ? {
-          persisted: { cursor: entry.cursor, state: entry.state, hasOlder: entry.hasOlder },
-          accountId: entry.accountId,
-        }
-      : null;
-  return {
-    getClient: () => runtime.getClient(serverId),
-    subscribe: (listener) => runtime.subscribe(serverId, listener),
-    readCachedSyncSync: (key) => {
-      const entry = runtime.readCachedSyncRowSync(serverId, key);
-      return entry === undefined ? undefined : toHydrated(entry);
-    },
-    readCachedSync: async (key) => toHydrated(await runtime.readCachedSyncRow(serverId, key)),
   };
 }
 
@@ -500,9 +486,8 @@ describe.each([
       const rowStore = createStore();
       const storage = createMemoryStorage();
       const daemon = await startLoopbackSyncServer({ accountId: "acc_alice" });
-      let activeDaemon: typeof daemon | null = daemon;
       cleanups.push(async () => {
-        await activeDaemon?.close();
+        await daemon.close();
       });
 
       // 1. Launch app #1 with REAL createDefaultDeps (default client receives SyncPersistence).
@@ -510,7 +495,7 @@ describe.each([
       await firstApp.boot();
       await firstApp.upsertDirectConnection({ serverId: SERVER_ID, endpoint: daemon.endpoint });
 
-      const firstHost = syncHostForRuntime(firstApp, SERVER_ID);
+      const firstHost = hostRuntimeSyncHost(SERVER_ID, firstApp);
       const firstQueue = createHostSyncStore({
         host: firstHost,
         resource: AgentQueueCollection,
@@ -540,16 +525,14 @@ describe.each([
       await firstApp.getClient(SERVER_ID)?.close();
       firstApp.dispose();
 
-      // 2. Shut down the host so cold restart boots with host completely unavailable (no server_info).
-      const savedPort = daemon.port;
-      await daemon.close();
-      activeDaemon = null;
+      // 2. Take the host offline (keeping its TCP port bound) so cold restart boots with no server_info.
+      daemon.setOffline(true);
 
       // 3. Cold restart app #2 with a DIFFERENT appVersion (build !== appVersion) AND mount sync
       // stores BEFORE boot() settles — simulating a real browser reload landing directly on an agent route.
       const upgradedApp = launchRuntime(storage, rowStore, { appVersion: "1.0.1" });
       const bootPromise = upgradedApp.boot();
-      const coldHost = syncHostForRuntime(upgradedApp, SERVER_ID);
+      const coldHost = hostRuntimeSyncHost(SERVER_ID, upgradedApp);
       const coldQueue = createHostSyncStore({
         host: coldHost,
         resource: AgentQueueCollection,
@@ -583,14 +566,11 @@ describe.each([
         "ws-1",
       ]);
 
-      // 4. Bring host back online on the same port with updated items -> build mismatch stripped
+      // 4. Bring host back online on the same bound port with updated items -> build mismatch stripped
       // the cursor so the reconnect sends a fresh snapshot request (sync === undefined) and updates cleanly.
-      const restartedDaemon = await startLoopbackSyncServer({
-        port: savedPort,
-        accountId: "acc_alice",
-      });
-      activeDaemon = restartedDaemon;
-      restartedDaemon.setState({ queueIds: ["m2", "m3"], archiveIds: ["ws-2"], epoch: "epoch-2" });
+      daemon.syncRequests.length = 0;
+      daemon.setState({ queueIds: ["m2", "m3"], archiveIds: ["ws-2"], epoch: "epoch-2" });
+      daemon.setOffline(false);
       await upgradedApp.runProbeCycleNow(SERVER_ID, { clearRefusals: true });
 
       await expect.poll(() => coldQueue.getSnapshot().status, { timeout: 5_000 }).toBe("ready");
@@ -602,23 +582,34 @@ describe.each([
       expect(seenQueue).toContain("stale:m1,m2");
       expect(seenQueue.at(-1)).toBe("ready:m2,m3");
       expect(
-        restartedDaemon.syncRequests.find((req) => req.type === "agent.queue.sync.request")?.sync,
+        daemon.syncRequests.find((req) => req.type === "agent.queue.sync.request")?.sync,
       ).toBeUndefined();
 
-      // 5. Simulate byte-budget eviction of the archive disk row, then reconnect as acc_bob with Bob's
-      // sync reply held back -> Alice's live ready archive & queue MUST clear immediately to loading!
+      // 5. Flush Alice's fresh snapshot to disk, evict the archive row so ReplicaCache holds no
+      // archive (neither pending nor stored) while the live view still shows Alice's data, then
+      // reconnect as acc_bob with Bob's sync reply held back -> both live views MUST clear!
+      upgradedApp.setAppVisible(false);
+      await expect
+        .poll(() => readStoredSyncKeys(rowStore, SERVER_ID))
+        .toEqual([queueKey("agent-1"), archiveKey()].sort());
       await rowStore.apply({
         upserts: [],
         deletes: [{ serverId: SERVER_ID, kind: "sync", id: archiveKey() }],
       });
-      const releaseBob = restartedDaemon.holdSync();
-      restartedDaemon.setState({
+      expect(await upgradedApp.readCachedSyncRow(SERVER_ID, archiveKey())).toBeNull();
+      expect(coldArchive.getSnapshot().status).toBe("ready");
+      expect(coldArchive.getSnapshot().data?.items.map((item) => item.workspaceId)).toEqual([
+        "ws-2",
+      ]);
+
+      const releaseBob = daemon.holdSync();
+      daemon.setState({
         accountId: "acc_bob",
         queueIds: ["bob-1"],
         archiveIds: ["ws-bob"],
         epoch: "epoch-3",
       });
-      restartedDaemon.dropAllSockets();
+      daemon.dropAllSockets();
       upgradedApp.setAppVisible(true);
 
       // Wait for handshake as acc_bob while Bob's sync reply is still held back.

@@ -309,6 +309,8 @@ export interface HostRuntimeControllerDeps {
     runtimeGeneration: number;
     deviceKeys: DeviceKeyStore;
     enrollNewKey?: boolean;
+    /** Live getter for the controller's current serverId, following placeholder reconciliation. */
+    getServerId?: () => string;
   }) => DaemonClient;
   connectToDaemon: (input: {
     host: HostProfile;
@@ -320,6 +322,8 @@ export interface HostRuntimeControllerDeps {
     deviceKeys: DeviceKeyStore;
     /** Ends the sign-in, unless the host has admitted it. */
     signal?: AbortSignal;
+    /** Live getter for the controller's current serverId, following placeholder reconciliation. */
+    getServerId?: () => string;
   }) => Promise<DaemonProbeResult<DaemonClient>>;
   getClientId: () => Promise<string>;
   readInitialConnectionHint?: () => InitialDaemonConnectionHint | null;
@@ -863,7 +867,15 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({ host, connection, clientId, runtimeGeneration, deviceKeys, enrollNewKey }) =>
+    createClient: ({
+      host,
+      connection,
+      clientId,
+      runtimeGeneration,
+      deviceKeys,
+      enrollNewKey,
+      getServerId,
+    }) =>
       new DaemonClient(
         buildRuntimeClientConfig({
           host,
@@ -872,7 +884,7 @@ function createDefaultDeps(
           runtimeGeneration,
           capabilities: appCapabilities,
           ...(createSyncPersistence
-            ? { syncPersistence: createSyncPersistence(() => host.serverId) }
+            ? { syncPersistence: createSyncPersistence(getServerId ?? (() => host.serverId)) }
             : {}),
           getConnectedOrigin,
           getDeviceKeyStore: () => deviceKeys,
@@ -880,7 +892,8 @@ function createDefaultDeps(
         }),
       ),
     connectToDaemon: async (input) => {
-      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal } = input;
+      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal, getServerId } =
+        input;
       const { acceptServerId } = input;
       if (connection.type === "routed") {
         const client = new DaemonClient(
@@ -890,7 +903,7 @@ function createDefaultDeps(
             capabilities: appCapabilities,
             trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
             ...(createSyncPersistence
-              ? { syncPersistence: createSyncPersistence(() => host.serverId) }
+              ? { syncPersistence: createSyncPersistence(getServerId ?? (() => host.serverId)) }
               : {}),
           }),
         );
@@ -1119,6 +1132,7 @@ export class HostRuntimeController {
         runtimeGeneration: this.snapshot.clientGeneration + 1,
         deviceKeys: this.deviceKeys,
         enrollNewKey: true,
+        getServerId: () => this.host.serverId,
       });
       client.setReconnectEnabled(false);
       // Each connection gets its share of the time left, so one that hangs cannot use it all.
@@ -1602,6 +1616,7 @@ export class HostRuntimeController {
                 host: this.host,
                 connection,
                 deviceKeys: this.deviceKeys,
+                getServerId: () => this.host.serverId,
               });
               if (serverId !== this.host.serverId) {
                 if (isPlaceholderServerId(this.host.serverId) && this.onReconcileServerId) {
@@ -2080,6 +2095,7 @@ export class HostRuntimeController {
         clientId,
         runtimeGeneration: nextGeneration,
         deviceKeys: this.deviceKeys,
+        getServerId: () => this.host.serverId,
       });
     client.setReconnectEnabled(true);
 
@@ -2125,6 +2141,7 @@ export class HostRuntimeController {
       clientId,
       runtimeGeneration: nextGeneration,
       deviceKeys: this.deviceKeys,
+      getServerId: () => this.host.serverId,
     });
     replacement.setReconnectEnabled(false);
     try {
@@ -2429,7 +2446,6 @@ export class HostRuntimeStore {
   private lastOnlineEpochByServer = new Map<string, number>();
   private connectionStatusStartedAtByServer = new Map<string, number>();
   private lastSyncAccountByServer = new Map<string, string | null>();
-  private reconciledServerIdByOld = new Map<string, string>();
   private directorySyncByServer = new Map<string, DirectorySync>();
   private nextCancellationRequestId = 0;
   private timelineReplicaByServer = new Map<string, TimelineReplica>();
@@ -2789,7 +2805,6 @@ export class HostRuntimeStore {
     rekeyMap(this.lastOnlineEpochByServer, oldServerId, newServerId);
     rekeyMap(this.connectionStatusStartedAtByServer, oldServerId, newServerId);
     rekeyMap(this.lastSyncAccountByServer, oldServerId, newServerId);
-    this.reconciledServerIdByOld.set(oldServerId, newServerId);
     this.replicaCache.reconcileServerId(oldServerId, newServerId);
     projectIconCache.reconcileServerId(oldServerId, newServerId);
     this.directorySyncByServer.get(oldServerId)?.dispose();
@@ -3444,11 +3459,6 @@ export class HostRuntimeStore {
       this.lastOnlineEpochByServer.delete(serverId);
       this.connectionStatusStartedAtByServer.delete(serverId);
       this.lastSyncAccountByServer.delete(serverId);
-      for (const [oldId, currentId] of this.reconciledServerIdByOld) {
-        if (oldId === serverId || currentId === serverId) {
-          this.reconciledServerIdByOld.delete(oldId);
-        }
-      }
       this.directorySyncByServer.get(serverId)?.dispose();
       this.directorySyncByServer.delete(serverId);
       this.timelineReplicaByServer.delete(serverId);
@@ -3592,27 +3602,13 @@ export class HostRuntimeStore {
     }
   }
 
-  private resolveCanonicalServerId(serverId: string): string {
-    let current = serverId;
-    const seen = new Set<string>();
-    while (this.reconciledServerIdByOld.has(current) && !seen.has(current)) {
-      seen.add(current);
-      current = this.reconciledServerIdByOld.get(current)!;
-    }
-    return current;
-  }
-
-  private createSyncPersistenceForHost(getRawServerId: () => string | undefined): SyncPersistence {
+  private createSyncPersistenceForHost(getServerId: () => string | undefined): SyncPersistence {
     return createReplicaSyncPersistence({
       replicaCache: this.replicaCache,
-      getServerId: () => {
-        const raw = getRawServerId();
-        return raw ? this.resolveCanonicalServerId(raw) : undefined;
-      },
+      getServerId,
       getAccountId: () => {
-        const raw = getRawServerId();
-        if (!raw) return null;
-        const serverId = this.resolveCanonicalServerId(raw);
+        const serverId = getServerId();
+        if (!serverId) return null;
         const serverInfo = this.getClient(serverId)?.getLastServerInfoMessage();
         if (serverInfo) return serverInfo.currentAccount?.id ?? null;
         return this.lastSyncAccountByServer.get(serverId) ?? null;
@@ -3625,21 +3621,18 @@ export class HostRuntimeStore {
     serverId: string,
     partitionKey: string,
   ): CachedSyncEntry | null | undefined {
-    const canonical = this.resolveCanonicalServerId(serverId);
-    if (!this.controllers.has(canonical) && !this.hostRegistryLoaded) {
+    if (!this.controllers.has(serverId) && !this.hostRegistryLoaded) {
       return undefined;
     }
-    return this.replicaCache.readSyncRowSync(canonical, partitionKey);
+    return this.replicaCache.readSyncRowSync(serverId, partitionKey);
   }
 
   /** Reads a cached `"sync"` partition asynchronously for pre-handshake cold-start hydration. */
   async readCachedSyncRow(serverId: string, partitionKey: string): Promise<CachedSyncEntry | null> {
-    let canonical = this.resolveCanonicalServerId(serverId);
-    if (!this.controllers.has(canonical) && !this.hostRegistryLoaded) {
+    if (!this.controllers.has(serverId) && !this.hostRegistryLoaded) {
       await this.loadRegistry();
-      canonical = this.resolveCanonicalServerId(serverId);
     }
-    return this.replicaCache.readSyncRow(canonical, partitionKey);
+    return this.replicaCache.readSyncRow(serverId, partitionKey);
   }
 
   private clearHostReplica(serverId: string): void {
