@@ -3,7 +3,8 @@ import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas"
 import {
   SPEECH_SITE_KIND,
   buildSpeechSitePatch,
-  hasCustomTtsBaseUrl,
+  hasCustomOpenAiBaseUrl,
+  hasOpenAiHostChanged,
   resolveOpenAiModel,
   resolveOpenAiVoice,
   speechSiteFieldPath,
@@ -21,7 +22,7 @@ import {
 
 export interface SpeechProviderFormSnapshot {
   siteId: SpeechSiteId;
-  site: Extract<SpeechSite, { provider: SpeechProvider }>;
+  site: SpeechSite;
   envOverrides: Record<string, string>;
 }
 
@@ -45,13 +46,18 @@ export interface SpeechProviderFieldSource {
 
 export interface SpeechProviderFormState {
   kind: SpeechModelKind;
-  provider: SpeechProvider;
+  provider: SpeechProvider | "unknown";
+  unknownProviderId: string | null;
   /** The local model the user picked in this sheet; null keeps the saved or default model. */
   localModel: string | null;
   savedLocalModel: string | undefined;
   apiKey: string;
   hasSavedApiKey: boolean;
+  clearApiKey: boolean;
+  apiKeyClearedByHostChange: boolean;
+  willClearApiKey: boolean;
   baseUrl: string;
+  isCustomBaseUrl: boolean;
   openAiModel: string;
   language: string;
   voice: string;
@@ -75,6 +81,7 @@ export interface SpeechProviderFormModel {
   setProvider: (provider: SpeechProvider) => void;
   setLocalModel: (modelId: string) => void;
   setApiKey: (value: string) => void;
+  setClearApiKey: (clear: boolean) => void;
   setBaseUrl: (value: string) => void;
   setOpenAiModel: (value: string) => void;
   setLanguage: (value: string) => void;
@@ -87,7 +94,6 @@ export interface SpeechProviderFormModel {
 
 interface OpenAiValues {
   baseUrl: string;
-  openAiModel: string;
   voice: string;
 }
 
@@ -99,10 +105,9 @@ export function openSpeechProviderForm(
   const savedOpenAi = site.provider === "openai" ? site : undefined;
   const initialOpenAi: OpenAiValues = {
     baseUrl: savedOpenAi?.baseUrl ?? "",
-    openAiModel: resolveOpenAiModel(kind, savedOpenAi?.model),
     voice: resolveOpenAiVoice(savedOpenAi?.voice),
   };
-  const initialLanguage = site.language ?? "";
+  const initialLanguage = site.provider === "unknown" ? "" : (site.language ?? "");
   // The daemon reports env vars for the provider that is in effect, so they only describe the
   // provider-specific fields while that provider is selected. Language applies to either STT provider.
   const savedFields = buildFieldSources(siteId, envOverrides);
@@ -111,9 +116,14 @@ export function openSpeechProviderForm(
     provider: savedFields.provider,
     language: savedFields.language,
   };
+  const initialHasHiddenCustomEnvBaseUrl =
+    savedOpenAi !== undefined &&
+    !savedOpenAi.baseUrl?.trim() &&
+    hasCustomOpenAiBaseUrl(savedOpenAi, envOverrides, siteId);
   const listeners = new Set<() => void>();
   let closed = false;
   let baseUrlTouched = false;
+  let selectedOpenAiModel: string | null = null;
   const savedExplicitOfficialTts =
     kind === "tts" &&
     site.provider === "openai" &&
@@ -123,12 +133,19 @@ export function openSpeechProviderForm(
   let state: SpeechProviderFormState = derive({
     kind,
     provider: site.provider,
+    unknownProviderId: site.provider === "unknown" ? site.id : null,
     localModel: null,
     savedLocalModel: site.provider === "local" ? site.model : undefined,
     apiKey: "",
     hasSavedApiKey: savedOpenAi?.hasApiKey ?? false,
-    ...initialOpenAi,
+    clearApiKey: false,
+    apiKeyClearedByHostChange: false,
+    willClearApiKey: false,
+    baseUrl: initialOpenAi.baseUrl,
+    isCustomBaseUrl: false,
+    openAiModel: resolveOpenAiModel(kind, savedOpenAi?.model),
     language: initialLanguage,
+    voice: initialOpenAi.voice,
     fields: savedFields,
     isDiscontinuedTts: false,
     baseUrlError: null,
@@ -137,51 +154,98 @@ export function openSpeechProviderForm(
     canSave: false,
   });
 
-  function derive(next: SpeechProviderFormState): SpeechProviderFormState {
-    const fields = next.provider === site.provider ? savedFields : switchedFields;
-    const isOpenAiTts = kind === "tts" && next.provider === "openai";
-    const activeEnvOverrides = next.provider === site.provider ? envOverrides : {};
-    const savedHasCustomBaseUrl =
-      next.provider === site.provider && site.provider === "openai"
-        ? site.hasCustomBaseUrl
-        : undefined;
-    const hasCustomEnvBaseUrl = Boolean(fields.baseUrl.envVar) && (savedHasCustomBaseUrl ?? true);
-    const baseUrlError = isOpenAiTts
-      ? validateOpenAiTtsBaseUrl(next.baseUrl, hasCustomEnvBaseUrl)
-      : null;
-    const isDiscontinuedTts =
-      isOpenAiTts &&
-      site.provider === "openai" &&
-      !hasCustomTtsBaseUrl(
-        { baseUrl: next.baseUrl, hasCustomBaseUrl: hasCustomEnvBaseUrl },
-        activeEnvOverrides,
-        siteId,
-      );
+  function deriveApiKeyFlags(
+    next: SpeechProviderFormState,
+    isOpenAi: boolean,
+  ): Pick<SpeechProviderFormState, "apiKeyClearedByHostChange" | "willClearApiKey"> {
+    if (!isOpenAi || savedOpenAi?.hasApiKey !== true || next.apiKey.trim().length > 0) {
+      return { apiKeyClearedByHostChange: false, willClearApiKey: false };
+    }
+    const apiKeyClearedByHostChange = hasOpenAiHostChanged(
+      initialOpenAi.baseUrl,
+      next.baseUrl,
+      initialHasHiddenCustomEnvBaseUrl,
+    );
+    return {
+      apiKeyClearedByHostChange,
+      willClearApiKey: next.clearApiKey || apiKeyClearedByHostChange,
+    };
+  }
+
+  function deriveTtsStatus(
+    next: SpeechProviderFormState,
+    isOpenAiTts: boolean,
+    hasCustomEnvBaseUrl: boolean,
+    isCustomBaseUrl: boolean,
+  ): Pick<SpeechProviderFormState, "isDiscontinuedTts" | "baseUrlError" | "showBaseUrlError"> {
+    if (!isOpenAiTts) {
+      return { isDiscontinuedTts: false, baseUrlError: null, showBaseUrlError: false };
+    }
+    const baseUrlError = validateOpenAiTtsBaseUrl(next.baseUrl, hasCustomEnvBaseUrl);
+    const isDiscontinuedTts = site.provider === "openai" && !isCustomBaseUrl;
     const showBaseUrlError =
       baseUrlError !== null &&
       (baseUrlTouched || (savedExplicitOfficialTts && baseUrlError === "discontinued"));
-    return {
+    return { isDiscontinuedTts, baseUrlError, showBaseUrlError };
+  }
+
+  function derive(next: SpeechProviderFormState): SpeechProviderFormState {
+    const isSavedProvider = next.provider === site.provider;
+    const fields = isSavedProvider ? savedFields : switchedFields;
+    const isOpenAi = next.provider === "openai";
+    const savedHasCustomBaseUrl = isSavedProvider ? savedOpenAi?.hasCustomBaseUrl : undefined;
+    const hasCustomEnvBaseUrl = Boolean(fields.baseUrl.envVar) && (savedHasCustomBaseUrl ?? true);
+    const isCustomBaseUrl =
+      isOpenAi &&
+      hasCustomOpenAiBaseUrl(
+        { baseUrl: next.baseUrl, hasCustomBaseUrl: hasCustomEnvBaseUrl },
+        isSavedProvider ? envOverrides : {},
+        siteId,
+      );
+    const openAiModel =
+      selectedOpenAiModel ?? resolveOpenAiModel(kind, savedOpenAi?.model, { isCustomBaseUrl });
+    const apiKeyFlags = deriveApiKeyFlags(next, isOpenAi);
+    const ttsStatus = deriveTtsStatus(
+      next,
+      kind === "tts" && isOpenAi,
+      hasCustomEnvBaseUrl,
+      isCustomBaseUrl,
+    );
+    const derivedState: SpeechProviderFormState = {
       ...next,
       fields,
-      isDiscontinuedTts,
-      baseUrlError,
-      showBaseUrlError,
-      canSave: !next.saving && isChanged(next) && baseUrlError === null,
+      isCustomBaseUrl,
+      openAiModel,
+      ...apiKeyFlags,
+      ...ttsStatus,
+      canSave: false,
+    };
+    return {
+      ...derivedState,
+      canSave: !next.saving && isChanged(derivedState) && ttsStatus.baseUrlError === null,
     };
   }
 
   function isChanged(next: SpeechProviderFormState): boolean {
     if (next.provider !== site.provider) return true;
+    if (next.provider === "unknown") return false;
     if (kind === "stt" && next.language.trim() !== initialLanguage) return true;
     if (next.provider === "local") {
       return next.localModel !== null && next.localModel !== next.savedLocalModel;
     }
-    return next.apiKey.trim().length > 0 || changedOpenAiFields(next).length > 0;
+    if (next.provider === "openai") {
+      return (
+        next.apiKey.trim().length > 0 ||
+        next.willClearApiKey ||
+        selectedOpenAiModel !== null ||
+        changedOpenAiFields(next).length > 0
+      );
+    }
+    return false;
   }
 
   function changedOpenAiFields(next: SpeechProviderFormState): (keyof OpenAiValues)[] {
-    const keys: (keyof OpenAiValues)[] =
-      kind === "stt" ? ["baseUrl", "openAiModel"] : ["baseUrl", "openAiModel", "voice"];
+    const keys: (keyof OpenAiValues)[] = kind === "stt" ? ["baseUrl"] : ["baseUrl", "voice"];
     return keys.filter((key) => next[key].trim() !== initialOpenAi[key]);
   }
 
@@ -202,13 +266,22 @@ export function openSpeechProviderForm(
           : {}),
       };
     }
+    if (next.provider !== "openai") {
+      throw new Error(`Cannot build save patch for unsupported speech provider: ${next.provider}`);
+    }
     const patch: Record<string, string | null> = { provider: "openai", ...languagePatch };
     const apiKey = next.apiKey.trim();
-    if (apiKey) patch.apiKey = apiKey;
+    if (apiKey) {
+      patch.apiKey = apiKey;
+    } else if (next.willClearApiKey) {
+      patch.apiKey = null;
+    }
+    if (selectedOpenAiModel !== null && !next.fields.model.readOnly) {
+      patch.model = selectedOpenAiModel.trim() || null;
+    }
     for (const key of changedOpenAiFields(next)) {
-      const field = key === "openAiModel" ? "model" : key;
-      if (next.fields[field].readOnly) continue;
-      patch[field] = next[key].trim() || null;
+      if (next.fields[key].readOnly) continue;
+      patch[key] = next[key].trim() || null;
     }
     return patch as SpeechSitePatch;
   }
@@ -242,12 +315,26 @@ export function openSpeechProviderForm(
     setLocalModel: (localModel) => {
       if (!state.fields.model.readOnly) edit({ localModel });
     },
-    setApiKey: (apiKey) => edit({ apiKey }),
+    setApiKey: (apiKey) => {
+      const clearApiKey = apiKey.trim().length > 0 ? false : state.clearApiKey;
+      edit({ apiKey, clearApiKey });
+    },
+    setClearApiKey: (clearApiKey) => {
+      if (state.hasSavedApiKey) edit({ clearApiKey });
+    },
     setBaseUrl: (baseUrl) => {
       baseUrlTouched = true;
       edit({ baseUrl });
     },
-    setOpenAiModel: (openAiModel) => edit({ openAiModel }),
+    setOpenAiModel: (openAiModel) => {
+      if (state.fields.model.readOnly) return;
+      const trimmed = openAiModel.trim();
+      const defaultForCurrent = resolveOpenAiModel(kind, savedOpenAi?.model, {
+        isCustomBaseUrl: state.isCustomBaseUrl,
+      });
+      selectedOpenAiModel = trimmed === defaultForCurrent ? null : trimmed;
+      edit({ openAiModel });
+    },
     setLanguage: (language) => edit({ language }),
     setVoice: (voice) => edit({ voice }),
     async save(save) {

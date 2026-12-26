@@ -10,7 +10,7 @@ import {
 } from "./daemon-config-store.js";
 import { loadConfig } from "./config.js";
 import { loadPersistedConfig } from "./persisted-config.js";
-import { readSpeechSettings } from "./speech/speech-settings.js";
+import { mergeSpeechSettingsPatch, readSpeechSettings } from "./speech/speech-settings.js";
 import type { PersistedConfig } from "./persisted-config.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 
@@ -2026,6 +2026,8 @@ describe("DaemonConfigStore speech settings", () => {
     const applied: PersistedConfig[] = [];
     const speech = {
       read: (next: PersistedConfig) => readSpeechSettings(next, env),
+      merge: (next: PersistedConfig, patch: Parameters<typeof mergeSpeechSettingsPatch>[1]) =>
+        mergeSpeechSettingsPatch(next, patch, env),
       apply: (next: PersistedConfig) => applied.push(next),
     };
     const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted), undefined, {
@@ -2085,7 +2087,11 @@ describe("DaemonConfigStore speech settings", () => {
       features: { dictation: { stt: { provider: "openai", apiKey: " sk-test " } } },
     });
 
-    expect(result.features?.dictation.stt).toEqual({ provider: "openai", hasApiKey: true });
+    expect(result.features?.dictation.stt).toEqual({
+      provider: "openai",
+      hasApiKey: true,
+      hasCustomBaseUrl: false,
+    });
     expect(JSON.stringify(result)).not.toContain("sk-test");
     expect(loadPersistedConfig(paseoHome).features?.dictation?.stt).toMatchObject({
       apiKey: "sk-test",
@@ -2114,7 +2120,11 @@ describe("DaemonConfigStore speech settings", () => {
 
     const result = await store.patch({ features: { dictation: { stt: { provider: "openai" } } } });
 
-    expect(result.features?.dictation.stt).toEqual({ provider: "openai", hasApiKey: false });
+    expect(result.features?.dictation.stt).toEqual({
+      provider: "openai",
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
+    });
     expect(loadPersistedConfig(paseoHome).features?.dictation?.stt).toEqual({
       provider: "openai",
     });
@@ -2156,19 +2166,23 @@ describe("DaemonConfigStore speech settings", () => {
     await store.patch({ features: { voiceMode: { stt: { model: "second", baseUrl: null } } } });
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.stt).toEqual({
       provider: "openai",
-      apiKey: "secret",
       model: "second",
     });
     await store.patch({ features: { voiceMode: { stt: { provider: "openai", model: "third" } } } });
     expect(store.get().features?.voiceMode.stt).toEqual({
       provider: "openai",
       model: "third",
-      hasApiKey: true,
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
     });
     await store.patch({ features: { voiceMode: { stt: { apiKey: "new-secret" } } } });
     await store.patch({ features: { voiceMode: { stt: { provider: "local" } } } });
     await store.patch({ features: { voiceMode: { stt: { provider: "openai" } } } });
-    expect(store.get().features?.voiceMode.stt).toEqual({ provider: "openai", hasApiKey: false });
+    expect(store.get().features?.voiceMode.stt).toEqual({
+      provider: "openai",
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
+    });
   });
 
   test("keeps a saved OpenAI key when a full variant patch omits the write-only key", async () => {
@@ -2182,6 +2196,7 @@ describe("DaemonConfigStore speech settings", () => {
       provider: "openai",
       model: "whisper-1",
       hasApiKey: true,
+      hasCustomBaseUrl: false,
     });
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.stt).toEqual({
       provider: "openai",
@@ -2200,6 +2215,7 @@ describe("DaemonConfigStore speech settings", () => {
       provider: "openai",
       baseUrl: "https://old/v1",
       hasApiKey: true,
+      hasCustomBaseUrl: true,
     });
     expect(JSON.stringify(store.get())).not.toContain("legacy-secret");
     await store.patch({ autoArchiveAfterMerge: true });

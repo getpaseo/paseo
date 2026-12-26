@@ -192,7 +192,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           </View>
         ) : null}
       </SettingsSection>
-      {sheet && sheetSite && sheetSite.provider !== "unknown" ? (
+      {sheet && sheetSite ? (
         <SpeechProviderSheet
           key={sheet.openCount}
           title={siteLabel(t, sheet.siteId)}
@@ -332,7 +332,6 @@ function SpeechSiteRow({
       hintStatus={isDiscontinuedTts ? "error" : undefined}
       summary={summaryLabel(t, siteId, summary)}
       onPress={open}
-      disabled={summary.kind === "unknown"}
       testID={`voice-site-${siteId}`}
     />
   );
