@@ -185,6 +185,7 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   selectable?: boolean;
   streaming?: boolean;
   agentCommands?: boolean;
+  fileCitations?: boolean;
   /**
    * Which link and image destinations are allowed.
    * - `"host"` (default): host/workspace file links, host images, and web URLs.
@@ -343,6 +344,7 @@ const MarkdownPart = memo(function MarkdownPart({
   streaming = false,
   preStabilized = false,
   agentCommands: _agentCommands,
+  fileCitations,
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
@@ -371,6 +373,7 @@ const MarkdownPart = memo(function MarkdownPart({
     resolveHostImageContext(destinations, imageContext, environment),
     {
       commandNames: commandHints?.names,
+      fileCitations,
       forgeReferencePattern: activeForgeShorthand?.pattern,
       destinations,
       matcherPatterns: activeMatchers?.patterns,
