@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCommandLine, readLaunchCommand } from "./command-line";
+import { formatCommandLine, readLaunchCommand, submitCommand, typeCommand } from "./command-line";
 
 const run = (...argv: string[]) => ({ status: "ready", argv });
 const invalid = (problem: string) => ({ status: "invalid", problem });
@@ -79,5 +79,21 @@ describe("a launch command typed like in a terminal", () => {
   it("reads back arguments that mix quotes and backslashes", () => {
     const argv = ["a", `it's "quoted"`, "it's\\", `\\"`, "back\\ slash", "tab\there", "new\nline"];
     expect(readLaunchCommand(formatCommandLine(argv))).toEqual(run(...argv));
+  });
+});
+
+describe("a launch command field", () => {
+  it("gives the arguments of a command it accepts", () => {
+    expect(submitCommand(typeCommand("my-agent --acp")).argv).toEqual(["my-agent", "--acp"]);
+  });
+
+  it("says why it refused a command, until the text changes", () => {
+    const refused = submitCommand(typeCommand('my-agent "--acp'));
+
+    expect(refused).toEqual({
+      field: { text: 'my-agent "--acp', problem: "unclosedQuote" },
+      argv: null,
+    });
+    expect(typeCommand('my-agent "--acp"').problem).toBeNull();
   });
 });

@@ -315,7 +315,7 @@ it("opens the rename sheet on what the host holds, and saves only a named change
   await expect.element(save()).toBeDisabled();
 });
 
-it("keeps the rename sheet and what was typed when the host cannot be reached", async () => {
+it("keeps the rename sheet and what was typed until the name changes", async () => {
   renderRenameSheet();
   await nameField().fill("Client account");
 
@@ -323,14 +323,6 @@ it("keeps the rename sheet and what was typed when the host cannot be reached", 
 
   await expect.element(page.getByText("Host is not connected")).toBeVisible();
   await expect.element(nameField()).toHaveValue("Client account");
-});
-
-it("forgets why a rename failed once the name changes", async () => {
-  renderRenameSheet();
-  await nameField().fill("Client account");
-  await save().click();
-  await expect.element(page.getByText("Host is not connected")).toBeVisible();
-
   await nameField().fill("Client accounts");
 
   await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
@@ -486,7 +478,7 @@ it("changes no variable while the provider is being removed", async () => {
     .toBeDisabled();
 });
 
-it("keeps the variable sheet and what was typed when the host cannot be reached", async () => {
+it("keeps the variable sheet and what was typed until it changes", async () => {
   renderVariables(undefined);
   await addVariable().click();
   await variableName().fill("REGION");
@@ -497,16 +489,7 @@ it("keeps the variable sheet and what was typed when the host cannot be reached"
   await expect.element(page.getByText("Host is not connected")).toBeVisible();
   await expect.element(variableName()).toHaveValue("REGION");
   await expect.element(variableValue()).toHaveValue("eu");
-});
-
-it("forgets why a variable failed to save once it changes", async () => {
-  renderVariables(undefined);
-  await addVariable().click();
-  await variableName().fill("REGION");
-  await saveVariable().click();
-  await expect.element(page.getByText("Host is not connected")).toBeVisible();
-
-  await variableValue().fill("eu");
+  await variableValue().fill("us");
 
   await expect.element(page.getByText("Host is not connected")).not.toBeInTheDocument();
 });

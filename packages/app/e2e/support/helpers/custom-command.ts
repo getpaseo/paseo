@@ -58,6 +58,11 @@ export function launchCommandField(surface: Locator): Locator {
   return surface.getByRole("textbox", { name: "Launch command", exact: true });
 }
 
+/** The command of the echo agent, as the open page's Advanced section writes it. */
+export function shownCommand(page: Page): Locator {
+  return page.getByTestId("provider-advanced").getByText("acp-echo-fixture.cjs");
+}
+
 export function editCommandSheet(page: Page): Locator {
   return page.getByTestId("provider-command-sheet");
 }

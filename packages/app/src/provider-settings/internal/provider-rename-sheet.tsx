@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSelectOnOpen } from "@/hooks/use-select-on-open";
-import { useProviderPatch, type ProviderEntry } from "./provider-config";
+import { useProviderNaming, type ProviderEntry } from "./provider-config";
 import { ProviderEditSheet, useProviderEdit } from "./provider-edit-sheet";
 
 interface ProviderRenameSheetProps {
@@ -60,7 +60,7 @@ function RenameForm({
   const { t } = useTranslation();
   const edit = useProviderEdit({
     open: () => ({ name: savedName, description: savedDescription }),
-    write: useProviderPatch(serverId, providerId),
+    write: useProviderNaming(serverId, providerId),
     onClose,
   });
   // Only what the user changed from what the host held is written.

@@ -11,6 +11,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-api-context";
 import { readDaemonConfig } from "@/data/daemon-config";
+import { askProviderInstallationAgain } from "@/data/provider-installation";
 import { fetchProvidersSnapshot } from "@/data/providers-snapshot";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
@@ -259,7 +260,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
  * Writes fields of one provider's config entry; a field left out keeps its value. Rejects when there
  * is no host to write to.
  */
-export function useProviderPatch(serverId: string, providerId: string) {
+function useProviderPatch(serverId: string, providerId: string) {
   const { t } = useTranslation();
   const { patchConfig } = useDaemonConfig(serverId);
   return useCallback(
@@ -269,6 +270,31 @@ export function useProviderPatch(serverId: string, providerId: string) {
       if (!saved) throw new Error(t("workspace.terminal.hostDisconnected"));
     },
     [patchConfig, providerId, t],
+  );
+}
+
+/** Writes what a provider is called and how it is described to agents. */
+export function useProviderNaming(
+  serverId: string,
+  providerId: string,
+): (naming: { label?: string; description?: string }) => Promise<void> {
+  return useProviderPatch(serverId, providerId);
+}
+
+/** Replaces the command a provider launches. */
+export function useProviderCommandWriter(
+  serverId: string,
+  providerId: string,
+): (command: string[]) => Promise<void> {
+  const queryClient = useQueryClient();
+  const patch = useProviderPatch(serverId, providerId);
+  return useCallback(
+    async (command: string[]) => {
+      await patch({ command });
+      // Another program may run now, and no published setting shows it.
+      askProviderInstallationAgain(queryClient, serverId, providerId);
+    },
+    [patch, providerId, queryClient, serverId],
   );
 }
 

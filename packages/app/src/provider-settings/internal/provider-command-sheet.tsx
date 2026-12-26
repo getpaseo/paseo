@@ -1,13 +1,11 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { askProviderInstallationAgain } from "@/data/provider-installation";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSelectOnOpen } from "@/hooks/use-select-on-open";
-import { formatCommandLine, readLaunchCommand, type LaunchCommandProblem } from "./command-line";
+import { formatCommandLine, submitCommand, typeCommand } from "./command-line";
 import { readCustomCommand } from "./custom-command";
-import { useProviderPatch } from "./provider-config";
+import { useProviderCommandWriter } from "./provider-config";
 import { ProviderEditSheet, useProviderEdit } from "./provider-edit-sheet";
 
 interface ProviderCommandSheetProps {
@@ -56,42 +54,23 @@ function CommandForm({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const patch = useProviderPatch(serverId, providerId);
-  const write = useCallback(
-    async (command: string[]) => {
-      await patch({ command });
-      // Another program may run now, and no published setting shows it.
-      askProviderInstallationAgain(queryClient, serverId, providerId);
-    },
-    [patch, providerId, queryClient, serverId],
-  );
   const edit = useProviderEdit({
-    open: () => ({ command: formatCommandLine(savedCommand) }),
-    write,
+    open: () => typeCommand(formatCommandLine(savedCommand)),
+    write: useProviderCommandWriter(serverId, providerId),
     onClose,
   });
   const { opened, draft, type, save } = edit;
-  const select = useSelectOnOpen(visible, opened.command);
-  // Why the command was refused, once the user has tried to save it.
-  const [problem, setProblem] = useState<LaunchCommandProblem | null>(null);
-  const typed = draft.command.trim();
-  const canSave = typed !== "" && typed !== opened.command;
+  const select = useSelectOnOpen(visible, opened.text);
+  const typed = draft.text.trim();
+  const canSave = typed !== "" && typed !== opened.text;
 
-  const change = useCallback(
-    (command: string) => {
-      setProblem(null);
-      type({ command });
-    },
-    [type],
-  );
+  const change = useCallback((text: string) => type(typeCommand(text)), [type]);
   const submit = useCallback(() => {
     if (!canSave) return;
-    // The same reading Add provider gives a command.
-    const launch = readLaunchCommand(draft.command);
-    if (launch.status === "invalid") setProblem(launch.problem);
-    if (launch.status === "ready") save(launch.argv);
-  }, [canSave, draft.command, save]);
+    const { field, argv } = submitCommand(draft);
+    if (argv) save(argv);
+    else type(field);
+  }, [canSave, draft, save, type]);
   const label = t("settings.providers.instance.launchCommand");
 
   return (
@@ -107,12 +86,16 @@ function CommandForm({
       <Field
         label={label}
         hint={t("settings.providers.customCommand.commandHint")}
-        error={problem ? t(`settings.providers.customCommand.problems.${problem}`) : edit.error}
+        error={
+          draft.problem
+            ? t(`settings.providers.customCommand.problems.${draft.problem}`)
+            : edit.error
+        }
       >
         <FormTextInput
           {...select}
           accessibilityLabel={label}
-          initialValue={opened.command}
+          initialValue={opened.text}
           onChangeText={change}
           onSubmitEditing={submit}
           editable={!edit.saving}

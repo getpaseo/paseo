@@ -18,6 +18,7 @@ import {
   openEditCommand,
   readListedProviders,
   saveCommandButton,
+  shownCommand,
 } from "../support/helpers/custom-command";
 import { openCustomModels, removeCustomModel } from "../support/helpers/custom-models";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
@@ -151,7 +152,6 @@ import {
   gotoProviderPage,
 } from "../support/helpers/settings";
 import { testWithProvider } from "../support/helpers/temporary-provider";
-import { formatCommandLine } from "@/provider-settings/internal/command-line";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
 const CUSTOM_PROVIDER = {
@@ -816,9 +816,14 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
   const gate = await installDaemonWebSocketGate(page);
   const workspace = await seedWorkspace({ repoPrefix: "custom-command-" });
   // The space in these paths is what the quotes are for.
-  const first = echoAgentCommand(path.join(workspace.repoPath, "first runs.log"));
-  const second = echoAgentCommand(path.join(workspace.repoPath, "second runs.log"));
-  const firstRuns = () => readFile(first.argv[2], "utf8");
+  const firstLog = path.join(workspace.repoPath, "first runs.log");
+  const secondLog = path.join(workspace.repoPath, "second runs.log");
+  const first = echoAgentCommand(firstLog);
+  const second = echoAgentCommand(secondLog);
+  const firstRuns = () => readFile(firstLog, "utf8");
+  // The command Advanced shows, then that text with the second log's name in it.
+  let shown = "";
+  let edited = "";
   const startAgent = async (prompt: string) => {
     const agent = await workspace.client.createAgent({
       provider: CUSTOM_COMMAND_ID,
@@ -883,9 +888,9 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
     });
 
     await test.step("shows the command with the quotes it needs", async () => {
-      await expect(page.getByTestId("provider-advanced")).toContainText(
-        formatCommandLine(first.argv),
-      );
+      await expect(shownCommand(page)).toContainText(`"${firstLog}"`);
+      shown = await shownCommand(page).innerText();
+      edited = shown.replace("first runs.log", "second runs.log");
     });
 
     await test.step("lists it after the providers that were there", async () => {
@@ -912,7 +917,7 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
 
     await test.step("opens Edit command on the command as Advanced writes it", async () => {
       const sheet = await openEditCommand(page);
-      await expect(launchCommandField(sheet)).toHaveValue(formatCommandLine(first.argv));
+      await expect(launchCommandField(sheet)).toHaveValue(shown);
       await expect(saveCommandButton(page)).toBeDisabled();
       await launchCommandField(sheet).fill("   ");
       await expect(saveCommandButton(page)).toBeDisabled();
@@ -921,14 +926,14 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
     await test.step("refuses what Add provider refuses, and writes nothing", async () => {
       const sheet = editCommandSheet(page);
       const writesBefore = writes;
-      for (const [command, problem] of commandProblems(second.typed)) {
+      for (const [command, problem] of commandProblems(edited)) {
         await launchCommandField(sheet).fill(command);
         await saveCommandButton(page).click();
         await expect(sheet.getByText(problem, { exact: true })).toBeVisible();
         await expect(launchCommandField(sheet)).toHaveValue(command);
       }
       expect(writes).toBe(writesBefore);
-      await launchCommandField(sheet).fill(second.typed);
+      await launchCommandField(sheet).fill(edited);
       await expect(sheet.getByText("Start with the program")).toHaveCount(0);
       await cancelEditCommand(page);
       expect(await readConfiguredProvider(CUSTOM_COMMAND_ID)).toMatchObject({
@@ -942,11 +947,11 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
         "Command not saved",
       );
       const sheet = await openEditCommand(page);
-      await launchCommandField(sheet).fill(second.typed);
+      await launchCommandField(sheet).fill(edited);
       await saveCommandButton(page).click();
       await expect(sheet.getByText("Command not saved")).toBeVisible();
-      await expect(launchCommandField(sheet)).toHaveValue(second.typed);
-      await launchCommandField(sheet).fill(`${second.typed} --verbose`);
+      await expect(launchCommandField(sheet)).toHaveValue(edited);
+      await launchCommandField(sheet).fill(`${edited} --verbose`);
       await expect(sheet.getByText("Command not saved")).toHaveCount(0);
       refusal.remove();
       await cancelEditCommand(page);
@@ -954,7 +959,7 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
 
     await test.step("stays open while it saves", async () => {
       const sheet = await openEditCommand(page);
-      await launchCommandField(sheet).fill(second.typed);
+      await launchCommandField(sheet).fill(edited);
       gate.holdNextServerMessage(CONFIG_RESPONSE);
       await saveCommandButton(page).click();
       await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
@@ -962,15 +967,13 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
       await expect(saveCommandButton(page)).toBeDisabled();
       await expect(launchCommandField(sheet)).not.toBeEditable();
       await page.keyboard.press("Escape");
-      await expect(launchCommandField(sheet)).toHaveValue(second.typed);
+      await expect(launchCommandField(sheet)).toHaveValue(edited);
       gate.releaseHeldServerMessage(CONFIG_RESPONSE);
       await expect(editCommandSheet(page)).toHaveCount(0);
     });
 
     await test.step("shows the new command", async () => {
-      await expect(page.getByTestId("provider-advanced")).toContainText(
-        formatCommandLine(second.argv),
-      );
+      await expect(shownCommand(page)).toHaveText(edited);
       expect(await readConfiguredProvider(CUSTOM_COMMAND_ID)).toEqual({
         extends: "acp",
         label: "My helper",
@@ -981,7 +984,7 @@ test("adds a custom command provider, runs an agent on it and replaces its comma
     await test.step("runs the new command for the next agent", async () => {
       const runsBefore = await firstRuns();
       await startAgent("again");
-      expect(await readFile(second.argv[2], "utf8")).not.toBe("");
+      expect(await readFile(secondLog, "utf8")).not.toBe("");
       expect(await firstRuns()).toBe(runsBefore);
     });
   } finally {
