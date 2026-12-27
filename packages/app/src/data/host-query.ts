@@ -17,7 +17,12 @@ import {
   useHostRuntimeStore,
   type HostRuntimeStore,
 } from "@/runtime/host-runtime";
-import { withFreshness, type LocalQueryInput, type ReadOptions } from "./query";
+import {
+  observeQueryOptions,
+  withFreshness,
+  type LocalQueryInput,
+  type ReadOptions,
+} from "./query";
 
 // Apart from `./query` because these sit on the host runtime, which itself reaches `./query`:
 // one module for both is an import cycle.
@@ -41,7 +46,12 @@ export type HostQueryInput<
   enabled?: boolean;
 };
 
-export type HostQueriesInput<TData> = HostQueryInput<TData, Error, TData, QueryKey>;
+export type HostQueriesInput<TQueryFnData, TData = TQueryFnData> = HostQueryInput<
+  TQueryFnData,
+  Error,
+  TData,
+  QueryKey
+>;
 
 /**
  * A read from a host, asked only while it is online. While it is away the last answer stays in
@@ -62,8 +72,8 @@ export function useHostQuery<
 }
 
 /** `useHostQuery` for a list of reads, each asked while its own host is online. */
-export function useHostQueries<TData>(
-  inputs: HostQueriesInput<TData>[],
+export function useHostQueries<TQueryFnData, TData = TQueryFnData>(
+  inputs: HostQueriesInput<TQueryFnData, TData>[],
   queryClient?: QueryClient,
 ): UseQueryResult<TData, Error>[] {
   const runtime = useHostRuntimeStore();
@@ -86,6 +96,40 @@ export function hostQueryOptions<
 ): UseQueryOptions<TQueryFnData, TError, TData, TQueryKey> {
   const status = runtime.getSnapshot(input.serverId ?? "")?.connectionStatus;
   return onHost(input, runtime, status === "online");
+}
+
+/** Keeps a host read observed outside React, re-syncing as the host goes online or offline. */
+export function observeHostQuery<
+  TQueryFnData,
+  TError = Error,
+  TData = TQueryFnData,
+  TQueryKey extends QueryKey = QueryKey,
+>(
+  input: HostQueryInput<TQueryFnData, TError, TData, TQueryKey>,
+  runtime: HostRuntimeStore,
+  queryClient: QueryClient,
+  onChange: () => void,
+): () => void {
+  const host = input.serverId ?? "";
+  let stopQuery: (() => void) | null = null;
+  let wasOnline: boolean | null = null;
+  const sync = () => {
+    const online = runtime.getSnapshot(host)?.connectionStatus === "online";
+    if (online === wasOnline) return;
+    wasOnline = online;
+    stopQuery?.();
+    stopQuery = null;
+    if (online && input.enabled !== false) {
+      stopQuery = observeQueryOptions(onHost(input, runtime, true), queryClient, onChange);
+    }
+    onChange();
+  };
+  sync();
+  const unsubscribeHost = runtime.subscribe(host, sync);
+  return () => {
+    unsubscribeHost();
+    stopQuery?.();
+  };
 }
 
 function onHost<TQueryFnData, TError, TData, TQueryKey extends QueryKey>(

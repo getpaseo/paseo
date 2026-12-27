@@ -14,7 +14,7 @@ import {
 } from "@/agent-commands/cache";
 import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
-import { accessStatusQueryRoot } from "@/data/access-status";
+import { accessStatusQueryKey } from "@/data/access-status";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
@@ -424,7 +424,7 @@ function applyServerInfoStatus(input: {
   if (input.message.payload.status !== "server_info") {
     return;
   }
-  void input.queryClient.invalidateQueries({ queryKey: accessStatusQueryRoot(input.serverId) });
+  void input.queryClient.invalidateQueries({ queryKey: accessStatusQueryKey(input.serverId) });
 }
 
 function applyDaemonConfigStatus(input: {

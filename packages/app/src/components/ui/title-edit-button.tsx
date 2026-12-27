@@ -7,12 +7,17 @@ import {
   TITLE_GAP,
   TOUCH_TARGET,
 } from "@/components/ui/control-geometry";
+import {
+  iconButtonChromeGlyphSize,
+  iconButtonChromeHang,
+} from "@/components/ui/icon-button-chrome";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE } from "@/styles/theme";
 
-/** The highlight is the pointer-sized icon button under any input, so it stays clear of the name. */
+// Under a pointer it is the icon button of the rest of the title row. By touch the highlight stays
+// smaller than the target, so it is clear of the name.
 const FRAME = ICON_BUTTON_SIZES.small.pointer;
 /** How far the frame reaches past the glyph, taken back so the button lays out as the glyph. */
 const HANG = (ICON_SIZE.sm - FRAME) / 2;
@@ -46,6 +51,7 @@ export function TitleEditButton({
   const touch = controlSizingForLayout(isCompact) === "touch";
   return (
     <ToolbarButton
+      size={touch ? "small" : "large"}
       label={label}
       onPress={onPress}
       disabled={disabled}
@@ -54,7 +60,10 @@ export function TitleEditButton({
       hitSlop={touch ? TOUCH_REACH : undefined}
       style={touch ? styles.touchButton : styles.button}
     >
-      <ThemedPencil size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />
+      <ThemedPencil
+        size={touch ? ICON_SIZE.sm : iconButtonChromeGlyphSize("large")}
+        uniProps={mutedIconColorMapping}
+      />
       {touch ? <View style={styles.touchReach} /> : null}
     </ToolbarButton>
   );
@@ -62,13 +71,15 @@ export function TitleEditButton({
 
 const ThemedPencil = withUnistyles(Pencil);
 
-const frame = { width: FRAME, height: FRAME, margin: HANG };
-
 const styles = StyleSheet.create(() => ({
-  button: frame,
+  button: {
+    margin: iconButtonChromeHang("large"),
+  },
   // Keeps the room the target takes past the glyph, so nothing after the pencil sits on it.
   touchButton: {
-    ...frame,
+    width: FRAME,
+    height: FRAME,
+    margin: HANG,
     marginRight: TOUCH_REACH.right - TITLE_GAP,
   },
   touchReach: {

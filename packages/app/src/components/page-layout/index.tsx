@@ -36,6 +36,8 @@ interface PageLayoutProps {
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
+  /** Cuts the description to one line, for a column too narrow to hold it. */
+  descriptionLines?: 1;
   /** Controls for the whole page: right of the title on desktop, in the back header on compact. */
   actions?: ReactNode;
   /** `wide` for pages that lay content out in a grid, such as a gallery. Defaults to a reading column. */
@@ -59,6 +61,7 @@ export function PageLayout({
   testID,
   titleTestID,
   descriptionTestID,
+  descriptionLines,
   actions,
   width = "default",
   scroll,
@@ -77,11 +80,16 @@ export function PageLayout({
         actions={actions}
         testID={titleTestID}
         descriptionTestID={descriptionTestID}
+        descriptionLines={descriptionLines}
       />
     );
   } else if (description) {
     pageHeader = (
-      <Text style={styles.compactDescription} testID={descriptionTestID}>
+      <Text
+        style={styles.compactDescription}
+        numberOfLines={descriptionLines}
+        testID={descriptionTestID}
+      >
         {description}
       </Text>
     );
@@ -123,7 +131,7 @@ export interface PageTitleParent {
 
 interface PageTitleProps {
   parent?: PageTitleParent;
-  /** Drawn before the title, such as the icon of the thing the page is about. */
+  /** Drawn before the title and as large as it, such as the icon of the thing the page is about. */
   icon?: ReactNode;
   title?: string;
   /** Short page description rendered directly below the title on the same leading rail. */
@@ -137,6 +145,7 @@ interface PageTitleProps {
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
+  descriptionLines?: 1;
 }
 
 /**
@@ -154,6 +163,7 @@ export function PageTitle({
   testID,
   titleTestID = "page-title",
   descriptionTestID,
+  descriptionLines,
 }: PageTitleProps) {
   return (
     <View style={styles.titleBlock}>
@@ -189,9 +199,17 @@ export function PageTitle({
         </View>
         {actions}
       </View>
-      {status ? <View style={styles.status}>{status}</View> : null}
+      {status ? (
+        <View style={[styles.status, icon && !parent ? styles.statusAfterIcon : null]}>
+          {status}
+        </View>
+      ) : null}
       {description ? (
-        <Text style={styles.description} testID={descriptionTestID}>
+        <Text
+          style={styles.description}
+          numberOfLines={descriptionLines}
+          testID={descriptionTestID}
+        >
           {description}
         </Text>
       ) : null}
@@ -235,7 +253,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   status: {
     marginLeft: theme.spacing[1],
-    marginTop: theme.spacing[1],
+    marginTop: theme.spacing[1.5],
+  },
+  // The first name in the title is the rail, past the icon when that leads.
+  statusAfterIcon: {
+    marginLeft: theme.spacing[1] + theme.fontSize["4xl"] + TITLE_GAP,
   },
   description: {
     marginLeft: theme.spacing[1],

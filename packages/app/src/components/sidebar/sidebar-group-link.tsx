@@ -1,19 +1,13 @@
 import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
-import type { ComponentType } from "react";
+import { useCallback, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 
 import { DensityIcon } from "@/components/ui/density-icon";
 import { isWeb } from "@/constants/platform";
-
-function linkStyle({
-  hovered = false,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.link, hovered && !pressed && styles.linkHovered];
-}
 
 /**
  * A small text link at the end of a sidebar group: "Show 3 more", "Show less", "New workspace",
@@ -34,13 +28,21 @@ export function SidebarGroupLink({
   accessibilityLabel?: string;
   testID: string;
 }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const linkStyle = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.link,
+      hovered && !pressed && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   return (
     <Pressable
       accessibilityRole={isWeb ? undefined : "button"}
       accessibilityLabel={accessibilityLabel ?? label}
       onPress={onPress}
       style={linkStyle}
-      highlightStyle={styles.linkPressed}
+      highlightStyle={surfaceStyles.selected}
       testID={testID}
     >
       {({ hovered, pressed }) => {
@@ -93,12 +95,6 @@ const styles = StyleSheet.create((theme) => {
       paddingRight: SIDEBAR_CONTENT_END_INSET,
       borderRadius: theme.borderRadius.lg,
       userSelect: "none",
-    },
-    linkHovered: {
-      backgroundColor: theme.colors.surfaceSidebarHover,
-    },
-    linkPressed: {
-      backgroundColor: theme.colors.surfaceSidebarSelected,
     },
     text: {
       color: theme.colors.foregroundMuted,

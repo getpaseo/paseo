@@ -1,10 +1,8 @@
-import { createContext, useContext, useMemo, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { AppearanceText as Text } from "@/appearance/text";
 import { PageLayout } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   SETTINGS_LIST_AND_ITEM_MIN_WIDTH,
   SETTINGS_LIST_COLUMN_WIDTH,
@@ -14,9 +12,11 @@ import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { useSettingsScrollPosition } from "@/navigation/settings-presentation";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { WindowChromeRegion } from "@/utils/desktop-window";
+import { SettingsIconButton, SettingsIconButtons, type SettingsIcon } from "./icon-button";
 import { SelectedRowContext } from "./item-row";
 
 const BesideListContext = createContext(false);
+const ListColumnContext = createContext(false);
 
 /** Whether the window has room for a Settings list and its open item side by side. */
 export function useIsSettingsSplit(): boolean {
@@ -28,11 +28,17 @@ export function useIsBesideSettingsList(): boolean {
   return useContext(BesideListContext);
 }
 
+/** True inside a Settings list while it occupies the narrow column beside an open item. */
+export function useIsSettingsListColumn(): boolean {
+  return useContext(ListColumnContext);
+}
+
 /** The list's main control, at the end of its title. Beside an item it is the icon alone. */
 export interface SettingsListAction {
   label: string;
-  icon: ReactElement;
+  icon: SettingsIcon;
   onPress: () => void;
+  disabled?: boolean;
   testID: string;
 }
 
@@ -40,6 +46,10 @@ export interface SettingsListAndItemProps {
   /** Names the list, so where it is scrolled to follows it from one screen to the next. */
   listKey: string;
   title: string;
+  description?: string;
+  descriptionTestID?: string;
+  /** Standalone width of the list column when no item is open. Defaults to `"default"`. */
+  listWidth?: "default" | "wide";
   list: ReactNode;
   action?: SettingsListAction;
   /** The open item, or null while the list is alone. `page` draws its own heading. */
@@ -60,6 +70,9 @@ export interface SettingsListAndItemProps {
 export function SettingsListAndItem({
   listKey,
   title,
+  description,
+  descriptionTestID,
+  listWidth = "default",
   list,
   action,
   item,
@@ -91,18 +104,24 @@ export function SettingsListAndItem({
         <View style={listStyle}>
           {/* Beside an item, the list reaches neither top corner of the window. */}
           <WindowChromeRegion corners={item ? "none" : "both"}>
-            <SelectedRowContext.Provider value={revealRow}>
-              <PageLayout
-                title={title}
-                onBack={headerBack}
-                actions={titleActions}
-                scroll={scroll}
-                testID={listTestID}
-                titleTestID={isCompact ? undefined : "settings-detail-header-title"}
-              >
-                {list}
-              </PageLayout>
-            </SelectedRowContext.Provider>
+            <ListColumnContext.Provider value={item !== null}>
+              <SelectedRowContext.Provider value={revealRow}>
+                <PageLayout
+                  title={title}
+                  description={description}
+                  descriptionTestID={descriptionTestID}
+                  descriptionLines={isBesideItem ? 1 : undefined}
+                  onBack={headerBack}
+                  actions={titleActions}
+                  width={item ? "default" : listWidth}
+                  scroll={scroll}
+                  testID={listTestID}
+                  titleTestID={isCompact ? undefined : "settings-detail-header-title"}
+                >
+                  {list}
+                </PageLayout>
+              </SelectedRowContext.Provider>
+            </ListColumnContext.Provider>
           </WindowChromeRegion>
         </View>
       ) : null}
@@ -124,25 +143,24 @@ export function SettingsListAndItem({
 }
 
 function ListActionButton({ action, iconOnly }: { action: SettingsListAction; iconOnly: boolean }) {
-  const button = (
+  if (iconOnly) {
+    return (
+      <SettingsIconButtons>
+        <SettingsIconButton {...action} />
+      </SettingsIconButtons>
+    );
+  }
+  return (
     <Button
       variant="secondary"
       leftIcon={action.icon}
       onPress={action.onPress}
+      disabled={action.disabled}
       accessibilityLabel={action.label}
       testID={action.testID}
     >
-      {iconOnly ? null : action.label}
+      {action.label}
     </Button>
-  );
-  if (!iconOnly) return button;
-  return (
-    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent side="bottom">
-        <Text style={styles.tooltip}>{action.label}</Text>
-      </TooltipContent>
-    </Tooltip>
   );
 }
 
@@ -162,9 +180,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   hidden: {
     display: "none",
-  },
-  tooltip: {
-    color: theme.colors.popoverForeground,
-    fontSize: theme.fontSize.base,
   },
 }));

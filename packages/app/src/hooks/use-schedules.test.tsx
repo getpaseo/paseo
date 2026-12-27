@@ -85,8 +85,11 @@ describe("useHostSchedules", () => {
     await connection.disconnect();
 
     const { loadState } = result.current;
-    const data = loadState.status === "loaded" ? loadState.data : [];
-    expect(selectAgentHeartbeats(data, { serverId, agentId: AGENT_ID })).toHaveLength(1);
+    const data =
+      loadState.status === "loaded"
+        ? loadState.data.filter((schedule) => schedule.serverId === serverId)
+        : [];
+    expect(selectAgentHeartbeats(data, AGENT_ID)).toHaveLength(1);
   });
 });
 

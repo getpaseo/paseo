@@ -778,7 +778,7 @@ export class DaemonConfigStore {
     if (!this.speechOwner) {
       throw new Error("Speech settings are unavailable for this daemon instance");
     }
-    return this.speechOwner.read(mergeSpeechSettingsPatch(this.lastKnownPersisted, speechPatch));
+    return this.speechOwner.read(this.speechOwner.merge(this.lastKnownPersisted, speechPatch));
   }
 
   private speechPersistedChanged(previous: PersistedConfig, next: PersistedConfig): boolean {
@@ -1084,6 +1084,9 @@ export class DaemonConfigStore {
         removeProviders,
         persistRelayEnabled: this.relayEnabledMutable,
         pluginsBeforePatch: this.current.plugins ?? {},
+        mergeSpeech: this.speechOwner
+          ? (persistedSource, speechPatch) => this.speechOwner!.merge(persistedSource, speechPatch)
+          : undefined,
       });
     const nextPersisted = merge(persisted);
     const knownNext = merge(this.lastKnownPersisted);
@@ -1119,12 +1122,20 @@ function mergeMutablePatchIntoPersistedConfig(params: {
   removeProviders: readonly string[];
   persistRelayEnabled: boolean;
   pluginsBeforePatch: PluginSources;
+  mergeSpeech?: (persisted: PersistedConfig, patch: SpeechSettingsPatch) => PersistedConfig;
 }): PersistedConfig {
-  const { persisted, patch, removeProviders, persistRelayEnabled, pluginsBeforePatch } = params;
+  const {
+    persisted,
+    patch,
+    removeProviders,
+    persistRelayEnabled,
+    pluginsBeforePatch,
+    mergeSpeech,
+  } = params;
   const daemon = mergeMutableDaemonPatch(persisted.daemon, patch, persistRelayEnabled);
   const agents = mergeMutableAgentPatch(persisted.agents, patch, removeProviders);
   const withSpeech = patch.features
-    ? mergeSpeechSettingsPatch(persisted, patch.features)
+    ? (mergeSpeech ?? mergeSpeechSettingsPatch)(persisted, patch.features)
     : persisted;
   return {
     ...withSpeech,

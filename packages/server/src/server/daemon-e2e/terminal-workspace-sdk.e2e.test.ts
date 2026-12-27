@@ -1,4 +1,5 @@
 import { resolveDaemonVersion } from "../daemon-version.js";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, onTestFinished, test } from "vitest";
@@ -558,4 +559,104 @@ test("editing paseo.json refreshes every subscribed client for each workspace sh
   } finally {
     await observer.close();
   }
+});
+
+// A terminal under an id the client chose. Creates without one are what the rest of this file does.
+const echoProgram = {
+  command: process.execPath,
+  args: ["-e", "process.stdin.on('data', (chunk) => process.stdout.write('echo:' + chunk))"],
+};
+
+function createEchoTerminal(input: { workspaceId: string; terminalId: string; name?: string }) {
+  const { workspaceId, terminalId, name } = input;
+  return client.createTerminal(cwd, name, undefined, { ...echoProgram, workspaceId, terminalId });
+}
+
+/** Subscribes, types `input` and waits for the program to answer it. */
+async function expectEcho(terminalId: string, input: string): Promise<void> {
+  let output = "";
+  const unsubscribe = client.onTerminalStreamEvent((event) => {
+    if (event.terminalId === terminalId && event.type === "output") {
+      output += new TextDecoder().decode(event.data);
+    }
+  });
+  try {
+    await client.subscribeTerminal(terminalId);
+    client.sendTerminalInput(terminalId, { type: "input", data: `${input}\r` });
+    await expect.poll(() => output, { timeout: 10_000 }).toContain(`echo:${input}`);
+  } finally {
+    unsubscribe();
+  }
+}
+
+test.each([
+  ["a UUID", randomUUID()],
+  ["an opaque string", "term_custom_1"],
+])(
+  "a terminal created with %s as its id is listed, subscribed to and killed under it",
+  async (_, terminalId) => {
+    expect(client.getLastServerInfoMessage()?.features?.terminalCreateWithId).toBe(true);
+    const workspaceId = await createWorkspace("Client-chosen id");
+
+    const created = await createEchoTerminal({ workspaceId, terminalId });
+
+    expect(created.error).toBeNull();
+    expect(created.terminal?.id).toBe(terminalId);
+    const listed = await client.listTerminals(cwd);
+    expect(listed.terminals.map((terminal) => terminal.id)).toEqual([terminalId]);
+    await expectEcho(terminalId, "ping");
+    expect((await client.killTerminal(terminalId)).success).toBe(true);
+    await expect.poll(async () => (await client.listTerminals(cwd)).terminals).toEqual([]);
+  },
+);
+
+test("a create without a terminal id is given a trm_ id", async () => {
+  const workspaceId = await createWorkspace("Host-chosen id");
+
+  const created = await client.createTerminal(cwd, undefined, undefined, {
+    ...echoProgram,
+    workspaceId,
+  });
+
+  expect(created.terminal?.id).toMatch(/^trm_[0-9a-f]{16}$/);
+});
+
+test("a second create with a taken terminal id is refused and leaves the first running", async () => {
+  const workspaceId = await createWorkspace("Taken id");
+  const terminalId = "my-opaque-id";
+  await createEchoTerminal({ workspaceId, terminalId, name: "First" });
+
+  const second = await createEchoTerminal({ workspaceId, terminalId, name: "Second" });
+
+  expect(second).toMatchObject({ terminal: null, error: "terminal_id_in_use" });
+  const listed = await client.listTerminals(cwd);
+  expect(listed.terminals.map((terminal) => [terminal.id, terminal.name])).toEqual([
+    [terminalId, "First"],
+  ]);
+  await expectEcho(terminalId, "still-here");
+});
+
+test("concurrent creates with one terminal id start exactly one terminal", async () => {
+  const workspaceId = await createWorkspace("Concurrent id");
+  const terminalId = "term_custom_2";
+
+  const results = await Promise.all([
+    createEchoTerminal({ workspaceId, terminalId }),
+    createEchoTerminal({ workspaceId, terminalId }),
+  ]);
+
+  expect(results.map((result) => result.error).sort()).toEqual([null, "terminal_id_in_use"]);
+  const listed = await client.listTerminals(cwd);
+  expect(listed.terminals.map((terminal) => terminal.id)).toEqual([terminalId]);
+  await expectEcho(terminalId, "one");
+});
+
+test("a blank terminal id is refused and starts nothing", async () => {
+  const workspaceId = await createWorkspace("Blank id");
+
+  await expect(createEchoTerminal({ workspaceId, terminalId: "   " })).rejects.toThrow(
+    "terminalId",
+  );
+
+  expect((await client.listTerminals(cwd)).terminals).toEqual([]);
 });
