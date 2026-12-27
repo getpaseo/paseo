@@ -228,6 +228,8 @@ function edgeKey(
  */
 export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): AgentSubscriptions {
   const watches = new Map<string, Watch>();
+  const bySubscriber = new Map<string, Set<Watch>>();
+  const byLocalTarget = new Map<string, Set<Watch>>();
   const tasks = new Set<Promise<void>>();
   const awaitedListeners = new Set<(subscriberAgentId: string) => void>();
   const lastAwaitedCounts = new Map<string, number>();
@@ -257,21 +259,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   }
 
   function outgoingWatches(subscriberAgentId: string): Watch[] {
-    const matching: Watch[] = [];
-    for (const watch of watches.values()) {
-      if (watch.record.subscriberAgentId === subscriberAgentId) matching.push(watch);
-    }
-    return matching;
+    return Array.from(bySubscriber.get(subscriberAgentId) ?? []);
   }
 
   function incomingLocalWatches(targetAgentId: string): Watch[] {
-    const matching: Watch[] = [];
-    for (const watch of watches.values()) {
-      if (watch.record.targetAgentId === targetAgentId && watch.record.targetServerId === null) {
-        matching.push(watch);
-      }
-    }
-    return matching;
+    return Array.from(byLocalTarget.get(targetAgentId) ?? []);
   }
 
   /**
@@ -461,6 +453,15 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     );
     if (watches.get(key) === watch) {
       watches.delete(key);
+      const { subscriberAgentId, targetAgentId, targetServerId } = watch.record;
+      const outgoing = bySubscriber.get(subscriberAgentId);
+      outgoing?.delete(watch);
+      if (outgoing?.size === 0) bySubscriber.delete(subscriberAgentId);
+      if (targetServerId === null) {
+        const incoming = byLocalTarget.get(targetAgentId);
+        incoming?.delete(watch);
+        if (incoming?.size === 0) byLocalTarget.delete(targetAgentId);
+      }
     }
     watch.controller.abort();
     watch.wakeRecheck?.();
@@ -607,6 +608,15 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       recheckPending: false,
     };
     watches.set(key, watch);
+    const { subscriberAgentId, targetAgentId, targetServerId } = record;
+    const outgoing = bySubscriber.get(subscriberAgentId);
+    if (outgoing) outgoing.add(watch);
+    else bySubscriber.set(subscriberAgentId, new Set([watch]));
+    if (targetServerId === null) {
+      const incoming = byLocalTarget.get(targetAgentId);
+      if (incoming) incoming.add(watch);
+      else byLocalTarget.set(targetAgentId, new Set([watch]));
+    }
     refreshAwaitedCounts([record.subscriberAgentId]);
 
     watch.task = runWatch(watch).catch((error) => {
@@ -1450,6 +1460,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       await mutations;
       await Promise.all(tasks);
       watches.clear();
+      bySubscriber.clear();
+      byLocalTarget.clear();
       lastAwaitedCounts.clear();
     },
   };

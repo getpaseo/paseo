@@ -279,6 +279,57 @@ describe("AgentSubscriptions durable lifecycle", () => {
     }
   });
 
+  test("duplicate and replaced edges propagate local work without scanning a remote namesake", async () => {
+    let remoteReads = 0;
+    const h = createHarness({
+      openHook(record) {
+        if (record.targetServerId !== null) {
+          for (const field of ["subscriberAgentId", "targetAgentId"] as const) {
+            const value = record[field];
+            Object.defineProperty(record, field, {
+              get() {
+                remoteReads++;
+                return value;
+              },
+            });
+          }
+        }
+        return new FakeObservationStream();
+      },
+    });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+    const initialState = { kind: "active" } as const;
+    const edge = { subscriberAgentId: "parent", targetAgentId: "child", initialState };
+    await subs.subscribe({ ...edge, subscriberAgentId: "peer", targetServerId: "remote" });
+    await subs.subscribe({
+      subscriberAgentId: "grandparent",
+      targetAgentId: "parent",
+      initialState,
+    });
+    await subs.subscribe(edge);
+    await subs.subscribe(edge);
+    expect(subs.awaitedCount("peer")).toBe(1);
+    expect(remoteReads).toBeGreaterThan(0);
+    remoteReads = 0;
+
+    const changed: string[] = [];
+    subs.onAwaitedChange((id) => changed.push(id));
+    h.setRootWork("child", true);
+    expect(changed).toEqual(["parent", "grandparent"]);
+    expect(subs.awaitedCount("grandparent")).toBe(1);
+    expect(remoteReads).toBe(0);
+
+    await subs.unsubscribe(edge);
+    expect(subs.awaitedCount("grandparent")).toBe(0);
+    expect(subs.awaitedCount("peer")).toBe(1);
+    await subs.subscribe(edge);
+    expect(subs.awaitedCount("grandparent")).toBe(1);
+    await subs.close();
+    expect(subs.awaitedCount("parent")).toBe(0);
+  });
+
   test("durable subscription survives Turn 1 and notifies again on Turn 2, while idle targets do not inflate waitingOn", async () => {
     const h = createHarness();
     const subs = h.makeSubscriptions();
