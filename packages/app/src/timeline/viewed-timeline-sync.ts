@@ -43,6 +43,7 @@ import {
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
 import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { flushHeadToTail, replaceWithCanonicalStream } from "@/types/stream";
+import type { TimelineReadOptions } from "./fetch-agent-timeline-once";
 import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
@@ -295,6 +296,9 @@ export interface TimelineResponseApplyOptions {
   replaceLoaded?: boolean;
 }
 
+/** How to read a page, and how to apply the answer. */
+export interface TimelineFetchOptions extends TimelineReadOptions, TimelineResponseApplyOptions {}
+
 export type TimelineResponsePayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_agent_timeline_response" }
@@ -531,7 +535,7 @@ export interface ViewedTimelineSyncPorts {
   fetchPage(
     agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
-    options?: TimelineResponseApplyOptions,
+    options?: TimelineFetchOptions,
   ): Promise<TimelinePageResult>;
   fetchLatestTail(agentId: string): Promise<void>;
   /** Holds the read that follows an early fetch until the frame showing that fetch is on screen. */
@@ -903,12 +907,6 @@ interface CatchUpRequest {
   kind: "resume" | "gap";
 }
 
-/** One run of a catch-up, and the page it is waiting for. */
-interface CatchUpAttempt {
-  agentId: string;
-  awaiting?: ProjectedTimelineForwardFetchPlan;
-}
-
 interface CatchUpState {
   generation: number;
   status: CatchUpStatus;
@@ -968,7 +966,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const catchUps = new Map<string, CatchUpState>();
   const catchUpGenerations = new Map<string, number>();
   // Fetches can outlive their catch-up generation when superseded or when a tab closes.
-  const inFlightCatchUps = new Set<CatchUpAttempt>();
+  const inFlightCatchUps = new Set<{ agentId: string }>();
   // Authoritative fetch owed but not runnable yet: disconnected, unacknowledged, or queued.
   // Membership acknowledgement and catch-up completion drain parked requests.
   const pendingCatchUps = new Map<string, CatchUpRequest>();
@@ -1178,36 +1176,23 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!stillOwed) setVisibilityCatchUpReady(agentId);
   };
 
-  /** Identical requests share one answer, so this one can predate the rows it is meant for. */
-  const sharesAnswer = (attempt: CatchUpAttempt) =>
-    [...inFlightCatchUps].some(
-      (other) =>
-        other !== attempt &&
-        other.agentId === attempt.agentId &&
-        isSameCatchUpRequest(other.awaiting, attempt.awaiting),
-    );
-
   const fetchUntilCurrent = async (
-    attempt: CatchUpAttempt,
+    agentId: string,
     generation: number,
     request: CatchUpRequest,
     fallbackToLatestTailOnOverflow: boolean,
   ): Promise<void> => {
-    const { agentId } = attempt;
     if (!ownsCatchUp(agentId, generation)) return;
 
-    attempt.awaiting = request.page;
-    const answersGap = request.kind === "gap" && !sharesAnswer(attempt);
     try {
       const discardOnOverflow =
         request.page.direction === "after" && fallbackToLatestTailOnOverflow;
-      const page = await ports
-        .fetchPage(
-          agentId,
-          request.page,
-          discardOnOverflow ? { discardOnOverflow: true } : undefined,
-        )
-        .finally(() => (attempt.awaiting = undefined));
+      // An answer read before the waiting rows arrived could not say that nothing leads to them.
+      const isGapRead = request.kind === "gap";
+      const page = await ports.fetchPage(agentId, request.page, {
+        ...(discardOnOverflow ? { discardOnOverflow } : {}),
+        ...(isGapRead ? { fresh: true } : {}),
+      });
       if (!ownsCatchUp(agentId, generation)) return;
       if (page.outcome === "overflow") {
         await ports.fetchLatestTail(agentId);
@@ -1222,7 +1207,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (page.hasNewer && page.endCursor) {
         automaticRetries.delete(agentId);
         await fetchUntilCurrent(
-          attempt,
+          agentId,
           generation,
           {
             ...request,
@@ -1238,7 +1223,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (page.hasNewer) {
         throw new Error(`Timeline page for ${agentId} hasNewer without an end cursor`);
       }
-      completeCatchUp(agentId, generation, answersGap);
+      completeCatchUp(agentId, generation, isGapRead);
     } catch (error) {
       if (catchUps.get(agentId)?.generation === generation) {
         // The parked follow-up belongs to the failed attempt. A retry owns the next request.
@@ -1344,7 +1329,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     catchUps.set(agentId, { generation, status: "running", request: nextRequest });
     pendingCatchUps.delete(agentId);
     if (isAcknowledged(agentId)) fetchedAhead.delete(agentId);
-    const attempt: CatchUpAttempt = { agentId };
+    const attempt = { agentId };
     inFlightCatchUps.add(attempt);
     if (current?.status === "error" && !manualRetries.has(agentId)) {
       visibilityCatchUpErrors.delete(agentId);
@@ -1353,7 +1338,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
     // A queued gap uses the coverage available when its fetch starts.
     void fetchUntilCurrent(
-      attempt,
+      agentId,
       generation,
       nextRequest,
       nextRequest.kind === "resume" || !applied,

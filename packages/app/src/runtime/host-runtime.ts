@@ -108,7 +108,6 @@ import {
 } from "@/subagents/provider-store";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
-  selectLoadedTimelineEnd,
   useSessionStore,
   toDaemonServerInfo,
   type Agent,
@@ -145,7 +144,7 @@ import {
   createTimelineReplica,
   createViewedTimelineOwner,
   type TimelineReplica,
-  type TimelineResponseApplyOptions,
+  type TimelineFetchOptions,
   type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
@@ -3981,7 +3980,7 @@ export class HostRuntimeStore {
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
-    options?: TimelineResponseApplyOptions,
+    options?: TimelineFetchOptions,
   ): Promise<{
     page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
     outcome: TimelineSettledOutcome;
@@ -3992,7 +3991,7 @@ export class HostRuntimeStore {
     // A page served before a rewind this client applied is asked for again. Seqs only grow within
     // an epoch, so the next page includes the rewind unless another one landed meanwhile.
     for (let attempt = 1; ; attempt += 1) {
-      const page = await directory.fetchTimeline(agentId, request);
+      const page = await directory.fetchTimeline(agentId, request, options);
       if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
         return { page, outcome: "discarded" };
       }
@@ -4015,19 +4014,10 @@ export class HostRuntimeStore {
 
   /** Reads the latest rows again and shows them in place of everything the chat has loaded. */
   async replaceAgentTimeline(serverId: string, agentId: string): Promise<void> {
-    const loadedEnd = selectLoadedTimelineEnd(
-      useSessionStore.getState().sessions[serverId],
-      agentId,
-    );
-    // Identical reads in flight share one answer. A tail read takes no notice of its cursor, but
-    // sending it keeps this read apart from one that started earlier.
-    const cursor = loadedEnd && { epoch: loadedEnd.epoch, seq: loadedEnd.endSeq };
-    await this.fetchAgentTimelinePage(
-      serverId,
-      agentId,
-      { ...planTimelineTailFetch(), ...(cursor ? { cursor } : {}) },
-      { replaceLoaded: true },
-    );
+    await this.fetchAgentTimelinePage(serverId, agentId, planTimelineTailFetch(), {
+      fresh: true,
+      replaceLoaded: true,
+    });
   }
 
   createViewedTimelineOwner(

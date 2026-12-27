@@ -9,7 +9,7 @@ import {
 import {
   createViewedTimelineSync,
   FRESHNESS_CHECK_QUIET_MS,
-  type TimelineResponseApplyOptions,
+  type TimelineFetchOptions,
   type TimelineSettledOutcome,
   type ViewedTimelineStatus,
   type ViewedTimelineSyncPorts,
@@ -48,7 +48,7 @@ interface TimelineFetch {
   request: ProjectedTimelineForwardFetchPlan;
   respond(input: { hasNewer: boolean; seq?: number; outcome?: TimelineSettledOutcome }): void;
   fail(message: string): void;
-  options?: TimelineResponseApplyOptions;
+  options?: TimelineFetchOptions;
 }
 
 test("split panes catch up together before hidden open chats start fetching", async () => {
@@ -1145,24 +1145,24 @@ test("repeated recovery for the same running gap reuses the in-flight fetch", as
   gapPage.respond({ hasNewer: false });
 });
 
-test("a gap read that shares the answer of an older read does not count as answered", async () => {
-  const world = new TimelineWorld(undefined, true);
+test("only a gap read counts as answered, and it never shares an earlier read's answer", async () => {
+  const world = new TimelineWorld();
   world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 9 });
   world.sync.setConnected(true);
   world.show("pane", ["agent-a"]);
-  (await world.nextMembership()).succeed({ "agent-a": "behind" });
-  const older = await world.nextFetch("agent-a");
-  world.show("pane", []);
-  world.sync.replaceOpenTabAgentIds([]);
-  world.show("pane", ["agent-a"]);
-  (await world.nextMembership()).succeed({ "agent-a": "current" });
-  await vi.waitFor(() => expect(world.sync.isCaughtUp("agent-a")).toBe(true));
-
-  world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 9 });
-  (await world.nextFetch("agent-a")).respond({ hasNewer: false, seq: 9 });
+  (await world.nextMembership()).succeed();
+  const resume = await world.nextFetch("agent-a");
+  expect(resume.options?.fresh).toBeUndefined();
+  resume.respond({ hasNewer: false, seq: 9 });
   await vi.waitFor(() => expect(world.sync.isCaughtUp("agent-a")).toBe(true));
   expect(world.answeredGaps).toEqual([]);
-  older.fail("disconnected");
+
+  world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 9 });
+  const gap = await world.nextFetch("agent-a");
+  expect(gap.request).toEqual(resume.request);
+  expect(gap.options?.fresh).toBe(true);
+  gap.respond({ hasNewer: false, seq: 9 });
+  await vi.waitFor(() => expect(world.answeredGaps).toEqual(["agent-a"]));
   world.sync.dispose();
 });
 
@@ -2053,7 +2053,7 @@ describe.each([false, true])("a chat with no history (checks freshness: %s)", (c
     const gap = await world.nextFetch("agent-a");
     expect(gap.request).toMatchObject({ direction: "after", cursor: { seq: 1 } });
     // Unlike the resume it replaced, a gap read never gives way to the latest tail.
-    expect(gap.options).toBeUndefined();
+    expect(gap.options).toEqual({ fresh: true });
     world.expectNoPendingFetch();
 
     gap.respond({ hasNewer: true, seq: 9 });

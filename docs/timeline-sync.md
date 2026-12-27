@@ -102,8 +102,9 @@ still on their way.
 
 A waiting row is dropped only when the rows before it no longer exist, as when the daemon lost its
 last rows to a power loss. The proof is a read after the loaded end that was sent after the row
-arrived, was not shared with an earlier identical read, and moved the end nowhere. Any other read,
-such as one a newer catch-up has replaced, can predate the row and drops nothing.
+arrived and moved the end nowhere. Identical reads in flight normally share one answer, so this read
+is always sent on its own. Any other read, such as one a newer catch-up has replaced, can predate the
+row and drops nothing.
 
 A failed read changes nothing in the queue. If rows are waiting, the app repeats the read once by
 itself, then shows the error with Retry. A successful read earns the chat another automatic repeat. A

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppStateStatus } from "react-native";
 import {
   bindHostRuntimeAppState,
@@ -6612,6 +6612,10 @@ describe("HostRuntimeStore reloading a chat", () => {
         getClientId: async () => "cid_test_runtime",
       },
     });
+    onTestFinished(() => {
+      store.syncHosts([]);
+      useSessionStore.getState().clearSession(host.serverId);
+    });
     store.syncHosts([host]);
     await waitForHostOnline(store, host.serverId);
     const owner = store.createViewedTimelineOwner(host.serverId, {
@@ -6622,6 +6626,7 @@ describe("HostRuntimeStore reloading a chat", () => {
       fetchLatestTail: async () => undefined,
       reportError: () => undefined,
     });
+    onTestFinished(() => owner.dispose());
     useSessionStore.getState().setViewedTimelineSync(host.serverId, owner);
     owner.replaceVisibleAgentIds("test", [agentId]);
     const shownText = () => {
@@ -6629,7 +6634,6 @@ describe("HostRuntimeStore reloading a chat", () => {
       return session?.agentStreamTail.get(agentId)?.map((item) => "text" in item && item.text);
     };
 
-    owner.applyTimelineResponse(page("damaged"));
     const earlier = store.fetchAgentTimeline(host.serverId, agentId, planTimelineTailFetch());
     const reload = store.replaceAgentTimeline(host.serverId, agentId);
     expect(reads).toHaveLength(2);
@@ -6639,10 +6643,6 @@ describe("HostRuntimeStore reloading a chat", () => {
     reads[1].resolve(page("repaired"));
     await reload;
     expect(shownText()).toEqual(["repaired"]);
-
-    owner.dispose();
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession(host.serverId);
   });
 });
 
