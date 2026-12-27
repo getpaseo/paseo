@@ -25,7 +25,11 @@ export function useOpenDirectoryInEditor({
   const { t } = useTranslation();
   const toast = useToast();
   const isLocalExecution = useIsLocalDaemon(serverId);
-  const { preferredEditorId } = usePreferredEditor({ serverId, projectId });
+  const { preferredEditorIds } = usePreferredEditor({
+    serverId,
+    projectId,
+    workspacePath: workspaceDirectory,
+  });
   const { targets, isAvailable } = useDesktopOpenTargets({ isLocalExecution });
   const editorTargets = useMemo(
     () => targets.filter((target) => target.kind === "editor"),
@@ -34,10 +38,10 @@ export function useOpenDirectoryInEditor({
   const preferredTarget = useMemo(() => {
     const preferredId = resolvePreferredEditorId(
       editorTargets.map((target) => target.id),
-      preferredEditorId,
+      preferredEditorIds,
     );
     return editorTargets.find((target) => target.id === preferredId) ?? null;
-  }, [editorTargets, preferredEditorId]);
+  }, [editorTargets, preferredEditorIds]);
 
   const open = useCallback(
     (directoryPath: string) => {

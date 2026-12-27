@@ -3,24 +3,30 @@ import { type ReactElement, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { useMutation } from "@tanstack/react-query";
-import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ExternalLink from "lucide-react-native/icons/external-link";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { EditorTargetIcon } from "@/components/icons/editor-target-icon";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/contexts/toast-context";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { resolvePreferredEditorId, usePreferredEditor } from "@/hooks/use-preferred-editor";
+import {
+  resolvePreferredEditorIds,
+  togglePreferredEditorId,
+  usePreferredEditor,
+} from "@/hooks/use-preferred-editor";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { isAbsolutePath } from "@/utils/path";
 import { isWeb } from "@/constants/platform";
@@ -52,7 +58,7 @@ interface OpenTarget {
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedEditorTargetIcon = withUnistyles(EditorTargetIcon);
 const ThemedChevronDown = withUnistyles(ChevronDown);
-const ThemedCheckIcon = withUnistyles(Check);
+const ThemedExternalLink = withUnistyles(ExternalLink);
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -63,25 +69,114 @@ function renderForgeOpenTargetIcon(icon: string): ReactElement {
 
 interface OpenTargetMenuItemProps {
   target: OpenTarget;
-  isPreferred: boolean;
+  isSelected: boolean;
+  onToggle: (target: OpenTarget) => void;
+}
+
+function OpenTargetMenuItem({ target, isSelected, onToggle }: OpenTargetMenuItemProps) {
+  const handleToggle = useCallback(() => onToggle(target), [onToggle, target]);
+  return (
+    <DropdownMenuCheckboxItem
+      testID={`workspace-open-in-editor-item-${target.id}`}
+      leading={target.icon}
+      checked={isSelected}
+      onToggle={handleToggle}
+    >
+      {target.label}
+    </DropdownMenuCheckboxItem>
+  );
+}
+
+interface CollapsedOpenTargetMenuItemProps {
+  target: OpenTarget;
+  isSelected: boolean;
   onSelect: (target: OpenTarget) => void;
 }
 
-function OpenTargetMenuItem({ target, isPreferred, onSelect }: OpenTargetMenuItemProps) {
+function CollapsedOpenTargetMenuItem({
+  target,
+  isSelected,
+  onSelect,
+}: CollapsedOpenTargetMenuItemProps) {
   const handleSelect = useCallback(() => onSelect(target), [onSelect, target]);
-  const trailing = useMemo(
-    () => (isPreferred ? <ThemedCheckIcon size={16} uniProps={mutedColorMapping} /> : undefined),
-    [isPreferred],
-  );
   return (
     <DropdownMenuItem
       testID={`workspace-open-in-editor-item-${target.id}`}
       leading={target.icon}
-      trailing={trailing}
+      selected={isSelected}
       onSelect={handleSelect}
     >
       {target.label}
     </DropdownMenuItem>
+  );
+}
+
+interface OpenTargetActionButtonProps {
+  target: OpenTarget;
+  accessibilityLabel: string;
+  openLabel: string;
+  testID: string;
+  iconOnly: boolean;
+  isCompact: boolean;
+  showDivider: boolean;
+  isSpinning: boolean;
+  disabled: boolean;
+  onOpen: (target: OpenTarget) => void;
+}
+
+function OpenTargetActionButton({
+  target,
+  accessibilityLabel,
+  openLabel,
+  testID,
+  iconOnly,
+  isCompact,
+  showDivider,
+  isSpinning,
+  disabled,
+  onOpen,
+}: OpenTargetActionButtonProps) {
+  const handlePress = useCallback(() => onOpen(target), [onOpen, target]);
+  const pressableStyle = useCallback(
+    ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
+      iconOnly ? styles.splitButtonPrimaryIconOnly : styles.splitButtonPrimary,
+      !iconOnly && (isCompact ? styles.splitButtonPrimaryCompact : styles.splitButtonPrimaryWide),
+      showDivider && styles.splitButtonDivider,
+      (Boolean(hovered) || pressed) && styles.splitButtonPrimaryHovered,
+      disabled && styles.splitButtonPrimaryDisabled,
+    ],
+    [iconOnly, isCompact, showDivider, disabled],
+  );
+
+  return (
+    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild triggerRefProp="ref">
+        <Pressable
+          testID={testID}
+          style={pressableStyle}
+          onPress={handlePress}
+          disabled={disabled}
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+        >
+          {isSpinning ? (
+            <ThemedLoadingSpinner
+              size="small"
+              uniProps={foregroundColorMapping}
+              style={styles.splitButtonSpinnerOnly}
+            />
+          ) : (
+            <View style={styles.splitButtonContent}>
+              {target.icon}
+              {!iconOnly && <Text style={styles.splitButtonText}>{openLabel}</Text>}
+            </View>
+          )}
+        </Pressable>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="center" offset={6}>
+        <Text style={styles.tooltipText}>{accessibilityLabel}</Text>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -102,7 +197,11 @@ function useWorkspaceOpenInEditorModel({
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
-  const { preferredEditorId, updatePreferredEditor } = usePreferredEditor({ serverId, projectId });
+  const { preferredEditorIds, updatePreferredEditors } = usePreferredEditor({
+    serverId,
+    projectId,
+    workspacePath: cwd,
+  });
   const { targets: desktopOpenTargets, isAvailable: isDesktopOpenAvailable } =
     useDesktopOpenTargets({
       isLocalExecution: isLocalDaemon,
@@ -174,11 +273,19 @@ function useWorkspaceOpenInEditorModel({
   );
 
   const targetIds = useMemo(() => targets.map((target) => target.id), [targets]);
-  const effectivePreferredEditorId = useMemo(
-    () => resolvePreferredEditorId(targetIds, preferredEditorId),
-    [targetIds, preferredEditorId],
+  const effectivePreferredEditorIds = useMemo(
+    () => resolvePreferredEditorIds(targetIds, preferredEditorIds),
+    [targetIds, preferredEditorIds],
   );
-  const primaryOption = targets.find((target) => target.id === effectivePreferredEditorId) ?? null;
+  const effectivePreferredEditorIdSet = useMemo(
+    () => new Set(effectivePreferredEditorIds),
+    [effectivePreferredEditorIds],
+  );
+  const selectedTargets = useMemo(
+    () => targets.filter((target) => effectivePreferredEditorIdSet.has(target.id)),
+    [targets, effectivePreferredEditorIdSet],
+  );
+  const primaryOption = selectedTargets[0] ?? targets[0] ?? null;
 
   const openMutation = useMutation({
     mutationFn: (target: OpenTarget) => Promise.resolve(target.onOpen()),
@@ -196,13 +303,18 @@ function useWorkspaceOpenInEditorModel({
     [openMutation],
   );
 
-  const handleSelectTarget = useCallback(
+  const handleToggleTarget = useCallback(
     (target: OpenTarget) => {
-      void updatePreferredEditor(target.id).catch((error: unknown) => {
+      const nextEditorIds = togglePreferredEditorId({
+        availableEditorIds: targetIds,
+        storedEditorIds: preferredEditorIds,
+        targetId: target.id,
+      });
+      void updatePreferredEditors(nextEditorIds).catch((error: unknown) => {
         toast.error(error instanceof Error ? error.message : t("common.errors.unableToSave"));
       });
     },
-    [updatePreferredEditor, toast, t],
+    [targetIds, preferredEditorIds, updatePreferredEditors, toast, t],
   );
 
   const handleOpenPrimary = useCallback(() => {
@@ -211,27 +323,31 @@ function useWorkspaceOpenInEditorModel({
     }
   }, [handleOpenTarget, primaryOption]);
 
-  const handleSelectAndOpenTarget = useCallback(
+  const handleEnsureSelectedAndOpenTarget = useCallback(
     (target: OpenTarget) => {
-      handleSelectTarget(target);
+      if (!effectivePreferredEditorIdSet.has(target.id)) {
+        handleToggleTarget(target);
+      }
       handleOpenTarget(target);
     },
-    [handleOpenTarget, handleSelectTarget],
+    [effectivePreferredEditorIdSet, handleOpenTarget, handleToggleTarget],
   );
 
-  const isAvailable = canResolveWorkspace && primaryOption !== null && targets.length > 0;
+  const isAvailable = canResolveWorkspace && targets.length > 0 && preferredEditorIds !== undefined;
 
   return {
     t,
     isAvailable,
     activeFileName,
     targets,
-    effectivePreferredEditorId,
+    selectedTargets,
+    effectivePreferredEditorIdSet,
     primaryOption,
     openMutation,
+    handleOpenTarget,
     handleOpenPrimary,
-    handleSelectTarget,
-    handleSelectAndOpenTarget,
+    handleToggleTarget,
+    handleEnsureSelectedAndOpenTarget,
   };
 }
 
@@ -259,10 +375,10 @@ export function useWorkspaceOpenInEditorMenuPage({
     t,
     isAvailable,
     targets,
-    effectivePreferredEditorId,
+    effectivePreferredEditorIdSet,
     primaryOption,
     handleOpenPrimary,
-    handleSelectAndOpenTarget,
+    handleEnsureSelectedAndOpenTarget,
   } = useWorkspaceOpenInEditorModel({
     serverId,
     cwd: cwd ?? "",
@@ -305,20 +421,20 @@ export function useWorkspaceOpenInEditorMenuPage({
           title: t("workspace.git.openInEditor.chooseEditor"),
           scrollable: true,
           content: targets.map((target) => (
-            <OpenTargetMenuItem
+            <CollapsedOpenTargetMenuItem
               key={target.id}
               target={target}
-              isPreferred={target.id === effectivePreferredEditorId}
-              onSelect={handleSelectAndOpenTarget}
+              isSelected={effectivePreferredEditorIdSet.has(target.id)}
+              onSelect={handleEnsureSelectedAndOpenTarget}
             />
           )),
         },
       ],
     };
   }, [
-    effectivePreferredEditorId,
+    effectivePreferredEditorIdSet,
+    handleEnsureSelectedAndOpenTarget,
     handleOpenPrimary,
-    handleSelectAndOpenTarget,
     isAvailable,
     primaryOption,
     t,
@@ -338,11 +454,11 @@ export function WorkspaceOpenInEditorButton({
     isAvailable,
     activeFileName,
     targets,
-    effectivePreferredEditorId,
-    primaryOption,
+    selectedTargets,
+    effectivePreferredEditorIdSet,
     openMutation,
-    handleOpenPrimary,
-    handleSelectTarget,
+    handleOpenTarget,
+    handleToggleTarget,
   } = useWorkspaceOpenInEditorModel({
     serverId,
     cwd,
@@ -351,64 +467,60 @@ export function WorkspaceOpenInEditorButton({
   });
 
   const isCompact = useIsCompactFormFactor();
-  const primaryPressableStyle = useCallback(
-    ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
-      hideLabels ? styles.splitButtonPrimaryIconOnly : styles.splitButtonPrimary,
-      !hideLabels && (isCompact ? styles.splitButtonPrimaryCompact : styles.splitButtonPrimaryWide),
-      (Boolean(hovered) || pressed) && styles.splitButtonPrimaryHovered,
-      openMutation.isPending && styles.splitButtonPrimaryDisabled,
-    ],
-    [hideLabels, isCompact, openMutation.isPending],
+  const visibleTargets = useMemo(
+    () => (isCompact ? selectedTargets.slice(0, 1) : selectedTargets),
+    [isCompact, selectedTargets],
   );
+  const hasVisibleTargets = visibleTargets.length > 0;
+  const showMenu = targets.length > 1 || !hasVisibleTargets;
+  const pendingTargetId = openMutation.isPending ? (openMutation.variables?.id ?? null) : null;
+  const openLabel = t("workspace.git.openInEditor.open");
 
   const caretTriggerStyle = useCallback(
     ({ hovered, pressed, open }: { hovered: boolean; pressed: boolean; open: boolean }) => [
-      styles.splitButtonCaret,
+      hasVisibleTargets ? styles.splitButtonCaret : styles.splitButtonEmptyTrigger,
       (hovered || pressed || open) && styles.splitButtonCaretHovered,
     ],
-    [],
+    [hasVisibleTargets],
   );
 
-  if (!isAvailable || !primaryOption) {
+  if (!isAvailable) {
     return null;
   }
 
   return (
     <View style={styles.row}>
       <View style={styles.splitButton}>
-        <Pressable
-          testID="workspace-open-in-editor-primary"
-          style={primaryPressableStyle}
-          onPress={handleOpenPrimary}
-          disabled={openMutation.isPending}
-          accessibilityRole="button"
-          accessibilityLabel={
-            activeFileName
-              ? t("workspace.git.openInEditor.openFileIn", {
-                  fileName: activeFileName,
-                  target: primaryOption.label,
-                })
-              : t("workspace.git.openInEditor.openIn", {
-                  target: primaryOption.label,
-                })
-          }
-        >
-          {openMutation.isPending ? (
-            <ThemedLoadingSpinner
-              size="small"
-              uniProps={foregroundColorMapping}
-              style={styles.splitButtonSpinnerOnly}
+        {visibleTargets.map((target, index) => {
+          const accessibilityLabel = activeFileName
+            ? t("workspace.git.openInEditor.openFileIn", {
+                fileName: activeFileName,
+                target: target.label,
+              })
+            : t("workspace.git.openInEditor.openIn", {
+                target: target.label,
+              });
+          return (
+            <OpenTargetActionButton
+              key={target.id}
+              target={target}
+              accessibilityLabel={accessibilityLabel}
+              openLabel={openLabel}
+              testID={
+                index === 0
+                  ? "workspace-open-in-editor-primary"
+                  : `workspace-open-in-editor-target-${target.id}`
+              }
+              iconOnly={Boolean(hideLabels) || visibleTargets.length > 1}
+              isCompact={isCompact}
+              showDivider={index > 0}
+              isSpinning={pendingTargetId === target.id}
+              disabled={openMutation.isPending}
+              onOpen={handleOpenTarget}
             />
-          ) : (
-            <View style={styles.splitButtonContent}>
-              {primaryOption.icon}
-              {!hideLabels && (
-                <Text style={styles.splitButtonText}>{t("workspace.git.openInEditor.open")}</Text>
-              )}
-            </View>
-          )}
-        </Pressable>
-        {targets.length > 1 ? (
+          );
+        })}
+        {showMenu ? (
           <DropdownMenu>
             <DropdownMenuTrigger
               testID="workspace-open-in-editor-caret"
@@ -416,7 +528,14 @@ export function WorkspaceOpenInEditorButton({
               accessibilityRole="button"
               accessibilityLabel={t("workspace.git.openInEditor.chooseEditor")}
             >
-              <ThemedChevronDown size={16} uniProps={extraMutedIconColorMapping} />
+              {hasVisibleTargets ? (
+                <ThemedChevronDown size={16} uniProps={extraMutedIconColorMapping} />
+              ) : (
+                <View style={styles.emptyTriggerContent}>
+                  <ThemedExternalLink size={14} uniProps={mutedColorMapping} />
+                  <ThemedChevronDown size={16} uniProps={extraMutedIconColorMapping} />
+                </View>
+              )}
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="end"
@@ -428,8 +547,8 @@ export function WorkspaceOpenInEditorButton({
                 <OpenTargetMenuItem
                   key={target.id}
                   target={target}
-                  isPreferred={target.id === effectivePreferredEditorId}
-                  onSelect={handleSelectTarget}
+                  isSelected={effectivePreferredEditorIdSet.has(target.id)}
+                  onToggle={handleToggleTarget}
                 />
               ))}
             </DropdownMenuContent>
@@ -472,6 +591,10 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     position: "relative",
   },
+  splitButtonDivider: {
+    borderLeftWidth: theme.borderWidth[1],
+    borderLeftColor: theme.colors.borderAccent,
+  },
   splitButtonPrimaryHovered: {
     backgroundColor: theme.colors.surface2,
   },
@@ -501,7 +624,22 @@ const styles = StyleSheet.create((theme) => ({
     borderLeftWidth: theme.borderWidth[1],
     borderLeftColor: theme.colors.borderAccent,
   },
+  splitButtonEmptyTrigger: {
+    paddingHorizontal: theme.spacing[2],
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  emptyTriggerContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: theme.spacing[1],
+  },
   splitButtonCaretHovered: {
     backgroundColor: theme.colors.surface2,
+  },
+  tooltipText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.popoverForeground,
   },
 }));
