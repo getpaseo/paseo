@@ -363,7 +363,10 @@ first hydrates, it marks no agent as archived. Deleting the agent clears the tra
 Removing the host from the registry is the destructive boundary: it stops the runtime and clears the
 session and host-scoped setup state together.
 
-The timeline owner asks durable replica storage for an agent when that agent becomes visible. An
+The timeline owner asks durable replica storage for an agent when that agent becomes visible. On a
+compact native sidebar, touching a row may pre-read that chat into a single held decoded copy in the
+replica cache; the next synchronous read consumes and clears it, and any change to that row or host
+clears it first. An
 accepted row paints immediately before subscription acknowledgement or timeline fetch. The stored
 range describes those exact items: `startSeq` drives older pagination and `endSeq` drives forward
 catch-up. The owner requests `after endSeq`, and requests `before startSeq` when the user loads older
