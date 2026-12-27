@@ -39,7 +39,6 @@ export interface TabContents {
   goForward(): void;
   reload(): void;
   captureFrame(signal: AbortSignal): Promise<TabImage>;
-  decodePng(png: Uint8Array): TabImage;
   invalidate(): void;
   withFrameProduction<T>(capture: () => Promise<T>): Promise<T>;
   sendInputEvent(event: IsolatedKeyboardInputEvent): void;
@@ -58,22 +57,6 @@ export interface TabContents {
 export interface TabImage {
   toPNG(): Uint8Array;
   getSize(): { width: number; height: number };
-  // Raw 32-bit pixels. Alpha is the fourth byte of each pixel in BGRA and RGBA order alike.
-  toBitmap(): Uint8Array;
-}
-
-// Electron guest pages have a transparent base background, so a page that has
-// painted nothing yet (for example a dev server hiding body until its JS boots)
-// yields a frame where every pixel is transparent. That frame is not a
-// screenshot of the page.
-export function hasPaintedPixels(image: TabImage): boolean {
-  const bitmap = image.toBitmap();
-  for (let alpha = 3; alpha < bitmap.length; alpha += 4) {
-    if (bitmap[alpha] !== 0) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export interface AutomationExecutionContext {
@@ -97,6 +80,12 @@ const WAIT_POLL_INTERVAL_MS = 25;
 const PIXEL_CAPTURE_TIMEOUT_MS = 5_000;
 const PIXEL_CAPTURE_RETRY_INTERVAL_MS = 200;
 const SCREENSHOT_NO_FRAME_MESSAGE = "The tab has not painted yet. Retry the screenshot.";
+// Guest webviews are opaque, so a page that has painted nothing yet (for example
+// a dev server hiding body until its JS boots) captures as solid white rather
+// than transparent pixels. Chromium records a paint entry only once the page
+// paints; first-contentful-paint distinguishes painted content from a blank canvas.
+const CONTENTFUL_PAINT_ENTRY_SCRIPT =
+  'performance.getEntriesByType("paint").some((entry) => entry.name === "first-contentful-paint")';
 const ALLOWED_PAGE_URL_PROTOCOLS = new Set(["http:", "https:"]);
 const MAX_EVALUATE_RESULT_JSON_LENGTH = 80_000;
 const MAX_EVALUATE_RESULT_PREVIEW_LENGTH = 79_000;
@@ -233,6 +222,24 @@ async function waitForPaint(contents: TabContents, deadline: number): Promise<vo
   );
 }
 
+async function hasPaintedContent(contents: TabContents): Promise<boolean> {
+  try {
+    return (await contents.executeJavaScript(CONTENTFUL_PAINT_ENTRY_SCRIPT)) === true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForPaintedContent(contents: TabContents, deadline: number): Promise<void> {
+  while (Date.now() < deadline) {
+    if (await withPixelCaptureTimeout(hasPaintedContent(contents), deadline - Date.now())) {
+      return;
+    }
+    await delay(Math.min(PIXEL_CAPTURE_RETRY_INTERVAL_MS, Math.max(0, deadline - Date.now())));
+  }
+  throw new ScreenshotNoFrameError();
+}
+
 async function runPaintedPixelCapture<T>(
   contents: TabContents,
   capture: () => Promise<T>,
@@ -241,6 +248,7 @@ async function runPaintedPixelCapture<T>(
     contents.withFrameProduction(async () => {
       const deadline = Date.now() + PIXEL_CAPTURE_TIMEOUT_MS;
       await waitForPaint(contents, deadline);
+      await waitForPaintedContent(contents, deadline);
       return capturePixelFrameWithRetry(contents, capture, deadline);
     }),
   );
@@ -253,6 +261,7 @@ async function capturePaintedViewport(contents: TabContents): Promise<TabImage> 
       const controller = new AbortController();
       try {
         await waitForPaint(contents, deadline);
+        await waitForPaintedContent(contents, deadline);
         contents.invalidate();
         return await withPixelCaptureTimeout(
           contents.captureFrame(controller.signal),
@@ -1440,18 +1449,11 @@ async function executeFullPageScreenshot(
         const metrics = await getCdpLayoutMetrics(target.contents);
         width = metrics.contentWidth;
         height = metrics.contentHeight;
-        const result = (await sendDebugCommand("Page.captureScreenshot", {
+        return (await sendDebugCommand("Page.captureScreenshot", {
           format: "png",
           captureBeyondViewport: true,
           clip: { x: 0, y: 0, width, height, scale: 1 },
         })) as CdpCaptureScreenshotResult;
-        if (
-          result.data &&
-          !hasPaintedPixels(target.contents.decodePng(Buffer.from(result.data, "base64")))
-        ) {
-          throw new Error("Page.captureScreenshot returned no painted frame");
-        }
-        return result;
       });
     } catch (error) {
       if (isScreenshotNoFrameError(error)) {

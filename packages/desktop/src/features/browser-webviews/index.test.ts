@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { getBrowserPartition, PASEO_BROWSER_PROFILE_PARTITION } from "../browser-partition.js";
 import {
+  buildPaseoBrowserWebviewPreferences,
   getPaseoBrowserIdForWebContents,
   getPaseoBrowserScope,
   isPaseoBrowserWebviewAttach,
@@ -366,5 +367,37 @@ describe("browser webview attachment", () => {
     guest.destroy();
 
     expect(getPaseoBrowserIdForWebContents(guest)).toBeNull();
+  });
+});
+
+describe("buildPaseoBrowserWebviewPreferences", () => {
+  test("hardens every browser webview guest and keeps the guest canvas opaque", () => {
+    const preferences = buildPaseoBrowserWebviewPreferences({});
+
+    expect(preferences.nodeIntegration).toBe(false);
+    expect(preferences.nodeIntegrationInSubFrames).toBe(true);
+    expect(preferences.nodeIntegrationInWorker).toBe(false);
+    expect(preferences.contextIsolation).toBe(true);
+    expect(preferences.sandbox).toBe(true);
+    expect(preferences.webSecurity).toBe(true);
+    expect(preferences.webviewTag).toBe(false);
+    expect(preferences.allowRunningInsecureContent).toBe(false);
+    // Single-line mutation guard: deleting `transparent: false` from
+    // buildPaseoBrowserWebviewPreferences makes this assertion fail
+    // (expected false, received undefined), which is the coverage main.ts's
+    // will-attach-webview hook cannot get any other way.
+    expect(preferences.transparent).toBe(false);
+  });
+
+  test("overrides unsafe values supplied by the caller", () => {
+    const preferences = buildPaseoBrowserWebviewPreferences({
+      nodeIntegration: true,
+      sandbox: false,
+      transparent: true,
+    });
+
+    expect(preferences.nodeIntegration).toBe(false);
+    expect(preferences.sandbox).toBe(true);
+    expect(preferences.transparent).toBe(false);
   });
 });

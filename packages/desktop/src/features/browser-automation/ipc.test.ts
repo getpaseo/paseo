@@ -4,18 +4,12 @@ import { adaptWebContents, HostSnapshotEngineRegistry } from "./ipc.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
 class FakeImage implements TabImage {
-  public constructor(private readonly alpha = 255) {}
-
   public toPNG(): Uint8Array {
     return new Uint8Array([137, 80, 78, 71]);
   }
 
   public getSize(): { width: number; height: number } {
     return { width: 640, height: 480 };
-  }
-
-  public toBitmap(): Uint8Array {
-    return new Uint8Array([0, 0, 0, 0, 10, 20, 30, this.alpha]);
   }
 }
 
@@ -165,7 +159,7 @@ class FakeWebContents {
   }
 
   public async executeJavaScript(): Promise<unknown> {
-    return null;
+    return true;
   }
 
   public async loadURL(url: string): Promise<void> {
@@ -274,19 +268,18 @@ describe("browser automation IPC adapter", () => {
     expect(contents.endedFrameSubscriptions).toBe(1);
   });
 
-  test("skips frames with no painted pixels and captures the first painted frame", async () => {
+  test("resolves the first rendered frame without inspecting its pixels", async () => {
     const contents = new FakeWebContents(2004);
     const tab = adaptWebContents(contents);
     const controller = new AbortController();
     const capture = tab.captureFrame(controller.signal);
-    const unpainted = new FakeImage(0);
-    const painted = new FakeImage(255);
+    const first = new FakeImage();
+    const later = new FakeImage();
 
-    contents.frameListener?.(unpainted);
-    expect(contents.frameListener).not.toBeNull();
-    contents.frameListener?.(painted);
+    contents.frameListener?.(first);
+    expect(await capture).toBe(first);
+    contents.frameListener?.(later);
 
-    expect(await capture).toBe(painted);
     expect(contents.frameListener).toBeNull();
     controller.abort();
     expect(contents.endedFrameSubscriptions).toBe(1);

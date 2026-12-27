@@ -68,6 +68,7 @@ import { setupApplicationMenu } from "./features/menu.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
+  buildPaseoBrowserWebviewPreferences,
   decideBrowserWindowOpenRequest,
   getPaseoBrowserIdForWebContents,
   getPaseoBrowserWebContentsForHostWindow,
@@ -988,16 +989,10 @@ async function createWindow(
     if (params.partition) {
       installBrowserWebviewSessionPermissions(session.fromPartition(params.partition));
     }
-    webPreferences.nodeIntegration = false;
-    // The sandboxed keyboard preload must run in every frame so focused iframes keep
-    // the same page-first shortcut boundary. Node integration remains disabled.
-    webPreferences.nodeIntegrationInSubFrames = true;
-    webPreferences.nodeIntegrationInWorker = false;
-    webPreferences.contextIsolation = true;
-    webPreferences.sandbox = true;
-    webPreferences.webSecurity = true;
-    webPreferences.webviewTag = false;
-    webPreferences.allowRunningInsecureContent = false;
+    // Security baseline (nodeIntegration off, contextIsolation/sandbox on, opaque
+    // `transparent: false` guest canvas) lives in buildPaseoBrowserWebviewPreferences
+    // so the values are unit-tested without Electron.
+    Object.assign(webPreferences, buildPaseoBrowserWebviewPreferences());
     delete webPreferences.preload;
     delete params.preload;
     delete (webPreferences as { preloadURL?: string }).preloadURL;
