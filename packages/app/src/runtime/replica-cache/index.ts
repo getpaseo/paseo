@@ -2,20 +2,16 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
-  AgentMetricSchema,
   AgentModeSchema,
   AgentOptionControlSchema,
   AgentRuntimeInfoSchema,
   AgentStatusSchema,
-  AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
   ProviderOptionsSchema,
-  UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
 import { AccessAccountSummarySchema, type AccessAccountSummary } from "@getpaseo/protocol/access";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
-import type { PluginTimelineData } from "@getpaseo/plugin";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
@@ -32,6 +28,14 @@ import {
 } from "@/types/stream";
 import type { UnsettledTurn } from "@/timeline/turn-liveness";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { StoredTimelineValidator } from "./generated/stored-timeline.aot";
+import {
+  IsoDateSchema,
+  type StoredTimeline,
+  type StoredTimelineItem,
+  type StoredTimelinePosition,
+  type StoredToolCall,
+} from "./stored-timeline-schema";
 import { clearLegacyReplicaCache } from "./legacy-cleanup";
 import { createHostMutationTracker } from "./host-mutation-tracker";
 import { replicaPayloadBytes } from "./payload-bytes";
@@ -111,131 +115,10 @@ const MAX_TIMELINE_ITEMS = 200;
 // other row of its host.
 const MAX_TIMELINE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
-const IsoDateSchema = z.iso.datetime();
-const TimelinePositionSchema = z.strictObject({
-  epoch: z.string(),
-  seq: z.number().int().nonnegative(),
-  // COMPAT(timelineRewindOperations): absent on caches written before rows were anchored, added in
-  // v0.18.0, remove after 2027-05-25. Such a cache is not restored; the chat loads its tail instead.
-  anchorSeq: z.number().int().nonnegative().optional(),
-});
-type StoredTimelinePosition = z.infer<typeof TimelinePositionSchema>;
 
 function isAnchored(position: StoredTimelinePosition | undefined): boolean {
   return position === undefined || position.anchorSeq !== undefined;
 }
-const PluginTimelineDataSchema: z.ZodType<PluginTimelineData> = z.lazy(() =>
-  z.union([
-    z.null(),
-    z.boolean(),
-    z.number(),
-    z.string(),
-    z.array(PluginTimelineDataSchema),
-    z.record(z.string(), PluginTimelineDataSchema),
-  ]),
-);
-
-const TimelineItemBaseShape = {
-  id: z.string(),
-  timelineCursor: TimelinePositionSchema.optional(),
-  turnMetrics: z.array(AgentMetricSchema).optional(),
-  // COMPAT(active-turn-membership): absent on caches written before turn membership.
-  turnId: z.string().optional(),
-  timestamp: IsoDateSchema,
-};
-
-const TodoEntrySchema = z.strictObject({
-  text: z.string(),
-  completed: z.boolean(),
-  id: z.string().optional(),
-  status: z.enum(["pending", "in_progress", "completed"]).optional(),
-  activeForm: z.string().optional(),
-});
-
-const TaskActivitySchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("created"), count: z.number().int().nonnegative() }),
-  z.strictObject({
-    type: z.enum(["added", "started", "completed"]),
-    task: z.string(),
-  }),
-]);
-
-const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("user_message"),
-    clientMessageId: z.string().optional(),
-    messageId: z.string().optional(),
-    text: z.string(),
-    author: UserMessageAuthorSchema.optional(),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("assistant_message"),
-    messageId: z.string().optional(),
-    text: z.string(),
-    // Reject old caches containing display fragments; refetch the complete source text.
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("thought"),
-    text: z.string(),
-    status: z.enum(["loading", "ready"]),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("todo_list"),
-    provider: AgentProviderSchema,
-    items: z.array(TodoEntrySchema),
-    activity: TaskActivitySchema,
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("notification"),
-    sourceType: z.enum(["error", "notification"]),
-    level: z.enum(["info", "warning", "error"]),
-    message: z.string(),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("compaction"),
-    status: z.enum(["loading", "completed"]),
-    trigger: z.enum(["auto", "manual"]).optional(),
-    preTokens: z.number().nonnegative().optional(),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("provider_switch"),
-    fromProvider: AgentProviderSchema,
-    toProvider: AgentProviderSchema,
-    fromModel: z.string().nullable().optional(),
-    toModel: z.string().nullable().optional(),
-    fromSessionId: z.string().nullable().optional(),
-    toSessionId: z.string().nullable().optional(),
-    context: z.strictObject({
-      includedItems: z.number().int().nonnegative(),
-      truncated: z.boolean(),
-      charCount: z.number().int().nonnegative(),
-      budgetChars: z.number().int().positive(),
-      omittedReasons: z.array(z.string()).optional(),
-    }),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("tool_call"),
-    provider: AgentProviderSchema,
-    item: AgentTimelineItemPayloadSchema.refine((item) => item.type === "tool_call"),
-  }),
-  z.strictObject({
-    ...TimelineItemBaseShape,
-    kind: z.literal("plugin"),
-    pluginId: z.string(),
-    pluginItemId: z.string(),
-    itemKind: z.string(),
-    version: z.number().int().positive(),
-    data: PluginTimelineDataSchema,
-  }),
-]);
 
 const AgentCapabilitiesSchema = z.strictObject({
   supportsStreaming: z.boolean(),
@@ -431,29 +314,9 @@ const StoredProjectSchema = z.strictObject({
   projectKind: z.enum(["git", "non_git", "directory"]),
 });
 
-const StoredTimelineSchema = z.strictObject({
-  agentId: z.string(),
-  items: z.array(StoredTimelineItemSchema),
-  range: z
-    .strictObject({
-      epoch: z.string(),
-      startSeq: z.number().int().nonnegative(),
-      endSeq: z.number().int().nonnegative(),
-      activeSegmentStartSeq: z.number().int().nonnegative().optional(),
-    })
-    .nullable(),
-  hasOlder: z.boolean(),
-  unsettledTurn: z
-    .strictObject({ turnId: z.string().nullable(), startedAt: IsoDateSchema.nullable() })
-    .optional(),
-});
-
 const StoredAccountsSchema = z.object({ accounts: z.array(AccessAccountSummarySchema) });
 
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
-type StoredTimeline = z.infer<typeof StoredTimelineSchema>;
-type StoredTimelineItem = z.infer<typeof StoredTimelineItemSchema>;
-type StoredToolCall = Extract<StoredTimelineItem, { kind: "tool_call" }>["item"];
 type StoredWorkspace = z.infer<typeof StoredWorkspaceSchema>;
 type StoredProject = z.infer<typeof StoredProjectSchema>;
 
@@ -782,9 +645,6 @@ function deserializeAgentToolCall(
   stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
 ): AgentToolCallData {
   const tool = stored.item;
-  if (tool.type !== "tool_call") {
-    throw new Error("Stored tool call contains a non-tool timeline item");
-  }
   return {
     provider: stored.provider,
     callId: tool.callId,
@@ -1124,10 +984,16 @@ function parseStoredPayload<Value>(schema: z.ZodType<Value>, payload: string): V
   return parsed.data;
 }
 
+// The generated metadata wraps the schema as `{ schema }`, so narrow the emitted validator to StoredTimeline.
+const storedTimelineValidator = StoredTimelineValidator as {
+  safeParse(input: unknown): { success: true; data: StoredTimeline } | { success: false };
+};
+
 function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | null {
-  const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
-  if (stored.agentId !== agentId) return null;
-  return deserializeTimeline(stored);
+  const parsed = storedTimelineValidator.safeParse(parseJsonPayload(row.payload));
+  if (!parsed.success) throw new Error("Invalid replica row payload");
+  if (parsed.data.agentId !== agentId) return null;
+  return deserializeTimeline(parsed.data);
 }
 
 function parseAccountsRow(row: ReplicaRow): readonly AccessAccountSummary[] {

@@ -88,6 +88,9 @@ packages/protocol/src/generated/validation/*.aot.ts
 packages/protocol/src/generated/validation/ws-outbound-schema-metadata.ts
 packages/protocol/src/generated/validation/message-defaults.ts
 packages/protocol/codegen/generated/
+packages/app/codegen/generated/
+packages/app/src/runtime/replica-cache/generated/*.aot.ts
+packages/app/src/runtime/replica-cache/generated/*-schema-metadata.ts
 packages/highlight/src/generated/
 
 /artifacts

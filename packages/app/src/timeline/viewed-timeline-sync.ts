@@ -5,6 +5,7 @@ import {
   type ProjectedTimelineForwardFetchPlan,
 } from "./timeline-sync-plan";
 import type { CachedTimeline } from "@/runtime/replica-cache";
+import { trimCachedTimelineTail } from "@/runtime/replica-cache/trim-timeline-tail";
 import {
   selectAgentTimelineState,
   selectAgentUnsettledTurn,
@@ -130,18 +131,48 @@ export interface TimelinePreparation {
   readonly done: Promise<void>;
 }
 
+export const RETAINED_EVICTED_TAIL_ITEMS = 20;
+export const MAX_RETAINED_TAILS = 24;
+
+export interface TimelineReleaseOptions {
+  /** Lightweight tail retained in memory across eviction so revisits skip disk reads. */
+  retainTail?: CachedTimeline;
+  /** True when `retainTail` dropped older items relative to what durable storage already holds. */
+  trimmed?: boolean;
+}
+
 export interface TimelineReplica {
   prepare(agentId: string): TimelinePreparation;
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined;
   timelineUpdated(agentId: string): void;
   catchUpOwed(agentId: string): void;
   catchUpSettled(agentId: string): void;
-  /** Forgets a released chat's cached range, so showing it again reads the cache afresh. */
-  release(agentId: string): void;
+  /** Forgets a released chat's cached range, optionally keeping a lightweight eviction tail. */
+  release(agentId: string, options?: TimelineReleaseOptions): void;
+  /** Drops retained eviction tails matching a predicate (e.g., archived or deleted chats). */
+  pruneRetainedTails?(shouldDrop: (agentId: string) => boolean): void;
+  /** Drops all retained eviction tails (e.g., when disposing the timeline owner). */
+  clearRetainedTails?(): void;
+}
+
+interface RetainedEvictionTail {
+  readonly tail: CachedTimeline;
+  readonly trimmed: boolean;
+}
+
+interface TrimmedRestorationGuard {
+  readonly epoch: string | null;
+  readonly endSeq: number | null;
+  readonly lastItemId: string | null;
 }
 
 class TimelineReplicaOwner implements TimelineReplica {
   private readonly cachedRanges = new Map<string, AgentTimelineCursorState>();
+  private readonly retainedTails = new Map<string, RetainedEvictionTail>();
+  // Chats currently in sessionStore from a trimmed eviction tail. Skipping storage writes while
+  // the in-memory view is still an unchanged or older-only subset of that tail keeps `"current"`
+  // freshness checks and partial backward pagination from truncating the fuller SQLite row.
+  private readonly trimmedRestorations = new Map<string, TrimmedRestorationGuard>();
   private readonly preparations = new Map<string, TimelinePreparation>();
   // A cache read in flight still carries the turn as it was saved. Once the catch-up has
   // settled, that turn must not come back with the cached messages.
@@ -164,9 +195,41 @@ class TimelineReplicaOwner implements TimelineReplica {
       return { withoutHistory: false, done: Promise.resolve() };
     }
     if (beforeTimeline.status !== "synced") {
+      const retained = this.retainedTails.get(agentId);
+      if (retained !== undefined) {
+        this.retainedTails.delete(agentId);
+        let applied: CachedTimeline | undefined;
+        try {
+          applied = this.completeRestoration(agentId, () =>
+            applyCachedTimeline({
+              serverId: this.serverId,
+              agentId,
+              stored: retained.tail,
+              beforeTimeline,
+              isTurnSettled: () => this.settledDuringPreparation.has(agentId),
+            }),
+          );
+        } catch (error) {
+          return { withoutHistory: false, done: Promise.reject(error) };
+        }
+        if (applied && retained.trimmed) {
+          this.trimmedRestorations.set(agentId, {
+            epoch: applied.range?.epoch ?? null,
+            endSeq: applied.range?.endSeq ?? null,
+            lastItemId: applied.items.at(-1)?.id ?? null,
+          });
+        } else {
+          this.trimmedRestorations.delete(agentId);
+        }
+        return this.trackPreparation(agentId, {
+          withoutHistory: false,
+          work: () => this.prepareAgent(agentId),
+        });
+      }
       const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
       // `undefined` means only an asynchronous read can tell.
       if (stored !== undefined) {
+        this.trimmedRestorations.delete(agentId);
         try {
           this.completeRestoration(agentId, () =>
             stored
@@ -200,7 +263,10 @@ class TimelineReplicaOwner implements TimelineReplica {
     }
   }
 
-  private completeRestoration(agentId: string, apply: () => CachedTimeline | undefined): void {
+  private completeRestoration(
+    agentId: string,
+    apply: () => CachedTimeline | undefined,
+  ): CachedTimeline | undefined {
     let applied: CachedTimeline | undefined;
     try {
       applied = apply();
@@ -208,6 +274,7 @@ class TimelineReplicaOwner implements TimelineReplica {
       useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId);
     }
     this.publishRestoredRange(agentId, applied);
+    return applied;
   }
 
   private trackPreparation(
@@ -228,6 +295,7 @@ class TimelineReplicaOwner implements TimelineReplica {
   }
 
   private async load(agentId: string): Promise<void> {
+    this.trimmedRestorations.delete(agentId);
     const stored = await prepareCachedTimeline({
       serverId: this.serverId,
       agentId,
@@ -248,11 +316,23 @@ class TimelineReplicaOwner implements TimelineReplica {
     const timeline = selectAgentTimelineState(session, agentId);
     if (timeline.status === "cold") return;
     if (timeline.status === "synced") this.cachedRanges.delete(agentId);
+    const items = [...timeline.items, ...(session?.agentStreamHead.get(agentId) ?? [])];
+    const hasOlder = timeline.older === "available";
+    const trimmed = this.trimmedRestorations.get(agentId);
+    if (trimmed) {
+      const stillTrimmedSubset =
+        hasOlder &&
+        (timeline.range?.epoch ?? null) === trimmed.epoch &&
+        (timeline.range?.endSeq ?? null) === trimmed.endSeq &&
+        (items.at(-1)?.id ?? null) === trimmed.lastItemId;
+      if (stillTrimmedSubset) return;
+      this.trimmedRestorations.delete(agentId);
+    }
     this.storage.commitTimeline(this.serverId, agentId, {
       agentId,
-      items: [...timeline.items, ...(session?.agentStreamHead.get(agentId) ?? [])],
+      items,
       range: timeline.range,
-      hasOlder: timeline.older === "available",
+      hasOlder,
       unsettledTurn: selectAgentUnsettledTurn(session, agentId),
     });
   }
@@ -269,8 +349,35 @@ class TimelineReplicaOwner implements TimelineReplica {
     useSessionStore.getState().setAgentTimelineUnsettledTurn(this.serverId, agentId, null);
   }
 
-  release(agentId: string): void {
+  release(agentId: string, options?: TimelineReleaseOptions): void {
+    const wasTrimmed = this.trimmedRestorations.delete(agentId);
     this.cachedRanges.delete(agentId);
+    this.retainedTails.delete(agentId);
+    if (options?.retainTail) {
+      this.retainedTails.set(agentId, {
+        tail: options.retainTail,
+        trimmed: Boolean(options.trimmed) || wasTrimmed,
+      });
+      while (this.retainedTails.size > MAX_RETAINED_TAILS) {
+        const oldest = this.retainedTails.keys().next().value;
+        if (oldest === undefined) break;
+        this.retainedTails.delete(oldest);
+      }
+    }
+  }
+
+  pruneRetainedTails(shouldDrop: (agentId: string) => boolean): void {
+    for (const agentId of this.retainedTails.keys()) {
+      if (shouldDrop(agentId)) {
+        this.retainedTails.delete(agentId);
+        this.trimmedRestorations.delete(agentId);
+      }
+    }
+  }
+
+  clearRetainedTails(): void {
+    this.retainedTails.clear();
+    this.trimmedRestorations.clear();
   }
 }
 
@@ -761,6 +868,7 @@ export function createViewedTimelineOwner(input: {
     onCommitted: (agentId) => input.replica.timelineUpdated(agentId),
   });
   const releaseHiddenTimelines = () => {
+    input.replica.pruneRetainedTails?.(isArchived);
     const session = useSessionStore.getState().sessions[input.serverId];
     if (!session) return;
     // A chat whose first rows all wait has nothing in the store yet.
@@ -769,7 +877,34 @@ export function createViewedTimelineOwner(input: {
       if (sync.isResident(agentId)) continue;
       streamQueue.flushAgent(agentId);
       streamQueue.discardAgent(agentId);
-      input.replica.release(agentId);
+      let releaseOptions: TimelineReleaseOptions | undefined;
+      if (!isArchived(agentId)) {
+        const currentSession = useSessionStore.getState().sessions[input.serverId];
+        const timeline = selectAgentTimelineState(currentSession, agentId);
+        if (timeline.status !== "cold") {
+          const allItems = [
+            ...timeline.items,
+            ...(currentSession?.agentStreamHead.get(agentId) ?? []),
+          ];
+          if (allItems.length > 0) {
+            const retainTail = trimCachedTimelineTail(
+              {
+                agentId,
+                items: allItems,
+                range: timeline.range,
+                hasOlder: timeline.older === "available",
+                unsettledTurn: selectAgentUnsettledTurn(currentSession, agentId),
+              },
+              RETAINED_EVICTED_TAIL_ITEMS,
+            );
+            releaseOptions = {
+              retainTail,
+              trimmed: retainTail.items.length < allItems.length,
+            };
+          }
+        }
+      }
+      input.replica.release(agentId, releaseOptions);
       useSessionStore.getState().releaseAgentTimeline(input.serverId, agentId);
     }
   };
@@ -841,6 +976,7 @@ export function createViewedTimelineOwner(input: {
       useSessionStore.getState().rememberShownAgentTimelines(input.serverId, sync.shownAgentIds());
       stopObservingArchive();
       streamQueue.dispose({ flush: true });
+      input.replica.clearRetainedTails?.();
       sync.dispose();
     },
   };

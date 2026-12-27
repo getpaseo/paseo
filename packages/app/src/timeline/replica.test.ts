@@ -3869,3 +3869,335 @@ describe("restart after a tail page larger than the cache item target", () => {
     }
   });
 });
+
+describe("retained eviction tails", () => {
+  const LIMIT = hiddenTimelineRetentionLimit;
+  const TAIL_WORKSPACE = "ws-tail";
+
+  afterEach(() => {
+    useSessionStore.getState().clearSession(SERVER_ID);
+  });
+
+  function buildFullTimeline(agentId: string, count: number): CachedTimeline {
+    return {
+      agentId,
+      items: Array.from({ length: count }, (_, index) =>
+        item(`${agentId}-row-${index + 1}`, `${agentId} message ${index + 1}`, index + 1),
+      ),
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: count },
+      hasOlder: false,
+    };
+  }
+
+  function openFreshnessHost(
+    agentIds: string[],
+    cache: ReplicaCache,
+    options: {
+      onReadSync?: (agentId: string) => void;
+      onReadAsync?: (agentId: string) => void;
+      onCommit?: (agentId: string, timeline: CachedTimeline) => void;
+      freshness?: (
+        agentId: string,
+        cursor?: { epoch: string; seq: number },
+      ) => "current" | "behind";
+    } = {},
+  ) {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const directory = new AgentDirectoryReplica(SERVER_ID, () => undefined);
+    const workspaces = new WorkspaceDirectoryReplica(SERVER_ID);
+    workspaces.commitSnapshot(
+      {
+        workspaces: new Map([
+          [
+            TAIL_WORKSPACE,
+            normalizeWorkspaceDescriptor({
+              id: TAIL_WORKSPACE,
+              projectId: "project",
+              projectDisplayName: "project",
+              projectCustomName: null,
+              projectCustomIconRevision: null,
+              projectRootPath: "/repo",
+              workspaceDirectory: "/repo",
+              projectKind: "git",
+              workspaceKind: "worktree",
+              name: TAIL_WORKSPACE,
+              title: TAIL_WORKSPACE,
+              status: "done",
+              activityAt: null,
+              statusEnteredAt: null,
+              archivingAt: null,
+              diffStat: null,
+              scripts: [],
+            }),
+          ],
+        ]),
+        projects: new Map(),
+      },
+      [],
+    );
+    directory.commitSnapshot(
+      agentIds.map((agentId) => ({
+        agent: agentPayload(agentId, undefined, TAIL_WORKSPACE),
+        project: null,
+      })),
+      [],
+    );
+
+    const storage: TimelineReplicaStorage = {
+      readTimeline: async (serverId, agentId) => {
+        options.onReadAsync?.(agentId);
+        return cache.readTimeline(serverId, agentId);
+      },
+      readTimelineSync: (serverId, agentId) => {
+        options.onReadSync?.(agentId);
+        return cache.readTimelineSync(serverId, agentId);
+      },
+      commitTimeline: (serverId, agentId, timeline) => {
+        options.onCommit?.(agentId, timeline);
+        cache.commitTimeline(serverId, agentId, timeline);
+      },
+    };
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage,
+      prepareAgent: async () => undefined,
+    });
+    const observedCursors: Array<Record<string, { epoch: string; seq: number }> | undefined> = [];
+    const owner = createViewedTimelineOwner({
+      serverId: SERVER_ID,
+      replica,
+      replaceDemandedAgentIds: () => undefined,
+      applyTurnLiveness: () => undefined,
+      ports: {
+        afterPaint: afterPaintScheduler,
+        canCheckFreshness: () => true,
+        observe: (ids, cursors) => {
+          observedCursors.push(cursors);
+          const timelines: Record<string, "current" | "behind"> = {};
+          for (const id of ids) {
+            const cursor = cursors?.[id];
+            if (cursor) {
+              timelines[id] = options.freshness ? options.freshness(id, cursor) : "current";
+            }
+          }
+          return {
+            ready: Promise.resolve({ timelines }),
+            release: async () => undefined,
+          };
+        },
+        fetchPage: async () => ({ hasNewer: false, endCursor: null, outcome: "applied" }),
+        fetchLatestTail: async () => undefined,
+        reportError: () => undefined,
+      },
+    });
+    owner.setConnected(true);
+    return {
+      directory,
+      owner,
+      replica,
+      observedCursors,
+      async visit(agentId: string) {
+        owner.replaceVisibleAgentIds("workspace", [agentId]);
+        await expect
+          .poll(
+            () =>
+              selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], agentId)
+                .status,
+          )
+          .toBe("synced");
+      },
+    };
+  }
+
+  it("trims evicted 200-item chats to 20 items, restores with 0 SQLite reads, preserves the 200-item SQLite row across current checks and re-evictions, and supports backward pagination", async () => {
+    const chats = Array.from({ length: LIMIT + 2 }, (_, index) => `evict-chat-${index + 1}`);
+    const oldest = chats[0];
+    const { cache, database } = createSqliteCache();
+    cache.setHosts([SERVER_ID]);
+    for (const chatId of chats) {
+      cache.commitTimeline(SERVER_ID, chatId, buildFullTimeline(chatId, 200));
+    }
+    await cache.flush();
+
+    const syncReads: string[] = [];
+    const asyncReads: string[] = [];
+    const commits: Array<{ agentId: string; count: number }> = [];
+    const host = openFreshnessHost(chats, cache, {
+      onReadSync: (agentId) => syncReads.push(agentId),
+      onReadAsync: (agentId) => asyncReads.push(agentId),
+      onCommit: (agentId, timeline) => commits.push({ agentId, count: timeline.items.length }),
+    });
+
+    try {
+      // Pass 1: tour LIMIT + 2 chats so `oldest` is evicted past hiddenTimelineRetentionLimit.
+      for (const chatId of chats) await host.visit(chatId);
+      expect(
+        selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], oldest).status,
+      ).toBe("cold");
+
+      syncReads.length = 0;
+      asyncReads.length = 0;
+      commits.length = 0;
+
+      // Revisit #1: must restore the 20-item trimmed tail from RAM with ZERO SQLite reads.
+      await host.visit(oldest);
+      expect(syncReads).toEqual([]);
+      expect(asyncReads).toEqual([]);
+
+      const afterFirstRevisit = selectAgentTimelineState(
+        useSessionStore.getState().sessions[SERVER_ID],
+        oldest,
+      );
+      expect(afterFirstRevisit.status).toBe("synced");
+      if (afterFirstRevisit.status !== "synced") throw new Error("expected synced timeline");
+      expect(afterFirstRevisit.items).toHaveLength(20);
+      expect(afterFirstRevisit.items[0]?.id).toBe(`${oldest}-row-181`);
+      expect(afterFirstRevisit.items.at(-1)?.id).toBe(`${oldest}-row-200`);
+      expect(afterFirstRevisit.range).toEqual({ epoch: "epoch-1", startSeq: 181, endSeq: 200 });
+      expect(afterFirstRevisit.older).toBe("available");
+
+      // Critical invariant: daemon `"current"` must NOT overwrite the 200-item SQLite row.
+      expect(commits).toEqual([]);
+      await cache.flush();
+      const persistedAfterFirst = await cache.readTimeline(SERVER_ID, oldest);
+      expect(persistedAfterFirst?.items).toHaveLength(200);
+      expect(persistedAfterFirst?.range).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 200 });
+
+      // Evict `oldest` a SECOND time and revisit again: disk row must STILL stay 200 items!
+      for (const chatId of chats.slice(1)) await host.visit(chatId);
+      expect(
+        selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], oldest).status,
+      ).toBe("cold");
+      syncReads.length = 0;
+      asyncReads.length = 0;
+      commits.length = 0;
+
+      await host.visit(oldest);
+      expect(syncReads).toEqual([]);
+      expect(asyncReads).toEqual([]);
+      expect(commits).toEqual([]);
+      await cache.flush();
+      expect((await cache.readTimeline(SERVER_ID, oldest))?.items).toHaveLength(200);
+
+      // Scrolling up loads older history cleanly (`before` 181 -> items 161..180 prepended).
+      const olderPage: TimelineResponsePayload = {
+        requestId: "before-1",
+        agentId: oldest,
+        agent: null,
+        direction: "before",
+        projection: "projected",
+        epoch: "epoch-1",
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 161, maxSeq: 180, nextSeq: 201 },
+        startCursor: { epoch: "epoch-1", seq: 161 },
+        endCursor: { epoch: "epoch-1", seq: 180 },
+        hasOlder: true,
+        hasNewer: false,
+        entries: Array.from({ length: 20 }, (_, index) => {
+          const seq = 161 + index;
+          return {
+            provider: "codex" as const,
+            item: { type: "assistant_message" as const, text: `${oldest} message ${seq}` },
+            timestamp: new Date(Date.UTC(2026, 7, 26, 10, 0, seq)).toISOString(),
+            seqStart: seq,
+            seqEnd: seq,
+            sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+            collapsed: [],
+          };
+        }),
+        error: null,
+      };
+      expect(host.owner.applyTimelineResponse(olderPage)).toBe("applied");
+      const afterScrollUp = selectAgentTimelineState(
+        useSessionStore.getState().sessions[SERVER_ID],
+        oldest,
+      );
+      if (afterScrollUp.status === "cold") throw new Error("expected loaded timeline");
+      expect(afterScrollUp.items).toHaveLength(40);
+      expect(afterScrollUp.range).toEqual({ epoch: "epoch-1", startSeq: 161, endSeq: 200 });
+      expect(afterScrollUp.older).toBe("available");
+      // Partial backward pagination still must not shrink the 200-item disk row to 40 items.
+      expect(commits).toEqual([]);
+
+      // New live row (seq 201) advances endSeq and MUST persist.
+      host.owner.applyStreamEvent(oldest, {
+        event: {
+          type: "timeline",
+          provider: "codex",
+          item: { type: "assistant_message", text: "new message 201" },
+        },
+        seq: 201,
+        epoch: "epoch-1",
+        timestamp: new Date("2026-08-26T10:10:00.000Z"),
+      });
+      host.owner.flushStreamAgent(oldest);
+      expect(commits.length).toBeGreaterThan(0);
+      await cache.flush();
+      const persistedAfterNew = await cache.readTimeline(SERVER_ID, oldest);
+      expect(persistedAfterNew?.range?.endSeq).toBe(201);
+    } finally {
+      host.owner.dispose();
+      await cache.flush();
+      database.close();
+    }
+  });
+
+  it("caps retained eviction tails at an LRU of 24 and drops archived or disposed tails", async () => {
+    const totalChats = LIMIT + 26;
+    const chats = Array.from({ length: totalChats }, (_, index) => `lru-chat-${index + 1}`);
+    const { cache, database } = createSqliteCache();
+    cache.setHosts([SERVER_ID]);
+    for (const chatId of chats) {
+      cache.commitTimeline(SERVER_ID, chatId, buildFullTimeline(chatId, 25));
+    }
+    await cache.flush();
+
+    const syncReads: string[] = [];
+    const host = openFreshnessHost(chats, cache, {
+      onReadSync: (agentId) => syncReads.push(agentId),
+    });
+
+    try {
+      // Visiting LIMIT + 26 chats leaves the newest LIMIT + 1 resident and evicts the first 25.
+      // With MAX_RETAINED_TAILS = 24, chats[0] is evicted from the LRU while chats[1..24] stay.
+      for (const chatId of chats) await host.visit(chatId);
+
+      // chats[1] is still in the 24-entry LRU -> 0 SQLite reads.
+      syncReads.length = 0;
+      await host.visit(chats[1]);
+      expect(syncReads).toEqual([]);
+
+      // chats[0] fell past the 24-entry LRU -> falls back to SQLite (1 sync read).
+      syncReads.length = 0;
+      await host.visit(chats[0]);
+      expect(syncReads).toEqual([chats[0]]);
+
+      // Archiving an evicted chat drops its retained tail so reopening reads storage afresh.
+      const evictedArchived = chats[2];
+      host.directory.archive(evictedArchived, "2026-09-11T00:00:00.000Z");
+      syncReads.length = 0;
+      await host.visit(evictedArchived);
+      expect(syncReads).toEqual([evictedArchived]);
+
+      // Removing (deleting) an evicted chat drops its retained tail as well.
+      const evictedDeleted = chats[3];
+      host.directory.applyDelta({ kind: "remove", agentId: evictedDeleted });
+      syncReads.length = 0;
+      await host.visit(evictedDeleted);
+      expect(syncReads).toEqual([evictedDeleted]);
+
+      // Disposing the owner clears retained tails on the replica.
+      const evictedBeforeDispose = chats[4];
+      host.owner.dispose();
+      syncReads.length = 0;
+      await host.replica.prepare(evictedBeforeDispose).done;
+      expect(syncReads).toEqual([evictedBeforeDispose]);
+    } finally {
+      host.owner.dispose();
+      await cache.flush();
+      database.close();
+    }
+  });
+});

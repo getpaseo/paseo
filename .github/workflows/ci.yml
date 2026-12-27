@@ -517,6 +517,7 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         run: |
           npm run build --workspace=@getpaseo/expo-two-way-audio
+          npm run generate:validators --workspace=@getpaseo/app
           cd packages/app && PASEO_WEB_PLATFORM=electron npx expo export --platform web
 
       - name: Verify Windows daemon process control
