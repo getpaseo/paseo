@@ -10,10 +10,9 @@ import {
 } from "./test-utils/admission-host.js";
 
 /**
- * When a password writes the stored access setting. `[T2]` removes every one of these writes.
- *
- * A configured password overrides the reported setting, so each test reads the stored one back by
- * restarting the host without its password.
+ * A host password never writes the access setting, and the host reports the setting it stores.
+ * Each test also reads the setting back by restarting the host without its password, which is what
+ * an older host left behind and what removing the password leads to.
  */
 
 const hosts = createAdmissionHosts();
@@ -21,77 +20,80 @@ const hosts = createAdmissionHosts();
 afterEach(() => hosts.stopAll());
 afterAll(() => hosts.dispose());
 
-/** The stored setting, read by restarting the host without a password. */
-async function storedAccess(host: RunningHost): Promise<StoredAccess> {
-  const restarted = await hosts.restart(host, "none");
-  const { policy } = await (await restarted.operator()).getAccessStatus();
+async function reportedAccess(host: RunningHost): Promise<StoredAccess> {
+  const { policy } = await (await host.operator()).getAccessStatus();
   return describePolicy(policy);
 }
 
-/** Run a host over a copy of the seeded home, then report what it left stored. */
-async function storedAfter(
+/** Run a host over a copy of the seeded home, then report what it says and what it left stored. */
+async function accessAfter(
   stored: StoredAccess,
   password: PasswordSource,
   during?: (host: RunningHost) => Promise<void>,
-): Promise<StoredAccess> {
+): Promise<{ reported: StoredAccess; stored: StoredAccess }> {
   const host = await hosts.start(stored, password);
   await during?.(host);
-  return storedAccess(host);
+  const reported = await reportedAccess(host);
+  return { reported, stored: await reportedAccess(await hosts.restart(host, "none")) };
 }
 
-async function storedAfterForEach(
+async function accessAfterForEach(
   password: PasswordSource,
-): Promise<Record<StoredAccess, StoredAccess>> {
+  during?: (host: RunningHost) => Promise<void>,
+) {
   return {
-    off: await storedAfter("off", password),
-    "relay only": await storedAfter("relay only", password),
-    everywhere: await storedAfter("everywhere", password),
+    off: await accessAfter("off", password, during),
+    "relay only": await accessAfter("relay only", password, during),
+    everywhere: await accessAfter("everywhere", password, during),
   };
 }
 
-const UNCHANGED = { off: "off", "relay only": "relay only", everywhere: "everywhere" };
+const UNCHANGED = {
+  off: { reported: "off", stored: "off" },
+  "relay only": { reported: "relay only", stored: "relay only" },
+  everywhere: { reported: "everywhere", stored: "everywhere" },
+};
 
-describe("stored access after a password touches the host", () => {
-  test("booting with a config.json password turns access on everywhere [T2]", async () => {
-    expect(await storedAfterForEach("config.json")).toEqual({
-      off: "everywhere",
-      "relay only": "everywhere",
-      everywhere: "everywhere",
-    });
+describe("access control on a host with a password", () => {
+  test.each(["config.json", "PASEO_PASSWORD", "none"] as const)(
+    "starting with a password from %s writes nothing",
+    async (password) => {
+      expect(await accessAfterForEach(password)).toEqual(UNCHANGED);
+    },
+  );
+
+  test("setting a password on a running host changes nothing", async () => {
+    expect(
+      await accessAfterForEach("none", async (host) => {
+        await (await host.operator()).setDaemonPassword({ password: PASSWORD });
+      }),
+    ).toEqual(UNCHANGED);
   });
 
-  test("booting with PASEO_PASSWORD writes nothing", async () => {
-    // T2: the one-time adoption stores "on" for a host like this with invited devices.
-    expect(await storedAfterForEach("PASEO_PASSWORD")).toEqual(UNCHANGED);
+  test("a config reload that brings a password changes nothing", async () => {
+    expect(
+      await accessAfterForEach("none", (host) => host.reloadConfigPassword(PASSWORD_HASH)),
+    ).toEqual(UNCHANGED);
   });
 
-  test("booting without a password writes nothing", async () => {
-    expect(await storedAfterForEach("none")).toEqual(UNCHANGED);
+  test("tells apps that the password and access control are separate settings", async () => {
+    const host = await hosts.start("off", "config.json");
+    const serverInfo = (await host.operator()).getLastServerInfoMessage();
+
+    expect(serverInfo?.features?.independentHostPassword).toBe(true);
   });
 
-  test("setting a password on a running host turns access on everywhere [T2]", async () => {
-    const stored = await storedAfter("off", "none", async (host) => {
-      await (await host.operator()).setDaemonPassword({ password: PASSWORD });
-    });
-
-    expect(stored).toBe("everywhere");
-  });
-
-  test("a config reload that brings a password turns access on everywhere [T2]", async () => {
-    const stored = await storedAfter("off", "none", (host) =>
-      host.reloadConfigPassword(PASSWORD_HASH),
-    );
-
-    expect(stored).toBe("everywhere");
-  });
-
-  test("the write latches the relay requirement, which outlives the password [T2] [T5b]", async () => {
-    const booted = await hosts.start("off", "config.json");
-    const host = await hosts.restart(booted, "none");
+  test("stores nothing for a device without a key that brings the password", async () => {
+    const host = await hosts.start("off", "config.json");
     const operator = await host.operator();
+    const before = await operator.listAccessAccounts();
 
-    const { policy } = await operator.setAccessPolicy({ mode: "open" });
+    const outcomes = [
+      await host.admissionOutcome("direct", { password: PASSWORD, keepsHostPassword: true }),
+      await host.admissionOutcome("relay", { password: PASSWORD, keepsHostPassword: true }),
+    ];
 
-    expect(describePolicy(policy)).toBe("relay only");
+    expect(outcomes).toEqual(["owner", "owner"]);
+    expect((await operator.listAccessAccounts()).accounts).toEqual(before.accounts);
   });
 });

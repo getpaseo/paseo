@@ -10,7 +10,6 @@ import Globe from "lucide-react-native/icons/globe";
 import Heart from "lucide-react-native/icons/heart";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import MessageSquare from "lucide-react-native/icons/message-square";
-import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import Package from "lucide-react-native/icons/package";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import Power from "lucide-react-native/icons/power";
@@ -39,26 +38,27 @@ import {
 import {
   iconButtonChromeHang,
   useIconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { Icon } from "@/components/ui/icon";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { pluginErrorText } from "./error-text";
 import { InstallPluginSheet } from "./install-sheet";
 import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
 import type { PluginChange, PluginOperationKind } from "./operations";
-import { manageableHosts, readyHosts } from "./plugin-hosts";
+import { manageableHosts, readyHosts, type PluginHost } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
+import { toErrorMessage } from "@/utils/error-messages";
 
 const SUBMIT_PLUGIN_URL =
   "https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml";
-const ThemedMore = withUnistyles(MoreHorizontal);
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedPower = withUnistyles(Power);
 const ThemedArrow = withUnistyles(ArrowUpRight);
@@ -112,77 +112,94 @@ type TriggerState = PressableStateCallbackType & { hovered?: boolean; open?: boo
 // content rail and the frame does not grow the row.
 const TRIGGER_HANG = iconButtonChromeHang("small");
 
-function MenuTrigger({ label, testID }: { label: string; testID: string }) {
+/** The ⋯ that opens a menu. */
+export function MenuTrigger({ label, testID }: { label: string; testID: string }) {
   const compact = useIsCompactFormFactor();
-  const style = useIconButtonChromeStyle({ size: "small", compact, style: styles.trigger });
+  const scope = useIconButtonChromeScope();
+  const inPill = scope === "pill";
+  const style = useIconButtonChromeStyle({
+    size: "small",
+    compact,
+    style: inPill ? undefined : styles.trigger,
+  });
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
+  const hitSlop = useIconButtonChromeHitSlop("small");
   return (
     <DropdownMenuTrigger
       accessibilityRole="button"
       accessibilityLabel={label}
+      hitSlop={hitSlop}
       style={style}
       testID={testID}
     >
       {({ hovered, open }: TriggerState) => (
-        <ThemedMore
-          size={glyphSize}
-          uniProps={hovered || open ? foregroundIconColorMapping : mutedIconColorMapping}
-        />
+        <Icon name="more" bareSize={glyphSize} tone={hovered || open ? "foreground" : undefined} />
       )}
     </DropdownMenuTrigger>
   );
 }
 
-/** The screen's occasional actions: install from a source, turn plugins off, submit a plugin. */
-export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
+/** Turns every plugin on one host off or on. */
+function HostPluginsItem({ host, named }: { host: PluginHost; named: boolean }) {
   const { t } = useTranslation();
   const toast = useToast();
-  const { scope, shown } = gallery;
-  const sourceInstallSupported = manageableHosts(readyHosts(shown)).some(
-    (host) => host.installs.sources,
+  const { patchConfig } = useDaemonConfig(host.serverId);
+  const { label, pluginsEnabled } = host;
+  const toggle = useCallback(async () => {
+    const [title, titleOnHost] = pluginsEnabled
+      ? (["feedback.globalDisabled", "gallery.hosts.pluginsDisabled"] as const)
+      : (["feedback.globalEnabled", "gallery.hosts.pluginsEnabled"] as const);
+    try {
+      await patchConfig({ pluginsEnabled: !pluginsEnabled });
+      const message = named
+        ? t(`settings.plugins.${titleOnHost}`, { host: label })
+        : t(`settings.plugins.${title}`);
+      toast.show(message, { variant: "success" });
+    } catch (error) {
+      toast.error(toErrorMessage(error));
+    }
+  }, [label, named, patchConfig, pluginsEnabled, t, toast]);
+  const action = pluginsEnabled ? "disableAll" : "enableAll";
+  return (
+    <DropdownMenuItem
+      leading={powerIcon}
+      onSelect={toggle}
+      disabled={pluginsEnabled === undefined}
+      testID={`plugin-gallery-power-${host.serverId}`}
+    >
+      {named
+        ? t(`settings.plugins.gallery.hosts.${action}`, { host: label })
+        : t(`settings.plugins.gallery.actions.${action}`)}
+    </DropdownMenuItem>
   );
-  // Turning every plugin off is a decision about one host.
-  const host = scope.kind === "host" ? scope.host : null;
-  const { config, patchConfig } = useDaemonConfig(host?.serverId ?? null);
+}
+
+/** The screen's occasional actions: install from a source, submit a plugin, turn a host's off. */
+export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
+  const { t } = useTranslation();
+  const manageable = manageableHosts(readyHosts(gallery.hosts));
+  const named = gallery.hosts.length > 1;
   const [installing, setInstalling] = useState(false);
-  const pluginsOn = config?.pluginsEnabled === true;
   const openInstall = useCallback(() => setInstalling(true), []);
   const closeInstall = useCallback(() => setInstalling(false), []);
-  const toggle = useCallback(async () => {
-    try {
-      await patchConfig({ pluginsEnabled: !pluginsOn });
-      toast.show(
-        pluginsOn
-          ? t("settings.plugins.feedback.globalDisabled")
-          : t("settings.plugins.feedback.globalEnabled"),
-        { variant: "success" },
-      );
-    } catch (error) {
-      toast.error(pluginErrorText(error));
-    }
-  }, [patchConfig, pluginsOn, t, toast]);
   const submit = useCallback(() => void openExternalUrl(SUBMIT_PLUGIN_URL), []);
   const label = t("settings.plugins.gallery.menu");
   return (
     <>
       <DropdownMenu>
         <MenuTrigger label={label} testID="plugin-gallery-menu" />
-        <DropdownMenuContent align="end" width={220} sheetTitle={label}>
-          {sourceInstallSupported ? (
+        <DropdownMenuContent align="end" width={named ? 340 : 220} sheetTitle={label}>
+          {manageable.some((host) => host.installs.sources) ? (
             <DropdownMenuItem leading={installIcon} onSelect={openInstall}>
               {t("settings.plugins.gallery.actions.installFromSource")}
-            </DropdownMenuItem>
-          ) : null}
-          {host?.canManage ? (
-            <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={!config}>
-              {pluginsOn
-                ? t("settings.plugins.gallery.actions.disableAll")
-                : t("settings.plugins.gallery.actions.enableAll")}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem leading={linkIcon} onSelect={submit}>
             {t("settings.plugins.gallery.actions.submit")}
           </DropdownMenuItem>
+          {manageable.map((host) => (
+            <HostPluginsItem key={host.serverId} host={host} named={named} />
+          ))}
         </DropdownMenuContent>
       </DropdownMenu>
       {installing ? (
@@ -356,15 +373,11 @@ export function PluginLogsSheet({
   onClose(): void;
 }) {
   const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
   const pluginId = plugin.id;
-  const logs = useFetchQuery({
+  const logs = useHostQuery({
+    serverId,
     queryKey: ["plugin-logs", serverId, pluginId],
-    queryFn: () => {
-      if (!client) throw new Error("Plugin host is offline");
-      return client.getPluginLogs(pluginId);
-    },
-    enabled: Boolean(client),
+    read: (hostClient) => hostClient.getPluginLogs(pluginId),
     dataShape: "list",
     staleTimeMs: 0,
   });
@@ -397,7 +410,7 @@ export function PluginLogsSheet({
         size="sm"
         variant="error"
         title={t("settings.plugins.logs.errorTitle")}
-        description={pluginErrorText(logs.error)}
+        description={toErrorMessage(logs.error)}
       >
         <Button variant="outline" onPress={refresh}>
           {t("settings.plugins.logs.refresh")}

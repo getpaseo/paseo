@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { getDesktopDaemonStatus, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 
 const DESKTOP_DAEMON_SERVER_ID_QUERY_KEY = ["desktop-daemon-server-id"] as const;
@@ -27,19 +27,18 @@ async function loadDesktopDaemonIdentity(): Promise<LocalDaemonServerIdState> {
 function useLocalDaemonServerIdQuery() {
   const isDesktopApp = shouldUseDesktopDaemon();
 
-  return useQuery({
+  return useLocalQuery({
     queryKey: DESKTOP_DAEMON_SERVER_ID_QUERY_KEY,
     queryFn: loadDesktopDaemonIdentity,
     enabled: isDesktopApp,
-    staleTime: Infinity,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     gcTime: Infinity,
     refetchInterval: (activeQuery) => {
       const identity = activeQuery.state.data;
       return identity?.status === "resolved" && identity.serverId ? false : 1000;
     },
     refetchOnMount: false,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
     retry: false,
   });
 }

@@ -1,3 +1,8 @@
+import {
+  unstable_cancelCallback as cancelTask,
+  unstable_ImmediatePriority as ImmediatePriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
 import type { SwitchDiagnostics } from "@/watchdog";
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
@@ -35,6 +40,10 @@ export const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "
 export interface SwitchPresentation {
   covering: boolean;
 }
+
+export type SwitchCoverCommand =
+  | { kind: "cover"; switchId: number }
+  | { kind: "uncover"; switchId: number; force: boolean };
 
 export interface SwitchDestination {
   readonly id: number;
@@ -89,23 +98,49 @@ const COVER_PRESENTATION: SwitchPresentation = { covering: true };
 export function createWorkspaceSwitch(deps: {
   diagnostics?: SwitchDiagnostics;
   present(state: SwitchPresentation): void;
+  onCoverCommand?(command: SwitchCoverCommand): void;
   prepare(destination: ActiveWorkspaceSelection): () => void;
   navigate(destination: ActiveWorkspaceSelection): void;
   afterPaint: AfterPaintScheduler;
 }): WorkspaceSwitchController {
   let nextId = 0;
+  let lastCoveredId = 0;
   let active: ActiveSwitch | null = null;
   let presentation: SwitchPresentation = IDLE_PRESENTATION;
   let navigatingSelf = false;
   let activity = false;
   let cancelPendingIdle: (() => void) | null = null;
+  let cancelPendingFinish: (() => void) | null = null;
+  let pendingSnapshotEmit = false;
+  let coverDiagnosticOpen = false;
   const listeners = new Set<() => void>();
   const activityListeners = new Set<() => void>();
 
+  function markCoverDiagnostic(covering: boolean): void {
+    if (coverDiagnosticOpen === covering) return;
+    coverDiagnosticOpen = covering;
+    deps.diagnostics?.cover(covering);
+  }
+
   function emit(): void {
+    pendingSnapshotEmit = false;
     for (const listener of listeners) {
       listener();
     }
+  }
+
+  function clearPendingFinish(): void {
+    const cancel = cancelPendingFinish;
+    if (!cancel) return;
+    cancelPendingFinish = null;
+    cancel();
+  }
+
+  function flushPendingFinish(): void {
+    if (!cancelPendingFinish) return;
+    clearPendingFinish();
+    applyPresentation(IDLE_PRESENTATION);
+    emit();
   }
 
   function setActivity(next: boolean): void {
@@ -123,7 +158,7 @@ export function createWorkspaceSwitch(deps: {
     if (next.covering === presentation.covering) return;
     presentation = next;
     deps.present(next);
-    deps.diagnostics?.cover(next.covering);
+    markCoverDiagnostic(next.covering);
   }
 
   function releaseLease(attempt: ActiveSwitch): void {
@@ -143,9 +178,15 @@ export function createWorkspaceSwitch(deps: {
 
   /** Drop the switch with no destination frame to wait for: uncover and go idle now. */
   function abandon(): void {
+    clearPendingFinish();
+    const abandonedId = active?.id ?? lastCoveredId;
+    const wasCovering = presentation.covering;
     const ended = endAttempt();
+    if (wasCovering || ended) {
+      deps.onCoverCommand?.({ kind: "uncover", switchId: abandonedId, force: true });
+    }
     applyPresentation(IDLE_PRESENTATION);
-    if (ended) emit();
+    if (ended || pendingSnapshotEmit) emit();
     setActivity(false);
   }
 
@@ -153,10 +194,33 @@ export function createWorkspaceSwitch(deps: {
   function finishIfReady(attempt: ActiveSwitch): void {
     if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "fallthrough") return;
     endAttempt();
-    applyPresentation(IDLE_PRESENTATION);
-    // Scheduled before listeners run, so a switch begun by one of them cancels it.
-    cancelPendingIdle = deps.afterPaint.schedule(() => setActivity(false));
-    emit();
+    pendingSnapshotEmit = true;
+    // Arm the native cover synchronously inside the post-commit microtask so an in-flight CF
+    // mount transaction lifts before draw ahead of passive effects and inbound WebSocket events.
+    deps.onCoverCommand?.({ kind: "uncover", switchId: attempt.id, force: false });
+    markCoverDiagnostic(false);
+    // Defer JS presentation and `useSyncExternalStore` notifications to an ImmediatePriority
+    // macrotask so `emit()` never triggers a synchronous `SyncLane` commit or pulls Commit 1's
+    // passive effects into the post-commit microtask checkpoint.
+    clearPendingFinish();
+    let cancelled = false;
+    const task = scheduleTask(ImmediatePriority, () => {
+      if (cancelled) return;
+      flushPendingFinish();
+    });
+    cancelPendingFinish = () => {
+      cancelled = true;
+      cancelTask(task);
+    };
+    const finishedId = attempt.id;
+    // Scheduled before deferred listeners run, so a switch begun by one of them cancels it.
+    cancelPendingIdle = deps.afterPaint.schedule(() => {
+      cancelPendingIdle = null;
+      flushPendingFinish();
+      if (active === null && lastCoveredId === finishedId) {
+        setActivity(false);
+      }
+    });
   }
 
   function createAttempt(
@@ -183,6 +247,12 @@ export function createWorkspaceSwitch(deps: {
       present(content: FirstContent) {
         if (!active || active.id !== id) return;
         active.content = content;
+        if (content.kind === "fallthrough") {
+          // Arm a mount-synchronized cover before `laidOut()` runs in the next task so `CF`'s
+          // mount transaction can lift atomically before draw without triggering a React emit
+          // inside `useLayoutEffect`.
+          deps.onCoverCommand?.({ kind: "uncover", switchId: id, force: false });
+        }
         finishIfReady(active);
       },
       relinquish() {
@@ -200,10 +270,15 @@ export function createWorkspaceSwitch(deps: {
     };
   }
 
+  /** Abandon only when an attempt is open or still owes its deferred finish notification. */
+  function abandonIfInFlight(): void {
+    if (!active && !cancelPendingFinish) return;
+    abandon();
+  }
+
   function select(selection: MobilePanelSelection): void {
-    if (!active) return;
     if (selection.target !== "agent") {
-      abandon();
+      abandonIfInFlight();
     }
   }
 
@@ -246,11 +321,15 @@ export function createWorkspaceSwitch(deps: {
     },
     select,
     begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number {
+      clearPendingFinish();
       // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
       if (endAttempt()) emit();
       const id = ++nextId;
+      lastCoveredId = id;
       deps.diagnostics?.begin(id, pressMs);
+      deps.onCoverCommand?.({ kind: "cover", switchId: id });
       applyPresentation(COVER_PRESENTATION);
+      markCoverDiagnostic(true);
       try {
         // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()
         // runs showMobileAgent() (which becomes a no-op preserving the close flag and revision).
@@ -273,12 +352,12 @@ export function createWorkspaceSwitch(deps: {
       return id;
     },
     beforeExternalNavigation(): void {
-      if (navigatingSelf || !active) return;
-      abandon();
+      if (navigatingSelf) return;
+      abandonIfInFlight();
     },
     routeAction(noop: boolean): void {
-      if (active && noop) {
-        abandon();
+      if (noop) {
+        abandonIfInFlight();
       }
     },
   };

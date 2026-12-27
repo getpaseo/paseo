@@ -10,6 +10,8 @@ import { getPluginClientApi } from "./client-state/api";
 import { PluginExecutionApprovals } from "./execution-approval/store";
 import { createPluginHosts } from "./hosts";
 import { PluginRegistry } from "./registry";
+import { catalogFixture } from "./catalog-fixture";
+import { releasable } from "@/test/releasable";
 
 type Catalog = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>;
 type Observation = ReturnType<DaemonClient["observeEvents"]>;
@@ -79,7 +81,6 @@ class FakeDaemonClient extends DaemonClient {
       subscriptionId: `sub-${this.observations}`,
     };
     const subscribers = new Set<Observer>();
-    let released = false;
     return {
       subscriptionId: snapshot.subscriptionId,
       ready: Promise.resolve(snapshot),
@@ -92,14 +93,12 @@ class FakeDaemonClient extends DaemonClient {
           this.observers.delete(observer);
         };
       },
-      release: async () => {
-        if (released) return;
-        released = true;
+      ...releasable(() => {
         this.releases += 1;
         this.activeObservations -= 1;
         for (const observer of subscribers) this.observers.delete(observer);
         subscribers.clear();
-      },
+      }),
     };
   }
 }
@@ -216,9 +215,8 @@ function serverInfo(serverId: string, plugins = true): DaemonServerInfo {
 
 function probeCatalog(id: string): Catalog {
   return [
-    {
+    catalogFixture({
       id,
-      clientBundleHash: id,
       requirements: { paseo: `>=${appPackage.version}` },
       clientBundle: `(function() { return { default: function(plugin) {
         plugin.addTimelineTransformer({
@@ -228,7 +226,7 @@ function probeCatalog(id: string): Catalog {
         });
         return function() {};
       } }; })`,
-    },
+    }),
   ];
 }
 
@@ -251,7 +249,8 @@ function createHarness(initialApprovals?: Record<string, Record<string, "approve
   const registry = new PluginRegistry({
     localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version: appPackage.version,
-    isExecutionApproved: (serverId, pluginId) => approvals.isApproved(serverId, pluginId),
+    admitCode: (serverId, pluginId, hash) =>
+      approvals.admitCode(serverId, pluginId, hash) === "approved",
     createRuntime(installation) {
       evaluations += 1;
       return {
@@ -660,7 +659,8 @@ it("forwards plugin playAudio through late-bound audio output across engine swap
   const customRegistry = new PluginRegistry({
     localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version: appPackage.version,
-    isExecutionApproved: (serverId, pluginId) => h.approvals.isApproved(serverId, pluginId),
+    admitCode: (serverId, pluginId, hash) =>
+      h.approvals.admitCode(serverId, pluginId, hash) === "approved",
     createRuntime(installation, audio) {
       const runtime = createPluginClientRuntime(installation, audio);
       capturedPlayAudio = runtime.playAudio;

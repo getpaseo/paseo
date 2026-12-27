@@ -1,3 +1,4 @@
+import type { HostQueryInput } from "@/data/host-query";
 import {
   type CheckoutStatusClient,
   type CheckoutStatusPayload,
@@ -16,16 +17,15 @@ export interface WorkspaceCheckoutStatusQueryInput {
   disconnectedMessage: string;
 }
 
-export interface WorkspaceCheckoutStatusQuerySpec {
-  queryKey: ReturnType<typeof checkoutStatusQueryKey>;
-  enabled: boolean;
+export type WorkspaceCheckoutStatusQuerySpec = HostQueryInput<
+  CheckoutStatusPayload,
+  Error,
+  CheckoutStatusPayload,
+  ReturnType<typeof checkoutStatusQueryKey>
+> & {
   activeQueryIdentity: string | null;
-  staleTime: number;
-  refetchOnMount: "always";
-  refetchOnReconnect: false;
-  refetchOnWindowFocus: false;
-  queryFn: () => Promise<CheckoutStatusPayload>;
-}
+  enabled: boolean;
+};
 
 export interface WorkspaceCheckoutStatusFocusTracker {
   shouldRefetchOnFocusTransition: (nextActiveIdentity: string | null) => boolean;
@@ -43,19 +43,19 @@ export function buildWorkspaceCheckoutStatusQuerySpec(
   const queryTarget =
     input.workspaceDirectory ?? `missing-workspace-directory:${input.normalizedWorkspaceId}`;
   return {
+    serverId: input.normalizedServerId,
     queryKey: checkoutStatusQueryKey(input.normalizedServerId, queryTarget),
     enabled,
     activeQueryIdentity: enabled ? `${input.normalizedServerId}\0${queryTarget}` : null,
-    staleTime: Infinity,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     refetchOnMount: "always",
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
-    queryFn: async () => {
-      if (!input.client || !input.workspaceDirectory) {
+    read: async (hostClient) => {
+      if (!input.workspaceDirectory) {
         throw new Error(input.disconnectedMessage);
       }
       return await fetchCheckoutStatus({
-        client: input.client,
+        client: hostClient,
         serverId: input.normalizedServerId,
         cwd: input.workspaceDirectory,
       });

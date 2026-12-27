@@ -6,6 +6,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { UsageDisplay } from "./display";
 import { useUsageSetting } from "./setting";
 import { UsageControls } from "./controls";
@@ -71,6 +72,7 @@ export function UsageBody({
   onOpenSources?: () => void;
 }) {
   const { t } = useTranslation();
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const setting = useUsageSetting(serverId);
   const visibleReports = useMemo(
     () =>
@@ -84,7 +86,9 @@ export function UsageBody({
       <View>
         <UsageMessage text={view.message} />
         {setting.error ? <Alert variant="error" description={setting.error.message} /> : null}
-        <Button onPress={setting.turnOn}>{t("providerUsage.turnOn")}</Button>
+        <Button disabled={!isConnected} onPress={setting.turnOn}>
+          {t("providerUsage.turnOn")}
+        </Button>
       </View>
     );
   if (view.kind === "unavailable") {
@@ -103,7 +107,7 @@ export function UsageBody({
         title={t("providerUsage.errorTitle")}
         description={view.message}
       >
-        <Button variant="outline" onPress={onRefresh}>
+        <Button variant="outline" disabled={!isConnected} onPress={onRefresh}>
           {t("providerUsage.retry")}
         </Button>
       </Alert>

@@ -622,17 +622,12 @@ describe("the daemon password as an Owner login", () => {
   it(
     "keeps an enrolled device's key when it adds the host again while the host is open",
     async () => {
-      const { daemon, admin } = await bootAdministeredPasswordDaemon("first");
-      await saveHost(daemon.serverId, [directConnection(daemon.endpoint)]);
-      const app = await launchApp();
-      await signInWithPassword(app, daemon.serverId, "first");
-      const enrolledKey = await persistedPublicKey(daemon.serverId);
-      await admin.setDaemonPassword({ password: null, currentPassword: "first" });
+      const { daemon, admin, app, ownerKey } = await enrollOwnerBeforeDemoInvite();
       await admin.setAccessPolicy({ mode: "open" });
 
       await app.probeAndUpsertDirectConnection({ endpoint: daemon.endpoint, password: "typed" });
 
-      expect(await persistedPublicKey(daemon.serverId)).toBe(enrolledKey);
+      expect(await persistedPublicKey(daemon.serverId)).toBe(ownerKey);
       await admin.setAccessPolicy({ mode: "protected" });
       quit(app);
       const relaunched = await launchApp();
@@ -642,33 +637,23 @@ describe("the daemon password as an Owner login", () => {
   );
 
   it(
-    "signs a signed-out device back in from its saved password until the password changes",
+    "lets a signed-out device back in from its saved password, storing nothing, until the password changes",
     async () => {
-      const daemon = await bootPasswordDaemon("first");
-      await saveHost(daemon.serverId, [directConnection(daemon.endpoint)]);
-      const app = await launchApp();
-      await signInWithPassword(app, daemon.serverId, "first");
-      await expectSavedPassword(daemon.serverId, "first");
+      const { daemon, admin, app, ownerKey } = await enrollOwnerBeforeDemoInvite();
+      await admin.setDaemonPassword({ password: "first" });
       quit(app);
-      const admin = await connectClient(daemon.port, {
-        clientId: "cid_admin_again",
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        password: "first",
-      });
-      const signedInKey = await persistedPublicKey(daemon.serverId);
-      await admin.revokeAccessCredential((await credentialIdOf(admin, signedInKey))!);
+      await seedSavedPassword(daemon.serverId, "first");
+      await admin.revokeAccessCredential((await credentialIdOf(admin, ownerKey))!);
 
       const relaunched = await launchApp();
 
-      expect(currentAccountId(await onlineClient(relaunched, daemon.serverId))).toBe("owner");
-      expect(await activeKeys(admin)).toContain(signedInKey);
+      const client = await onlineClient(relaunched, daemon.serverId);
+      expect(currentAccountId(client)).toBe("owner");
+      expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
+      expect(await activeKeys(admin)).not.toContain(ownerKey);
       quit(relaunched);
 
       await admin.setDaemonPassword({ password: "second", currentPassword: "first" });
-      const restored = (await deviceCredentials(admin)).find(
-        (credential) => credential.publicKeyB64 === signedInKey && !credential.revokedAt,
-      );
-      await admin.revokeAccessCredential(restored!.id);
       const afterChange = await launchApp();
       await vi.waitFor(
         () =>
@@ -677,7 +662,6 @@ describe("the daemon password as an Owner login", () => {
           ),
         { timeout: 20_000 },
       );
-      expect(await activeKeys(admin)).not.toContain(signedInKey);
     },
     TIMEOUT_MS,
   );
@@ -698,7 +682,7 @@ describe("the daemon password as an Owner login", () => {
       },
     ],
   ])(
-    "turns an invited device into the Owner with a new key when it %s",
+    "keeps an invited device on its account and key when it %s",
     async (_door, enterPassword) => {
       const { daemon, admin, app, demoInvitation } = await enrollOwnerBeforeDemoInvite();
       await admin.setDaemonPassword({ password: "first" });
@@ -717,26 +701,79 @@ describe("the daemon password as an Owner login", () => {
 
       await enterPassword(app, daemon, "first");
 
-      await vi.waitFor(
-        () => expect(currentAccountId(app.getClient(daemon.serverId)!)).toBe("owner"),
-        { timeout: 20_000 },
-      );
-      const ownerKey = await persistedPublicKey(daemon.serverId);
-      expect(ownerKey).not.toBe(demoKey);
-      await vi.waitFor(async () => expect(await activeKeys(admin)).not.toContain(demoKey), {
-        timeout: 20_000,
-      });
-      await expectSavedPassword(daemon.serverId, "first");
-
+      // Admitted by its saved sign-in, so the host never verified the password and nothing overwrites it.
+      await expectSavedPassword(daemon.serverId, undefined);
       const client = await onlineClient(app, daemon.serverId);
+      expect(client.getLastServerInfoMessage()?.currentAccount?.label).toBe("demo");
+      expect(await persistedPublicKey(daemon.serverId)).toBe(demoKey);
+      expect(await activeKeys(admin)).toContain(demoKey);
+
       const statuses = statusesOf(client);
       await admin.setDaemonPassword({ password: "second", currentPassword: "first" });
       await client.ping();
       expect(new Set(statuses)).toEqual(new Set(["connected"]));
       quit(app);
       const relaunched = await launchApp();
-      expect(currentAccountId(await onlineClient(relaunched, daemon.serverId))).toBe("owner");
-      expect(await persistedPublicKey(daemon.serverId)).toBe(ownerKey);
+      const again = await onlineClient(relaunched, daemon.serverId);
+      expect(again.getLastServerInfoMessage()?.currentAccount?.label).toBe("demo");
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps a working saved password when a stale relay link carries an old password for a registered device",
+    async () => {
+      const relay = await startLocalRelayBridge();
+      cleanups.push(() => relay.close());
+      const daemon = await bootDaemon({
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relay.port}`,
+        relayUseTls: false,
+      });
+      await relay.waitForServerControl();
+      const admin = await connectClient(daemon.port, {
+        clientId: "cid_admin",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+      });
+      await admin.setDaemonPassword({ password: "working-password" });
+      const ownerInvitation = await admin.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      const app = await launchApp();
+      await app.probeAndUpsertDirectConnection({
+        endpoint: daemon.endpoint,
+        password: "working-password",
+      });
+      await app.probeAndUpsertDirectConnection({
+        endpoint: daemon.endpoint,
+        invite: ownerInvitation.token,
+      });
+      const savedKey = await persistedPublicKey(daemon.serverId);
+      await expectSavedPassword(daemon.serverId, "working-password");
+
+      // Open a stale relay link with an outdated password and no invite; saved sign-in admits it,
+      // so the unverified link password must not overwrite the working saved copy.
+      const unsubscribeConfirmation = app.subscribeHostConfirmation(() => {
+        const pending = app.getPendingHostConfirmation();
+        if (pending) app.answerHostConfirmation(pending.id, true);
+      });
+      cleanups.push(unsubscribeConfirmation);
+      const staleRelayLink = `relay://127.0.0.1:${relay.port}/${daemon.serverId}?key=${encodeURIComponent(daemon.daemonPublicKeyB64)}&ssl=false&password=stale-old-password`;
+      await expect(app.beginLinkPairing().submitExternal(staleRelayLink)).resolves.toMatchObject({
+        status: "connected",
+        serverId: daemon.serverId,
+      });
+
+      await expectSavedPassword(daemon.serverId, "working-password");
+      quit(app);
+
+      // Once the saved sign-in is revoked, the surviving working password still lets this device in.
+      await admin.revokeAccessCredential((await credentialIdOf(admin, savedKey))!);
+      const relaunched = await launchApp();
+      const client = await onlineClient(relaunched, daemon.serverId);
+      expect(currentAccountId(client)).toBe("owner");
+      expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
     },
     TIMEOUT_MS,
   );
@@ -828,18 +865,15 @@ describe("the daemon password as an Owner login", () => {
       }
 
       await changeThenReconnect({ password: "first" }, () => bridge.disconnect());
-
-      const admin = await connectClient(daemon.port, {
-        clientId: "cid_admin",
-        deviceKeyStore: createMemoryDeviceKeyStore(),
-        password: "first",
-      });
       const key = await persistedPublicKey(daemon.serverId);
-      // Signed out, only the password gets this device back in, and the old one would not.
-      await changeThenReconnect({ password: "second", currentPassword: "first" }, async () =>
-        admin.revokeAccessCredential((await credentialIdOf(admin, key))!),
+      // No sign-in is saved for this device: only the password gets it back in, and the old one
+      // would not.
+      await changeThenReconnect({ password: "second", currentPassword: "first" }, () =>
+        bridge.disconnect(),
       );
       expect(currentAccountId(client)).toBe("owner");
+      expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
+      expect(await activeKeys(client)).not.toContain(key);
 
       await changeThenReconnect({ password: null, currentPassword: "second" }, () =>
         bridge.disconnect(),
@@ -849,7 +883,7 @@ describe("the daemon password as an Owner login", () => {
   );
 
   it(
-    "keeps the password and the saved key, paying one extra handshake, on a host that stores nothing for it",
+    "keeps the password and the saved key without an extra handshake on a host that stores nothing for it",
     async () => {
       const daemon = await bootPasswordDaemon("first");
       // A host stores no sign-in for a password that reaches it only as the connection opens.
@@ -886,10 +920,8 @@ describe("the daemon password as an Owner login", () => {
 
       expect(currentAccountId(client)).toBe("owner");
       expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
-      expect(sentKeys()).toHaveLength(2);
-      expect(sentKeys()[0]).not.toBe(savedKey);
-      expect(sentKeys()[1]).toBe(savedKey);
-      expect(hellos[1].capabilities[CLIENT_CAPS.keepsHostPassword]).toBe(true);
+      expect(sentKeys()).toEqual([savedKey]);
+      expect(hellos[0].capabilities[CLIENT_CAPS.keepsHostPassword]).toBe(true);
       await expectSavedPassword(daemon.serverId, "first");
       expect(await persistedPublicKey(daemon.serverId)).toBe(savedKey);
 
@@ -999,7 +1031,7 @@ describe("the daemon password as an Owner login", () => {
       const relaunched = await launchApp(createAppDeviceKeyStore({ storage: fullForKeys }));
       const client = await onlineClient(relaunched, daemon.serverId);
 
-      expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeTruthy();
+      expect(currentAccountId(client)).toBe("owner");
       expect(await persistedPublicKey(daemon.serverId)).toBeNull();
       expect(await persistedPassword(daemon.serverId)).toBe("first");
     },

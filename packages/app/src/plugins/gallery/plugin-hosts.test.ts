@@ -2,16 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   defaultInstallHosts,
   describeHostFailures,
-  directoryHost,
-  findCopy,
+  directoryHosts,
+  findPlugin,
+  hostPlugins,
   hostsHaveSettled,
   installHostState,
   pluginCopy,
   pluginExceptions,
   pluginHostRow,
   pluginsAcrossHosts,
-  pluginsOnOtherHosts,
-  resolvePluginScope,
   type PluginHost,
 } from "./plugin-hosts";
 import { copyOf, listedPlugin, localPlugin, pluginHost, updateFor } from "./plugin-hosts.fixtures";
@@ -35,28 +34,6 @@ const hosts = [laptop, desk, box, away];
 function plugin(id: string, from: readonly PluginHost[] = hosts) {
   return pluginsAcrossHosts(from).find((entry) => entry.id === id)!;
 }
-
-describe("resolvePluginScope", () => {
-  it("shows every host until one is chosen", () => {
-    expect(resolvePluginScope(hosts, null)).toEqual({ kind: "all" });
-  });
-
-  it("shows the chosen host", () => {
-    expect(resolvePluginScope(hosts, "desk")).toEqual({ kind: "host", host: desk });
-  });
-
-  it("falls back to every host once the chosen one is removed", () => {
-    expect(resolvePluginScope(hosts, "sold")).toEqual({ kind: "all" });
-  });
-
-  it("keeps showing a chosen host while it is offline", () => {
-    expect(resolvePluginScope(hosts, "away")).toEqual({ kind: "host", host: away });
-  });
-
-  it("shows the only configured host on its own, whatever was chosen", () => {
-    expect(resolvePluginScope([laptop], "sold")).toEqual({ kind: "host", host: laptop });
-  });
-});
 
 describe("hostsHaveSettled", () => {
   const loading = pluginHost("slow", [], { state: "loading" });
@@ -146,49 +123,27 @@ describe("where a plugin can be installed", () => {
   it("starts with every connected host that lacks the plugin", () => {
     const installable = listing;
     const entry = plugin("acme/notes");
-    const all = { kind: "all" } as const;
-    expect(defaultInstallHosts({ hosts, scope: all, installable, entry })).toEqual(["box"]);
-    expect(defaultInstallHosts({ hosts, scope: all, installable, entry: undefined })).toEqual([
+    expect(defaultInstallHosts({ hosts, installable, entry })).toEqual(["box"]);
+    expect(defaultInstallHosts({ hosts, installable, entry: undefined })).toEqual([
       "laptop",
       "desk",
       "box",
     ]);
   });
 
-  it("starts with only the shown host", () => {
-    const scope = { kind: "host", host: desk } as const;
-    expect(defaultInstallHosts({ hosts, scope, installable: listing, entry: undefined })).toEqual([
-      "desk",
-    ]);
-  });
-
-  it("retries only the hosts that failed, unless another host is shown", () => {
-    const input = { hosts, installable: listing, entry: undefined, failedOn: ["box"] };
-    expect(defaultInstallHosts({ ...input, scope: { kind: "all" } })).toEqual(["box"]);
-    expect(defaultInstallHosts({ ...input, scope: { kind: "host", host: desk } })).toEqual([
-      "desk",
-    ]);
-  });
-
-  it("retries hosts the filter hides, and none when the failed ones are offline", () => {
+  it("retries only the hosts that failed, and none while those are offline", () => {
     const input = { hosts, installable: listing, entry: undefined };
-    const scope = { kind: "host", host: desk } as const;
-    expect(defaultInstallHosts({ ...input, scope, failedOn: ["desk", "box"] })).toEqual([
+    expect(defaultInstallHosts({ ...input, failedOn: ["box"] })).toEqual(["box"]);
+    expect(defaultInstallHosts({ ...input, failedOn: ["away"] })).toEqual([]);
+  });
+
+  it("starts over once the host that failed is no longer configured", () => {
+    const input = { hosts, installable: listing, entry: undefined };
+    expect(defaultInstallHosts({ ...input, failedOn: ["sold"] })).toEqual([
+      "laptop",
       "desk",
       "box",
     ]);
-    expect(defaultInstallHosts({ ...input, scope: { kind: "all" }, failedOn: ["away"] })).toEqual(
-      [],
-    );
-  });
-
-  it("lists what the shown host is missing, without local folders", () => {
-    const plugins = pluginsAcrossHosts(hosts);
-    expect(pluginsOnOtherHosts(plugins, box).map((entry) => entry.id)).toEqual([
-      "acme/notes",
-      "acme/timer",
-    ]);
-    expect(pluginsOnOtherHosts(plugins, away)).toEqual([]);
   });
 });
 
@@ -257,22 +212,63 @@ describe("pluginHostRow", () => {
     ]);
     expect(rowOn(away, "scratch")).toEqual({ kind: "offline" });
   });
-});
 
-describe("directoryHost", () => {
-  it("reads through the shown host, or the first connected one that can", () => {
-    const old = pluginHost("old", [], { installs: { listings: false, sources: true } });
-    expect(directoryHost([away, old, laptop], { kind: "all" })?.serverId).toBe("laptop");
-    expect(directoryHost([laptop, desk], { kind: "host", host: desk })?.serverId).toBe("desk");
-    expect(directoryHost([away, desk], { kind: "host", host: away })?.serverId).toBe("desk");
-    expect(directoryHost([away], { kind: "all" })).toBeUndefined();
+  it("shows a host as offline whatever it had when last seen", () => {
+    const gone = pluginHost("gone", [copyOf(localPlugin("scratch"))], { state: "offline" });
+    const subject = { kind: "installed", serverId: "gone", pluginId: "scratch" } as const;
+    expect(pluginHostRow(gone, findPlugin(hostPlugins([gone]), subject)!, undefined)).toEqual({
+      kind: "offline",
+    });
+  });
+
+  it("places a listing that is installed nowhere", () => {
+    const nowhere = { listingId: "acme/new", source: "acme/new", copies: [] };
+    expect(pluginHostRow(box, nowhere, undefined)).toEqual({ kind: "installable", retry: false });
   });
 });
 
-describe("findCopy", () => {
-  it("names the host the copy is on", () => {
-    expect(findCopy(desk, (item) => item.id === "acme/notes")?.host.serverId).toBe("desk");
-    expect(findCopy(box, (item) => item.id === "acme/notes")).toBeUndefined();
+describe("directoryHosts", () => {
+  it("reads through every host that can, the connected ones before one that is away", () => {
+    const old = pluginHost("old", [], { installs: { listings: false, sources: true } });
+    const slow = pluginHost("slow", [], { state: "loading" });
+    expect(names(directoryHosts([away, old, slow, laptop, desk]))).toEqual([
+      "laptop",
+      "desk",
+      "away",
+    ]);
+  });
+});
+
+describe("findPlugin", () => {
+  const on = (serverId: string, pluginId: string) =>
+    ({ kind: "installed", serverId, pluginId }) as const;
+
+  it("finds every host's copy, whichever host the link names", () => {
+    expect(copyNames(findPlugin(hostPlugins(hosts), on("desk", "acme/notes"))!.copies)).toEqual([
+      "laptop",
+      "desk",
+    ]);
+    expect(copyNames(findPlugin(hostPlugins(hosts), on("box", "acme/notes"))!.copies)).toEqual([
+      "laptop",
+      "desk",
+    ]);
+  });
+
+  it("finds a listing's plugin once it is installed", () => {
+    expect(findPlugin(hostPlugins(hosts), { kind: "listing", listingId: "acme/timer" })?.id).toBe(
+      "acme/timer",
+    );
+    expect(
+      findPlugin(hostPlugins(hosts), { kind: "listing", listingId: "acme/new" }),
+    ).toBeUndefined();
+  });
+
+  it("falls back to what the linked host had before it went offline", () => {
+    const gone = pluginHost("gone", [copyOf(localPlugin("draft"))], { state: "offline" });
+    expect(copyNames(findPlugin(hostPlugins([laptop, gone]), on("gone", "draft"))!.copies)).toEqual(
+      ["gone"],
+    );
+    expect(findPlugin(hostPlugins([laptop, gone]), on("laptop", "draft"))).toBeUndefined();
   });
 });
 
@@ -307,7 +303,8 @@ describe("a host whose plugins this account cannot change", () => {
   });
 
   it("offers no install there", () => {
-    expect(pluginsOnOtherHosts(pluginsAcrossHosts([theirs, mine]), theirs)).toEqual([]);
+    const timer = plugin("acme/timer", [theirs, mine]);
+    expect(installHostState(theirs, timer, timer)).toBe("permission");
   });
 
   it("says what is in the way rather than asking for a host update", () => {
@@ -325,8 +322,7 @@ describe("a host whose plugins this account cannot change", () => {
   });
 
   it("reads the directory through a host this account can manage, or through none", () => {
-    expect(directoryHost([theirs, mine], { kind: "all" })).toBe(mine);
-    expect(directoryHost([theirs, mine], { kind: "host", host: theirs })).toBe(mine);
-    expect(directoryHost([theirs], { kind: "host", host: theirs })).toBeUndefined();
+    expect(directoryHosts([theirs, mine])).toEqual([mine]);
+    expect(directoryHosts([theirs])).toEqual([]);
   });
 });

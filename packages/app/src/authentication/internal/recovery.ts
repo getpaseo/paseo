@@ -47,13 +47,19 @@ export function openRecoveryStore(
     reserveWrite() {
       const reserved = scope.then(({ entry }) => ++entry.revision);
       void reserved.catch(() => {});
-      return async (receipt) => {
+      return async (receipt, options) => {
         const { key, entry } = await scope;
         const revision = await reserved;
         const pending = entry.pending.then(async () => {
           if (revision !== entry.revision) return undefined;
           const existing = await read(key);
           if (revision !== entry.revision) return undefined;
+          if (options?.clearPrompt !== undefined) {
+            if (existing?.id === receipt.id && existing.submittedPrompt === options.clearPrompt) {
+              await storage.setItem(key, JSON.stringify({ id: receipt.id, submittedPrompt: null }));
+            }
+            return undefined;
+          }
           // A start reply for the same active attempt must not erase proof that
           // input was already submitted, even when its acknowledgement was lost.
           const submittedPrompt =

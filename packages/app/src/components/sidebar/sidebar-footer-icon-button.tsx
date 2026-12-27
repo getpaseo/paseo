@@ -1,13 +1,17 @@
-import { useMemo, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
 // oxlint-disable-next-line paseo/no-raw-pressable -- Sidebar footer buttons draw their own interaction highlight.
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { DensityIcon } from "@/components/ui/density-icon";
+import { Icon, type IconSource } from "@/components/ui/icon";
+import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useShortcutKeys } from "@/keyboard";
 import { density } from "@/styles/density";
-import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
+import {
+  SidebarFooterIconHighlight,
+  useSidebarFooterIconChrome,
+} from "./sidebar-footer-icon-highlight";
 
 export function FooterIconButton({
   buttonRef,
@@ -24,22 +28,24 @@ export function FooterIconButton({
   onPress: () => void;
   testID: string;
   label: string;
-  icon: ComponentProps<typeof DensityIcon>["icon"];
+  icon: IconSource;
   active?: boolean;
   badge?: ReactNode;
   accessibilityLabel?: string;
-  /** Only for a glyph that reads larger than the others at the same size. */
+  /** Only for a glyph that reads larger than the others at the same size. Pills ignore it. */
   iconSizeAdjustment?: number;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
   buttonRef?: RefObject<View | null>;
 }) {
+  const chrome = useSidebarFooterIconChrome({ bareStyle: styles.footerIconButton, active });
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
         <Pressable
           ref={buttonRef}
-          style={styles.footerIconButton}
+          style={chrome.style}
+          hitSlop={chrome.hitSlop}
           testID={testID}
           nativeID={testID}
           collapsable={false}
@@ -52,12 +58,13 @@ export function FooterIconButton({
         >
           {({ hovered, pressed }) => (
             <>
-              <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
-              <DensityIcon
-                icon={icon}
-                size="md"
-                sizeAdjustment={iconSizeAdjustment}
-                color={hovered || active ? "foreground" : "foregroundMuted"}
+              {chrome.showBareHighlight ? (
+                <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
+              ) : null}
+              <Icon
+                source={icon}
+                bareSize={iconButtonChromeGlyphSize("large") + iconSizeAdjustment}
+                tone={hovered || active ? "foreground" : undefined}
               />
               {badge}
             </>
