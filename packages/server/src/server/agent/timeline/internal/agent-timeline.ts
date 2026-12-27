@@ -322,7 +322,7 @@ export class AgentTimeline {
   reconcileProviderHistory(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
-    options?: { publish?: (commits: TimelineCommit[]) => void },
+    options?: TimelineAppendOptions & { completedReplyId?: string },
   ): Promise<TimelineReconcileResult> {
     return this.run(scope, async () => {
       const head = await this.requireHead(scope);
@@ -333,8 +333,27 @@ export class AgentTimeline {
         provider: entries.map(withProviderMessageId),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
-      if (plan.kind !== "append") return plan;
-      const commits = await this.commit(scope, plan.entries);
+      if (plan.kind === "check_reply") {
+        // A disconnect can leave a notice after the prompt. Never cross a retirement,
+        // compaction, partial answer or any other output, even if replay looks different.
+        const gap = head.seq - plan.promptSeq;
+        if (
+          gap > 1 ||
+          (gap === 1 && (await this.backendFor(scope).lastItem(scope))?.type !== "notification")
+        ) {
+          return { kind: "unchanged" };
+        }
+        if (options?.completedReplyId !== plan.messageId) {
+          return {
+            kind: "diverged",
+            reason: "The provider has a reply whose completion could not be verified",
+          };
+        }
+      } else if (plan.kind !== "append") return plan;
+      const commits = await this.commit(
+        scope,
+        plan.kind === "check_reply" ? [plan.reply] : plan.entries,
+      );
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }

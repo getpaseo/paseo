@@ -6,6 +6,7 @@ import { toTimelinePrompt, type PromptTimelineRow, type TimelineEntry } from "./
 
 export type ProviderHistoryPlan =
   | { kind: "unchanged" }
+  | { kind: "check_reply"; promptSeq: number; reply: TimelineEntry; messageId: string }
   | { kind: "append"; entries: TimelineEntry[] }
   | { kind: "diverged"; reason: string };
 
@@ -25,7 +26,7 @@ interface ProviderPrompt extends Prompt {
 }
 
 /**
- * Sync only whole new turns. The provider's prompts must start with Paseo's acknowledged prompts
+ * The provider's prompts must start with Paseo's acknowledged prompts
  * in order, with matching IDs and text. Live output and replay may represent the same turn
  * differently, so neither decides whether an existing turn matches.
  */
@@ -65,11 +66,40 @@ export function planProviderHistory(input: {
   }
 
   const next = provider[owned.prompts.length];
-  if (!next) return { kind: "unchanged" };
+  if (!next) {
+    if (owned.trailingUndeliveredPrompt) return { kind: "unchanged" };
+    return planFinalReply(segmentRows.at(-1), provider, input.provider);
+  }
   if (owned.trailingUndeliveredPrompt) {
     return { kind: "diverged", reason: "A prompt the provider did not receive is last" };
   }
   return { kind: "append", entries: input.provider.slice(next.start) };
+}
+
+// Only a single, unambiguous reply to the final prompt can be restored append-only.
+function planFinalReply(
+  row: PromptTimelineRow | undefined,
+  prompts: readonly ProviderPrompt[],
+  entries: readonly TimelineEntry[],
+): ProviderHistoryPlan {
+  const last = prompts.at(-1);
+  const reply = entries.at(-1);
+  if (
+    row &&
+    !row.rejected &&
+    (row.provider === undefined || row.provider === "codex") &&
+    last &&
+    last.start === entries.length - 2 &&
+    (entries[last.start].provider === undefined || entries[last.start].provider === "codex") &&
+    reply?.provider === "codex" &&
+    reply.item.type === "assistant_message" &&
+    reply.item.messageId &&
+    reply.item.text.trim() &&
+    !prompts.some((prompt) => prompt !== last && prompt.id === last.id)
+  ) {
+    return { kind: "check_reply", promptSeq: row.seqStart, reply, messageId: reply.item.messageId };
+  }
+  return { kind: "unchanged" };
 }
 
 function ownedPrompts(promptRows: readonly PromptTimelineRow[]): {

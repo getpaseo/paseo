@@ -23,6 +23,8 @@ export interface CodexHistoryRow {
    * last item is in flight while the turn is; an earlier item is done once a later one exists.
    */
   inFlight: boolean;
+  /** Only a terminal turn status proves completion. Paginated item timestamps do not. */
+  verifyLatestTurn?: () => boolean | Promise<boolean>;
 }
 
 interface CodexThreadHistoryRead {
@@ -88,7 +90,7 @@ const CodexItemsPageSchema = z
   .passthrough();
 
 const CodexLatestTurnPageSchema = z.object({
-  data: z.array(z.object({ status: z.unknown().optional() })),
+  data: z.array(z.object({ id: z.string().optional(), status: z.unknown().optional() })),
 });
 
 /** Codex builds before 0.143 report no history mode; their threads are legacy. */
@@ -139,13 +141,13 @@ function readHistoryStatus(
 export async function readCodexThreadHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
-  options?: { readLatestTurn?: boolean },
+  options?: { readLatestTurn?: boolean; verifyReply?: boolean },
 ): Promise<CodexThreadHistoryRead> {
   const metadata = await readThreadMetadata(client, threadId);
   if (metadata.historyMode === "paginated") {
     const active = readHistoryStatus(metadata.status);
     return {
-      rows: readPaginatedHistory(client, threadId),
+      rows: readPaginatedHistory(client, threadId, !active && !!options?.verifyReply),
       status:
         active ?? (options?.readLatestTurn ? await readLatestTurnStatus(client, threadId) : null),
     };
@@ -160,15 +162,17 @@ export async function readCodexThreadHistory(
       `then unarchive the agent.`,
   );
   const { thread } = CodexLegacyThreadReadSchema.parse(response);
+  const status = readHistoryStatus(thread.status, thread.turns.at(-1)?.status);
   return {
-    rows: readLegacyRows(thread.turns),
-    status: readHistoryStatus(thread.status, thread.turns.at(-1)?.status),
+    rows: readLegacyRows(thread.turns, status),
+    status,
   };
 }
 
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,
+  expectedTurnId?: string,
 ): Promise<CodexHistoryStatus | null> {
   try {
     const response = await client.request("thread/turns/list", {
@@ -178,6 +182,7 @@ async function readLatestTurnStatus(
       itemsView: "notLoaded",
     });
     const page = CodexLatestTurnPageSchema.parse(response);
+    if (expectedTurnId !== undefined && page.data[0]?.id !== expectedTurnId) return null;
     return readHistoryStatus(undefined, page.data[0]?.status);
   } catch {
     // Older Codex builds and stores can reject this optional probe. The
@@ -188,6 +193,7 @@ async function readLatestTurnStatus(
 
 function* readLegacyRows(
   turns: z.infer<typeof CodexLegacyTurnSchema>[],
+  status: CodexHistoryStatus | null,
 ): Generator<CodexHistoryRow> {
   for (const turn of turns) {
     for (const [index, item] of turn.items.entries()) {
@@ -197,6 +203,10 @@ function* readLegacyRows(
         startedAt: turn.startedAt,
         completedAt: turn.completedAt,
         inFlight: turn.completedAt == null && index === turn.items.length - 1,
+        verifyLatestTurn:
+          status === "completed" && turn === turns.at(-1) && index === turn.items.length - 1
+            ? () => true
+            : undefined,
       };
     }
   }
@@ -205,6 +215,7 @@ function* readLegacyRows(
 async function* readPaginatedHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
+  verifyReply: boolean,
 ): AsyncGenerator<CodexHistoryRow> {
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
@@ -237,6 +248,13 @@ async function* readPaginatedHistory(
         startedAt: row.startedAtMs,
         completedAt: row.completedAtMs,
         inFlight: row.completedAtMs == null,
+        verifyLatestTurn:
+          verifyReply &&
+          page.nextCursor == null &&
+          row === page.data.at(-1) &&
+          row.completedAtMs != null
+            ? async () => (await readLatestTurnStatus(client, threadId, row.turnId)) === "completed"
+            : undefined,
       };
     }
     if (page.nextCursor == null) return;

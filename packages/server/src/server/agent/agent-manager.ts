@@ -628,6 +628,7 @@ interface ProviderHistory {
   entries: TimelineEntry[];
   subagents: ProviderSubagentStreamEvent[];
   sessionMetrics?: AgentMetric[];
+  completedReplyId?: string;
 }
 
 /** What Reload agent found in the provider's history; see `reconcileProviderHistory`. */
@@ -4154,6 +4155,12 @@ export class AgentManager {
       const agent = this.requireSessionAgent(agentId);
       const history = await this.readProviderHistory(agent.session.streamHistory());
       const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
+        completedReplyId:
+          agent.provider === "codex" &&
+          !isStartingOrRunning(agent.lifecycle) &&
+          !this.hasInFlightRun(agentId)
+            ? history.completedReplyId
+            : undefined,
         publish: (commits) => {
           for (const commit of commits) {
             this.publishTimelineEvent(agentId, historyEvent(agent.provider, commit), commit);
@@ -8132,6 +8139,7 @@ export class AgentManager {
     const projection = new TimelineProjection();
     for await (const rawEvent of stream) {
       const event = limitAgentStreamEventContent(rawEvent);
+      history.completedReplyId = undefined;
       if (event.type === "provider_subagent") {
         history.subagents.push(event);
       } else if (event.type === "timeline") {
@@ -8144,6 +8152,10 @@ export class AgentManager {
           });
         }
       } else if (event.type === "turn_completed") {
+        const last = history.entries.at(-1)?.item;
+        if (event.provider === "codex" && last?.type === "assistant_message") {
+          history.completedReplyId = last.messageId;
+        }
         const metrics = sanitizeAgentMetrics(event.metrics);
         if (metrics.length > 0) {
           const footer = projection.stampTurnMetrics(metrics);

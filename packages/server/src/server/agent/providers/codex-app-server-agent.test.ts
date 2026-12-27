@@ -8277,6 +8277,106 @@ process.stdin.on("data", (chunk) => {
     ]);
   });
 
+  test.each([
+    { status: "completed", completed: true },
+    { status: "failed", completed: false },
+    { status: "interrupted", completed: false },
+    { status: "inProgress", completed: false },
+    { status: undefined, completed: false },
+  ])("replays only confirmed Codex turn completion ($status)", async ({ status, completed }) => {
+    const session = createSession();
+    session.client = {
+      request: async () => ({
+        thread: {
+          turns: [
+            {
+              id: "turn-b",
+              status,
+              completedAt: 1_778_833_094,
+              items: [
+                { type: "userMessage", id: "b", content: [{ type: "text", text: "B?" }] },
+                { type: "agentMessage", id: "answer-b", text: "B." },
+              ],
+            },
+          ],
+        },
+      }),
+    };
+    const history = await Array.fromAsync(session.streamHistory());
+    expect(history.filter((event) => event.type === "turn_completed")).toEqual(
+      completed ? [{ type: "turn_completed", provider: "codex", turnId: "turn-b" }] : [],
+    );
+  });
+
+  test("an empty completed turn cannot certify an earlier interrupted reply", async () => {
+    const session = createSession();
+    session.client = {
+      request: async () => ({
+        thread: {
+          turns: [
+            {
+              id: "interrupted",
+              status: "interrupted",
+              items: [
+                { type: "userMessage", id: "b", content: [{ type: "text", text: "B?" }] },
+                { type: "agentMessage", id: "answer-b", text: "partial" },
+              ],
+            },
+            { id: "empty", status: "completed", items: [] },
+          ],
+        },
+      }),
+    };
+    const history = await Array.fromAsync(session.streamHistory());
+    expect(history.map((event) => event.type)).toEqual(["timeline", "timeline"]);
+  });
+
+  test.each([
+    { id: "t", status: "completed", completed: true },
+    { id: "newer", status: "completed", completed: false },
+    { id: "t", status: "interrupted", completed: false },
+    { id: "t", status: "inProgress", completed: false },
+    { id: "t", status: undefined, completed: false },
+  ])(
+    "verifies paginated completion against the latest turn ($id, $status)",
+    async ({ id, status, completed }) => {
+      const session = createSession();
+      const probes: unknown[] = [];
+      session.client = {
+        request: async (method: string, params: unknown) => {
+          if (method === "thread/read") return { thread: { historyMode: "paginated" } };
+          if (method === "thread/turns/list") {
+            probes.push(params);
+            if (!status) throw new Error("unsupported");
+            return { data: [{ id, status }] };
+          }
+          if (method !== "thread/items/list") throw new Error(method);
+          return {
+            data: [
+              {
+                turnId: "t",
+                completedAtMs: 1000,
+                item: { type: "userMessage", id: "b", content: [{ type: "text", text: "B?" }] },
+              },
+              {
+                turnId: "t",
+                completedAtMs: 2000,
+                item: { type: "agentMessage", id: "answer-b", text: "partial" },
+              },
+            ],
+          };
+        },
+      };
+      const history = await Array.fromAsync(session.streamHistory());
+      expect(probes).toEqual([
+        { threadId: "test-thread", limit: 1, sortDirection: "desc", itemsView: "notLoaded" },
+      ]);
+      expect(history.filter((event) => event.type === "turn_completed")).toEqual(
+        completed ? [{ type: "turn_completed", provider: "codex", turnId: "t" }] : [],
+      );
+    },
+  );
+
   test("loads Codex persisted history from the app-server thread", async () => {
     const session = createSession();
     const requests: Array<{ method: string; params: unknown }> = [];

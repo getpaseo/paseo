@@ -610,6 +610,7 @@ interface PersistedTimelineEntry {
   item: AgentTimelineItem;
   timestamp?: string;
   providerTurnId?: string;
+  completedTurnId?: string;
 }
 
 interface CodexThreadHistory {
@@ -2480,6 +2481,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   threadId: string;
   cwd: string | null;
   readLatestTurn?: boolean;
+  verifyReply?: boolean;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2487,6 +2489,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   try {
     const history = await readCodexThreadHistory(params.client, params.threadId, {
       readLatestTurn: params.readLatestTurn,
+      verifyReply: params.verifyReply,
     });
     status = history.status;
     await projectCodexThreadHistory(
@@ -2510,6 +2513,26 @@ async function loadCodexThreadHistoryTimeline(params: {
     },
   );
   return { timeline, subAgentRoutes, status };
+}
+
+async function completedReplyTurnId(
+  row: CodexHistoryRow,
+  timelineItem: AgentTimelineItem,
+  previous: PersistedTimelineEntry | undefined,
+): Promise<string | undefined> {
+  const item = toObjectRecord(row.item);
+  if (
+    item &&
+    (item.type === "agentMessage" || item.type === "AgentMessage") &&
+    (item.phase == null || item.phase === "final_answer") &&
+    timelineItem.type === "assistant_message" &&
+    previous?.item.type === "user_message" &&
+    previous.providerTurnId === row.turnId &&
+    (await row.verifyLatestTurn?.())
+  ) {
+    return row.turnId;
+  }
+  return undefined;
 }
 
 async function projectCodexThreadHistory(
@@ -2554,6 +2577,9 @@ async function projectCodexThreadHistory(
         historicalSubAgentActivity && timelineItem.type === "tool_call"
           ? settleHistoricalSubAgentActivity(timelineItem, historicalSubAgentActivity.kind)
           : timelineItem;
+      const completedTurnId = row.verifyLatestTurn
+        ? await completedReplyTurnId(row, timelineItem, timeline.at(-1))
+        : undefined;
       timeline.push({
         // Cap each item as it is projected so a large history is never held uncapped.
         item: limitAgentTimelineItemContent(settledTimelineItem),
@@ -2561,6 +2587,7 @@ async function projectCodexThreadHistory(
         ...(timelineItem.type === "user_message" && row.turnId !== undefined
           ? { providerTurnId: row.turnId }
           : {}),
+        ...(completedTurnId ? { completedTurnId } : {}),
       });
       for (const childThreadId of readCodexSpawnedSubAgentThreadIds(item)) {
         subAgentsByThreadId.set(childThreadId, {
@@ -4726,7 +4753,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       signal: this.startupAbort.signal,
     });
     try {
-      return await this.readThreadHistory(client);
+      return await this.readThreadHistory(client, true);
     } finally {
       await client.dispose();
     }
@@ -4736,6 +4763,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // sub-agent routes. The caller owns the returned history; nothing retains it.
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
+    verifyReply = false,
   ): Promise<CodexThreadHistory> {
     const threadId = this.savedCurrentThreadId();
     if (!client || !threadId) {
@@ -4745,6 +4773,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       client,
       threadId,
       cwd: this.config.cwd ?? null,
+      verifyReply,
     });
     this.subAgentCallsByCallId.clear();
     this.subAgentCallIdByChildThreadId.clear();
@@ -5526,7 +5555,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    const history = this.stagedHistory ?? (await this.readThreadHistory(this.client));
+    const history = this.stagedHistory ?? (await this.readThreadHistory(this.client, true));
     this.stagedHistory = null;
     for (const event of history.providerSubagentEvents) {
       yield event;
@@ -5538,6 +5567,9 @@ export class CodexAppServerAgentSession implements AgentSession {
         item: entry.item,
         timestamp: entry.timestamp,
       };
+      if (entry.completedTurnId) {
+        yield { type: "turn_completed", provider: CODEX_PROVIDER, turnId: entry.completedTurnId };
+      }
     }
   }
 

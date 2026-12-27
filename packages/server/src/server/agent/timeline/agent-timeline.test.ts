@@ -1541,6 +1541,95 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     expect(backend.fullHistoryReads).toBe(0);
   });
 
+  const codexReply: TimelineEntry = {
+    provider: "codex",
+    item: { type: "assistant_message", text: "B", messageId: "answer-b" },
+  };
+  const notice: TimelineEntry = {
+    item: { type: "notification", level: "warning", message: "Disconnected" },
+  };
+  const completed = { completedReplyId: "answer-b" };
+
+  it("recovers only the missing final reply once across concurrent reloads", async () => {
+    const { backend, timeline } = await owned([prompt("a"), reply("A"), submitted("b"), notice]);
+    await timeline.attachProviderMessageId(scope, "b", "provider-b");
+    const replay = [prompt("a"), reply("Different A"), promptText("provider-b", "b"), codexReply];
+    const published: TimelineCommit[][] = [];
+    const reload = () =>
+      timeline.reconcileProviderHistory(scope, replay, {
+        ...completed,
+        publish: (commits) => published.push(commits),
+      });
+
+    expect(await Promise.all([reload(), reload()])).toMatchObject([
+      { kind: "appended" },
+      { kind: "unchanged" },
+    ]);
+    expect(published.map(committedTexts)).toEqual([["B"]]);
+    expect(backend.fullHistoryReads).toBe(0);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "a",
+      "A",
+      "b",
+      "notification",
+      "B",
+    ]);
+  });
+
+  it("does not attach a Codex reply to a different provider's prompt", async () => {
+    const { timeline } = await owned([{ ...prompt("b"), provider: "claude" }]);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply], completed),
+    ).toEqual({ kind: "unchanged" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+  });
+
+  it("reports a missing Codex reply without proof of completion", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    expect(await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply])).toMatchObject(
+      {
+        kind: "diverged",
+      },
+    );
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+  });
+
+  it.each([
+    { label: "partial reply", tail: [reply("partial"), notice] },
+    { label: "different reply", tail: [reply("different")] },
+    {
+      label: "compaction",
+      tail: [{ item: { type: "compaction", status: "completed" } } as TimelineEntry],
+    },
+    { label: "unacknowledged prompt", tail: [submitted("pending")] },
+  ])("does not repair a final prompt followed by a $label", async ({ tail }) => {
+    const { timeline } = await owned([prompt("b"), ...tail]);
+    const before = await readAllTimelineRows(timeline, scope);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply], completed),
+    ).toEqual({ kind: "unchanged" });
+    expect(await readAllTimelineRows(timeline, scope)).toEqual(before);
+  });
+
+  it("does not choose between multiple provider replies or cross a retirement", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    expect(
+      await timeline.reconcileProviderHistory(
+        scope,
+        [prompt("b"), reply("other"), codexReply],
+        completed,
+      ),
+    ).toEqual({ kind: "unchanged" });
+    await timeline.append(scope, [prompt("c"), reply("C")]);
+    const intent = await timeline.beginRewind(scope, "c");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(scope, intent.id);
+    expect(
+      await timeline.reconcileProviderHistory(scope, [prompt("b"), codexReply], completed),
+    ).toEqual({ kind: "unchanged" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+  });
+
   it("leaves existing history alone when asked to import", async () => {
     const { timeline } = await owned([prompt("a"), reply("A")]);
 
