@@ -2658,6 +2658,81 @@ describe("PluginAgentClientRegistry", () => {
     }
   });
 
+  test("a provider-reported stale_generation on configure surfaces as StaleProviderSessionError", async () => {
+    const harness = createProviderHarness({
+      async handleInput(input, emit) {
+        if (input.type !== "session.configure") return false;
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "stale_generation", code: "4001" },
+        });
+        return true;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+
+    try {
+      registry.replace([harness.registration]);
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: "/workspace",
+      });
+
+      const failure = await session.setModel?.("another-model").then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(StaleProviderSessionError);
+      expect(isStaleProviderSessionError(failure)).toBe(true);
+      expect((failure as { code?: string }).code).toBe("4001");
+
+      const modeFailure = await session.setMode?.("other-mode").then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(modeFailure).toBeInstanceOf(StaleProviderSessionError);
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("a non-stale provider failure on configure stays a plain error", async () => {
+    const harness = createProviderHarness({
+      async handleInput(input, emit) {
+        if (input.type !== "session.configure") return false;
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "unknown model", code: "4002" },
+        });
+        return true;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+
+    try {
+      registry.replace([harness.registration]);
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: "/workspace",
+      });
+
+      const failure = await session.setModel?.("another-model").then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(StaleProviderSessionError);
+      expect(isStaleProviderSessionError(failure)).toBe(false);
+      expect((failure as Error).message).toBe("unknown model");
+      await session.close();
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("prompting a stale session raises StaleProviderSessionError", async () => {
     const old = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());

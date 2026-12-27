@@ -163,7 +163,27 @@ function deferred<Value>(): Deferred<Value> {
   return { promise, resolve, reject };
 }
 
-function providerError(error: ProviderError): Error {
+/**
+ * A plugin that restarted mid-request reports its retired session generation instead of a
+ * generic failure (issue #15143). That is the same signal as a locally detected stale
+ * session, so it must surface as StaleProviderSessionError for the manager's reload-and-retry
+ * paths to recognize it; a plain Error carrying the message is invisible to them and the
+ * caller's config apply is lost with no recovery.
+ */
+export const STALE_GENERATION_PROVIDER_ERROR = "stale_generation";
+
+function isStaleGenerationProviderError(error: ProviderError): boolean {
+  return error.message.trim() === STALE_GENERATION_PROVIDER_ERROR;
+}
+
+function providerError(error: ProviderError, sessionId?: string): Error {
+  if (isStaleGenerationProviderError(error)) {
+    const stale = new StaleProviderSessionError(sessionId ?? "unknown");
+    return Object.assign(stale, {
+      code: error.code,
+      diagnostic: error.diagnostic,
+    });
+  }
   return Object.assign(new Error(error.message), {
     code: error.code,
     diagnostic: error.diagnostic,
@@ -839,7 +859,7 @@ class ProviderRuntime {
     const request = this.requests.get(event.requestId);
     if (request) {
       this.requests.delete(event.requestId);
-      request.reject(providerError(event.error));
+      request.reject(providerError(event.error, request.sessionId));
     }
     if (request?.sessionId) this.sessions.get(request.sessionId)?.requestFailed(event);
     const sessionId = this.sessionRequests.get(event.requestId);
