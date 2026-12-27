@@ -14,7 +14,7 @@ import {
 } from "@/devices/connected-devices-view";
 import { canManageDaemon } from "@/devices/can-manage-access";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
-import { TailscaleSection } from "@/devices/ways-to-connect";
+import { ConnectivitySection } from "@/devices/ways-to-connect";
 import { useRetainedValue } from "@/hooks/use-retained-value";
 import { useHostName } from "@/devices/use-host-name";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
@@ -32,6 +32,7 @@ import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-ro
 import type { AccessControlChange, AccessControlEffects } from "./access-control-effects";
 import { AccessControlSheet } from "./access-control-sheet";
 import type { SheetOutcome } from "./change-lock";
+import { useRelayTurnOff } from "./relay-turn-off-sheet";
 import type { SignOutEffects } from "./sign-out-effects";
 import { SignOutSheet } from "./sign-out-sheet";
 import { useAccessActions, type AccessActions } from "./use-access-actions";
@@ -172,8 +173,10 @@ function useAccessControl(input: {
   serverId: string;
   model: DevicesScreenModel | null;
   actions: AccessActions;
+  /** Nobody connects over a relay that is off, so its callout has nothing to warn about. */
+  relayIsOff: boolean;
 }) {
-  const { serverId, model, actions } = input;
+  const { serverId, model, actions, relayIsOff } = input;
   const hostName = useHostName(serverId);
   const [confirming, setConfirming] = useState<AccessControlChange | null>(null);
   const close = useCallback(() => setConfirming(null), []);
@@ -190,7 +193,7 @@ function useAccessControl(input: {
     />
   );
   const relayCallout = (owner: OwnerModel, disabled: boolean) =>
-    effectsOf("require_relay_invites", owner) ? (
+    !relayIsOff && effectsOf("require_relay_invites", owner) ? (
       <RelayInvitesCallout disabled={disabled} onRequest={requestRelayInvites} />
     ) : null;
 
@@ -296,6 +299,7 @@ function OwnerDevicesBody({
   accessControl,
   signOutActions,
   showConnectivity,
+  onConfirmRelayTurnOff,
   onEditProfile,
   onConnectAnotherDevice,
   onInviteSomeone,
@@ -308,6 +312,7 @@ function OwnerDevicesBody({
   accessControl: ReturnType<typeof useAccessControl>;
   signOutActions: AccountsSectionActions;
   showConnectivity: boolean;
+  onConfirmRelayTurnOff: () => void;
   onEditProfile: () => void;
   onConnectAnotherDevice: () => void;
   onInviteSomeone: () => void;
@@ -363,7 +368,13 @@ function OwnerDevicesBody({
           )}
         </ConnectedClientsSection>
       )}
-      {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
+      {showConnectivity ? (
+        <ConnectivitySection
+          serverId={serverId}
+          connections={data.connections}
+          onConfirmTurnOff={onConfirmRelayTurnOff}
+        />
+      ) : null}
       <HostsSectionIfAny data={data} />
     </>
   );
@@ -417,7 +428,18 @@ export function AccountsDevicesView({
     liveModel,
     isOnline,
   });
-  const accessControl = useAccessControl({ serverId, model, actions });
+  const mayManageDaemon = canManageDaemon(serverInfo?.permissions);
+  const relayTurnOff = useRelayTurnOff({
+    serverId,
+    connections: data.connections,
+    enabled: mayManageDaemon,
+  });
+  const accessControl = useAccessControl({
+    serverId,
+    model,
+    actions,
+    relayIsOff: relayTurnOff.relayIsOff,
+  });
   const signOut = useSignOut({ serverId, model, actions, nowMs });
 
   if (model === null) {
@@ -448,8 +470,6 @@ export function AccountsDevicesView({
       </View>
     ) : null;
 
-  const showConnectivity = canManageDaemon(serverInfo?.permissions);
-
   let body: ReactNode;
   if (model.mode === "legacy") {
     body = <LegacyDevicesView data={data} disabled={controlsDisabled} />;
@@ -464,7 +484,13 @@ export function AccountsDevicesView({
           disabled={controlsDisabled}
           onEditProfile={editProfile}
         />
-        {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
+        {mayManageDaemon ? (
+          <ConnectivitySection
+            serverId={serverId}
+            connections={data.connections}
+            onConfirmTurnOff={relayTurnOff.request}
+          />
+        ) : null}
       </>
     );
   } else {
@@ -476,7 +502,8 @@ export function AccountsDevicesView({
         controlsDisabled={controlsDisabled}
         accessControl={accessControl}
         signOutActions={signOut.rowActions}
-        showConnectivity={showConnectivity}
+        showConnectivity={mayManageDaemon}
+        onConfirmRelayTurnOff={relayTurnOff.request}
         onEditProfile={editProfile}
         onConnectAnotherDevice={handleConnectAnotherDevice}
         onInviteSomeone={handleInviteSomeone}
@@ -494,6 +521,7 @@ export function AccountsDevicesView({
       <PairOrInviteModal serverId={serverId} flow={inviteFlow} onClose={handleCloseInvite} />
       {accessControl.sheet}
       {signOut.sheet}
+      {relayTurnOff.sheet}
     </View>
   );
 }

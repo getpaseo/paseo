@@ -24,6 +24,7 @@ import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/s
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { CopyableLink } from "@/devices/copyable-link";
 import { PairingQrTile } from "@/devices/pairing-qr-tile";
+import { describeRelayLock } from "@/devices/relay-hint";
 import { ICON_SIZE } from "@/styles/theme";
 import type { InviteExpiry } from "./model";
 import {
@@ -512,7 +513,18 @@ function submitErrorMessage(error: InviteSubmitError, t: TFunction): string {
 
 function RelayOffAlert({ enableRelay }: { enableRelay: InviteForm["enableRelay"] }) {
   const { t } = useTranslation();
-  const { enable, isPending, error } = enableRelay;
+  const { lock, enable, isPending, error } = enableRelay;
+  if (lock) {
+    return (
+      <Alert
+        size="sm"
+        variant="info"
+        title={t("devices.invite.relayOff")}
+        description={describeRelayLock(lock.source, t)}
+        testID="pair-or-invite-relay-off"
+      />
+    );
+  }
   return (
     <Alert
       size="sm"
