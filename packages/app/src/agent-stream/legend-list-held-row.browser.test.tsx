@@ -359,6 +359,62 @@ it("expands the draw distance of a placed end-anchored list without moving its b
   expect(expanded?.positionByKey(lastRow.id)).toBe(lastRowTop);
 });
 
+it("prunes off-screen containers when drawDistance shrinks without moving visible rows or scroll offset", async () => {
+  const rows: Row[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `row-${index}`,
+    height: 100,
+  }));
+  const lastRow = rows[rows.length - 1]!;
+  const listRef = React.createRef<LegendListRef>();
+
+  function render(drawDistance: number) {
+    act(() => {
+      root.render(
+        <LegendList
+          ref={listRef}
+          data={rows}
+          renderItem={renderRow}
+          keyExtractor={keyExtractor}
+          estimatedListSize={ESTIMATED_LIST_SIZE}
+          recycleItems={false}
+          getEstimatedItemSize={rowHeight}
+          drawDistance={drawDistance}
+          alignItemsAtEnd
+          initialScrollAtEnd
+          style={LIST_STYLE}
+        />,
+      );
+    });
+  }
+
+  const countMountedRows = () => host.querySelectorAll('[data-testid^="row-"]').length;
+
+  render(100);
+  await expect.poll(() => listRef.current?.getState().sizes.get(lastRow.id)).toBe(lastRow.height);
+  const initialMounted = countMountedRows();
+  const initialScroll = listRef.current?.getState().scroll;
+  const lastRowTop = listRef.current?.getState().positionByKey(lastRow.id);
+
+  render(1500);
+  await expect.poll(countMountedRows).toBeGreaterThan(initialMounted + 10);
+  const expandedMounted = countMountedRows();
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+
+  // Shrinking drawDistance prunes off-screen containers while leaving visible rows & scroll intact.
+  render(100);
+  await expect.poll(countMountedRows).toBeLessThan(expandedMounted - 8);
+  expect(countMountedRows()).toBeLessThanOrEqual(initialMounted + 2);
+  expect(host.querySelector(`[data-testid="row-${lastRow.id}"]`)).not.toBeNull();
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+  expect(listRef.current?.getState().positionByKey(lastRow.id)).toBe(lastRowTop);
+
+  // Re-expanding restores off-screen reserve cleanly with zero scroll jump.
+  render(500);
+  await expect.poll(countMountedRows).toBeGreaterThan(initialMounted + 2);
+  expect(listRef.current?.getState().scroll).toBe(initialScroll);
+  expect(listRef.current?.getState().positionByKey(lastRow.id)).toBe(lastRowTop);
+});
+
 it.each([2, 4])("reveals an end-anchored list with a footer %sx the viewport", async (scale) => {
   const rows: Row[] = Array.from({ length: 10 }, (_, index) => ({
     id: `row-${index}`,
