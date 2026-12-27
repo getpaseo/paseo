@@ -4,13 +4,11 @@ import { Keyboard, Pressable, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { TabCountIcon } from "@/components/icons/tab-count-icon";
+import { StyleSheet } from "react-native-unistyles";
+import { TabCountIcon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
   useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
   webExpandedProps,
@@ -33,8 +31,6 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 
 // The trigger draws at 32pt beside its island neighbours, so only vertical slop is free.
 const TAB_SWITCHER_TRIGGER_HIT_SLOP = { top: 8, bottom: 8 } as const;
-
-const ThemedTabCountIcon = withUnistyles(TabCountIcon);
 
 function getFallbackTabOptionLabel(
   tab: WorkspaceTabDescriptor,
@@ -175,7 +171,6 @@ export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTa
   const { t } = useTranslation();
   const triggerStyle = useIconButtonChromeStyle({ size: "large", active: open });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
   const ariaExpandedProps = useMemo(() => webExpandedProps(open), [open]);
   const handlePress = useCallback(() => {
@@ -195,7 +190,7 @@ export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTa
       style={triggerStyle}
       onPress={handlePress}
     >
-      <ThemedTabCountIcon count={tabCount} size={glyphSize} uniProps={mutedIconColorMapping} />
+      <TabCountIcon count={tabCount} />
     </Pressable>
   );
 });

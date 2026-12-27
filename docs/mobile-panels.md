@@ -191,8 +191,10 @@ definition, no longer eligible to begin.
   animated props back to React through a collector that forgets entries older than two seconds. A JS
   stall across an animation's end loses the final value, and the next React commit reverts the view
   to its last synced props. Upstream fixed the collector in 4.4.3, which needs React Native 0.83.
-- Gesture start and progress must not update React state. The retained overlay is already mounted and
-  offscreen; only the position and the views the driver moves change during a drag.
+- Gesture progress must not update React state; only the position and the views the driver moves
+  change during a drag. At gesture start, `MobilePanelsProvider` publishes only the opening overlay
+  panel via `useIsMobilePanelOpening` so compact native Explorer can mount on demand on the first
+  opening swipe without idle pre-mounting or re-rendering other panels.
 - Hidden tabs and workspaces use `RetainedPanel`. It owns a non-collapsible native root, visibility,
   pointer events, and the active signal consumed by `useRetainedPanelActive`.
 - Panels whose gesture wrapper already owns visibility use `RetainedPanelActivity` to provide the

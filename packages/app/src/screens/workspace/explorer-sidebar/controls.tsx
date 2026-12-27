@@ -7,10 +7,9 @@ import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-regio
 import { HeaderToggleButton, headerIconSlotStyle } from "@/components/headers/header-toggle-button";
 import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Icon } from "@/components/ui/icon";
 import {
-  extraMutedIconColorMapping,
   mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
   useIconButtonChromeScope,
 } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor, WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
@@ -43,9 +42,7 @@ function WorkspaceExplorerToggle({
   mobile,
   style,
 }: WorkspaceExplorerToggleProps) {
-  const chromeScope = useIconButtonChromeScope();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
-  const isPill = chromeScope === "pill";
+  const isPill = useIconButtonChromeScope() === "pill";
   return (
     <HeaderToggleButton
       testID="workspace-explorer-toggle"
@@ -59,10 +56,7 @@ function WorkspaceExplorerToggle({
       accessibilityLabel={label}
       accessibilityState={accessibilityState}
     >
-      <ThemedPanelRight
-        size={glyphSize}
-        uniProps={mobile || isPill ? mutedIconColorMapping : extraMutedIconColorMapping}
-      />
+      <Icon name="sidebar-right" bareTone={mobile ? undefined : "extraMuted"} />
     </HeaderToggleButton>
   );
 }
