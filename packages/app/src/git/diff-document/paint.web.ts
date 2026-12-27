@@ -314,10 +314,11 @@ function paintCellText(
   },
 ): void {
   const offset = input.model.wrapLines ? 0 : input.horizontalOffset;
+  const cursor = { tokenIndex: 0 };
   for (const fragment of input.cell.fragments) {
     const baseline = input.y + fragment.baseline;
     const textX = input.x - offset;
-    for (const band of fragmentColorBands(input.cell, fragment, input.palette)) {
+    for (const band of fragmentColorBands(input.cell, fragment, input.palette, cursor)) {
       input.context.save();
       input.context.beginPath();
       input.context.rect(
@@ -340,6 +341,7 @@ function fragmentColorBands(
   cell: DiffCell,
   fragment: DiffCell["fragments"][number],
   palette: DiffPalette,
+  cursor: { tokenIndex: number },
 ): Array<{ x: number; width: number; color: string }> {
   const fallbackColor = cellForeground(cell, palette);
   if (fragment.graphemes.length === 0) {
@@ -350,13 +352,12 @@ function fragmentColorBands(
   }
 
   const bands: Array<{ x: number; width: number; color: string }> = [];
-  let tokenIndex = 0;
   let x = 0;
   for (const grapheme of fragment.graphemes) {
     // The model emits ordered, non-overlapping token runs in source offsets.
-    let token = cell.tokens[tokenIndex];
+    let token = cell.tokens[cursor.tokenIndex];
     while (token && token.end <= grapheme.start) {
-      token = cell.tokens[++tokenIndex];
+      token = cell.tokens[++cursor.tokenIndex];
     }
     const color = token && token.start <= grapheme.start ? token.color : fallbackColor;
     const previous = bands.at(-1);

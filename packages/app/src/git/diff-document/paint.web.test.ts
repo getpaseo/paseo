@@ -97,23 +97,17 @@ describe("web diff text shaping", () => {
 
   it("paints syntax colors by clipping the complete measured shaped fragment", () => {
     const paintedText: string[] = [];
-    const bands: Array<{ x: number; width: number; color: string }> = [];
-    let clip = { x: 0, width: 0 };
+    const bands: Array<{ clip: Rectangle | null; color: string }> = [];
+    const clips = trackClips();
     let color = "";
     const context = {
       setTransform() {},
       clearRect() {},
       fillRect() {},
-      save() {},
-      restore() {},
-      beginPath() {},
-      rect(x: number, _y: number, width: number) {
-        clip = { x, width };
-      },
-      clip() {},
+      ...clips,
       fillText(text: string) {
         paintedText.push(text);
-        bands.push({ ...clip, color });
+        bands.push({ clip: clips.currentClip(), color });
       },
       set fillStyle(value: string) {
         color = value;
@@ -141,8 +135,8 @@ describe("web diff text shaping", () => {
 
     expect(paintedText).toEqual(["fi", "fi"]);
     expect(bands).toEqual([
-      { x: 28, width: 10, color: "red" },
-      { x: 38, width: 5, color: "blue" },
+      { clip: { x: 28, y: 0, width: 10, height: 18 }, color: "red" },
+      { clip: { x: 38, y: 0, width: 5, height: 18 }, color: "blue" },
     ]);
   });
 
@@ -309,19 +303,13 @@ interface SelectionPaint extends Rectangle {
   clip: Rectangle | null;
 }
 
-function paintSelection(model: DiffDocumentModel, selection: DiffSelection): SelectionPaint[] {
-  const paints: SelectionPaint[] = [];
+function trackClips() {
   const clipStack: Array<Rectangle | null> = [];
-  let fillStyle = "";
   let pendingRectangle: Rectangle | null = null;
   let currentClip: Rectangle | null = null;
-  const context = {
-    setTransform() {},
-    clearRect() {},
-    fillRect(x: number, y: number, width: number, height: number) {
-      if (fillStyle === palette.selection) {
-        paints.push({ x, y, width, height, clip: currentClip });
-      }
+  return {
+    currentClip() {
+      return currentClip;
     },
     save() {
       clipStack.push(currentClip);
@@ -338,6 +326,22 @@ function paintSelection(model: DiffDocumentModel, selection: DiffSelection): Sel
     clip() {
       currentClip = pendingRectangle;
     },
+  };
+}
+
+function paintSelection(model: DiffDocumentModel, selection: DiffSelection): SelectionPaint[] {
+  const paints: SelectionPaint[] = [];
+  let fillStyle = "";
+  const clips = trackClips();
+  const context = {
+    setTransform() {},
+    clearRect() {},
+    fillRect(x: number, y: number, width: number, height: number) {
+      if (fillStyle === palette.selection) {
+        paints.push({ x, y, width, height, clip: clips.currentClip() });
+      }
+    },
+    ...clips,
     fillText() {},
     get fillStyle() {
       return fillStyle;
