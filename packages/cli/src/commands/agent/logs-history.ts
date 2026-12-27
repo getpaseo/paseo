@@ -81,35 +81,21 @@ export async function readLogHistory(
     sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs;
   const matches = (entry: TimelineEntry) => isRecent(entry) && matchesFilter(entry.item, filter);
   const pageOptions: PaseoAgentTimelinePagesOptions = { projection: "projected", timeoutMs };
-  // Small pages only when every row counts; a selective query may have to read far back.
-  const selective = filter !== undefined || sinceTimestampMs !== undefined;
-  const lookBehind = view === "transcript" ? 1 : 0;
-  const limit =
-    tail === undefined || selective
-      ? DEFAULT_TIMELINE_PAGE_LIMIT
-      : Math.min(DEFAULT_TIMELINE_PAGE_LIMIT, tail + lookBehind);
-
-  const countSettled = view === "transcript" ? createSettledActivityCounter() : undefined;
+  const hasEnough = createTailCheck(tail, view);
   const rows = new Map<number, TimelineEntry>();
   let pagesRead = 0;
-  let covered = 0;
   let newest: FetchAgentTimelinePayload["endCursor"] = null;
   let cutoff: FetchAgentTimelinePayload["startCursor"] = null;
   for await (const page of client.fetchAgentTimelinePages(agentId, {
     ...pageOptions,
     direction: "tail",
-    limit,
+    limit: backwardPageLimit(query),
   })) {
     newest ??= page.endCursor;
     const matched = page.entries.filter(matches);
     for (const entry of matched) rows.set(entry.seqStart, entry);
     pagesRead += 1;
-    if (tail !== undefined) {
-      covered = countSettled
-        ? countSettled(matched.map((entry) => entry.item))
-        : covered + matched.length;
-      if (covered >= tail) break;
-    }
+    if (hasEnough(matched.map((entry) => entry.item))) break;
     // A page can come back empty when this client cannot show its rows. That says nothing about time.
     if (page.hasOlder && page.entries.length > 0 && !page.entries.some(isRecent)) {
       cutoff = page.startCursor;
@@ -132,6 +118,31 @@ export async function readLogHistory(
   return [...rows.values()]
     .sort((left, right) => left.seqStart - right.seqStart)
     .map((entry) => entry.item);
+}
+
+/** Small pages only when every row counts; a selective query may have to read far back. */
+function backwardPageLimit({ tail, filter, sinceTimestampMs, view }: LogHistoryQuery): number {
+  const selective = filter !== undefined || sinceTimestampMs !== undefined;
+  if (tail === undefined || selective) return DEFAULT_TIMELINE_PAGE_LIMIT;
+  const lookBehind = view === "transcript" ? 1 : 0;
+  return Math.min(DEFAULT_TIMELINE_PAGE_LIMIT, tail + lookBehind);
+}
+
+/** Takes the matches of each page, newest page first, and says whether they cover `tail`. */
+function createTailCheck(
+  tail: number | undefined,
+  view: LogView,
+): (olderItems: AgentTimelineItem[]) => boolean {
+  if (tail === undefined) return () => false;
+  if (view === "transcript") {
+    const countSettled = createSettledActivityCounter();
+    return (olderItems) => countSettled(olderItems) >= tail;
+  }
+  let counted = 0;
+  return (olderItems) => {
+    counted += olderItems.length;
+    return counted >= tail;
+  };
 }
 
 /** A rewind keeps the epoch, so rows read before it would otherwise stay in the output. */
