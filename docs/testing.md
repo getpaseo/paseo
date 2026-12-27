@@ -74,7 +74,7 @@ Use `createTestPaseoDaemon` and `DaemonClient` from `packages/server/src/server/
 - Pass `appVersion: "0.1.45"` or newer to `DaemonClient` when testing non-legacy providers; older or missing versions hide them.
 - Call `client.fetchAgents({ subscribe: {} })` when a test needs agent subscriptions; `daemon-test-context.ts` runs it automatically.
 - Pass `providerOverrides` on `createTestPaseoDaemon` to override provider configuration in isolation.
-- `createPaseoDaemon` is test-only. Executable daemon processes boot through `scripts/supervisor-entrypoint.ts`.
+- `createTestPaseoDaemon` is test-only. Executable daemon processes boot through `scripts/supervisor-entrypoint.ts` (which launches `daemon-worker.ts` and calls `createPaseoDaemon`).
 
 ## Server integration tests on Windows
 
