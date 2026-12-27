@@ -365,6 +365,59 @@ describe("codex tool-call mapper", () => {
     });
   });
 
+  it("labels an interacted root-path subAgentActivity as interacting with the parent", () => {
+    const item = mapCodexToolCallFromThreadItem({
+      type: "subAgentActivity",
+      id: "activity-interacted-parent",
+      kind: "interacted",
+      agentThreadId: "parent-thread",
+      agentPath: "/root",
+    });
+
+    expect(item).toEqual({
+      type: "tool_call",
+      callId: "activity-interacted-parent",
+      name: "Sub-agent",
+      status: "running",
+      error: null,
+      detail: {
+        type: "sub_agent",
+        subAgentType: "Interacted with parent",
+        description: "",
+        log: "",
+        actions: [],
+      },
+    });
+  });
+
+  it("keeps the target name for an interacted subAgentActivity with a named path", () => {
+    const item = mapCodexToolCallFromThreadItem({
+      type: "subAgentActivity",
+      id: "activity-interacted-child",
+      kind: "interacted",
+      agentThreadId: "child-thread-1",
+      agentPath: "/root/inspector",
+    });
+
+    expect(item).toMatchObject({
+      detail: { type: "sub_agent", subAgentType: "Inspector", description: "inspector" },
+    });
+  });
+
+  it("keeps the generic label for a started subAgentActivity with the root path", () => {
+    const item = mapCodexToolCallFromThreadItem({
+      type: "subAgentActivity",
+      id: "activity-started-root",
+      kind: "started",
+      agentThreadId: "child-thread-1",
+      agentPath: "/root",
+    });
+
+    expect(item).toMatchObject({
+      detail: { type: "sub_agent", subAgentType: "Sub-agent", description: "" },
+    });
+  });
+
   it("humanizes a subagent task name for display", () => {
     const item = mapCodexToolCallFromThreadItem({
       type: "subAgentActivity",

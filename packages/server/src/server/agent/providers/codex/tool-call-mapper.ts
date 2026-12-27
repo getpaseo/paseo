@@ -1120,12 +1120,17 @@ function mapSubAgentActivityItem(
     );
   }
   const description = nativeName;
+  const targetsParent = nativeName.length === 0;
   nativeName = nativeName
     .split("/")
     .map((segment) => segment.replace(/[_-]+/g, " ").trim())
     .filter(Boolean)
     .map((segment) => segment[0]?.toUpperCase() + segment.slice(1))
     .join(" / ");
+  // An interaction that resolves to the root namespace is with the parent agent.
+  if (targetsParent && item.kind === "interacted") {
+    nativeName = "Interacted with parent";
+  }
   nativeName ||= "Sub-agent";
   return {
     type: "tool_call",
