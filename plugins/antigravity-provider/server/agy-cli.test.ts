@@ -178,9 +178,11 @@ it("invalidates cached and in-flight version probes so stale results are not sav
 
   await writeFile(versionFile, "1.6.4");
   invalidateAgyVersionCache();
-  await writeFile(release, "go");
 
+  // Finish the fresh 1.6.4 probe while the stale 1.6.3 probe is still blocked, then release it
+  // so the stale result lands last and would overwrite the cache if freshness were unchecked.
   expect(await readAgyVersion(launch)).toBe("1.6.4");
+  await writeFile(release, "go");
   expect(await staleProbe).toBe("1.6.3");
   expect(await readAgyVersion(launch)).toBe("1.6.4");
 });

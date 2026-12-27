@@ -7,7 +7,6 @@ const VERSION_PROBE_TIMEOUT_MS = 5000;
 
 const agyVersionCache = new Map<string, string>();
 const agyVersionInFlight = new Map<string, Promise<string | undefined>>();
-let agyVersionEpoch = 0;
 
 export interface AgyLaunchInspection {
   cacheKey: string | null;
@@ -36,7 +35,6 @@ export function isDirectAgyLaunch(launch: Pick<ProviderLaunch, "command" | "args
 
 /** Drop cached and in-flight version probes so post-update reads always re-probe the binary. */
 export function invalidateAgyVersionCache(): void {
-  agyVersionEpoch += 1;
   agyVersionCache.clear();
   agyVersionInFlight.clear();
 }
@@ -173,13 +171,12 @@ export async function inspectAgyLaunch(
   if (cached !== undefined) return { cacheKey, prefix, version: cached };
   let inFlight = agyVersionInFlight.get(cacheKey);
   if (!inFlight) {
-    const epoch = agyVersionEpoch;
     // Never pass one caller's signal or budget into the shared command; each waiter races its own.
     const run = probeAgyVersion(launch, prefix, VERSION_PROBE_TIMEOUT_MS)
       .then((version) => {
         // An empty answer is a failed probe, not a property of the binary, so the next check asks again.
-        // Skip caching when invalidateAgyVersionCache() ran while this probe was in flight.
-        if (version !== undefined && epoch === agyVersionEpoch) {
+        // Skip caching when invalidateAgyVersionCache() cleared or replaced this in-flight probe.
+        if (version !== undefined && agyVersionInFlight.get(cacheKey) === run) {
           if (agyVersionCache.size >= VERSION_CACHE_LIMIT) agyVersionCache.clear();
           agyVersionCache.set(cacheKey, version);
         }

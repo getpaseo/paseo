@@ -14,7 +14,7 @@ import {
 } from "./agy-cli.js";
 
 export const ANTIGRAVITY_INSTALL_URL = "https://antigravity.google/docs/getting-started?tab=cli";
-export const ANTIGRAVITY_MANIFEST_BASE_URL =
+const ANTIGRAVITY_MANIFEST_BASE_URL =
   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
 const DEFAULT_UPDATE_CHECK_TIMEOUT_MS = 10_000;

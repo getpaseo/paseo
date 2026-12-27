@@ -7,11 +7,7 @@ import type {
   ProviderUpdateReport,
 } from "@getpaseo/plugin/server/provider";
 import { readAgyVersion } from "./agy-cli.js";
-import {
-  ANTIGRAVITY_MANIFEST_BASE_URL,
-  antigravityManifestTarget,
-  createAntigravityInstallation,
-} from "./installation.js";
+import { antigravityManifestTarget, createAntigravityInstallation } from "./installation.js";
 
 const temporary: string[] = [];
 const signal = new AbortController().signal;
@@ -92,7 +88,9 @@ describe("createAntigravityInstallation checkForUpdates", () => {
     await expect(
       installation.checkForUpdates!({ launch, installedVersion: "1.6.3", signal }),
     ).resolves.toEqual({ status: "available", versions: ["1.6.4"] });
-    expect(requested).toEqual([`${ANTIGRAVITY_MANIFEST_BASE_URL}/linux_amd64.json`]);
+    expect(requested).toEqual([
+      "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+    ]);
 
     await expect(
       installation.checkForUpdates!({ launch, installedVersion: "1.6.4", signal }),
@@ -266,19 +264,15 @@ describe("createAntigravityInstallation update", () => {
   });
 
   it("rejects custom wrappers and extra flags before acp without executing them", async () => {
-    const { dir, launch } = await createFakeAgyBinary(
-      `
-      const { writeFileSync } = require("node:fs");
-      writeFileSync(${JSON.stringify(path.join(os.tmpdir(), "never-written"))}, "ran");
-      process.exit(0);
-      `,
-      "agy-wrapper",
-    );
-    const marker = path.join(dir, "ran");
-    const direct = await createFakeAgyBinary(`
+    const markerDir = await mkdtemp(path.join(os.tmpdir(), "paseo-agy-marker-"));
+    temporary.push(markerDir);
+    const marker = path.join(markerDir, "ran");
+    const recordMarker = `
       const { writeFileSync } = require("node:fs");
       writeFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(" "));
-    `);
+    `;
+    const { launch } = await createFakeAgyBinary(recordMarker, "agy-wrapper");
+    const direct = await createFakeAgyBinary(recordMarker);
     const installation = createAntigravityInstallation();
     const cases: ProviderInstallationLaunch[] = [
       launch,
@@ -300,7 +294,7 @@ describe("createAntigravityInstallation update", () => {
       }
       expect(reports).toEqual([]);
     }
-    await expect(readFile(marker, "utf8")).rejects.toThrow();
+    await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("streams Running status, stdout, and stderr, and invalidates the cached version on success", async () => {
