@@ -10,12 +10,7 @@ import {
   windowFromUsedPct,
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
-import {
-  agyLaunchCacheKey,
-  isVersionAtLeast,
-  parseSemverTriplet,
-  readAgyVersion,
-} from "./agy-cli.js";
+import { inspectAgyLaunch, isVersionAtLeast, parseSemverTriplet } from "./agy-cli.js";
 
 const input = z.object({ launch: z.string() }).strict();
 const response = z.object({
@@ -50,6 +45,15 @@ const response = z.object({
 });
 
 const USAGE_SUBCOMMAND_MIN_VERSION = [1, 5, 22] as const;
+const USAGE_ARGS = ["usage", "--output-format", "json"] as const;
+const PRINT_USAGE_ARGS = [
+  "-p",
+  "/usage",
+  "--output-format",
+  "json",
+  "--print-timeout",
+  "20s",
+] as const;
 const USAGE_FETCH_FAILED_MESSAGE =
   "Antigravity usage command failed or timed out. Check that agy is signed in.";
 const PRINT_MODE_TURN_ERROR_MESSAGE =
@@ -106,17 +110,14 @@ function parseUsageEnvelope(stdout: string): z.infer<typeof response> {
   throw new Error(USAGE_FETCH_FAILED_MESSAGE);
 }
 
-function readFailedResponse(error: unknown): z.infer<typeof response> {
+function tryParseFailedResponse(error: unknown): z.infer<typeof response> | null {
   const failure = COMMAND_FAILED_SCHEMA.safeParse(error);
-  if (!failure.success) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
-  let data: z.infer<typeof response>;
+  if (!failure.success) return null;
   try {
-    data = parseUsageEnvelope(failure.data.stdout);
+    return parseUsageEnvelope(failure.data.stdout);
   } catch {
-    throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+    return null;
   }
-  if (data.status === "SUCCESS") throw new Error(USAGE_FETCH_FAILED_MESSAGE);
-  return data;
 }
 
 function isUnexpectedUsageArgumentError(error: unknown): boolean {
@@ -233,31 +234,30 @@ export class Usage {
     launch: ProviderLaunch,
     prefix: readonly string[],
     subcommandArgs: readonly string[],
+    timeoutMs: number,
   ) {
     return execCommand(launch.command, [...prefix, ...subcommandArgs], {
       env: withDisabledAutoUpdate(launch.env),
-      timeout: this.options.commandTimeoutMs ?? 18_000,
+      timeout: timeoutMs,
       maxBuffer: 1024 * 1024,
     });
   }
 
-  private async runPrintUsageFallback(
-    launch: ProviderLaunch,
-    prefix: readonly string[],
-    runtimeKey: string | null,
-  ) {
+  private assertPrintModeAllowed(runtimeKey: string | null): void {
     if (runtimeKey !== null && this.unsupportedPrintRuntimes.has(runtimeKey)) {
       throw new Error(PRINT_MODE_TURN_ERROR_MESSAGE);
     }
-    const result = await this.runUsageCommand(launch, prefix, [
-      "-p",
-      "/usage",
-      "--output-format",
-      "json",
-      "--print-timeout",
-      "20s",
-    ]);
-    return { result, usedPrintMode: true };
+  }
+
+  private rejectIfBilledPrintTurn(
+    usedPrintMode: boolean,
+    runtimeKey: string | null,
+    data: z.infer<typeof response>,
+  ): void {
+    if (usedPrintMode && didRunModelTurn(data)) {
+      if (runtimeKey !== null) this.unsupportedPrintRuntimes.add(runtimeKey);
+      throw new Error(PRINT_MODE_TURN_ERROR_MESSAGE);
+    }
   }
 
   registration(): UsageSourceRegistration {
@@ -284,62 +284,62 @@ export class Usage {
         const { launch: locator } = input.parse(value);
         const launch = this.launches.get(locator);
         if (!launch) throw new Error("Antigravity launch no longer exists");
-        const acpIndex = launch.args.indexOf("acp");
-        if (acpIndex < 0) throw new Error("Antigravity launch does not contain the acp subcommand");
-        const prefix = launch.args.slice(0, acpIndex);
-
-        let version: string | undefined;
-        try {
-          version = await readAgyVersion(launch);
-        } catch {
-          version = undefined;
+        if (!launch.args.includes("acp")) {
+          throw new Error("Antigravity launch does not contain the acp subcommand");
         }
+
+        const deadline = Date.now() + (this.options.commandTimeoutMs ?? 18_000);
+        const requireRemainingMs = () => {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+          return remaining;
+        };
+
+        const inspection = await inspectAgyLaunch(launch, {
+          timeoutMs: requireRemainingMs(),
+        });
+        const { cacheKey: runtimeKey, prefix, version } = inspection;
         const parsedVersion = version ? parseSemverTriplet(version) : null;
         const usePrintFallback =
           parsedVersion !== null && !isVersionAtLeast(parsedVersion, USAGE_SUBCOMMAND_MIN_VERSION);
-        const runtimeKey = await agyLaunchCacheKey(launch, prefix);
 
-        let result;
-        let usedPrintMode = false;
-        try {
-          if (usePrintFallback) {
-            ({ result, usedPrintMode } = await this.runPrintUsageFallback(
-              launch,
-              prefix,
-              runtimeKey,
-            ));
-          } else {
-            try {
-              result = await this.runUsageCommand(launch, prefix, [
-                "usage",
-                "--output-format",
-                "json",
-              ]);
-            } catch (error) {
-              if (parsedVersion === null && isUnexpectedUsageArgumentError(error)) {
-                ({ result, usedPrintMode } = await this.runPrintUsageFallback(
-                  launch,
-                  prefix,
-                  runtimeKey,
-                ));
-              } else {
-                throw error;
-              }
-            }
+        const runAttempt = async (args: readonly string[], usedPrintMode: boolean) => {
+          if (usedPrintMode) this.assertPrintModeAllowed(runtimeKey);
+          const timeoutMs = requireRemainingMs();
+          try {
+            const result = await this.runUsageCommand(launch, prefix, args, timeoutMs);
+            return { kind: "succeeded" as const, stdout: result.stdout, usedPrintMode };
+          } catch (error) {
+            return { kind: "failed" as const, error, usedPrintMode };
           }
-        } catch (error) {
-          if (error instanceof Error && error.message === PRINT_MODE_TURN_ERROR_MESSAGE) {
-            throw error;
-          }
-          // agy can print a structured error before exiting non-zero.
-          return handleUsageError(readFailedResponse(error));
+        };
+
+        let outcome = usePrintFallback
+          ? await runAttempt(PRINT_USAGE_ARGS, true)
+          : await runAttempt(USAGE_ARGS, false);
+
+        if (
+          outcome.kind === "failed" &&
+          !outcome.usedPrintMode &&
+          parsedVersion === null &&
+          isUnexpectedUsageArgumentError(outcome.error)
+        ) {
+          requireRemainingMs();
+          outcome = await runAttempt(PRINT_USAGE_ARGS, true);
         }
 
-        const data = parseUsageEnvelope(result.stdout);
-        if (usedPrintMode && didRunModelTurn(data)) {
-          if (runtimeKey !== null) this.unsupportedPrintRuntimes.add(runtimeKey);
-          throw new Error(PRINT_MODE_TURN_ERROR_MESSAGE);
+        let data: z.infer<typeof response>;
+        if (outcome.kind === "failed") {
+          // agy can print a structured error (or billed-turn metadata) before exiting non-zero.
+          const failedData = tryParseFailedResponse(outcome.error);
+          if (!failedData) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+          this.rejectIfBilledPrintTurn(outcome.usedPrintMode, runtimeKey, failedData);
+          if (failedData.status === "SUCCESS") throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+          return handleUsageError(failedData);
         }
+
+        data = parseUsageEnvelope(outcome.stdout);
+        this.rejectIfBilledPrintTurn(outcome.usedPrintMode, runtimeKey, data);
         if (data.status !== "SUCCESS") return handleUsageError(data);
         if (!data.command) throw new Error("agy did not return usage data");
         const groups = data.command.data.groups;

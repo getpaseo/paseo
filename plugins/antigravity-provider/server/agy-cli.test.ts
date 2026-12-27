@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { readAgyVersion } from "./agy-cli.js";
+import { inspectAgyLaunch, readAgyVersion } from "./agy-cli.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -94,4 +94,20 @@ it("rejects immediately when given an already-aborted signal", async () => {
     readAgyVersion({ command: process.execPath, args: [cli, "acp"], env: {} }, controller.signal),
   ).rejects.toThrow("already aborted");
   await expect(readFile(calls, "utf8")).rejects.toThrow();
+});
+
+it("returns the runtime cacheKey from inspectAgyLaunch even when version probing fails", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-agy-cli-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  await writeFile(cli, `process.exit(1);`);
+  const inspection = await inspectAgyLaunch({
+    command: process.execPath,
+    args: [cli, "acp"],
+    env: { PATH: directory },
+  });
+  expect(inspection.cacheKey).toBeTruthy();
+  expect(inspection.version).toBeUndefined();
+  expect(inspection.prefix).toEqual([cli]);
+  expect(inspection.error).toBeDefined();
 });

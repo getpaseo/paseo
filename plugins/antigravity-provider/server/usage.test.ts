@@ -13,7 +13,7 @@ const commandFailure =
   "Antigravity usage command failed or timed out. Check that agy is signed in.";
 
 interface FakeAgyOptions {
-  version?: string | { exitCode?: number; stdout?: string; stderr?: string };
+  version?: string | { exitCode?: number; stdout?: string; stderr?: string; delayMs?: number };
   usage?: string;
   printUsage?: string;
   timeoutMs?: number;
@@ -26,14 +26,9 @@ interface RecordedInvocation {
   env: Record<string, string | undefined>;
 }
 
-async function createFakeAgy(options: FakeAgyOptions = {}) {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
-  directories.push(directory);
-  const cli = path.join(directory, "cli.cjs");
-  const capture = path.join(directory, "invocations.ndjson");
-
+async function writeFakeAgyScript(cli: string, capture: string, options: FakeAgyOptions) {
   const versionSpec = options.version ?? "1.6.4";
-  const versionBody =
+  const versionExit =
     typeof versionSpec === "string"
       ? `console.log(${JSON.stringify(versionSpec)}); process.exit(0);`
       : `${
@@ -45,6 +40,10 @@ async function createFakeAgy(options: FakeAgyOptions = {}) {
             ? `process.stderr.write(${JSON.stringify(versionSpec.stderr)});`
             : ""
         } process.exit(${versionSpec.exitCode ?? 0});`;
+  const versionBody =
+    typeof versionSpec !== "string" && versionSpec.delayMs !== undefined
+      ? `setTimeout(() => { ${versionExit} }, ${versionSpec.delayMs}); return;`
+      : versionExit;
 
   const usageBody =
     options.usage ??
@@ -56,10 +55,10 @@ async function createFakeAgy(options: FakeAgyOptions = {}) {
     `
     const { appendFileSync } = require("node:fs");
     const argv = process.argv.slice(2);
-    appendFileSync(${JSON.stringify(capture)}, JSON.stringify({
-      argv,
-      env: { AGY_CLI_DISABLE_AUTO_UPDATE: process.env.AGY_CLI_DISABLE_AUTO_UPDATE },
-    }) + "\\n");
+    const autoUpdateEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toLowerCase() === "agy_cli_disable_auto_update"),
+    );
+    appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ argv, env: autoUpdateEnv }) + "\\n");
     if (argv.includes("--version")) {
       ${versionBody}
     }
@@ -75,6 +74,14 @@ async function createFakeAgy(options: FakeAgyOptions = {}) {
     process.exit(2);
     `,
   );
+}
+
+async function createFakeAgy(options: FakeAgyOptions = {}) {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  const capture = path.join(directory, "invocations.ndjson");
+  await writeFakeAgyScript(cli, capture, options);
 
   const launch = {
     command: process.execPath,
@@ -88,16 +95,18 @@ async function createFakeAgy(options: FakeAgyOptions = {}) {
 
   async function readInvocations(): Promise<RecordedInvocation[]> {
     const { readFile } = await import("node:fs/promises");
+    let content: string;
     try {
-      const content = await readFile(capture, "utf8");
-      return content
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as RecordedInvocation);
-    } catch {
-      return [];
+      content = await readFile(capture, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
     }
+    return content
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as RecordedInvocation);
   }
 
   async function fetch(overrideLaunch = launch) {
@@ -106,7 +115,11 @@ async function createFakeAgy(options: FakeAgyOptions = {}) {
     return source.fetch(account.input);
   }
 
-  return { directory, cli, launch, usage, source, fetch, readInvocations };
+  async function replace(nextOptions: FakeAgyOptions) {
+    await writeFakeAgyScript(cli, capture, nextOptions);
+  }
+
+  return { directory, cli, launch, usage, source, fetch, readInvocations, replace };
 }
 
 function usagePayload(payload: unknown): string {
@@ -238,7 +251,7 @@ it("discovers the resolved account and runs agy usage --output-format json on 1.
     ["--version"],
     ["usage", "--output-format", "json"],
   ]);
-  expect(invocations[1]?.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+  expect(invocations[1]?.env).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
 });
 
 it("falls back to -p /usage --output-format json --print-timeout 20s on 1.5.1..1.5.21", async () => {
@@ -279,7 +292,7 @@ it("falls back to -p /usage --output-format json --print-timeout 20s on 1.5.1..1
     ["--version"],
     ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"],
   ]);
-  expect(invocations[1]?.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+  expect(invocations[1]?.env).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
 });
 
 it('falls back to -p /usage when an unversioned wrapper reports unexpected argument "usage"', async () => {
@@ -307,7 +320,18 @@ it("preserves an explicit AGY_CLI_DISABLE_AUTO_UPDATE override from launch env",
   });
   await fake.fetch();
   const invocations = await fake.readInvocations();
-  expect(invocations[1]?.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("0");
+  expect(invocations[1]?.env).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "0" });
+});
+
+it("stops before running quota commands when the version probe exhausts the fetch budget", async () => {
+  const fake = await createFakeAgy({
+    version: { exitCode: 1, stderr: "slow probe", delayMs: 300 },
+    timeoutMs: 150,
+    usage: usagePayload(weeklyPayload(0.5)),
+  });
+  await expect(fake.fetch()).rejects.toMatchObject({ message: commandFailure });
+  const invocations = await fake.readInvocations();
+  expect(invocations.map((entry) => entry.argv)).toEqual([["--version"]]);
 });
 
 it("parses JSON envelopes line-by-line when stdout includes CLI log noise", async () => {
@@ -335,14 +359,23 @@ it("parses structured error JSON surrounded by log noise on non-zero exit", asyn
 });
 
 it.each([
-  ["num_turns > 0", { status: "SUCCESS", num_turns: 1, conversation_id: "" }],
-  ["non-empty conversation_id", { status: "SUCCESS", num_turns: 0, conversation_id: "conv-123" }],
+  ["exit 0 with num_turns > 0", 0, { status: "SUCCESS", num_turns: 1, conversation_id: "" }],
+  [
+    "exit 0 with non-empty conversation_id",
+    0,
+    { status: "SUCCESS", num_turns: 0, conversation_id: "conv-123" },
+  ],
+  [
+    "exit 1 with num_turns > 0",
+    1,
+    { status: "ERROR", num_turns: 1, error: "failed after starting turn" },
+  ],
 ])(
   "refuses billed fallback -p /usage with %s and stops retrying the broken launch/version",
-  async (_, payload) => {
+  async (_, exitCode, payload) => {
     const fake = await createFakeAgy({
       version: "1.5.21",
-      printUsage: usagePayload(payload),
+      printUsage: `${usagePayload(payload)}; process.exit(${exitCode});`,
     });
     await expect(fake.fetch()).rejects.toThrow(/model turn/i);
     await expect(fake.fetch()).rejects.toThrow(/model turn/i);
@@ -374,114 +407,74 @@ it("preserves case-insensitive AGY_CLI_DISABLE_AUTO_UPDATE overrides and stabili
   expect(second?.input).toEqual(first?.input);
   await fake.fetch();
   const invocations = await fake.readInvocations();
-  expect(invocations[1]?.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined();
+  const autoUpdateEntries = Object.entries(invocations[1]?.env ?? {});
+  expect(autoUpdateEntries).toHaveLength(1);
+  expect(autoUpdateEntries[0]?.[1]).toBe("false");
 });
 
-it("clears the billed print-mode latch when the binary is upgraded", async () => {
+it("clears the billed print-mode latch when the binary is upgraded within print-mode versions", async () => {
   const fake = await createFakeAgy({
-    version: "1.5.21",
+    version: "1.5.20",
     printUsage: usagePayload({ status: "SUCCESS", num_turns: 1, conversation_id: "" }),
   });
   await expect(fake.fetch()).rejects.toThrow(/model turn/i);
-  await writeFile(
-    fake.cli,
-    `
-    const argv = process.argv.slice(2);
-    if (argv.includes("--version")) {
-      console.log("1.5.22");
-      process.exit(0);
-    }
-    if (argv[0] === "usage") {
-      ${usagePayload(weeklyPayload(0.75))}
-      return;
-    }
-    process.exit(2);
-    `,
-  );
+  await fake.replace({
+    version: "1.5.21",
+    printUsage: usagePayload(weeklyPayload(0.75)),
+  });
   expect(await fake.fetch()).toMatchObject({
     status: "available",
     windows: [{ id: "gemini-5h" }, { id: "gemini-weekly", usedPct: 25, remainingPct: 75 }],
   });
+  const invocations = await fake.readInvocations();
+  const printCalls = invocations.filter((entry) => entry.argv[0] === "-p");
+  expect(printCalls).toHaveLength(2);
 });
 
-it("surfaces managed account empty-bucket group descriptions instead of generic copy", async () => {
-  const singleGroup = await createFakeAgy({
-    usage: usagePayload({
-      status: "SUCCESS",
-      command: {
-        name: "usage",
-        data: {
-          groups: [
-            {
-              name: "Gemini Models",
-              description: "Contact your administrator for usage details.",
-              buckets: [],
-            },
-          ],
-        },
+it.each([
+  [
+    "single group",
+    [
+      {
+        name: "Gemini Models",
+        description: "Contact your administrator for usage details.",
+        buckets: [],
       },
-    }),
-  });
-  expect(await singleGroup.fetch()).toEqual({
-    status: "unavailable",
-    problem: { kind: "no_quota", detail: "Contact your administrator for usage details." },
-  });
-
-  const duplicateGroups = await createFakeAgy({
-    usage: usagePayload({
-      status: "SUCCESS",
-      command: {
-        name: "usage",
-        data: {
-          groups: [
-            {
-              name: "Gemini Models",
-              description: "Contact your administrator for usage details.",
-              buckets: [],
-            },
-            {
-              name: "Claude and GPT models",
-              description: "Contact your administrator for usage details.",
-              buckets: [],
-            },
-          ],
-        },
+    ],
+    "Contact your administrator for usage details.",
+  ],
+  [
+    "duplicate descriptions",
+    [
+      {
+        name: "Gemini Models",
+        description: "Contact your administrator for usage details.",
+        buckets: [],
       },
-    }),
-  });
-  expect(await duplicateGroups.fetch()).toEqual({
-    status: "unavailable",
-    problem: { kind: "no_quota", detail: "Contact your administrator for usage details." },
-  });
-
-  const distinctGroups = await createFakeAgy({
-    usage: usagePayload({
-      status: "SUCCESS",
-      command: {
-        name: "usage",
-        data: {
-          groups: [
-            { name: "Gemini Models", description: "Ask Workspace admin.", buckets: [] },
-            { name: "Claude Models", description: "Disabled by policy.", buckets: [] },
-          ],
-        },
+      {
+        name: "Claude and GPT models",
+        description: "Contact your administrator for usage details.",
+        buckets: [],
       },
-    }),
+    ],
+    "Contact your administrator for usage details.",
+  ],
+  [
+    "distinct descriptions",
+    [
+      { name: "Gemini Models", description: "Ask Workspace admin.", buckets: [] },
+      { name: "Claude Models", description: "Disabled by policy.", buckets: [] },
+    ],
+    "Gemini Models: Ask Workspace admin. Claude Models: Disabled by policy.",
+  ],
+  ["no descriptions", [], "No usage quota reported by agy"],
+])("surfaces managed account empty-bucket descriptions (%s)", async (_, groups, detail) => {
+  const fake = await createFakeAgy({
+    usage: usagePayload({ status: "SUCCESS", command: { name: "usage", data: { groups } } }),
   });
-  expect(await distinctGroups.fetch()).toEqual({
+  expect(await fake.fetch()).toEqual({
     status: "unavailable",
-    problem: {
-      kind: "no_quota",
-      detail: "Gemini Models: Ask Workspace admin. Claude Models: Disabled by policy.",
-    },
-  });
-
-  const bareEmpty = await createFakeAgy({
-    usage: usagePayload({ status: "SUCCESS", command: { name: "usage", data: { groups: [] } } }),
-  });
-  expect(await bareEmpty.fetch()).toEqual({
-    status: "unavailable",
-    problem: { kind: "no_quota", detail: "No usage quota reported by agy" },
+    problem: { kind: "no_quota", detail },
   });
 });
 

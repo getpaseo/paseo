@@ -3,9 +3,17 @@ import { execCommand } from "@getpaseo/plugin/server";
 import type { ProviderInstallationLaunch, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 
 const VERSION_CACHE_LIMIT = 32;
+const VERSION_PROBE_TIMEOUT_MS = 5000;
 
 const agyVersionCache = new Map<string, string>();
 const agyVersionInFlight = new Map<string, Promise<string | undefined>>();
+
+export interface AgyLaunchInspection {
+  cacheKey: string | null;
+  prefix: readonly string[];
+  version: string | undefined;
+  error?: unknown;
+}
 
 export function parseSemverTriplet(version: string): readonly [number, number, number] | null {
   const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
@@ -38,7 +46,7 @@ async function statSignature(filePath: string): Promise<string | null> {
   }
 }
 
-export async function agyLaunchCacheKey(
+async function agyLaunchCacheKey(
   launch: Pick<ProviderLaunch, "command" | "args" | "env">,
   prefix: readonly string[],
 ): Promise<string | null> {
@@ -59,11 +67,12 @@ export async function agyLaunchCacheKey(
 function probeAgyVersion(
   launch: Pick<ProviderInstallationLaunch, "command" | "args" | "env">,
   prefix: readonly string[],
+  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   return execCommand(launch.command, [...prefix, "--version"], {
     env: launch.env,
-    timeout: 5000,
+    timeout: timeoutMs,
     maxBuffer: 8192,
     signal,
   }).then(({ stdout }) => {
@@ -72,14 +81,32 @@ function probeAgyVersion(
   });
 }
 
-function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
+function raceWithWaiter<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): Promise<T> {
+  if (!signal && timeoutMs === undefined) return promise;
+  if (signal?.aborted) return Promise.reject(signal.reason);
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(signal!.reason);
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`agy --version timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    }
     const settle = (callback: () => void) => {
-      signal.removeEventListener("abort", onAbort);
+      cleanup();
       callback();
     };
     promise.then(
@@ -89,11 +116,15 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined):
   });
 }
 
-/** The release `agy --version` reports, or its first line when it names no release. */
-export async function readAgyVersion(
+/**
+ * Inspect the `agy` launch once, returning both its binary/env identity key and version probe
+ * outcome so callers share one stat pass even when version probing fails.
+ */
+export async function inspectAgyLaunch(
   launch: Pick<ProviderInstallationLaunch, "command" | "args" | "env">,
-  signal?: AbortSignal,
-): Promise<string | undefined> {
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<AgyLaunchInspection> {
+  const { signal, timeoutMs } = options;
   signal?.throwIfAborted();
   // The launch ends with the `acp` subcommand and its flags; the version comes from the CLI itself.
   const acp = launch.args.indexOf("acp");
@@ -101,14 +132,24 @@ export async function readAgyVersion(
   const cacheKey = await agyLaunchCacheKey(launch, prefix);
   signal?.throwIfAborted();
   if (cacheKey === null) {
-    return probeAgyVersion(launch, prefix, signal);
+    try {
+      const version = await probeAgyVersion(
+        launch,
+        prefix,
+        Math.min(VERSION_PROBE_TIMEOUT_MS, timeoutMs ?? VERSION_PROBE_TIMEOUT_MS),
+        signal,
+      );
+      return { cacheKey, prefix, version };
+    } catch (error) {
+      return { cacheKey, prefix, version: undefined, error };
+    }
   }
   const cached = agyVersionCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return { cacheKey, prefix, version: cached };
   let inFlight = agyVersionInFlight.get(cacheKey);
   if (!inFlight) {
-    // Never pass one caller's signal into the shared command; each waiter races its own signal.
-    const run = probeAgyVersion(launch, prefix)
+    // Never pass one caller's signal or budget into the shared command; each waiter races its own.
+    const run = probeAgyVersion(launch, prefix, VERSION_PROBE_TIMEOUT_MS)
       .then((version) => {
         // An empty answer is a failed probe, not a property of the binary, so the next check asks again.
         if (version !== undefined) {
@@ -123,5 +164,20 @@ export async function readAgyVersion(
     agyVersionInFlight.set(cacheKey, run);
     inFlight = run;
   }
-  return raceWithAbort(inFlight, signal);
+  try {
+    const version = await raceWithWaiter(inFlight, signal, timeoutMs);
+    return { cacheKey, prefix, version };
+  } catch (error) {
+    return { cacheKey, prefix, version: undefined, error };
+  }
+}
+
+/** The release `agy --version` reports, or its first line when it names no release. */
+export async function readAgyVersion(
+  launch: Pick<ProviderInstallationLaunch, "command" | "args" | "env">,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const inspection = await inspectAgyLaunch(launch, { signal });
+  if (inspection.error !== undefined) throw inspection.error;
+  return inspection.version;
 }

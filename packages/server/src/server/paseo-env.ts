@@ -105,26 +105,30 @@ export function stripLinuxDesktopRuntimeEnv(
   stripAppImageRuntimeEnv(env, { platform });
 }
 
-const AGENT_IDENTITY_ENV_KEYS = new Set([
-  "PASEO_AGENT_ID",
-  "PASEO_AGENT_CWD",
-  "PASEO_WORKSPACE_ID",
-]);
+export const AGENT_IDENTITY_ENV = {
+  agentId: "PASEO_AGENT_ID",
+  agentCwd: "PASEO_AGENT_CWD",
+  workspaceId: "PASEO_WORKSPACE_ID",
+} as const;
+
+export const AGENT_IDENTITY_ENV_KEYS: ReadonlySet<string> = new Set(
+  Object.values(AGENT_IDENTITY_ENV),
+);
 
 /** Remove per-agent Paseo identity variables before sharing a launch env outside that agent. */
-export function stripAgentIdentityEnv<T extends ProcessEnvRecord>(
-  env: T,
+export function stripAgentIdentityEnv(
+  env: Readonly<Record<string, string>>,
   options?: { platform?: NodeJS.Platform },
-): T {
+): Record<string, string> {
   const caseInsensitive = (options?.platform ?? process.platform) === "win32";
-  const next: ProcessEnvRecord = {};
+  const next: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     const normalized = caseInsensitive ? key.toUpperCase() : key;
     if (!AGENT_IDENTITY_ENV_KEYS.has(normalized)) {
       next[key] = value;
     }
   }
-  return next as T;
+  return next;
 }
 
 /**
