@@ -105,7 +105,7 @@ For a container or a service that you configure through the environment, set `PA
 
 #### TLS
 
-A `wss://` or `https://` address uses TLS, and a `ws://` or `http://` address does not. Without a scheme, port 443 uses TLS and other ports do not.
+A `wss://` or `https://` address uses TLS, and a `ws://` or `http://` address does not. Without a scheme, port 443 uses TLS and other ports do not, except that a public endpoint on another port follows the daemon's TLS setting.
 
 Use `wss://` with a certificate that your devices trust. The web app at `https://app.paseo.sh` cannot connect to a plain `ws://` relay, so keep `ws://` for testing.
 

@@ -1,3 +1,4 @@
+import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import {
   applyRelaySettingsChange,
   assertRelayChangeUnlocked,
@@ -19,19 +20,31 @@ interface RelayEdit {
   target: DaemonTarget;
 }
 
+type Settings = Record<string, unknown>;
+
+const SWITCHES = ["enabled", "useTls", "publicUseTls"] as const;
+const ADDRESSES = ["endpoint", "publicEndpoint"] as const;
+
 /**
- * Writes one `daemon config` edit of a relay setting by the rules the daemon applies to the same
- * change: addresses are saved as `host:port` with their TLS setting, and a setting that the running
- * daemon takes from its environment or flags is refused. Returns false for any other field.
+ * Writes one `daemon config` edit that reaches relay settings, by the rules the daemon applies to the
+ * same change: an address is saved as `host:port` with its TLS setting, and a setting that the running
+ * daemon takes from its environment or flags is refused. Returns false for any other edit.
  */
 export async function editRelayConfig({ field, edit, home, target }: RelayEdit): Promise<boolean> {
-  const change = relayChange(field, edit);
-  if (!change) return false;
+  if (field !== "daemon" && field !== "daemon.relay" && !field.startsWith("daemon.relay.")) {
+    return false;
+  }
+  // A home without a config.json starts from the defaults, which the save below writes too.
+  const saved = readPersistedConfig(home, { defaultsIfMissing: true }).daemon?.relay ?? {};
+  const change = touchedSettings(field, edit, saved);
+  const address = field === "daemon.relay.endpoint" || field === "daemon.relay.publicEndpoint";
+  const value = "value" in edit ? edit.value : null;
   try {
-    assertRelayChangeUnlocked(change, await readRunningLocks(target));
+    if (Object.keys(change).length > 0) {
+      assertRelayChangeUnlocked(change, await readRunningLocks(home, target));
+    }
     // The address rules also write its TLS setting, so an address is saved with the whole section.
-    if (change.endpoint !== undefined || change.publicEndpoint !== undefined) {
-      const saved = readPersistedConfig(home).daemon?.relay ?? {};
+    if (address && (value === null || typeof value === "string")) {
       editPersistedConfig(home, "daemon.relay", {
         value: applyRelaySettingsChange(saved, change),
       });
@@ -45,47 +58,64 @@ export async function editRelayConfig({ field, edit, home, target }: RelayEdit):
     }
     throw {
       code: "INVALID_RELAY_ENDPOINT",
-      message: `Invalid ${field} ${JSON.stringify(change.endpoint ?? change.publicEndpoint)}. ${error.message}.`,
+      message: `Invalid ${field} ${JSON.stringify(value)}. ${error.message}.`,
     };
   }
   return true;
 }
 
-/** The change `edit` makes, or null when it is not a relay setting that launch overrides own. */
-function relayChange(field: string, edit: ConfigEdit): RelaySettingsChange | null {
+/**
+ * The relay settings `edit` touches: the one it names, or those a section edit changes. An address
+ * that the edit removes is null. The lock rules ignore a switch's value, so a removed one is false.
+ */
+function touchedSettings(field: string, edit: ConfigEdit, saved: Settings): RelaySettingsChange {
   const value = "value" in edit ? edit.value : null;
-  // The lock rules only ask which settings a change touches, so an unset switch counts as false.
-  const enabled = value === true;
-  switch (field) {
-    case "daemon.relay.enabled":
-      return { enabled };
-    case "daemon.relay.useTls":
-      return { useTls: enabled };
-    case "daemon.relay.publicUseTls":
-      return { publicUseTls: enabled };
-    case "daemon.relay.endpoint":
-      return value === null || typeof value === "string" ? { endpoint: value } : null;
-    case "daemon.relay.publicEndpoint":
-      return value === null || typeof value === "string" ? { publicEndpoint: value } : null;
-    default:
-      return null;
+  let touched: Settings;
+  if (field.startsWith("daemon.relay.")) {
+    touched = { [field.slice("daemon.relay.".length)]: value };
+  } else {
+    const section = field === "daemon" ? asSettings(value).relay : value;
+    const next = asSettings(section);
+    touched = Object.fromEntries(
+      [...SWITCHES, ...ADDRESSES]
+        .filter((key) => saved[key] !== next[key])
+        .map((key) => [key, next[key]]),
+    );
   }
+
+  const change: RelaySettingsChange = {};
+  for (const key of SWITCHES) {
+    if (key in touched) change[key] = touched[key] === true;
+  }
+  for (const key of ADDRESSES) {
+    const address = touched[key];
+    if (key in touched) change[key] = typeof address === "string" ? address : null;
+  }
+  return change;
 }
 
-/** What the running daemon reports as locked. A stopped daemon has no launch overrides yet. */
-async function readRunningLocks(target: DaemonTarget): Promise<RelayLocks> {
+function asSettings(value: unknown): Settings {
+  return value && typeof value === "object" ? (value as Settings) : {};
+}
+
+/** The locks of the daemon running on `home`. Without one, nothing overrides the saved settings. */
+async function readRunningLocks(home: string, target: DaemonTarget): Promise<RelayLocks> {
+  const instance = await readDaemonInstance(home);
+  if (!instance?.listen) return {};
   let client;
   try {
-    client = await connectToDaemon({ target, timeout: 1_500 });
-    const { relay } = await client.getDaemonStatus({ includeProviders: false, timeout: 1_500 });
+    client = await connectToDaemon({ target });
+    const { relay } = await client.getDaemonStatus({ includeProviders: false, timeout: 10_000 });
     return {
       enabled: relay?.lockedBySource,
       endpoint: relay?.endpointLockedBySource,
       publicEndpoint: relay?.publicEndpointLockedBySource,
     };
-  } catch {
-    // Saving works without a daemon; the reload that follows reports what was overridden.
-    return {};
+  } catch (error) {
+    throw {
+      code: "CONFIG_LOCKS_UNKNOWN",
+      message: `Could not ask the running daemon which relay settings its environment or flags set, so nothing was saved: ${error instanceof Error ? error.message : String(error)}`,
+    };
   } finally {
     await client?.close();
   }
