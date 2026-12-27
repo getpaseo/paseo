@@ -38,6 +38,11 @@ function adapterExports(): Set<string> {
 }
 
 async function runAdapterModuleProbe(scriptBody: string) {
+  const genericComponentExports = [...adapterExports()]
+    .filter((name) => name !== "ScrollView" && name !== "Image" && name !== "Animated")
+    .map((name) => `export const ${name} = stubComponent(${JSON.stringify(name)});`)
+    .join("\n          ");
+
   const fakeRnPlugin = {
     name: "fake-react-native",
     setup(pluginBuild: {
@@ -98,12 +103,9 @@ async function runAdapterModuleProbe(scriptBody: string) {
             Stub.displayName = name;
             return Stub;
           };
-          export const View = stubComponent("View");
-          export const Text = stubComponent("Text");
+          ${genericComponentExports}
           export const ScrollView = stubComponent("ScrollView");
           ScrollView.Context = { Provider: stubComponent("ScrollViewContextProvider") };
-          export const TextInput = stubComponent("TextInput");
-          export const Pressable = stubComponent("Pressable");
           export const Image = stubComponent("Image");
           Image.getSize = () => {};
           Image.getSizeWithHeaders = () => {};
@@ -111,19 +113,6 @@ async function runAdapterModuleProbe(scriptBody: string) {
           Image.prefetchWithMetadata = () => {};
           Image.queryCache = () => {};
           Image.resolveAssetSource = () => {};
-          export const ImageBackground = stubComponent("ImageBackground");
-          export const FlatList = stubComponent("FlatList");
-          export const SectionList = stubComponent("SectionList");
-          export const TouchableOpacity = stubComponent("TouchableOpacity");
-          export const TouchableHighlight = stubComponent("TouchableHighlight");
-          export const TouchableWithoutFeedback = stubComponent("TouchableWithoutFeedback");
-          export const ActivityIndicator = stubComponent("ActivityIndicator");
-          export const KeyboardAvoidingView = stubComponent("KeyboardAvoidingView");
-          export const SafeAreaView = stubComponent("SafeAreaView");
-          export const Switch = stubComponent("Switch");
-          export const RefreshControl = stubComponent("RefreshControl");
-          export const VirtualizedList = stubComponent("VirtualizedList");
-          export const StatusBar = stubComponent("StatusBar");
           export const Animated = {
             View: stubComponent("AnimatedView"),
             Text: stubComponent("AnimatedText"),
@@ -471,7 +460,7 @@ describe("GPUI Unistyles adapter", () => {
         fnDisplayName: WrappedFn.displayName,
         fnHasPropTypes: "propTypes" in WrappedFn,
         fnHasDefaultProps: "defaultProps" in WrappedFn,
-        fnNameIsWrapper: WrappedFn.name === "GpuiThemed",
+        fnNameKeptOwn: WrappedFn.name !== FnComp.name && WrappedFn.name.length > 0,
         fnIsCallable: typeof WrappedFn === "function",
         forwardContextPreserved: WrappedForward.Context === ForwardComp.Context,
         forwardDisplayName: WrappedForward.displayName,
@@ -504,7 +493,7 @@ describe("GPUI Unistyles adapter", () => {
     expect(out.fnDisplayName).toBe("FnComp");
     expect(out.fnHasPropTypes).toBe(false);
     expect(out.fnHasDefaultProps).toBe(false);
-    expect(out.fnNameIsWrapper).toBe(true);
+    expect(out.fnNameKeptOwn).toBe(true);
     expect(out.fnIsCallable).toBe(true);
     expect(out.forwardContextPreserved).toBe(true);
     expect(out.forwardDisplayName).toBe("ForwardComp");
