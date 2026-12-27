@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
-import { isPlainComposerPillItem, resolveSubagentsPill, subagentsPillOffers } from "./replacement";
+import {
+  isPlainComposerPillItem,
+  mountsComposerPillItem,
+  resolveSubagentsPill,
+  subagentsPillOffers,
+} from "./replacement";
 
 const Component = () => null;
 
@@ -73,5 +78,14 @@ describe("subagents pill replacement", () => {
   it("keeps offering items out of the ordinary pill row", () => {
     expect(isPlainComposerPillItem(item("inbox"))).toBe(true);
     expect(isPlainComposerPillItem(item("agents", "subagents"))).toBe(false);
+  });
+
+  it("counts an offering item as mounted only on the host where it is picked", () => {
+    expect(mountsComposerPillItem([treeOnB], "host-b", "paseo")).toBe(false);
+    expect(mountsComposerPillItem([treeOnB], "host-b", "acme-tree/agents")).toBe(true);
+    expect(mountsComposerPillItem([treeOnB], "host-a", "acme-tree/agents")).toBe(false);
+    // A plain item always mounts, whatever is picked.
+    expect(mountsComposerPillItem([tree], "host-a", "paseo")).toBe(true);
+    expect(mountsComposerPillItem([tree], "host-b", "paseo")).toBe(false);
   });
 });

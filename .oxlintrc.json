@@ -1233,6 +1233,7 @@
     {
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
+        "paseo/no-connection-gated-render": "error",
         "paseo/no-connection-in-query-key": "error",
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
@@ -1265,6 +1266,7 @@
     {
       "files": ["packages/app/src/**/*.{test,spec}.{ts,tsx}"],
       "rules": {
+        "paseo/no-connection-gated-render": "off",
         "paseo/no-raw-window-geometry": "off",
         "paseo/no-side-safe-area-insets": "off"
       }

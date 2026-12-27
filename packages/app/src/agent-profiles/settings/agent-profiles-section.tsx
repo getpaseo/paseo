@@ -20,6 +20,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSettingsSearch } from "@/navigation/settings-presentation";
 import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
+import { HostOfflineConnectionBanner } from "@/screens/settings/host-page";
 import { settingsStyles } from "@/styles/settings";
 import { buildAgentProfileTags } from "../internal/profile-summary";
 import {
@@ -91,6 +92,7 @@ function RosterTableHeader(): ReactElement {
 function RosterCardContent({
   serverId,
   profilesLoaded,
+  isOffline,
   totalCount,
   filteredProfiles,
   selectedProfileId,
@@ -110,6 +112,7 @@ function RosterCardContent({
 }: {
   serverId: string;
   profilesLoaded: boolean;
+  isOffline: boolean;
   totalCount: number;
   filteredProfiles: AgentProfile[];
   selectedProfileId: string | null;
@@ -143,6 +146,7 @@ function RosterCardContent({
           <Button
             variant="secondary"
             leftIcon={Plus}
+            disabled={isOffline}
             onPress={onAddOpen}
             testID="agent-profiles-empty-add-button"
           >
@@ -177,6 +181,7 @@ function RosterCardContent({
               selected={selectedProfileId === profile.id}
               layout={rowLayout}
               reorderable={false}
+              disabled={isOffline}
               onEdit={onEditOpen}
               onDuplicate={onDuplicate}
               onRemove={onRemove}
@@ -199,6 +204,7 @@ function RosterCardContent({
       <View style={settingsStyles.rowBorder}>
         <SettingsAddRow
           label={t("settings.host.agentProfiles.newProfile")}
+          disabled={isOffline}
           onPress={onAddOpen}
           testID="agent-profiles-add-row"
         />
@@ -312,14 +318,16 @@ function useAgentProfileRosterActions({
 }
 
 function RosterBody({
-  isAvailable,
+  serverId,
+  canShowRoster,
   isConnected,
   totalCount,
   searchQuery,
   onSearchChange,
   children,
 }: {
-  isAvailable: boolean;
+  serverId: string;
+  canShowRoster: boolean;
   isConnected: boolean;
   totalCount: number;
   searchQuery: string;
@@ -327,7 +335,7 @@ function RosterBody({
   children: ReactElement;
 }): ReactElement {
   const { t } = useTranslation();
-  if (!isAvailable) {
+  if (!canShowRoster) {
     return (
       <AgentProfilesNotice
         message={t(unavailableMessageKey(isConnected))}
@@ -337,6 +345,11 @@ function RosterBody({
   }
   return (
     <View style={styles.rosterContainer} testID="agent-profiles-section">
+      <HostOfflineConnectionBanner
+        serverId={serverId}
+        showFallback={!isConnected}
+        testID="agent-profiles-offline-banner"
+      />
       {totalCount > 0 ? (
         <View style={styles.toolbar}>
           <SearchField
@@ -359,7 +372,7 @@ function RosterBody({
 function AgentProfilesList({
   serverId,
   isHostFound,
-  isAvailable,
+  canShowRoster,
   isConnected,
   profiles,
   selectedProfileId,
@@ -368,7 +381,7 @@ function AgentProfilesList({
 }: {
   serverId: string;
   isHostFound: boolean;
-  isAvailable: boolean;
+  canShowRoster: boolean;
   isConnected: boolean;
   profiles: AgentProfile[] | null;
   selectedProfileId: string | null;
@@ -428,6 +441,7 @@ function AgentProfilesList({
     );
   }, [entries, formatFeatureCount, normalizedQuery, profiles, systemPromptLabel]);
 
+  const isOffline = !isConnected;
   const totalCount = profiles?.length ?? 0;
 
   const renderDraggableItem = useCallback(
@@ -441,7 +455,8 @@ function AgentProfilesList({
         selected={selectedProfileId === item.id}
         dragging={isActive}
         layout={rowLayout}
-        reorderable
+        reorderable={!isOffline}
+        disabled={isOffline}
         onEdit={onOpenProfile}
         onDuplicate={handleDuplicate}
         onRemove={handleRemove}
@@ -458,6 +473,7 @@ function AgentProfilesList({
       handleMoveToTop,
       handleMoveUp,
       handleRemove,
+      isOffline,
       onOpenProfile,
       rowLayout,
       selectedProfileId,
@@ -473,10 +489,13 @@ function AgentProfilesList({
     );
   }
 
+  const profilesLoaded = profiles !== null;
+
   return (
     <View onLayout={handlePaneLayout} testID="agent-profiles-page">
       <RosterBody
-        isAvailable={isAvailable}
+        serverId={serverId}
+        canShowRoster={canShowRoster}
         isConnected={isConnected}
         totalCount={totalCount}
         searchQuery={searchQuery}
@@ -484,7 +503,8 @@ function AgentProfilesList({
       >
         <RosterCardContent
           serverId={serverId}
-          profilesLoaded={Boolean(profiles)}
+          profilesLoaded={profilesLoaded}
+          isOffline={isOffline}
           totalCount={totalCount}
           filteredProfiles={filteredProfiles}
           selectedProfileId={selectedProfileId}
@@ -530,28 +550,29 @@ export function AgentProfilesListAndItem({
   const isHostFound = useHosts().some((host) => host.serverId === serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { profiles, isSupported } = useAgentProfiles(serverId);
-  const isAvailable = isHostFound && isConnected && isSupported;
+  const canShowRoster =
+    isHostFound && (!isConnected || isSupported) && (isConnected || profiles !== null);
   const handleAddProfile = useCallback(() => onOpenProfile(null), [onOpenProfile]);
   const label = t("settings.host.agentProfiles.newProfile");
   const action = useMemo(
     () =>
-      isAvailable
+      canShowRoster
         ? {
             label,
             icon: Plus,
             onPress: handleAddProfile,
-            disabled: !profiles,
+            disabled: !isConnected || !profiles,
             testID: "agent-profiles-add-button",
           }
         : undefined,
-    [handleAddProfile, isAvailable, label, profiles],
+    [canShowRoster, handleAddProfile, isConnected, label, profiles],
   );
   const list = useMemo(
     () => (
       <AgentProfilesList
         serverId={serverId}
         isHostFound={isHostFound}
-        isAvailable={isAvailable}
+        canShowRoster={canShowRoster}
         isConnected={isConnected}
         profiles={profiles}
         selectedProfileId={selectedProfileId}
@@ -560,7 +581,7 @@ export function AgentProfilesListAndItem({
       />
     ),
     [
-      isAvailable,
+      canShowRoster,
       isConnected,
       isHostFound,
       onOpenProfile,

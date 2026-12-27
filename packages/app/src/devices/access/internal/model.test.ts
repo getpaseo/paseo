@@ -252,6 +252,64 @@ describe("screen mode", () => {
     });
     expect(model.sharedAccounts.map((entry) => entry.id)).toEqual(["sam"]);
     expect(model.sharedInvitations.map((entry) => entry.id)).toEqual(["inv-1"]);
+    // Once a shared account has a saved device, Other connections replaces the Devices card,
+    // so Your account stays visible to keep Connect another device reachable.
+    expect(model.yourAccount?.id).toBe("owner");
+  });
+
+  describe("Invite someone visibility", () => {
+    const open = (relayRequiresAuth: boolean) => ({ mode: "open" as const, relayRequiresAuth });
+    const protectedPolicy = { mode: "protected" as const, relayRequiresAuth: true };
+
+    it("hides Invite someone while access control is off, even with a host password or existing people", () => {
+      const noPeople = openModel({
+        access: snapshot({ policy: open(false) }),
+        passwordConfigured: false,
+        independentHostPassword: true,
+      });
+      const passwordNoPeople = openModel({
+        access: snapshot({ policy: open(false) }),
+        passwordConfigured: true,
+        independentHostPassword: true,
+      });
+      const passwordWithPeople = openModel({
+        access: snapshot({
+          policy: open(true),
+          accounts: [
+            account("owner", [credential("mac", "owner")], { permissions: OWNER_PERMISSIONS }),
+            account("alex", [credential("phone", "alex")]),
+          ],
+        }),
+        passwordConfigured: true,
+        independentHostPassword: true,
+      });
+
+      expect(noPeople.canInvitePeople).toBe(false);
+      expect(passwordNoPeople.canInvitePeople).toBe(false);
+      expect(passwordWithPeople.canInvitePeople).toBe(false);
+    });
+
+    it("shows Invite someone while access control is on, with or without a password or invited people", () => {
+      const noPeople = protectedModel({
+        access: snapshot({ policy: protectedPolicy }),
+        passwordConfigured: false,
+        independentHostPassword: true,
+      });
+      const passwordWithIndependentFlag = protectedModel({
+        access: snapshot({ policy: protectedPolicy }),
+        passwordConfigured: true,
+        independentHostPassword: true,
+      });
+      const olderHostLocked = protectedModel({
+        access: snapshot({ policy: protectedPolicy }),
+        passwordConfigured: true,
+        independentHostPassword: false,
+      });
+
+      expect(noPeople.canInvitePeople).toBe(true);
+      expect(passwordWithIndependentFlag.canInvitePeople).toBe(true);
+      expect(olderHostLocked.canInvitePeople).toBe(true);
+    });
   });
 
   it("shows your account in an open host while an invite to it is pending", () => {

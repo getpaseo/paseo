@@ -4,11 +4,9 @@ import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { PairOrInviteModal } from "@/devices/access";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
-import { canManageAccess } from "./can-manage-access";
 import { PairDeviceSection } from "./pair-device-section";
 import { useSetPasswordStep } from "./daemon-password-sheet";
 import { WaysToConnect } from "./ways-to-connect";
@@ -24,42 +22,16 @@ const plusIcon = <ThemedPlus uniProps={iconProps} />;
 type PairStep = "ways" | "relay";
 
 /**
- * The Devices header action. A host with accounts offers `Pair or invite` to whoever may manage
- * access and nothing to anyone else; an older host keeps `Pair a device`.
+ * The Devices header action. An older host without accounts keeps `Pair a device` in the header;
+ * a host with accounts puts `Connect another device` and `Invite someone` directly on its cards.
  */
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   const isOnline = useHostRuntimeIsConnected(serverId);
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  if (serverInfo === null) {
+  if (serverInfo === null || serverInfo.features?.daemonAccounts === true) {
     return null;
   }
-  if (serverInfo.features?.daemonAccounts !== true) {
-    return <LegacyPairDeviceAction key={serverId} serverId={serverId} disabled={!isOnline} />;
-  }
-  return canManageAccess(serverInfo.permissions) ? (
-    <PairOrInviteAction key={serverId} serverId={serverId} disabled={!isOnline} />
-  ) : null;
-}
-
-function PairOrInviteAction({ serverId, disabled }: { serverId: string; disabled: boolean }) {
-  const { t } = useTranslation();
-  const [visible, setVisible] = useState(false);
-  const handleOpen = useCallback(() => setVisible(true), []);
-  const handleClose = useCallback(() => setVisible(false), []);
-  return (
-    <>
-      <Button
-        variant="secondary"
-        leftIcon={plusIcon}
-        onPress={handleOpen}
-        disabled={disabled}
-        testID="devices-pair-button"
-      >
-        {t("devices.invite.title")}
-      </Button>
-      <PairOrInviteModal serverId={serverId} visible={visible} onClose={handleClose} />
-    </>
-  );
+  return <LegacyPairDeviceAction key={serverId} serverId={serverId} disabled={!isOnline} />;
 }
 
 function LegacyPairDeviceAction({ serverId, disabled }: { serverId: string; disabled: boolean }) {

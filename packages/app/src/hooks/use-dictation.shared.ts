@@ -16,7 +16,17 @@ export type DictationStatus =
   | { kind: "uploading" }
   | { kind: "failed" }
   // Finished without text; captured audio remains available for retry.
-  | { kind: "empty"; reason: TransportEmptyReason };
+  | { kind: "empty" };
+
+/** Why a dictation ended without a transcript. Reported once, when it happens. */
+export type DictationProblem =
+  // `reason` is null when the failure came without an explanation.
+  | { kind: "failed"; reason: string | null }
+  | { kind: "empty"; reason: TransportEmptyReason }
+  // The microphone stopped early. Audio captured before that is kept for retry.
+  | { kind: "interrupted" }
+  // Saving the buffered recording to a local WAV file failed; the recording stays intact.
+  | { kind: "save_failed"; reason: string | null };
 
 export interface UseDictationOptions {
   /** What is being dictated to. Changing it abandons the recording or transcription in flight. */
@@ -24,8 +34,7 @@ export interface UseDictationOptions {
   client: DictationClient | null;
   onTranscript: (text: string, meta: { requestId: string }) => void;
   onPartialTranscript?: (text: string, meta: { requestId: string }) => void;
-  onError?: (error: Error) => void;
-  onPermanentFailure?: (error: Error, context: { requestId: string }) => void;
+  onProblem?: (problem: DictationProblem) => void;
   canStart?: () => boolean;
   canConfirm?: () => boolean;
   enableDuration?: boolean;
@@ -40,10 +49,10 @@ export interface UseDictationResult {
   recordingPhase: RecordingPhase;
   transportState: TransportState;
   hasBufferedAudio: boolean;
+  canSaveRecording: boolean;
   partialTranscript: string;
   volume: number;
   duration: number;
-  error: string | null;
   startError: AudioCaptureStartFailure | null;
   clearStartError: () => void;
   status: DictationStatus;
@@ -51,6 +60,8 @@ export interface UseDictationResult {
   cancelDictation: () => Promise<void>;
   confirmDictation: () => Promise<void>;
   retryFailedDictation: () => Promise<void>;
+  /** Saves the buffered recording as a WAV file without altering or discarding it. */
+  saveDictationRecording: () => Promise<void>;
   discardFailedDictation: () => void;
   reset: () => void;
 }

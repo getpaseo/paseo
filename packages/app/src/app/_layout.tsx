@@ -13,6 +13,7 @@ import { AddHostProvider, AddHostFlowHost, useOpenAddHost } from "@/hosts/add-ho
 import { onLinkOpened } from "@/hosts/opened-links";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
+import { PresentedWorkspaceProvider } from "@/screens/workspace/presented-workspace";
 import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { syncWorkspaceLayoutMode } from "@/stores/workspace-layout-store";
 import { useUsageInSidebar } from "@/usage";
@@ -192,6 +193,7 @@ const HostRuntimeBootstrapContext = createContext<HostRuntimeBootstrapState>({
 function ManagedDaemonSession({ daemon }: { daemon: HostProfile }) {
   const client = useHostRuntimeClient(daemon.serverId);
 
+  // oxlint-disable-next-line paseo/no-connection-gated-render -- Headless session provider requires a live DaemonClient and renders no UI.
   if (!client) {
     return null;
   }
@@ -983,7 +985,9 @@ export default function RootLayout() {
 
   return (
     <RouteLocationProvider onCommitActiveWorkspace={recordCommittedWorkspaceSelection}>
-      <RootAppTree />
+      <PresentedWorkspaceProvider>
+        <RootAppTree />
+      </PresentedWorkspaceProvider>
     </RouteLocationProvider>
   );
 }

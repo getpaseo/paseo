@@ -4870,6 +4870,35 @@ const x = 1;
 });
 
 describe("discardChanges", () => {
+  it("keeps a replacement directory when discarding a staged file deletion", async () => {
+    const { repoDir } = initRepo();
+    execFileSync("git", ["rm", "file.txt"], { cwd: repoDir });
+    mkdirSync(join(repoDir, "file.txt"));
+    const notes = join(repoDir, "file.txt", "notes.txt");
+    writeFileSync(notes, "unsaved work\n");
+
+    await expect(discardChanges(repoDir, ["file.txt"])).rejects.toThrow(/file.txt/);
+
+    expect(readTextFile(notes)).toBe("unsaved work\n");
+    expect(
+      execFileSync("git", ["diff", "--cached", "--name-status"], { cwd: repoDir }).toString(),
+    ).toBe("D\tfile.txt\n");
+  });
+
+  it("keeps an untracked file blocking restoration of a deleted child", async () => {
+    const { repoDir } = initRepo();
+    const parent = join(repoDir, "src");
+    mkdirSync(parent);
+    writeFileSync(join(parent, "old.txt"), "original\n");
+    await commitAll(repoDir, "add nested file");
+    removeTempDirSync(parent);
+    writeFileSync(parent, "unsaved work\n");
+
+    await expect(discardChanges(repoDir, ["src/old.txt"])).rejects.toThrow(/src/);
+
+    expect(readTextFile(parent)).toBe("unsaved work\n");
+  });
+
   it("discards staged and unstaged modifications, deletions, and untracked files", async () => {
     const { repoDir } = initRepo();
     writeFileSync(join(repoDir, "file.txt"), "changed\n");

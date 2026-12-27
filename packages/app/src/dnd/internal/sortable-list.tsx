@@ -345,7 +345,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   testID,
 }: SortableListProps<T, K>): ReactElement {
   const effectiveDragAxis = dragAxis ?? axis;
-  const { session } = useDragRuntime();
+  const { session, overlayX, overlayY } = useDragRuntime();
   const listId = useId();
   const containerRef = useRef<View>(null);
   const rowNodesRef = useRef(new Map<string, unknown>());
@@ -515,6 +515,8 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
       axis={effectiveDragAxis}
       disabled={disabled}
       simultaneousGestureRef={simultaneousGestureRef}
+      overlayX={overlayX}
+      overlayY={overlayY}
     >
       <View
         ref={containerRef}

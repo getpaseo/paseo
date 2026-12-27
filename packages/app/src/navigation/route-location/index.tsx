@@ -32,6 +32,22 @@ import {
   type RouteLocation,
 } from "./internal/derive-route-location";
 import {
+  applyPendingSameHostWorkspace,
+  buildPendingReplaceParamsAction,
+  cancelPendingSameHostWorkspace,
+  consumePendingSameHostWorkspace,
+  findFocusedHostStack,
+  findFocusedHostWorkspaceRoute,
+  getPendingSameHostWorkspace,
+  HOST_WORKSPACE_ROUTE_NAME,
+  notifyCommittedSameHostWorkspace,
+  readLiveRouteLocation,
+  ROOT_HOST_ROUTE_NAME,
+  setPendingSameHostWorkspace,
+  type PendingSameHostDestination,
+  type PendingSameHostWorkspace,
+} from "./internal/pending-same-host";
+import {
   createMemoryRouteLocationStore,
   createNavigationRouteLocationStore,
   EMPTY_ROUTE_LOCATION_STORE,
@@ -41,17 +57,31 @@ import {
 } from "./internal/store";
 
 export {
+  applyPendingSameHostWorkspace,
+  buildPendingReplaceParamsAction,
+  cancelPendingSameHostWorkspace,
+  consumePendingSameHostWorkspace,
   createMemoryRouteLocationStore,
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
+  findFocusedHostStack,
+  findFocusedHostWorkspaceRoute,
   getFocusedRouteFromNavigationState,
+  getPendingSameHostWorkspace,
+  HOST_WORKSPACE_ROUTE_NAME,
   isNavigationStateLike,
+  notifyCommittedSameHostWorkspace,
+  readLiveRouteLocation,
+  ROOT_HOST_ROUTE_NAME,
+  setPendingSameHostWorkspace,
 };
 export type {
   MemoryRouteLocationStore,
   NavigationRouteLike,
   NavigationStateLike,
+  PendingSameHostDestination,
+  PendingSameHostWorkspace,
   RouteLocation,
   RouteLocationStore,
 };
@@ -129,7 +159,7 @@ function ActiveWorkspaceCommitObserver({
 
   useEffect(() => {
     const report = () => {
-      const activeWorkspace = store.getSnapshot().activeWorkspace;
+      const activeWorkspace = store.getCommittedActiveWorkspace();
       const serverId = activeWorkspace?.serverId ?? null;
       const workspaceId = activeWorkspace?.workspaceId ?? null;
       if (!serverId || !workspaceId) {
@@ -142,7 +172,7 @@ function ActiveWorkspaceCommitObserver({
       callbackRef.current({ serverId, workspaceId });
     };
     report();
-    return store.subscribe(report);
+    return store.subscribeCommitted(report);
   }, [store]);
 
   return null;

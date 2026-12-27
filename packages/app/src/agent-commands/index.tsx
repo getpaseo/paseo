@@ -103,6 +103,19 @@ export function matchCommandLink(
     : null;
 }
 
+const commandNamesCache = new WeakMap<readonly AgentSlashCommand[], ReadonlySet<string>>();
+
+function getCommandNames(commands: readonly AgentSlashCommand[]): ReadonlySet<string> {
+  const cached = commandNamesCache.get(commands);
+  if (cached) return cached;
+  const names = new Set<string>();
+  for (const command of commands) {
+    names.add(command.name);
+  }
+  commandNamesCache.set(commands, names);
+  return names;
+}
+
 /** The chat's command scope. Disabled, such as for a draft, its composer lists its own commands. */
 export function AgentCommandsProvider({
   serverId,
@@ -121,13 +134,7 @@ export function AgentCommandsProvider({
 }) {
   const query = useAgentCommandsQuery({ serverId, agentId, enabled });
   const queryClient = useQueryClient();
-  const namesKey = JSON.stringify(
-    [...new Set(query.commands.map((command) => command.name))].sort(),
-  );
-  const names = useMemo<ReadonlySet<string>>(
-    () => new Set(JSON.parse(namesKey) as string[]),
-    [namesKey],
-  );
+  const names = getCommandNames(query.commands);
   const insert = useCallback(
     (token: string) => {
       const commands = queryClient.getQueryData<AgentSlashCommand[]>(

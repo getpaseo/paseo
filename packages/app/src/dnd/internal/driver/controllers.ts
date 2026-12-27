@@ -55,6 +55,8 @@ export interface PointerDragGroupProps {
   axis: DragAxis;
   disabled?: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  overlayX: SharedValue<number>;
+  overlayY: SharedValue<number>;
   children: ReactNode;
 }
 export interface WebPointerSample {

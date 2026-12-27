@@ -82,9 +82,11 @@ export function PointerDragGroup({
   axis,
   disabled = false,
   simultaneousGestureRef,
+  overlayX,
+  overlayY,
   children,
 }: PointerDragGroupProps): ReactNode {
-  const [overlay, setOverlay] = useState<OverlayPair | null>(null);
+  const overlay = useMemo<OverlayPair>(() => ({ x: overlayX, y: overlayY }), [overlayX, overlayY]);
 
   const { panGesture, controller } = useNativePan({
     axis,
@@ -94,7 +96,6 @@ export function PointerDragGroup({
     createController: (host) =>
       createNativeDragGroupController(host, {
         disabled,
-        onOverlayChange: setOverlay,
       }),
   });
 

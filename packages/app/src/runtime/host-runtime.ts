@@ -15,6 +15,7 @@ import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import {
   createContext,
   createElement,
+  useCallback,
   useContext,
   useMemo,
   useSyncExternalStore,
@@ -4226,12 +4227,21 @@ export function useHostRuntimeIsDirectoryLoading(serverId: string): boolean {
   );
 }
 
-export function useHosts(): HostProfile[] {
+const NO_HOST_SUBSCRIBE = () => () => {};
+const EMPTY_HOST_LIST: HostProfile[] = [];
+const GET_EMPTY_HOST_LIST = () => EMPTY_HOST_LIST;
+
+export function useHosts(enabled = true): HostProfile[] {
   const store = useHostRuntimeStore();
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => store.subscribeHostList(onStoreChange),
+    [store],
+  );
+  const getHosts = useCallback(() => store.getHosts(), [store]);
   return useSyncExternalStore(
-    (onStoreChange) => store.subscribeHostList(onStoreChange),
-    () => store.getHosts(),
-    () => store.getHosts(),
+    enabled ? subscribe : NO_HOST_SUBSCRIBE,
+    enabled ? getHosts : GET_EMPTY_HOST_LIST,
+    enabled ? getHosts : GET_EMPTY_HOST_LIST,
   );
 }
 

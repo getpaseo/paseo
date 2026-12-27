@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
+  AgentProfile,
   AgentSkillsStatus,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
@@ -17,10 +18,12 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
+import { AgentProfilesListAndItem } from "@/agent-profiles/settings/agent-profiles-section";
 import { SettingsCard } from "@/components/settings";
 import { ToastProvider } from "@/contexts/toast-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { queryClient } from "@/data/query-client";
+import { PairDeviceSection } from "@/devices/pair-device-section";
 import { TailscaleRow } from "@/devices/tailscale-row";
 import { i18n } from "@/i18n/i18next";
 import { createRealStack } from "@/navigation/route-location/testing";
@@ -39,6 +42,7 @@ import { HostVoicePage } from "./voice/voice-page";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+const noop = () => {};
 const Stack = createRealStack();
 
 function RouteShell({ children }: { children: ReactNode }) {
@@ -740,5 +744,131 @@ describe("Settings reconnect view gates and draft retention", () => {
     });
     await expect.poll(() => isDisabled(findTailscaleSwitch()!)).toBe(false);
     expect(findTailscaleSwitch()?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps AgentProfilesListAndItem roster visible across disconnect with offline banner and disabled actions", async () => {
+    const serverId = "srv-agent-profiles";
+    const profile: AgentProfile = {
+      id: "profile-1",
+      name: "Fast coder",
+      provider: "claude",
+      model: "claude-sonnet-4-5",
+    };
+    const initialConfig = makeDaemonConfig({
+      agentProfiles: [profile],
+    });
+
+    const { connection } = await mountWithHost({
+      serverId,
+      features: { agentProfiles: true, agentConfigApply: true },
+      initialConfig,
+      answers: {
+        getDaemonConfig: async () => ({ requestId: "cfg-1", config: initialConfig }),
+        getProvidersSnapshot: async () => ({
+          requestId: "prov-1",
+          entries: [],
+          snapshotHash: "hash-1",
+          generatedAt: "2026-12-26T00:00:00.000Z",
+        }),
+      },
+      element: (
+        <AgentProfilesListAndItem
+          serverId={serverId}
+          listKey="agent-profiles"
+          title="Agent profiles"
+          selectedProfileId={null}
+          item={null}
+          onBack={noop}
+          onOpenProfile={noop}
+          onProfileRemoved={noop}
+        />
+      ),
+    });
+
+    await expect.poll(() => queryTestId("agent-profile-row-profile-1")).not.toBeNull();
+    expect(byTestId("agent-profile-row-profile-1").textContent).toContain("Fast coder");
+    expect(isDisabled(byTestId("agent-profiles-add-button"))).toBe(false);
+    expect(isDisabled(byTestId("agent-profiles-add-row"))).toBe(false);
+
+    await act(async () => {
+      connection.disconnect();
+    });
+
+    await expect.poll(() => queryTestId("host-connection-error")).not.toBeNull();
+    expect(queryTestId("agent-profiles-unavailable")).toBeNull();
+    expect(queryTestId("agent-profile-row-profile-1")).not.toBeNull();
+    expect(byTestId("agent-profile-row-profile-1").textContent).toContain("Fast coder");
+    expect(isDisabled(byTestId("agent-profiles-add-button"))).toBe(true);
+    expect(isDisabled(byTestId("agent-profiles-add-row"))).toBe(true);
+    expect(queryTestId("agent-profile-drag-profile-1")).toBeNull();
+
+    await act(async () => {
+      connection.reconnect();
+    });
+
+    await expect.poll(() => queryTestId("host-connection-error")).toBeNull();
+    await expect.poll(() => isDisabled(byTestId("agent-profiles-add-button"))).toBe(false);
+    await expect.poll(() => isDisabled(byTestId("agent-profiles-add-row"))).toBe(false);
+    await expect.poll(() => queryTestId("agent-profile-drag-profile-1")).not.toBeNull();
+  });
+
+  it("keeps loaded PairDeviceSection offer visible across disconnect with offline banner and disabled actions", async () => {
+    const serverId = "srv-pair-device";
+    const onOpenPassword = vi.fn();
+
+    const { connection, store } = await mountWithHost({
+      serverId,
+      features: {
+        daemonStatusRpc: true,
+        relayConfig: true,
+        daemonPasswordManagement: true,
+      },
+      answers: {
+        getDaemonPairingOffer: async () => ({
+          requestId: "offer-1",
+          relayEnabled: true,
+          url: "https://paseo.sh/pair#cached-offer",
+        }),
+      },
+      element: (
+        <PairDeviceSection serverId={serverId} onClose={noop} onOpenPassword={onOpenPassword} />
+      ),
+    });
+
+    await expect.poll(() => queryTestId("pairing-set-password-button")).not.toBeNull();
+    expect(resolveInput(byTestId("pair-device-content")).value).toBe(
+      "https://paseo.sh/pair#cached-offer",
+    );
+    expect(isDisabled(byTestId("pairing-set-password-button"))).toBe(false);
+
+    await act(async () => {
+      connection.disconnect();
+    });
+
+    await expect.poll(() => queryTestId("pair-device-offline-alert")).not.toBeNull();
+    expect(byTestId("pair-device-offline-alert").getAttribute("role")).toBe("alert");
+    expect(resolveInput(byTestId("pair-device-content")).value).toBe(
+      "https://paseo.sh/pair#cached-offer",
+    );
+    expect(isDisabled(byTestId("pairing-set-password-button"))).toBe(true);
+
+    // During reconnect retries (`connecting`), keep the cached offer mounted, warning visible, and actions disabled.
+    await act(async () => {
+      connection.connecting();
+    });
+
+    await expect.poll(() => store.getSnapshot(serverId)?.connectionStatus).toBe("connecting");
+    expect(queryTestId("pair-device-offline-alert")).not.toBeNull();
+    expect(resolveInput(byTestId("pair-device-content")).value).toBe(
+      "https://paseo.sh/pair#cached-offer",
+    );
+    expect(isDisabled(byTestId("pairing-set-password-button"))).toBe(true);
+
+    await act(async () => {
+      connection.reconnect();
+    });
+
+    await expect.poll(() => queryTestId("pair-device-offline-alert")).toBeNull();
+    await expect.poll(() => isDisabled(byTestId("pairing-set-password-button"))).toBe(false);
   });
 });

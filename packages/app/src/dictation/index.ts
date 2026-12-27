@@ -4,7 +4,7 @@ export type {
   DictationAudioSourceController,
   DictationAudioSourceStopOptions,
 } from "./audio-source.types";
-export { failDictationCapture, type CaptureFailureOutcome } from "./capture-recovery";
+export { failDictationCapture } from "./capture-recovery";
 export {
   createDaemonDictationTransportClient,
   type DaemonDictationClientSource,
@@ -16,6 +16,7 @@ export {
   type LocalAudioRecordingOptions,
   type RecordingPhase,
 } from "./local-audio-recording";
+export { buildDictationRecordingWavParts, dictationRecordingFileName } from "./recording-wav";
 export {
   DEFAULT_START_TIMEOUT_MS,
   DictationTranscriptionTransport,
@@ -24,6 +25,7 @@ export {
   type DictationTransportClient,
   type DictationTransportStreamEvent,
   type TransportEmptyReason,
+  type TransportFailureCause,
   type TransportState,
   type TransportTimerScheduler,
 } from "./transcription-transport";

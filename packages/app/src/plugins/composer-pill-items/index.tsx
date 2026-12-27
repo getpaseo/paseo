@@ -9,6 +9,7 @@ import {
   useCallback,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ComponentType,
   type ReactNode,
   type RefObject,
@@ -28,12 +29,13 @@ import {
   usePluginPopoverAnchor,
   type PluginEnvironment,
 } from "../popover";
-import { useInstalledPlugins } from "../registry";
+import { pluginRegistry, useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
 import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./frame";
 import {
   isPlainComposerPillItem,
+  mountsComposerPillItem,
   resolveSubagentsPill,
   type ComposerPillItemTarget,
 } from "./replacement";
@@ -42,6 +44,19 @@ export { ComposerPill } from "./kit";
 export { SubagentsPillPicker } from "./picker";
 
 type PopoverContent = ComponentType<PluginComposerPillPopoverProps>;
+
+/**
+ * Lightweight presence check for the plugin items the pill row mounts on one host:
+ * `PluginComposerPillItems` and the item picked for `PluginSubagentsPillSlot`.
+ */
+export function useHasPluginComposerPillItems(serverId: string): boolean {
+  const subagentsPill = useAppSettings().settings.subagentsPill;
+  const getSnapshot = useCallback(
+    () => mountsComposerPillItem(pluginRegistry.getSnapshot(), serverId, subagentsPill),
+    [serverId, subagentsPill],
+  );
+  return useSyncExternalStore(pluginRegistry.subscribe, getSnapshot, getSnapshot);
+}
 
 /**
  * Declarative composer pill items for one visible agent tab. Each item mounts behind its own error

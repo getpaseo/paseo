@@ -245,35 +245,15 @@ export function createNativeDragGroupController(
   initial?: {
     disabled?: boolean;
     autoClaimRowToken?: () => number | null;
-    onOverlayChange?: (overlay: OverlayPair | null) => void;
   },
 ) {
   let groupDisabled = initial?.disabled ?? false;
   let phase: GroupPhase = { status: "idle" };
   let unclaimedPan: { sid: number; x: number; y: number } | null = null;
-  let selectedOverlay: OverlayPair | null = null;
   let lastPanSid = 0;
   let nextRowToken = 0;
   const rows = new Map<number, NativeGroupRowEntry>();
   const timer = makeTimer(host);
-
-  const syncSelectedOverlay = () => {
-    let next: OverlayPair | null = null;
-    for (const entry of rows.values()) {
-      if (!entry.overlay) continue;
-      if (
-        selectedOverlay &&
-        entry.overlay.x === selectedOverlay.x &&
-        entry.overlay.y === selectedOverlay.y
-      ) {
-        return;
-      }
-      next ??= entry.overlay;
-    }
-    if (next?.x === selectedOverlay?.x && next?.y === selectedOverlay?.y) return;
-    selectedOverlay = next;
-    initial?.onOverlayChange?.(next);
-  };
 
   const cancelPending = () => {
     timer.stop();
@@ -445,14 +425,12 @@ export function createNativeDragGroupController(
     allocateRowToken: () => ++nextRowToken,
     upsertRow: (rowToken: number, entry: NativeGroupRowEntry) => {
       rows.set(rowToken, entry);
-      syncSelectedOverlay();
       if (entry.source.disabled) {
         cancelRow(rowToken);
       }
     },
     unregisterRow: (rowToken: number) => {
       rows.delete(rowToken);
-      syncSelectedOverlay();
       cancelRow(rowToken);
     },
     setDisabled: (disabled: boolean) => {

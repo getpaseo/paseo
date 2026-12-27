@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
   ACCESS_PERMISSION_PRESETS,
@@ -7,10 +7,13 @@ import {
   type AccessInvitationSummary,
 } from "@getpaseo/protocol/access";
 import { composeInviteLinks } from "@getpaseo/protocol/invite-links";
+import { en } from "@/i18n/resources/en";
 import {
   INVITE_EXPIRES_IN_MS,
+  INVITE_ROLE_CAPABILITIES,
   openInviteForm,
   type InviteEndpoints,
+  type InviteFlow,
   type InviteFormModel,
   type InviteFormSeed,
 } from "./invite-form-model";
@@ -25,7 +28,6 @@ const TAILNET = { hostPort: "100.101.102.103:6767", useTls: false };
 
 const RELAY_ONLY: InviteEndpoints = {
   current: true,
-  signInRules: null,
   relayPairingUrl: OFFER_URL,
   canEnableRelay: false,
   directEndpoints: [],
@@ -46,6 +48,21 @@ function linkOver(endpoints: { relay?: true; direct?: typeof LAN }): string | un
     directEndpoint: endpoints.direct ?? null,
   });
   return endpoints.relay ? links.app : links.direct;
+}
+
+/** Looks up a dotted key from the English resource bundle so capability copy and marks stay locked together. */
+function englishCopy(key: string): string {
+  let cursor: unknown = en;
+  for (const part of key.split(".")) {
+    if (cursor === null || typeof cursor !== "object" || !(part in cursor)) {
+      throw new Error(`Missing English translation key: ${key}`);
+    }
+    cursor = (cursor as Record<string, unknown>)[part];
+  }
+  if (typeof cursor !== "string") {
+    throw new Error(`Expected string for English translation key: ${key}`);
+  }
+  return cursor;
 }
 
 /** The invitation as the daemon stamps it, on the daemon's clock. */
@@ -70,22 +87,34 @@ interface Harness {
   model: InviteFormModel;
   clock: { now: number; daemonOffsetMs: number };
   requests: AccessInvitationRequest[];
-  /** Settles the invite the form is waiting for. */
-  settle(result: { lifetimeMs: number } | { error: Error }): void;
+  retryAccount: ReturnType<typeof vi.fn<() => void>>;
+  /**
+   * Resolves or rejects the pending `createInvitation` request and waits for the model to leave
+   * the `creating` step via its subscriber notification.
+   */
+  settle(
+    result: { lifetimeMs: number } | { error: Error },
+    options?: { beforeResolve?: () => void },
+  ): Promise<void>;
   /** The invitation the host answered with. */
   issued(): AccessInvitationSummary;
 }
+
+const CONNECT_SELF: InviteFlow = { kind: "connect_device", targetAccount: null };
+const INVITE_SOMEONE: InviteFlow = { kind: "invite_someone" };
 
 /** A form whose host answers only when the test says so. */
 function openForm(seed: Partial<InviteFormSeed> = {}): Harness {
   const clock = { now: START_MS, daemonOffsetMs: 0 };
   const requests: AccessInvitationRequest[] = [];
+  const retryAccount = vi.fn<() => void>();
   let pending: { resolve(lifetimeMs: number): void; reject(error: Error): void } | null = null;
   let issued: AccessInvitationSummary | null = null;
   const model = openInviteForm(
-    { currentAccountId: "acct_me", targetAccount: null, endpoints: EVERYTHING, ...seed },
+    { flow: INVITE_SOMEONE, currentAccountId: "acct_me", endpoints: EVERYTHING, ...seed },
     {
       now: () => clock.now,
+      retryAccount,
       createInvitation(request) {
         requests.push(request);
         return new Promise((resolve, reject) => {
@@ -104,9 +133,28 @@ function openForm(seed: Partial<InviteFormSeed> = {}): Harness {
     model,
     clock,
     requests,
-    settle(result) {
-      if ("error" in result) pending?.reject(result.error);
-      else pending?.resolve(result.lifetimeMs);
+    retryAccount,
+    async settle(result, options) {
+      const current = pending;
+      if (!current) {
+        throw new Error("Expected a pending createInvitation request before calling settle()");
+      }
+      pending = null;
+      const settled = new Promise<void>((resolve) => {
+        const unsubscribe = model.subscribe(() => {
+          if (model.getState().step !== "creating") {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+      if ("error" in result) {
+        current.reject(result.error);
+      } else {
+        current.resolve(result.lifetimeMs);
+      }
+      options?.beforeResolve?.();
+      await settled;
     },
     issued() {
       if (!issued) throw new Error("The host has not answered with an invite");
@@ -115,32 +163,103 @@ function openForm(seed: Partial<InviteFormSeed> = {}): Harness {
   };
 }
 
-/** Submits and lets the host answer with a normal invite. */
+/** Submits Invite someone and lets the host answer with a normal invite. */
 async function submitAndShare(harness: Harness, lifetimeMs = INVITE_EXPIRES_IN_MS): Promise<void> {
   const submitting = harness.model.submit();
-  harness.settle({ lifetimeMs });
+  await harness.settle({ lifetimeMs });
   await submitting;
 }
 
-describe("who the invite is for", () => {
-  it("starts on My device as a collaborator, on the first ready connection", () => {
-    expect(openForm().model.getState()).toMatchObject({
-      audience: "self",
-      role: "collaborator",
-      connection: "relay",
-      showAudience: true,
-      showNameAndRole: false,
-      recipient: null,
-      canSubmit: true,
-    });
+function accountWithDevices(
+  id: string,
+  label: string,
+  ...devices: (string | { id: string; label: string })[]
+): AccessAccountEntry {
+  return account(
+    id,
+    devices.map((device) =>
+      typeof device === "string"
+        ? credential(device, id)
+        : credential(device.id, id, { label: device.label }),
+    ),
+    { label },
+  );
+}
+
+const OWNER_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.owner];
+const ME = accountWithDevices("acct_me", "Me", "cred_laptop");
+const ALEX = accountWithDevices("acct_alex", "Alex", "cred_alex");
+
+describe("role selector capabilities", () => {
+  it("pairs each Collaborator permission with its exact allow/deny/host mark and copy", () => {
+    const collaborator = INVITE_ROLE_CAPABILITIES.collaborator;
+    expect(englishCopy(collaborator.summaryKey)).toBe("Works in every project on this host");
+    expect(englishCopy(collaborator.headingKey)).toBe("What the app lets a Collaborator do");
+    expect(
+      collaborator.items.map((item) => ({ kind: item.kind, text: englishCopy(item.key) })),
+    ).toEqual([
+      {
+        kind: "allow",
+        text: "Run agents, use terminals, and edit files in every project",
+      },
+      {
+        kind: "allow",
+        text: "See every chat, and add or remove projects",
+      },
+      {
+        kind: "deny",
+        text: "Change host settings or install plugins",
+      },
+      {
+        kind: "deny",
+        text: "Invite or remove people, or sign in a second device",
+      },
+      {
+        kind: "host",
+        text: "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+      },
+    ]);
   });
 
-  it("invites this account's own device for My device, ignoring a name typed for Someone else", async () => {
-    const harness = openForm();
-    harness.model.setAudience("other");
-    harness.model.setName("Alex");
-    harness.model.setAudience("self");
-    await submitAndShare(harness);
+  it("pairs each Owner permission with its exact allow/deny mark and copy", () => {
+    const owner = INVITE_ROLE_CAPABILITIES.owner;
+    expect(englishCopy(owner.summaryKey)).toBe("Works in every project and manages this host");
+    expect(englishCopy(owner.headingKey)).toBe("What the app lets an Owner do");
+    expect(owner.items.map((item) => ({ kind: item.kind, text: englishCopy(item.key) }))).toEqual([
+      {
+        kind: "allow",
+        text: "Run agents, use terminals, and edit files in every project",
+      },
+      {
+        kind: "allow",
+        text: "See every chat, and add or remove projects",
+      },
+      {
+        kind: "allow",
+        text: "Change host settings and install plugins",
+      },
+      {
+        kind: "allow",
+        text: "Invite or remove people, and sign in more devices",
+      },
+      {
+        kind: "deny",
+        text: "Remove this host's first Owner",
+      },
+    ]);
+  });
+});
+
+describe("Connect another device", () => {
+  it("opens straight on creating and sharing an invite for the signed-in account", async () => {
+    const harness = openForm({ flow: CONNECT_SELF });
+    expect(harness.model.getState()).toMatchObject({
+      step: "creating",
+      recipient: null,
+      connections: ["relay", "direct", "tailscale"],
+      connection: "relay",
+      retry: "hidden",
+    });
     expect(harness.requests).toEqual([
       {
         targetKind: "existing_account",
@@ -148,14 +267,282 @@ describe("who the invite is for", () => {
         expiresInMs: INVITE_EXPIRES_IN_MS,
       },
     ]);
+
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      status: "live",
+      connection: "relay",
+      link: linkOver({ relay: true }),
+      linkKind: "open",
+      expiry: { unit: "minutes", count: 10 },
+      retry: "hidden",
+    });
   });
 
-  it("invites a new account with the trimmed name and the role's permissions for Someone else", async () => {
+  it("connects a device for another person straight on QR without a form step", async () => {
+    const harness = openForm({
+      flow: {
+        kind: "connect_device",
+        targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
+      },
+    });
+    expect(harness.model.getState()).toMatchObject({
+      step: "creating",
+      recipient: "Alex",
+    });
+    expect(harness.requests).toEqual([
+      {
+        targetKind: "existing_account",
+        targetAccountId: "acct_alex",
+        expiresInMs: INVITE_EXPIRES_IN_MS,
+      },
+    ]);
+
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      recipient: "Alex",
+      link: linkOver({ relay: true }),
+      linkKind: "open",
+      retry: "hidden",
+    });
+  });
+
+  it("never guesses an Owner from the directory when the signed-in account read fails, and retries on demand", async () => {
+    const harness = openForm({
+      flow: CONNECT_SELF,
+      currentAccountId: null,
+      endpoints: { ...EVERYTHING, current: false },
+    });
+    const builtInOwner = account("owner", [], { label: "Mo", permissions: OWNER_PERMISSIONS });
+    harness.model.applyDirectory({ accounts: [ALEX, builtInOwner], invitations: [] });
+    expect(harness.requests).toEqual([]);
+    expect(harness.model.getState()).toMatchObject({ step: "creating", retry: "hidden" });
+
+    harness.model.applyCurrentAccount(null, "Failed to read account");
+    expect(harness.requests).toEqual([]);
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      loading: false,
+      submitError: { kind: "failed", message: "Failed to read account" },
+      retry: "ready",
+    });
+
+    harness.model.startOver();
+    expect(harness.retryAccount).toHaveBeenCalledTimes(1);
+    expect(harness.model.getState()).toMatchObject({
+      step: "creating",
+      submitError: null,
+      retry: "hidden",
+    });
+
+    harness.model.applyCurrentAccount("acct_delegated_owner", null);
+    harness.model.applyEndpoints(EVERYTHING);
+    expect(harness.requests).toEqual([
+      {
+        targetKind: "existing_account",
+        targetAccountId: "acct_delegated_owner",
+        expiresInMs: INVITE_EXPIRES_IN_MS,
+      },
+    ]);
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      status: "live",
+      link: linkOver({ relay: true }),
+    });
+  });
+
+  it("switches routes on the share step using the same invite token without creating another invite", async () => {
+    const harness = openForm({ flow: CONNECT_SELF });
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    expect(harness.requests).toHaveLength(1);
+
+    harness.model.setConnection("direct");
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      connection: "direct",
+      link: linkOver({ direct: LAN }),
+      linkKind: "paste",
+    });
+
+    harness.model.setConnection("tailscale");
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      connection: "tailscale",
+      link: linkOver({ direct: TAILNET }),
+      linkKind: "paste",
+    });
+
+    harness.model.setConnection("relay");
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      connection: "relay",
+      link: linkOver({ relay: true }),
+      linkKind: "open",
+    });
+    expect(harness.requests).toHaveLength(1);
+  });
+
+  it("waits when relay is off and auto-creates as soon as relay turns on", async () => {
+    const harness = openForm({ flow: CONNECT_SELF, endpoints: RELAY_OFF });
+    expect(harness.requests).toEqual([]);
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      relayIsOff: true,
+      connections: ["relay"],
+      connection: "relay",
+      retry: "hidden",
+    });
+
+    harness.model.applyEndpoints(RELAY_ONLY);
+    expect(harness.requests).toHaveLength(1);
+    expect(harness.model.getState().step).toBe("creating");
+
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      link: linkOver({ relay: true }),
+    });
+  });
+
+  it("reports noAddress when the host has no route to share", () => {
+    const harness = openForm({ flow: CONNECT_SELF, endpoints: NOTHING });
+    expect(harness.requests).toEqual([]);
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      connections: [],
+      connection: null,
+      relayIsOff: false,
+      retry: "hidden",
+    });
+  });
+
+  it("keeps the failure and retry button across route tab switches after a failed device invite", async () => {
+    const harness = openForm({
+      flow: {
+        kind: "connect_device",
+        targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
+      },
+    });
+    expect(harness.requests).toHaveLength(1);
+
+    harness.model.applyEndpoints({ ...EVERYTHING, current: false });
+    await harness.settle({ error: new DaemonConnectionError("Transport closed (code 0)") });
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      submitError: { kind: "connectionLost" },
+      retry: "disabled",
+    });
+    expect(harness.requests).toHaveLength(1);
+
+    harness.model.applyEndpoints(EVERYTHING);
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      submitError: { kind: "connectionLost" },
+      retry: "ready",
+    });
+
+    // Switching routes while showing the failure keeps both the error and Create new invite.
+    harness.model.setConnection("direct");
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      connection: "direct",
+      submitError: { kind: "connectionLost" },
+      retry: "ready",
+    });
+    expect(harness.requests).toHaveLength(1);
+
+    harness.model.startOver();
+    expect(harness.requests).toHaveLength(2);
+    expect(harness.model.getState()).toMatchObject({
+      step: "creating",
+      submitError: null,
+      retry: "hidden",
+    });
+
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      status: "live",
+      connection: "direct",
+      link: linkOver({ direct: LAN }),
+      retry: "hidden",
+    });
+  });
+
+  it("creates a fresh invite immediately when startOver is called on an expired Connect another device invite", async () => {
+    const harness = openForm({ flow: CONNECT_SELF });
+    await harness.settle({ lifetimeMs: 60_000 });
+
+    harness.clock.now += 61_000;
+    harness.model.refresh();
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      status: "expired",
+      retry: "ready",
+    });
+
+    harness.model.applyEndpoints({ ...EVERYTHING, current: false });
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      status: "expired",
+      retry: "disabled",
+    });
+
+    harness.model.applyEndpoints(EVERYTHING);
+    harness.model.startOver();
+    expect(harness.model.getState()).toMatchObject({ step: "creating", retry: "hidden" });
+    expect(harness.requests).toHaveLength(2);
+
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      status: "live",
+      expiry: { unit: "minutes", count: 10 },
+      retry: "hidden",
+    });
+  });
+
+  it("reports the signed-in device name when redeemed and hides retry", async () => {
+    const harness = openForm({ flow: CONNECT_SELF });
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    harness.model.applyDirectory({ accounts: [ME], invitations: [harness.issued()] });
+
+    harness.model.applyDirectory({
+      accounts: [
+        accountWithDevices("acct_me", "Me", "cred_laptop", { id: "cred_pixel", label: "Pixel 10" }),
+      ],
+      invitations: [],
+    });
+
+    expect(harness.model.getState()).toMatchObject({
+      step: "share",
+      status: "joined",
+      joinedDeviceLabel: "Pixel 10",
+      retry: "hidden",
+    });
+  });
+});
+
+describe("Invite someone", () => {
+  it("starts on the form step as Collaborator with empty name", () => {
+    expect(openForm().model.getState()).toMatchObject({
+      step: "form",
+      role: "collaborator",
+      name: "",
+      recipient: null,
+      canSubmit: true,
+      retry: "hidden",
+    });
+  });
+
+  it("invites a new account with the trimmed name and chosen role permissions", async () => {
     const harness = openForm();
-    harness.model.setAudience("other");
     harness.model.setName("  Sam ");
     harness.model.setRole("owner");
-    expect(harness.model.getState()).toMatchObject({ showNameAndRole: true, recipient: "Sam" });
+    expect(harness.model.getState()).toMatchObject({ recipient: "Sam", role: "owner" });
     await submitAndShare(harness);
     expect(harness.requests).toEqual([
       {
@@ -165,30 +552,17 @@ describe("who the invite is for", () => {
         expiresInMs: INVITE_EXPIRES_IN_MS,
       },
     ]);
-  });
-
-  it("adds a device to the account Add device was opened for, without asking who", async () => {
-    const harness = openForm({
-      targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
-    });
     expect(harness.model.getState()).toMatchObject({
-      showAudience: false,
-      showNameAndRole: false,
-      recipient: "Alex",
+      step: "share",
+      recipient: "Sam",
+      link: linkOver({ relay: true }),
+      linkKind: "open",
+      retry: "hidden",
     });
-    await submitAndShare(harness);
-    expect(harness.requests).toEqual([
-      {
-        targetKind: "existing_account",
-        targetAccountId: "acct_alex",
-        expiresInMs: INVITE_EXPIRES_IN_MS,
-      },
-    ]);
   });
 
-  it("asks for a name the daemon would accept before inviting someone else", async () => {
+  it("validates the name before creating an invite", async () => {
     const harness = openForm();
-    harness.model.setAudience("other");
     harness.model.setName("   ");
     await harness.model.submit();
     expect(harness.model.getState().nameError).toBe("required");
@@ -201,207 +575,63 @@ describe("who the invite is for", () => {
     harness.model.setName("Alex");
     expect(harness.model.getState().nameError).toBeNull();
   });
-});
-
-describe("what the creating and share steps describe", () => {
-  it("is the form as it was submitted, whatever is edited afterwards", async () => {
-    const harness = openForm();
-    harness.model.setAudience("other");
-    harness.model.setName("Alex");
-    harness.model.setRole("owner");
-    harness.model.setConnection("direct");
-    const submitting = harness.model.submit();
-
-    harness.model.setAudience("self");
-    harness.model.setName("Someone Else");
-    harness.model.setRole("collaborator");
-    harness.model.setConnection("tailscale");
-    expect(harness.model.getState()).toMatchObject({
-      step: "creating",
-      audience: "other",
-      name: "Alex",
-      role: "owner",
-      recipient: "Alex",
-      connection: "direct",
-      canSubmit: false,
-    });
-
-    harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
-    await submitting;
-    expect(harness.model.getState()).toMatchObject({
-      step: "share",
-      recipient: "Alex",
-      link: linkOver({ direct: LAN }),
-    });
-  });
 
   it("sends one request when submitted twice", async () => {
     const harness = openForm();
+    harness.model.setName("Alex");
     const first = harness.model.submit();
     const second = harness.model.submit();
     expect(harness.requests).toHaveLength(1);
-    harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
     await Promise.all([first, second]);
     expect(harness.requests).toHaveLength(1);
   });
-});
 
-describe("a collaborator link over a route that is open", () => {
-  const OPEN = { hostPassword: false, accessControl: false, relayInviteOnly: false };
-
-  function warned(
-    signInRules: InviteEndpoints["signInRules"],
-    connection: "relay" | "direct" | "tailscale",
-    role: "collaborator" | "owner" = "collaborator",
-  ): boolean {
-    const { model } = openForm({ endpoints: { ...EVERYTHING, signInRules } });
-    model.setAudience("other");
-    model.setRole(role);
-    model.setConnection(connection);
-    return model.getState().openRouteWarning;
-  }
-
-  it.each(["relay", "direct", "tailscale"] as const)(
-    "warns over %s while access control is off",
-    (connection) => {
-      expect(warned(OPEN, connection)).toBe(true);
-    },
-  );
-
-  it.each([
-    ["access control is on", { ...OPEN, accessControl: true, relayInviteOnly: true }, "direct"],
-    ["a password is set", { ...OPEN, hostPassword: true }, "direct"],
-    ["the relay asks for an invite, over relay", { ...OPEN, relayInviteOnly: true }, "relay"],
-    ["the host did not say", null, "direct"],
-  ] as const)("does not warn when %s", (_case, signInRules, connection) => {
-    expect(warned(signInRules, connection)).toBe(false);
-  });
-
-  it("still warns over Direct when only the relay asks for an invite", () => {
-    expect(warned({ ...OPEN, relayInviteOnly: true }, "direct")).toBe(true);
-  });
-
-  it("warns when a device is added to an existing Collaborator account, not an Owner one", () => {
-    const addDeviceTo = (role: "collaborator" | "owner") => {
-      const { model } = openForm({
-        targetAccount: { id: "acct_alex", label: "Alex", role },
-        endpoints: { ...EVERYTHING, signInRules: OPEN },
-      });
-      return model.getState().openRouteWarning;
-    };
-    expect(addDeviceTo("collaborator")).toBe(true);
-    expect(addDeviceTo("owner")).toBe(false);
-  });
-
-  it("does not warn for an owner, or for My device", () => {
-    expect(warned(OPEN, "direct", "owner")).toBe(false);
-    const { model } = openForm({ endpoints: { ...EVERYTHING, signInRules: OPEN } });
-    expect(model.getState().openRouteWarning).toBe(false);
-  });
-});
-
-describe("the host's answers arriving again unchanged", () => {
-  it("does not wake listeners when the same connections are applied again", () => {
-    const { model } = openForm();
-    let heard = 0;
-    model.subscribe(() => {
-      heard += 1;
-    });
-    model.applyEndpoints(structuredClone(EVERYTHING));
-    model.applyCurrentAccount("acct_me");
-    expect(heard).toBe(0);
-    model.applyEndpoints({ ...EVERYTHING, directEndpoints: [] });
-    expect(heard).toBe(1);
-  });
-});
-
-describe("loading", () => {
-  it("waits for the host's connections and for who is signed in", async () => {
-    const harness = openForm({ currentAccountId: null, endpoints: null });
-    expect(harness.model.getState()).toMatchObject({ loading: true, connections: [] });
-    await harness.model.submit();
-    expect(harness.requests).toEqual([]);
-
-    harness.model.applyEndpoints(EVERYTHING);
-    expect(harness.model.getState().loading).toBe(true);
-    harness.model.applyCurrentAccount("acct_me");
-    expect(harness.model.getState()).toMatchObject({ loading: false, canSubmit: true });
-  });
-
-  it("returns to loading when either answer is withdrawn", () => {
+  it("keeps what was typed when the invite is refused, and clears the error on the next edit", async () => {
     const harness = openForm();
-    harness.model.applyEndpoints(null);
-    expect(harness.model.getState()).toMatchObject({ loading: true, canSubmit: false });
-    harness.model.applyEndpoints(EVERYTHING);
-    harness.model.applyCurrentAccount(null);
-    expect(harness.model.getState()).toMatchObject({ loading: true, canSubmit: false });
+    harness.model.setName("Alex");
+    const submitting = harness.model.submit();
+    await harness.settle({ error: new Error("Permission denied") });
+    await submitting;
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      name: "Alex",
+      submitError: { kind: "failed", message: "Permission denied" },
+    });
+
+    harness.model.setName("Alexa");
+    expect(harness.model.getState().submitError).toBeNull();
   });
 
-  it("does not need to know who is signed in to invite someone else", () => {
-    const harness = openForm({ currentAccountId: null });
-    expect(harness.model.getState().loading).toBe(true);
-    harness.model.setAudience("other");
-    expect(harness.model.getState().loading).toBe(false);
+  it("reports a lost connection separately from a host refusal so the sheet can tell the user", async () => {
+    const harness = openForm();
+    harness.model.setName("Alex");
+    const submitting = harness.model.submit();
+    await harness.settle({ error: new DaemonConnectionError("Transport closed (code 0)") });
+    await submitting;
+
+    expect(harness.model.getState()).toMatchObject({
+      step: "form",
+      submitError: { kind: "connectionLost" },
+      canSubmit: true,
+    });
   });
 });
 
-describe("connections", () => {
-  it("lists what the host can be reached by in display order and hides the rest", () => {
+describe("connections and expiry", () => {
+  it("lists available connections in display order and hides loopback/unspecified addresses", () => {
     expect(openForm().model.getState().connections).toEqual(["relay", "direct", "tailscale"]);
     expect(openForm({ endpoints: RELAY_ONLY }).model.getState().connections).toEqual(["relay"]);
-    expect(openForm({ endpoints: NOTHING }).model.getState()).toMatchObject({
-      connections: [],
-      connection: null,
-      canSubmit: false,
-    });
-  });
-
-  it("hides an address a teammate could not reach", () => {
-    const loopback = { hostPort: "127.0.0.1:6767", useTls: false };
-    const unspecified = { hostPort: "0.0.0.0:6767", useTls: false };
     const { model } = openForm({
-      endpoints: { ...RELAY_ONLY, directEndpoints: [loopback, unspecified] },
-    });
-    expect(model.getState().connections).toEqual(["relay"]);
-  });
-
-  it("builds the Direct link from the first listener a teammate could reach", async () => {
-    const harness = openForm({
       endpoints: {
         ...RELAY_ONLY,
-        directEndpoints: [{ hostPort: "127.0.0.1:6767", useTls: false }, LAN],
+        directEndpoints: [
+          { hostPort: "127.0.0.1:6767", useTls: false },
+          { hostPort: "0.0.0.0:6767", useTls: false },
+        ],
       },
     });
-    harness.model.setConnection("direct");
-    await submitAndShare(harness);
-    expect(harness.model.getState()).toMatchObject({ link: linkOver({ direct: LAN }) });
-  });
-
-  it("says whether the recipient opens the link or pastes it into Add host", async () => {
-    const relay = openForm({ endpoints: EVERYTHING });
-    await submitAndShare(relay);
-    expect(relay.model.getState()).toMatchObject({ linkKind: "open" });
-    const direct = openForm({ endpoints: EVERYTHING });
-    direct.model.setConnection("direct");
-    await submitAndShare(direct);
-    expect(direct.model.getState()).toMatchObject({ linkKind: "paste" });
-  });
-
-  it("hands out the link of the chosen connection", async () => {
-    const relay = openForm();
-    await submitAndShare(relay);
-    expect(relay.model.getState()).toMatchObject({ link: linkOver({ relay: true }) });
-
-    const tailscale = openForm();
-    tailscale.model.setConnection("tailscale");
-    await submitAndShare(tailscale);
-    expect(tailscale.model.getState()).toMatchObject({ link: linkOver({ direct: TAILNET }) });
-  });
-
-  it("ignores a connection the host does not offer", () => {
-    const { model } = openForm({ endpoints: RELAY_ONLY });
-    model.setConnection("tailscale");
-    expect(model.getState().connection).toBe("relay");
+    expect(model.getState().connections).toEqual(["relay"]);
   });
 
   it("prefers a ready connection over relay that is still off", () => {
@@ -415,134 +645,46 @@ describe("connections", () => {
     });
   });
 
-  it("offers turning relay on when nothing else is ready, and waits for it", async () => {
-    const harness = openForm({ endpoints: RELAY_OFF });
+  it("shows relayIsOff on the share step if the user switches to an off relay tab, and resolves once enabled", async () => {
+    const harness = openForm({
+      flow: CONNECT_SELF,
+      endpoints: { ...EVERYTHING, relayPairingUrl: null, canEnableRelay: true },
+    });
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
     expect(harness.model.getState()).toMatchObject({
-      connections: ["relay"],
-      connection: "relay",
-      relayIsOff: true,
-      canSubmit: false,
-    });
-    await harness.model.submit();
-    expect(harness.requests).toEqual([]);
-
-    harness.model.applyEndpoints(RELAY_ONLY);
-    expect(harness.model.getState()).toMatchObject({ relayIsOff: false, canSubmit: true });
-  });
-
-  it("drops relay when it is off and the caller cannot turn it on", () => {
-    const { model } = openForm({
-      endpoints: { ...EVERYTHING, relayPairingUrl: null, canEnableRelay: false },
-    });
-    expect(model.getState()).toMatchObject({
-      connections: ["direct", "tailscale"],
+      step: "share",
       connection: "direct",
+      link: linkOver({ direct: LAN }),
+      relayIsOff: false,
     });
-  });
-});
-
-describe("a connection that goes away while the form is open", () => {
-  it("leaves none chosen instead of falling back to another", async () => {
-    const harness = openForm();
-    harness.model.setConnection("tailscale");
-    harness.model.applyEndpoints(RELAY_ONLY);
-    expect(harness.model.getState()).toMatchObject({
-      connection: null,
-      connectionLost: "tailscale",
-      connections: ["relay"],
-      canSubmit: false,
-    });
-    await harness.model.submit();
-    expect(harness.requests).toEqual([]);
 
     harness.model.setConnection("relay");
     expect(harness.model.getState()).toMatchObject({
+      step: "share",
       connection: "relay",
-      connectionLost: null,
-      canSubmit: true,
+      link: null,
+      relayIsOff: true,
     });
-  });
 
-  it("does the same for the connection the form started on", () => {
-    const { model } = openForm();
-    model.applyEndpoints({ ...EVERYTHING, relayPairingUrl: null, canEnableRelay: false });
-    expect(model.getState()).toMatchObject({ connection: null, connectionLost: "relay" });
-  });
-
-  it("returns to the chosen connection when it comes back", () => {
-    const { model } = openForm();
-    model.setConnection("tailscale");
-    model.applyEndpoints({ ...EVERYTHING, tailscaleEndpoint: null });
-    model.applyEndpoints(EVERYTHING);
-    expect(model.getState()).toMatchObject({ connection: "tailscale", connectionLost: null });
-  });
-
-  it("reports an address that vanished while the invite was created, and keeps the form", async () => {
-    const harness = openForm();
-    const submitting = harness.model.submit();
-    harness.model.applyEndpoints(NOTHING);
-    harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
-    await submitting;
+    harness.model.applyEndpoints(EVERYTHING);
     expect(harness.model.getState()).toMatchObject({
-      step: "form",
-      submitError: { kind: "noLink" },
+      step: "share",
+      connection: "relay",
+      link: linkOver({ relay: true }),
+      linkKind: "open",
+      relayIsOff: false,
     });
   });
-});
 
-describe("a refused invite", () => {
-  it("keeps what was typed and shows the host's message until the next edit", async () => {
-    const harness = openForm();
-    harness.model.setAudience("other");
-    harness.model.setName("Alex");
-    const submitting = harness.model.submit();
-    harness.settle({ error: new Error("Permission denied") });
-    await submitting;
-    expect(harness.model.getState()).toMatchObject({
-      step: "form",
-      name: "Alex",
-      submitError: { kind: "failed", message: "Permission denied" },
-    });
-
-    harness.model.setName("Alexa");
-    expect(harness.model.getState().submitError).toBeNull();
-  });
-});
-
-describe("how long the invite lasts", () => {
-  it("counts down on this device's clock and reports expiry", async () => {
-    const harness = openForm();
-    await submitAndShare(harness, 10 * 60_000);
+  it("counts down on this device's clock regardless of host clock skew and notifies only when display changes", async () => {
+    const harness = openForm({ flow: CONNECT_SELF, endpoints: RELAY_ONLY });
+    harness.clock.daemonOffsetMs = 15 * 60_000;
+    await harness.settle({ lifetimeMs: 10 * 60_000 });
     expect(harness.model.getState()).toMatchObject({
       status: "live",
       expiry: { unit: "minutes", count: 10 },
     });
 
-    harness.clock.now += 4 * 60_000;
-    harness.model.refresh();
-    expect(harness.model.getState()).toMatchObject({ expiry: { unit: "minutes", count: 6 } });
-
-    harness.clock.now += 6 * 60_000;
-    harness.model.refresh();
-    expect(harness.model.getState()).toMatchObject({ status: "expired", step: "share" });
-  });
-
-  it.each([15 * 60_000, -15 * 60_000])(
-    "shows the full lifetime when the host's clock is %i ms from this device's",
-    async (daemonOffsetMs) => {
-      const harness = openForm({ endpoints: RELAY_ONLY });
-      harness.clock.daemonOffsetMs = daemonOffsetMs;
-      await submitAndShare(harness);
-      expect(harness.model.getState()).toMatchObject({
-        status: "live",
-        expiry: { unit: "minutes", count: 10 },
-      });
-    },
-  );
-
-  it("tells listeners only when what they show changed", async () => {
-    const harness = openForm();
-    await submitAndShare(harness);
     let calls = 0;
     harness.model.subscribe(() => {
       calls += 1;
@@ -553,31 +695,17 @@ describe("how long the invite lasts", () => {
     harness.clock.now += 60_000;
     harness.model.refresh();
     expect(calls).toBe(1);
-  });
+    expect(harness.model.getState()).toMatchObject({ expiry: { unit: "minutes", count: 9 } });
 
-  it("starts over with a fresh form once it expired", async () => {
-    const harness = openForm();
-    await submitAndShare(harness, 60_000);
-    harness.clock.now += 61_000;
+    harness.clock.now += 10 * 60_000;
     harness.model.refresh();
-    harness.model.startOver();
     expect(harness.model.getState()).toMatchObject({
-      step: "form",
-      canSubmit: true,
+      status: "expired",
+      step: "share",
+      retry: "ready",
     });
   });
 });
-
-function accountWithDevices(id: string, label: string, ...devices: string[]): AccessAccountEntry {
-  return account(
-    id,
-    devices.map((deviceId) => credential(deviceId, id)),
-    { label },
-  );
-}
-
-const ME = accountWithDevices("acct_me", "Me", "cred_laptop");
-const ALEX = accountWithDevices("acct_alex", "Alex", "cred_alex");
 
 describe("what became of a shared invite", () => {
   /** An invite on show, after the directory that lists it has arrived. */
@@ -585,12 +713,15 @@ describe("what became of a shared invite", () => {
     seed: Partial<InviteFormSeed> = {},
     invitee?: string,
   ): Promise<Harness> {
-    const harness = openForm(seed);
     if (invitee) {
-      harness.model.setAudience("other");
+      const harness = openForm({ flow: INVITE_SOMEONE, ...seed });
       harness.model.setName(invitee);
+      await submitAndShare(harness);
+      harness.model.applyDirectory({ accounts: [ME, ALEX], invitations: [harness.issued()] });
+      return harness;
     }
-    await submitAndShare(harness);
+    const harness = openForm({ flow: CONNECT_SELF, ...seed });
+    await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
     harness.model.applyDirectory({ accounts: [ME, ALEX], invitations: [harness.issued()] });
     return harness;
   }
@@ -620,22 +751,29 @@ describe("what became of a shared invite", () => {
       invitations: [],
     });
 
-    expect(harness.model.getState()).toMatchObject({ status: "joined", recipient: "Sam" });
+    expect(harness.model.getState()).toMatchObject({
+      status: "joined",
+      recipient: "Sam",
+      retry: "hidden",
+    });
   });
 
   it("is no longer active when the invite is gone and no device came with it", async () => {
     const own = await shareListed();
     own.model.applyDirectory({ accounts: [ME, ALEX], invitations: [] });
-    expect(status(own)).toBe("inactive");
+    expect(own.model.getState()).toMatchObject({ status: "inactive", retry: "ready" });
 
     const other = await shareListed({}, "Sam");
     other.model.applyDirectory({ accounts: [ME, ALEX], invitations: [] });
-    expect(status(other)).toBe("inactive");
+    expect(other.model.getState()).toMatchObject({ status: "inactive", retry: "ready" });
   });
 
   it("is no longer active when the account it was for is deleted", async () => {
     const harness = await shareListed({
-      targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
+      flow: {
+        kind: "connect_device",
+        targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
+      },
     });
 
     harness.model.applyDirectory({ accounts: [ME], invitations: [] });
@@ -697,7 +835,8 @@ describe("what became of a shared invite", () => {
   });
 
   it("is not judged by a directory read before the invite was made", async () => {
-    const harness = openForm();
+    const harness = openForm({ flow: INVITE_SOMEONE });
+    harness.model.setName("Sam");
     harness.model.applyDirectory({ accounts: [ME], invitations: [] });
     await submitAndShare(harness);
     expect(status(harness)).toBe("live");
@@ -708,10 +847,17 @@ describe("what became of a shared invite", () => {
   });
 
   it("counts the directory that listed it before the host's answer reached the form", async () => {
-    const harness = openForm();
+    const harness = openForm({ flow: INVITE_SOMEONE });
+    harness.model.setName("Sam");
     const submitting = harness.model.submit();
-    harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
-    harness.model.applyDirectory({ accounts: [ME], invitations: [harness.issued()] });
+    await harness.settle(
+      { lifetimeMs: INVITE_EXPIRES_IN_MS },
+      {
+        beforeResolve() {
+          harness.model.applyDirectory({ accounts: [ME], invitations: [harness.issued()] });
+        },
+      },
+    );
     await submitting;
 
     harness.model.applyDirectory({ accounts: [ME], invitations: [] });
@@ -800,7 +946,7 @@ describe("what became of a shared invite", () => {
 
     harness.model.startOver();
 
-    expect(harness.model.getState()).toMatchObject({ step: "form", audience: "other", name: "" });
+    expect(harness.model.getState()).toMatchObject({ step: "form", name: "", canSubmit: true });
   });
 
   it("starts over for the same person when the invite ended unused", async () => {
@@ -810,20 +956,5 @@ describe("what became of a shared invite", () => {
     harness.model.startOver();
 
     expect(harness.model.getState()).toMatchObject({ step: "form", name: "Sam", canSubmit: true });
-  });
-
-  it("reports a lost connection separately from a host refusal so the sheet can tell the user", async () => {
-    const harness = openForm({
-      targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
-    });
-    const submitting = harness.model.submit();
-    harness.settle({ error: new DaemonConnectionError("Transport closed (code 0)") });
-    await submitting;
-
-    expect(harness.model.getState()).toMatchObject({
-      step: "form",
-      submitError: { kind: "connectionLost" },
-      canSubmit: true,
-    });
   });
 });

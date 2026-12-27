@@ -245,7 +245,7 @@ export class DaemonPasswordStore {
     }
     throw new DaemonPasswordError(
       "incorrect_password",
-      "Daemon password changed while request was in progress",
+      "Host password changed while request was in progress",
     );
   }
 
@@ -308,7 +308,7 @@ export class DaemonPasswordStore {
     if (this.managedByEnv) {
       throw new DaemonPasswordError(
         "managed_by_env",
-        "Daemon password is controlled by PASEO_PASSWORD",
+        "Host password is controlled by PASEO_PASSWORD",
       );
     }
 
@@ -353,7 +353,7 @@ export class DaemonPasswordStore {
       }
       throw new DaemonPasswordError(
         "incorrect_password",
-        "Daemon password changed while request was in progress",
+        "Host password changed while request was in progress",
       );
     }
 
@@ -373,13 +373,13 @@ export class DaemonPasswordStore {
       if (this.version !== versionBefore) {
         throw new DaemonPasswordError(
           "incorrect_password",
-          "Daemon password changed while request was in progress",
+          "Host password changed while request was in progress",
         );
       }
       if (!input.ensureSignInWithoutPassword?.()) {
         throw new DaemonPasswordError(
           "would_lock_out_caller",
-          "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.",
+          "Host password not removed: this device signs in with the host password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the host password.",
         );
       }
       await this.persistHash?.(null);
@@ -400,7 +400,7 @@ export class DaemonPasswordStore {
     if (this.version !== versionBefore) {
       throw new DaemonPasswordError(
         "incorrect_password",
-        "Daemon password changed while request was in progress",
+        "Host password changed while request was in progress",
       );
     }
     await this.persistHash?.(nextHash);

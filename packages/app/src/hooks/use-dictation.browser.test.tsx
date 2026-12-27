@@ -5,14 +5,21 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OutputMute } from "@/audio/output-mute";
 import type { DictationAudioSourceConfig, DictationAudioSourceController } from "@/dictation";
-import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
+import {
+  useDictation,
+  type DictationProblem,
+  type UseDictationResult,
+} from "@/hooks/use-dictation";
 import {
   type DictationAudioSource,
   useDictationAudioSource,
 } from "@/hooks/use-dictation-audio-source";
 import type { DictationClient } from "@/hooks/use-dictation.shared";
 import { i18n } from "@/i18n/i18next";
+import { parsePcm16Wav } from "@/utils/pcm16-wav";
+import type { LocalFilePayload } from "@/utils/save-local-file";
 import { createDeferred } from "@/test-utils/deferred";
+import { createFakeDictationAudioSource } from "@/test-utils/fake-dictation-audio-source";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 
@@ -47,6 +54,11 @@ function createTranscriptCollector() {
   return { all, onTranscript, next };
 }
 
+function createProblemCollector() {
+  const all: DictationProblem[] = [];
+  return { all, onProblem: (problem: DictationProblem) => void all.push(problem) };
+}
+
 function recordCommitPhases(phases: string[]): React.ProfilerOnRenderCallback {
   return (_, phase) => {
     phases.push(phase);
@@ -67,57 +79,12 @@ function createFakeOutputMute(): OutputMute & { calls: Array<"mute" | "restore">
   };
 }
 
-interface FakeAudioSourceHarness {
-  factory: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
-  emitPcm: (pcm: Uint8Array) => void;
-  triggerInterruption: () => void;
-  setNextStart: (fn: () => Promise<void>) => void;
-  setNextStop: (fn: () => Promise<void>) => void;
-  stopCalls: Array<{ discard?: boolean } | undefined>;
-}
-
-function createFakeAudioSource(): FakeAudioSourceHarness {
-  let activeConfig: DictationAudioSourceConfig | null = null;
-  let nextStart: (() => Promise<void>) | null = null;
-  let nextStop: (() => Promise<void>) | null = null;
-  const stopCalls: Array<{ discard?: boolean } | undefined> = [];
-
+function createSavedFileCollector() {
+  const saved: LocalFilePayload[] = [];
   return {
-    stopCalls,
-    factory(config) {
-      activeConfig = config;
-      return {
-        async start() {
-          const handler = nextStart;
-          nextStart = null;
-          if (handler) {
-            await handler();
-          }
-        },
-        async stop(options) {
-          stopCalls.push(options);
-          const handler = nextStop;
-          nextStop = null;
-          if (handler) {
-            await handler();
-          }
-        },
-        async destroy() {},
-        getVolume: () => 0,
-        isPaused: () => false,
-      };
-    },
-    emitPcm(pcm) {
-      activeConfig?.onPcmSegment(pcm);
-    },
-    triggerInterruption() {
-      activeConfig?.onInterruption?.();
-    },
-    setNextStart(fn) {
-      nextStart = fn;
-    },
-    setNextStop(fn) {
-      nextStop = fn;
+    saved,
+    saveLocalFile: async (file: LocalFilePayload) => {
+      saved.push(file);
     },
   };
 }
@@ -128,22 +95,28 @@ function DictationProbe({
   muteAudioWhileDictating = true,
   outputMute,
   onTranscript = NOOP,
+  onProblem,
   createAudioSource,
+  saveLocalFile,
 }: {
   targetKey: string;
   client?: DictationClient | null;
   muteAudioWhileDictating?: boolean;
   outputMute?: OutputMute;
   onTranscript?: (text: string, meta: { requestId: string }) => void;
+  onProblem?: (problem: DictationProblem) => void;
   createAudioSource?: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
+  saveLocalFile?: (file: LocalFilePayload) => Promise<void>;
 }) {
   const handle = useDictation({
     targetKey,
     client,
     onTranscript,
+    onProblem,
     muteAudioWhileDictating,
     outputMute,
     createAudioSource,
+    saveLocalFile,
   });
   latestHandle.current = handle;
   return <span data-testid="dictation-status">{handle.status.kind}</span>;
@@ -398,7 +371,7 @@ describe("useDictation", () => {
   });
 
   it("keeps microphone live and preserves audio when start times out or races Confirm", async () => {
-    const audioSource = createFakeAudioSource();
+    const audioSource = createFakeDictationAudioSource();
     const outputMute = createFakeOutputMute();
     const hungStart = createDeferred<void>();
     const transcripts = createTranscriptCollector();
@@ -478,7 +451,7 @@ describe("useDictation", () => {
   });
 
   it("retries mid-stream chunk rejection and replays identical buffered audio without stopping capture", async () => {
-    const audioSource = createFakeAudioSource();
+    const audioSource = createFakeDictationAudioSource();
     const transcripts = createTranscriptCollector();
     let failedFirstChunk = false;
 
@@ -547,7 +520,7 @@ describe("useDictation", () => {
   });
 
   it("supports offline Start + Confirm with auto-transcription on reconnect, and Cancel while processing offline", async () => {
-    const audioSource = createFakeAudioSource();
+    const audioSource = createFakeDictationAudioSource();
     const transcripts = createTranscriptCollector();
 
     const daemon = createFakeDictationDaemon({
@@ -634,7 +607,7 @@ describe("useDictation", () => {
   });
 
   it("refuses to wipe a failed recording on startDictation and retries cleanly via retryFailedDictation", async () => {
-    const audioSource = createFakeAudioSource();
+    const audioSource = createFakeDictationAudioSource();
     const transcripts = createTranscriptCollector();
     let failOnce = true;
 
@@ -648,6 +621,8 @@ describe("useDictation", () => {
       },
     });
 
+    const problems = createProblemCollector();
+
     render(
       <I18nextProvider i18n={i18n}>
         <DictationProbe
@@ -656,6 +631,7 @@ describe("useDictation", () => {
           muteAudioWhileDictating={false}
           createAudioSource={audioSource.factory}
           onTranscript={transcripts.onTranscript}
+          onProblem={problems.onProblem}
         />
       </I18nextProvider>,
     );
@@ -675,6 +651,8 @@ describe("useDictation", () => {
     expect(latestHandle.current!.status).toEqual({ kind: "failed" });
     expect(latestHandle.current!.hasBufferedAudio).toBe(true);
 
+    expect(problems.all).toEqual([{ kind: "failed", reason: "Speech model unavailable" }]);
+
     // Attempting to start a new recording must not wipe buffered failed audio.
     await act(async () => {
       await latestHandle.current!.startDictation();
@@ -692,7 +670,7 @@ describe("useDictation", () => {
   });
 
   it("preserves capture interruption during in-flight confirmDictation stop() and retries on unified path", async () => {
-    const audioSource = createFakeAudioSource();
+    const audioSource = createFakeDictationAudioSource();
     const outputMute = createFakeOutputMute();
     const stopGate = createDeferred<void>();
     const stopEntered = createDeferred<void>();
@@ -705,6 +683,8 @@ describe("useDictation", () => {
       }),
     });
 
+    const problems = createProblemCollector();
+
     render(
       <I18nextProvider i18n={i18n}>
         <DictationProbe
@@ -713,6 +693,7 @@ describe("useDictation", () => {
           outputMute={outputMute}
           createAudioSource={audioSource.factory}
           onTranscript={transcripts.onTranscript}
+          onProblem={problems.onProblem}
         />
       </I18nextProvider>,
     );
@@ -741,6 +722,7 @@ describe("useDictation", () => {
       audioSource.triggerInterruption();
     });
     expect(latestHandle.current!.status).toEqual({ kind: "failed" });
+    expect(problems.all).toEqual([{ kind: "interrupted" }]);
     expect(latestHandle.current!.hasBufferedAudio).toBe(true);
     expect(latestHandle.current!.transportState.kind).toBe("failed");
     expect(outputMute.calls).toEqual(["mute", "restore"]);
@@ -763,6 +745,7 @@ describe("useDictation", () => {
       await transcriptPromise;
     });
     expect(await transcriptPromise).toBe("recovered after interruption");
+    expect(problems.all).toHaveLength(1);
     expect(daemon.finishing).toHaveLength(1);
   });
 
@@ -849,6 +832,164 @@ describe("useDictation", () => {
       await transcriptPromise;
     });
     expect(await transcriptPromise).toBe("target B transcript");
+  });
+
+  it("gates canSaveRecording across states and saves WAV parts non-destructively without breaking Retry", async () => {
+    const audioSource = createFakeDictationAudioSource();
+    const savedFiles = createSavedFileCollector();
+    const transcripts = createTranscriptCollector();
+    let finishAttempt = 0;
+    const holdFinish: {
+      resolve?: (value: { dictationId: string; text: string }) => void;
+    } = {};
+    const daemon = createFakeDictationDaemon({
+      finishDictationStream: async (dictationId) => {
+        finishAttempt += 1;
+        if (finishAttempt === 1) {
+          return new Promise<{ dictationId: string; text: string }>((resolve) => {
+            holdFinish.resolve = resolve;
+          });
+        }
+        if (finishAttempt === 2) {
+          return { dictationId, text: "" };
+        }
+        return { dictationId, text: "recovered after save" };
+      },
+    });
+
+    const pcmA = new Uint8Array(new Int16Array([10, -20, 30]).buffer);
+    const pcmB = new Uint8Array(new Int16Array([40, -50]).buffer);
+    const hasFirstFinish = () => daemon.finishing.length === 1;
+    const hasSecondFinish = () => daemon.finishing.length === 2;
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <DictationProbe
+          targetKey="save-states"
+          client={daemon.client}
+          muteAudioWhileDictating={false}
+          onTranscript={transcripts.onTranscript}
+          createAudioSource={audioSource.factory}
+          saveLocalFile={savedFiles.saveLocalFile}
+        />
+      </I18nextProvider>,
+    );
+
+    // Idle -> cannot save.
+    expect(latestHandle.current!.canSaveRecording).toBe(false);
+
+    // Live recording & paused -> cannot save even with buffered audio.
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+      audioSource.emitPcm(pcmA);
+      audioSource.emitPcm(pcmB);
+    });
+    expect(latestHandle.current!.status).toEqual({ kind: "recording" });
+    expect(latestHandle.current!.canSaveRecording).toBe(false);
+
+    act(() => audioSource.setPaused(true));
+    expect(latestHandle.current!.status).toEqual({ kind: "paused" });
+    expect(latestHandle.current!.canSaveRecording).toBe(false);
+    act(() => audioSource.setPaused(false));
+
+    // Normal fast online finalizing -> cannot save (avoids flashing Download on happy path).
+    await act(async () => {
+      await latestHandle.current!.confirmDictation();
+      await daemon.waitFor(hasFirstFinish);
+    });
+    expect(latestHandle.current!.status).toEqual({ kind: "uploading" });
+    expect(latestHandle.current!.transportState.kind).toBe("finalizing");
+    expect(latestHandle.current!.canSaveRecording).toBe(false);
+    await act(async () => {
+      await latestHandle.current!.saveDictationRecording();
+    });
+    expect(savedFiles.saved).toEqual([]);
+
+    // Going offline while stopped & waiting -> canSaveRecording becomes true.
+    act(() => daemon.setConnected(false));
+    expect(latestHandle.current!.status).toEqual({ kind: "uploading" });
+    expect(latestHandle.current!.transportState).toEqual({ kind: "waiting_for_connection" });
+    expect(latestHandle.current!.canSaveRecording).toBe(true);
+
+    // Saving exports a multi-part WAV without mutating or clearing the recording.
+    await act(async () => {
+      await latestHandle.current!.saveDictationRecording();
+    });
+    expect(savedFiles.saved).toHaveLength(1);
+    expect(savedFiles.saved[0].mimeType).toBe("audio/wav");
+    expect(savedFiles.saved[0].fileName).toMatch(/^dictation-\d{4}-\d{2}-\d{2}-\d{6}\.wav$/);
+    const { parts } = savedFiles.saved[0];
+    expect(parts).toHaveLength(3);
+    expect(parts[0].byteLength).toBe(44);
+    const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+    const wav = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) {
+      wav.set(part, offset);
+      offset += part.byteLength;
+    }
+    const parsed = parsePcm16Wav(wav.buffer as ArrayBuffer);
+    expect(parsed?.sampleRate).toBe(16000);
+    expect(Array.from(parsed?.samples ?? [])).toEqual([10, -20, 30, 40, -50]);
+    expect(latestHandle.current!.hasBufferedAudio).toBe(true);
+    expect(latestHandle.current!.status).toEqual({ kind: "uploading" });
+
+    // Reconnecting returns to finalizing (canSaveRecording flips back to false) and lands empty("no-transcript").
+    holdFinish.resolve?.({ dictationId: "stale", text: "ignored" });
+    await act(async () => {
+      daemon.setConnected(true);
+      await daemon.waitFor(hasSecondFinish);
+    });
+    expect(latestHandle.current!.status).toEqual({ kind: "empty" });
+    expect(latestHandle.current!.canSaveRecording).toBe(true);
+
+    // Save again from empty("no-transcript"), then Retry succeeds with the preserved audio.
+    await act(async () => {
+      await latestHandle.current!.saveDictationRecording();
+    });
+    expect(savedFiles.saved).toHaveLength(2);
+    const transcriptPromise = transcripts.next();
+    await act(async () => {
+      await latestHandle.current!.retryFailedDictation();
+      await transcriptPromise;
+    });
+    expect(await transcriptPromise).toBe("recovered after save");
+    expect(latestHandle.current!.status).toEqual({ kind: "idle" });
+    expect(latestHandle.current!.canSaveRecording).toBe(false);
+  });
+
+  it("enables canSaveRecording on interruption with buffered audio and disables it without audio", async () => {
+    const audioSource = createFakeDictationAudioSource();
+    const daemon = createFakeDictationDaemon();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <DictationProbe
+          targetKey="interrupted-save"
+          client={daemon.client}
+          muteAudioWhileDictating={false}
+          createAudioSource={audioSource.factory}
+        />
+      </I18nextProvider>,
+    );
+
+    // Interruption without audio closes cleanly; cannot save.
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+    });
+    act(() => audioSource.triggerInterruption());
+    expect(latestHandle.current!.status).toEqual({ kind: "idle" });
+    expect(latestHandle.current!.canSaveRecording).toBe(false);
+
+    // Interruption with buffered audio keeps the recording and enables save + retry.
+    await act(async () => {
+      await latestHandle.current!.startDictation();
+      audioSource.emitPcm(new Uint8Array(new Int16Array([1, 2, 3]).buffer));
+    });
+    act(() => audioSource.triggerInterruption());
+    expect(latestHandle.current!.status).toEqual({ kind: "failed" });
+    expect(latestHandle.current!.hasBufferedAudio).toBe(true);
+    expect(latestHandle.current!.canSaveRecording).toBe(true);
   });
 });
 

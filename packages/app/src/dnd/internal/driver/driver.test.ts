@@ -638,9 +638,13 @@ describe("Native pan worklet pipeline", () => {
     return { value };
   }
 
-  function setupPanPipeline(options?: { initialAxis?: DragAxis; hasSimultaneous?: boolean }) {
+  function setupPanPipeline(options?: {
+    initialAxis?: DragAxis;
+    hasSimultaneous?: boolean;
+    overlay?: OverlayPair | null;
+  }) {
     const timers = fakeClockTimers();
-    let currentOverlay: OverlayPair | null = null;
+    const groupOverlay = options?.overlay ?? { x: cell(0), y: cell(0) };
     const state: NativePanWorkletState = {
       inGesture: cell(false),
       primaryTouchId: cell(-1),
@@ -658,22 +662,20 @@ describe("Native pan worklet pipeline", () => {
     let scrollLocked = false;
     const host = createNativePanHost({
       state,
-      getOverlay: () => currentOverlay,
+      getOverlay: () => groupOverlay,
       triggerHaptic: () => {},
       setContentDragActive: (active) => void (scrollLocked = active),
       setTimer: timers.setTimer,
       clearTimer: timers.clearTimer,
     });
-    const group = createNativeDragGroupController(host, {
-      onOverlayChange: (next) => void (currentOverlay = next),
-    });
+    const group = createNativeDragGroupController(host);
     const hasSimultaneous = options?.hasSimultaneous ?? true;
 
     return {
       timers,
       state,
       group,
-      currentOverlay: () => currentOverlay,
+      groupOverlay,
       isScrollLocked: () => scrollLocked,
       touchesDown: (id: number, x: number, y: number, numberOfTouches = 1) => {
         const started = stepNativePanTouchesDown(state, {
@@ -700,7 +702,7 @@ describe("Native pan worklet pipeline", () => {
         }),
       touchesCancelled: () => stepNativePanTouchesCancelled(state),
       update: () => {
-        const updated = stepNativePanUpdate(state, currentOverlay);
+        const updated = stepNativePanUpdate(state, groupOverlay);
         if (updated) group.move(updated.sid, updated.x, updated.y);
       },
       end: (ok: boolean) => {
@@ -715,8 +717,8 @@ describe("Native pan worklet pipeline", () => {
   }
 
   it("tracks the primary finger through active Android multi-touch movement and release", () => {
-    const env = setupPanPipeline({ hasSimultaneous: true });
     const groupOverlay = { x: cell(0), y: cell(0) };
+    const env = setupPanPipeline({ hasSimultaneous: true, overlay: groupOverlay });
     const drops: Array<{ id: string; x: number; y: number }> = [];
     const session = createDragSession();
     session.registerTarget({
@@ -778,8 +780,12 @@ describe("Native pan worklet pipeline", () => {
   });
 
   it("yields to horizontal close-swipe after arming, aligns armed source axis, and isolates separate provider overlays", () => {
-    const env = setupPanPipeline({ initialAxis: "vertical", hasSimultaneous: true });
     const groupOverlay = { x: cell(0), y: cell(0) };
+    const env = setupPanPipeline({
+      initialAxis: "vertical",
+      hasSimultaneous: true,
+      overlay: groupOverlay,
+    });
     const session1 = createDragSession();
     const provider2Overlay: Array<[number, number]> = [];
     const session2 = createDragSession({
@@ -835,11 +841,11 @@ describe("Native pan worklet pipeline", () => {
     env.finalize();
     expect([session2.getStatus(), env.isScrollLocked()]).toEqual(["idle", false]);
 
-    // Unmounting verticalRow promotes horizontalRow's overlay via the single registry,
-    // and unmounting the last row clears the selected overlay to null.
+    // Unmounting rows removes both registrations so neither token can claim a subsequent touch.
     env.group.unregisterRow(verticalRow);
-    expect(env.currentOverlay()).toBe(otherOverlay);
+    expect(env.group.onRowTouch(verticalRow, "start", false, 50, 100)).toBe(false);
     env.group.unregisterRow(horizontalRow);
-    expect(env.currentOverlay()).toBeNull();
+    expect(env.group.onRowTouch(horizontalRow, "start", false, 40, 80)).toBe(false);
+    expect(env.group.isIdle()).toBe(true);
   });
 });

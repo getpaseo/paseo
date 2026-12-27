@@ -64,3 +64,17 @@ export function resolveSubagentsPill(
 export function isPlainComposerPillItem(item: PluginComposerPillItemContribution): boolean {
   return item.replaces === undefined;
 }
+
+/** Whether the pill row mounts any item on `serverId`: a plain one, or the pick for the subagents slot. */
+export function mountsComposerPillItem(
+  plugins: readonly InstalledPlugin[],
+  serverId: string,
+  choice: SubagentsPillChoice,
+): boolean {
+  return (
+    plugins.some(
+      (plugin) =>
+        plugin.serverId === serverId && plugin.composerPillItems.some(isPlainComposerPillItem),
+    ) || resolveSubagentsPill(plugins, serverId, choice) !== null
+  );
+}

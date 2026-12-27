@@ -35,6 +35,7 @@ export {
   createKeybindingRegistry,
   displayKeysFor,
   DuplicateKeybindingError,
+  visibleBindingsFor,
 } from "./internal/keybinding-registry";
 export type {
   CaptureCheck,
