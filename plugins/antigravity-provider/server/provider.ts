@@ -1,17 +1,14 @@
 import { parseTurnError } from "./turn-error.js";
-import { stat } from "node:fs/promises";
-import { execCommand } from "@getpaseo/plugin/server";
 import {
   runAcpProvider,
   type AcpModeMetadata,
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
-import type {
-  ProviderInstallationLaunch,
-  ProviderLaunch,
-  ProviderRegistration,
-} from "@getpaseo/plugin/server/provider";
+import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import { isAtLeast, readAgyVersion } from "./agy-cli.js";
+import { createAntigravityInstallation } from "./installation.js";
+import { antigravityInstance } from "./settings.js";
 import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
 import { createAntigravitySubagentObserver } from "./subagents.js";
 
@@ -23,7 +20,7 @@ const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
 
-// agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
+// agy advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
   "goal",
   "compact",
@@ -34,6 +31,7 @@ const builtInCommands = new Set([
   "teamwork",
   "learn",
   "boost",
+  "usage",
 ]);
 
 // ACP modes carry no permission tier, and constrained agents cannot launch an unclassified mode.
@@ -104,90 +102,7 @@ const antigravity: AcpTransformer = {
   },
 };
 
-const MIN_AGY_VERSION = [1, 5, 1] as const;
-const MIN_AGY_VERSION_LABEL = "1.5.1";
-const VERSION_CACHE_LIMIT = 32;
-
-const agyVersionCache = new Map<string, string>();
-const agyVersionInFlight = new Map<string, Promise<string | undefined>>();
-
-function parseSemverTriplet(version: string): readonly [number, number, number] | null {
-  const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-function isVersionAtLeast(
-  actual: readonly [number, number, number],
-  minimum: readonly [number, number, number],
-): boolean {
-  for (let index = 0; index < 3; index += 1) {
-    if (actual[index]! !== minimum[index]!) return actual[index]! > minimum[index]!;
-  }
-  return true;
-}
-
-async function statSignature(filePath: string): Promise<string | null> {
-  try {
-    const info = await stat(filePath);
-    return `${info.mtimeMs}:${info.size}`;
-  } catch {
-    return null;
-  }
-}
-
-async function agyVersionCacheKey(
-  launch: Pick<ProviderLaunch, "command" | "args">,
-  prefix: readonly string[],
-): Promise<string | null> {
-  const binarySignature = await statSignature(launch.command);
-  if (!binarySignature) return null;
-  // Wrappers or test harnesses may invoke `[node, script.cjs, "acp"]`; include the script stat
-  // when the first prefix arg points to an existing file so edits invalidate the cache.
-  const scriptSignature = prefix[0] ? await statSignature(prefix[0]) : null;
-  return JSON.stringify([launch.command, binarySignature, prefix, scriptSignature]);
-}
-
-/** The release `agy --version` reports, or its first line when it names no release. */
-async function readAgyVersion(
-  launch: Pick<ProviderInstallationLaunch, "command" | "args" | "env">,
-  signal?: AbortSignal,
-): Promise<string | undefined> {
-  // The launch ends with the `acp` subcommand and its flags; the version comes from the CLI itself.
-  const acp = launch.args.indexOf("acp");
-  const prefix = acp === -1 ? launch.args : launch.args.slice(0, acp);
-  const cacheKey = await agyVersionCacheKey(launch, prefix);
-  if (cacheKey !== null) {
-    const cached = agyVersionCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-    const existing = agyVersionInFlight.get(cacheKey);
-    if (existing) return existing;
-  }
-  const run = execCommand(launch.command, [...prefix, "--version"], {
-    env: launch.env,
-    timeout: 5000,
-    maxBuffer: 8192,
-    signal,
-  }).then(({ stdout }) => {
-    const firstLine = stdout.trim().split("\n")[0]?.trim();
-    const version = /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0] ?? (firstLine || undefined);
-    // An empty answer is a failed probe, not a property of the binary, so the next check asks again.
-    if (cacheKey !== null && version !== undefined) {
-      if (agyVersionCache.size >= VERSION_CACHE_LIMIT) agyVersionCache.clear();
-      agyVersionCache.set(cacheKey, version);
-    }
-    return version;
-  });
-  if (cacheKey !== null) {
-    agyVersionInFlight.set(cacheKey, run);
-    try {
-      return await run;
-    } finally {
-      if (agyVersionInFlight.get(cacheKey) === run) agyVersionInFlight.delete(cacheKey);
-    }
-  }
-  return run;
-}
+const MIN_AGY_VERSION = "1.5.1";
 
 // agy 1.5.14 reads its sign-in from a token file when any of these is set, and from the OS keyring
 // otherwise. https://github.com/google-antigravity/antigravity-cli/issues/1336
@@ -221,13 +136,15 @@ export function antigravityLoadReplayEndsAtResponse(
   return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
 }
 
+const agyCommand = ["agy", "acp"] as const;
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
     label: "Antigravity",
     description: "Antigravity CLI on your host",
     icon: "icon.svg",
-    command: ["agy", "acp"],
+    command: agyCommand,
     acpOptions: {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
@@ -265,21 +182,15 @@ export function createAntigravityProvider(): ProviderRegistration {
   });
   return {
     ...provider,
+    command: agyCommand,
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity#troubleshooting",
-    // agy documents no update command and no release source, so there is nothing to check or run.
-    installation: {
-      installUrl: "https://antigravity.google/docs/getting-started?tab=cli",
-      async inspect({ launch, signal }) {
-        if (!launch?.resolved) return { status: "not_installed" };
-        const version = await readAgyVersion(launch, signal);
-        return version ? { status: "installed", version } : { status: "installed" };
-      },
-    },
+    instance: antigravityInstance,
+    installation: createAntigravityInstallation(),
     async status({ launch }) {
       if (!launch) {
         return {
           available: false,
-          diagnostic: `Install Antigravity ${MIN_AGY_VERSION_LABEL} or later.`,
+          diagnostic: `Install Antigravity ${MIN_AGY_VERSION} or later.`,
         };
       }
       // A sign-in problem can stop ACP from starting, so the report says which sign-in either way.
@@ -290,20 +201,19 @@ export function createAntigravityProvider(): ProviderRegistration {
       } catch {
         return {
           available: false,
-          diagnostic: `Antigravity CLI did not report its version. Install Antigravity ${MIN_AGY_VERSION_LABEL} or later.\n${signIn}`,
+          diagnostic: `Antigravity CLI did not report its version. Install Antigravity ${MIN_AGY_VERSION} or later.\n${signIn}`,
         };
       }
       if (!version) {
         return {
           available: false,
-          diagnostic: `Antigravity CLI did not report its version. Install Antigravity ${MIN_AGY_VERSION_LABEL} or later.\n${signIn}`,
+          diagnostic: `Antigravity CLI did not report its version. Install Antigravity ${MIN_AGY_VERSION} or later.\n${signIn}`,
         };
       }
-      const parsed = parseSemverTriplet(version);
-      if (parsed && !isVersionAtLeast(parsed, MIN_AGY_VERSION)) {
+      if (isAtLeast(version, MIN_AGY_VERSION) === false) {
         return {
           available: false,
-          diagnostic: `Antigravity CLI ${version} is older than ${MIN_AGY_VERSION_LABEL}. Update Antigravity CLI to ${MIN_AGY_VERSION_LABEL} or later (earlier versions restrict model access for ACP clients).\n${signIn}`,
+          diagnostic: `Antigravity CLI ${version} is older than ${MIN_AGY_VERSION}. Update Antigravity CLI to ${MIN_AGY_VERSION} or later (earlier versions restrict model access for ACP clients).\n${signIn}`,
         };
       }
       return { available: true, diagnostic: signIn };

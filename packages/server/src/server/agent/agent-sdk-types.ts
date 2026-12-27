@@ -946,6 +946,8 @@ export interface ProviderUsageEnvironment {
   id: string;
   /** The provider's own folder, when it has one. */
   managedDirPath?: string;
+  /** The instance settings its provider accepted, without secrets. Only an owning source gets them. */
+  settings?: Record<string, JsonValue>;
   /** Base provider ID (the provider a custom provider extends, or its own ID). */
   provider: string;
   /** Provider display label, used to name logins discovered through it. */

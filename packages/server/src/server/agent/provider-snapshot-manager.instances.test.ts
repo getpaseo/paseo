@@ -132,6 +132,37 @@ describe("provider snapshot manager instances", () => {
     expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
   });
 
+  test("usage discovery gets the base provider's and each instance's settings without secrets", async () => {
+    manager.replacePluginProviders([
+      plugin(
+        "inst",
+        hooks({
+          instanceSettings: {
+            schema: z.object({ autoRefresh: z.boolean().default(false) }),
+            fields: [
+              { type: "toggle", key: "autoRefresh", label: "Auto-refresh", default: false },
+              { type: "secret", key: "apiKey", label: "API key" },
+            ],
+          },
+        }),
+      ),
+    ]);
+    const settings = async () =>
+      Object.fromEntries((await environments()).map((entry) => [entry.id, entry.settings]));
+    expect(await settings()).toEqual({ inst: { autoRefresh: false } });
+
+    manager.applyMutableProviderConfig({
+      inst: { instanceSettings: { autoRefresh: true, apiKey: "sk-in-config", stray: "x" } },
+      work: { extends: "inst", label: "Work", instanceSettings: { autoRefresh: false } },
+    });
+    await manager.setInstanceSecrets("inst", { apiKey: "sk-stored" });
+
+    expect(await settings()).toEqual({
+      inst: { autoRefresh: true },
+      work: { autoRefresh: false },
+    });
+  });
+
   const refusedWithoutKey = {
     status: "error",
     message: "Work is missing its API key. Add it in the provider's settings.",

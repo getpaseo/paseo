@@ -10,6 +10,7 @@ import {
 } from "@getpaseo/protocol/provider-config";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
+import { askHostUsageAgain } from "@/data/host-usage";
 import { askProviderInstallationAgain } from "@/data/provider-installation";
 import {
   providersSnapshotQueryKey,
@@ -204,7 +205,11 @@ export function createProviderSettingsWriter({
     }
   };
   return {
-    saveValues: (updates) => writeValues(updates),
+    async saveValues(updates) {
+      await writeValues(updates);
+      // A setting can change which accounts the host reads usage for and how it refreshes them.
+      await askHostUsageAgain(queryClient, serverId);
+    },
     saveSecrets(updates) {
       // Read before the write, because the host's push can arrive ahead of its answer.
       const shouldInvalidate = updates.some(({ key, value }) => value === null || isStored(key));

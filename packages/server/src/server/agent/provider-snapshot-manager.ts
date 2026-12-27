@@ -739,7 +739,13 @@ export class ProviderSnapshotManager {
   private async resolveUsageConfiguration(provider: AgentProvider, definition: ProviderDefinition) {
     const client = this.ensureClient(provider, definition);
     const runtimeSettings = await definition.launchRuntimeSettings();
-    return { client, runtimeSettings, resolveLaunch: () => client.resolveUsageLaunch?.() };
+    const settings = await definition.instancePort?.validatedSettings();
+    return {
+      client,
+      runtimeSettings,
+      settings,
+      resolveLaunch: () => client.resolveUsageLaunch?.(),
+    };
   }
 
   private async describeUsageEnvironment(
@@ -748,7 +754,7 @@ export class ProviderSnapshotManager {
     usage: Awaited<ReturnType<ProviderSnapshotManager["resolveUsageConfiguration"]>>,
   ): Promise<ProviderUsageEnvironment | null> {
     const baseProvider = definition.derivedFromProviderId ?? provider;
-    const { client, runtimeSettings } = usage;
+    const { client, runtimeSettings, settings } = usage;
     let resolvedLaunch: Awaited<ReturnType<typeof usage.resolveLaunch>>;
     try {
       resolvedLaunch = await usage.resolveLaunch();
@@ -771,6 +777,7 @@ export class ProviderSnapshotManager {
     return {
       id: provider,
       ...(managedDirPath ? { managedDirPath } : {}),
+      ...(settings ? { settings } : {}),
       provider: baseProvider,
       label: definition.label,
       env,

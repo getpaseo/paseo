@@ -386,7 +386,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
         send({ method: "session/update", params: { sessionId: "native", update: {
           sessionUpdate: "available_commands_update",
           availableCommands: ["goal", "compact", "schedule", "browser", "plan", "grill-me",
-            "teamwork", "learn", "boost", "agy-customizations", "antigravity-guide", "diagnose"]
+            "teamwork", "learn", "boost", "usage", "agy-customizations", "antigravity-guide", "diagnose"]
             .map(name => ({ name, description: name })),
         } } });
       }
@@ -427,6 +427,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
           "teamwork",
           "learn",
           "boost",
+          "usage",
         ].map((name) => ({ name, description: name, kind: "command" })),
         ...["agy-customizations", "antigravity-guide", "diagnose"].map((name) => ({
           name,
@@ -927,6 +928,24 @@ it("offers each model its own thinking options and opens Orchestrator with its d
   }
 });
 
+it("offers automatic usage refresh as a setting that starts off", () => {
+  const { instance } = createAntigravityProvider();
+  const settings = instance!.instanceSettings!;
+  expect(settings.fields).toEqual([
+    {
+      type: "toggle",
+      key: "autoRefreshUsage",
+      label: "Refresh usage automatically",
+      description:
+        "Runs agy usage every 15 minutes. When off, usage updates only when you click Refresh.",
+      default: false,
+    },
+  ]);
+  expect(settings.schema.parse({})).toEqual({ autoRefreshUsage: false });
+  expect(settings.schema.parse({ autoRefreshUsage: true })).toEqual({ autoRefreshUsage: true });
+  expect(settings.schema.safeParse({ autoRefreshUsage: "yes" }).success).toBe(false);
+});
+
 describe("installation", () => {
   const signal = new AbortController().signal;
 
@@ -939,7 +958,6 @@ describe("installation", () => {
     `);
     const installation = createAntigravityProvider().installation!;
     expect(installation.installUrl).toBe("https://antigravity.google/docs/getting-started?tab=cli");
-    expect(installation.update).toBeUndefined();
     await expect(
       installation.inspect!({ launch: { ...launch, resolved: true }, signal }),
     ).resolves.toEqual({

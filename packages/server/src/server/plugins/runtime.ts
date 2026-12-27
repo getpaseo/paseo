@@ -114,6 +114,7 @@ import {
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { USAGE_FETCH_DEADLINE_MS } from "./usage-sources/index.js";
 import {
   PluginNotificationDispatcher,
   type PluginNotificationDelivery,
@@ -122,6 +123,8 @@ import {
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
+// The registry reports a slow fetch at its own deadline; the request only has to outlast it.
+const USAGE_FETCH_TIMEOUT_MS = USAGE_FETCH_DEADLINE_MS + 5_000;
 const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
 
 /** Thrown when a caller lacks the permission required by a plugin RPC or subscription contract. */
@@ -516,6 +519,7 @@ function isWorktreeManagerRequest(message: PluginProcessRequest): boolean {
 function requestTimeoutMs(message: PluginProcessRequest): number | null {
   if (message.type === "tool.call") return TOOL_CALL_TIMEOUT_MS;
   if (isWorktreeManagerRequest(message)) return WORKTREE_MANAGER_TIMEOUT_MS;
+  if (message.type === "usage.fetch") return USAGE_FETCH_TIMEOUT_MS;
   // An updater runs as long as it needs; daemon shutdown aborts it.
   if (message.type === "provider.installation.update") return null;
   return REQUEST_TIMEOUT_MS;

@@ -35,6 +35,20 @@ const FIELDS: ProviderConfigField[] = [
   { type: "toggle", key: "share", label: "Share skills", default: false },
 ];
 
+const OPT_IN_SETTINGS: ProviderInstanceSettingsSnapshot = {
+  fields: [
+    {
+      type: "toggle",
+      key: "autoRefreshUsage",
+      label: "Refresh usage automatically",
+      description: "Runs agy usage every 15 minutes.",
+      default: false,
+    },
+  ],
+  values: {},
+  secretStatus: {},
+};
+
 function settingsFor(
   change: Partial<ProviderInstanceSettingsSnapshot>,
 ): ProviderInstanceSettingsSnapshot {
@@ -444,6 +458,24 @@ describe("config-backed settings", () => {
     await button("Copy Folder").click();
     await expect.poll(() => host.copied).toEqual(["Folder"]);
     expect(await getStringAsync()).toBe("/managed");
+  });
+
+  it("shows a toggle off by its default, with what it does, until the user saves it on", async () => {
+    const recording = recordingWriter();
+    renderInHost(
+      <ProviderSettingsForm
+        settings={OPT_IN_SETTINGS}
+        values={OPT_IN_SETTINGS.values}
+        writer={recording.writer}
+      />,
+    );
+
+    const toggle = page.getByRole("switch", { name: "Refresh usage automatically" });
+    await expect.element(page.getByText("Runs agy usage every 15 minutes.")).toBeVisible();
+    await expect.element(toggle).not.toBeChecked();
+    await toggle.click();
+    await saveButton().click();
+    await expect.poll(() => recording.saved).toEqual([[{ key: "autoRefreshUsage", value: true }]]);
   });
 
   it("reflects select, toggle and text saves without a provider refresh", async () => {

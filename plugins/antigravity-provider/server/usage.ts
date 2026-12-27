@@ -10,12 +10,16 @@ import {
   windowFromUsedPct,
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
+import { agyArgs, isAtLeast, readAgyVersion } from "./agy-cli.js";
+import { antigravitySettings } from "./settings.js";
 
 const input = z.object({ launch: z.string() }).strict();
 const response = z.object({
   status: z.string(),
   error: z.string().optional(),
   response: z.string().optional(),
+  conversation_id: z.string().optional(),
+  num_turns: z.number().optional(),
   command: z
     .object({
       name: z.literal("usage"),
@@ -23,6 +27,7 @@ const response = z.object({
         groups: z.array(
           z.object({
             name: z.string(),
+            description: z.string().optional(),
             buckets: z.array(
               z.object({
                 id: z.string().min(1),
@@ -40,17 +45,56 @@ const response = z.object({
     .optional(),
 });
 
+type Response = z.infer<typeof response>;
+
+const AUTOMATIC_REFRESH_INTERVAL_MS = 15 * 60_000;
+const USAGE_COMMAND = ["usage", "--output-format", "json"];
+// COMPAT(antigravityUsageSubcommand): added in v0.23.0, remove once agy >=1.5.22 is required.
+const SLASH_USAGE_COMMAND = ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"];
+const MIN_USAGE_COMMAND_VERSION = "1.5.22";
+const MIN_SLASH_USAGE_VERSION = "1.5.1";
+
 const USAGE_FETCH_FAILED_MESSAGE =
   "Antigravity usage command failed or timed out. Check that agy is signed in.";
+const MODEL_TURN_MESSAGE = `This agy sent /usage to a model instead of reporting quota. Update Antigravity CLI to ${MIN_USAGE_COMMAND_VERSION} or later.`;
 
-function readFailedResponse(error: unknown): z.infer<typeof response> {
+const envelope = z.looseObject({ status: z.string() });
+
+function parseEnvelope(text: string) {
+  try {
+    return envelope.safeParse(JSON.parse(text)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Finds agy's answer in its output, which can hold log lines before and after it. */
+function readResponse(stdout: string): Response {
+  const whole = parseEnvelope(stdout);
+  const candidates = whole
+    ? [whole]
+    : stdout.split("\n").flatMap((line) => parseEnvelope(line) ?? []);
+  const answer = candidates.find((candidate) => "command" in candidate) ?? candidates.at(-1);
+  if (!answer) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+  return response.parse(answer);
+}
+
+class UsageCommandMissingError extends Error {}
+
+function rejectsUsageCommand(error: unknown): boolean {
+  const failure = z.object({ stderr: z.string() }).safeParse(error);
+  return failure.success && /unexpected argument ["'`]?usage\b/i.test(failure.data.stderr);
+}
+
+// agy can print a structured error before exiting non-zero.
+function readFailedResponse(error: unknown): Response {
   const failure = z
     .object({ code: z.number(), killed: z.literal(false), stdout: z.string() })
     .safeParse(error);
   if (!failure.success) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
   let data;
   try {
-    data = response.parse(JSON.parse(failure.data.stdout));
+    data = readResponse(failure.data.stdout);
   } catch {
     throw new Error(USAGE_FETCH_FAILED_MESSAGE);
   }
@@ -58,7 +102,29 @@ function readFailedResponse(error: unknown): z.infer<typeof response> {
   return data;
 }
 
-function handleUsageError(data: z.infer<typeof response>) {
+function ranModelTurn(data: Response): boolean {
+  return (data.num_turns ?? 0) > 0 || Boolean(data.conversation_id);
+}
+
+/** What agy says about groups without quota, such as an administrator hiding it. */
+function describeEmptyGroups(groups: readonly { description?: string; buckets: unknown[] }[]) {
+  const descriptions = groups
+    .filter((group) => group.buckets.length === 0)
+    .flatMap((group) => group.description?.trim() || []);
+  return [...new Set(descriptions)].join(" ");
+}
+
+// Each agent's launch names the agent. The account is the same without it, so agents share one read.
+const agentVariables = new Set(["PASEO_AGENT_ID", "PASEO_AGENT_CWD", "PASEO_WORKSPACE_ID"]);
+
+function accountLaunch(launch: ProviderLaunch): ProviderLaunch {
+  const env = Object.entries(launch.env)
+    .filter(([name]) => !agentVariables.has(name))
+    .sort(([left], [right]) => (left < right ? -1 : 1));
+  return { command: launch.command, args: launch.args, env: Object.fromEntries(env) };
+}
+
+function handleUsageError(data: Response) {
   const message = data.error || data.response || `agy usage returned ${data.status}`;
   if (isApiKeySignIn(message)) {
     return unavailable({
@@ -136,6 +202,8 @@ export class Usage {
   constructor(private readonly options: { commandTimeoutMs?: number } = {}) {}
 
   private readonly launches = new Map<string, ProviderLaunch>();
+  /** The version of each launch that spent a model turn on `/usage`, so it is not asked again. */
+  private readonly modelTurnVersions = new Map<string, string | undefined>();
 
   registration(): UsageSourceRegistration {
     return {
@@ -145,40 +213,34 @@ export class Usage {
       input,
       provider: "antigravity",
       locatorEnvKeys: ["ANTIGRAVITY_HOME"],
-      // Each `agy -p /usage` refreshes the quota on Google's backend, and Google publishes no safe
-      // polling interval. Google's CLI maintainers ask callers to run it only when the user asks.
+      // Each read refreshes the quota on Google's backend, and Google publishes no safe polling
+      // interval. Accounts opt in to automatic refresh with the provider's `autoRefreshUsage`.
       refresh: "manual",
+      cacheTtlMs: AUTOMATIC_REFRESH_INTERVAL_MS,
       discover: async (scope) => {
         if (scope.kind === "session" && scope.provider !== "antigravity") return [];
         if (!scope.launch) return [];
-        const launch = scope.launch;
+        const launch = accountLaunch(scope.launch);
         const key = accountKey(launch.env);
         const locator = hashAccountKey(JSON.stringify(launch));
         this.launches.set(locator, launch);
-        return [{ key, input: { launch: locator } }];
+        const settings = scope.kind === "session" ? scope.instance?.settings : undefined;
+        const isAutomatic = antigravitySettings.parse(settings ?? {}).autoRefreshUsage;
+        return [
+          {
+            key,
+            input: { launch: locator },
+            ...(isAutomatic ? { refresh: "automatic" as const } : {}),
+          },
+        ];
       },
       fetch: async (value) => {
         const { launch: locator } = input.parse(value);
         const launch = this.launches.get(locator);
         if (!launch) throw new Error("Antigravity launch no longer exists");
-        const acpIndex = launch.args.indexOf("acp");
-        if (acpIndex < 0) throw new Error("Antigravity launch does not contain the acp subcommand");
-        let result;
-        try {
-          result = await execCommand(
-            launch.command,
-            [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
-            {
-              env: launch.env,
-              timeout: this.options.commandTimeoutMs ?? 18_000,
-              maxBuffer: 1024 * 1024,
-            },
-          );
-        } catch (error) {
-          // agy can print a structured error before exiting non-zero.
-          return handleUsageError(readFailedResponse(error));
-        }
-        const data = response.parse(JSON.parse(result.stdout));
+        if (!launch.args.includes("acp"))
+          throw new Error("Antigravity launch does not contain the acp subcommand");
+        const data = await this.read(locator, launch);
         if (data.status !== "SUCCESS") return handleUsageError(data);
         if (!data.command) throw new Error("agy did not return usage data");
         const groups = data.command.data.groups;
@@ -221,9 +283,56 @@ export class Usage {
           });
         });
         if (windows.length === 0)
-          return unavailable({ kind: "no_quota", detail: "No usage quota reported by agy" });
+          return unavailable({
+            kind: "no_quota",
+            detail: describeEmptyGroups(groups) || "No usage quota reported by agy",
+          });
         return { status: "available", windows };
       },
     };
+  }
+
+  private async read(locator: string, launch: ProviderLaunch): Promise<Response> {
+    const deadline = Date.now() + (this.options.commandTimeoutMs ?? 30_000);
+    const env = { AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...launch.env };
+    const run = async (args: readonly string[]): Promise<Response> => {
+      const timeout = deadline - Date.now();
+      if (timeout <= 0) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+      let result;
+      try {
+        result = await execCommand(launch.command, agyArgs(launch, args), {
+          env,
+          timeout,
+          maxBuffer: 1024 * 1024,
+        });
+      } catch (error) {
+        if (rejectsUsageCommand(error)) throw new UsageCommandMissingError();
+        return readFailedResponse(error);
+      }
+      return readResponse(result.stdout);
+    };
+
+    const version = await readAgyVersion({ ...launch, env }).catch(() => undefined);
+    // Without a version, `agy usage` is safe to try: a CLI that lacks it refuses the argument.
+    if (isAtLeast(version ?? "", MIN_USAGE_COMMAND_VERSION) !== false) {
+      try {
+        return await run(USAGE_COMMAND);
+      } catch (error) {
+        if (!(error instanceof UsageCommandMissingError)) throw error;
+      }
+    }
+    // An older CLI takes /usage as a prompt, which spends quota.
+    if (isAtLeast(version ?? "", MIN_SLASH_USAGE_VERSION) === false) {
+      throw new Error(`Update Antigravity CLI to ${MIN_SLASH_USAGE_VERSION} or later.`);
+    }
+    if (this.modelTurnVersions.has(locator) && this.modelTurnVersions.get(locator) === version) {
+      throw new Error(MODEL_TURN_MESSAGE);
+    }
+    const data = await run(SLASH_USAGE_COMMAND);
+    if (ranModelTurn(data)) {
+      this.modelTurnVersions.set(locator, version);
+      throw new Error(MODEL_TURN_MESSAGE);
+    }
+    return data;
   }
 }

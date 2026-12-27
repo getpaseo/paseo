@@ -42,9 +42,13 @@ Antigravity 的[条款](https://antigravity.google/terms/)和[常见问题](http
 
 ## 用量 {#usage}
 
-Paseo 在 **Usage** 中显示你的 Antigravity 套餐配额。为了读取配额，Paseo 会运行 `agy -p "/usage" --output-format json`。该命令不会启动模型轮次，也不消耗模型配额，但每次运行都会在 Google 后端刷新你的配额。
+Paseo 在 **Usage** 中显示你的 Antigravity 套餐配额。为了读取配额，Paseo 会运行 `agy usage --output-format json`，这需要 `agy` 1.5.22 或更高版本。对于更早的 `agy`，Paseo 会运行 `agy -p "/usage" --output-format json`。这两个命令都不会启动模型轮次，也不消耗模型配额，但每次运行都会在 Google 后端刷新你的配额。
 
-Paseo 只在你选择 Antigravity 卡片上的 **Refresh** 或 **Refresh all** 时运行该命令。daemon 启动、打开 Usage 或任何定时计划都不会运行该命令。在 daemon 启动后你第一次刷新之前，卡片会显示尚未检查用量。刷新之后，卡片会保留该结果，直到你再次刷新。
+默认情况下，Paseo 只在你选择 Antigravity 卡片上的 **Refresh** 或 **Refresh all** 时运行该命令。在 daemon 启动后你第一次刷新之前，卡片会显示尚未检查用量。刷新之后，卡片会保留该结果，直到你再次刷新。
+
+如果你希望无需选择 **Refresh** 也能让卡片保持最新，请打开 **设置 → Providers → Antigravity**，启用 **Refresh usage automatically** 并保存。之后，当有 Paseo 客户端显示用量时，Paseo 每 15 分钟运行一次该命令。Google 没有公布安全的轮询间隔，所以此设置默认关闭。你添加的每个 Antigravity Provider 都有自己的设置。如果两个 Provider 使用同一份登录，只要其中一个启用了该设置，Paseo 就会自动刷新。
+
+如果你的账号由组织管理，`agy` 可能不报告配额。此时卡片会显示 `agy` 给出的消息，例如 “Contact your administrator for usage details.”
 
 API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity 卡片会显示一条说明，而不是配额。
 
@@ -57,9 +61,34 @@ API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity �
 
 升级 Paseo 后，较早的 Hub 触发器可能会提示其 Antigravity 模型不可用。请在 Hub 中打开该触发器，并重新选择模型和思考级别。
 
+## 更新 {#updates}
+
+**设置 → Providers → Antigravity** 会显示已安装的 `agy` 版本，以及是否有更新的版本。选择更新操作即可在 daemon 主机上运行 `agy update`。如果你通过自定义命令运行 Antigravity，请自行更新 `agy`。
+
 ## 故障排查 {#troubleshooting}
 
 在 Paseo 中打开 **设置 → Providers → Antigravity**，然后在 ⋮ 菜单中选择 **诊断报告**。报告会显示 Paseo 运行的命令、daemon 找到 `agy` 的位置、`agy` 的版本、模型数量，以及 `agy` 是否在 SSH 会话中运行。
+
+### `agy` 在 Linux 或 SSH 主机上无法读取登录状态 {#agy-cannot-read-its-sign-in-on-a-linux-or-ssh-host}
+
+`agy` 把登录状态保存在操作系统的密钥环中。在没有桌面环境的 Linux 主机上，密钥环可能被锁定或不存在，因此 `agy` 无法读取登录状态。设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 可以让 `agy` 改用文件：
+
+1. 在 daemon 主机上运行 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` 并登录。
+2. 在 `~/.paseo/config.json` 中为该 Provider 设置同一个变量：
+
+   ```json
+   {
+     "agents": {
+       "providers": {
+         "antigravity": {
+           "env": { "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1" }
+         }
+       }
+     }
+   }
+   ```
+
+3. 运行 `paseo reload`。
 
 ### 缺少新模型 {#new-models-are-missing}
 

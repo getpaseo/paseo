@@ -1,7 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { Usage } from "./usage.js";
 
 const directories: string[] = [];
@@ -16,7 +17,8 @@ it("discovers the resolved account and maps the CLI's quota buckets", async () =
   await writeFile(
     cli,
     `
-    if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['-p', '/usage', '--output-format', 'json'])) process.exit(2);
+    if (process.argv.includes('--version')) { console.log('1.6.4'); process.exit(0); }
+    if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['usage', '--output-format', 'json'])) process.exit(2);
     console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
       { name: 'Gemini Models', buckets: [
         { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.25, reset_time: '2026-11-19T14:25:08Z' },
@@ -161,7 +163,11 @@ it.each([
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
   directories.push(directory);
   const cli = path.join(directory, "cli.cjs");
-  await writeFile(cli, `${script}; process.exitCode = 1;`);
+  await writeFile(
+    cli,
+    `if (process.argv.includes('--version')) { console.log('1.6.4'); process.exit(0); }
+    ${script}; process.exitCode = 1;`,
+  );
   const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
   const source = new Usage({ commandTimeoutMs: 1500 }).registration();
   const [account] = await source.discover({ kind: "global", launch });
@@ -397,4 +403,196 @@ it("orders windows shortest-first (5h, weekly, monthly, untimed) and preserves t
     undefined,
     undefined,
   ]);
+});
+
+const quota = {
+  conversation_id: "",
+  status: "SUCCESS",
+  num_turns: 0,
+  command: {
+    name: "usage",
+    data: {
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            { id: "gemini-5h", name: "Five Hour Limit", window: "5h", remaining_fraction: 0.5 },
+          ],
+        },
+      ],
+    },
+  },
+};
+const print = (value: unknown) => `console.log(JSON.stringify(${JSON.stringify(value)}));`;
+
+/**
+ * An `agy` that reports `version` and records every other invocation. `usage` and `slashUsage` are
+ * the scripts behind `agy usage` and `agy -p /usage`.
+ */
+async function fakeAgy(input: { version?: string; usage?: string; slashUsage?: string }) {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  const record = path.join(directory, "calls.ndjson");
+  await writeFile(record, "");
+  await writeFile(
+    cli,
+    `
+    const args = process.argv.slice(2);
+    if (args.includes("--version")) {
+      ${input.version ? `console.log(${JSON.stringify(input.version)}); process.exit(0);` : "process.exit(1);"}
+    }
+    require("node:fs").appendFileSync(${JSON.stringify(record)}, JSON.stringify({
+      args, autoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
+    }) + "\\n");
+    if (args.includes("usage")) { ${input.usage ?? "process.exit(9);"} }
+    else { ${input.slashUsage ?? "process.exit(9);"} }
+  `,
+  );
+  const launch: ProviderLaunch = {
+    command: process.execPath,
+    args: [cli, "acp"],
+    env: { HOME: directory },
+  };
+  const calls = async () =>
+    (await readFile(record, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { args: string[]; autoUpdate?: string });
+  return { launch, calls };
+}
+
+async function fetchFrom(launch: ProviderLaunch, usage = new Usage()) {
+  const source = usage.registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  if (!account) throw new Error("Expected a discovered account");
+  return source.fetch(account.input);
+}
+
+const usageCall = ["usage", "--output-format", "json"];
+const slashUsageCall = ["-p", "/usage", "--output-format", "json", "--print-timeout", "20s"];
+
+describe("the command that reads quota", () => {
+  it.each(["1.5.22", "1.6.4", "2.0.0"])("is `agy usage` on %s", async (version) => {
+    const { launch, calls } = await fakeAgy({ version, usage: print(quota) });
+    expect(await fetchFrom(launch)).toMatchObject({ status: "available" });
+    expect((await calls()).map(({ args }) => args)).toEqual([usageCall]);
+  });
+
+  it.each(["1.5.1", "1.5.21"])("is `agy -p /usage` on %s", async (version) => {
+    const { launch, calls } = await fakeAgy({ version, slashUsage: print(quota) });
+    expect(await fetchFrom(launch)).toMatchObject({ status: "available" });
+    expect((await calls()).map(({ args }) => args)).toEqual([slashUsageCall]);
+  });
+
+  it("falls back to `agy -p /usage` when a CLI without a version rejects `usage`", async () => {
+    const { launch, calls } = await fakeAgy({
+      usage: `process.stderr.write('Error: unexpected argument "usage"'); process.exit(1);`,
+      slashUsage: print(quota),
+    });
+    expect(await fetchFrom(launch)).toMatchObject({ status: "available" });
+    expect((await calls()).map(({ args }) => args)).toEqual([usageCall, slashUsageCall]);
+  });
+
+  it("does not try `-p /usage` after any other failure of `agy usage`", async () => {
+    const { launch, calls } = await fakeAgy({ version: "1.6.4", slashUsage: print(quota) });
+    await expect(fetchFrom(launch)).rejects.toThrow(commandFailure);
+    expect(await calls()).toHaveLength(1);
+  });
+
+  it("runs nothing on a CLI that would send /usage to a model", async () => {
+    const { launch, calls } = await fakeAgy({ version: "1.5.0", slashUsage: print(quota) });
+    await expect(fetchFrom(launch)).rejects.toThrow("Update Antigravity CLI to 1.5.1 or later");
+    expect(await calls()).toEqual([]);
+  });
+
+  it("keeps agy from updating itself, unless the launch says otherwise", async () => {
+    const { launch, calls } = await fakeAgy({ version: "1.6.4", usage: print(quota) });
+    await fetchFrom(launch);
+    await fetchFrom({
+      ...launch,
+      env: { ...launch.env, AGY_CLI_DISABLE_AUTO_UPDATE: "false" },
+    });
+    expect((await calls()).map(({ autoUpdate }) => autoUpdate)).toEqual(["true", "false"]);
+  });
+});
+
+it("reads the usage line between other output", async () => {
+  const { launch } = await fakeAgy({
+    version: "1.6.4",
+    usage: `
+      console.log("Unpacking runtime... done");
+      console.log(JSON.stringify({ level: "warn", message: "keyring is locked" }));
+      ${print(quota)}
+      console.log("A new version is available");
+    `,
+  });
+  expect(await fetchFrom(launch)).toMatchObject({
+    status: "available",
+    windows: [{ id: "gemini-5h" }],
+  });
+});
+
+it.each([
+  ["turns", { ...quota, num_turns: 1 }],
+  ["a conversation", { ...quota, conversation_id: "0198-abc" }],
+  ["a model's answer", { status: "SUCCESS", response: "Usage of what?", num_turns: 1 }],
+])("stops asking a CLI that answered /usage with %s", async (_, answer) => {
+  const { launch, calls } = await fakeAgy({ version: "1.5.20", slashUsage: print(answer) });
+  const usage = new Usage();
+  const refused = "Update Antigravity CLI to 1.5.22 or later";
+  await expect(fetchFrom(launch, usage)).rejects.toThrow(refused);
+  await expect(fetchFrom(launch, usage)).rejects.toThrow(refused);
+  expect(await calls()).toHaveLength(1);
+});
+
+it("shows what a managed account's administrator message says instead of a generic one", async () => {
+  const detail = "Contact your administrator for usage details.";
+  const groups = [
+    { name: "Gemini Models", description: detail, buckets: [] },
+    { name: "Claude and GPT models", description: detail, buckets: [] },
+  ];
+  const managed = { status: "SUCCESS", command: { name: "usage", data: { groups } } };
+  expect(await fetchUsage(managed)).toEqual({
+    status: "unavailable",
+    problem: { kind: "no_quota", detail },
+  });
+});
+
+describe("automatic refresh", () => {
+  const launch = { command: "agy", args: ["acp"], env: { HOME: "/home/a" } };
+  const discover = async (settings?: Record<string, boolean>, id = "antigravity") => {
+    const [account] = await new Usage().registration().discover({
+      kind: "session",
+      provider: "antigravity",
+      env: launch.env,
+      launch,
+      instance: { id, label: "Antigravity", ...(settings ? { settings } : {}) },
+    });
+    return account?.refresh;
+  };
+
+  it("is off unless a provider's setting turns it on", async () => {
+    expect(await discover()).toBeUndefined();
+    expect(await discover({ autoRefreshUsage: false })).toBeUndefined();
+    expect(await discover({ autoRefreshUsage: true })).toBe("automatic");
+    expect(await discover({ autoRefreshUsage: true }, "antigravity-work")).toBe("automatic");
+  });
+
+  it("asks agy at most every 15 minutes", () => {
+    expect(new Usage().registration().cacheTtlMs).toBe(15 * 60_000);
+  });
+});
+
+it("reads one login once, however many agents are open on it", async () => {
+  const source = new Usage().registration();
+  const env = { HOME: "/home/a", PATH: "/bin" };
+  const discover = async (extra: Record<string, string>) => {
+    const agentEnv = { ...extra, ...env };
+    const launch = { command: "agy", args: ["acp"], env: agentEnv };
+    return source.discover({ kind: "session", provider: "antigravity", env: agentEnv, launch });
+  };
+  const first = await discover({ PASEO_AGENT_ID: "a", PASEO_AGENT_CWD: "/a" });
+  const second = await discover({ PASEO_AGENT_ID: "b", PASEO_WORKSPACE_ID: "w" });
+  expect(second).toEqual(first);
 });

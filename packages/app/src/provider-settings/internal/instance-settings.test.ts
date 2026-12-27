@@ -43,6 +43,24 @@ describe("createProviderSettingsWriter", () => {
     });
   });
 
+  it("asks the host for usage again once a write lands, because a setting can change it", async () => {
+    const host = hostWith({ autoRefreshUsage: false });
+    const reports = ["usage", "host", "reports"];
+    const elsewhere = ["usage", "other-host", "reports"];
+    host.queryClient.setQueryData(reports, []);
+    host.queryClient.setQueryData(elsewhere, []);
+    const isStale = (key: string[]) => host.queryClient.getQueryState(key)?.isInvalidated;
+
+    const write = host.writer().saveValues([{ key: "autoRefreshUsage", value: true }]);
+    await expect.poll(() => host.sent.length).toBe(1);
+    expect(isStale(reports)).toBe(false);
+    host.answers[0]?.();
+    await write;
+
+    expect(isStale(reports)).toBe(true);
+    expect(isStale(elsewhere)).toBe(false);
+  });
+
   it("unsets a value", async () => {
     const host = hostWith({ credentialSource: "api_key", baseUrl: "https://llm.example.test" });
 

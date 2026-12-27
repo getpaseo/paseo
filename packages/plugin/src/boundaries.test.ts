@@ -2269,6 +2269,38 @@ describe("usage source SDK boundary", () => {
     `),
     ).toEqual([]);
   });
+
+  it("lets a source choose each account's refresh from its provider instance's settings", () => {
+    expect(
+      typeErrors(`
+      import { z } from "zod";
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type { UsageAccount, UsageScope } from "@getpaseo/plugin/server/usage";
+
+      function accountFor(scope: UsageScope): UsageAccount {
+        const settings = scope.kind === "session" ? scope.instance?.settings : undefined;
+        if (settings?.autoRefresh !== true) return { key: "account", input: {} };
+        return { key: "account", input: {}, refresh: "automatic" };
+      }
+
+      export default function contribute(server: PluginServerContext) {
+        server.registerUsageSource({
+          id: "opt-in-usage",
+          label: "Opt-in",
+          provider: "acme",
+          input: z.object({}),
+          refresh: "manual",
+          discover: async (scope) => [accountFor(scope)],
+          fetch: async () => ({ status: "available", windows: [] }),
+        });
+        // @ts-expect-error refresh is "automatic" or "manual"
+        const unknown: UsageAccount = { key: "account", input: {}, refresh: "hourly" };
+        void unknown;
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
 });
 
 describe("sidebar footer icon SDK boundary", () => {

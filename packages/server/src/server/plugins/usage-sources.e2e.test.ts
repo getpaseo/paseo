@@ -517,6 +517,103 @@ export default function contribute(server) {
   }
 }, 60_000);
 
+test("a provider's setting switches its own account between manual and automatic refresh", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "usage-setting-"));
+  const scopeLog = path.join(root, "scopes.ndjson");
+  const directory = path.join(root, "opt-in");
+  await json(path.join(directory, "paseo-plugin.json"), {
+    id: "opt-in",
+    requirements: { paseo: ">=0.9.2" },
+  });
+  await writeFile(
+    path.join(directory, "index.server.ts"),
+    `
+import { appendFile } from "node:fs/promises";
+import { z } from "zod";
+export default function contribute(server) {
+  server.registerProvider({
+    id: "opt-in-provider", label: "Opt in", command: [${JSON.stringify(process.execPath)}, "acp"],
+    instance: {
+      instanceSettings: {
+        schema: z.object({ autoRefresh: z.boolean().default(false) }),
+        fields: [
+          { type: "toggle", key: "autoRefresh", label: "Auto-refresh", default: false },
+          { type: "secret", key: "apiKey", label: "API key" },
+        ],
+      },
+      resolveInstance: ({ id }) => ({ env: { ACCOUNT: id } }),
+    },
+    connect: async () => { throw new Error("Must not connect"); },
+  });
+  server.registerUsageSource({
+    id: "quota", label: "Quota", provider: "opt-in-provider", refresh: "manual",
+    input: z.object({ account: z.string() }),
+    discover: async (scope) => {
+      if (scope.kind !== "session" || !scope.instance) return [];
+      await appendFile(${JSON.stringify(scopeLog)}, JSON.stringify(scope.instance) + "\\n");
+      const account = scope.launch?.env.ACCOUNT ?? "none";
+      return [{ key: account, input: { account },
+        ...(scope.instance.settings?.autoRefresh === true ? { refresh: "automatic" } : {}) }];
+    },
+    fetch: async () => ({ status: "available", windows: [{ id: "weekly", label: "Weekly", usedPct: 12 }] }),
+  });
+  return () => {};
+}`,
+  );
+  const daemon = await createTestPaseoDaemon({
+    pluginsEnabled: false,
+    builtinPlugins: new BuiltinPluginLoader(root, ["opt-in"]),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const listed = async () =>
+    Object.fromEntries(
+      (await client.listUsageReports()).reports.map(({ id, refresh, report }) => [
+        id,
+        { refresh, status: report.status },
+      ]),
+    );
+  const setAutoRefresh = (provider: string, autoRefresh: boolean) =>
+    client.patchDaemonConfig({ providers: { [provider]: { instanceSettings: { autoRefresh } } } });
+  const manual = { refresh: "manual", status: "not_fetched" };
+  // The host sends `refresh` only for manual accounts.
+  const automatic = { refresh: undefined, status: "available" };
+  try {
+    await client.connect();
+    await client.patchDaemonConfig({
+      providers: { work: { extends: "opt-in-provider", label: "Work" } },
+    });
+    expect(await listed()).toEqual({ "quota:opt-in-provider": manual, "quota:work": manual });
+
+    await setAutoRefresh("opt-in-provider", true);
+    expect(await listed()).toEqual({ "quota:opt-in-provider": automatic, "quota:work": manual });
+
+    await setAutoRefresh("work", true);
+    await setAutoRefresh("opt-in-provider", false);
+    expect(await listed()).toEqual({
+      // Turning the setting off keeps the quota already read.
+      "quota:opt-in-provider": { refresh: "manual", status: "available" },
+      "quota:work": automatic,
+    });
+
+    await client.setProviderInstanceSecrets("work", { apiKey: "sk-fixture-secret" });
+    await writeFile(scopeLog, "");
+    await client.listUsageReports({ forceRefresh: true });
+    const log = await readFile(scopeLog, "utf8");
+    expect(
+      log
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    ).toContainEqual({ id: "work", label: "Work", settings: { autoRefresh: true } });
+    expect(log).not.toContain("sk-fixture-secret");
+    expect(log).not.toContain("apiKey");
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
 test.each(["builtin", "directory"])(
   "%s usage plugins reach the environment proxy",
   async (mode) => {

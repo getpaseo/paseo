@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import type { HostUsageProvider, ProviderUsageEnvironment } from "../../agent/agent-sdk-types.js";
 import { UsageSourceRegistry } from "./index.js";
@@ -4241,4 +4242,284 @@ test("a source is told which provider instance a configured scope belongs to", a
     { id: "acme-work", label: "Acme (Work)", dir: "/homes/acme-work" },
     { id: "other-work", label: "Other (Work)" },
   ]);
+});
+
+// One quota account that several provider instances can run on. Each instance's `autoRefresh`
+// setting decides whether Paseo may fetch it on its own.
+function optInSource(input: {
+  instances: () => Array<{ id: string; settings?: Record<string, JsonValue> }>;
+  now?: () => number;
+  cacheTtlMs?: number;
+  sessions?: Map<string, { provider: string; env: Record<string, string>; sessionKey: string }>;
+  fetch?: () => Promise<unknown>;
+}) {
+  const scopes: UsageScope[] = [];
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(input.now ?? (() => 0), 300_000, undefined, {
+    hasAgent: (id) => input.sessions?.has(id) ?? false,
+    usageSession: (id) => input.sessions?.get(id) ?? null,
+    usageProviders: async () => ({
+      environments: input.instances().map(({ id, settings }) => ({
+        id,
+        provider: "acme",
+        label: id,
+        env: { ACME_HOME: "/home" },
+        launch: { command: "acme", args: [] },
+        settings,
+      })),
+      hostProviders: [],
+    }),
+  });
+  registry.register({
+    id: "acme",
+    label: "Acme",
+    provider: "acme",
+    locatorEnvKeys: ["ACME_HOME"],
+    refresh: "manual",
+    cacheTtlMs: input.cacheTtlMs,
+    discover: async (scope) => {
+      scopes.push(scope);
+      const settings = scope.kind === "session" ? scope.instance?.settings : undefined;
+      return [
+        {
+          key: "account",
+          input: {},
+          ...(settings?.autoRefresh === true ? { refresh: "automatic" } : {}),
+        },
+      ];
+    },
+    fetch: async () => {
+      fetches++;
+      return input.fetch ? input.fetch() : availableReport("Pro");
+    },
+  });
+  return { registry, scopes, fetches: () => fetches };
+}
+
+test.each([
+  ["base provider", "acme"],
+  ["derived instance", "acme-work"],
+])("the %s can opt its account into automatic refresh", async (_name, id) => {
+  let now = 0;
+  const { registry, fetches } = optInSource({
+    instances: () => [{ id, settings: { autoRefresh: true } }],
+    now: () => now,
+    cacheTtlMs: 900_000,
+  });
+
+  const [first] = await registry.listReports();
+  expect(first).toMatchObject({ id: "acme:account", report: { status: "available" } });
+  expect(first).not.toHaveProperty("refresh");
+  expect(fetches()).toBe(1);
+
+  // The source's own cache window applies, not the registry's five minutes.
+  now = 899_999;
+  await registry.listReports();
+  expect(fetches()).toBe(1);
+  now = 900_000;
+  await registry.listReports();
+  expect(fetches()).toBe(2);
+});
+
+test("an instance that does not opt in keeps the source's manual refresh", async () => {
+  const { registry, fetches } = optInSource({
+    instances: () => [{ id: "acme", settings: { autoRefresh: false } }, { id: "acme-work" }],
+  });
+
+  expect(await registry.listReports()).toMatchObject([
+    { id: "acme:account", refresh: "manual", report: { status: "not_fetched" } },
+  ]);
+  expect(fetches()).toBe(0);
+});
+
+test("one opted-in instance makes the account it shares with another refresh automatically", async () => {
+  for (const settings of [
+    [true, false],
+    [false, true],
+  ]) {
+    const { registry, fetches } = optInSource({
+      instances: () =>
+        settings.map((autoRefresh, index) => ({ id: `acme-${index}`, settings: { autoRefresh } })),
+    });
+    const reports = await registry.listReports();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).not.toHaveProperty("refresh");
+    expect(reports[0]?.report.status).toBe("available");
+    expect(fetches()).toBe(1);
+  }
+});
+
+test("turning automatic refresh on fetches at once, and turning it off keeps the last result", async () => {
+  let now = 0;
+  let autoRefresh = false;
+  const { registry, fetches } = optInSource({
+    instances: () => [{ id: "acme", settings: { autoRefresh } }],
+    now: () => now,
+    cacheTtlMs: 900_000,
+  });
+  expect(await registry.listReports()).toMatchObject([
+    { refresh: "manual", report: { status: "not_fetched" } },
+  ]);
+
+  autoRefresh = true;
+  registry.invalidateDiscovery();
+  const [on] = await registry.listReports();
+  expect(on).not.toHaveProperty("refresh");
+  expect(on?.report.status).toBe("available");
+  expect(fetches()).toBe(1);
+
+  autoRefresh = false;
+  registry.invalidateDiscovery();
+  now = 24 * 3_600_000;
+  expect(await registry.listReports()).toMatchObject([
+    {
+      refresh: "manual",
+      successfulAt: new Date(0).toISOString(),
+      report: { status: "available" },
+    },
+  ]);
+  expect(fetches()).toBe(1);
+
+  // The kept result is past its cache window, so turning it on again fetches again.
+  autoRefresh = true;
+  registry.invalidateDiscovery();
+  await registry.listReports();
+  expect(fetches()).toBe(2);
+});
+
+test("a recent manual result still counts toward the cache window after turning automatic refresh on", async () => {
+  let now = 0;
+  let autoRefresh = false;
+  const { registry, fetches } = optInSource({
+    instances: () => [{ id: "acme", settings: { autoRefresh } }],
+    now: () => now,
+    cacheTtlMs: 900_000,
+  });
+  await registry.listReports({ forceRefresh: true });
+
+  autoRefresh = true;
+  registry.invalidateDiscovery();
+  now = 60_000;
+  const [report] = await registry.listReports();
+  expect(report).not.toHaveProperty("refresh");
+  expect(report?.report.status).toBe("available");
+  expect(fetches()).toBe(1);
+});
+
+test("an agent and a launch target follow the refresh its host account opted into", async () => {
+  let autoRefresh = true;
+  const session = { provider: "acme", env: {}, sessionKey: "s1" };
+  const { registry, fetches } = optInSource({
+    instances: () => [{ id: "acme", settings: { autoRefresh } }],
+    sessions: new Map([["agent", session]]),
+  });
+  const target = { kind: "session", provider: "acme", env: {} } as const;
+
+  // Neither scope names an instance, and nobody has listed the host yet.
+  const [agent] = await registry.listReports({ agentId: "agent" });
+  expect(agent).not.toHaveProperty("refresh");
+  expect(agent?.report.status).toBe("available");
+  const [[entry]] = await registry.resolveTargetReports([target], { maxWaitMs: 1_000 });
+  expect(entry).toMatchObject({ status: "ready", entry: { report: { status: "available" } } });
+  expect(fetches()).toBe(1);
+
+  autoRefresh = false;
+  registry.invalidateDiscovery();
+  expect(await registry.listReports({ agentId: "agent" })).toMatchObject([{ refresh: "manual" }]);
+  expect(await registry.resolveTargetReports([target], { maxWaitMs: 1_000 })).toMatchObject([
+    [{ entry: { refresh: "manual", report: { status: "available" } } }],
+  ]);
+  expect(fetches()).toBe(1);
+});
+
+test("an automatic account of a manual source backs off as the vendor asks, and stops waiting once manual", async () => {
+  let now = 0;
+  let autoRefresh = true;
+  let limited = false;
+  const retryAt = new Date(3_600_000).toISOString();
+  const { registry, fetches } = optInSource({
+    instances: () => [{ id: "acme", settings: { autoRefresh } }],
+    now: () => now,
+    fetch: async () =>
+      limited ? { status: "error", error: "Rate limited", retryAt } : availableReport("Pro"),
+  });
+  await registry.listReports();
+  limited = true;
+  now = 300_000;
+  expect(await registry.listReports()).toMatchObject([
+    { report: { status: "available" }, refreshDeferred: { reason: "Rate limited", retryAt } },
+  ]);
+  now = 900_000;
+  await registry.listReports();
+  expect(fetches()).toBe(2);
+
+  autoRefresh = false;
+  registry.invalidateDiscovery();
+  now = 24 * 3_600_000;
+  const [manual] = await registry.listReports();
+  expect(manual).toMatchObject({
+    refresh: "manual",
+    fetchedAt: new Date(0).toISOString(),
+    report: { status: "available" },
+  });
+  expect(manual).not.toHaveProperty("refreshDeferred");
+  expect(fetches()).toBe(2);
+});
+
+test("an account can opt out of its source's automatic refresh", async () => {
+  let now = 0;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    id: "mixed",
+    label: "Mixed",
+    discover: async () => [
+      { key: "polled", input: "polled" },
+      { key: "asked", input: "asked", refresh: "manual" },
+    ],
+    fetch: async () => {
+      fetches++;
+      return availableReport("Pro");
+    },
+  });
+
+  expect(await registry.listReports()).toMatchObject([
+    { id: "mixed:polled", report: { status: "available" } },
+    { id: "mixed:asked", refresh: "manual", report: { status: "not_fetched" } },
+  ]);
+  await registry.listReports({ reportIds: ["mixed:asked"], forceRefresh: true });
+  now = 3_600_000;
+  expect((await registry.listReports())[1]).toMatchObject({
+    refresh: "manual",
+    successfulAt: new Date(0).toISOString(),
+  });
+  expect(fetches).toBe(3);
+});
+
+test("only the source that owns a provider receives its instance settings", async () => {
+  const { registry, scopes } = optInSource({
+    instances: () => [{ id: "acme-work", settings: { autoRefresh: true, region: "eu" } }],
+  });
+  const seen: UsageScope[] = [];
+  registry.register({
+    id: "observer",
+    label: "Observer",
+    providers: ["acme"],
+    locatorEnvKeys: ["ACME_HOME"],
+    discover: async (scope) => {
+      seen.push(scope);
+      return [];
+    },
+    fetch: async () => availableReport("Pro"),
+  });
+
+  await registry.listReports();
+
+  expect(scopes.find((scope) => scope.kind === "session")).toMatchObject({
+    instance: { id: "acme-work", settings: { autoRefresh: true, region: "eu" } },
+  });
+  expect(seen.find((scope) => scope.kind === "session")).toMatchObject({
+    instance: { id: "acme-work", label: "acme-work" },
+  });
+  expect(JSON.stringify(seen)).not.toContain("autoRefresh");
 });

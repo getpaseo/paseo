@@ -488,6 +488,7 @@ interface UsageAccount {
   label?: string;
   harness?: string;
   input: JsonValue;
+  refresh?: "automatic" | "manual";
 }
 
 type UsageScope =
@@ -498,7 +499,12 @@ type UsageScope =
       model?: string;
       env: Record<string, string>;
       launch?: ProviderLaunch;
-      instance?: { id: string; label: string; dir?: string };
+      instance?: {
+        id: string;
+        label: string;
+        dir?: string;
+        settings?: Record<string, JsonValue>;
+      };
     };
 
 interface UsageSourceRegistration {
@@ -510,6 +516,7 @@ interface UsageSourceRegistration {
   locatorEnvKeys?: readonly string[];
   input: ZodType;
   refresh?: "automatic" | "manual";
+  cacheTtlMs?: number;
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   fetch(input: unknown): Promise<UsageReport>;
 }
@@ -539,9 +546,33 @@ type UsageProblem =
 
 该范围还携带 `instance`：Provider 的 `id`、`label`，以及（当它保留自己的数据目录时）`dir`。每份报告会列出在其登录上运行的 Provider，Usage 用它们来命名卡片，所以你的来源不需要在标签中加入 Provider 名称。Agent 会话范围和较旧的主机不提供 `instance`。
 
-输入指定凭据存储的位置；不要把凭据放进输入或报告中。Paseo 在调用 `fetch()` 之前会按你的 schema 校验每个输入。在任何范围内，相同的键就是同一份报告；只有当有序的登录输入一致时，获取才会共享五分钟的缓存。每次登录获取有 20 秒的截止时间。
+`instance.settings` 包含 Provider 的 `instanceSettings` schema 接受的值，包括默认值。**需要 Paseo 0.23.0。** 只有声明了 `provider` 的来源会收到它。它从不包含 `secret` 字段。
+
+输入指定凭据存储的位置；不要把凭据放进输入或报告中。Paseo 在调用 `fetch()` 之前会按你的 schema 校验每个输入。在任何范围内，相同的键就是同一份报告；只有当有序的登录输入一致时，获取才会共享缓存。缓存保留五分钟；如果来源设置了 `cacheTtlMs`，则使用该时长。每次登录获取有 35 秒的截止时间。
 
 如果每次获取都会让用户付出代价（例如厂商要求只在用户请求时才运行的配额检查），请设置 `refresh: "manual"`。**需要 Paseo 0.19.0**；更早的版本会忽略该字段并按自己的计划获取，所以请把 `requirements.paseo` 设为 `>=0.19.0`。设置后，Paseo 只在用户在 Usage 中选择 **Refresh** 或运行 `paseo usage ls --refresh` 时调用 `fetch()`。启动 daemon、打开 Usage、侧边栏摘要和 Agent 弹出框都不会调用它。在 daemon 启动后的第一次刷新之前，报告的状态是 `not_fetched`，卡片会提示用户刷新。之后，Paseo 会一直显示上一次的结果，直到下一次刷新，并且不会重试失败的获取。报告带有 `refresh: "manual"`，所以每个客户端都能知道它的值只在请求时才会变化。每次列出时仍会运行发现，所以不要在 `discover()` 中执行代价高的调用。
+
+在账号上设置 `refresh`，可以为该账号覆盖来源的默认值。**需要 Paseo 0.23.0**；更早的版本使用来源的默认值。这样，用户就能通过 Provider 上的一项设置选择启用自动刷新：
+
+```ts
+server.registerUsageSource({
+  id: "example",
+  label: "Example",
+  provider: "example",
+  input: z.object({ store: z.string() }),
+  refresh: "manual",
+  cacheTtlMs: 15 * 60_000,
+  async discover(scope) {
+    const store = findStore(scope);
+    if (!store) return [];
+    const optedIn = scope.kind === "session" && scope.instance?.settings?.autoRefresh === true;
+    return [{ key: store, input: { store }, ...(optedIn ? { refresh: "automatic" } : {}) }];
+  },
+  fetch: readQuota,
+});
+```
+
+设置更改后，Paseo 会在下一次列出用量时应用它。当某个范围无法决定时，请省略 `refresh`，例如没有 `instance` 的全局发现和 Agent 会话。当多个范围返回相同的 `key` 时，Paseo 会忽略没有 `refresh` 的范围，并且 `"automatic"` 优先于 `"manual"`。
 
 当厂商告知何时可以再次请求时（例如限流的 `Retry-After`），请返回 `{ status: "error", error, retryAt }`，其中 `retryAt` 是 ISO 时间。**需要 Paseo 0.19.0**；更早的版本会忽略该字段。之后在 `retryAt` 之前，Paseo 不会再为该账号调用 `fetch()`，除非用户选择 **Refresh**。如果即使是 Refresh 也不能提前调用厂商，请在来源中保存等待时间，并直接用它作答。请在 `error` 中只写原因，不要写时间：用量卡片会倒计时到 `retryAt`，`paseo usage` 会打印该时间。早于 0.19.0 的客户端只显示 `error`。
 

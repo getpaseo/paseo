@@ -75,6 +75,12 @@ export interface ProviderInstancePort {
    */
   resolveRuntime(): Promise<ProviderInstanceRuntime>;
   /**
+   * The settings this instance launches with: declared fields as the provider's schema accepted
+   * them, defaults included, and never a secret. Undefined when the provider declares no settings.
+   * Rejects like `resolveRuntime`.
+   */
+  validatedSettings(): Promise<Record<string, JsonValue> | undefined>;
+  /**
    * The line a user pastes into a terminal to sign this instance in, when the provider has one. A
    * command that would carry a secret is never offered.
    */
@@ -379,6 +385,11 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
 
     async resolveRuntime() {
       return (await resolveCurrent()).runtime;
+    },
+
+    async validatedSettings() {
+      if (!adapter.fields) return undefined;
+      return publicProviderSettings(fields, (await resolveCurrent()).view.settings);
     },
 
     async signInCommand() {

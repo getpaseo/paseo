@@ -30,6 +30,14 @@ export function withoutLaunch({
   return scope;
 }
 
+/**
+ * How long one login's fetch may take. `agy` gets 30 seconds, because its first run after an
+ * install unpacks about 1 GB. Clients give the whole list 60 seconds.
+ */
+export const USAGE_FETCH_DEADLINE_MS = 35_000;
+
+type RefreshPolicy = "automatic" | "manual";
+
 export interface UsageSource {
   id: string;
   label: string;
@@ -40,8 +48,11 @@ export interface UsageSource {
   providers?: readonly string[];
   /** Non-secret locator environment variable names forwarded during configured-provider discovery. */
   locatorEnvKeys?: readonly string[];
-  /** "manual" fetches only on an explicit refresh; absent means "automatic". */
-  refresh?: "automatic" | "manual";
+  /**
+   * "manual" fetches only on an explicit refresh; absent means "automatic". An account's own
+   * `refresh` overrides it.
+   */
+  refresh?: RefreshPolicy;
   /** Per-source cache TTL for automatic fetches, in milliseconds; absent uses the registry default. */
   cacheTtlMs?: number;
   discover(scope: UsageScope): Promise<unknown>;
@@ -58,6 +69,8 @@ interface KnownReport {
   source: UsageSource;
   logins: [Login, ...Login[]];
   label?: string;
+  /** The account's own choice, when a scope that found it made one. */
+  refresh?: RefreshPolicy;
   /** The providers running on this account, as host discovery last saw them. */
   providerInstances?: ProviderInstanceRef[];
 }
@@ -92,6 +105,7 @@ const DiscoveredAccountSchema = z.object({
   harness: z.string().min(1).optional(),
   provider: z.string().min(1).optional(),
   input: z.json(),
+  refresh: z.enum(["automatic", "manual"]).optional(),
   report: UsageReportSchema.optional(),
 });
 
@@ -145,6 +159,7 @@ interface HostDiscoverOptions extends DiscoverOptions {
 interface PresentReportOptions {
   entry: UsageReportEntry;
   known: KnownReport;
+  refresh: RefreshPolicy;
 }
 
 interface MergeReportsOptions {
@@ -167,6 +182,13 @@ const ERROR_RETRY_MS = 30_000;
 // promoting to a user-visible error.
 const TRANSIENT_BACKOFF_GRACE_MS = 30 * 60_000;
 
+interface CachedReport {
+  at: number;
+  /** When an automatic refresh is due. A manual account's report answers past it. */
+  staleAt: number;
+  entry: UsageReportEntry;
+}
+
 interface BackoffState {
   startedAt: number;
   retryAt: number;
@@ -187,9 +209,9 @@ export type TargetUsageReport =
 /**
  * Groups discovered logins by account and caches their usage for five minutes (failures for
  * less, or until the `retryAt` the source gave). Usage an agent observes while working is merged
- * into the cached report of its account and announced to subscribers; it never fetches. A manual
- * source is fetched only by `forceRefresh`, and its result answers every other request until the
- * next one.
+ * into the cached report of its account and announced to subscribers; it never fetches. An account
+ * that refreshes manually is fetched only by `forceRefresh`, and its result answers every other
+ * request until the next one.
  */
 export class UsageSourceRegistry {
   private readonly sources = new Map<string, UsageSource>();
@@ -212,10 +234,15 @@ export class UsageSourceRegistry {
   private readonly discoveryKeyEpoch = new Map<string, number>();
   /** Bumped per source when its cached reports are invalidated, so older in-flight fetches cannot write back. */
   private readonly cacheEpochBySource = new Map<string, number>();
-  private readonly cache = new Map<
-    string,
-    { at: number; staleAt: number; entry: UsageReportEntry }
-  >();
+  private readonly cache = new Map<string, CachedReport>();
+  /**
+   * How each account said it refreshes, over all host scopes. Only those scopes carry a provider
+   * instance's settings, so agents and launch targets on the same account read the answer here.
+   */
+  private readonly hostRefresh = new Map<string, RefreshPolicy>();
+  /** The discovery epoch each source's `hostRefresh` was read under; older ones are out of date. */
+  private readonly hostRefreshEpoch = new Map<string, number>();
+  private hostRefreshDiscovery: Promise<void> | undefined;
   private readonly successful = new Map<string, NonNullable<UsageReportEntry["lastSuccessful"]>>();
   private readonly pending = new Map<string, Promise<UsageReportEntry>>();
   private readonly failures = new Map<string, number>();
@@ -234,7 +261,7 @@ export class UsageSourceRegistry {
     private readonly ttlMs = 300_000,
     private readonly logger: Pick<Logger, "warn"> = { warn: console.warn },
     private readonly agents: AgentUsageLookup = { hasAgent: () => false, usageSession: () => null },
-    private readonly deadlineMs = 20_000,
+    private readonly deadlineMs = USAGE_FETCH_DEADLINE_MS,
     private readonly discoveryTtlMs = 0,
   ) {}
 
@@ -260,6 +287,8 @@ export class UsageSourceRegistry {
     deletePrefixed(this.failures, prefix);
     deletePrefixed(this.backoff, prefix);
     this.clearPrefixedBackoffTimers(prefix);
+    deletePrefixed(this.hostRefresh, prefix);
+    this.hostRefreshEpoch.delete(id);
     this.observedAgents.clear();
     this.byTarget.clear();
     this.targetDiscovery.clear();
@@ -303,6 +332,97 @@ export class UsageSourceRegistry {
     this.discoveryCache.clear();
     this.discoveryInFlight.clear();
     this.discoveryKeyEpoch.clear();
+  }
+
+  private discoveryEpoch(sourceId: string): number {
+    return this.discoveryEpochBySource.get(sourceId) ?? 0;
+  }
+
+  /** An account's own choice beats its source's. When scopes disagree, automatic wins. */
+  private refreshPolicy(id: string, known: KnownReport): RefreshPolicy {
+    return (
+      combineRefresh(this.hostRefresh.get(id), known.refresh) ?? known.source.refresh ?? "automatic"
+    );
+  }
+
+  private setHostRefresh(
+    source: UsageSource,
+    epoch: number,
+    accounts: ReadonlyMap<string, KnownReport>,
+  ): void {
+    // A listing that started before a settings change must not undo what a later one read.
+    if (epoch < (this.hostRefreshEpoch.get(source.id) ?? 0)) return;
+    this.hostRefreshEpoch.set(source.id, epoch);
+    deletePrefixed(this.hostRefresh, `${source.id}:`);
+    for (const [id, known] of accounts) {
+      if (known.refresh) this.hostRefresh.set(id, known.refresh);
+      if (this.refreshPolicy(id, known) === "manual") this.endDeferredRefresh(id);
+    }
+  }
+
+  /** A manual account has no scheduled retry to wait for, so its last result stands on its own. */
+  private endDeferredRefresh(id: string): void {
+    for (const [cacheKey, cached] of this.cache) {
+      if (cached.entry.id !== id || cached.entry.report.status !== "available") continue;
+      const { refreshDeferred, ...entry } = cached.entry;
+      if (!refreshDeferred) continue;
+      this.backoff.delete(cacheKey);
+      this.clearBackoffTimer(cacheKey);
+      this.cache.set(cacheKey, {
+        ...cached,
+        entry: { ...entry, fetchedAt: entry.successfulAt ?? entry.fetchedAt },
+      });
+    }
+  }
+
+  /**
+   * Reads the host scopes of manual sources whose `hostRefresh` is missing or out of date, so an
+   * agent or launch target follows its account's choice before anyone lists the host.
+   */
+  private async ensureHostRefresh(): Promise<void> {
+    const isOutdated = (source: UsageSource) =>
+      source.refresh === "manual" &&
+      this.hostRefreshEpoch.get(source.id) !== this.discoveryEpoch(source.id);
+    const outdated = [...this.sources.values()].filter(isOutdated);
+    if (outdated.length === 0) return;
+    this.hostRefreshDiscovery ??= this.discoverHostRefresh(outdated)
+      .catch((err) => this.logger.warn({ err }, "Usage refresh discovery failed"))
+      .finally(() => {
+        this.hostRefreshDiscovery = undefined;
+      });
+    await this.hostRefreshDiscovery;
+  }
+
+  private async discoverHostRefresh(sources: readonly UsageSource[]): Promise<void> {
+    const epochs = new Map(sources.map(({ id }) => [id, this.discoveryEpoch(id)]));
+    const { scopesBySource } = await this.resolveHostScopes(sources);
+    await Promise.all(
+      sources.map(async (source) => {
+        const discovered = await Promise.all(
+          [...scopesBySource.get(source.id)!].map(([key, scope]) =>
+            this.discoverSource(source, { ...scope, previous: this.defaultsByScope.get(key) }),
+          ),
+        );
+        if (this.sources.get(source.id) !== source) return;
+        const accounts = new Map<string, KnownReport>();
+        for (const reports of discovered) mergeReports({ into: accounts, reports });
+        this.setHostRefresh(source, epochs.get(source.id)!, accounts);
+      }),
+    );
+  }
+
+  private isFresh(cached: CachedReport, policy: RefreshPolicy): boolean {
+    if (policy === "manual") return true;
+    return cached.entry.report.status !== "not_fetched" && this.now() < cached.staleAt;
+  }
+
+  // Account identity groups cards; the ordered login set identifies a fetch result. A manual
+  // result belongs to the account: the user refreshed that card, and agents that join or leave the
+  // account change its logins without making the result stale. An account of a manual source keeps
+  // that key while it refreshes automatically, so its last result survives the change.
+  private resultKey(id: string, known: KnownReport): string {
+    if (known.source.refresh === "manual" || this.refreshPolicy(id, known) === "manual") return id;
+    return cacheIdentity(id, known);
   }
 
   private cacheEpoch(sourceId: string): number {
@@ -476,9 +596,9 @@ export class UsageSourceRegistry {
 
   private promoteCachedIfGraceElapsed(
     cacheKey: string,
-    cached: { at: number; staleAt: number; entry: UsageReportEntry },
+    cached: CachedReport,
     now: number,
-  ): { at: number; staleAt: number; entry: UsageReportEntry } {
+  ): CachedReport {
     if (this.pending.has(cacheKey)) return cached;
     if (cached.entry.report.status !== "available" || !cached.entry.refreshDeferred) return cached;
     const activeBackoff = this.backoff.get(cacheKey);
@@ -538,7 +658,9 @@ export class UsageSourceRegistry {
   }
 
   private present(entry: UsageReportEntry, known: KnownReport): UsageReportEntry {
-    return this.attribute(presentReport({ entry, known }));
+    return this.attribute(
+      presentReport({ entry, known, refresh: this.refreshPolicy(entry.id, known) }),
+    );
   }
 
   private announce(entry: UsageReportEntry): void {
@@ -621,6 +743,7 @@ export class UsageSourceRegistry {
       this.mergeKnown();
       return [];
     }
+    await this.ensureHostRefresh();
     const existing = this.byAgent.get(agentId);
     const previous =
       existing?.sessionIdentity === agentSessionIdentity(session) ? existing.reports : undefined;
@@ -668,6 +791,7 @@ export class UsageSourceRegistry {
     checkProvider: ((provider: string) => Promise<boolean>) | undefined,
   ): Promise<UsageReportEntry[]> {
     const sources = [...this.sources.values()];
+    const epochs = new Map(sources.map(({ id }) => [id, this.discoveryEpoch(id)]));
     const { activeScopeKeys, scopesBySource, hostProviders } =
       await this.resolveHostScopes(sources);
     const previousScopes = new Map(this.defaultsByScope);
@@ -771,6 +895,7 @@ export class UsageSourceRegistry {
           if (!sourceScopeKeys.has(key)) deletePrefixed(stored, prefix);
         }
         replacePrefixed(this.defaults, prefix, sourceDefaults);
+        this.setHostRefresh(source, epochs.get(source.id)!, sourceDefaults);
 
         for (const { agentId, session, reports } of agentResults) {
           if (!this.sessionMatches(agentId, session)) continue;
@@ -863,6 +988,7 @@ export class UsageSourceRegistry {
     scope: Extract<UsageScope, { kind: "session" }>,
     publish: (reports: TargetUsageReport[]) => void,
   ): Promise<TargetUsageReport[]> {
+    await this.ensureHostRefresh();
     let target = this.byTarget.get(key);
     if (!target) {
       target = {
@@ -882,7 +1008,8 @@ export class UsageSourceRegistry {
       output = [];
       for (const [id, known] of current.reports) {
         if (this.sources.get(known.source.id) !== known.source) continue;
-        const cacheKey = resultKey(id, known);
+        const cacheKey = this.resultKey(id, known);
+        const policy = this.refreshPolicy(id, known);
         const rawExact = this.cache.get(cacheKey);
         const exact = rawExact
           ? this.promoteCachedIfGraceElapsed(cacheKey, rawExact, this.now())
@@ -891,10 +1018,10 @@ export class UsageSourceRegistry {
           (cached) =>
             cached.entry.id === id &&
             cached.entry.report.status === "available" &&
-            this.now() < cached.staleAt,
+            this.isFresh(cached, policy),
         );
-        const cached = exact && this.now() < exact.staleAt ? exact : (shared ?? exact);
-        const fresh = cached && this.now() < cached.staleAt;
+        const cached = exact && this.isFresh(exact, policy) ? exact : (shared ?? exact);
+        const fresh = cached && this.isFresh(cached, policy);
         if (cached)
           output.push({
             id,
@@ -902,7 +1029,7 @@ export class UsageSourceRegistry {
             entry: this.present(cached.entry, known),
             stale: !fresh,
           });
-        else if (known.source.refresh === "manual") {
+        else if (policy === "manual") {
           const entry = this.notFetched(id, known);
           this.writeCache(cacheKey, entry, known.source);
           output.push({
@@ -919,7 +1046,7 @@ export class UsageSourceRegistry {
             sourceLabel: known.source.label,
             account: known.label,
           });
-        if (!fresh && known.source.refresh !== "manual" && !pending.has(cacheKey)) {
+        if (!fresh && policy !== "manual" && !pending.has(cacheKey)) {
           const request = this.fetchId(id, known, false, discoveredReports).then((entry) => {
             const position = output.findIndex((report) => report.id === id);
             if (position >= 0) {
@@ -989,7 +1116,7 @@ export class UsageSourceRegistry {
         this.targetDiscovery.has(key)
       )
         continue;
-      if ([...target.reports].some(([id, report]) => this.pending.has(resultKey(id, report))))
+      if ([...target.reports].some(([id, report]) => this.pending.has(this.resultKey(id, report))))
         continue;
       this.byTarget.delete(key);
       removed = true;
@@ -1007,7 +1134,7 @@ export class UsageSourceRegistry {
     // account's fallback order. Configured-provider scopes are dispatched ONLY to sources whose
     // declared `providers` includes that provider's base ID and carry ONLY OS base keys plus that
     // source's declared `locatorEnvKeys`, except owning sources (`source.provider === provider`)
-    // which also receive the provider's resolved launch.
+    // which also receive the provider's resolved launch and its instance settings.
     const globalKey = canonicalJson({ scope: { kind: "global" } });
     const activeScopeKeys = new Set<string>([globalKey]);
     const scopesBySource = new Map<string, Map<string, HostDiscoverOptions>>();
@@ -1035,33 +1162,21 @@ export class UsageSourceRegistry {
           id: providerEnv.id,
           label: providerEnv.label,
           ...(providerEnv.managedDirPath ? { dir: providerEnv.managedDirPath } : {}),
+          ...(isOwner && providerEnv.settings ? { settings: providerEnv.settings } : {}),
         };
-        let scope: Extract<UsageScope, { kind: "session" }>;
-        if (isOwner) {
-          if (!providerEnv.launch && !sanitizedEnv) continue;
-          scope = providerEnv.launch
-            ? {
-                kind: "session",
-                provider: providerEnv.provider,
-                env: sanitizedEnv ?? {},
-                launch: {
-                  command: providerEnv.launch.command,
-                  args: providerEnv.launch.args,
-                  env: providerEnv.env,
-                },
-              }
-            : {
-                kind: "session",
-                provider: providerEnv.provider,
-                env: sanitizedEnv!,
-              };
-        } else {
-          if (!sanitizedEnv) continue;
-          scope = { kind: "session", provider: providerEnv.provider, env: sanitizedEnv };
-        }
+        const launch = isOwner ? providerEnv.launch : undefined;
+        if (!launch && !sanitizedEnv) continue;
+        const scope: Extract<UsageScope, { kind: "session" }> = {
+          kind: "session",
+          provider: providerEnv.provider,
+          env: sanitizedEnv ?? {},
+          ...(launch
+            ? { launch: { command: launch.command, args: launch.args, env: providerEnv.env } }
+            : {}),
+        };
 
-        // Keyed by the instance, not its label: a rename keeps what the scope found last time,
-        // and two instances with the same settings are still two providers.
+        // Keyed by the instance, not its label or settings: an edit keeps what the scope found last
+        // time, and two instances with the same settings are still two providers.
         const key = canonicalJson({
           scope,
           instanceId: providerEnv.id,
@@ -1206,7 +1321,7 @@ export class UsageSourceRegistry {
         this.defaults,
         ...[...this.byAgent.values()].map((agent) => agent.reports),
         ...[...this.byTarget.values()].map((target) => target.reports),
-      ].flatMap((reports) => [...reports].map(([id, report]) => resultKey(id, report))),
+      ].flatMap((reports) => [...reports].map(([id, report]) => this.resultKey(id, report))),
     );
   }
 
@@ -1365,7 +1480,14 @@ export class UsageSourceRegistry {
         if (known) {
           if (!known.logins.some((existing) => sameLogin(existing, login)))
             known.logins.push(login);
-        } else reports.set(id, { source, logins: [login], label: account.label });
+          known.refresh = combineRefresh(known.refresh, account.refresh);
+        } else
+          reports.set(id, {
+            source,
+            logins: [login],
+            label: account.label,
+            refresh: account.refresh,
+          });
       }
     } catch (error) {
       this.logger.warn({ sourceId: source.id, err: error }, "Usage source discovery failed");
@@ -1443,14 +1565,14 @@ export class UsageSourceRegistry {
     forceRefresh = false,
     discoveredReports?: ReadonlyMap<string, UsageReport>,
   ): Promise<UsageReportEntry> {
-    const cacheKey = resultKey(id, known);
+    const cacheKey = this.resultKey(id, known);
     const cached = this.cache.get(cacheKey);
-    if (!forceRefresh && cached && this.now() < cached.staleAt)
+    const policy = this.refreshPolicy(id, known);
+    if (!forceRefresh && cached && this.isFresh(cached, policy))
       return Promise.resolve(cached.entry);
     const pending = this.pending.get(cacheKey);
     if (pending) return pending;
-    if (!forceRefresh && known.source.refresh === "manual")
-      return Promise.resolve(this.notFetched(id, known));
+    if (!forceRefresh && policy === "manual") return Promise.resolve(this.notFetched(id, known));
     const activeBackoff = this.backoff.get(cacheKey);
     const nowMs = this.now();
     if (
@@ -1485,7 +1607,7 @@ export class UsageSourceRegistry {
       const completedMs = this.now();
       const completedAt = new Date(completedMs).toISOString();
       const scheduled =
-        known.source.refresh === "manual" ? null : scheduledBackoff(outcome, completedMs);
+        this.refreshPolicy(id, known) === "manual" ? null : scheduledBackoff(outcome, completedMs);
       const priorSuccessful = this.successful.get(cacheKey);
       const priorBackoff = this.backoff.get(cacheKey);
       const backoffStartedAt = scheduled ? (priorBackoff?.startedAt ?? completedMs) : undefined;
@@ -1560,7 +1682,7 @@ export class UsageSourceRegistry {
     return request;
   }
 
-  /** A manual source's report before the user first refreshes it. */
+  /** A manual account's report before the user first refreshes it. */
   private notFetched(id: string, known: KnownReport): UsageReportEntry {
     return {
       id,
@@ -1582,14 +1704,13 @@ export class UsageSourceRegistry {
   }
 
   /**
-   * How long a cached entry answers: the source TTL, or a backoff from 30s after consecutive
+   * How long until an automatic refresh is due: the source TTL, or a backoff from 30s after consecutive
    * errors, extended to an error's `retryAt`. A transiently deferred report re-evaluates at the
    * earlier of `retryAt` and the end of the 30-minute grace window so it promotes to `error`
    * without an extra vendor request. With several failed logins, the first one that may succeed
-   * decides. A manual source's entry answers until the next explicit refresh.
+   * decides.
    */
   private freshFor(cacheKey: string, entry: UsageReportEntry, source: UsageSource): number {
-    if (source.refresh === "manual") return Number.POSITIVE_INFINITY;
     const ttlMs = this.sourceTtlMs(source);
     if (entry.report.status === "available" && entry.refreshDeferred) {
       const now = this.now();
@@ -1756,6 +1877,7 @@ function mergeReports({ into, reports }: MergeReportsOptions): void {
       continue;
     }
     if (!known.label && report.label) known.label = report.label;
+    known.refresh = combineRefresh(known.refresh, report.refresh);
     if (report.providerInstances)
       known.providerInstances = unionInstances(
         known.providerInstances ?? [],
@@ -1853,12 +1975,13 @@ function canonicalJson(value: unknown): string {
   );
 }
 
-// Account identity groups cards; the ordered login set identifies a fetch result. A manual
-// result belongs to the account: the user refreshed that card, and agents that join or leave the
-// account change its logins without making the result stale.
-function resultKey(id: string, known: KnownReport): string {
-  if (known.source.refresh === "manual") return id;
-  return cacheIdentity(id, known);
+/** The accounts' explicit choices only: a scope that made none defers to the others. */
+function combineRefresh(
+  a: RefreshPolicy | undefined,
+  b: RefreshPolicy | undefined,
+): RefreshPolicy | undefined {
+  if (a === "automatic" || b === "automatic") return "automatic";
+  return a ?? b;
 }
 
 function cacheIdentity(id: string, known: KnownReport): string {
@@ -1911,13 +2034,13 @@ function unionInstances(
 }
 
 // Labels describe the current discovery, while cached polls and history belong to login inputs.
-function presentReport({ entry, known }: PresentReportOptions): UsageReportEntry {
+function presentReport({ entry, known, refresh }: PresentReportOptions): UsageReportEntry {
   return {
     ...entry,
     sourceLabel: known.source.label,
     icon: known.source.icon,
     account: { label: known.label },
-    ...(known.source.refresh === "manual" ? { refresh: "manual" as const } : {}),
+    ...(refresh === "manual" ? { refresh } : {}),
     ...(entry.loginErrors
       ? {
           // Errors are emitted only when every ordered login failed, so positions match inputs.

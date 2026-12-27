@@ -22,6 +22,7 @@ import {
   writeTranscript,
 } from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
+import { USAGE_FETCH_DEADLINE_MS } from "./usage-sources/index.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { isPlatform } from "../../test-utils/platform.js";
@@ -1768,6 +1769,41 @@ export default function contribute(server: { registerProvider(provider: Provider
     } finally {
       child.kill();
       await stopping;
+    }
+  });
+
+  it("waits for a usage fetch until after the fetch's own deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const directory = await createPlugin(
+        "slow-usage",
+        `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+      );
+      const child = createReloadChild("slow-usage", []);
+      const originalSend = child.send.bind(child);
+      let answer = () => {};
+      child.send = (message, callback) => {
+        if (message.type !== "usage.fetch") return originalSend(message, callback);
+        callback?.(null);
+        const { requestId } = message;
+        answer = () => child.emitMessage({ type: "result", requestId, output: "quota" });
+        return true;
+      };
+      const runtime = createTestRuntime({ spawnChild: () => child });
+      await runtime.startPlugin("slow-usage", directory);
+
+      const fetched = runtime.fetchUsage("slow-usage", "quota", {}).catch(identity);
+      await vi.advanceTimersByTimeAsync(USAGE_FETCH_DEADLINE_MS);
+      answer();
+      await expect(fetched).resolves.toBe("quota");
+
+      const hung = runtime.fetchUsage("slow-usage", "quota", {}).catch(identity);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(hung).resolves.toMatchObject({
+        message: expect.stringContaining("timed out"),
+      });
+    } finally {
+      vi.useRealTimers();
     }
   });
 

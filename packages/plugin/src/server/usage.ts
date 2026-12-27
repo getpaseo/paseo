@@ -83,6 +83,12 @@ export interface UsageAccount {
   /** Store locator, opaque to the daemon. */
   input: JsonValue;
   /**
+   * When Paseo calls `fetch` for this account, overriding the source's `refresh`. Leave it out to
+   * keep the source's choice. Several scopes can find one account and share its report: any
+   * "automatic" among them wins over "manual".
+   */
+  refresh?: "automatic" | "manual";
+  /**
    * Optional usage report already obtained during discovery (for CLI-backed sources whose
    * discovery command returns full quota data). Consumed only by the current discovery-to-fetch
    * pass; standalone refreshes still call `fetch` live.
@@ -102,10 +108,17 @@ export const UsageScopeSchema = z.discriminatedUnion("kind", [
     offline: z.boolean().optional(),
     /**
      * The configured provider this scope was built from. `dir` is its own folder, when it has one.
-     * Absent for agent sessions and for the host's own logins.
+     * Absent for agent sessions and for the host's own logins. `settings` holds the values the
+     * provider's `instanceSettings` schema accepted, never a secret. Only the source that owns the
+     * provider receives them.
      */
     instance: z
-      .object({ id: z.string(), label: z.string(), dir: z.string().optional() })
+      .object({
+        id: z.string(),
+        label: z.string(),
+        dir: z.string().optional(),
+        settings: z.record(z.string(), z.json()).optional(),
+      })
       .optional(),
   }),
 ]);
@@ -130,11 +143,13 @@ export interface UsageSourceRegistration {
    * refreshes the result every few minutes. "manual" fetches only when the user selects Refresh:
    * lists show the last result, or a prompt to refresh before the first one, and a failure is
    * not retried. Use it when each fetch costs the user something, such as a vendor's quota check.
+   * An account's own `refresh` overrides it.
    */
   refresh?: "automatic" | "manual";
   /**
    * How long Paseo caches a successful automatic fetch before calling `fetch` again, in
-   * milliseconds. Defaults to five minutes (`300_000`). Ignored when `refresh` is `"manual"`.
+   * milliseconds. Defaults to five minutes (`300_000`). Has no effect on an account that refreshes
+   * manually.
    */
   cacheTtlMs?: number;
   /** Accounts for this scope only. The same key in any scope identifies the same account. */

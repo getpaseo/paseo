@@ -44,9 +44,13 @@ Personal Google sign-in (`oauth-personal`) uses the quota of your Antigravity pl
 
 ## Usage
 
-Paseo shows the quota of your Antigravity plan in **Usage**. To read it, Paseo runs `agy -p "/usage" --output-format json`. This command starts no model turn and uses no model quota, but each run refreshes your quota on Google's backend.
+Paseo shows the quota of your Antigravity plan in **Usage**. To read it, Paseo runs `agy usage --output-format json`, which needs `agy` 1.5.22 or later. With an older `agy`, Paseo runs `agy -p "/usage" --output-format json`. Neither command starts a model turn or uses model quota, but each run refreshes your quota on Google's backend.
 
-Paseo runs the command only when you select **Refresh** on the Antigravity card or **Refresh all**. It never runs the command when the daemon starts, when you open Usage, or on a schedule. Until your first refresh after the daemon starts, the card says that usage is not checked yet. After a refresh, the card keeps the result until you refresh again.
+By default, Paseo runs the command only when you select **Refresh** on the Antigravity card or **Refresh all**. Until your first refresh after the daemon starts, the card says that usage is not checked yet. After a refresh, the card keeps the result until you refresh again.
+
+To keep the card current without selecting **Refresh**, open **Settings → Providers → Antigravity**, turn on **Refresh usage automatically** and save. While a Paseo client shows usage, Paseo then runs the command every 15 minutes. Google publishes no safe polling interval, so the setting is off by default. Each Antigravity provider that you add has its own setting. If two providers use the same sign-in, Paseo refreshes it automatically when either setting is on.
+
+If your organization manages your account, `agy` can report no quota. The card then shows the message that `agy` gives, such as "Contact your administrator for usage details."
 
 API-key authentication has no subscription quota, so with an API key the Antigravity card shows a message instead of quota.
 
@@ -59,9 +63,34 @@ API-key authentication has no subscription quota, so with an API key the Antigra
 
 After an upgrade, an older Hub trigger can report that its Antigravity model is unavailable. Open the trigger in Hub and select the model and thinking level again.
 
+## Updates
+
+**Settings → Providers → Antigravity** shows the installed `agy` version and whether a newer one is available. Select the update action to run `agy update` on the daemon host. If you run Antigravity through a custom command, update `agy` yourself.
+
 ## Troubleshooting
 
 In Paseo, open **Settings → Providers → Antigravity** and choose **Diagnostic report** from the ⋮ menu. The report shows the command that Paseo runs, where the daemon found `agy`, the `agy` version, the number of models, and whether `agy` runs in an SSH session.
+
+### `agy` cannot read its sign-in on a Linux or SSH host
+
+`agy` keeps its sign-in in the keyring of the operating system. On a headless Linux host, the keyring can be locked or missing, so `agy` cannot read the sign-in. Set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` to make `agy` use a file instead:
+
+1. On the daemon host, run `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` and sign in.
+2. Set the same variable for the provider in `~/.paseo/config.json`:
+
+   ```json
+   {
+     "agents": {
+       "providers": {
+         "antigravity": {
+           "env": { "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1" }
+         }
+       }
+     }
+   }
+   ```
+
+3. Run `paseo reload`.
 
 ### New models are missing
 

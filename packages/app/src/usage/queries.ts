@@ -9,6 +9,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
+import { hostUsageQueryKey } from "@/data/host-usage";
 import { useHostQuery, type HostQueryInput } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
@@ -46,11 +47,6 @@ const REPORTS_STALE_TIME_MS = 60_000;
 const REPORTS_REFETCH_INTERVAL_MS = 5 * 60_000;
 // A failed report is asked for again this often; the daemon backs its own retries off from 30s.
 const FAILED_REPORTS_REFETCH_INTERVAL_MS = 60_000;
-
-/** Every report list of a host: its own and each agent's. */
-function hostUsageQueryKey(serverId: string) {
-  return ["usage", serverId] as const;
-}
 
 /**
  * A host's own reports. The key differs only by host, so it is read with `dataShape: "value"`:

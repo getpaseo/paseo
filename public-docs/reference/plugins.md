@@ -631,6 +631,7 @@ interface UsageAccount {
   label?: string;
   harness?: string;
   input: JsonValue;
+  refresh?: "automatic" | "manual";
 }
 
 type UsageScope =
@@ -641,7 +642,12 @@ type UsageScope =
       model?: string;
       env: Record<string, string>;
       launch?: ProviderLaunch;
-      instance?: { id: string; label: string; dir?: string };
+      instance?: {
+        id: string;
+        label: string;
+        dir?: string;
+        settings?: Record<string, JsonValue>;
+      };
     };
 
 interface UsageSourceRegistration {
@@ -653,6 +659,7 @@ interface UsageSourceRegistration {
   locatorEnvKeys?: readonly string[];
   input: ZodType;
   refresh?: "automatic" | "manual";
+  cacheTtlMs?: number;
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   fetch(input: unknown): Promise<UsageReport>;
 }
@@ -699,10 +706,14 @@ directory, `dir`. Each report lists the providers that run on its login, and Usa
 after them, so your source does not add provider names to labels. Agent session scopes and older
 hosts omit `instance`.
 
+`instance.settings` holds the values that the provider's `instanceSettings` schema accepted,
+defaults included. **Requires Paseo 0.23.0.** Only the source that declares `provider` receives it.
+It never contains a `secret` field.
+
 Inputs name credential stores; never put credentials in inputs or reports. Paseo validates each
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
-fetches share a five-minute cache only when their ordered login inputs match. Each login fetch
-has a 20-second deadline.
+fetches share a cache only when their ordered login inputs match. The cache lasts five minutes, or
+`cacheTtlMs` when your source sets it. Each login fetch has a 35-second deadline.
 
 Set `refresh: "manual"` when each fetch costs the user something, for example a vendor quota check
 that the vendor asks you to run only on request. **Requires Paseo 0.19.0**; older versions ignore
@@ -714,6 +725,33 @@ the user to refresh. After that, Paseo shows the last result until the next refr
 not retry a failed fetch. The report carries `refresh: "manual"`, so every client can tell that its
 values change only on request. Discovery still runs on every list, so keep `discover()` free of the
 costly call.
+
+Set `refresh` on an account to override the source's default for that account. **Requires Paseo
+0.23.0**; older versions use the source's default. This lets users opt in to automatic refresh with
+a setting on the provider:
+
+```ts
+server.registerUsageSource({
+  id: "example",
+  label: "Example",
+  provider: "example",
+  input: z.object({ store: z.string() }),
+  refresh: "manual",
+  cacheTtlMs: 15 * 60_000,
+  async discover(scope) {
+    const store = findStore(scope);
+    if (!store) return [];
+    const optedIn = scope.kind === "session" && scope.instance?.settings?.autoRefresh === true;
+    return [{ key: store, input: { store }, ...(optedIn ? { refresh: "automatic" } : {}) }];
+  },
+  fetch: readQuota,
+});
+```
+
+Paseo applies a changed setting the next time it lists usage. Leave `refresh` out when a scope does
+not decide it, as in global discovery and agent sessions, which have no `instance`. When several
+scopes return the same `key`, Paseo ignores the ones without `refresh`, and `"automatic"` wins over
+`"manual"`.
 
 When the vendor says when to ask again, such as a rate limit's `Retry-After`, return
 `{ status: "error", error, retryAt }` with `retryAt` as an ISO time. **Requires Paseo 0.19.0**;

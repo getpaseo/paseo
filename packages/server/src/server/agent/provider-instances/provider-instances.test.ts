@@ -945,6 +945,21 @@ describe("instance port", () => {
     expect(JSON.stringify(described)).not.toContain("leak");
   });
 
+  test("hands over the settings its schema accepted, defaults included and never a secret", async () => {
+    await storage.forInstance("claude-work", "claude").setSecrets({ apiKey: "sk-1" });
+    const port = makePort({
+      override: { instanceSettings: { baseUrl: "https://x", apiKey: "leak", undeclared: "extra" } },
+    });
+
+    expect(await port.validatedSettings()).toEqual({
+      credentialSource: "login",
+      baseUrl: "https://x",
+    });
+    expect(
+      await makePort({ hooks: { resolveInstance: () => ({}) } }).validatedSettings(),
+    ).toBeUndefined();
+  });
+
   // A secret named like an Object property that only applies in one mode: hidden must not block
   // launch, and visible must not count the prototype's `constructor` as a stored key.
   test("a hidden secret named like an Object property does not block launch", async () => {

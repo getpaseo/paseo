@@ -20,6 +20,21 @@ test("a session scope reaches a source with the provider instance it belongs to"
   expect(UsageScopeSchema.parse(scope)).toEqual(scope);
 });
 
+test("a session scope carries its provider instance's settings to the source", () => {
+  const scope = {
+    kind: "session",
+    provider: "codex",
+    env: {},
+    instance: {
+      id: "codex-work",
+      label: "Codex (Work)",
+      settings: { autoRefresh: true, region: "eu", home: { mode: "managed" } },
+    },
+  };
+
+  expect(UsageScopeSchema.parse(scope)).toEqual(scope);
+});
+
 test("shared usage tones preserve the app threshold contract", () => {
   expect([null, 69.9, 70, 90, 90.1].map(toneFromUsedPct)).toEqual([
     "default",
