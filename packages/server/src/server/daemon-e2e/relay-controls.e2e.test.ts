@@ -3,11 +3,7 @@ import { WebSocket } from "ws";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { DEFAULT_RELAY_ENDPOINT } from "@getpaseo/protocol/relay-endpoints";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
-import type {
-  DaemonRelaySetRequest,
-  DaemonRelaySetResponse,
-  DaemonRelayStatus,
-} from "@getpaseo/protocol/messages";
+import type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 import { WSTunnelHandshakeResponseSchema } from "../messages.js";
 import { loadPersistedConfig } from "../persisted-config.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -73,16 +69,6 @@ function connectWithOffer(
   });
 }
 
-function setRelay(
-  client: DaemonClient,
-  change: Omit<DaemonRelaySetRequest, "type" | "requestId">,
-): Promise<DaemonRelaySetResponse["payload"]> {
-  return client["sendCorrelatedSessionRequest"]({
-    message: { type: "daemon.relay.set.request", ...change },
-    responseType: "daemon.relay.set.response",
-  });
-}
-
 async function relayStatus(client: DaemonClient): Promise<DaemonRelayStatus> {
   return (await client.getDaemonStatus()).relay!;
 }
@@ -145,7 +131,7 @@ describe("relay controls", () => {
         disconnectsCurrentConnection: false,
       });
 
-      const turnedOn = await setRelay(direct, { enabled: true });
+      const turnedOn = await direct.setRelayConfig({ enabled: true });
       expect(turnedOn).toMatchObject({
         confirmationRequired: false,
         disconnectedSessionCount: 0,
@@ -184,7 +170,7 @@ describe("relay controls", () => {
       });
       await events.ready;
 
-      expect(await setRelay(direct, { enabled: false })).toMatchObject({
+      expect(await direct.setRelayConfig({ enabled: false })).toMatchObject({
         confirmationRequired: false,
         disconnectedSessionCount: 0,
         relay: { enabled: false, state: "off" },
@@ -207,7 +193,7 @@ describe("relay controls", () => {
       const tunnel = await openTunnel(host, openTicket);
       expect(tunnel.handshake.type).toBe("tunnel_ready");
 
-      expect(await setRelay(direct, { enabled: false })).toMatchObject({
+      expect(await direct.setRelayConfig({ enabled: false })).toMatchObject({
         confirmationRequired: true,
         disconnectedSessionCount: 0,
         relay: { enabled: true, state: "connected", connectedClientCount: 1 },
@@ -216,7 +202,7 @@ describe("relay controls", () => {
       expect(loadPersistedConfig(host.paseoHome).daemon?.relay?.enabled).toBe(true);
 
       const phoneLeft = disconnected(phone);
-      expect(await setRelay(direct, { enabled: false, confirmed: true })).toMatchObject({
+      expect(await direct.setRelayConfig({ enabled: false, confirmed: true })).toMatchObject({
         confirmationRequired: false,
         disconnectedSessionCount: 1,
         relay: { enabled: false, state: "off", connectedClientCount: 0 },
@@ -241,7 +227,7 @@ describe("relay controls", () => {
       await phone.close();
       await expect.poll(() => socketCounts(direct), { timeout: 10_000 }).toEqual([1, 0]);
 
-      expect(await setRelay(direct, { enabled: false })).toMatchObject({
+      expect(await direct.setRelayConfig({ enabled: false })).toMatchObject({
         confirmationRequired: false,
         disconnectedSessionCount: 0,
       });
@@ -267,14 +253,14 @@ describe("relay controls", () => {
       expect((await relayStatus(direct)).disconnectsCurrentConnection).toBe(false);
 
       const phoneLeft = disconnected(phone);
-      expect(await setRelay(phone, { enabled: false, confirmed: true })).toMatchObject({
+      expect(await phone.setRelayConfig({ enabled: false, confirmed: true })).toMatchObject({
         confirmationRequired: false,
         disconnectedSessionCount: 1,
         relay: { enabled: false, state: "off" },
       });
       await phoneLeft;
 
-      await setRelay(direct, { enabled: true });
+      await direct.setRelayConfig({ enabled: true });
       await phone.connect();
 
       // The same pairing still works: the host kept its identity.
@@ -312,14 +298,14 @@ describe("relay controls", () => {
       const phone = await connectWithOffer(offerA);
       const endpoint = `ws://127.0.0.1:${relayB.port}/ws`;
 
-      expect(await setRelay(direct, { endpoint })).toMatchObject({
+      expect(await direct.setRelayConfig({ endpoint })).toMatchObject({
         confirmationRequired: true,
         relay: { endpoint: `127.0.0.1:${relayA.port}`, state: "connected" },
       });
       expect(await relayStatus(phone)).toMatchObject({ connectedClientCount: 1 });
 
       const phoneLeft = disconnected(phone);
-      expect(await setRelay(direct, { endpoint, confirmed: true })).toMatchObject({
+      expect(await direct.setRelayConfig({ endpoint, confirmed: true })).toMatchObject({
         confirmationRequired: false,
         disconnectedSessionCount: 1,
         relay: { endpoint: `127.0.0.1:${relayB.port}`, useTls: false, state: "connecting" },
@@ -343,9 +329,9 @@ describe("relay controls", () => {
     async () => {
       const host = await startHost({ relayEnabled: false, relayEndpoint: "127.0.0.1:9" });
       const direct = await connectDirectly(host);
-      await setRelay(direct, { publicEndpoint: "wss://relay.example.test" });
+      await direct.setRelayConfig({ publicEndpoint: "wss://relay.example.test" });
 
-      const { relay } = await setRelay(direct, { endpoint: null });
+      const { relay } = await direct.setRelayConfig({ endpoint: null });
 
       expect(relay).toMatchObject({
         endpoint: DEFAULT_RELAY_ENDPOINT,
@@ -367,7 +353,7 @@ describe("relay controls", () => {
       const phone = await connectWithOffer(await readOffer(direct));
 
       expect(
-        await setRelay(direct, { publicEndpoint: "https://relay.example.test" }),
+        await direct.setRelayConfig({ publicEndpoint: "https://relay.example.test" }),
       ).toMatchObject({ confirmationRequired: false, disconnectedSessionCount: 0 });
 
       expect((await readOffer(phone)).relay).toEqual({
@@ -386,7 +372,7 @@ describe("relay controls", () => {
       const direct = await connectDirectly(host);
 
       await expect(
-        setRelay(direct, { endpoint: "relay.example.test:99999", confirmed: true }),
+        direct.setRelayConfig({ endpoint: "relay.example.test:99999", confirmed: true }),
       ).rejects.toMatchObject({
         code: "invalid_input",
         message: expect.stringContaining("Port must be between 1 and 65535"),
@@ -418,17 +404,23 @@ describe("relay controls", () => {
       });
       expect(status).not.toHaveProperty("publicEndpointLockedBy");
 
-      await expect(setRelay(direct, { enabled: false, confirmed: true })).rejects.toMatchObject({
+      await expect(
+        direct.setRelayConfig({ enabled: false, confirmed: true }),
+      ).rejects.toMatchObject({
         code: "config_locked_by_launch",
         message: expect.stringContaining("Relay is set by PASEO_RELAY_ENABLED"),
       });
-      await expect(setRelay(direct, { endpoint: null, confirmed: true })).rejects.toMatchObject({
+      await expect(
+        direct.setRelayConfig({ endpoint: null, confirmed: true }),
+      ).rejects.toMatchObject({
         code: "config_locked_by_launch",
         message: expect.stringContaining("The relay address is set by PASEO_RELAY_ENDPOINT"),
       });
       await expectRelayState(direct, "connected");
 
-      const { relay: changed } = await setRelay(direct, { publicEndpoint: "relay.example.test" });
+      const { relay: changed } = await direct.setRelayConfig({
+        publicEndpoint: "relay.example.test",
+      });
       expect(changed.publicEndpoint).toBe("relay.example.test:443");
     },
     TEST_TIMEOUT_MS,
@@ -444,7 +436,7 @@ describe("relay controls", () => {
       });
       const direct = await connectDirectly(host);
 
-      await setRelay(direct, { publicEndpoint: "relay.example.test:8443" });
+      await direct.setRelayConfig({ publicEndpoint: "relay.example.test:8443" });
 
       expect((await readOffer(direct)).relay).toEqual({
         endpoint: "relay.example.test:8443",

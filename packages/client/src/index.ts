@@ -222,8 +222,11 @@ export {
   type DeviceKeyStore,
   type DictationStreamErrorOptions,
   type PerDaemonDeviceKeys,
+  type SetRelayConfigInput,
+  type SetRelayConfigResult,
   type StartDictationStreamOptions,
 } from "./daemon-client.js";
+export type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 export type {
   AccessAccountAvatarGetResponse,
   AccessAccountAvatarSetResponse,
