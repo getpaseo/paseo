@@ -2,10 +2,10 @@ import { forwardRef, useCallback, type ReactNode } from "react";
 import type { PressableStateCallbackType, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
 import type { PressHighlightProps } from "@/components/ui/press-highlight.types";
 import { isWeb } from "@/constants/platform";
 import { densityIconProps } from "@/styles/density";
-import type { Theme } from "@/styles/theme";
 
 /** Pointer-only, so it is always the kebab's pointer size. */
 const BUTTON_SIZE = 18;
@@ -14,18 +14,14 @@ const BUTTON_GAP = 8;
 /** The width a button and its gap take up left of the kebab. */
 export const SIDEBAR_WORKSPACE_ROW_BUTTON_FOOTPRINT = BUTTON_SIZE + BUTTON_GAP;
 
-const iconProps = densityIconProps("sm", (theme: Theme) => ({
-  color: theme.colors.foregroundMuted,
-}));
-const iconHoveredProps = densityIconProps("sm", (theme: Theme) => ({
-  color: theme.colors.foreground,
-}));
+const iconProps = densityIconProps("sm", mutedIconColorMapping);
+const iconHoveredProps = densityIconProps("sm", foregroundIconColorMapping);
 
 export type SidebarWorkspaceRowButtonIconProps = typeof iconProps;
 
 type SidebarWorkspaceRowButtonProps = Omit<
   PressHighlightProps,
-  "style" | "highlightStyle" | "hitSlop" | "children" | "accessibilityRole"
+  "style" | "highlightStyle" | "hitSlop" | "children" | "accessibilityRole" | "disabled"
 > & {
   /** Draws the glyph with the `uniProps` that give it the button's size and color. */
   icon: (uniProps: SidebarWorkspaceRowButtonIconProps) => ReactNode;

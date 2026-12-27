@@ -10,7 +10,6 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginWorkspaceRowMenuItemContribution } from "../types";
 import { WorkspaceRowMenuItemSlotContext, type WorkspaceRowMenuItemSlot } from "./kit";
 import { resolveWorkspaceRowButtons, workspaceRowButtonKey } from "./model";
-import { runRowButtonAction, useRowButtonPending } from "./pending";
 
 export {
   MAX_WORKSPACE_ROW_BUTTONS,
@@ -40,7 +39,7 @@ export function PluginWorkspaceRowMenuItems({
     .flatMap((plugin) =>
       plugin.workspaceRowMenuItems.map((item) => (
         <ThemedRowMenuItemHost
-          key={`${plugin.id}/${item.id}`}
+          key={workspaceRowButtonKey(plugin.id, item.id)}
           plugin={plugin}
           item={item}
           workspaceId={workspaceId}
@@ -84,7 +83,7 @@ export function PluginWorkspaceRowButtons({
         .filter((item) => shown.has(workspaceRowButtonKey(plugin.id, item.id)))
         .map((item) => (
           <ThemedRowMenuItemHost
-            key={`${plugin.id}/${item.id}`}
+            key={workspaceRowButtonKey(plugin.id, item.id)}
             plugin={plugin}
             item={item}
             workspaceId={workspaceId}
@@ -130,21 +129,16 @@ function RowMenuItemHost({
       release?.();
     };
   }, [onButtonDrawn]);
-  const pending = useRowButtonPending(item, workspaceId);
-  const runButton = useCallback(
-    (action: () => Promise<void>) => runRowButtonAction(item, workspaceId, action),
-    [item, workspaceId],
-  );
   const slot = useMemo<WorkspaceRowMenuItemSlot>(
     () => ({
       presentation,
       title,
       testID: `workspace-row-${presentation}-plugin-item-${plugin.id}-${item.id}`,
       claimButton,
-      pending,
-      runButton,
+      item,
+      workspaceId,
     }),
-    [presentation, title, plugin.id, item.id, claimButton, pending, runButton],
+    [presentation, title, plugin.id, item, workspaceId, claimButton],
   );
   const Item = item.Component;
   return (

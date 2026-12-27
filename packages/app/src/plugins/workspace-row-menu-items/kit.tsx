@@ -15,6 +15,8 @@ import { useToast } from "@/contexts/toast-api-context";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
 import { parsePluginIcon, PluginIconView } from "../icons";
+import type { PluginWorkspaceRowMenuItemContribution } from "../types";
+import { runRowButtonAction, useRowButtonPending } from "./pending";
 
 export interface WorkspaceRowMenuItemSlot {
   /** `button` draws the item beside the row's Archive button instead of as a menu row. */
@@ -23,10 +25,9 @@ export interface WorkspaceRowMenuItemSlot {
   testID: string;
   /** A button calls this as it draws. Throws when the item has already drawn one. */
   claimButton: () => () => void;
-  /** An earlier press of the button has yet to settle. */
-  pending: boolean;
-  /** Runs a press of the button, unless one is pending. */
-  runButton: (action: () => Promise<void>) => Promise<void>;
+  /** With `workspaceId`, what a button's pending press is kept under. */
+  item: PluginWorkspaceRowMenuItemContribution;
+  workspaceId: string;
 }
 
 /** What the host knows about the item a kit row renders in. */
@@ -115,11 +116,12 @@ function useRowButtonKeyProps(onPress: () => Promise<void>) {
 }
 
 function RowButton({ icon, label, disabled = false, slot, onSelect }: ItemViewProps) {
-  const { claimButton, pending, runButton } = slot;
+  const { claimButton, item, workspaceId } = slot;
   useLayoutEffect(() => claimButton(), [claimButton]);
+  const pending = useRowButtonPending(item, workspaceId);
   const handlePress = useCallback(async () => {
-    if (!disabled) await runButton(onSelect);
-  }, [disabled, onSelect, runButton]);
+    if (!disabled) await runRowButtonAction(item, workspaceId, onSelect);
+  }, [disabled, onSelect, item, workspaceId]);
   const keyProps = useRowButtonKeyProps(handlePress);
   const renderIcon = useCallback(
     (uniProps: SidebarWorkspaceRowButtonIconProps) =>
