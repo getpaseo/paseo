@@ -275,20 +275,13 @@ describe.each(THEMES)(
         const expectedBase = normalizeColor(
           surface === "surface0" ? theme.colors.surface0 : theme.colors.surfaceSidebar,
         );
-        // test-stubs/react-native-unistyles.ts evaluates StyleSheet.create once with lightTheme,
-        // while withUnistyles (ExplorerFrame, EdgeFade) tracks UnistylesRuntime.setTheme live.
-        const expectedBadgeBase = normalizeColor(
-          surface === "surface0" ? lightTheme.colors.surface0 : lightTheme.colors.surfaceSidebar,
-        );
         const expectedBadgeHover = normalizeColor(
-          surface === "surface0"
-            ? lightTheme.colors.surfaceHover
-            : lightTheme.colors.surfaceSidebarHover,
+          surface === "surface0" ? theme.colors.surfaceHover : theme.colors.surfaceSidebarHover,
         );
         const expectedBadgeSelected = normalizeColor(
           surface === "surface0"
-            ? lightTheme.colors.surfaceSelected
-            : lightTheme.colors.surfaceSidebarSelected,
+            ? theme.colors.surfaceSelected
+            : theme.colors.surfaceSidebarSelected,
         );
 
         const container = mount(
@@ -315,7 +308,7 @@ describe.each(THEMES)(
           '[data-testid="badge-selected"] [data-testid="project-status-badge"]',
         ) as HTMLElement;
 
-        expect(getComputedStyle(baseBadge).backgroundColor).toBe(expectedBadgeBase);
+        expect(getComputedStyle(baseBadge).backgroundColor).toBe(expectedBase);
         expect(getComputedStyle(hoverBadge).backgroundColor).toBe(expectedBadgeHover);
         expect(getComputedStyle(selectedBadge).backgroundColor).toBe(expectedBadgeSelected);
         expect(readGradientStopColor(container, "sidebar-top-scrim")).toBe(expectedBase);

@@ -17,6 +17,8 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { fireEvent } from "@testing-library/react";
+import { UnistylesRuntime } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { CoreActionsProvider } from "@/core-actions";
@@ -1410,6 +1412,50 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
     expect(harness.getVisualRenders()).toBe(0);
     expect(harness.getListCommits()).toBe(0);
   });
+});
+
+function paintedColor(value: string): string {
+  const probe = document.createElement("div");
+  probe.style.color = value;
+  document.body.appendChild(probe);
+  const computed = getComputedStyle(probe).color;
+  probe.remove();
+  return computed;
+}
+
+describe("pressed workspace row after a runtime theme change", () => {
+  afterEach(() => {
+    act(() => UnistylesRuntime.setTheme("light"));
+  });
+
+  for (const [from, to] of [
+    ["light", "dark"],
+    ["dark", "light"],
+  ] as const) {
+    it(`fills with the ${to} selection color after switching from ${from}`, async () => {
+      act(() => UnistylesRuntime.setTheme(from));
+      const rowTestId = `sidebar-workspace-row-${SERVER_A}:ws-2`;
+      const container = await mountSidebarWithCommand({
+        compact: true,
+        hosts: SIX_CELL_FIXTURES.project.regular.hosts,
+        groupMode: "project",
+        command: { openWorkspace: () => {} },
+        readyTestId: rowTestId,
+      });
+      const row = container.querySelector<HTMLElement>(`[data-testid="${rowTestId}"]`)!;
+
+      act(() => UnistylesRuntime.setTheme(to));
+      act(() => {
+        fireEvent.mouseDown(row, { button: 0 });
+      });
+
+      const selected = paintedColor(UnistylesRuntime.getTheme().colors.surfaceSidebarSelected);
+      await expect.poll(() => getComputedStyle(row).backgroundColor).toBe(selected);
+      act(() => {
+        fireEvent.mouseUp(row, { button: 0 });
+      });
+    });
+  }
 });
 
 describe("arrangement bucket transitions", () => {

@@ -102,7 +102,7 @@ function setTheme(name: "darkTeal" | "light" | "darkPureBlack") {
   });
 }
 
-describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name }) => {
+describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name, theme }) => {
   it("keeps hovered and dragging fill and badge cutout on the same selected token", () => {
     setTheme(name);
     const queryClient = new QueryClient();
@@ -111,16 +111,13 @@ describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name }) =>
       const header = withMenu ? MENU_PROJECT_HEADER : PLAIN_PROJECT_HEADER;
 
       for (const surface of ["surface0", "surfaceSidebar"] as const) {
-        // test-stubs/react-native-unistyles.ts evaluates StyleSheet.create once with lightTheme.
         const expectedHover = normalizeColor(
-          surface === "surface0"
-            ? lightTheme.colors.surfaceHover
-            : lightTheme.colors.surfaceSidebarHover,
+          surface === "surface0" ? theme.colors.surfaceHover : theme.colors.surfaceSidebarHover,
         );
         const expectedSelected = normalizeColor(
           surface === "surface0"
-            ? lightTheme.colors.surfaceSelected
-            : lightTheme.colors.surfaceSidebarSelected,
+            ? theme.colors.surfaceSelected
+            : theme.colors.surfaceSidebarSelected,
         );
 
         const renderHeader = (isDragging: boolean) => (
