@@ -268,13 +268,14 @@ describe("canonical CLI surface", () => {
     expect((await createCli()).helpInformation()).toContain("--host <host>");
   });
 
-  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility", async () => {
+  it("shows project, workspace, and heartbeat commands while hiding worktree compatibility and empty speech stub", async () => {
     const cli = await createCli();
     const help = cli.helpInformation();
     expect(help).toContain("project");
     expect(help).toContain("workspace");
     expect(help).toContain("heartbeat");
     expect(help).not.toContain("worktree");
+    expect(help).not.toContain("speech");
   });
 
   it("offers identical top-level and daemon config reload commands", async () => {
