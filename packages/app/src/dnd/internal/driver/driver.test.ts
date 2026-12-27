@@ -853,8 +853,8 @@ describe("Native pan worklet pipeline", () => {
   });
 
   it("seeds driver-owned overlay coordinates and OverlaySnapshot.startPointer before emitting overlaySubs on activation", () => {
-    const env = setupPanPipeline({ initialAxis: "vertical" });
     const groupOverlay = { x: cell(0), y: cell(0) };
+    const env = setupPanPipeline({ initialAxis: "vertical", overlay: groupOverlay });
     const session = createDragSession();
     const observedAtMount: Array<{
       x: number;
