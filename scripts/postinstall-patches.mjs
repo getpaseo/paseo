@@ -1,6 +1,7 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // In CI we often install a single workspace (e.g. server/relay/website). Only apply patches
 // when the patched dependency is actually present.
@@ -93,20 +94,6 @@ const patchedPackages = [
   {
     nodeModulesPath: "node_modules/@legendapp/list",
     patchPrefix: "@legendapp+list+",
-  },
-  // Native sidebar lists. Besides gesture sessions and panel-gesture arbitration, the drop gives
-  // each moved cell a fresh transform host. Reanimated re-applies a view's last animated
-  // transform to every React commit, so a reused host painted one frame of new order plus old
-  // drag translate (upstream computerjazz/react-native-draggable-flatlist#621, open).
-  // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
-  // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
-  // on launch. No upstream fix.
-  // A nested list measures its position in that container again when a drag begins: content above
-  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
-  // autoscroll then worked from the old position. No upstream fix.
-  {
-    nodeModulesPath: "node_modules/react-native-draggable-flatlist",
-    patchPrefix: "react-native-draggable-flatlist+",
   },
   // Web pointer capture: capture only pointers the handler still tracks after pointer-down, so a
   // touch-only pan that fails the mouse leaves browser text selection alone. Keep until upstream
@@ -213,44 +200,53 @@ const patchedPackages = [
   },
 ];
 
-const installedPackages = patchedPackages.filter(({ nodeModulesPath }) =>
-  existsSync(nodeModulesPath),
-);
-
-if (!existsSync("patches") || installedPackages.length === 0) {
-  process.exit(0);
-}
-
-const patchFiles = readdirSync("patches").filter((file) => file.endsWith(".patch"));
-
 const isWindows = process.platform === "win32";
 const cmd = isWindows ? "patch-package.cmd" : "patch-package";
 
-let failed = false;
-for (const [index, { nodeModulesPath, patchPrefix, cwd = "." }] of installedPackages.entries()) {
-  const files = patchFiles.filter((file) => file.startsWith(patchPrefix));
-  if (files.length === 0) {
-    continue;
+export function runPostinstallPatches(packages = patchedPackages) {
+  const installedPackages = packages.filter(({ nodeModulesPath }) => existsSync(nodeModulesPath));
+
+  if (!existsSync("patches") || installedPackages.length === 0) {
+    return 0;
   }
-  const outcome = applyPatches(cwd, files, index);
-  if (outcome === "applied") {
-    continue;
+
+  const patchFiles = readdirSync("patches").filter((file) => file.endsWith(".patch"));
+
+  let failed = false;
+  for (const [index, { nodeModulesPath, patchPrefix, cwd = "." }] of installedPackages.entries()) {
+    const files = patchFiles.filter((file) => file.startsWith(patchPrefix));
+    if (files.length === 0) {
+      continue;
+    }
+    const outcome = applyPatches(cwd, files, index);
+    if (outcome === "applied") {
+      continue;
+    }
+    failed = true;
+    if (outcome === "unavailable") {
+      continue;
+    }
+    // patch-package cannot apply a patch that changed after an earlier version of it was
+    // applied. Without the package, the next install fetches it clean and applies the patch.
+    rmSync(nodeModulesPath, { recursive: true, force: true });
+    console.error(
+      `postinstall-patches: removed ${nodeModulesPath} because its patch did not apply. ` +
+        "Run npm install again to reinstall it with the current patch. " +
+        "If it fails again on the clean package, the patch is out of date and must be regenerated.",
+    );
   }
-  failed = true;
-  if (outcome === "unavailable") {
-    continue;
-  }
-  // patch-package cannot apply a patch that changed after an earlier version of it was
-  // applied. Without the package, the next install fetches it clean and applies the patch.
-  rmSync(nodeModulesPath, { recursive: true, force: true });
-  console.error(
-    `postinstall-patches: removed ${nodeModulesPath} because its patch did not apply. ` +
-      "Run npm install again to reinstall it with the current patch. " +
-      "If it fails again on the clean package, the patch is out of date and must be regenerated.",
-  );
+
+  return failed ? 1 : 0;
 }
 
-process.exit(failed ? 1 : 0);
+const isMain =
+  Boolean(process.argv[1]) &&
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  process.exit(runPostinstallPatches());
+}
 
 function applyPatches(cwd, files, index) {
   const tempPatchDir = join(".tmp", `postinstall-patches-${process.pid}-${index}`);

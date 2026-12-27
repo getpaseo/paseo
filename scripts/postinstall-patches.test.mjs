@@ -5,12 +5,14 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 
 const script = path.resolve("scripts", "postinstall-patches.mjs");
 const bin = path.resolve("node_modules", ".bin");
-const packageName = "react-native-draggable-flatlist";
-const patchFile = `${packageName}+4.0.3.patch`;
+const packageName = "synthetic-patched-package";
+const packageVersion = "1.0.0";
+const patchFile = `${packageName}+${packageVersion}.patch`;
 
 // The generated files a spec edit changes: component props and the TurboModule bindings.
 const markdownCodegen = {
@@ -202,7 +204,7 @@ function createCheckout() {
   mkdirSync(packageDir, { recursive: true });
   writeFileSync(
     path.join(packageDir, "package.json"),
-    JSON.stringify({ name: packageName, version: "4.0.3" }),
+    JSON.stringify({ name: packageName, version: packageVersion }),
   );
   writeFileSync(path.join(packageDir, "index.js"), "export const value = 1;\n");
   mkdirSync(path.join(root, "patches"));
@@ -226,11 +228,20 @@ function writePatch(root, from, to) {
 }
 
 function install(root, PATH = `${bin}${path.delimiter}${process.env.PATH}`) {
-  return spawnSync(process.execPath, [script], {
-    cwd: root,
-    encoding: "utf8",
-    env: { ...process.env, PATH },
-  });
+  return spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { runPostinstallPatches } from ${JSON.stringify(pathToFileURL(script).href)};
+process.exit(runPostinstallPatches([{ nodeModulesPath: ${JSON.stringify(`node_modules/${packageName}`)}, patchPrefix: ${JSON.stringify(`${packageName}+`)} }]));`,
+    ],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, PATH },
+    },
+  );
 }
 
 test("a patch that changed since it was applied removes the package for a clean reinstall", () => {
