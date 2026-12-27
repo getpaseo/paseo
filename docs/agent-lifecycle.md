@@ -164,7 +164,7 @@ Any sender picks `queue`, `steer`, or `interrupt` with `activeTurnBehavior`. Age
 - **`queue`** waits for any running or starting turn (including compaction) to end on its own or fail, then delivers the queued prompts together. The daemon releases it when it observes the recipient settle; a two-second timer also retries. On an idle recipient, agent messages wait two quiet seconds (steady arrivals cannot hold that window open past ten seconds); a non-agent queued message skips that quiet window and starts a turn at once. A non-agent queued message is sent unwrapped when dispatched alone, and in a `kind="user-message"` envelope when it shares a prompt with other messages.
 - **`steer`** from an agent sender enters the running turn without cutting it, carrying earlier agent-queued messages ahead of it while leaving human-queued items untouched in the queue. Finish notifications batch across the two-second quiet window before steering so parallel completions arrive together. If the provider cannot steer (`canSteer` is false, e.g., ACP agents) or rejects steering mid-turn without ending the turn, the daemon keeps the message queued until the turn ends rather than interrupting it.
 - **`interrupt`** is dispatched at admission the same way, replacing the running turn and carrying earlier non-human-queued messages ahead of it.
-- **A person's direct prompt** (`steer` or `interrupt` from app, CLI, plugins, Hub, or top-level MCP) runs immediately by itself and does **not** sweep queued messages. Queued messages stay intact in the queue track and dispatch once the turn settles, unless the queue is behind a staged provider switch (where the switch queues behind items meant for the current provider). When a non-command, non-resume direct human prompt succeeds on a held queue (after Stop or a refused start), it reopens the held queue so remaining queued items resume after the turn ends.
+- **A person's direct prompt** (`steer` or `interrupt` from app, CLI, plugins, Hub, or top-level MCP) runs immediately by itself and does **not** sweep queued messages. Queued messages stay intact in the queue track and dispatch once the turn settles. When a non-command, non-resume direct human prompt succeeds on a held queue (after Stop or a refused start), it reopens the held queue so remaining queued items resume after the turn ends.
 - **Stop** (the stop button, Escape, `cancel_agent`, a Hub interrupt) starts nothing. Messages admitted before the Stop are held, not dropped, including an interrupt whose turn had not started yet. Held items wait until reopened by a direct non-command prompt, a newly admitted message, or explicit Send now (`promote`). A queue step or dispatch decided before the Stop is void, and the queue is held again when the message that reopened it is withdrawn. A replacing prompt, a reload, and a rewind are not a Stop. Neither is `cancel_agent` on a recipient with no running or starting turn: it stops nothing, reports that it canceled no run, and a queued message keeps its quiet window.
 
 The queued receipt carries the applied behavior and guidance text for the sender. The text comes from two facts known at admission: whether the recipient has a running turn, and whether its provider can steer (`AgentManager.canSteer`, which is true when the session offers `steerActiveTurn`). It does not wait for the outcome. Guidance for a message queued behind a running turn tells the sender to send a short `steer` or `interrupt` follow-up instead of resending, because an agent follow-up carries earlier agent-queued messages ahead of it. On non-steering providers, queued `steer` reports as `queue` and notes that `steer` waits until the turn ends. The MCP tool, the WebSocket `send_agent_message_response`, the CLI, and the connected-host path all relay this one text.
@@ -175,13 +175,20 @@ A command the provider accepts out of band is the one exception to admission ord
 
 One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches.
 
-A provider switch can wait in the queue too (`agent.provider.switch.request` with
-`activeTurnBehavior: "queue"`). The message carries the target provider and settings, shares a prompt
-with nothing, and divides the queue: what is ahead of it goes to the current provider, and it and
-what follows go to the target. A direct provider switch queues right behind any items queued for
-the current provider so those items dispatch first. Promoting the switch cuts the running turn once the target is known to be usable. A chat
-already on the target takes the message and its settings as a plain prompt. A switch that fails keeps
-the message and holds the queue; the reason is in the daemon log.
+A provider switch by itself (`agent.provider.switch.request`) sends no prompt. It takes its turn with
+the recipient's messages, so one admitted while the target opens runs on the target, and queued
+messages stay queued and run there too. The first prompt after it carries the history summary. A
+running turn refuses the switch unless the caller asks to interrupt, and then the turn is cut only
+after the target is known to be available. That cut is not a Stop and does not hold the queue. A
+pending permission refuses the switch either way, because switching would answer it for the user.
+
+A queued message can carry a switch (`send_agent_message_request` with `providerSwitch`, only with
+`activeTurnBehavior: "queue"`). It shares a prompt with nothing and divides the queue: what is ahead
+of it goes to the current provider, and it and what follows go to the target. Promoting it cuts the
+running turn once the target is known to be usable. A chat already on the target takes the message
+and its settings as a plain prompt. A switch that fails keeps the message and holds the queue; the
+reason is in the daemon log. The composer uses this form mid-turn and when an idle chat still has
+queued messages; otherwise it switches, then sends.
 
 The queue is saved in `$PASEO_HOME/paseo.db` ([data model](data-model.md#agent-message-queues)),
 and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the

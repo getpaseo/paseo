@@ -1,6 +1,6 @@
 # Drag to reorder
 
-A list the user can reorder renders through `SortableList` and `DragHandle` from `@/dnd`. The Usage cards (`packages/app/src/usage/list.tsx`, `packages/app/src/usage/card.tsx`), the Providers list (`packages/app/src/provider-settings/internal/provider-list.tsx`) and the agent profile roster (`packages/app/src/agent-profiles/settings/`) are the reference. (The sidebar still uses legacy `DraggableList` until its migration completes.)
+A list the user can reorder renders through `SortableList` and `DragHandle` from `@/dnd`. The Usage cards (`packages/app/src/usage/list.tsx`, `packages/app/src/usage/card.tsx`), the Providers list (`packages/app/src/provider-settings/internal/provider-list.tsx`), the agent profile roster (`packages/app/src/agent-profiles/settings/`), and the sidebar workspace/project lists (`packages/app/src/components/sidebar/workspaces/internal/sidebar-drag-sequence.tsx`) are the reference.
 
 | Platform | How a drag starts                                                                                                                                      |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

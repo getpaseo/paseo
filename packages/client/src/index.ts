@@ -310,6 +310,7 @@ export type {
 import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentBackgroundWorkItem,
+  AgentProviderSwitchTarget,
   AgentQueueItem,
   AgentQueueListResult,
   AgentQueuePromoteResult,
@@ -639,7 +640,24 @@ export interface PaseoAgentTimelinePromptsResult {
   readonly prompts: readonly PaseoAgentTimelinePrompt[];
 }
 
-export type PaseoAgentSendOptions = SendMessageOptions;
+/** The provider and settings a chat moves to. Settings you leave out use the provider default. */
+export interface PaseoAgentProviderSwitchTarget {
+  provider: PaseoAgentProvider;
+  /** Model ID. `null` or omitted uses the provider default. */
+  model?: string | null;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+  /** Provider options for the new session. */
+  options?: Record<string, unknown>;
+}
+
+export interface PaseoAgentSendOptions extends Omit<SendMessageOptions, "providerSwitch"> {
+  /**
+   * Switches the chat to this provider when the message leaves the queue, then runs the message
+   * there. Requires `activeTurnBehavior: "queue"`. Set the mode with `modeId`, not `sessionMode`.
+   */
+  providerSwitch?: PaseoAgentProviderSwitchTarget;
+}
 
 export interface PaseoAgentRunOptions extends PaseoAgentSendOptions {
   timeoutMs?: number;
@@ -710,27 +728,18 @@ export interface PaseoAgentForkContextResult {
   readonly boundaryCursor: FetchAgentTimelineCursor | null;
 }
 
-export interface PaseoAgentSwitchProviderOptions extends PaseoRequestOptions {
-  provider: PaseoAgentProvider;
-  /** Model ID. `null` or omitted uses the provider default. */
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  /** Provider options for the new session. */
-  options?: Record<string, unknown>;
-  /** The prompt the new provider receives. */
-  text: string;
-  messageId?: string;
-  images?: PaseoAgentSendOptions["images"];
-  attachments?: PaseoAgentSendOptions["attachments"];
-  /** Switch after the running turn ends instead of right away. */
-  activeTurnBehavior?: "queue";
+export interface PaseoAgentSwitchProviderOptions
+  extends PaseoAgentProviderSwitchTarget, PaseoRequestOptions {
+  /**
+   * What to do with a running turn. `"reject"` (the default) refuses the switch; `"interrupt"`
+   * stops the turn once the new provider is known to be available. A turn waiting for a
+   * permission answer always refuses the switch.
+   */
+  activeTurnBehavior?: "reject" | "interrupt";
 }
 
 export interface PaseoAgentSwitchProviderResult {
-  /** `"queued"` means the switch has not happened yet. */
-  readonly deliveryStatus: "switched" | "queued";
-  readonly agent?: PaseoAgent;
+  readonly agent: PaseoAgent;
 }
 
 export interface PaseoAgentCommandsOptions {
@@ -951,8 +960,9 @@ export interface PaseoAgentHandle {
   /** Packages the agent's history as an attachment for a new agent. */
   buildForkContext(options?: PaseoAgentForkContextOptions): Promise<PaseoAgentForkContextResult>;
   /**
-   * Moves the chat to another provider and sends it `text`. Throws `AgentProviderSwitchError`
-   * when the host rejects the switch.
+   * Moves the chat to another provider without sending a prompt. The next prompt you send runs
+   * there and carries the earlier conversation. Throws `AgentProviderSwitchError` when the host
+   * rejects the switch.
    */
   switchProvider(options: PaseoAgentSwitchProviderOptions): Promise<PaseoAgentSwitchProviderResult>;
   respondToPermission(options: PaseoAgentRespondToPermissionOptions): Promise<void>;
@@ -1179,6 +1189,23 @@ export interface PaseoClient extends PaseoApi {
   close(): Promise<void>;
   ensureConnected(): void;
   getConnectionState(): ConnectionState;
+}
+
+function toProviderSwitchTarget({
+  options,
+  ...target
+}: PaseoAgentProviderSwitchTarget): AgentProviderSwitchTarget {
+  return { ...target, ...(options !== undefined ? { providerOptions: options } : {}) };
+}
+
+function toSendMessageOptions({
+  providerSwitch,
+  ...options
+}: PaseoAgentSendOptions = {}): SendMessageOptions {
+  return {
+    ...options,
+    ...(providerSwitch ? { providerSwitch: toProviderSwitchTarget(providerSwitch) } : {}),
+  };
 }
 
 export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
@@ -1991,7 +2018,7 @@ function createAgentHandleFactory(
         return result;
       },
       send: async (text, options) => {
-        await daemonClient.sendAgentMessage(id, text, options);
+        await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(options));
       },
       setOptions: async (patch) => {
         await daemonClient.setAgentOptions(id, patch);
@@ -2066,15 +2093,15 @@ function createAgentHandleFactory(
           boundaryCursor: result.boundaryCursor ?? null,
         };
       },
-      switchProvider: async ({ options: providerOptions, requestId, timeoutMs, ...input }) => {
+      switchProvider: async ({ activeTurnBehavior, requestId, timeoutMs, ...target }) => {
         try {
-          const result = await daemonClient.switchAgentProvider(
+          const switched = await daemonClient.switchAgentProvider(
             id,
-            { ...input, providerOptions },
+            { ...toProviderSwitchTarget(target), activeTurnBehavior },
             toRequestOptions({ requestId, timeoutMs }),
           );
-          if (result.agent) current = result.agent;
-          return { ...result, deliveryStatus: result.deliveryStatus ?? "switched" };
+          current = switched.agent;
+          return switched;
         } catch (error) {
           if (error instanceof AgentProviderSwitchError && error.agent) current = error.agent;
           throw error;
@@ -2082,7 +2109,7 @@ function createAgentHandleFactory(
       },
       run: async (text, options) => {
         const { timeoutMs, ...sendOptions } = options ?? {};
-        await daemonClient.sendAgentMessage(id, text, sendOptions);
+        await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(sendOptions));
         const result = await daemonClient.waitForFinish(
           id,
           timeoutMs ?? DEFAULT_WAIT_FOR_FINISH_MS,

@@ -10,15 +10,17 @@ import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import ListFilter from "lucide-react-native/icons/list-filter";
 import Menu from "lucide-react-native/icons/menu";
-import PanelLeft from "lucide-react-native/icons/panel-left";
-import PanelRight from "lucide-react-native/icons/panel-right";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
 import Server from "lucide-react-native/icons/server";
 import Settings from "lucide-react-native/icons/settings";
-import Square from "lucide-react-native/icons/square";
 import X from "lucide-react-native/icons/x";
 import type { ComponentType } from "react";
+import {
+  RoundedSidebarLeftIcon,
+  RoundedSidebarRightIcon,
+  RoundedTabFrameIcon,
+} from "./rounded-frame";
 import type { IconSymbol } from "./symbol-optics";
 
 export type IconComponent = ComponentType<{ size: number; color: string }>;
@@ -33,8 +35,8 @@ export interface IconSpec {
 
 export const ICONS = {
   menu: { lucide: Menu, sfSymbol: "line.3.horizontal" },
-  "sidebar-left": { lucide: PanelLeft, sfSymbol: "sidebar.leading" },
-  "sidebar-right": { lucide: PanelRight, sfSymbol: "sidebar.trailing" },
+  "sidebar-left": { lucide: RoundedSidebarLeftIcon, sfSymbol: "sidebar.leading" },
+  "sidebar-right": { lucide: RoundedSidebarRightIcon, sfSymbol: "sidebar.trailing" },
   more: { lucide: Ellipsis, sfSymbol: "ellipsis" },
   back: { lucide: ArrowLeft, sfSymbol: "chevron.backward" },
   close: { lucide: X, sfSymbol: "xmark" },
@@ -50,7 +52,7 @@ export const ICONS = {
   help: { lucide: CircleHelp, sfSymbol: "questionmark.circle" },
   usage: { lucide: CircleGauge, sfSymbol: "gauge.with.needle", minIosVersion: 17 },
   "chevron-up": { lucide: ChevronUp, sfSymbol: "chevron.up" },
-  tabs: { lucide: Square, sfSymbol: "square" },
+  tabs: { lucide: RoundedTabFrameIcon, sfSymbol: "square" },
 } as const satisfies Record<string, IconSpec>;
 
 export type IconName = keyof typeof ICONS;

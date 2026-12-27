@@ -11206,8 +11206,7 @@ test.each([
   ],
   [
     "switchAgentProvider",
-    (client: DaemonClient) =>
-      client.switchAgentProvider("agent", { provider: "codex", text: "hi" }),
+    (client: DaemonClient) => client.switchAgentProvider("agent", { provider: "codex" }),
   ],
   ["unarchiveAgent", (client: DaemonClient) => client.unarchiveAgent("agent")],
   ["listHosts", (client: DaemonClient) => client.listHosts()],
@@ -13871,13 +13870,45 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.sendAgentMessage("a", "hi", { sourceAgentId: "b", activeTurnBehavior: "steer" }),
     has: { agentMessageProvenance: true },
   },
+  "sendAgentMessage with a provider switch": {
+    call: (c) =>
+      c.sendAgentMessage("a", "hi", {
+        activeTurnBehavior: "queue",
+        providerSwitch: { provider: "claude" },
+      }),
+    feature: "imperativeProviderSwitch",
+  },
+  "sendAgentMessage from an agent with a provider switch": {
+    call: (c) =>
+      c.sendAgentMessage("a", "hi", {
+        sourceAgentId: "b",
+        activeTurnBehavior: "queue",
+        providerSwitch: { provider: "claude" },
+      }),
+    has: { providerSwitching: true, agentMessageQueue: true, agentMessageProvenance: true },
+    feature: "imperativeProviderSwitch",
+  },
+  "sendAgentMessage with an unqueued provider switch": {
+    call: (c) => c.sendAgentMessage("a", "hi", { providerSwitch: { provider: "claude" } }),
+    has: { providerSwitching: true, agentMessageQueue: true },
+    feature: "imperativeProviderSwitch",
+  },
   switchAgentProvider: {
-    call: (c) => c.switchAgentProvider("a", { provider: "claude", text: "go" }),
+    call: (c) => c.switchAgentProvider("a", { provider: "claude" }),
+    has: { providerSwitching: true },
+    feature: "imperativeProviderSwitch",
+  },
+  switchAgentProviderAndSendLegacy: {
+    call: (c) => c.switchAgentProviderAndSendLegacy("a", { provider: "claude", text: "go" }),
     feature: "providerSwitching",
   },
-  "switchAgentProvider queued": {
+  "switchAgentProviderAndSendLegacy queued": {
     call: (c) =>
-      c.switchAgentProvider("a", { provider: "claude", text: "go", activeTurnBehavior: "queue" }),
+      c.switchAgentProviderAndSendLegacy("a", {
+        provider: "claude",
+        text: "go",
+        activeTurnBehavior: "queue",
+      }),
     has: { providerSwitching: true },
     feature: "agentMessageQueue",
   },
