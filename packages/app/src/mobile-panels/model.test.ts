@@ -17,6 +17,7 @@ import {
   getMobilePanelFrame,
   getMobilePanelGesturePosition,
   getMobilePanelSlideStart,
+  getOpeningMobilePanel,
   shouldMountExplorerContent,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
@@ -45,8 +46,8 @@ class MobilePanelsScenario {
     return this;
   }
 
-  beginGesture(origin: MobilePanelView) {
-    this.dispatch({ type: "gesture.begin", origin });
+  beginGesture(origin: MobilePanelView, destination: MobilePanelView) {
+    this.dispatch({ type: "gesture.begin", origin, destination });
     this.startedRevision = this.state.gesture?.startedRevision ?? -1;
     return this;
   }
@@ -103,6 +104,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const released = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -133,6 +135,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const released = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -165,6 +168,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const cancelled = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -218,7 +222,7 @@ describe("mobile panel ownership", () => {
   it("turns a completed drag into one semantic commit", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").finishGesture("agent-list");
 
     expect(panels.snapshot()).toEqual({
       target: "agent",
@@ -232,7 +236,7 @@ describe("mobile panel ownership", () => {
   it("returns a canceled drag to the latest canonical target", () => {
     const panels = new MobilePanelsScenario("agent-list");
 
-    panels.beginGesture("agent-list").cancelGesture();
+    panels.beginGesture("agent-list", "agent").cancelGesture();
 
     expect(panels.snapshot()).toEqual({
       target: "agent-list",
@@ -246,7 +250,7 @@ describe("mobile panel ownership", () => {
   it("makes a command during a drag invalidate the stale gesture finish", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").command("file-explorer").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").command("file-explorer").finishGesture("agent-list");
 
     expect(panels.snapshot()).toEqual({
       target: "file-explorer",
@@ -260,7 +264,7 @@ describe("mobile panel ownership", () => {
   it("returns an interrupted drag to the anchor when the command keeps its target", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").command("agent").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").command("agent").finishGesture("agent-list");
 
     expect(panels.animations).toEqual(["agent"]);
     expect(panels.snapshot()).toEqual({
@@ -275,7 +279,7 @@ describe("mobile panel ownership", () => {
   it("lets the command for a completed drag adopt the drag's finishing motion", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").finishGesture("agent-list").command("agent-list");
+    panels.beginGesture("agent", "agent-list").finishGesture("agent-list").command("agent-list");
 
     expect(panels.animations).toEqual(["agent-list"]);
   });
@@ -300,6 +304,7 @@ describe("mobile panel ownership", () => {
     const active = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
 
     expect(isMobilePanelGestureCurrent(active, 7)).toBe(true);
@@ -345,6 +350,7 @@ describe("mobile panel ownership", () => {
     const draggingOpen = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const releasedOpen = transitionMobilePanel(draggingOpen, {
       type: "gesture.finish",
@@ -370,6 +376,7 @@ describe("mobile panel ownership", () => {
     const reversing = transitionMobilePanel(opening, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
     expect(reversing.gesture).not.toBeNull();
     expect(isMobilePanelGestureCurrent(reversing, 1)).toBe(true);
@@ -400,6 +407,7 @@ describe("mobile panel ownership", () => {
     const draggingOpen = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const releasedOpen = transitionMobilePanel(draggingOpen, {
       type: "gesture.finish",
@@ -420,6 +428,7 @@ describe("mobile panel ownership", () => {
     const reversing = transitionMobilePanel(releasedOpen, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
     expect(reversing.gesture).not.toBeNull();
     const closeStartedRevision = reversing.gesture!.startedRevision;
@@ -449,6 +458,7 @@ describe("mobile panel ownership", () => {
     const openDrag = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const openFinish = transitionMobilePanel(openDrag, {
       type: "gesture.finish",
@@ -462,6 +472,7 @@ describe("mobile panel ownership", () => {
     const closeDrag = transitionMobilePanel(openFinish.state, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
     expect(closeDrag.gesture).not.toBeNull();
     const closeFinish = transitionMobilePanel(closeDrag, {
@@ -484,6 +495,7 @@ describe("mobile panel ownership", () => {
     const reopenDrag = transitionMobilePanel(closeFinish.state, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     expect(reopenDrag.gesture).not.toBeNull();
 
@@ -542,6 +554,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(closing, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     expect(dragging.gesture).not.toBeNull();
   });
@@ -551,6 +564,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const bouncingBack = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -620,6 +634,7 @@ describe("mobile panel ownership", () => {
     const openDrag = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "agent-list",
     }).state;
     const openFinish = transitionMobilePanel(openDrag, {
       type: "gesture.finish",
@@ -630,6 +645,7 @@ describe("mobile panel ownership", () => {
     const closeDrag = transitionMobilePanel(openFinish, {
       type: "gesture.begin",
       origin: "agent-list",
+      destination: "agent",
     }).state;
 
     const interrupted = transitionMobilePanel(closeDrag, {
@@ -647,6 +663,7 @@ describe("mobile panel ownership", () => {
     const dragging = transitionMobilePanel(initial, {
       type: "gesture.begin",
       origin: "agent",
+      destination: "file-explorer",
     }).state;
     const finished = transitionMobilePanel(dragging, {
       type: "gesture.finish",
@@ -825,6 +842,7 @@ it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewpo
   const dragging = transitionMobilePanel(initial, {
     type: "gesture.begin",
     origin: "agent",
+    destination: "agent-list",
   }).state;
   expect(dragging.gesture).not.toBeNull();
 
@@ -874,8 +892,9 @@ it("cancels an active gesture via snap on resign-active or animated cancel on fi
   const dragging = transitionMobilePanel(initial, {
     type: "gesture.begin",
     origin: "agent",
+    destination: "agent-list",
   }).state;
-  expect(dragging.gesture).toEqual({ startedRevision: 2 });
+  expect(dragging.gesture).toEqual({ startedRevision: 2, destination: "agent-list" });
 
   const snapped = transitionMobilePanel(dragging, { type: "gesture.cancel", immediate: true });
   expect(snapped.snapTarget).toBe("agent");
@@ -918,6 +937,7 @@ it("cancels an active gesture via snap on resign-active or animated cancel on fi
   const reverseDragging = transitionMobilePanel(openFinished, {
     type: "gesture.begin",
     origin: "agent-list",
+    destination: "agent",
   }).state;
   const cancelledReverse = transitionMobilePanel(reverseDragging, {
     type: "gesture.cancel",
@@ -1251,12 +1271,109 @@ describe("mobile workspace switch", () => {
   });
 });
 
-it("prepares the first compact explorer swipe without waiting for a settled open", () => {
-  const overlay = { defer: true, requested: false, previewReady: false };
+it("mounts compact explorer on demand via request or open swipe without idle pre-mount", () => {
+  const overlay = { defer: true, isWorkspaceActive: true, requested: false, opening: false };
   expect(shouldMountExplorerContent(overlay)).toBe(false);
-  expect(shouldMountExplorerContent({ ...overlay, previewReady: true })).toBe(true);
+  expect(shouldMountExplorerContent({ ...overlay, opening: true })).toBe(true);
   expect(shouldMountExplorerContent({ ...overlay, requested: true })).toBe(true);
+  expect(
+    shouldMountExplorerContent({ ...overlay, isWorkspaceActive: false, requested: true }),
+  ).toBe(false);
+  expect(shouldMountExplorerContent({ ...overlay, isWorkspaceActive: false, opening: true })).toBe(
+    false,
+  );
   expect(shouldMountExplorerContent({ ...overlay, defer: false })).toBe(true);
+  expect(shouldMountExplorerContent({ ...overlay, defer: false, isWorkspaceActive: false })).toBe(
+    true,
+  );
+});
+
+it("tracks the opening overlay panel across gestures, commands, cancellations, and snaps", () => {
+  const idle = createMobilePanelMotionState({ target: "agent", revision: 0 });
+  expect(getOpeningMobilePanel(idle)).toBeNull();
+
+  // Right-edge open swipe immediately signals file-explorer while target is still agent.
+  const swipingExplorer = transitionMobilePanel(idle, {
+    type: "gesture.begin",
+    origin: "agent",
+    destination: "file-explorer",
+  }).state;
+  expect(getOpeningMobilePanel(swipingExplorer)).toBe("file-explorer");
+
+  // Cancelling the swipe clears the opening signal back to null.
+  const cancelledSwipe = transitionMobilePanel(swipingExplorer, {
+    type: "gesture.cancel",
+    startedRevision: 0,
+  }).state;
+  expect(getOpeningMobilePanel(cancelledSwipe)).toBeNull();
+
+  // Releasing short of the threshold returns to agent and clears the opening signal.
+  const returnedToCenter = transitionMobilePanel(swipingExplorer, {
+    type: "gesture.finish",
+    startedRevision: 0,
+    success: true,
+    target: "agent",
+  }).state;
+  expect(getOpeningMobilePanel(returnedToCenter)).toBeNull();
+
+  // Viewport snap mid-swipe clears the opening signal.
+  const snapped = transitionMobilePanel(swipingExplorer, {
+    type: "viewport.snap",
+    target: "agent",
+    revision: 0,
+  }).state;
+  expect(getOpeningMobilePanel(snapped)).toBeNull();
+
+  // Completing the swipe keeps file-explorer opening seamlessly before the JS store echo arrives.
+  const finishedOpen = transitionMobilePanel(swipingExplorer, {
+    type: "gesture.finish",
+    startedRevision: 0,
+    success: true,
+    target: "file-explorer",
+  }).state;
+  expect(getOpeningMobilePanel(finishedOpen)).toBe("file-explorer");
+
+  // Aborting the pending commit clears the opening signal.
+  const abortedCommit = transitionMobilePanel(finishedOpen, {
+    type: "commit.aborted",
+    expectedRevision: 1,
+  }).state;
+  expect(getOpeningMobilePanel(abortedCommit)).toBeNull();
+
+  // Closing swipe keeps file-explorer until finish commits back to agent.
+  const closingSwipe = transitionMobilePanel(finishedOpen, {
+    type: "gesture.begin",
+    origin: "file-explorer",
+    destination: "agent",
+  }).state;
+  expect(getOpeningMobilePanel(closingSwipe)).toBe("file-explorer");
+  const closed = transitionMobilePanel(closingSwipe, {
+    type: "gesture.finish",
+    startedRevision: 1,
+    success: true,
+    target: "agent",
+  }).state;
+  expect(getOpeningMobilePanel(closed)).toBeNull();
+
+  // Left sidebar swipe reports agent-list, never file-explorer.
+  const swipingSidebar = transitionMobilePanel(idle, {
+    type: "gesture.begin",
+    origin: "agent",
+    destination: "agent-list",
+  }).state;
+  expect(getOpeningMobilePanel(swipingSidebar)).toBe("agent-list");
+
+  // Programmatic commands track opening panel symmetrically.
+  const commandedOpen = transitionMobilePanel(idle, {
+    type: "command",
+    selection: { target: "file-explorer", revision: 1 },
+  }).state;
+  expect(getOpeningMobilePanel(commandedOpen)).toBe("file-explorer");
+  const commandedClose = transitionMobilePanel(commandedOpen, {
+    type: "command",
+    selection: { target: "agent", revision: 2 },
+  }).state;
+  expect(getOpeningMobilePanel(commandedClose)).toBeNull();
 });
 
 function activityScenario() {
