@@ -2,7 +2,7 @@ import { useMemo, type ReactNode, type RefObject } from "react";
 // oxlint-disable-next-line paseo/no-raw-pressable -- Sidebar footer buttons draw their own interaction highlight.
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { Icon, type IconComponent, type IconName } from "@/components/ui/icon";
+import { Icon, type IconSource } from "@/components/ui/icon";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -28,8 +28,7 @@ export function FooterIconButton({
   onPress: () => void;
   testID: string;
   label: string;
-  /** An app icon by name, or a plugin's own component. */
-  icon: IconName | IconComponent;
+  icon: IconSource;
   active?: boolean;
   badge?: ReactNode;
   accessibilityLabel?: string;
@@ -39,7 +38,6 @@ export function FooterIconButton({
   buttonRef?: RefObject<View | null>;
 }) {
   const chrome = useSidebarFooterIconChrome({ bareStyle: styles.footerIconButton, active });
-  const source = typeof icon === "string" ? { name: icon } : { glyph: icon };
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Tooltip delayDuration={300}>
@@ -64,7 +62,7 @@ export function FooterIconButton({
                 <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
               ) : null}
               <Icon
-                {...source}
+                source={icon}
                 bareSize={iconButtonChromeGlyphSize("large") + iconSizeAdjustment}
                 tone={hovered || active ? "foreground" : undefined}
               />

@@ -19,6 +19,7 @@ import { Icon } from "@/components/ui/icon";
 import { useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   type PluginSidebarNavItem,
   type SidebarPlace,
@@ -102,7 +103,7 @@ export function PhoneSearchButton() {
       onPress={openSearch}
       testID="sidebar-search"
     >
-      <Icon name="search" />
+      <Icon name={builtinSidebarNavIcon("search")} />
     </ToolbarButton>
   );
 }

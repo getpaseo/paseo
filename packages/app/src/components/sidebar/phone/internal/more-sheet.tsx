@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import { View, type Insets, type StyleProp, type ViewStyle } from "react-native";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
-import { Icon } from "@/components/ui/icon";
+import { Icon, lucideIcon } from "@/components/ui/icon";
 import {
   useIconButtonChromeHitSlop,
   type IconButtonChromeState,
@@ -47,11 +47,19 @@ export interface PhoneMoreActions {
 
 const archivedLeading = <DensityIcon icon={Archive} size="sm" color="foregroundMuted" />;
 const schedulesLeading = (
-  <DensityIcon icon={builtinSidebarNavIcon("schedules")} size="sm" color="foregroundMuted" />
+  <DensityIcon
+    icon={lucideIcon(builtinSidebarNavIcon("schedules"))}
+    size="sm"
+    color="foregroundMuted"
+  />
 );
 const pluginsLeading = <DensityIcon icon={Blocks} size="sm" color="foregroundMuted" />;
 const usageLeading = (
-  <DensityIcon icon={builtinSidebarNavIcon("usage")} size="sm" color="foregroundMuted" />
+  <DensityIcon
+    icon={lucideIcon(builtinSidebarNavIcon("usage"))}
+    size="sm"
+    color="foregroundMuted"
+  />
 );
 const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;

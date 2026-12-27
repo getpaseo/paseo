@@ -1,5 +1,4 @@
-import type { SymbolViewProps } from "expo-symbols";
-import type { IconSymbol } from "./registry";
+import type { SFSymbol, SymbolViewProps } from "expo-symbols";
 
 /**
  * Apple's toolbars draw their glyphs at 17pt, medium weight, large scale: `sidebar.leading`
@@ -18,7 +17,7 @@ export const APPLE_TOOLBAR_GLYPH_BOX = 24;
  * plus would grow and a sidebar would shrink, each with its own stroke. A frame as large as the
  * symbol's natural size keeps them all at one point size, and so at one stroke.
  */
-export const SYMBOL_EXTENTS: Record<IconSymbol, number> = {
+export const SYMBOL_EXTENTS = {
   "line.3.horizontal": 27.33,
   "sidebar.leading": 30.67,
   "sidebar.trailing": 30.67,
@@ -38,7 +37,10 @@ export const SYMBOL_EXTENTS: Record<IconSymbol, number> = {
   "gauge.with.needle": 26,
   "chevron.up": 24,
   square: 25.33,
-};
+} as const satisfies Partial<Record<SFSymbol, number>>;
+
+/** A symbol we can draw. Measure a new one here before the registry can name it. */
+export type IconSymbol = keyof typeof SYMBOL_EXTENTS;
 
 /** The symbol's frame, and the margin that makes it lay out as a centred `iconSize` square. */
 export function symbolFrame(symbol: IconSymbol, iconSize: number) {

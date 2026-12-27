@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import Settings from "lucide-react-native/icons/settings";
 import { iconInk } from "./internal/ink";
-import { ICONS, nativeSymbol, type IconName } from "./internal/registry";
+import { ICONS, nativeSymbol, type IconName, type IconSpec } from "./internal/registry";
 import { APPLE_TOOLBAR_GLYPH_BOX, SYMBOL_EXTENTS, symbolFrame } from "./internal/symbol-optics";
 
 const IOS_DEPLOYMENT_TARGET = 16.4;
@@ -48,6 +48,15 @@ describe("icon registry", () => {
 });
 
 describe("symbolFrame", () => {
+  it("only admits symbols with a measured frame to the registry", () => {
+    // @ts-expect-error -- `bolt` has no extent, so it would draw at no size.
+    const unmeasured: IconSpec = { lucide: Settings, sfSymbol: "bolt" };
+    expect(SYMBOL_EXTENTS).not.toHaveProperty(unmeasured.sfSymbol!);
+    for (const { sfSymbol } of Object.values(ICONS)) {
+      expect(SYMBOL_EXTENTS).toHaveProperty([sfSymbol]);
+    }
+  });
+
   it("draws every symbol at one point size, centred on its layout box", () => {
     for (const [symbol, extent] of Object.entries(SYMBOL_EXTENTS)) {
       const name = symbol as keyof typeof SYMBOL_EXTENTS;

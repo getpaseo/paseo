@@ -1,4 +1,3 @@
-import type { SFSymbol } from "expo-symbols";
 import type { LucideIcon } from "lucide-react-native";
 import Archive from "lucide-react-native/icons/archive";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
@@ -20,13 +19,14 @@ import Settings from "lucide-react-native/icons/settings";
 import Square from "lucide-react-native/icons/square";
 import X from "lucide-react-native/icons/x";
 import type { ComponentType } from "react";
+import type { IconSymbol } from "./symbol-optics";
 
 export type IconComponent = ComponentType<{ size: number; color: string }>;
 
 export interface IconSpec {
   lucide: LucideIcon | IconComponent;
   /** Drawn on iOS. Omit it to draw the Lucide glyph there too. */
-  sfSymbol?: SFSymbol;
+  sfSymbol?: IconSymbol;
   /** The first iOS version with the symbol. Omit it when iOS 16.4, the oldest we run on, has it. */
   minIosVersion?: number;
 }
@@ -55,8 +55,18 @@ export const ICONS = {
 
 export type IconName = keyof typeof ICONS;
 
-/** Every symbol the registry can draw; each has an entry in `SYMBOL_EXTENTS`. */
-export type IconSymbol = (typeof ICONS)[IconName]["sfSymbol"];
+/** An app icon by name, or a component for an icon the app has no name for, such as a plugin's. */
+export type IconSource = IconName | IconComponent;
+
+/** Decides once, for every wrapper that takes an `IconSource`, what it draws. */
+export function iconSpec(source: IconSource): IconSpec {
+  return typeof source === "string" ? ICONS[source] : { lucide: source };
+}
+
+/** The Lucide glyph of a named icon, for rows that draw Lucide on every platform. */
+export function lucideIcon<Name extends IconName>(name: Name): (typeof ICONS)[Name]["lucide"] {
+  return ICONS[name].lucide;
+}
 
 /**
  * The SF Symbol to draw, or null to draw Lucide. `SymbolView` renders nothing for a symbol the
@@ -65,5 +75,5 @@ export type IconSymbol = (typeof ICONS)[IconName]["sfSymbol"];
 export function nativeSymbol(spec: IconSpec, iosVersion: string): IconSymbol | null {
   if (!spec.sfSymbol) return null;
   if (spec.minIosVersion && Number.parseFloat(iosVersion) < spec.minIosVersion) return null;
-  return spec.sfSymbol as IconSymbol;
+  return spec.sfSymbol;
 }

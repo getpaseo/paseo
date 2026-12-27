@@ -110,6 +110,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
+  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
   shownSidebarItems,
@@ -673,14 +674,14 @@ export function DesktopSidebarTopChrome({
         onPress={handleSearch}
         testID="sidebar-search"
         label={searchLabel}
-        icon="search"
+        icon={builtinSidebarNavIcon("search")}
         shortcutKeys={searchKeys}
       />
       <TopBarIconButton
         onPress={handleNewWorkspace}
         testID="sidebar-global-new-workspace"
         label={newWorkspaceLabel}
-        icon="plus"
+        icon={builtinSidebarNavIcon("new-workspace")}
         shortcutKeys={newWorkspaceKeys}
       />
     </>
@@ -970,7 +971,7 @@ export function SidebarFooter({
             onPress={handleSchedules}
             testID="sidebar-schedules"
             label={labels.schedules}
-            icon="schedules"
+            icon={builtinSidebarNavIcon("schedules")}
             active={schedulesOpen}
           />
         ) : null}
@@ -1058,7 +1059,12 @@ export function SidebarFooter({
 function SidebarUsageIcon({ label }: { label: string }) {
   const openUsage = useOpenSidebarUsage();
   return (
-    <FooterIconButton onPress={openUsage} testID="sidebar-usage-icon" label={label} icon="usage" />
+    <FooterIconButton
+      onPress={openUsage}
+      testID="sidebar-usage-icon"
+      label={label}
+      icon={builtinSidebarNavIcon("usage")}
+    />
   );
 }
 

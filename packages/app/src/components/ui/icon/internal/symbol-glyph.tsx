@@ -2,8 +2,8 @@ import type { SymbolViewProps } from "expo-symbols";
 import { useMemo, type ComponentType } from "react";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import type { IconGlyphProps } from "./icon-glyph";
-import { nativeSymbol, type IconSymbol } from "./registry";
-import { SYMBOL_SCALE, SYMBOL_WEIGHT, symbolFrame } from "./symbol-optics";
+import { nativeSymbol } from "./registry";
+import { SYMBOL_SCALE, SYMBOL_WEIGHT, symbolFrame, type IconSymbol } from "./symbol-optics";
 
 export type SymbolViewAdapterProps = Pick<
   SymbolViewProps,

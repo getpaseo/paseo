@@ -36,6 +36,7 @@ import { HostBadge } from "@/hosts/host-badge";
 import { useMobilePanelGestureRefs } from "@/mobile-panels/provider";
 import { useContentArea, useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import { builtinSidebarNavIcon } from "@/sidebar-nav";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
@@ -419,7 +420,7 @@ export function FloatingPlusLauncher({
           testID="sidebar-global-new-workspace"
         >
           <Animated.View style={plusGlyphStyle}>
-            <Icon name="plus" size="lg" tone="accentForeground" />
+            <Icon name={builtinSidebarNavIcon("new-workspace")} size="lg" tone="accentForeground" />
           </Animated.View>
         </View>
       </GestureDetector>

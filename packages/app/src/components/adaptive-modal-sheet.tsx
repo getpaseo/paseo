@@ -51,7 +51,7 @@ import {
   mutedIconColorMapping,
   useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
-import { Icon, type IconComponent, type IconName } from "@/components/ui/icon";
+import { Icon, type IconSource } from "@/components/ui/icon";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
@@ -370,14 +370,6 @@ function SheetContent({ style, children }: { style: StyleProp<ViewStyle>; childr
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
-/** An app icon by name, or a component for an action the app has no name for. */
-type SheetHeaderIcon = IconName | IconComponent;
-
-function HeaderGlyph({ icon }: { icon: SheetHeaderIcon }) {
-  if (typeof icon === "string") return <Icon name={icon} bareSize="md" />;
-  return <Icon glyph={icon} bareSize="md" />;
-}
-
 /**
  * The one icon button of a sheet header: the back arrow, the close X, and every action passed
  * through `SheetHeader.actions`. Inside a header it takes the header island's chrome, so all of them
@@ -391,7 +383,7 @@ export function SheetHeaderIconButton({
   disabled = false,
   testID,
 }: {
-  icon: SheetHeaderIcon;
+  icon: IconSource;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   onPress: () => void;
@@ -412,7 +404,7 @@ export function SheetHeaderIconButton({
       {busy ? (
         <ThemedLoadingSpinner size={glyphSize} uniProps={mutedIconColorMapping} />
       ) : (
-        <HeaderGlyph icon={icon} />
+        <Icon source={icon} bareSize="md" />
       )}
     </ToolbarButton>
   );
@@ -425,7 +417,7 @@ export function SheetHeaderMenuButton({
   disabled = false,
   testID,
 }: {
-  icon: SheetHeaderIcon;
+  icon: IconSource;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   disabled?: boolean;
@@ -434,7 +426,7 @@ export function SheetHeaderMenuButton({
   const compact = useIsCompactFormFactor();
   return (
     <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
-      <HeaderGlyph icon={icon} />
+      <Icon source={icon} bareSize="md" />
     </ToolbarButton>
   );
 }

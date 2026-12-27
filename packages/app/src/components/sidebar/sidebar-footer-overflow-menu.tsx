@@ -30,13 +30,14 @@ import { orderHostsLocalFirst } from "@/types/host-connection";
 import { useOpenSidebarUsage } from "@/usage";
 import { SidebarFooterMenuTrigger } from "./sidebar-footer-menu-trigger";
 import { SidebarHelpMenuItems } from "./sidebar-help-menu";
+import { lucideIcon } from "@/components/ui/icon";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedFolderPlus = withUnistyles(FolderPlus);
-const ThemedUsageIcon = withUnistyles(builtinSidebarNavIcon("usage"));
+const ThemedUsageIcon = withUnistyles(lucideIcon(builtinSidebarNavIcon("usage")));
 const ThemedServer = withUnistyles(Server);
-const ThemedSchedulesIcon = withUnistyles(builtinSidebarNavIcon("schedules"));
+const ThemedSchedulesIcon = withUnistyles(lucideIcon(builtinSidebarNavIcon("schedules")));
 const ThemedArchive = withUnistyles(Archive);
 const ThemedBlocks = withUnistyles(Blocks);
 const ThemedCircleHelp = withUnistyles(CircleHelp);

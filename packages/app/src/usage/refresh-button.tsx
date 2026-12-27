@@ -51,7 +51,7 @@ export function UsageRefreshButton({
       {busy ? (
         <ThemedLoadingSpinner size={iconSize} uniProps={mutedIconColorMapping} />
       ) : (
-        <Icon glyph={RotateCw} bareSize={iconSize} />
+        <Icon source={RotateCw} bareSize={iconSize} />
       )}
     </ToolbarButton>
   );

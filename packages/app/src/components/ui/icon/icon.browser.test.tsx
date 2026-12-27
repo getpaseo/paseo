@@ -56,7 +56,8 @@ describe("Icon chrome inheritance", () => {
         <ToolbarPill>
           <Icon name="settings" />
           <Icon name="close" bareSize={18} bareTone="extraMuted" />
-          <Icon glyph={Bell} />
+          <Icon source={Bell} />
+          <Icon source="search" />
           <Icon name="plus" size={20} tone="accentForeground" />
         </ToolbarPill>
       </ToolbarChrome>,
@@ -66,6 +67,7 @@ describe("Icon chrome inheritance", () => {
     expect(ink("Settings")).toEqual(inherited);
     expect(ink("X")).toEqual(inherited);
     expect(ink("Bell")).toEqual(inherited);
+    expect(ink("Search")).toEqual(inherited);
     expect(ink("Plus")).toEqual({ size: "20", color: theme.colors.accentForeground });
   });
 
