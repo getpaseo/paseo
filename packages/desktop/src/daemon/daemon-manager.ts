@@ -174,6 +174,7 @@ function statusFromDaemonProbe(
 ): DesktopDaemonStatus {
   const local = typeof payload.localDaemon === "string" ? payload.localDaemon : "stopped";
   const processAlive = local === "running" || local === "not_ready";
+  const desktopManaged = payload.desktopManaged === true;
   let status: DesktopDaemonState = "stopped";
   if (local === "not_ready") status = "starting";
   if (local === "running") status = "running";
@@ -187,7 +188,7 @@ function statusFromDaemonProbe(
     pid: processAlive && typeof payload.pid === "number" ? payload.pid : null,
     home,
     version: typeof payload.daemonVersion === "string" ? payload.daemonVersion : null,
-    desktopManaged: payload.desktopManaged === true,
+    desktopManaged,
     startedAt: typeof payload.startedAt === "string" ? payload.startedAt : null,
     ownedByDesktop: Boolean(
       ownedLaunch &&
@@ -195,7 +196,10 @@ function statusFromDaemonProbe(
       payload.pid === ownedLaunch.instance.pid &&
       payload.startedAt === ownedLaunch.instance.startedAt,
     ),
-    error: null,
+    error:
+      desktopManaged && status === "running" && payload.connectedDaemon === "unreachable"
+        ? "The local daemon is not responding. Wait a moment and retry."
+        : null,
   };
 }
 
@@ -291,6 +295,7 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
     error: current.error,
     desktopManaged: current.desktopManaged,
   });
+  if (current.status === "running" && current.error) throw new Error(current.error);
   if (current.status === "running" || current.status === "starting") {
     if (shouldRestartForVersion(current)) {
       logDesktopDaemonLifecycle("daemon version mismatch, restarting", {
@@ -326,7 +331,9 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
   } catch (error) {
     if (!(error instanceof DaemonInstanceError && error.code === "DAEMON_NOT_READY")) throw error;
   }
-  return resolveDesktopDaemonStatus();
+  const started = await resolveDesktopDaemonStatus();
+  if (started.status === "running" && started.error) throw new Error(started.error);
+  return started;
 }
 
 export async function stopDesktopDaemon(
