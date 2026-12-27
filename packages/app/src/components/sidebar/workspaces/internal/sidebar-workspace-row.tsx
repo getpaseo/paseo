@@ -1,8 +1,8 @@
 import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
 import { useWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback";
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { View, type GestureResponderEvent, type ViewStyle } from "react-native";
+import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
 import {
@@ -119,29 +119,13 @@ function SidebarWorkspaceRowBound({
   const stores = useSidebarModelStores();
   const { t } = useTranslation();
   const toast = useToast();
-  const { openWorkspace, warmWorkspace } = useSidebarWorkspaceSwitch();
+  const { openWorkspace } = useSidebarWorkspaceSwitch();
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const rename = useSidebarWorkspaceRename(workspace);
 
-  const handleOpen = useCallback(
-    (nativeTimestampMs?: number) => {
-      openWorkspace(
-        { serverId: workspace.serverId, workspaceId: workspace.workspaceId },
-        nativeTimestampMs !== undefined ? { nativeTimestampMs } : undefined,
-      );
-    },
-    [openWorkspace, workspace.serverId, workspace.workspaceId],
-  );
-
-  const handleWarm = useCallback(
-    (nativeTimestampMs?: number) => {
-      warmWorkspace?.(
-        { serverId: workspace.serverId, workspaceId: workspace.workspaceId },
-        nativeTimestampMs !== undefined ? { nativeTimestampMs } : undefined,
-      );
-    },
-    [warmWorkspace, workspace.serverId, workspace.workspaceId],
-  );
+  const handleOpen = useCallback(() => {
+    openWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
+  }, [openWorkspace, workspace.serverId, workspace.workspaceId]);
 
   const redirectAfterArchive = useCallback(() => {
     redirectIfArchivingActiveWorkspace({
@@ -216,7 +200,6 @@ function SidebarWorkspaceRowBound({
         leadingProjectName={leadingProjectName}
         leadingProjectIconDataUri={leadingProjectIconDataUri}
         onPress={handleOpen}
-        onTouchWarm={handleWarm}
         isArchiving={isArchiving}
         showArchiveIndicator={showArchiveIndicator}
         archiveLabel={t("sidebar.workspace.actions.archive")}
@@ -247,8 +230,7 @@ interface SidebarWorkspaceRowInnerProps {
   hostBadge: HostBadgeModel | null;
   leadingProjectName: string | null;
   leadingProjectIconDataUri: string | null;
-  onPress: (nativeTimestampMs?: number) => void;
-  onTouchWarm: (nativeTimestampMs?: number) => void;
+  onPress: () => void;
   isArchiving: boolean;
   showArchiveIndicator: boolean;
   archiveLabel?: string;
@@ -270,18 +252,12 @@ interface SidebarWorkspaceRowInnerProps {
   isDragging: boolean;
 }
 
-function readTouchTimestampMs(event: GestureResponderEvent | undefined): number | undefined {
-  const timestamp = event?.nativeEvent?.timestamp;
-  return typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : undefined;
-}
-
 function SidebarWorkspaceRowInner({
   workspace,
   hostBadge,
   leadingProjectName,
   leadingProjectIconDataUri,
   onPress,
-  onTouchWarm,
   isArchiving,
   showArchiveIndicator,
   archiveLabel,
@@ -318,11 +294,6 @@ function SidebarWorkspaceRowInner({
 
   const { didDragRef, onPressIn: clearDidDrag } = useSidebarDragPressGuard(isDragging);
 
-  const pendingPressTimestampRef = useRef<number | undefined>(undefined);
-  const handleOpenWithTimestamp = useCallback(() => {
-    onPress(pendingPressTimestampRef.current);
-  }, [onPress]);
-
   const {
     onPress: handleNavigatePress,
     onPressIn: handleNavigatePressIn,
@@ -330,7 +301,7 @@ function SidebarWorkspaceRowInner({
     feedback,
   } = useWorkspaceRowPress({
     didLongPressRef: didDragRef,
-    onPress: handleOpenWithTimestamp,
+    onPress,
     selected,
   });
 
@@ -340,27 +311,6 @@ function SidebarWorkspaceRowInner({
     onNavigatePressIn: handleNavigatePressIn,
     onPressIn: clearDidDrag,
   });
-
-  const handleRowPressWithTimestamp = useCallback(
-    (event: GestureResponderEvent) => {
-      pendingPressTimestampRef.current = readTouchTimestampMs(event);
-      try {
-        handleRowPress(event);
-      } finally {
-        pendingPressTimestampRef.current = undefined;
-      }
-    },
-    [handleRowPress],
-  );
-
-  const handleRowTouchStart = useCallback(
-    (event: GestureResponderEvent) => {
-      onTouchWarm(readTouchTimestampMs(event));
-    },
-    [onTouchWarm],
-  );
-  const rowTouchStart =
-    isEditingTitle || isSelectionMode || isArchiving || selected ? undefined : handleRowTouchStart;
 
   const serviceSummary = showsServiceStatus
     ? selectWorkspaceServiceSummary(workspace.scripts)
@@ -457,8 +407,7 @@ function SidebarWorkspaceRowInner({
               onHighlightChange={setIsHighlighted}
               delayPressIn={delayPressIn}
               onPressIn={isEditingTitle ? undefined : handleRowPressIn}
-              onTouchStart={rowTouchStart}
-              onPress={isEditingTitle ? undefined : handleRowPressWithTimestamp}
+              onPress={isEditingTitle ? undefined : handleRowPress}
               testID={`sidebar-workspace-row-${workspace.workspaceKey}`}
             >
               <SidebarWorkspaceRowContent
