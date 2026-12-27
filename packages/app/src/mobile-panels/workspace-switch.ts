@@ -251,7 +251,7 @@ export function createWorkspaceSwitch(deps: {
           // Arm a mount-synchronized cover now, ahead of the post-commit microtask that reports
           // `laidOut()`, so `CF`'s mount transaction can lift atomically before draw without
           // triggering a React emit inside `useLayoutEffect`. Native holds the request until the
-          // next cover, so this is the only send.
+          // next cover, so finishing layout does not send it again.
           deps.onCoverCommand?.({ kind: "uncover", switchId: id, force: false });
         }
         finishIfReady(active);
