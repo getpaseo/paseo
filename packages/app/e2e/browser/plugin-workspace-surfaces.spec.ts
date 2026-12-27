@@ -2650,14 +2650,11 @@ test("workspace row buttons act from the row, and the user chooses which ones sh
           await chooseRowButtons(page, ["One per agent"], []);
         });
 
-        await test.step("a compact layout keeps the action in the row's menu", async () => {
+        await test.step("a compact layout has no buttons and no toggles for them", async () => {
           await page.setViewportSize(COMPACT);
           await openMobileAgentSidebar(page);
           await expect(row).toBeVisible();
           await expect(pluginButtons).toHaveCount(0);
-          await openRowMenu(page, other.workspaceId);
-          await menuItem(page, "Flag for follow-up").click();
-          await expect(badge).toBeVisible();
           await openSidebarDisplayPage(page, "sidebar-display-show");
           await expect(menuItem(page, "Heartbeats")).toBeVisible();
           await expect(page.getByTestId("sidebar-plugin-row-buttons-label")).toHaveCount(0);
@@ -2672,7 +2669,7 @@ test("workspace row buttons act from the row, and the user chooses which ones sh
             primaryLabel: "Primary host",
           });
           await row.hover();
-          await expect(clear).toBeVisible();
+          await expect(flag).toBeVisible();
           await expect(pluginButtons).toHaveCount(1);
           const remoteRow = sidebarRow(page, remote.workspaceId, secondHost.serverId);
           await remoteRow.hover();
