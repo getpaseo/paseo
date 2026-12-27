@@ -3,34 +3,25 @@ import ExpoModulesCore
 import UIKit
 
 public class PaseoSwitchCoverModule: Module {
-  private func runOnMainFifo(_ action: @escaping () -> Void) {
-    if Thread.isMainThread {
-      action()
-    } else {
-      DispatchQueue.main.async(execute: action)
-    }
-  }
-
   public func definition() -> ModuleDefinition {
     Name("PaseoSwitchCover")
 
     Function("cover") { (switchId: Int) in
       guard let appContext = self.appContext else { return }
-      let coordinator = SwitchCoverCoordinator.forAppContext(appContext)
-      self.runOnMainFifo { coordinator.cover(switchId: switchId) }
+      SwitchCoverCoordinator.forAppContext(appContext).dispatchCover(switchId: switchId)
     }
 
     Function("requestUncover") { (switchId: Int, force: Bool) in
       guard let appContext = self.appContext else { return }
-      let coordinator = SwitchCoverCoordinator.forAppContext(appContext)
-      self.runOnMainFifo { coordinator.requestUncover(switchId: switchId, force: force) }
+      SwitchCoverCoordinator.forAppContext(appContext).dispatchRequestUncover(
+        switchId: switchId,
+        force: force
+      )
     }
 
     OnDestroy {
       guard let appContext = self.appContext else { return }
-      if let coordinator = SwitchCoverCoordinator.remove(for: appContext) {
-        self.runOnMainFifo { coordinator.destroy() }
-      }
+      SwitchCoverCoordinator.remove(for: appContext)?.dispatchDestroy()
     }
 
     View(SwitchCoverHostView.self) {
@@ -63,11 +54,37 @@ public class PaseoSwitchCoverModule: Module {
   }
 }
 
+protocol SwitchCoverHost: AnyObject {
+  func cover(switchId: Int)
+  func requestUncover(switchId: Int, force: Bool)
+  func noteMounted(switchId: Int, liftOnMount: Bool)
+  func onDidMountItems(consumePendingUncover: (Int) -> Bool)
+  func destroyCoverState()
+}
+
 final class SwitchCoverCoordinator {
   private static let lock = NSLock()
   private static let byAppContext = NSMapTable<AppContext, SwitchCoverCoordinator>.weakToStrongObjects()
 
-  private weak var host: SwitchCoverHostView?
+  private let enqueueOnMain: (@escaping () -> Void) -> Void
+  private weak var host: SwitchCoverHost?
+  // Cross-thread slot written synchronously on the JS thread before dispatching to main so an
+  // in-flight CF runloop turn can observe requestUncover(switchId, false) in the beforeWaiting
+  // observer before CATransaction commits.
+  private let pendingUncoverLock = NSLock()
+  private var pendingUncoverSwitchId: Int = 0
+
+  init(enqueueOnMain: @escaping (@escaping () -> Void) -> Void = SwitchCoverCoordinator.runOnMainFifo) {
+    self.enqueueOnMain = enqueueOnMain
+  }
+
+  private static func runOnMainFifo(_ action: @escaping () -> Void) {
+    if Thread.isMainThread {
+      action()
+    } else {
+      DispatchQueue.main.async(execute: action)
+    }
+  }
 
   static func forAppContext(_ appContext: AppContext) -> SwitchCoverCoordinator {
     lock.lock()
@@ -88,35 +105,69 @@ final class SwitchCoverCoordinator {
     return existing
   }
 
-  func attachHost(_ view: SwitchCoverHostView) {
+  func attachHost(_ view: SwitchCoverHost) {
     host = view
   }
 
-  func detachHost(_ view: SwitchCoverHostView) {
+  func detachHost(_ view: SwitchCoverHost) {
     if host === view {
       host = nil
     }
   }
 
-  func cover(switchId: Int) {
-    host?.cover(switchId: switchId)
+  func dispatchCover(switchId: Int) {
+    if switchId > 0 {
+      pendingUncoverLock.lock()
+      pendingUncoverSwitchId = 0
+      pendingUncoverLock.unlock()
+    }
+    enqueueOnMain { [weak self] in
+      self?.host?.cover(switchId: switchId)
+    }
   }
 
-  func requestUncover(switchId: Int, force: Bool) {
-    host?.requestUncover(switchId: switchId, force: force)
+  func dispatchRequestUncover(switchId: Int, force: Bool) {
+    if !force, switchId > 0 {
+      pendingUncoverLock.lock()
+      pendingUncoverSwitchId = switchId
+      pendingUncoverLock.unlock()
+    }
+    enqueueOnMain { [weak self] in
+      self?.host?.requestUncover(switchId: switchId, force: force)
+    }
+  }
+
+  func dispatchDestroy() {
+    enqueueOnMain { [weak self] in
+      self?.destroy()
+    }
   }
 
   func noteMounted(switchId: Int, liftOnMount: Bool) {
     host?.noteMounted(switchId: switchId, liftOnMount: liftOnMount)
   }
 
+  func onDidMountItems() {
+    host?.onDidMountItems { switchId in
+      guard switchId > 0 else { return false }
+      pendingUncoverLock.lock()
+      defer { pendingUncoverLock.unlock() }
+      guard pendingUncoverSwitchId == switchId else { return false }
+      pendingUncoverSwitchId = 0
+      return true
+    }
+  }
+
   func destroy() {
+    pendingUncoverLock.lock()
+    pendingUncoverSwitchId = 0
+    pendingUncoverLock.unlock()
     host?.destroyCoverState()
     host = nil
   }
 }
 
-final class SwitchCoverHostView: ExpoView, SwitchCoverEffects {
+final class SwitchCoverHostView: ExpoView, SwitchCoverEffects, SwitchCoverHost {
   private var coordinator: SwitchCoverCoordinator?
   private lazy var stateMachine = SwitchCoverStateMachine(effects: self)
 
@@ -201,6 +252,10 @@ final class SwitchCoverHostView: ExpoView, SwitchCoverEffects {
     scheduleBeforeCommitMountCheck()
   }
 
+  func onDidMountItems(consumePendingUncover: (Int) -> Bool) {
+    stateMachine.onDidMountItems(consumePendingUncover: consumePendingUncover)
+  }
+
   func destroyCoverState() {
     cancelBeforeCommitObserver()
     stateMachine.reset()
@@ -273,7 +328,11 @@ final class SwitchCoverHostView: ExpoView, SwitchCoverEffects {
     ) { [weak self] _, _ in
       guard let self else { return }
       self.cancelBeforeCommitObserver()
-      self.stateMachine.onDidMountItems()
+      if let coordinator = self.coordinator {
+        coordinator.onDidMountItems()
+      } else {
+        self.stateMachine.onDidMountItems()
+      }
     }
     guard let observer else { return }
     beforeCommitObserver = observer

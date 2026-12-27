@@ -1,3 +1,4 @@
+import { appendTranscript } from "@/utils/append-transcript";
 import type { SendShortcut } from "@/hooks/use-settings";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
@@ -73,8 +74,7 @@ interface DictationTranscriptContext {
 
 export function applyDictationTranscript(text: string, ctx: DictationTranscriptContext): void {
   if (!text) return;
-  const shouldPad = ctx.value.length > 0 && !/\s$/.test(ctx.value);
-  const nextValue = `${ctx.value}${shouldPad ? " " : ""}${text}`;
+  const nextValue = appendTranscript(ctx.value, text);
 
   ctx.replaceText(nextValue);
   if (!ctx.autoSend || ctx.isSubmitDisabled) return;
@@ -115,8 +115,7 @@ interface MessageInputKeyboardActions {
   focusInput: () => void;
   isDictationRecording: () => boolean;
   isDictationProcessing?: () => boolean;
-  markTranscriptForSend: () => void;
-  confirmDictation: () => void | Promise<void>;
+  confirmDictationAndSend: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
   startDictation: () => void | Promise<void>;
   toggleRealtimeVoice: () => void;
@@ -225,8 +224,7 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "send" || action === "dictation-confirm") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
       return true;
     }
     return false;
@@ -250,8 +248,7 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "dictation-toggle") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
     } else {
       void actions.startDictation();
     }
@@ -284,17 +281,6 @@ export function resolveGlyphRailOffset(input: {
 }): number {
   const inkInset = (input.controlSize - input.glyphIconSize) / 2 + (2 * input.glyphIconSize) / 24;
   return -inkInset;
-}
-
-// A new document already mounts its own native input. Hydrating the same empty
-// text has no multiline sizing to discard. An explicit clear still resets history.
-export function shouldResetPromptInput(
-  liveText: string,
-  replacement: TextReplacement,
-  native: boolean,
-): boolean {
-  if (replacement.kind === "initial" || replacement.text !== "") return false;
-  return replacement.kind === "replace" || !native || liveText !== "";
 }
 
 export function resolveComposerSurfaceText(

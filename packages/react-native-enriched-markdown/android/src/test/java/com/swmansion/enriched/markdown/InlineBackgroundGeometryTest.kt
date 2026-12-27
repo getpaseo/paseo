@@ -143,6 +143,18 @@ class InlineBackgroundGeometryTest {
     val pathBounds = mutableListOf<RectF>()
     val fillRects = mutableListOf<RectF>()
 
+    override fun drawRoundRect(
+      rect: RectF,
+      rx: Float,
+      ry: Float,
+      paint: Paint,
+    ) {
+      if (paint.style == Paint.Style.FILL) {
+        pathBounds.add(RectF(rect))
+      }
+      super.drawRoundRect(rect, rx, ry, paint)
+    }
+
     override fun drawPath(
       path: Path,
       paint: Paint,

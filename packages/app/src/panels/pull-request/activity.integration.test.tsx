@@ -53,8 +53,9 @@ function Rail() {
   );
   return <span>{descriptor.label}</span>;
 }
+let latestDiscoveredPullRequest = false;
 function Discovery({ active, workspaceActive }: { active: boolean; workspaceActive: boolean }) {
-  useWorkspacePullRequestDiscovery({
+  latestDiscoveredPullRequest = useWorkspacePullRequestDiscovery({
     workspaceKey,
     serverId,
     cwd,
@@ -235,7 +236,10 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
     .getQueryCache()
     .getAll()
     .map((query) => query.state.data);
+  expect(latestDiscoveredPullRequest).toBe(true);
   view.rerender(<Tree surface={false} content={false} />);
+  // Closing Explorer keeps reporting the known cached PR (e.g. for the New Tab menu) without refetching.
+  expect(latestDiscoveredPullRequest).toBe(true);
   await act(async () => {
     source.connection.disconnect();
     onlineManager.setOnline(false);
@@ -277,6 +281,117 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
   view.rerender(<Tree surface content />);
   await waitFor(() => expect(source.calls).toEqual({ status: 4, timeline: 3 }));
   expect(tabs().some((tab) => tab.target.kind === "pull_request")).toBe(false);
+  view.unmount();
+  store.dispose();
+  queryClient.clear();
+});
+
+it("avoids creating PR query cache entries while compact Explorer is closed across workspace switches", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const source = createSource();
+  const store: HostRuntimeStore = await connectHostRuntime({ serverId, client: source.client });
+
+  function CompactDiscovery({
+    currentWorkspaceKey,
+    currentCwd,
+  }: {
+    currentWorkspaceKey: string;
+    currentCwd: string;
+  }) {
+    useWorkspacePullRequestDiscovery({
+      workspaceKey: currentWorkspaceKey,
+      serverId,
+      cwd: currentCwd,
+      workspaceActive: true,
+      isGit: true,
+      layoutMode: "compact",
+      explorerOpen: false,
+    });
+    return null;
+  }
+
+  const renderFor = (currentWorkspaceKey: string, currentCwd: string) => (
+    <QueryClientProvider client={queryClient}>
+      <HostRuntimeStoreProvider store={store}>
+        <CompactDiscovery currentWorkspaceKey={currentWorkspaceKey} currentCwd={currentCwd} />
+      </HostRuntimeStoreProvider>
+    </QueryClientProvider>
+  );
+
+  const view = render(renderFor(workspaceKey, "/repo-one"));
+  view.rerender(renderFor(workspaceRef(serverId, "workspace-2").key, "/repo-two"));
+
+  expect(source.calls).toEqual({ status: 0, timeline: 0 });
+  expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+
+  view.unmount();
+  store.dispose();
+  queryClient.clear();
+});
+
+it("updates discovered PR status when an in-flight read finishes after Explorer closes", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let releaseStatus: (() => void) | null = null;
+  const connection = createHostConnection();
+  const client = createConnectedHostClient({
+    serverId,
+    connection,
+    answers: {
+      async checkoutPrStatus() {
+        await new Promise<void>((resolve) => {
+          releaseStatus = resolve;
+        });
+        return {
+          cwd,
+          forge: "github",
+          requestId: "status",
+          error: null,
+          githubFeaturesEnabled: true,
+          status: {
+            forge: "github",
+            number: 99,
+            url: "https://github.com/acme/repo/pull/99",
+            title: "Late PR",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "feature",
+            isMerged: false,
+            isDraft: false,
+            mergeable: "UNKNOWN",
+            checks: [],
+            reviewDecision: null,
+            repoOwner: "acme",
+            repoName: "repo",
+          },
+        };
+      },
+    },
+  });
+  const store: HostRuntimeStore = await connectHostRuntime({ serverId, client });
+
+  latestDiscoveredPullRequest = false;
+  const renderDiscovery = (active: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <HostRuntimeStoreProvider store={store}>
+        <Discovery active={active} workspaceActive />
+      </HostRuntimeStoreProvider>
+    </QueryClientProvider>
+  );
+
+  const view = render(renderDiscovery(true));
+  await waitFor(() => expect(releaseStatus).toBeTypeOf("function"));
+
+  // Close Explorer while the initial status read is still in flight.
+  view.rerender(renderDiscovery(false));
+  expect(latestDiscoveredPullRequest).toBe(false);
+
+  // When the in-flight read resolves, useHasPullRequest must observe the cache write.
+  await act(async () => {
+    releaseStatus?.();
+  });
+
+  await waitFor(() => expect(latestDiscoveredPullRequest).toBe(true));
+
   view.unmount();
   store.dispose();
   queryClient.clear();

@@ -25,10 +25,7 @@ import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { HEADER_TOP_PADDING_MOBILE } from "@/constants/layout";
 import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
-import {
-  selectIsExplorerSidebarVisible,
-  useWorkspaceLayoutStore,
-} from "@/stores/workspace-layout-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ExplorerFrameProps } from "./frame-props";
 import { scheduleExplorerIdleMount } from "./idle-mount";
 
@@ -70,16 +67,11 @@ function ExplorerFrameBase({
     });
   }, [overlay, previewReady, persistenceKey, getIsSwitchActive, subscribeSwitchActivity]);
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
-  // `trailing` follows the route, so during a switch it can still say "dock" for the last
-  // workspace. Only this workspace's own visibility may build its content.
-  const openHere = useWorkspaceLayoutStore((state) =>
-    selectIsExplorerSidebarVisible(state, persistenceKey),
-  );
   // A docked Explorer needs content once it is on screen. An overlay also needs it before a swipe
   // reveals it, which only native can defer to idle time.
   const contentNeeded = overlay
     ? shouldMountExplorerContent({ defer: isNative, requested, previewReady })
-    : active && openHere;
+    : active;
   const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
   const resize = useWorkspaceLayoutStore((state) => state.resizeExplorerSidebar);

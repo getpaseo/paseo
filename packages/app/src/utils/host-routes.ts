@@ -420,7 +420,7 @@ export function buildPluginsRoute() {
   return "/plugins" as const;
 }
 
-interface NewWorkspaceRouteOptions {
+export interface NewWorkspaceRouteOptions {
   serverId?: string;
   sourceDirectory?: string;
   displayName?: string;
@@ -428,6 +428,8 @@ interface NewWorkspaceRouteOptions {
   draftId?: string;
   /** Starts the workspace with no project. */
   noProject?: boolean;
+  /** What the composer starts on, written by `formatLaunchTarget`. Omit to use the saved choice. */
+  launch?: string;
 }
 
 function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
@@ -450,6 +452,9 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   }
   if (options.noProject) {
     params.set("noProject", "1");
+  }
+  if (options.launch) {
+    params.set("launch", options.launch);
   }
   return params.toString();
 }
