@@ -434,7 +434,8 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     id: "workspace-terminal-new-ctrl-shift-t-non-mac",
     actionId: "paseo/workspace.terminal.new",
     combo: "Ctrl+J",
-    when: { mac: false, commandCenter: false, terminal: false },
+    when: { mac: false, commandCenter: false },
+    defaultWhen: { mac: false, commandCenter: false, terminal: false },
   },
   // Silent compat/muscle-memory aliases: never advertised, conflict-free, and
   // suppressed when the platform's primary binding is overridden or unassigned.

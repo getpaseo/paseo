@@ -2010,6 +2010,14 @@ describe("tab recovery and terminal shortcuts", () => {
         overrides: nonMacOverrides,
       }).match?.action,
     ).toBe("paseo/workspace.terminal.new");
+    // Unrelated saved overrides keep their terminal exclusion so shells retain Ctrl+R.
+    expect(
+      resolveShortcut({
+        event: { key: "r", code: "KeyR", ctrlKey: true },
+        context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+        overrides: { "agent-new-ctrl-shift-o-non-mac": "Ctrl+R" },
+      }).match,
+    ).toBeNull();
     expect(
       resolveShortcut({
         event: { key: "y", code: "KeyY", ctrlKey: true, altKey: true },

@@ -32,6 +32,12 @@ export interface KeybindingInput {
   actionId: string;
   combo: string;
   when?: When;
+  /**
+   * Optional `when` used only while the shipped default combo is active.
+   * Overrides evaluate `when` instead, so guards tied to the default combo
+   * (such as excluding non-Mac `Ctrl+J` from terminals) do not restrict rebinds.
+   */
+  defaultWhen?: When;
   /** Opaque registrant. Core registers with none (`null`). */
   owner?: string | null;
   repeat?: false;
@@ -92,6 +98,12 @@ export interface KeybindingConflictCandidate {
   actionId?: string;
   combo: string;
   when?: When;
+  /**
+   * Optional `when` used only while the shipped default combo is active.
+   * Overrides evaluate `when` instead, so guards tied to the default combo
+   * (such as excluding non-Mac `Ctrl+J` from terminals) do not restrict rebinds.
+   */
+  defaultWhen?: When;
   isOverride?: boolean;
 }
 
@@ -240,10 +252,9 @@ function guardPrintable(when: When | undefined, chord: readonly KeyCombo[]): Whe
 }
 
 /**
- * `editable: false` and `terminal: false` on a default describe its shipped
- * combo, such as Cmd+Shift+Arrow (text selection) or non-Mac Ctrl+J (shell
- * LF). A rebind drops them, unless the new combo is printable and the D522
- * guard applies.
+ * `editable: false` on a default describes its shipped combo, such as
+ * Cmd+Shift+Arrow that also selects text. A rebind drops it, unless the new
+ * combo is printable and the D522 guard applies.
  */
 function whenForOverride(when: When | undefined, chord: readonly KeyCombo[]): When | undefined {
   if (chord[0] && isPrintableKeyCombo(chord[0])) {
@@ -253,11 +264,9 @@ function whenForOverride(when: When | undefined, chord: readonly KeyCombo[]): Wh
     return undefined;
   }
   return mapWhen(when, (clause) => {
-    if (clause.editable !== false && clause.terminal !== false) return clause;
-    const next: WhenClause = { ...clause };
-    if (next.editable === false) delete next.editable;
-    if (next.terminal === false) delete next.terminal;
-    return next;
+    if (clause.editable !== false) return clause;
+    const { editable: _editable, ...rest } = clause;
+    return rest;
   });
 }
 
@@ -329,7 +338,7 @@ function resolveEffective(
   return buildEffective(stored, {
     combo: input.combo,
     parsedChord: defaultChord,
-    when: guardPrintable(input.when, defaultChord),
+    when: guardPrintable(input.defaultWhen ?? input.when, defaultChord),
     isOverridden: false,
   });
 }
@@ -658,6 +667,22 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     };
   }
 
+  function resolveSubjectWhen(
+    target: KeybindingConflictCandidate,
+    parsedChord: readonly KeyCombo[],
+    isOverride: boolean,
+  ): When | undefined {
+    const registered = target.id !== undefined ? registrationsById.get(target.id)?.[0] : undefined;
+    const baseWhen =
+      target.when ??
+      (isOverride
+        ? registered?.input.when
+        : (registered?.input.defaultWhen ?? registered?.input.when));
+    return isOverride
+      ? whenForOverride(baseWhen, parsedChord)
+      : guardPrintable(baseWhen, parsedChord);
+  }
+
   /** The binding a conflict query asks about, or `null` when there is nothing to compare. */
   function subjectFor(target: string | KeybindingConflictCandidate): EffectiveKeybinding | null {
     if (typeof target === "string") {
@@ -672,10 +697,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     }
     const existing = target.id !== undefined ? effectiveById.get(target.id) : undefined;
     const isOverride = target.isOverride === true || existing !== undefined;
-    const baseWhen = target.when ?? registrationsById.get(target.id ?? "")?.[0]?.input.when;
-    const when = isOverride
-      ? whenForOverride(baseWhen, parsedChord)
-      : guardPrintable(baseWhen, parsedChord);
+    const when = resolveSubjectWhen(target, parsedChord, isOverride);
     return {
       id: target.id ?? "",
       actionId: target.actionId ?? existing?.actionId ?? "",

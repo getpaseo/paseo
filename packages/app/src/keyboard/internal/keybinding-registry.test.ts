@@ -839,23 +839,38 @@ describe("KeybindingRegistry silent aliases", () => {
     registry.dispose();
   });
 
-  it("drops default terminal guards on non-printable overrides while keeping printable D522 guards", () => {
+  it("uses defaultWhen only for the shipped default combo while keeping terminal guards on unrelated overrides", () => {
     const { registry, runnable, press } = createHarness();
     runnable("paseo/workspace.terminal.new");
-    registry.registerBinding({
-      id: "terminal-non-mac",
-      actionId: "paseo/workspace.terminal.new",
-      combo: "Ctrl+J",
-      when: { mac: false, commandCenter: false, terminal: false },
-    });
+    runnable("paseo/project.open");
+    registry.registerBindings([
+      {
+        id: "terminal-non-mac",
+        actionId: "paseo/workspace.terminal.new",
+        combo: "Ctrl+J",
+        when: { mac: false, commandCenter: false },
+        defaultWhen: { mac: false, commandCenter: false, terminal: false },
+      },
+      {
+        id: "project-open-non-mac",
+        actionId: "paseo/project.open",
+        combo: "Ctrl+O",
+        when: { mac: false, terminal: false },
+      },
+    ]);
 
     const nonMacTerminal = { isMac: false, focusScope: "terminal" as const };
     expect(press({ key: "j", code: "KeyJ", ctrlKey: true }, nonMacTerminal).handled).toBe(false);
 
-    registry.setOverrides({ "terminal-non-mac": "Ctrl+Alt+Y" });
+    registry.setOverrides({
+      "terminal-non-mac": "Ctrl+Alt+Y",
+      "project-open-non-mac": "Ctrl+R",
+    });
     expect(
       press({ key: "y", code: "KeyY", ctrlKey: true, altKey: true }, nonMacTerminal).binding?.id,
     ).toBe("terminal-non-mac");
+    // Unrelated saved override keeps its terminal exclusion so shells retain Ctrl+R.
+    expect(press({ key: "r", code: "KeyR", ctrlKey: true }, nonMacTerminal).handled).toBe(false);
 
     registry.setOverrides({ "terminal-non-mac": "Y" });
     expect(press({ key: "y", code: "KeyY" }, nonMacTerminal).handled).toBe(false);
