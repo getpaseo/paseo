@@ -1,7 +1,9 @@
 import type { UsageInput } from "../shared/input.js";
+import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import {
   unavailable,
@@ -42,8 +44,25 @@ const CopilotUsageResponseSchema = z.object({
     .nullish(),
 });
 
+const execFileAsync = promisify(execFile);
+const GH_TIMEOUT_MS = 5_000;
+
+/** GitHub CLI keeps its login in the system keyring by default, so hosts.yml often has no token. */
+async function readGhToken(hostname: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync("gh", ["auth", "token", "--hostname", hostname], {
+      timeout: GH_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readToken(input: UsageInput): Promise<string | undefined> {
   if (input.store === "env") return process.env[input.locator];
+  if (input.store === "gh") return readGhToken(input.locator);
   try {
     const raw = await fs.readFile(input.locator, "utf8");
     return extractGithubComOAuthToken(raw);
@@ -73,6 +92,8 @@ async function discoverFromEnv(
       locator: join(env.APPDATA, "GitHub CLI", "hosts.yml"),
     });
   candidates.push({ store: "file", locator: join(home, ".config", "gh", "hosts.yml") });
+  // gh answers for the host login, so a session with its own home must not borrow it.
+  if (home === homedir()) candidates.push({ store: "gh", locator: "github.com" });
   for (const input of candidates) if (await readToken(input)) return [{ key: "default", input }];
   return [];
 }

@@ -1,9 +1,22 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discover, discoverSession, fetchUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
+
+// Without this, a developer's own `gh` login would leak into these tests.
+let binDir: string;
+let originalPath: string | undefined;
+beforeEach(() => {
+  binDir = mkdtempSync(join(tmpdir(), "usage-bin-"));
+  originalPath = process.env["PATH"];
+  process.env["PATH"] = binDir;
+});
+afterEach(() => {
+  process.env["PATH"] = originalPath;
+  rmSync(binDir, { recursive: true, force: true });
+});
 
 function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
   return vi.fn(async (url: RequestInfo | URL) => {
@@ -422,6 +435,37 @@ describe("gh hosts.yml scoping and parsing", () => {
     expect(await discover()).toEqual([{ key: "default", input: { store: "file", locator } }]);
     expect(await captureAuthorizationHeader(locator)).toBe("token gho_public_github_token");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "asks gh for a login it keeps in the system keyring",
+    async () => {
+      writeHostsYml("github.com:\n  users:\n    octocat:\n  user: octocat\n");
+      const gh = join(binDir, "gh");
+      writeFileSync(
+        gh,
+        '#!/bin/sh\n[ "$*" = "auth token --hostname github.com" ] && echo gho_keyring\n',
+      );
+      chmodSync(gh, 0o755);
+
+      const input = { store: "gh" as const, locator: "github.com" };
+      expect(await discover()).toEqual([{ key: "default", input }]);
+      expect(
+        await discoverSession({ kind: "session", provider: "copilot", env: { HOME: homeDir } }),
+      ).toEqual([{ key: "default", input }]);
+      expect(
+        await discoverSession({ kind: "session", provider: "copilot", env: { HOME: "/other" } }),
+      ).toEqual([]);
+
+      const fetchApi = vi.fn(async () => jsonResponse({}));
+      await fetchUsage(input, fetchApi as unknown as typeof fetch);
+      expect(fetchApi).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: "token gho_keyring" }),
+        }),
+      );
+    },
+  );
 
   it("discovers no account and never sends GHE token for GHE-only hosts.yml", async () => {
     const locator = writeHostsYml(
