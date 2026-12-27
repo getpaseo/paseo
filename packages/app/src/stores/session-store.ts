@@ -559,17 +559,20 @@ export function selectAgentTimelineState(
       newer: session.agentTimelineHasNewer.get(agentId) === true ? "available" : "none",
     };
   }
-  if (items.length === 0) return { status: "cold", ...coverage };
+  // The first rows of a new chat can still be streaming, with nothing settled below them yet.
+  const isStreamingFirstRows =
+    coverage.range !== null && (session.agentStreamHead.get(agentId)?.length ?? 0) > 0;
+  if (items.length === 0 && !isStreamingFirstRows) return { status: "cold", ...coverage };
   return { status: "painted", ...coverage, items };
 }
 
-/** The end a chat that caught up with the daemon reads on from. */
-export function selectSyncedTimelineEnd(
+/** Where the loaded history ends, live rows included. A display-only saved copy has no such place. */
+export function selectLoadedTimelineEnd(
   session: SessionState | undefined,
   agentId: string,
 ): { epoch: string; endSeq: number } | undefined {
-  const { status, range } = selectAgentTimelineState(session, agentId);
-  return status === "synced" && range ? { epoch: range.epoch, endSeq: range.endSeq } : undefined;
+  const { range } = selectAgentTimelineState(session, agentId);
+  return range ? { epoch: range.epoch, endSeq: range.endSeq } : undefined;
 }
 
 /** Text of the loaded user messages, newest first, with back-to-back repeats collapsed. */
