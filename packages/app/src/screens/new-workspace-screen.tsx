@@ -11,9 +11,11 @@ import type { TFunction } from "i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { createNameId } from "mnemonic-id";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
 import { Composer } from "@/composer";
 import { ComposerDock } from "@/composer/dock";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { useComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import {
@@ -1036,10 +1038,9 @@ export function NewWorkspaceScreen({
   const composerState = chatDraft.composerState;
   const supportsWorktreeList = useHostFeature(selectedServerId, "checkoutWorktreeList");
   const projectWorktrees = useProjectWorktrees({
-    client,
     serverId: selectedServerId,
     cwd: selectedSourceDirectory,
-    enabled: supportsWorktreeList && isConnected,
+    enabled: supportsWorktreeList,
   });
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
     serverId: selectedServerId,
@@ -1128,7 +1129,6 @@ export function NewWorkspaceScreen({
     debouncedSearchQuery: debouncedPickerSearchQuery,
     supportsForgeSearch,
     selectedItem,
-    withConnectedClient,
   });
 
   const workspaceStart = forkDraftSetup ? "fork" : "fresh";
@@ -1807,20 +1807,18 @@ function NewWorkspaceLayout({
 }) {
   // In the header on compact layouts, under the composer otherwise.
   const importSessionButton = <ImportSessionButton compact={isCompact} onPress={onImportSession} />;
-  // Compact has no title: the fields name themselves. The free space above pushes them down onto
-  // the composer, where the thumb is.
-  const setupFields = isCompact ? (
-    <>
-      <View style={styles.compactSetupSpace} pointerEvents="none" />
+  // Compact has no title: the fields name themselves. Keeping one ScrollView here
+  // preserves formStack identity across compact/wide flips and lets overflowing setup
+  // fields scroll without expanding over the empty background above them.
+  const setupFields = (
+    <ScrollView style={styles.setupScroll} keyboardShouldPersistTaps="handled">
+      {isCompact ? null : (
+        <View style={styles.composerTitleContainer} pointerEvents="none">
+          <Text style={styles.composerTitle}>{title}</Text>
+        </View>
+      )}
       {formStack}
-    </>
-  ) : (
-    <>
-      <View style={styles.composerTitleContainer} pointerEvents="none">
-        <Text style={styles.composerTitle}>{title}</Text>
-      </View>
-      {formStack}
-    </>
+    </ScrollView>
   );
   return (
     <>
@@ -1855,8 +1853,10 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     flex: 1,
   },
-  compactSetupSpace: {
-    flex: 1,
+  setupScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
   },
   composerTitleContainer: {
     marginBottom: theme.spacing[8],
@@ -1886,7 +1886,6 @@ function useRefPickerQueries(input: {
   debouncedSearchQuery: string;
   supportsForgeSearch: boolean;
   selectedItem: PickerItem | null;
-  withConnectedClient: () => DaemonClient;
 }) {
   const {
     client,
@@ -1899,7 +1898,6 @@ function useRefPickerQueries(input: {
     debouncedSearchQuery,
     supportsForgeSearch,
     selectedItem,
-    withConnectedClient,
   } = input;
   const hasDirectory = sourceDirectory !== null;
   const pickerQueryEnabled = pickerOpen && clientReady && hasDirectory;
@@ -1907,14 +1905,14 @@ function useRefPickerQueries(input: {
   const branchSuggestionsEnabled =
     (pickerOpen || (warmEnabled && debouncedSearchQuery === "")) && clientReady && hasDirectory;
 
-  const branchSuggestionsQuery = useQuery({
+  const branchSuggestionsQuery = useHostQuery({
+    serverId,
     queryKey: ["branch-suggestions", serverId, sourceDirectory, debouncedSearchQuery],
-    queryFn: async () => {
+    read: async (hostClient) => {
       if (!sourceDirectory) {
         throw new Error("Choose a project");
       }
-      const connectedClient = withConnectedClient();
-      return connectedClient.getBranchSuggestions({
+      return hostClient.getBranchSuggestions({
         cwd: sourceDirectory,
         query: debouncedSearchQuery || undefined,
         limit: 20,
@@ -1930,7 +1928,9 @@ function useRefPickerQueries(input: {
       return undefined;
     },
     enabled: branchSuggestionsEnabled,
-    staleTime: 15_000,
+    dataShape: "value",
+    staleTimeMs: 15_000,
+    refetchOnMount: false,
   });
 
   const changeRequestContext = useChangeRequestContext({

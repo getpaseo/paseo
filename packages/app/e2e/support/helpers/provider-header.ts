@@ -35,13 +35,23 @@ export async function expectProviderActionEnabled(page: Page, action: string): P
   await expect(page.getByRole("menuitem")).toHaveCount(0);
 }
 
+/** The menu lists this action, which cannot be chosen now. */
+export async function expectProviderActionDisabled(page: Page, action: string): Promise<void> {
+  await openProviderMenu(page);
+  await expect(page.getByRole("menuitem", { name: action, exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitem")).toHaveCount(0);
+}
+
 export async function expectProviderStatus(page: Page, status: string): Promise<void> {
   await expect(page.getByTestId("provider-status")).toContainText(status, { timeout: 30_000 });
 }
 
 /** Opens the host's whole error from the status line. */
 export async function openProviderError(page: Page): Promise<void> {
-  await page.getByTestId("provider-status").click();
+  const status = page.getByTestId("provider-status");
+  await expect(status).toHaveRole("button", { timeout: 30_000 });
+  await status.click();
   await expect(page.getByTestId("provider-error")).toBeVisible();
 }
 
@@ -76,6 +86,30 @@ export async function openRenameByPencil(page: Page, providerName: string): Prom
 export async function openRenameByMenu(page: Page): Promise<void> {
   await chooseProviderAction(page, "Rename");
   await expect(nameField(page)).toBeVisible();
+}
+
+/** The sheet opens with the whole name selected, so typing replaces it. */
+export async function expectTypingReplacesName(page: Page): Promise<void> {
+  await expect(nameField(page)).toBeFocused();
+  await page.keyboard.type("Typed over");
+  await expect(nameField(page)).toHaveValue("Typed over");
+}
+
+async function readHeaderGlyphSize(page: Page, part: "title-icon" | "title-chevron") {
+  const glyph = page.getByTestId("provider-detail-page").getByTestId(part).locator("svg");
+  await expect(glyph).toBeVisible();
+  const { width, height } = (await glyph.boundingBox())!;
+  return { width, height };
+}
+
+/** The drawn size of the provider's icon before its name. */
+export function readProviderIconSize(page: Page) {
+  return readHeaderGlyphSize(page, "title-icon");
+}
+
+/** The drawn size of the breadcrumb's chevron, on a wide window whose page replaced its list. */
+export function readBreadcrumbChevronSize(page: Page) {
+  return readHeaderGlyphSize(page, "title-chevron");
 }
 
 export async function expectRenameFields(

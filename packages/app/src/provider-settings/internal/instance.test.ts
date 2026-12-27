@@ -32,6 +32,10 @@ describe("createInstanceId", () => {
     );
   });
 
+  it("never takes a built-in provider's ID, listed or not", () => {
+    expect(createInstanceId("claude", "Claude", taken())).toBe("claude-2");
+  });
+
   it("numbers the base when the name has no letters or digits it can keep", () => {
     expect(createInstanceId("claude", "仕事", taken("claude"))).toBe("claude-2");
   });

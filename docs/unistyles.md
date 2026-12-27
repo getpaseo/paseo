@@ -333,10 +333,12 @@ Paseo currently stores app settings in AsyncStorage and loads them through react
 
 1. Unistyles config starts with `adaptiveThemes: true`.
 2. The device may report system light.
-3. Settings load a persisted non-auto preference, such as dark.
-4. The app calls `setAdaptiveThemes(false)` and `setTheme("dark")`.
+3. Settings load a persisted preference that does not follow the OS, such as Dark.
+4. The app calls `setAdaptiveThemes(false)` and `setTheme("darkTeal")`.
 
 That brief transition is expected with the current storage model. It makes tracking-compatible styles important: anything mounted during the initial adaptive theme must update correctly after the persisted preference applies. [Issue #550](https://github.com/jpudysz/react-native-unistyles/issues/550) was a separate ScrollView sticky-header bug, but it is still useful context for why ScrollView theme updates deserve extra suspicion.
+
+Adaptive mode can only show the registered themes named `light` and `dark`, so those two names belong to System and no theme tile may use `dark`. The app has two System looks: `system`, whose dark side is pure black, and `auto`, the teal one that installs from before `system` have saved. The appearance provider repaints the `dark` slot for whichever is saved before it turns adaptive mode on.
 
 If we ever need to avoid the transition entirely, store at least the theme preference in synchronous storage and configure Unistyles with `initialTheme`.
 
@@ -349,7 +351,7 @@ This works without `useUnistyles()` because every consumer already reads these t
 Gotchas:
 
 - **Patch all themes, not just the active one.** The active theme can change and adaptive mode can flip light/dark; patching every key keeps the active key current and makes ordering vs `setTheme`/`setAdaptiveThemes` irrelevant. The effect depends on the settings values (not on `theme`), so it cannot loop.
-- **The reserved plugin keys are the exception to that ordering.** A plugin-contributed theme is rebuilt from its palette, which discards the appearance patch, so the appearance provider writes the matching light or dark slot before applying font and syntax preferences. See [plugins.md](plugins.md).
+- **The repainted slots are the exception to that ordering.** Writing System's `dark` slot or a reserved plugin slot replaces the whole theme, which discards the appearance patch, so the appearance provider writes the slot before applying font and syntax preferences. See [plugins.md](plugins.md).
 - **Narrow the discriminated union before spreading.** `updateTheme`'s updater returns the theme union; spreading the union widens `colorScheme` to `"light" | "dark"`, which is assignable to neither concrete member. Branch on `t.colorScheme` so each branch spreads a single narrowed theme type (no `as`).
 - **`lineHeight.diff` is the code/diff line-height axis** — it is coupled to the code-font-size control (≈ `codeFontSize * 1.5`). Do NOT use it for prose. Markdown body line-height scales with content size (`Math.round(theme.fontSize.content * 1.4)`); routing prose through `lineHeight.diff` clips text at small code sizes.
 - **High-churn draft values** (live-while-typing in the appearance preview) bypass the theme: apply them as inline styles marked with `inlineUnistylesStyle` so per-keystroke values don't grow the `#unistyles-web` CSS registry.

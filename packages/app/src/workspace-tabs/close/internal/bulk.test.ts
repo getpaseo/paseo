@@ -45,6 +45,7 @@ describe("workspace bulk close helpers", () => {
       archiveAgentTabs: [{ tabId: "agent_a1", agentId: "a1" }],
       layoutOnlyAgentTabs: [],
       terminalTabs: [{ tabId: "terminal_t1", terminalId: "t1" }],
+      pendingTerminalTabs: [],
       otherTabs: [
         {
           tabId: "file_/repo/README.md",

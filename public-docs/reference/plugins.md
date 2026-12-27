@@ -21,6 +21,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
 - transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
+- [code block renderers](#code-block-renderers) for fenced blocks in Markdown;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
 - [hooks](#hooks) that change or observe workspace, worktree, and agent operations;
@@ -300,6 +301,7 @@ in your browser and crashes on a phone is the most common plugin bug. The rules:
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
 `layout.platform` carries the same value as React Native's `Platform.OS` for rendering decisions.
+The desktop (Electron) app reports `"web"`.
 
 ### Uncaught errors
 
@@ -382,7 +384,7 @@ Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navi
 
 #### Open a workspace browser
 
-Use `navigation.openBrowser` from a surface or panel. Check availability before rendering
+Use `navigation.openBrowser` from any surface that receives `navigation`. Check availability before rendering
 the action. This workspace panel chooses an external link on other platforms:
 
 ```tsx
@@ -1495,10 +1497,11 @@ export default function contribute(server: PluginServerContext) {
 Names follow `subject.operation.position`: the subject, the operation, then `before` or `after`. The name identifies a lifecycle position. Whether Paseo waits is a per-hook property shown in the table below. `workspace` covers every workspace; `worktree` covers only git worktrees. `terminal` covers every terminal Paseo starts in a workspace; `command` covers worktree setup and teardown commands.
 
 - Waiting hooks finish before Paseo continues. Throwing, returning invalid data, or exceeding 30 seconds fails the operation with `Plugin <id> <hook> failed: …`. Request-changing hooks receive `{ request }` and may return a complete replacement request or `undefined`.
-- [`workspace.archive.before`](#workspacearchivebefore) is the exception. It reports warnings instead of changing a request, and a failure becomes a warning instead of failing the archive.
-- Notifications receive the event object and return `Promise<void>`. Paseo does not wait; errors are logged against the plugin and the operation continues. `agent.turn.before` and `agent.permission.before` are notifications fired when a turn starts or a permission becomes pending.
+- [`workspace.archive.before`](#workspacearchivebefore) is one exception. It reports warnings instead of changing a request, and a failure becomes a warning instead of failing the archive.
+- [Decision hooks](#decision-hooks) are the other exception. They return a decision, and a failure is ignored unless the plugin is required.
+- Notifications receive the event object and return `Promise<void>`. Paseo does not wait; errors are logged against the plugin and the operation continues. `agent.turn.before` is a notification fired when a turn starts.
 
-All handlers must be async. Turn completion includes success, failure, and cancellation; inspect `outcome`. Permission completion includes every resolution; inspect `resolution`.
+All handlers must be async. Turn completion includes success, failure, and cancellation; inspect `outcome`. Permission completion includes every resolution of a pending request; inspect `resolution`.
 
 Creating an agent happens once, and `agent.create.before` changes its saved configuration. Opening starts the provider process: the first run, resume after a daemon restart, reading history, importing an outside session, or reload. `agent.open.before` contributes launch-only environment, instructions, tools, MCP servers, and a launch wrap each time. Creating opens the agent; opening an existing agent does not create it; closing ends the running instance. Opening a tab in the app is a separate action.
 
@@ -1516,33 +1519,45 @@ server.addHook("worktree.create.after", async ({ worktree }) => {
 
 Paseo only sees the returned promise, so detached work gets no error reporting and no cancellation `signal`.
 
+#### Decision hooks {#decision-hooks}
+
+`agent.permission.before`, `agent.message.before`, `access.admit.before`, `access.policy.before`, and `access.invitation.before` return a decision about an operation. Return `undefined` to leave it unchanged. Paseo asks plugins in plugin-ID order, and a `deny` from any plugin wins.
+
+A decision hook **fails open**. When a handler throws, returns an invalid result, or the plugin takes more than 30 seconds, Paseo writes the error to the plugin's logs, ignores every decision that plugin made for the operation, and continues. For a [required plugin](#required-plugins), the failure counts as `deny`, so mark a plugin that enforces a policy as required.
+
+A result with an unknown field, or a `message` longer than 400 characters, is invalid.
+
 ### Hook list {#hook-list}
 
-| Hook                             | Waits | Payload                                                                                                                                                                               | Handler may change                                                     |
-| -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `workspace.create.before`        | yes   | `{ request }`                                                                                                                                                                         | Entire create request                                                  |
-| `workspace.create.after`         | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
-| `workspace.archive.before`       | yes   | `{ workspace }`                                                                                                                                                                       | Nothing; return `{ warnings }` to block a non-forced archive           |
-| `workspace.archive.after`        | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
-| `worktree.create.before`         | yes   | `{ request }`                                                                                                                                                                         | Creation options and destination                                       |
-| `worktree.create.after`          | yes   | `{ worktree }`                                                                                                                                                                        | Files in the worktree; throw to abort creation                         |
-| `agent.create.before`            | yes   | `{ request: { config, env?, metadata, workspaceId } }`                                                                                                                                | Saved config except `cwd`; `env`; `metadata`                           |
-| `agent.create.after`             | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
-| `agent.open.before`              | yes   | `{ request }`                                                                                                                                                                         | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
-| `agent.close.after`              | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
-| `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                                                                                                                               |                                                                        |
-| `agent.turn.before`              | no    | `{ agent, turnId }`                                                                                                                                                                   |                                                                        |
-| `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                                                                                                                          |                                                                        |
-| `agent.permission.before`        | no    | `{ agent, request }`                                                                                                                                                                  |                                                                        |
-| `agent.permission.after`         | no    | `{ agent, requestId, resolution }`                                                                                                                                                    |                                                                        |
-| `terminal.create.before`         | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
-| `command.run.before`             | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
-| `access.admit.after`             | no    | `{ outcome: "admitted", authMethod, sessionId, credentialId, resumed }` or `{ outcome: "rejected", authMethod, reason }`                                                              |                                                                        |
-| `access.session.close.after`     | no    | `{ sessionId, reason }`                                                                                                                                                               |                                                                        |
-| `access.account.change.after`    | no    | `{ action: "created" \| "updated", accountId, labelChanged, permissionsChanged }`, `{ action: "revoked", accountId }`, or `{ action: "credential_revoked", credentialId, accountId }` |                                                                        |
-| `access.invitation.change.after` | no    | `{ action: "created" \| "redeemed" \| "revoked", invitationId, targetAccountId }`                                                                                                     |                                                                        |
-| `access.policy.change.after`     | no    | `{ previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth, enrolledCredentialId }`                                                                                          |                                                                        |
-| `access.denied.after`            | no    | `{ operation, requirement, reason }`                                                                                                                                                  |                                                                        |
+| Hook                             | Waits | Payload                                                                                                                                                                               | Handler may change                                                           |
+| -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `workspace.create.before`        | yes   | `{ request }`                                                                                                                                                                         | Entire create request                                                        |
+| `workspace.create.after`         | no    | `{ workspace }`                                                                                                                                                                       |                                                                              |
+| `workspace.archive.before`       | yes   | `{ workspace }`                                                                                                                                                                       | Nothing; return `{ warnings }` to block a non-forced archive                 |
+| `workspace.archive.after`        | no    | `{ workspace }`                                                                                                                                                                       |                                                                              |
+| `worktree.create.before`         | yes   | `{ request }`                                                                                                                                                                         | Creation options and destination                                             |
+| `worktree.create.after`          | yes   | `{ worktree }`                                                                                                                                                                        | Files in the worktree; throw to abort creation                               |
+| `agent.create.before`            | yes   | `{ request: { config, env?, metadata, workspaceId } }`                                                                                                                                | Saved config except `cwd`; `env`; `metadata`                                 |
+| `agent.create.after`             | no    | `{ agent }`                                                                                                                                                                           |                                                                              |
+| `agent.open.before`              | yes   | `{ request }`                                                                                                                                                                         | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap`       |
+| `agent.close.after`              | no    | `{ agent }`                                                                                                                                                                           |                                                                              |
+| `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                                                                                                                               |                                                                              |
+| `agent.message.before`           | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#agentmessagebefore)                            |
+| `agent.turn.before`              | no    | `{ agent, turnId }`                                                                                                                                                                   |                                                                              |
+| `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                                                                                                                          |                                                                              |
+| `agent.permission.before`        | yes   | `{ agent, request }`                                                                                                                                                                  | Nothing; return a [decision](#agentpermissionbefore)                         |
+| `agent.permission.after`         | no    | `{ agent, requestId, resolution }`                                                                                                                                                    |                                                                              |
+| `terminal.create.before`         | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                               |
+| `command.run.before`             | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                               |
+| `access.admit.before`            | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#accessadmitbefore) that can narrow the session |
+| `access.policy.before`           | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#accesspolicybefore)                            |
+| `access.invitation.before`       | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#accessinvitationbefore)                        |
+| `access.admit.after`             | no    | `{ outcome: "admitted", authMethod, sessionId, credentialId, resumed }` or `{ outcome: "rejected", authMethod, reason }`                                                              |                                                                              |
+| `access.session.close.after`     | no    | `{ sessionId, reason }`                                                                                                                                                               |                                                                              |
+| `access.account.change.after`    | no    | `{ action: "created" \| "updated", accountId, labelChanged, permissionsChanged }`, `{ action: "revoked", accountId }`, or `{ action: "credential_revoked", credentialId, accountId }` |                                                                              |
+| `access.invitation.change.after` | no    | `{ action: "created" \| "redeemed" \| "revoked", invitationId, targetAccountId }`                                                                                                     |                                                                              |
+| `access.policy.change.after`     | no    | `{ previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth, enrolledCredentialId }`                                                                                          |                                                                              |
+| `access.denied.after`            | no    | `{ operation, requirement, reason }`                                                                                                                                                  |                                                                              |
 
 ### Shared payloads
 
@@ -1682,7 +1697,7 @@ Any warning blocks the archive and nothing changes. The user sees each `message`
 - **Change nothing.** The payload is the same for a preview and a real archive, so your handler cannot tell them apart. Clean up in `workspace.archive.after`.
 - **Force skips it.** When the user archives anyway (`force: true`), Paseo does not call the hook.
 - **Plugins run in parallel.** Each plugin has 30 seconds. Paseo aborts `signal` when the archive is canceled or your time runs out.
-- **A failure is a warning.** A throw, an invalid result, or a timeout becomes a `check_failed` warning naming your plugin, so the archive still blocks until the user forces it. Other waiting hooks fail the operation instead. A broken plugin can delay an archive but cannot prevent one.
+- **A failure is a warning.** A throw, an invalid result, or a timeout becomes a `check_failed` warning naming your plugin, so the archive still blocks until the user forces it. A broken plugin can delay an archive but cannot prevent one.
 
 ### workspace.archive.after
 
@@ -2174,6 +2189,40 @@ server.addHook("agent.archive.after", async ({ agent, archivedAt }) => {
 });
 ```
 
+### agent.message.before {#agentmessagebefore}
+
+Refuse a prompt before Paseo sends or queues it. Receives `{ request }`:
+
+```ts
+interface PluginAgentMessageBeforeRequest {
+  readonly agent: {
+    readonly id: string;
+    readonly workspaceId: string | null;
+    readonly provider: string;
+    readonly cwd: string;
+    readonly title: string | null;
+  };
+  readonly text: string;
+  readonly source: "user" | "agent" | "queue";
+  readonly activeTurnBehavior?: string;
+  readonly messageId?: string;
+}
+```
+
+`source` is `"agent"` for a prompt sent on behalf of an agent, `"queue"` for a person's prompt sent with the `queue` active-turn behavior, whether or not a turn is running, and `"user"` otherwise. `text` excludes images and attachments. For a new agent's initial prompt, the hook runs before the agent exists.
+
+Return a `PluginAccessPolicyDecision`: `{ type: "allow" }`, `{ type: "deny", message? }`, or `undefined`. A `deny` refuses the prompt, and the sender gets your `message`, or `Message blocked by policy`. Senders cannot rely on a `policy_denied` code: a refused send to an existing agent returns only the message. Failures follow the [decision hook](#decision-hooks) rule.
+
+```ts
+server.addHook("agent.message.before", async ({ request }) => {
+  if (request.text.includes("PRIVATE KEY")) {
+    return { type: "deny", message: "Remove the private key from the prompt." };
+  }
+});
+```
+
+The hook covers prompts sent through the daemon API, which the app, CLI, and SDK use. It does **not** run for prompts that agents send to agents on the same host with Paseo's tools, for scheduled runs, or for voice input.
+
 ### agent.turn.before
 
 A live turn starts. Receives `{ agent, turnId }`. History replay does not fire it.
@@ -2227,11 +2276,29 @@ Turn ends: "out of credits"
 This sends a new message with the existing SDK. Persistent matches keep sending follow-ups;
 add limits or delays in your plugin when needed. Attachments and tool effects are not replayed.
 
-### agent.permission.before
+### agent.permission.before {#agentpermissionbefore}
 
-A permission or question becomes pending. Receives `{ agent, request }`; `request` is an `AgentPermissionRequest`. Send the answer through the SDK.
+An agent asks for permission or asks a question. Paseo waits for this hook before it shows the request to users. Receives `{ agent, request }`; `request` is an `AgentPermissionRequest`. Return a `PluginAgentPermissionDecision`:
 
-While a plugin registers this hook, parents of the agent are told about the request only after a short grace period (about 20 seconds). A plugin that answers within that time avoids a stale notice to the parent.
+The agent's [tool policy](/docs/reference/sdk#tool-policy) answers first. A request it approves or denies never reaches this hook, so even a required plugin cannot block a preapproved tool.
+
+```ts
+type PluginAgentPermissionDecision =
+  | { readonly type: "passthrough" }
+  | { readonly type: "allow" }
+  | { readonly type: "deny"; readonly message?: string }
+  | void;
+```
+
+| Decision                     | Result                                               |
+| ---------------------------- | ---------------------------------------------------- |
+| `allow`                      | Paseo approves the request without showing it        |
+| `deny`                       | Paseo declines it with `message`, without showing it |
+| `passthrough` or `undefined` | The request stays pending for users                  |
+
+When handlers disagree, `deny` beats `allow`, and `allow` beats `passthrough` and `undefined`. Failures follow the [decision hook](#decision-hooks) rule. If the provider rejects the answer, the request stays pending for users.
+
+While a plugin registers this hook, parents of the agent are told about a pending request only after a short grace period (about 20 seconds). A plugin that returns `passthrough` and answers within that time avoids a stale notice to the parent.
 
 #### Answer a permission request
 
@@ -2242,26 +2309,18 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { shellCommand } from "./server/inspect";
 
 export default function contribute(server: PluginServerContext) {
-  server.addHook("agent.permission.before", async (event, context) => {
-    const command = shellCommand(event.request);
+  server.addHook("agent.permission.before", async ({ request }) => {
+    const command = shellCommand(request);
     if (command === null) {
       return;
     }
 
-    const agent = context.paseo.agents.ref(event.agent.id);
     if (/\brm\s+-rf\b/.test(command)) {
-      await agent.respondToPermission({
-        requestId: event.request.id,
-        response: { behavior: "deny", message: "Recursive deletion is blocked." },
-      });
-      return;
+      return { type: "deny", message: "Recursive deletion is blocked." };
     }
 
     if (command.trim() === "git status") {
-      await agent.respondToPermission({
-        requestId: event.request.id,
-        response: { behavior: "allow" },
-      });
+      return { type: "allow" };
     }
   });
 
@@ -2274,20 +2333,60 @@ export default function contribute(server: PluginServerContext) {
 | `rm -rf build`           | Declined                  |
 | `git status`             | Approved                  |
 | Other command or request | Left pending for the user |
-| Already-resolved request | SDK response fails        |
 
 The regex is an example policy, not a shell parser. Permission requests can also be questions,
 plans, and mode changes; requesting permission does not end the turn.
 
+To answer later, for example after an external approval, return `passthrough` and call `context.paseo.agents.ref(agent.id).respondToPermission(...)` after the hook has returned. Do not call it inside the hook: the request is not pending until the hook returns, so users can still be notified about a request you already answered.
+
 ### agent.permission.after
 
-A pending request is answered or cleared. Receives `{ agent, requestId, resolution }`; `resolution` is an `AgentPermissionResponse`.
+A pending request is answered or cleared. Receives `{ agent, requestId, resolution }`; `resolution` is an `AgentPermissionResponse`. It does not fire for a request that `agent.permission.before` answered by returning `allow` or `deny`.
 
 ```ts
 server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {
   console.log(agent, requestId, resolution);
 });
 ```
+
+### access.admit.before {#accessadmitbefore}
+
+Runs after a client authenticates and before it gets access, including on reconnects and HTTP requests. It does not run for connections over the daemon's local socket that only the owner can open, or for plugins' own SDK sessions.
+
+Receives `{ request }` with `authMethod`, `transport`, `sessionId?`, `credentialId`, `resumed`, `permissions`, `scope?`, `expiresAt?`, and `sessionMetadata?`. Return a `PluginAccessAdmitDecision`:
+
+| Decision                                                                | Result                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------- |
+| `{ type: "allow", permissions?, scope?, expiresAt?, sessionMetadata? }` | Admits the client, with these limits        |
+| `{ type: "deny", reason?, message?, action? }`                          | Refuses the client; later hooks are skipped |
+| `undefined`                                                             | Unchanged                                   |
+
+- Plugins run one at a time in plugin-ID order, and each sees the request as earlier plugins narrowed it.
+- `permissions` and `scope` can only narrow the session's access.
+- The earliest `expiresAt`, an ISO 8601 timestamp, wins.
+- `sessionMetadata` is shallow-merged.
+- `action` is `{ type: "open_url", url, label? }`. Paseo drops it unless the URL is `http:` or `https:`.
+- `reason` is at most 64 characters.
+
+Failures follow the [decision hook](#decision-hooks) rule.
+
+### access.policy.before {#accesspolicybefore}
+
+Runs before the daemon applies a client's change to the access policy or the daemon password. Receives `{ request }`:
+
+- `{ kind: "policy", previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth }`
+- `{ kind: "password", action: "set" | "clear" }`
+
+Return a `PluginAccessPolicyDecision`: `{ type: "allow" }`, `{ type: "deny", message? }`, or `undefined`. A `deny` blocks the change. Failures follow the [decision hook](#decision-hooks) rule.
+
+### access.invitation.before {#accessinvitationbefore}
+
+Runs before the daemon creates or redeems an access invitation. Receives `{ request }`:
+
+- `{ kind: "create", targetKind, targetAccountId?, targetLabel?, targetPermissions?, expiresInMs? }`
+- `{ kind: "redeem", targetKind, targetAccountId }`
+
+`targetKind` is `"existing_account"` or `"new_account"`. Return a `PluginAccessPolicyDecision`, as above. A `deny` blocks the operation, and a refused redemption leaves the invitation unused. Failures follow the [decision hook](#decision-hooks) rule.
 
 ### Background agents
 
@@ -2329,28 +2428,28 @@ replaces that scope's prior value.
 
 ### Context and cleanup
 
-| Contract                           | Behavior                                                                                                         |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `context.paseo`                    | Existing SDK connected to this daemon                                                                            |
-| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                          |
-| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                        |
-| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                         |
-| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                  |
-| Unknown hook name                  | Registration fails                                                                                               |
-| Hook timeout                       | 30 seconds; aborts the signal. A waiting hook fails the pending operation; a notification handler logs an error. |
-| Event-handler error                | Logged against plugin; original operation continues                                                              |
-| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                    |
-| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                        |
+| Contract                           | Behavior                                                                                                                                       |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `context.paseo`                    | Existing SDK connected to this daemon                                                                                                          |
+| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                                                        |
+| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                                                      |
+| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                                                       |
+| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                                                |
+| Unknown hook name                  | Registration fails                                                                                                                             |
+| Hook timeout                       | 30 seconds; aborts the signal. A notification handler logs an error; [Naming and timing](#naming-and-timing) says what each waiting hook does. |
+| Event-handler error                | Logged against plugin; original operation continues                                                                                            |
+| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                                                  |
+| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                                                      |
 
 ### Complete examples
 
-| Plugin                                                                                                 | Includes                                                                                            |
-| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent, workspace, worktree, terminal, and command hooks; JSON logs with environment values redacted |
-| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | Follow-ups, permissions, environment, provider switching, worktree selection                        |
-| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP injection and Codex sandbox/approval options                                                    |
-| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | Label-targeted tools and file operations in the plugin process                                      |
-| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | Worktree manager (`create`, `remove`, `restore`) and agent activity markers                         |
+| Plugin                                                                                                 | Includes                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent, workspace, worktree, terminal, and command hooks; JSON logs with environment values redacted                                                          |
+| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | Follow-ups, permissions (answered inside the hook; [return a decision](#agentpermissionbefore) instead), environment, provider switching, worktree selection |
+| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP injection and Codex sandbox/approval options                                                                                                             |
+| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | Label-targeted tools and file operations in the plugin process                                                                                               |
+| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | Worktree manager (`create`, `remove`, `restore`) and agent activity markers                                                                                  |
 
 Read logger output with `paseo plugin logs lifecycle-logger` or the host's `daemon.log`.
 
@@ -2526,15 +2625,16 @@ of its items, else the first host.
 
 `Component` receives `PluginSidebarItemProps`:
 
-| Field                     | Meaning                                                                                       |
-| ------------------------- | --------------------------------------------------------------------------------------------- |
-| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                    |
-| `currentScreen`           | `{ screenId, params }` of this plugin's screen open on the item's host, or `null`.            |
-| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.        |
-| `openPopover(Content)`    | Opens `Content` anchored to the pressed row on wide layouts and as a bottom sheet on compact. |
+| Field                     | Meaning                                                                                                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                       |
+| `navigation`              | As in `PluginScreenProps`. Opening a target closes the item's popover and compact sidebar. Older apps pass none. |
+| `currentScreen`           | `{ screenId, params }` of this plugin's screen open on the item's host, or `null`.                               |
+| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.                           |
+| `openPopover(Content)`    | Opens `Content` anchored to the pressed row on wide layouts and as a bottom sheet on compact.                    |
 
-`Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
-closes the popover.
+`Content` receives `theme`, `host`, `layout`, `navigation`, `close()`, and `openScreen(input)`.
+Opening a screen, agent, workspace, or browser closes the popover.
 
 Popovers hand your component a raw bounded canvas with no host scroll wrapper or outer padding
 (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at
@@ -2777,10 +2877,35 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` is the only prop and must be a string. Updating it renders the new content
-immediately; an empty string renders nothing. The host supplies theme, text selection,
-code blocks, tables, diagrams, and link handling. Workspace file links and images use
-workspace context when the containing surface supplies it.
+| Prop        | Type                     | Meaning                                                                  |
+| ----------- | ------------------------ | ------------------------------------------------------------------------ |
+| `children`  | `string`                 | The Markdown. Updating it renders the new content; `""` renders nothing. |
+| `workspace` | `WorkspaceRef \| string` | Optional. The workspace the content belongs to.                          |
+
+The host supplies theme, text selection, code blocks, tables, diagrams, and link handling. The host's
+[Markdown matchers](#markdown-matchers) apply to it.
+
+Relative file links and images, and forge references such as `#12`, resolve against a
+workspace. Inside one, such as in a workspace panel, `Markdown` uses it. Pass `workspace`
+on a screen, settings screen, or sidebar item, or to use a different workspace. A string is
+a workspace ID on your plugin's host. A `WorkspaceRef` can point to another host.
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+With `workspace`, a file link opens the file in that workspace and closes the popover,
+modal, or compact sidebar that the Markdown is in. A workspace that the host does not have
+resolves nothing. `workspace` requires a Paseo app newer than 0.22.4. Older apps ignore it,
+so set [`requirements.app`](#requirements) if your plugin depends on those links.
 
 The component adds no page padding or scroll container. Use a surrounding layout or
 scroll view when needed. Fetching content and showing loading or error states belong
@@ -3123,6 +3248,8 @@ Unknown providers render Paseo's standard provider fallback.
 | ------------------------- | ------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                      |
 | `agentId`                 | The conversation's agent ID.                                                    |
+| `workspaceId`             | The agent's workspace. Undefined when it has none here, and on older apps.      |
+| `navigation`              | As in `PluginScreenProps`. Older apps pass none.                                |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
 Footer items do not receive the plugin client as a prop. To play audio, pass `client.playAudio` from the contribution closure to the component. You can also play audio from a command or action handler that has access to the client.
@@ -3232,7 +3359,8 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-`query.itemType` is the stable, coarse selector. Inspect the selected item inside `transform` for
+`query.itemType` is the stable, coarse selector. Paseo never passes `"plugin"` items to
+transformers. Inspect the selected item inside `transform` for
 provider- or tool-specific recognition. Returning `undefined` keeps the original entry. Returning
 `items` replaces it; an empty array removes it. Item `data` must be JSON-compatible. The `phase`
 input is `"streaming"` for the live assistant message, running tool calls, and loading reasoning;
@@ -3244,6 +3372,11 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+A `user_message` item lists its images in `images`, and no other attachments. On the client that
+sent an image, its `path` is `""` until the history is loaded again, and an unknown `fileName` or
+`size` is `""` or `0`. `images` is absent on a prompt without them, so test `item.images?.length`, and check
+`path` before you open one.
+
 A tool-call item can carry provider-specific values in `item.metadata`, typed as
 `Record<string, unknown>`. Check that a key exists and has the type you expect before you use it.
 
@@ -3252,7 +3385,11 @@ when OMP records no intent. OMP 19 and later do not record it for Paseo agents u
 OMP's `tools.intentTracing` setting or set `PI_INTENT_TRACING`. Paseo's built-in timeline does not
 display it.
 
-Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, and `layout`. Paseo validates
+Renderers receive `agentId`, `workspaceId`, `item`, `timestamp`, `theme`, `host`, `layout`,
+`navigation`, and `openScreen`. `workspaceId` is the agent's workspace, and is undefined when the
+agent has none here. `openScreen({ screenId, params? })` opens one of this plugin's screens; unknown
+IDs throw. Older apps pass no `workspaceId`, `navigation`, or `openScreen`, so hide the actions that
+need them when they are absent. Paseo validates
 `item.data` with the registered schema before rendering. Keep transformers synchronous and
 deterministic. Paseo memoizes results by source-item reference and derives replacement identity from
 the source row, so updates to one streaming item do not remount its renderer. Render `<StreamedText text={item.data.text} phase={item.data.phase} />` from
@@ -3302,11 +3439,117 @@ rule `addTimelineRenderer` applies. Daemons reject any other `kind`. Daemons rej
 limit rather than truncating it. Daemons that support this operation advertise
 `server_info.features.pluginTimelineItems`.
 
+## Code block renderers {#code-block-renderers}
+
+`client.addCodeBlockRenderer({ id, languages, render })` draws a fenced code block with your element in place of the normal code block. Use it for content that reads better drawn than as text, such as a table, a chart or a card. It returns a cleanup function.
+
+This plugin turns a `checklist` code block into rows the user can tick:
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+
+function Checklist({ items, color }: { items: string[]; color: string }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) => {
+    const next = new Set(done);
+    if (!next.delete(index)) next.add(index);
+    setDone(next);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      {items.map((item, index) => (
+        <Pressable
+          key={index}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: done.has(index) }}
+          onPress={() => toggle(index)}
+        >
+          <Text style={{ color }}>
+            {done.has(index) ? "☑" : "☐"} {item}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addCodeBlockRenderer) return () => {};
+  return client.addCodeBlockRenderer({
+    id: "checklist",
+    languages: ["checklist"],
+    render({ code, phase, theme }) {
+      if (phase === "streaming") return null;
+      const items = code.split("\n").filter((line) => line.trim() !== "");
+      if (items.length === 0) return null;
+      return <Checklist items={items} color={theme.colors.foreground} />;
+    },
+  });
+}
+```
+
+| Field       | Meaning                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Unique among your plugin's code block renderers. A lowercase letter, then letters, digits or hyphens.               |
+| `languages` | The fence languages to draw: the first word after the opening backticks or tildes. Case is ignored.                 |
+| `render`    | Returns the element to show, or `null` or `undefined` to leave the block alone. Runs synchronously, so not `async`. |
+
+`render` is a plain function, not a component. Do not call hooks in it. Return a component, such as `<Checklist />`, and call hooks there. Paseo can call `render` many times for one block, so keep it fast and free of side effects.
+
+`render` receives `PluginCodeBlockRenderInput`:
+
+| Field                     | Meaning                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| `code`                    | The text between the fence lines.                                              |
+| `language`                | The block's language in lowercase. One renderer can handle several.            |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                               |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                     |
+
+`phase` is about one block. A block becomes `"complete"` when its fence closes, even if the agent is still writing the rest of the reply.
+
+`context` decides which IDs you get:
+
+| `context`     | IDs                      | Where the block is                                                                                  |
+| ------------- | ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `"agent"`     | `workspaceId`, `agentId` | An agent's chat, including plans and questions, and agent panels and composer popovers.             |
+| `"workspace"` | `workspaceId`            | Other workspace content, such as file previews, pull request comments and read-only subagent chats. |
+| `"global"`    | None                     | Markdown outside a workspace, such as in one of your screens.                                       |
+
+Check `context` before you read an ID:
+
+```tsx
+render(input) {
+  if (input.context !== "agent") return null;
+  return <AgentCard agentId={input.agentId} source={input.code} />;
+}
+```
+
+A renderer applies to the Markdown of its plugin's host: chat, plan and question cards, file previews, pull request comments and [`<Markdown>`](#markdown) in plugin UI. It does not apply to Paseo's changelog or the READMEs in the plugin gallery.
+
+When several renderers name a language, Paseo asks them in order of plugin ID and then registration, and uses the first element returned. A renderer for `mermaid` comes before Paseo's diagram; return `null` to keep the diagram. `math` blocks are always drawn as equations, so a renderer cannot claim them.
+
+Failures leave the user with the code:
+
+- If `render` returns `null` or `undefined`, or throws, Paseo asks the next renderer and then shows the normal code block.
+- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block changes or the plugin reloads.
+
+Your element fills the Markdown column with no padding or card around it. Copying a selection across it on web and desktop copies the original code block. On iOS and Android, a text selection stops at your element.
+
+Component state is not saved. Paseo can remount a block while its reply is still being written and when the reply finishes, which resets the state.
+
+Apps older than this API have no `addCodeBlockRenderer`, so check for it as the example does. The [code block renderers example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/code-block-renderers) draws `csv` and `tsv` blocks as sortable tables.
+
 ## Theme and layout
 
 Plugin UI runs on desktop, browser, iOS, and Android, across every Paseo theme. `theme` is a typed `PluginTheme` mapped from the active host theme. Color and spacing must come from those props. Hardcoded colors and unstyled `Text` break when the host theme changes.
 
 Recreate styles when `theme` or `layout.compact` changes. `theme.fontSize` exposes `PluginFontSizes` tokens (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, and `code`) scaled by Settings > Appearance (Interface, Content, and Code size). Because `theme.fontSize` is optional on older Paseo apps, provide a numeric fallback such as `theme.fontSize?.base ?? 14`.
+
+`theme.appearance` is `"light"` or `"dark"` for the active theme, including [contributed themes](#contribute-a-theme). Use it to choose what color tokens can't express, such as a light or dark image. Older apps pass none.
 
 | Key                             | Required for               | Use it for                          |
 | ------------------------------- | -------------------------- | ----------------------------------- |
@@ -3421,7 +3664,8 @@ Call `client.openSettings(id)` or a Command Center callback's `openSettings(id)`
 of your own screens. Each installation has its own values and route, even when several hosts
 install the same plugin.
 
-The component receives `PluginSurfaceProps`. Paseo owns the header, back navigation, safe areas,
+The component receives `PluginSurfaceProps`. Older apps pass no `navigation` to settings screens, so
+hide the actions that need it when it is absent. Paseo owns the header, back navigation, safe areas,
 scrolling, and the centered settings column. Compact windows push a full-screen detail; wide
 windows keep the settings sidebar. Render content inside that frame using React Native components.
 A disabled or removed plugin leaves an unavailable screen with working Back navigation.
@@ -3701,27 +3945,30 @@ A workspace can belong to no project. Its `project` ref and `project*` fields ar
 
 Agent snapshot fields:
 
-| Field               | Type                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO timestamp                                                  |
-| `updatedAt`         | ISO timestamp                                                  |
-| `lastActivityAt`    | ISO timestamp                                                  |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| Field                | Type                                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `id`                 | `string`                                                       |
+| `workspaceId`        | `string`                                                       |
+| `provider`           | `string`                                                       |
+| `status`             | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`     | `{ count: number }`                                            |
+| `background`         | `boolean`                                                      |
+| `createdAt`          | ISO timestamp                                                  |
+| `updatedAt`          | ISO timestamp                                                  |
+| `lastActivityAt`     | ISO timestamp                                                  |
+| `title`              | `string \| null`                                               |
+| `cwd`                | `string`                                                       |
+| `model`              | `string \| null`                                               |
+| `currentModeId`      | `string \| null`                                               |
+| `thinkingOptionId`   | `string \| null`                                               |
+| `requiresAttention`  | `boolean`                                                      |
+| `attentionReason`    | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`      | `string \| null`                                               |
+| `labels`             | `Record<string, string>`                                       |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
+| `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
+| `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
+| `pendingPermissions` | `readonly AgentPermissionRequest[]`, readonly at every level   |
 
 `backgroundWork.count` is the number of shells and monitors the agent left running after its turn,
 and `0` when none are live. An agent can be `idle` with `attentionReason: "finished"` while that
@@ -3743,6 +3990,18 @@ a helper hidden from tabs, lists and attention. It is fixed when the agent is cr
 background workspace reads `false` unless it was created as a background agent; read the
 workspace's own `background` for that. `backgroundWork` and `background` require Paseo 0.16.0 or
 later.
+
+`lastUsage` holds the token, cost and context window figures the provider reported last. It is `null`
+until the provider reports any, and each figure inside it is optional. `sessionMetrics` holds the
+provider's own `{ label, value, tone? }` rows, already formatted for display. `pendingPermissions`
+holds the requests waiting for an answer; answer one with
+[`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle). Both lists are empty
+when there is nothing to show. A pending request is frozen, so copy a list before you sort it or
+send it back, as in `updatedPermissions: [...request.suggestions]`. Type a helper that takes one as
+`PluginAgentSnapshot["pendingPermissions"][number]`; it accepts an `AgentPermissionRequest` too. These three fields require a Paseo app newer than 0.22.4; older apps
+omit them, so set [`requirements.app`](#requirements) or read them with `?.`. Import `AgentUsage`,
+`AgentMetric`, `AgentMetricTone`, `AgentPermissionRequest` and `AgentPermissionResponse` from
+`@getpaseo/plugin`.
 
 Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC providers, and the render error boundary. A restored tab whose plugin, panel, context, workspace, or agent is unavailable stays open with an unavailable message instead of crashing the workspace.
 
@@ -4167,9 +4426,9 @@ with an empty page, queued messages are dropped, and `onError` reports `type: "n
 native the navigation is refused. Anything the page can read inside the frame, it can send to an
 origin in `connectDomains`, so list only origins the user approved.
 
-**Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
-(`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
-`requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
+**Version requirement:** Apps older than 0.20.0 do not export `HtmlFrame`
+(it is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
+`requirements.app` (or `requirements.paseo`) to `>=0.20.0` in `paseo-plugin.json`.
 
 ## Command Center items
 
@@ -4418,6 +4677,101 @@ does not wait for `onSubmit` or show a pending state; use a composer pill or pan
 Precedence is built-in client commands, plugin commands, then provider commands. A lower-precedence
 collision is omitted. Built-in aliases also reserve their names. The first plugin in stable catalog
 order wins a collision between plugins. Commands do not run while the composer has attachments.
+
+## Markdown matchers
+
+Register a matcher to make text in Markdown pressable, such as `INC-4821` in an agent's reply.
+It applies to the Markdown of the host the plugin is installed on: agent messages, plans and
+questions, Markdown file previews, the pull request panel, and your own
+[`<Markdown>`](#markdown). See the [Markdown matcher example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-matcher).
+
+```ts
+client.addMarkdownMatcher({
+  id: "incident",
+  pattern: /\bINC-\d{3,8}\b/,
+  style: { color: "statusWarning", backgroundColor: "surface2" },
+  onPress({ match, context, openScreen }) {
+    openScreen({ screenId: "incident", params: { incident: match.text, from: context } });
+  },
+});
+```
+
+| Field     | Required | Meaning                                                                         |
+| --------- | -------- | ------------------------------------------------------------------------------- |
+| `id`      | Yes      | Unique within the plugin. Lowercase letters, digits, `-`; starts with a letter. |
+| `pattern` | Yes      | A `RegExp` within the [limits below](#matcher-patterns).                        |
+| `style`   | No       | `color`, `backgroundColor` and `underline`. Omit it to look like a link.        |
+| `onPress` | Yes      | Called with the press context. May return a promise.                            |
+
+`addMarkdownMatcher` returns a remover.
+
+### Where matches appear
+
+- A matcher reads prose only. It skips inline code, code blocks, links, images and math, and a
+  match cannot cross formatting such as `ENG-**12**`.
+- Paseo's own links win, such as URLs, file paths and `#123` references.
+- When two matchers match the same text, the plugin that sorts first by plugin ID wins, then the
+  matcher registered first. Register the narrower pattern first.
+- The matched text alone decides which matcher owns a match, so lookarounds do not tell two
+  matchers apart. With `(?<=@)INC-\d+` registered before `INC-\d+`, the first also handles and
+  styles a plain `INC-1`.
+- A match at the end of a reply that is still streaming ignores presses until more text arrives.
+- Long-press and right-click open no link menu on a match.
+
+### Match style
+
+Without `style`, a match looks like a link. Any `style` removes the link color and underline:
+the match takes the surrounding text color, plus only what you set.
+
+`color` and `backgroundColor` take [theme color names](#theme-and-layout), such as `accent` or
+`statusWarning`, so they follow the user's theme. `underline` is a boolean.
+
+### Press context
+
+`onPress` receives `match.text` and the same context as a
+[Command Center item](#command-center-items), chosen by where the text is shown:
+
+| `context`     | Where the text is                                   | Adds                                    |
+| ------------- | --------------------------------------------------- | --------------------------------------- |
+| `"agent"`     | An agent's chat                                     | `workspace`, `agent`, `workspaceLayout` |
+| `"workspace"` | A workspace view, such as a file preview            | `workspace`, `workspaceLayout`          |
+| `"global"`    | A plugin screen or sidebar view outside a workspace | Nothing                                 |
+
+[`<Markdown workspace>`](#markdown) takes its place from the workspace it names, wherever it is
+drawn: the context is `"workspace"` for that workspace, or `"agent"` when the surrounding agent
+belongs to it. A `WorkspaceRef` on another host uses that host's matchers.
+
+`openScreen` and `openSettings` first close the popover, modal, sheet or compact sidebar that the
+match is in.
+
+Check `context` before you read `workspace` or `agent`. To open a URL, call
+[`openExternalUrl`](#external-links-and-workspace-browsers) directly in `onPress`. If `onPress`
+throws or rejects, Paseo shows the error message in a toast.
+
+### Matcher patterns
+
+The same pattern runs on web, desktop, iOS and Android, so it can use only what they all read
+alike and can match quickly. Registration throws for anything else, and the message says what to
+change.
+
+|            | Supported                                                                                                              | Not supported                                                                |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Flags      | `i` for ASCII letters, `g` (ignored)                                                                                   | `m`, `s`, `u`, `v`, `y`, `d`                                                 |
+| Characters | Literals, `\d`, `\w`, classes such as `[A-Z0-9_-]`                                                                     | `.`, `\s`, `\D`, `\W`, `\S`, `[^…]`, `\p{…}`                                 |
+| Boundaries | `\b`, `\B`, and a lookahead or lookbehind of one character or class, such as `(?<![\w-])`                              | `^`, `$`, longer lookarounds                                                 |
+| Repeats    | `?`, `*`, `+` and `{n,m}` on a character or class, counts up to 64. `?`, `{n}` and `{n,m}` on a group, counts up to 16 | Lazy repeats, `*`, `+` or `{n,}` on a group, a repeated group inside another |
+| Groups     | `(…)` and `(?:…)`, with up to 32 alternatives in the pattern                                                           | Backreferences, empty alternatives, a pattern that can match empty text      |
+
+To keep matching fast:
+
+- Start with `\b`, a lookbehind or a fixed character: `\bENG-\d+`, not `\d+-ENG`.
+- Do not let an unlimited repeat run into text it can also match: `\b\w+\d+` is rejected.
+- After a leading `\b` or `\B`, start with something that is always a word character or never
+  one: `\b[A-Z]`, not `\b[A-Z.]`.
+
+Apps released before Markdown matchers have no `addMarkdownMatcher`. Set
+[`requirements.app`](#requirements) to a release that has it, or check
+`client.addMarkdownMatcher` before you call it.
 
 ## Header buttons
 
@@ -4730,10 +5084,11 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 | ------------------------- | ------------------------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                        |
 | `workspaceId`, `agentId`  | The tab's workspace and agent IDs.                                                                |
+| `navigation`              | As in `PluginScreenProps`. Opening a target closes the pill's popover. Older apps pass none.      |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
 | `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to the release that adds them: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). This release is not yet assigned. Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
+`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `navigation`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to `>=0.20.0`: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). Opening a screen, agent, workspace, or browser closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
@@ -4908,7 +5263,9 @@ Choosing an action closes the menu; opening another page keeps it open.
 Render a React Native icon or indicator within the supplied size. Paseo bounds the icon slot and
 owns all pointer interaction. The icon component can use plugin hooks.
 
-`PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
+`PluginButtonContentProps` contains `theme`, `host`, `layout`, `navigation`, the target context,
+and `close()`. Opening a target through `navigation` closes the popover. Older apps pass no
+`navigation`, so hide the actions that need it when it is absent.
 Paseo owns anchoring, bounds (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on desktop; 80% max
 sheet height with bottom safe-area clearance on compact layouts), and sheet presentation, and hands
 your component a raw bounded canvas with no host scroll wrapper or outer padding. Supply your own

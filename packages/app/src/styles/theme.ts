@@ -862,11 +862,11 @@ export const THEME_OPTIONS = [
   {
     name: "dark",
     group: "primary",
-    unistylesName: "dark",
+    unistylesName: "darkTeal",
     theme: darkTheme,
     swatch: "#2D8B62",
   },
-  { name: "auto", group: "primary" },
+  { name: "system", group: "primary" },
   {
     name: "zinc",
     group: "variant",
@@ -917,15 +917,40 @@ export const PLUGIN_THEME_NAMES = {
   dark: "pluginDark",
 } as const;
 
+/**
+ * The looks that follow the OS. Each is Light on a light OS and the theme named here on a dark one.
+ * Installs from before `system` have `auto` saved and keep its teal dark side. The picker never
+ * offers `auto` to anyone else, but the value stays valid for as long as those installs do.
+ */
+export const SYSTEM_DARK_THEMES = {
+  system: darkPureBlackTheme,
+  auto: darkTheme,
+} as const;
+export type SystemThemePreference = keyof typeof SYSTEM_DARK_THEMES;
+
 export type ThemePreference =
   | (typeof THEME_OPTIONS)[number]["name"]
+  | SystemThemePreference
   | typeof PLUGIN_THEME_PREFERENCE;
-export type ThemeName = Exclude<ThemePreference, "auto" | typeof PLUGIN_THEME_PREFERENCE>;
-type ConcreteThemeOption = Exclude<(typeof THEME_OPTIONS)[number], { name: "auto" }>;
+export type ThemeName = Exclude<
+  ThemePreference,
+  SystemThemePreference | typeof PLUGIN_THEME_PREFERENCE
+>;
+
+/** What a new install starts on, and what shows when a plugin theme is gone. */
+export const DEFAULT_THEME_PREFERENCE = "system" satisfies ThemePreference;
+
+export function isSystemThemePreference(
+  preference: ThemePreference,
+): preference is SystemThemePreference {
+  return preference in SYSTEM_DARK_THEMES;
+}
+
+type ConcreteThemeOption = Exclude<(typeof THEME_OPTIONS)[number], { name: "system" }>;
 export type Theme = ConcreteThemeOption["theme"];
 
 const CONCRETE_THEME_OPTIONS = THEME_OPTIONS.filter(
-  (option): option is ConcreteThemeOption => option.name !== "auto",
+  (option): option is ConcreteThemeOption => option.name !== "system",
 );
 
 type ThemeToUnistyles = {
@@ -939,6 +964,7 @@ type ThemeSwatches = {
 type RegisteredThemes = {
   [Option in ConcreteThemeOption as Option["unistylesName"]]: Option["theme"];
 } & {
+  dark: typeof darkTheme;
   pluginLight: typeof lightTheme;
   pluginDark: typeof darkTheme;
 };
@@ -955,12 +981,16 @@ export const REGISTERED_THEMES = {
   ...Object.fromEntries(
     CONCRETE_THEME_OPTIONS.map((option) => [option.unistylesName, option.theme]),
   ),
+  // Unistyles shows `light` and `dark` while it follows the OS. The appearance provider repaints
+  // `dark` with the saved System look; until settings load it is the older one.
+  dark: SYSTEM_DARK_THEMES.auto,
   [PLUGIN_THEME_NAMES.light]: lightTheme,
   [PLUGIN_THEME_NAMES.dark]: darkTheme,
 } as RegisteredThemes;
 
 export function getNextThemePreference(current: ThemePreference): ThemePreference {
-  const currentIndex = THEME_OPTIONS.findIndex((option) => option.name === current);
+  const position = isSystemThemePreference(current) ? "system" : current;
+  const currentIndex = THEME_OPTIONS.findIndex((option) => option.name === position);
   const nextIndex = (currentIndex + 1) % THEME_OPTIONS.length;
   return THEME_OPTIONS[nextIndex]?.name ?? THEME_OPTIONS[0].name;
 }

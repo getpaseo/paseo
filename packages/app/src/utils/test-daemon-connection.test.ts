@@ -246,6 +246,7 @@ describe("test-daemon-connection connectToDaemon", () => {
   it("keeps the bundle cache factory on a probe client that the host runtime can adopt", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const createPluginClientBundleStore = () => ({
+      sha256: async () => "",
       async load() {
         return [];
       },

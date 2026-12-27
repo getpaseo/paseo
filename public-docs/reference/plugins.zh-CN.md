@@ -19,6 +19,7 @@ nav: 插件 API
 - 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
 - 经过转换的、以及由 daemon 推送的 Agent 时间线行，以及随对话滚动的[聊天底部栏项](#chat-footer-items)；
+- 用于 Markdown 围栏代码块的[代码块渲染器](#code-block-renderers)；
 - 面向活跃客户端或移动推送的[通知](#notifications)以及自定义点击处理函数；
 - 在 daemon 旁运行、经过 schema 校验的 RPC 处理函数和事件流；
 - 修改或观察工作区、worktree 和 Agent 操作的[钩子](#hooks)；
@@ -242,7 +243,7 @@ Paseo 为客户端代码提供以下模块：
 | 使用 `onPress`                                                                                                                       | 使用 `onClick`、`onMouseEnter` 或其他 DOM 处理函数                         |
 | 使用 `Linking`、`Clipboard` 之类的 React Native API                                                                                  | 在组件中使用 `window`、`document`、`localStorage`、`navigator`、`location` |
 
-脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。`layout.platform` 携带与 React Native 的 `Platform.OS` 相同的值，用于渲染决策。
+脚手架的 `tsconfig.json` 省略了 DOM 库。请让跨平台组件远离 DOM 全局对象；不要添加 `/// <reference lib="dom" />`，也不要在 `lib` 中加入 `"DOM"`。`layout.platform` 携带与 React Native 的 `Platform.OS` 相同的值，用于渲染决策。桌面（Electron）应用报告 `"web"`。
 
 ### 未捕获的错误 {#uncaught-errors}
 
@@ -308,7 +309,7 @@ export async function openDocumentation() {
 
 #### 打开工作区浏览器 {#open-a-workspace-browser}
 
-在界面或面板中使用 `navigation.openBrowser`。渲染该操作之前先检查它是否可用。下面这个工作区面板在其他平台上改用外部链接：
+在任何接收 `navigation` 的界面中使用 `navigation.openBrowser`。渲染该操作之前先检查它是否可用。下面这个工作区面板在其他平台上改用外部链接：
 
 ```tsx
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
@@ -1112,10 +1113,11 @@ export default function contribute(server: PluginServerContext) {
 名称遵循 `subject.operation.position`：主体、操作、`before` 或 `after`。名称标识生命周期中的位置；Paseo 是否等待由每个钩子决定，见下表。`workspace` 包括所有工作区，`worktree` 仅包括 git worktree。`terminal` 包括 Paseo 在工作区中启动的所有终端，`command` 包括 worktree 的 setup 和 teardown 命令。
 
 - 等待型钩子结束后 Paseo 才继续。抛出错误、返回无效数据或超过 30 秒会让操作失败，错误包含 `Plugin <id> <hook> failed: …`。修改请求的钩子收到 `{ request }`，可以返回完整的替换请求或 `undefined`。
-- [`workspace.archive.before`](#workspacearchivebefore) 是例外。它报告警告而不修改请求；失败会变成一条警告，而不会让归档失败。
-- 通知收到事件对象，返回 `Promise<void>`。Paseo 不等待；错误会记录在插件名下，原操作继续。`agent.turn.before` 和 `agent.permission.before` 分别在轮次开始或权限进入待处理状态时发出通知。
+- [`workspace.archive.before`](#workspacearchivebefore) 是一个例外。它报告警告而不修改请求；失败会变成一条警告，而不会让归档失败。
+- [决策钩子](#decision-hooks)是另一类例外。它们返回决策；除非插件是必需插件，否则失败会被忽略。
+- 通知收到事件对象，返回 `Promise<void>`。Paseo 不等待；错误会记录在插件名下，原操作继续。`agent.turn.before` 是在轮次开始时发出的通知。
 
-所有处理函数都必须为异步函数。轮次完成包括成功、失败和取消，请查看 `outcome`。权限完成包括所有处理结果，请查看 `resolution`。
+所有处理函数都必须为异步函数。轮次完成包括成功、失败和取消，请查看 `outcome`。权限完成包括待处理请求的所有处理结果，请查看 `resolution`。
 
 创建 Agent 会发生一次，`agent.create.before` 修改已保存的配置。打开 Agent 指启动 Provider 进程，包括首次运行、daemon 重启后恢复、读取历史、导入外部会话和重新加载。`agent.open.before` 为每次启动提供临时的环境变量、指令、工具、MCP 服务器和启动包装。创建会打开 Agent；打开已有 Agent 不会创建它；关闭会结束运行中的实例。在应用中打开标签页不属于此操作。
 
@@ -1133,6 +1135,14 @@ server.addHook("worktree.create.after", async ({ worktree }) => {
 
 Paseo 只观察返回的 Promise，因此独立任务没有错误报告，也没有取消 `signal`。
 
+#### 决策钩子 {#decision-hooks}
+
+`agent.permission.before`、`agent.message.before`、`access.admit.before`、`access.policy.before` 和 `access.invitation.before` 对某个操作返回决策。返回 `undefined` 表示不改变它。Paseo 按插件 ID 顺序询问插件，任一插件返回 `deny` 即生效。
+
+决策钩子**失败时放行**。当处理函数抛出错误、返回无效结果，或插件耗时超过 30 秒时，Paseo 把错误写入插件日志，忽略该插件对本次操作的所有决策，然后继续。对于[必需插件](#required-plugins)，这种失败按 `deny` 处理，因此请把执行策略的插件设为必需插件。
+
+带有未知字段，或 `message` 超过 400 个字符的结果是无效的。
+
 ### 钩子一览 {#hook-list}
 
 | 钩子                       | 等待 | 载荷                                                   | 可修改                                                                  |
@@ -1148,12 +1158,16 @@ Paseo 只观察返回的 Promise，因此独立任务没有错误报告，也没
 | `agent.open.before`        | 是   | `{ request }`                                          | 仅用于启动的 `env`、`appendSystemPrompt`、`tools`、`mcpServers`、`wrap` |
 | `agent.close.after`        | 否   | `{ agent }`                                            |                                                                         |
 | `agent.archive.after`      | 否   | `{ agent, archivedAt }`                                |                                                                         |
+| `agent.message.before`     | 是   | `{ request }`                                          | 不修改；返回[决策](#agentmessagebefore)                                 |
 | `agent.turn.before`        | 否   | `{ agent, turnId }`                                    |                                                                         |
 | `agent.turn.after`         | 否   | `{ agent, turnId, outcome }`                           |                                                                         |
-| `agent.permission.before`  | 否   | `{ agent, request }`                                   |                                                                         |
+| `agent.permission.before`  | 是   | `{ agent, request }`                                   | 不修改；返回[决策](#agentpermissionbefore)                              |
 | `agent.permission.after`   | 否   | `{ agent, requestId, resolution }`                     |                                                                         |
 | `terminal.create.before`   | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
 | `command.run.before`       | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
+| `access.admit.before`      | 是   | `{ request }`                                          | 不修改；返回可收窄会话权限的[决策](#accessadmitbefore)                  |
+| `access.policy.before`     | 是   | `{ request }`                                          | 不修改；返回[决策](#accesspolicybefore)                                 |
+| `access.invitation.before` | 是   | `{ request }`                                          | 不修改；返回[决策](#accessinvitationbefore)                             |
 
 ### 共享载荷 {#shared-payloads}
 
@@ -1292,7 +1306,7 @@ server.addHook("workspace.archive.before", async ({ workspace }, { signal }) => 
 - **不要做任何更改。** 预览和真正归档的载荷相同，处理函数无法区分两者。请在 `workspace.archive.after` 中清理。
 - **强制归档会跳过它。** 用户仍要归档（`force: true`）时，Paseo 不调用此钩子。
 - **插件并行运行。** 每个插件有 30 秒。归档被取消或时间用完时，Paseo 会中止 `signal`。
-- **失败即警告。** 抛出错误、返回无效结果或超时都会变成一条带有你插件名称的 `check_failed` 警告，归档会一直被阻止，直到用户强制归档。其他等待型钩子则会让操作失败。出错的插件可以推迟归档，但不能阻止归档。
+- **失败即警告。** 抛出错误、返回无效结果或超时都会变成一条带有你插件名称的 `check_failed` 警告，归档会一直被阻止，直到用户强制归档。出错的插件可以推迟归档，但不能阻止归档。
 
 ### workspace.archive.after {#workspacearchiveafter}
 
@@ -1741,6 +1755,40 @@ server.addHook("agent.archive.after", async ({ agent, archivedAt }) => {
 });
 ```
 
+### agent.message.before {#agentmessagebefore}
+
+在 Paseo 发送提示或将其排队之前拒绝它。收到 `{ request }`：
+
+```ts
+interface PluginAgentMessageBeforeRequest {
+  readonly agent: {
+    readonly id: string;
+    readonly workspaceId: string | null;
+    readonly provider: string;
+    readonly cwd: string;
+    readonly title: string | null;
+  };
+  readonly text: string;
+  readonly source: "user" | "agent" | "queue";
+  readonly activeTurnBehavior?: string;
+  readonly messageId?: string;
+}
+```
+
+代表某个 Agent 发送的提示，`source` 为 `"agent"`；用户以 `queue` 活动轮次行为发送的提示为 `"queue"`，无论当时是否有轮次在运行；其他情况为 `"user"`。`text` 不包含图片和附件。对于新 Agent 的初始提示，钩子在 Agent 存在之前运行。
+
+返回 `PluginAccessPolicyDecision`：`{ type: "allow" }`、`{ type: "deny", message? }` 或 `undefined`。`deny` 会拒绝该提示，发送方收到你的 `message`（未提供时为 `Message blocked by policy`）。发送方不能依赖 `policy_denied` 错误码：向已有 Agent 发送被拒绝时只返回这条消息。失败时遵循[决策钩子](#decision-hooks)规则。
+
+```ts
+server.addHook("agent.message.before", async ({ request }) => {
+  if (request.text.includes("PRIVATE KEY")) {
+    return { type: "deny", message: "Remove the private key from the prompt." };
+  }
+});
+```
+
+此钩子覆盖通过 daemon API 发送的提示，应用、CLI 和 SDK 都使用该 API。以下情况**不会**运行此钩子：Agent 用 Paseo 工具向同一主机上的 Agent 发送提示、定时任务运行，以及语音输入。
+
 ### agent.turn.before {#agentturnbefore}
 
 实时轮次开始后触发，收到 `{ agent, turnId }`。历史重放不会触发。
@@ -1792,7 +1840,27 @@ Turn ends: "out of credits"
 
 ### agent.permission.before {#agentpermissionbefore}
 
-权限或问题进入待处理状态后触发，收到 `{ agent, request }`；`request` 为 `AgentPermissionRequest`。通过 SDK 回应。
+Agent 请求权限或提出问题时触发。Paseo 会等此钩子结束，然后才向用户显示请求。收到 `{ agent, request }`；`request` 为 `AgentPermissionRequest`。返回 `PluginAgentPermissionDecision`：
+
+Agent 的[工具策略](/docs/reference/sdk#tool-policy)最先作答。被它批准或拒绝的请求不会到达此钩子，因此即使是必需插件也无法拦截预先批准的工具。
+
+```ts
+type PluginAgentPermissionDecision =
+  | { readonly type: "passthrough" }
+  | { readonly type: "allow" }
+  | { readonly type: "deny"; readonly message?: string }
+  | void;
+```
+
+| 决策                         | 结果                                      |
+| ---------------------------- | ----------------------------------------- |
+| `allow`                      | Paseo 批准请求，不向用户显示              |
+| `deny`                       | Paseo 以 `message` 拒绝请求，不向用户显示 |
+| `passthrough` 或 `undefined` | 请求保持待处理，留给用户                  |
+
+处理函数意见不一致时，`deny` 优先于 `allow`，`allow` 优先于 `passthrough` 和 `undefined`。失败时遵循[决策钩子](#decision-hooks)规则。如果 Provider 拒绝接受该回应，请求保持待处理，留给用户。
+
+插件注册此钩子后，Agent 的父级要等一小段宽限期（约 20 秒）后才会收到待处理请求的通知。返回 `passthrough` 并在此时间内回应请求的插件，可以避免父级收到过时通知。
 
 #### 回应权限请求 {#answer-a-permission-request}
 
@@ -1803,26 +1871,18 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { shellCommand } from "./server/inspect";
 
 export default function contribute(server: PluginServerContext) {
-  server.addHook("agent.permission.before", async (event, context) => {
-    const command = shellCommand(event.request);
+  server.addHook("agent.permission.before", async ({ request }) => {
+    const command = shellCommand(request);
     if (command === null) {
       return;
     }
 
-    const agent = context.paseo.agents.ref(event.agent.id);
     if (/\brm\s+-rf\b/.test(command)) {
-      await agent.respondToPermission({
-        requestId: event.request.id,
-        response: { behavior: "deny", message: "Recursive deletion is blocked." },
-      });
-      return;
+      return { type: "deny", message: "Recursive deletion is blocked." };
     }
 
     if (command.trim() === "git status") {
-      await agent.respondToPermission({
-        requestId: event.request.id,
-        response: { behavior: "allow" },
-      });
+      return { type: "allow" };
     }
   });
 
@@ -1830,24 +1890,64 @@ export default function contribute(server: PluginServerContext) {
 }
 ```
 
-| 请求             | 结果                 |
-| ---------------- | -------------------- |
-| `rm -rf build`   | 拒绝                 |
-| `git status`     | 批准                 |
-| 其他命令或请求   | 保持待处理，留给用户 |
-| 已经处理过的请求 | SDK 响应失败         |
+| 请求           | 结果                 |
+| -------------- | -------------------- |
+| `rm -rf build` | 拒绝                 |
+| `git status`   | 批准                 |
+| 其他命令或请求 | 保持待处理，留给用户 |
 
 这个正则表达式只是一个示例策略，而不是 shell 解析器。权限请求也可能是问题、计划和模式变更；请求权限不会结束当前轮次。
 
+如果要稍后回应（例如等外部审批通过后），请返回 `passthrough`，并在钩子返回之后调用 `context.paseo.agents.ref(agent.id).respondToPermission(...)`。不要在钩子内部调用它：钩子返回之前请求尚未进入待处理状态，因此用户仍可能收到一个你已经回应过的请求的通知。
+
 ### agent.permission.after {#agentpermissionafter}
 
-待处理请求得到回应或清除后触发，收到 `{ agent, requestId, resolution }`；`resolution` 为 `AgentPermissionResponse`。
+待处理请求得到回应或清除后触发，收到 `{ agent, requestId, resolution }`；`resolution` 为 `AgentPermissionResponse`。如果 `agent.permission.before` 通过返回 `allow` 或 `deny` 回应了请求，则不会触发此钩子。
 
 ```ts
 server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {
   console.log(agent, requestId, resolution);
 });
 ```
+
+### access.admit.before {#accessadmitbefore}
+
+客户端通过认证之后、获得访问权限之前运行，包括重新连接和 HTTP 请求。对于通过仅所有者可打开的 daemon 本地套接字建立的连接，以及插件自己的 SDK 会话，不会运行。
+
+收到 `{ request }`，其中包含 `authMethod`、`transport`、`sessionId?`、`credentialId`、`resumed`、`permissions`、`scope?`、`expiresAt?` 和 `sessionMetadata?`。返回 `PluginAccessAdmitDecision`：
+
+| 决策                                                                    | 结果                           |
+| ----------------------------------------------------------------------- | ------------------------------ |
+| `{ type: "allow", permissions?, scope?, expiresAt?, sessionMetadata? }` | 按这些限制接纳客户端           |
+| `{ type: "deny", reason?, message?, action? }`                          | 拒绝客户端；后续的钩子不再运行 |
+| `undefined`                                                             | 不改变                         |
+
+- 插件按插件 ID 顺序逐个运行，每个插件看到的是经前面插件收窄后的请求。
+- `permissions` 和 `scope` 只能收窄会话的访问范围。
+- `expiresAt` 为 ISO 8601 时间戳，取最早的值。
+- `sessionMetadata` 做浅合并。
+- `action` 为 `{ type: "open_url", url, label? }`。除非 URL 是 `http:` 或 `https:`，否则 Paseo 会丢弃它。
+- `reason` 最多 64 个字符。
+
+失败时遵循[决策钩子](#decision-hooks)规则。
+
+### access.policy.before {#accesspolicybefore}
+
+在 daemon 应用客户端对访问策略或 daemon 密码的修改之前运行。收到 `{ request }`：
+
+- `{ kind: "policy", previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth }`
+- `{ kind: "password", action: "set" | "clear" }`
+
+返回 `PluginAccessPolicyDecision`：`{ type: "allow" }`、`{ type: "deny", message? }` 或 `undefined`。`deny` 阻止这次修改。失败时遵循[决策钩子](#decision-hooks)规则。
+
+### access.invitation.before {#accessinvitationbefore}
+
+在 daemon 创建或兑换访问邀请之前运行。收到 `{ request }`：
+
+- `{ kind: "create", targetKind, targetAccountId?, targetLabel?, targetPermissions?, expiresInMs? }`
+- `{ kind: "redeem", targetKind, targetAccountId }`
+
+`targetKind` 为 `"existing_account"` 或 `"new_account"`。返回值与上面的 `PluginAccessPolicyDecision` 相同。`deny` 阻止该操作，被拒绝的兑换不会消耗邀请。失败时遵循[决策钩子](#decision-hooks)规则。
 
 ### 后台 Agent {#background-agents}
 
@@ -1888,28 +1988,28 @@ Creation request
 
 ### context 与清理 {#context-and-cleanup}
 
-| 契约                       | 行为                                                                               |
-| -------------------------- | ---------------------------------------------------------------------------------- |
-| `context.paseo`            | 已连接到此 daemon 的现有 SDK                                                       |
-| `context.signal`           | 在调用超时或插件停止时中止；请把它传给外部请求                                     |
-| 输入数据                   | 分离的快照；通过返回的请求或 SDK 命令改变状态                                      |
-| 注册结果                   | 幂等的移除函数，例如 `const remove = server.addHook(...); remove();`               |
-| 重新加载、停用、移除、关闭 | 移除剩余的注册                                                                     |
-| 未知的钩子名称             | 注册失败                                                                           |
-| 钩子超时                   | 30 秒；会中止 signal。等待型钩子会让待处理的操作失败；事件处理函数会记录一条错误。 |
-| 事件处理函数出错           | 记录在插件名下；原操作继续进行                                                     |
-| 事件投递                   | 实时、尽力而为；没有重放、持久化或自动重试                                         |
-| 事件并发                   | 不同的事件可能重叠；不保证回调完成的顺序                                           |
+| 契约                       | 行为                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `context.paseo`            | 已连接到此 daemon 的现有 SDK                                                                             |
+| `context.signal`           | 在调用超时或插件停止时中止；请把它传给外部请求                                                           |
+| 输入数据                   | 分离的快照；通过返回的请求或 SDK 命令改变状态                                                            |
+| 注册结果                   | 幂等的移除函数，例如 `const remove = server.addHook(...); remove();`                                     |
+| 重新加载、停用、移除、关闭 | 移除剩余的注册                                                                                           |
+| 未知的钩子名称             | 注册失败                                                                                                 |
+| 钩子超时                   | 30 秒；会中止 signal。事件处理函数会记录一条错误；各等待型钩子的行为见[命名与等待](#naming-and-timing)。 |
+| 事件处理函数出错           | 记录在插件名下；原操作继续进行                                                                           |
+| 事件投递                   | 实时、尽力而为；没有重放、持久化或自动重试                                                               |
+| 事件并发                   | 不同的事件可能重叠；不保证回调完成的顺序                                                                 |
 
 ### 完整示例 {#complete-examples}
 
-| 插件                                                                                                   | 包含                                                                |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent、工作区、worktree、终端和命令钩子；隐去环境变量值的 JSON 日志 |
-| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | 后续消息、权限、环境变量、切换 Provider、选择 worktree              |
-| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP 注入以及 Codex 沙盒/批准选项                                    |
-| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | 按标签选择 Agent，并在插件进程中执行文件操作的工具                  |
-| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | worktree 管理器（`create`、`remove`、`restore`）与 Agent 活动标记   |
+| 插件                                                                                                   | 包含                                                                                                               |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent、工作区、worktree、终端和命令钩子；隐去环境变量值的 JSON 日志                                                |
+| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | 后续消息、权限（在钩子内部回应；请改为[返回决策](#agentpermissionbefore)）、环境变量、切换 Provider、选择 worktree |
+| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP 注入以及 Codex 沙盒/批准选项                                                                                   |
+| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | 按标签选择 Agent，并在插件进程中执行文件操作的工具                                                                 |
+| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | worktree 管理器（`create`、`remove`、`restore`）与 Agent 活动标记                                                  |
 
 用 `paseo plugin logs lifecycle-logger` 或主机的 `daemon.log` 读取 logger 的输出。
 
@@ -2044,14 +2144,15 @@ export default function contribute(client: PluginClientContext) {
 
 `Component` 接收 `PluginSidebarItemProps`：
 
-| 字段                      | 含义                                                                             |
-| ------------------------- | -------------------------------------------------------------------------------- |
-| `theme`, `host`, `layout` | 与 `PluginScreenProps` 中相同。                                                  |
-| `currentScreen`           | 在该项所属主机上打开的、此插件的界面的 `{ screenId, params }`，没有时为 `null`。 |
-| `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。        |
-| `openPopover(Content)`    | 在宽布局中把 `Content` 锚定在被按下的行旁边打开，在紧凑布局中以底部面板打开。    |
+| 字段                      | 含义                                                                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | 与 `PluginScreenProps` 中相同。                                                               |
+| `navigation`              | 与 `PluginScreenProps` 中相同。打开目标会关闭该项的弹出框和紧凑布局的侧边栏。旧版应用不传入。 |
+| `currentScreen`           | 在该项所属主机上打开的、此插件的界面的 `{ screenId, params }`，没有时为 `null`。              |
+| `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。                     |
+| `openPopover(Content)`    | 在宽布局中把 `Content` 锚定在被按下的行旁边打开，在紧凑布局中以底部面板打开。                 |
 
-`Content` 接收 `theme`、`host`、`layout`、`close()` 和 `openScreen(input)`。打开界面会关闭弹出框。
+`Content` 接收 `theme`、`host`、`layout`、`navigation`、`close()` 和 `openScreen(input)`。打开界面、agent、工作区或浏览器都会关闭弹出框。
 
 弹出框向插件组件提供受边界约束的原始画布，宿主不添加外层滚动容器或外边距（宽布局下 `minWidth: 280`、`maxWidth: 420`、`maxHeight: 440`；紧凑布局下为最大高度占屏幕 80% 并由宿主处理底部安全区留空的底部面板）。请自行设置内边距，并使用来自 `@getpaseo/plugin/client/ui` 的 `<ScrollView>` 或 `<FlatList>` 包裹可滚动主体（例如 `<View style={{ flex: 1, minHeight: 0 }}><Header /><ScrollView style={{ flex: 1 }}>...</ScrollView><Footer /></View>`），同一套布局在桌面弹出框与移动端底部面板中表现一致。
 
@@ -2275,9 +2376,34 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` 是唯一的属性，必须为字符串。更新它会立即渲染新内容；空字符串不渲染任何内容。
+| 属性        | 类型                     | 含义                                                     |
+| ----------- | ------------------------ | -------------------------------------------------------- |
+| `children`  | `string`                 | Markdown 内容。更新它会渲染新内容；`""` 不渲染任何内容。 |
+| `workspace` | `WorkspaceRef \| string` | 可选。内容所属的工作区。                                 |
+
 宿主提供主题、文本选择、代码块、表格、图表和链接处理。
-当所在界面提供工作区上下文时，工作区文件链接和图片会使用该上下文。
+当所在界面提供工作区上下文时，工作区文件链接和图片会使用该上下文。主机的
+[Markdown 匹配器](#markdown-matchers)也作用于它。
+
+相对文件链接、相对图片以及 `#12` 这类代码托管引用需要依据某个工作区解析。在工作区内部（例如工作区面板中），
+`Markdown` 使用当前工作区。在插件屏幕、设置屏幕或侧边栏项目中，或者需要使用另一个工作区时，请传入
+`workspace`。字符串表示插件所在宿主上的工作区 ID；`WorkspaceRef` 可以指向另一个宿主。
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+传入 `workspace` 后，点击文件链接会在该工作区中打开文件，并关闭 Markdown 所在的弹出框、弹窗或紧凑布局下的
+侧边栏。宿主上不存在的工作区不会解析任何内容。`workspace` 需要高于 0.22.4 的 Paseo 应用；旧版应用会忽略它，
+如果插件依赖这些链接，请设置 [`requirements.app`](#requirements)。
 
 组件不添加页面内边距或滚动容器。需要时请在外层使用布局或滚动视图。
 内容获取以及加载和错误状态由插件负责。
@@ -2570,6 +2696,8 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 | ------------------------- | ----------------------------------------------------------------------- |
 | `theme`、`host`、`layout` | 同 `PluginScreenProps`。                                                |
 | `agentId`                 | 当前对话的 Agent ID。                                                   |
+| `workspaceId`             | 该 Agent 的工作区。此处没有工作区时以及旧版应用上为 `undefined`。       |
+| `navigation`              | 同 `PluginScreenProps`。旧版应用不传入。                                |
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。 |
 
 宿主为每一项提供与聊天列等宽的原始受限画布，不施加横向内边距或卡片外框。请自行设置间距和样式，或在无需显示时返回 `null`（返回 `null` 会完整保留空聊天提示）。
@@ -2675,9 +2803,11 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-`query.itemType` 是稳定的、粗粒度的选择器。请在 `transform` 中检查所选的条目，以识别特定的 Provider 或工具。返回 `undefined` 会保留原条目。返回 `items` 会替换它；空数组会移除它。条目的 `data` 必须兼容 JSON。对于实时的助手消息、运行中的工具调用和加载中的推理，`phase` 输入为 `"streaming"`；对于已提交或已获取的消息以及已完成的工具或推理，它为 `"complete"`。助手和推理回调在每次更新时都会收到完整的累计文本，包括段落分隔符。Paseo 会在拆分原生 Markdown 或在 Overview 中对工具分组之前调用转换器。被认领的助手消息在整个流式过程中始终是同一个来源条目；如果最初的文本不足以识别它，请在可以识别之前返回 `undefined`。每个替换项都可以设置一个可选的、插件内部的 `id`；否则 Paseo 使用它在该来源条目输出中的索引。
+`query.itemType` 是稳定的、粗粒度的选择器。Paseo 从不把 `"plugin"` 条目传给转换器。请在 `transform` 中检查所选的条目，以识别特定的 Provider 或工具。返回 `undefined` 会保留原条目。返回 `items` 会替换它；空数组会移除它。条目的 `data` 必须兼容 JSON。对于实时的助手消息、运行中的工具调用和加载中的推理，`phase` 输入为 `"streaming"`；对于已提交或已获取的消息以及已完成的工具或推理，它为 `"complete"`。助手和推理回调在每次更新时都会收到完整的累计文本，包括段落分隔符。Paseo 会在拆分原生 Markdown 或在 Overview 中对工具分组之前调用转换器。被认领的助手消息在整个流式过程中始终是同一个来源条目；如果最初的文本不足以识别它，请在可以识别之前返回 `undefined`。每个替换项都可以设置一个可选的、插件内部的 `id`；否则 Paseo 使用它在该来源条目输出中的索引。
 
-渲染器接收 `agentId`、`item`、`timestamp`、`theme`、`host` 和 `layout`。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
+`user_message` 条目在 `images` 中列出它的图片，不包含其他附件。在发送图片的客户端上，重新加载历史记录之前，图片的 `path` 为 `""`；未知的 `fileName` 或 `size` 为 `""` 或 `0`。没有图片的提示词不带 `images`，因此请用 `item.images?.length` 判断；打开图片之前先检查 `path`。
+
+渲染器接收 `agentId`、`workspaceId`、`item`、`timestamp`、`theme`、`host`、`layout`、`navigation` 和 `openScreen`。`workspaceId` 是该 Agent 的工作区，此处没有工作区时为 `undefined`。`openScreen({ screenId, params? })` 打开此插件的某个界面；未知的界面 ID 会抛出错误。旧版应用不会传入 `workspaceId`、`navigation` 或 `openScreen`，缺少它们时请隐藏依赖它们的操作。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
 
 当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
 
@@ -2711,11 +2841,117 @@ daemon 会根据发起调用的插件会话写入 `pluginId`，并拒绝来自�
 
 `kind` 以小写字母开头，只包含小写字母、数字或连字符，与 `addTimelineRenderer` 使用的规则相同。daemon 会拒绝其他任何 `kind`。daemon 会拒绝超过限制的 `data`，而不是截断它。支持此操作的 daemon 会声明 `server_info.features.pluginTimelineItems`。
 
+## 代码块渲染器 {#code-block-renderers}
+
+`client.addCodeBlockRenderer({ id, languages, render })` 用你的元素替换普通代码块，绘制围栏代码块。适合画出来比纯文本更易读的内容，例如表格、图表或卡片。它返回一个清理函数。
+
+下面的插件把 `checklist` 代码块变成用户可以勾选的行：
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+
+function Checklist({ items, color }: { items: string[]; color: string }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) => {
+    const next = new Set(done);
+    if (!next.delete(index)) next.add(index);
+    setDone(next);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      {items.map((item, index) => (
+        <Pressable
+          key={index}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: done.has(index) }}
+          onPress={() => toggle(index)}
+        >
+          <Text style={{ color }}>
+            {done.has(index) ? "☑" : "☐"} {item}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addCodeBlockRenderer) return () => {};
+  return client.addCodeBlockRenderer({
+    id: "checklist",
+    languages: ["checklist"],
+    render({ code, phase, theme }) {
+      if (phase === "streaming") return null;
+      const items = code.split("\n").filter((line) => line.trim() !== "");
+      if (items.length === 0) return null;
+      return <Checklist items={items} color={theme.colors.foreground} />;
+    },
+  });
+}
+```
+
+| 字段        | 含义                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `id`        | 在你插件的代码块渲染器中唯一。以小写字母开头，之后可用小写字母、数字和连字符。            |
+| `languages` | 要绘制的围栏语言，即开头反引号或波浪号后的第一个单词。不区分大小写。                      |
+| `render`    | 返回要显示的元素；返回 `null` 或 `undefined` 则不处理该代码块。同步执行，不能是 `async`。 |
+
+`render` 是普通函数，不是组件。不要在其中调用 hooks。返回一个组件（例如 `<Checklist />`），在组件里调用 hooks。Paseo 可能为同一个代码块多次调用 `render`，所以它应当快速且没有副作用。
+
+`render` 接收 `PluginCodeBlockRenderInput`：
+
+| 字段                      | 含义                                                      |
+| ------------------------- | --------------------------------------------------------- |
+| `code`                    | 两行围栏之间的文本。                                      |
+| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。        |
+| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。 |
+| `context`                 | Markdown 显示在哪里。见下表。                             |
+| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                             |
+
+`phase` 只针对单个代码块。围栏一闭合，该块就变为 `"complete"`，即使 Agent 仍在写回复的其余部分。
+
+`context` 决定你能拿到哪些 ID：
+
+| `context`     | ID                       | 代码块所在位置                                                   |
+| ------------- | ------------------------ | ---------------------------------------------------------------- |
+| `"agent"`     | `workspaceId`、`agentId` | Agent 的对话（包括计划和提问）、Agent 面板以及输入框弹出层。     |
+| `"workspace"` | `workspaceId`            | 工作区内的其他内容，例如文件预览、PR 评论和只读的子 Agent 对话。 |
+| `"global"`    | 无                       | 工作区之外的 Markdown，例如你的某个页面。                        |
+
+读取 ID 之前先检查 `context`：
+
+```tsx
+render(input) {
+  if (input.context !== "agent") return null;
+  return <AgentCard agentId={input.agentId} source={input.code} />;
+}
+```
+
+渲染器作用于其插件所在主机的 Markdown：对话、计划卡片和提问卡片、文件预览、PR 评论，以及插件界面中的 [`<Markdown>`](#markdown)。它不作用于 Paseo 的更新日志，也不作用于插件库中的 README。
+
+当多个渲染器声明了同一种语言时，Paseo 按插件 ID、再按注册顺序依次询问，使用第一个返回的元素。`mermaid` 渲染器优先于 Paseo 自带的图表；返回 `null` 可保留图表。`math` 代码块始终绘制为公式，渲染器无法接管。
+
+出错时用户仍能看到代码：
+
+- 如果 `render` 返回 `null` 或 `undefined`，或抛出异常，Paseo 会询问下一个渲染器，最后显示普通代码块。
+- 如果你的组件在渲染时抛出异常，Paseo 显示普通代码块。当代码块内容变化或插件重新加载时，会再次尝试你的元素。
+
+你的元素占满 Markdown 列宽，外层没有内边距或卡片。在 Web 和桌面端跨越它复制选区时，复制的是原始代码块。在 iOS 和 Android 上，文本选区会在你的元素处中断。
+
+组件状态不会保存。回复仍在写入时以及回复结束时，Paseo 都可能重新挂载代码块，状态随之重置。
+
+早于此 API 的应用没有 `addCodeBlockRenderer`，请像示例那样先检查。[代码块渲染器示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/code-block-renderers)把 `csv` 和 `tsv` 代码块绘制为可排序的表格。
+
 ## 主题与布局 {#theme-and-layout}
 
 插件 UI 运行在桌面、浏览器、iOS 和 Android 上，适用于每一个 Paseo 主题。`theme` 是由当前宿主主题映射而来的带类型 `PluginTheme`。颜色和间距必须来自这些属性。写死的颜色和没有样式的 `Text` 会在宿主主题变化时出问题。
 
 当 `theme` 或 `layout.compact` 变化时，请重新创建样式。`theme.fontSize` 提供 `PluginFontSizes` 令牌（`sm`、`base`、`lg`、`xl`、`"2xl"`、`"3xl"`、`"4xl"`、`content` 与 `code`），会随 设置 > 外观 中的界面、内容与代码字号设置响应式缩放。由于在较旧的 Paseo 应用中 `theme.fontSize` 为可选字段，请提供数值回退（例如 `theme.fontSize?.base ?? 14`）。
+
+`theme.appearance` 表示当前主题是 `"light"` 还是 `"dark"`，[贡献的主题](#contribute-a-theme)同样适用。用它选择颜色令牌无法表达的内容，例如浅色或深色图片。旧版应用不会传入它。
 
 | 键                              | 必须用于           | 用于                            |
 | ------------------------------- | ------------------ | ------------------------------- |
@@ -2814,7 +3050,7 @@ export default function contribute(client: PluginClientContext) {
 
 调用 `client.openSettings(id)` 或 Command Center 回调中的 `openSettings(id)` 可以打开你自己的某个界面。即使多台主机安装了同一个插件，每次安装也有各自的值和路由。
 
-该组件接收 `PluginSurfaceProps`。标题栏、返回导航、安全区域、滚动以及居中的设置栏由 Paseo 负责。紧凑的窗口会推入一个全屏的详情页；较宽的窗口会保留设置侧边栏。请在这个框架内用 React Native 组件渲染内容。被停用或移除的插件会留下一个“不可用”界面，其返回导航仍然可用。
+该组件接收 `PluginSurfaceProps`。旧版应用不会向设置界面传入 `navigation`，缺少它时请隐藏依赖它的操作。标题栏、返回导航、安全区域、滚动以及居中的设置栏由 Paseo 负责。紧凑的窗口会推入一个全屏的详情页；较宽的窗口会保留设置侧边栏。请在这个框架内用 React Native 组件渲染内容。被停用或移除的插件会留下一个“不可用”界面，其返回导航仍然可用。
 
 ### 具名 UI 组件 {#named-ui-components}
 
@@ -3076,27 +3312,30 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 
 Agent 快照字段：
 
-| 字段                | 类型                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO 时间戳                                                     |
-| `updatedAt`         | ISO 时间戳                                                     |
-| `lastActivityAt`    | ISO 时间戳                                                     |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| 字段                 | 类型                                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `id`                 | `string`                                                       |
+| `workspaceId`        | `string`                                                       |
+| `provider`           | `string`                                                       |
+| `status`             | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`     | `{ count: number }`                                            |
+| `background`         | `boolean`                                                      |
+| `createdAt`          | ISO 时间戳                                                     |
+| `updatedAt`          | ISO 时间戳                                                     |
+| `lastActivityAt`     | ISO 时间戳                                                     |
+| `title`              | `string \| null`                                               |
+| `cwd`                | `string`                                                       |
+| `model`              | `string \| null`                                               |
+| `currentModeId`      | `string \| null`                                               |
+| `thinkingOptionId`   | `string \| null`                                               |
+| `requiresAttention`  | `boolean`                                                      |
+| `attentionReason`    | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`      | `string \| null`                                               |
+| `labels`             | `Record<string, string>`                                       |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
+| `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
+| `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
+| `pendingPermissions` | `readonly AgentPermissionRequest[]`，每一层都只读              |
 
 `backgroundWork.count` 是 Agent 在回合结束后仍在运行的 shell 和监视器数量，没有时为 `0`。Agent 可能处于 `idle` 且 `attentionReason: "finished"`，同时这些工作仍在运行，因此请按插件的需要组合这些字段：
 
@@ -3111,6 +3350,8 @@ if (busy === null) return null; // Agent 不可用。
 要列出或停止这些工作本身，使用 [`paseo.agents.ref(id).backgroundWork`](/docs/reference/sdk#agent-handle)。
 
 [后台 Agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent) 的 `background` 为 `true`，它是不出现在标签页、列表和提醒中的辅助 Agent，在创建时确定。后台工作区中的 Agent 除非本身以后台 Agent 创建，否则 `background` 为 `false`；要判断工作区，读取工作区自己的 `background`。`backgroundWork` 和 `background` 需要 Paseo 0.16.0 或更高版本。
+
+`lastUsage` 是 Provider 最近一次报告的令牌、费用和上下文窗口数值。Provider 报告之前为 `null`，其中每个数值都是可选的。`sessionMetrics` 是 Provider 自己的 `{ label, value, tone? }` 行，已按显示格式处理好。`pendingPermissions` 是等待回应的请求，用 [`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle) 回应。没有内容时两个列表都为空。待处理的请求是冻结的，排序或回传其中的列表前请先复制，例如 `updatedPermissions: [...request.suggestions]`。接收单个请求的辅助函数可将参数类型写为 `PluginAgentSnapshot["pendingPermissions"][number]`，它同样接受 `AgentPermissionRequest`。这三个字段需要高于 0.22.4 的 Paseo 应用；旧版应用不会提供它们，请设置 [`requirements.app`](#requirements)，或用 `?.` 读取。`AgentUsage`、`AgentMetric`、`AgentMetricTone`、`AgentPermissionRequest` 和 `AgentPermissionResponse` 从 `@getpaseo/plugin` 导入。
 
 标签页的焦点、拆分、关闭、持久化、查询状态、API/RPC Provider 以及渲染错误边界都由 Paseo 负责。如果恢复的标签页所对应的插件、面板、上下文、工作区或 Agent 不可用，该标签页会保持打开并显示“不可用”消息，而不会让工作区崩溃。
 
@@ -3451,7 +3692,7 @@ const ref = useRef<HtmlFrameHandle>(null);
 
 页面不能使用存储、Cookie、弹窗、表单、下载或导航，除 `csp` 中的来源外也没有网络。页面可以读取 `document.documentElement.dataset.paseoPlatform`，其值为 `"ios"`、`"android"` 或 `"web"`。只接受 `https` 和 `wss` 来源；仅通配符、仅协议、`http`、IP 地址和带引号的条目都会被丢弃，并通过 `onError`（`type: "csp"`）报告。浏览器无法在请求发出前阻止页面导航自身：在 Web 上，框架会被替换为空白页、清空待发消息并通过 `onError` 报告 `type: "navigation"`；在原生平台上，该导航会被拒绝。页面在框架内能读取到的任何内容，都可以发送到 `connectDomains` 中的来源，所以只列出用户已批准的来源。
 
-**版本要求：** 早于引入 `HtmlFrame` 版本的旧版应用不会导出它（`HtmlFrame` 为 `undefined`）。可在运行时通过 `if (HtmlFrame)` 在旧版应用中回退，或在该版本发布后在 `paseo-plugin.json` 中设置 `requirements.app`（或 `requirements.paseo`）。
+**版本要求：** 早于 0.20.0 的应用不会导出 `HtmlFrame`（它为 `undefined`）。可通过 `if (HtmlFrame)` 在旧版应用中回退，或在 `paseo-plugin.json` 中把 `requirements.app`（或 `requirements.paseo`）设置为 `>=0.20.0`。
 
 ## Command Center 条目 {#command-center-items}
 
@@ -3671,6 +3912,95 @@ Paseo 负责。它不会等待 `onSubmit`，也不会显示进行中的状态；
 
 优先级依次是内置客户端命令、插件命令、Provider 命令。优先级较低的冲突命令会被省略。内置别名也会占用
 它们的名称。插件之间发生冲突时，按稳定的目录顺序排在前面的插件胜出。Composer 中有附件时，命令不会运行。
+
+## Markdown 匹配器 {#markdown-matchers}
+
+注册一个匹配器，让 Markdown 中的文本可以点按，例如 Agent 回复里的 `INC-4821`。它作用于插件所在主机的
+Markdown：Agent 消息、计划和问题、Markdown 文件预览、拉取请求面板，以及你自己的
+[`<Markdown>`](#markdown)。参见 [Markdown 匹配器示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/markdown-matcher)。
+
+```ts
+client.addMarkdownMatcher({
+  id: "incident",
+  pattern: /\bINC-\d{3,8}\b/,
+  style: { color: "statusWarning", backgroundColor: "surface2" },
+  onPress({ match, context, openScreen }) {
+    openScreen({ screenId: "incident", params: { incident: match.text, from: context } });
+  },
+});
+```
+
+| 字段      | 是否必填 | 含义                                                      |
+| --------- | -------- | --------------------------------------------------------- |
+| `id`      | 是       | 在插件内唯一。小写字母、数字和 `-`，以字母开头。          |
+| `pattern` | 是       | 符合[下述限制](#matcher-patterns)的 `RegExp`。            |
+| `style`   | 否       | `color`、`backgroundColor` 和 `underline`。省略时像链接。 |
+| `onPress` | 是       | 接收点按上下文。可以返回 Promise。                        |
+
+`addMarkdownMatcher` 返回一个移除函数。
+
+### 匹配出现在哪里 {#where-matches-appear}
+
+- 匹配器只读正文。它跳过行内代码、代码块、链接、图片和数学公式，匹配也不能跨越格式标记，例如
+  `ENG-**12**`。
+- Paseo 自己的链接优先，例如 URL、文件路径和 `#123` 引用。
+- 两个匹配器命中同一段文本时，按插件 ID 排在前面的插件胜出，其次是先注册的匹配器。请先注册范围更窄的
+  模式。
+- 匹配归哪个匹配器只由匹配到的文本决定，因此环视无法区分两个匹配器。先注册 `(?<=@)INC-\d+`
+  再注册 `INC-\d+` 时，前者也会处理并设置纯文本 `INC-1` 的样式。
+- 回复仍在流式输出时，位于末尾的匹配在更多文本到达之前不响应点按。
+- 长按和右键点击匹配不会打开链接菜单。
+
+### 匹配样式 {#match-style}
+
+不设置 `style` 时，匹配看起来像链接。设置任何 `style` 都会去掉链接颜色和下划线：匹配沿用周围文字的颜色，
+再加上你设置的内容。
+
+`color` 和 `backgroundColor` 接受[主题颜色名称](#theme-and-layout)，例如 `accent` 或
+`statusWarning`，因此会跟随用户的主题。`underline` 是布尔值。
+
+### 点按上下文 {#press-context}
+
+`onPress` 接收 `match.text`，以及与 [Command Center 条目](#command-center-items)相同的上下文。上下文
+取决于文本显示的位置：
+
+| `context`     | 文本所在位置                     | 额外提供                                |
+| ------------- | -------------------------------- | --------------------------------------- |
+| `"agent"`     | Agent 的聊天                     | `workspace`、`agent`、`workspaceLayout` |
+| `"workspace"` | 工作区视图，例如文件预览         | `workspace`、`workspaceLayout`          |
+| `"global"`    | 工作区之外的插件屏幕或侧边栏视图 | 无                                      |
+
+[`<Markdown workspace>`](#markdown) 无论绘制在哪里，位置都取自它指定的工作区：上下文是该工作区的
+`"workspace"`；当周围的 Agent 属于该工作区时是 `"agent"`。指向另一个宿主的 `WorkspaceRef` 使用那个
+宿主的匹配器。
+
+`openScreen` 和 `openSettings` 会先关闭匹配所在的弹出框、弹窗、面板或紧凑布局下的侧边栏。
+
+读取 `workspace` 或 `agent` 之前先检查 `context`。要打开 URL，请在 `onPress` 中直接调用
+[`openExternalUrl`](#external-links-and-workspace-browsers)。如果 `onPress` 抛出异常或返回被拒绝的
+Promise，Paseo 会用 toast 显示错误消息。
+
+### 匹配器模式 {#matcher-patterns}
+
+同一个模式要在网页、桌面、iOS 和 Android 上运行，所以只能使用各平台理解一致且能快速匹配的写法。
+其他写法会在注册时抛出异常，错误消息会说明要改什么。
+
+|      | 支持                                                                                                | 不支持                                                      |
+| ---- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| 标志 | `i`（仅限 ASCII 字母）、`g`（忽略）                                                                 | `m`、`s`、`u`、`v`、`y`、`d`                                |
+| 字符 | 字面量、`\d`、`\w`、`[A-Z0-9_-]` 这样的字符类                                                       | `.`、`\s`、`\D`、`\W`、`\S`、`[^…]`、`\p{…}`                |
+| 边界 | `\b`、`\B`，以及针对单个字符或字符类的前瞻或后顾，例如 `(?<![\w-])`                                 | `^`、`$`、更长的环视                                        |
+| 重复 | 字符或字符类上的 `?`、`*`、`+` 和 `{n,m}`，次数最多 64。分组上的 `?`、`{n}` 和 `{n,m}`，次数最多 16 | 惰性重复、分组上的 `*`、`+` 或 `{n,}`、重复分组嵌套重复分组 |
+| 分组 | `(…)` 和 `(?:…)`，整个模式最多 32 个分支                                                            | 反向引用、空分支、可能匹配空文本的模式                      |
+
+为了让匹配保持快速：
+
+- 以 `\b`、后顾或固定字符开头：用 `\bENG-\d+`，不要用 `\d+-ENG`。
+- 不要让无上限的重复进入它同样能匹配的文本：`\b\w+\d+` 会被拒绝。
+- 开头是 `\b` 或 `\B` 时，下一项要么一定是单词字符，要么一定不是：用 `\b[A-Z]`，不要用 `\b[A-Z.]`。
+
+Markdown 匹配器推出之前的应用没有 `addMarkdownMatcher`。请把 [`requirements.app`](#requirements)
+设为包含它的版本，或在调用前检查 `client.addMarkdownMatcher`。
 
 ## 标题栏按钮 {#header-buttons}
 
@@ -3917,10 +4247,11 @@ Composer 上方的轨道与 Tasks、Subagents 并列显示胶囊，无论是否�
 | ------------------------- | -------------------------------------------------------------------------- |
 | `theme`、`host`、`layout` | 同 `PluginScreenProps`。                                                   |
 | `workspaceId`、`agentId`  | 当前标签页的工作区与 Agent ID。                                            |
+| `navigation`              | 同 `PluginScreenProps`。打开目标会关闭该胶囊的弹出框。旧版应用不传入。     |
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。    |
 | `openPopover(Content)`    | 在宽布局中锚定于按下的胶囊上方打开 `Content`，在紧凑布局中以底部面板打开。 |
 
-`Content` 接收 `PluginComposerPillPopoverProps`：即 `PluginPopoverProps`（`theme`、`host`、`layout`、`close()` 和 `openScreen(input)`）加上该胶囊的 `workspaceId` 和 `agentId`。类型为 `ComponentType<PluginPopoverProps>` 的组件仍然可用；若要读取这些 ID，请将其类型声明为 `PluginComposerPillPopoverProps`。旧版应用不会传入这两个 ID，因此在旧版应用中它们都是 `undefined`。发布读取它们的插件之前，请将应用的最低版本提高到加入这些字段的版本：清单中有 `requirements.app` 时修改它，否则修改 `requirements.paseo`（参见 [requirements](#requirements)）。该版本尚未确定。打开界面会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
+`Content` 接收 `PluginComposerPillPopoverProps`：即 `PluginPopoverProps`（`theme`、`host`、`layout`、`navigation`、`close()` 和 `openScreen(input)`）加上该胶囊的 `workspaceId` 和 `agentId`。类型为 `ComponentType<PluginPopoverProps>` 的组件仍然可用；若要读取这些 ID，请将其类型声明为 `PluginComposerPillPopoverProps`。旧版应用不会传入这两个 ID，因此在旧版应用中它们都是 `undefined`。发布读取它们的插件之前，请将应用的最低版本提高到 `>=0.20.0`：清单中有 `requirements.app` 时修改它，否则修改 `requirements.paseo`（参见 [requirements](#requirements)）。打开界面、agent、工作区或浏览器都会关闭弹出框。与所有插件弹出框一样，`Content` 接收没有宿主滚动容器与外层内边距的原始受限画布：请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 的 `ScrollView` 包裹可滚动主体，使同一套布局在桌面弹出框和移动端底部面板中都能正常工作。
 
 使用 `@getpaseo/plugin/client/ui` 中的 `ComposerPill` 渲染，或在无需显示时返回 `null`（返回 `null` 不会在轨道中留下空隙）。抛出错误的项不会渲染，轨道其余部分继续正常工作。
 
@@ -4091,7 +4422,7 @@ const behavior: PluginButtonBehavior = {
 尺寸内渲染一个 React Native 图标或指示器。图标槽的边界和所有指针交互都由 Paseo 负责。图标组件可以使用
 插件 hook。
 
-`PluginButtonContentProps` 包含 `theme`、`host`、`layout`、目标上下文以及 `close()`。锚定、尺寸边界（桌面端 `minWidth: 280`、`maxWidth: 420`、`maxHeight: 440`；紧凑布局下为最大 80% 高度并包含底部安全区留空的底部面板）以及面板呈现由 Paseo 负责；宿主向你的组件传递没有滚动包装与外层内边距的原始画布。请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 中的 `<ScrollView>` 或 `<FlatList>` 包裹可滚动主体（在 `<View style={{ flex: 1, minHeight: 0 }}>` 内放置 `Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer`），使同一套布局在桌面弹出框和移动端底部面板中表现一致。内容可以使用 `usePaseo`、`useRpc`、`useWorkspace`、`useAgent` 以及该安装的 React Query 缓存。
+`PluginButtonContentProps` 包含 `theme`、`host`、`layout`、`navigation`、目标上下文以及 `close()`。通过 `navigation` 打开目标会关闭弹出框。旧版应用不会传入 `navigation`，缺少它时请隐藏依赖它的操作。锚定、尺寸边界（桌面端 `minWidth: 280`、`maxWidth: 420`、`maxHeight: 440`；紧凑布局下为最大 80% 高度并包含底部安全区留空的底部面板）以及面板呈现由 Paseo 负责；宿主向你的组件传递没有滚动包装与外层内边距的原始画布。请自行设置内边距，并使用 `@getpaseo/plugin/client/ui` 中的 `<ScrollView>` 或 `<FlatList>` 包裹可滚动主体（在 `<View style={{ flex: 1, minHeight: 0 }}>` 内放置 `Header` + `<ScrollView style={{ flex: 1 }}>` + `Footer`），使同一套布局在桌面弹出框和移动端底部面板中表现一致。内容可以使用 `usePaseo`、`useRpc`、`useWorkspace`、`useAgent` 以及该安装的 React Query 缓存。
 
 目标上下文是以下之一：
 

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from "react";
+import { useEffect } from "react";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -25,7 +25,7 @@ export function useViewedAgentTimelines(
   const timelineSync = useSessionStore(
     (state) => state.sessions[serverId]?.viewedTimelineSync ?? null,
   );
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!timelineSync) {
       return;
     }

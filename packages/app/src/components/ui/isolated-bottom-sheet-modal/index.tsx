@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { ElementRef, ReactNode } from "react";
 import { systemBackPress } from "./back-press";
 import {
@@ -78,6 +79,11 @@ type IsolatedBottomSheetModalProps = Omit<
    * `enablePanDownToClose` and consumes Back. Default true.
    */
   backdropDismissible?: boolean;
+  /**
+   * Called on backdrop press instead of auto-dismissing when `backdropDismissible` is false,
+   * so the owner can run pre-dismiss confirmation while keeping the sheet mounted.
+   */
+  onBackdropPress?: () => void;
   presentation?: "push" | "replace";
   /**
    * `none` keeps the sheet in the app-wide stack but never moves it: it appears in place and
@@ -142,6 +148,7 @@ export const IsolatedBottomSheetModal = forwardRef<
     contextBridge,
     backdropOpacity,
     backdropDismissible = true,
+    onBackdropPress,
     enableDismissOnClose = true,
     onClosed,
     waitFor,
@@ -175,9 +182,10 @@ export const IsolatedBottomSheetModal = forwardRef<
         {...backdropProps}
         opacity={backdropOpacity}
         pressBehavior={backdropPressBehavior(backdropDismissible, enableDismissOnClose)}
+        onPress={onBackdropPress}
       />
     ),
-    [backdropOpacity, backdropDismissible, enableDismissOnClose],
+    [backdropOpacity, backdropDismissible, enableDismissOnClose, onBackdropPress],
   );
   const modal = (
     <GorhomBottomSheetModal
@@ -237,11 +245,29 @@ function SheetCloseSignal({ onClosed }: { onClosed: () => void }) {
   return null;
 }
 
+/**
+ * Keeps a sheet out of the tree until it first opens, then in it until its dismissal completes:
+ * render the sheet while `mounted`, and call `release` once it has dismissed. A sheet whose panel
+ * leaves the screen is dropped at once, because its portal would outlive the panel.
+ */
+export function useSheetPresence(open: boolean) {
+  const [held, setHeld] = useState(open);
+  // A closed sheet has nothing to take down, so it doesn't follow its panel either.
+  const panelActive = useRetainedPanelActive({ subscribe: open || held });
+  const mounted = panelActive && (open || held);
+  if (held !== mounted) {
+    setHeld(mounted);
+  }
+  const release = useCallback(() => setHeld(false), []);
+  return { mounted, release };
+}
+
 export function useIsolatedBottomSheetVisibility({
   visible,
   isEnabled,
   onClose,
   onBack,
+  onDismissed,
   handlesBack = true,
 }: {
   visible: boolean;
@@ -251,6 +277,8 @@ export function useIsolatedBottomSheetVisibility({
   onClose: () => void;
   /** Offered Android Back before it closes the sheet; returns true when it handled the press. */
   onBack?: () => boolean;
+  /** Runs after the sheet has finished dismissing. */
+  onDismissed?: () => void;
 }) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -279,7 +307,12 @@ export function useIsolatedBottomSheetVisibility({
     [tracker],
   );
 
-  const handleSheetDismiss = useCallback(() => tracker.handleSheetDismiss(), [tracker]);
+  const onDismissedRef = useRef(onDismissed);
+  onDismissedRef.current = onDismissed;
+  const handleSheetDismiss = useCallback(() => {
+    tracker.handleSheetDismiss();
+    onDismissedRef.current?.();
+  }, [tracker]);
 
   useEffect(() => {
     tracker.syncDesired({ visible, isEnabled, handlesBack });
