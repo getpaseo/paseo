@@ -458,7 +458,7 @@ export async function openDaemonSecureChannel(
         events.onopen?.();
         // The channel now owns the transport: buffered records are decoded and a
         // buffered hello retry gets the same exact-transcript answer as a live one.
-        for (const next of buffered) transport.onmessage?.(next);
+        for (const next of dropRepeatedRetries(buffered, helloText)) transport.onmessage?.(next);
         resolve(channel);
       } catch (error) {
         reject(error);
@@ -472,6 +472,17 @@ export async function openDaemonSecureChannel(
         reject(new Error(`Connection closed during handshake: ${code} ${reason}`)),
     });
   });
+}
+
+/**
+ * Keeps one buffered retry of the accepted hello: a single ready answers every
+ * copy that piled up behind the same send. Other frames keep their order.
+ */
+function dropRepeatedRetries(frames: TransportMessage[], helloText: string): TransportMessage[] {
+  const isRetry = (frame: TransportMessage): boolean =>
+    !frame.isBinary && decodeTransportText(frame.data) === helloText;
+  const firstRetry = frames.findIndex(isRetry);
+  return frames.filter((frame, index) => index === firstRetry || !isRetry(frame));
 }
 
 async function acceptProtectedHello(

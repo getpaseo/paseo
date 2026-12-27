@@ -3,6 +3,7 @@ import { test as base, expect, type Page, type TestInfo } from "@playwright/test
 import { hideDeveloperToasts } from "./developer-ui.mjs";
 import { DEV_METRO_SETUP_TIMEOUT_MS, startMetroServer } from "./global-setup";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
+import { blockDeveloperDaemon } from "./helpers/developer-daemon";
 import { startE2EWorker } from "./helpers/e2e-worker";
 import { getE2EDaemonPort } from "./helpers/daemon-port";
 import { buildCreateAgentPreferences, buildSeededHost } from "./helpers/daemon-registry";
@@ -62,6 +63,7 @@ const daemonTest = metroTest.extend<
         environment: e2eDaemonEnvironment,
         forkProviders: e2eForkProviders,
         injectPaseoTools: e2eInjectPaseoTools,
+        isolateHome: workerInfo.project.name !== "real-provider",
       });
       try {
         await provide();
@@ -129,10 +131,7 @@ async function installPaseoBrowserSetup(
 
   // Hard guardrail: never allow tests to hit the developer's default daemon.
   // This blocks both HTTP and WS attempts to :6767 (before any navigation).
-  await page.route(/:(6767)\b/, (route) => route.abort());
-  await page.routeWebSocket(/:(6767)\b/, async (ws) => {
-    await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
-  });
+  await blockDeveloperDaemon(page);
 
   await hideDeveloperToasts(page);
 
@@ -366,19 +365,25 @@ const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
 const isolatedHostTest = metroTest.extend<{
   e2eOnboardingCompleted: boolean;
   e2eSeedDefaultHost: boolean;
+  e2eIsolatedHostEnvironment: Record<string, string | undefined>;
   isolatedHost: IsolatedHostDaemon;
   paseoE2ESetup: void;
 }>({
   e2eOnboardingCompleted: [true, { option: true }],
   e2eSeedDefaultHost: [true, { option: true }],
-  isolatedHost: async ({}, provide) => {
+  e2eIsolatedHostEnvironment: [{}, { option: true }],
+  isolatedHost: async ({ e2eIsolatedHostEnvironment }, provide) => {
     const previousPort = process.env.E2E_DAEMON_PORT;
     const previousServerId = process.env.E2E_SERVER_ID;
     const previousHome = process.env.E2E_PASEO_HOME;
-    const daemon = await startIsolatedHostDaemon(`srv_isolated_${randomUUID()}`);
+    const previousDaemonHome = process.env.E2E_DAEMON_HOME;
+    const daemon = await startIsolatedHostDaemon(`srv_isolated_${randomUUID()}`, {
+      environment: e2eIsolatedHostEnvironment,
+    });
     process.env.E2E_DAEMON_PORT = String(daemon.port);
     process.env.E2E_SERVER_ID = daemon.serverId;
     process.env.E2E_PASEO_HOME = daemon.paseoHome;
+    process.env.E2E_DAEMON_HOME = daemon.home;
     try {
       await provide(daemon);
     } finally {
@@ -388,6 +393,8 @@ const isolatedHostTest = metroTest.extend<{
       else process.env.E2E_SERVER_ID = previousServerId;
       if (previousHome === undefined) delete process.env.E2E_PASEO_HOME;
       else process.env.E2E_PASEO_HOME = previousHome;
+      if (previousDaemonHome === undefined) delete process.env.E2E_DAEMON_HOME;
+      else process.env.E2E_DAEMON_HOME = previousDaemonHome;
       await daemon.close();
     }
   },

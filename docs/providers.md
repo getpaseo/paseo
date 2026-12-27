@@ -148,6 +148,8 @@ Pi is a process-backed provider. Paseo requires the user to have the `pi` binary
 
 Pi extension adapters live under `packages/server/src/server/agent/providers/pi/extensions/<extension>/`. Each adapter turns Pi RPC facts into Paseo tool, timeline, subagent, or question mappings through the [extension contract](../packages/server/src/server/agent/providers/pi/extensions/contract.ts). To add one, create its directory, add one entry to `extensions/registry.ts`, and test it with fixtures captured from the real extension in Pi that record package, version, source commit, Pi version, and capture date. `agent.ts`, `history-mapper.ts`, and `tool-call-mapper.ts` never name an extension.
 
+A Pi tool can call other tools, as `codemode` scripts do. Pi announces those calls live with `parentToolCallId` and never saves them as messages, so they get no timeline row of their own: a row would disappear on import, and a script loop would store thousands. The parent's row must describe them. Extension adapters still see every nested call, which keeps questions, todos and subagents working, and a nested shell command emits `command_finished` so the daemon still refreshes workspace state after a push or a new pull request.
+
 Paseo's per-agent and daemon-wide system prompts are appended by its generated Pi integration extension. Paseo deliberately does not pass `--append-system-prompt`, because that flag replaces Pi's automatic `APPEND_SYSTEM.md` discovery instead of composing with it. The extension adds the prompt as a `paseo_system_prompt` section in `before_agent_start`, so sections that Pi's own `mcp` and `codemode` extensions and Pi packages write afterward stay in the prompt. It returns `systemPrompt` only for Pi releases without `systemPromptOptions`, because returning it makes Pi replace the whole prompt for the run.
 
 Pi model records expose input capabilities through `model.input`. Only send raw RPC `images` when the current model explicitly includes `"image"` in that list. Text-only Pi/OMP models reject image content and persist the rejected image in JSONL history, so image prompts for those models must be materialized to a local file and passed as a text path hint instead.
@@ -242,7 +244,24 @@ running sessions, so the bridge cannot close it at the deadline; it sends `reque
 abandoned request instead, and the provider stops that request's work
 ([provider guide](../public-docs/plugins/providers.md#stop-a-request-paseo-cancels)).
 
-Catalogue results stay cached by identity until a refresh or a change to that provider's configuration.
+Catalogue results stay cached by identity until a refresh, a change to that provider's configuration,
+or a change to the local install it was discovered from. A provider reports that install, such as its
+CLI binary and settings file, through optional `AgentClient.getCatalogBinaryFingerprint(options)`. A
+read of a cached catalogue compares it with the token read before the last probe and probes again when
+they differ. It runs on every such read, so it may stat files but must not start a process. A failed
+probe records the token too, so it is not retried until the files change again or a refresh runs.
+
+Only a daemon read runs the comparison. A read that waits for discovery, such as creating an agent,
+gets the new catalogue. Snapshot and model-list requests answer from memory and receive the result as
+an update. The app keeps its snapshot query until an update arrives, so opening its picker is not a
+daemon read. A shim or wrapper that stays the same file across upgrades waits for the next refresh.
+
+A provider whose sessions read the catalogue back commits it in `ProviderCatalog.onPublished`, which
+the manager calls only for a result it accepts. Once the manager has probed a client, a read without a
+refresh context, such as default-model selection, commits nothing either. Committing inside `fetchCatalog` lets a probe that
+finishes late, or whose result is rejected, change sessions and controls while the picker keeps the
+newer rows.
+
 Providers change their model lists on the server without a CLI update, so the daemon refreshes
 each enabled provider about every 30 minutes (`ProviderRefreshSchedule`). One timer ticks
 `30 min / enabled providers` apart, and each tick starts at most one refresh: the provider refreshed

@@ -1,3 +1,4 @@
+import type { SwitchDiagnostics } from "@/watchdog";
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
@@ -35,8 +36,13 @@ export interface SwitchPresentation {
   covering: boolean;
 }
 
+export type SwitchCoverCommand =
+  | { kind: "cover"; switchId: number }
+  | { kind: "uncover"; switchId: number; force: boolean };
+
 export interface SwitchDestination {
   readonly id: number;
+  measure?(signal: "committed" | "listReady" | { rows: number }): void;
   laidOut(): void;
   present(content: FirstContent): void;
   relinquish(): void;
@@ -67,7 +73,7 @@ export interface WorkspaceSwitchController {
   subscribeActivity(listener: () => void): () => void;
   cancel(): void;
   select(selection: MobilePanelSelection): void;
-  begin(next: ActiveWorkspaceSelection, close: () => void): number;
+  begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number;
   beforeExternalNavigation(): void;
   routeAction(noop: boolean): void;
 }
@@ -85,12 +91,15 @@ const IDLE_PRESENTATION: SwitchPresentation = { covering: false };
 const COVER_PRESENTATION: SwitchPresentation = { covering: true };
 
 export function createWorkspaceSwitch(deps: {
+  diagnostics?: SwitchDiagnostics;
   present(state: SwitchPresentation): void;
+  onCoverCommand?(command: SwitchCoverCommand): void;
   prepare(destination: ActiveWorkspaceSelection): () => void;
   navigate(destination: ActiveWorkspaceSelection): void;
   afterPaint: AfterPaintScheduler;
 }): WorkspaceSwitchController {
   let nextId = 0;
+  let lastCoveredId = 0;
   let active: ActiveSwitch | null = null;
   let presentation: SwitchPresentation = IDLE_PRESENTATION;
   let navigatingSelf = false;
@@ -108,6 +117,7 @@ export function createWorkspaceSwitch(deps: {
   function setActivity(next: boolean): void {
     cancelPendingIdle?.();
     cancelPendingIdle = null;
+    if (!next) deps.diagnostics?.finish();
     if (activity === next) return;
     activity = next;
     for (const listener of activityListeners) {
@@ -119,6 +129,7 @@ export function createWorkspaceSwitch(deps: {
     if (next.covering === presentation.covering) return;
     presentation = next;
     deps.present(next);
+    deps.diagnostics?.cover(next.covering);
   }
 
   function releaseLease(attempt: ActiveSwitch): void {
@@ -138,7 +149,12 @@ export function createWorkspaceSwitch(deps: {
 
   /** Drop the switch with no destination frame to wait for: uncover and go idle now. */
   function abandon(): void {
+    const abandonedId = active?.id ?? lastCoveredId;
+    const wasCovering = presentation.covering;
     const ended = endAttempt();
+    if (wasCovering || ended) {
+      deps.onCoverCommand?.({ kind: "uncover", switchId: abandonedId, force: true });
+    }
     applyPresentation(IDLE_PRESENTATION);
     if (ended) emit();
     setActivity(false);
@@ -148,6 +164,7 @@ export function createWorkspaceSwitch(deps: {
   function finishIfReady(attempt: ActiveSwitch): void {
     if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "fallthrough") return;
     endAttempt();
+    deps.onCoverCommand?.({ kind: "uncover", switchId: attempt.id, force: false });
     applyPresentation(IDLE_PRESENTATION);
     // Scheduled before listeners run, so a switch begun by one of them cancels it.
     cancelPendingIdle = deps.afterPaint.schedule(() => setActivity(false));
@@ -161,15 +178,29 @@ export function createWorkspaceSwitch(deps: {
   ): ActiveSwitch {
     const handle: SwitchDestination = {
       id,
+      measure: deps.diagnostics
+        ? (signal) => {
+            if (active?.id !== id) return;
+            if (typeof signal === "string") deps.diagnostics?.[signal](id);
+            else deps.diagnostics?.rows(id, signal.rows);
+          }
+        : undefined,
       laidOut() {
         if (!active || active.id !== id || active.laidOut) return;
         active.laidOut = true;
+        deps.diagnostics?.laidOut();
         releaseLease(active);
         finishIfReady(active);
       },
       present(content: FirstContent) {
         if (!active || active.id !== id) return;
         active.content = content;
+        if (content.kind === "fallthrough") {
+          // Arm a mount-synchronized cover before `laidOut()` runs in the next task so `CF`'s
+          // mount transaction can lift atomically before draw without triggering a React emit
+          // inside `useLayoutEffect`.
+          deps.onCoverCommand?.({ kind: "uncover", switchId: id, force: false });
+        }
         finishIfReady(active);
       },
       relinquish() {
@@ -232,10 +263,13 @@ export function createWorkspaceSwitch(deps: {
       abandon();
     },
     select,
-    begin(next: ActiveWorkspaceSelection, close: () => void): number {
+    begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number {
       // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
       if (endAttempt()) emit();
       const id = ++nextId;
+      lastCoveredId = id;
+      deps.diagnostics?.begin(id, pressMs);
+      deps.onCoverCommand?.({ kind: "cover", switchId: id });
       applyPresentation(COVER_PRESENTATION);
       try {
         // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()
@@ -271,6 +305,7 @@ export function createWorkspaceSwitch(deps: {
 }
 
 export interface WorkspaceSwitchCommandDeps {
+  pressClock?: () => number;
   isCompactNative(): boolean;
   getController(): WorkspaceSwitchController | null;
   getFocusedWorkspace(): ActiveWorkspaceSelection | null;
@@ -286,6 +321,7 @@ export function createWorkspaceSwitchCommand(
 ): WorkspaceSwitchCommand {
   return {
     openWorkspace(destination: ActiveWorkspaceSelection) {
+      const pressMs = deps.pressClock?.();
       if (!destination.serverId) return;
       const controller = deps.getController();
       const current = deps.getFocusedWorkspace();
@@ -307,6 +343,7 @@ export function createWorkspaceSwitchCommand(
         controller.begin(
           { serverId: destination.serverId, workspaceId: destination.workspaceId },
           deps.closeWorkspaceSidebar,
+          pressMs,
         );
         return;
       }

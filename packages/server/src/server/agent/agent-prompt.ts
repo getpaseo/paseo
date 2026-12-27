@@ -10,7 +10,11 @@ import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
-import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
+import type {
+  ActiveTurnBehavior,
+  AgentAttachment,
+  AgentMessageDisposition,
+} from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
@@ -100,12 +104,50 @@ function toSubmissionOptions(
   };
 }
 
-export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
+export type PromptDispatchDisposition = AgentMessageDisposition;
 
 /** A dispatched prompt. A started turn carries its sender's start outcome. */
 export type PromptDispatchResult =
   | { disposition: "turn_started"; started: Promise<void> }
   | { disposition: Exclude<PromptDispatchDisposition, "turn_started"> };
+
+/**
+ * Providers read a command from the raw start of the prompt: a slash and a name with no
+ * second slash in it. A path such as `/tmp/build.log` is plain text.
+ */
+export function isCommand(prompt: AgentPromptInput): boolean {
+  const first = typeof prompt === "string" ? prompt : prompt[0];
+  if (typeof first !== "string" && first?.type !== "text") return false;
+  const text = typeof first === "string" ? first : first.text;
+  return /^\/[^\s/]+(\s|$)/.test(text.trim());
+}
+
+interface DispatchedPrompt {
+  prompt: AgentPromptInput;
+  result: PromptDispatchResult;
+  takeOver(): void;
+}
+
+/**
+ * Call `takeOver` once the provider has accepted a prompt that asks for a turn. A queued restart
+ * resume stays owed after a refused turn or a command.
+ */
+export async function takeOverOnceAccepted({
+  prompt,
+  result,
+  takeOver,
+}: DispatchedPrompt): Promise<void> {
+  if (result.disposition === "out_of_band" || isCommand(prompt)) return;
+  if (result.disposition === "turn_started") {
+    try {
+      await result.started;
+    } catch {
+      // The sender reports the failed start.
+      return;
+    }
+  }
+  takeOver();
+}
 
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
@@ -199,6 +241,14 @@ async function startAgentRunWithPluginRecovery(
     await agentManager.reloadAgentSession(agentId);
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
+}
+
+/** How message delivery learns that a turn was stopped, and tells that a prompt got through. */
+export function agentTakeoverHooks(agentManager: AgentManager) {
+  return {
+    onStop: (notify: (agentId: string) => void) => agentManager.onStop(notify),
+    onPrompt: (agentId: string) => agentManager.supersedePendingResume(agentId),
+  };
 }
 
 export async function startAgentRun(

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { fileURLToPath } from "node:url";
 import { createPiExtensionHost } from "../index.js";
-import { readSubagentFixture, verifySubagentFixture } from "../subagent-fixture-test.js";
+import { readPiCapture } from "../../test-utils/capture-playback.js";
+import { verifySubagentFixture } from "../subagent-fixture-test.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -257,7 +258,7 @@ describe("edxeth/pi-subagents adapter", () => {
     { mode: "foreground", statuses: ["running", "completed"] },
     { mode: "background", statuses: ["running", "running", "completed"] },
   ])("settles the captured $mode run live and on replay", async ({ mode, statuses }) => {
-    const fixture = readSubagentFixture(new URL(`./fixtures/${mode}.json`, import.meta.url), {
+    const fixture = readPiCapture(new URL(`./fixtures/${mode}.json`, import.meta.url), {
       from: `/tmp/paseo-edxeth-fixture/${mode}/child-session.jsonl`,
       to: fileURLToPath(new URL(`./fixtures/${mode}-child-session.jsonl`, import.meta.url)),
     });
@@ -271,7 +272,7 @@ describe("edxeth/pi-subagents adapter", () => {
   test.each(["foreground", "background"])(
     "restores a completed %s child and its transcript to the consumer store",
     async (mode) => {
-      const fixture = readSubagentFixture(new URL(`./fixtures/${mode}.json`, import.meta.url), {
+      const fixture = readPiCapture(new URL(`./fixtures/${mode}.json`, import.meta.url), {
         from: `/tmp/paseo-edxeth-fixture/${mode}/child-session.jsonl`,
         to: fileURLToPath(new URL(`./fixtures/${mode}-child-session.jsonl`, import.meta.url)),
       });

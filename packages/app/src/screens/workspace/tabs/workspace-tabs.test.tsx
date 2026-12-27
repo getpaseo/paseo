@@ -9,6 +9,7 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
+import { DragProvider } from "@/dnd";
 import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { TabStrip } from "@/screens/workspace/tabs/tab-strip";
@@ -55,7 +56,6 @@ const TEST_LAUNCHER: NewTabLauncher = {
   showChanges: false,
   showPullRequest: false,
   showBrowser: false,
-  terminalDisabled: true,
   launch: NOOP,
 };
 
@@ -143,7 +143,9 @@ function StripTestProviders({
       <I18nextProvider i18n={i18n}>
         <CoreActionsProvider>
           <ToastProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </ToastProvider>
         </CoreActionsProvider>
       </I18nextProvider>

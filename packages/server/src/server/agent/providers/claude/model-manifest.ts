@@ -348,9 +348,7 @@ function resolveDefaultThinkingOptionId(
   return effortLevels[0];
 }
 
-export function supportsClaudeUltracodeEffort(
-  effortLevels?: readonly ClaudeEffortLevel[],
-): boolean {
+export function supportsClaudeUltracodeEffort(effortLevels?: readonly string[]): boolean {
   return effortLevels?.includes("xhigh") === true;
 }
 
@@ -662,13 +660,29 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
   );
 }
 
-export function getClaudeCustomModelEffortLevels(
-  modelId?: string | null,
-): readonly ClaudeEffortLevel[] {
+/** Whether the manifest knows the model, including behind a provider prefix. */
+export function isListedClaudeModel(modelId: string | null | undefined): boolean {
+  return findClaudeManifestEntry(modelId, { allowProviderPrefix: true }) !== undefined;
+}
+
+/**
+ * Effort levels and Thinking Off for a model ID without an exact manifest entry. A model the
+ * manifest does not know at all gets everything; Claude Code rejects what it cannot run.
+ */
+export function getClaudeCustomModelThinking(modelId: string | null | undefined): {
+  effortLevels: readonly ClaudeEffortLevel[];
+  supportsThinkingDisabled: boolean;
+} {
   const runtimeEntry = findClaudeManifestEntry(modelId, { allowProviderPrefix: true });
-  return supportsClaudeUltracodeEffort(runtimeEntry?.effortLevels)
-    ? CLAUDE_EFFORT_LEVELS.xhigh
-    : CLAUDE_EFFORT_LEVELS.standard;
+  if (!runtimeEntry) {
+    return { effortLevels: CLAUDE_ALL_EFFORT_LEVELS, supportsThinkingDisabled: true };
+  }
+  return {
+    effortLevels: supportsClaudeUltracodeEffort(runtimeEntry.effortLevels)
+      ? CLAUDE_EFFORT_LEVELS.xhigh
+      : CLAUDE_EFFORT_LEVELS.standard,
+    supportsThinkingDisabled: false,
+  };
 }
 
 const CLAUDE_SINGLE_SEGMENT_ID_RE = new RegExp(

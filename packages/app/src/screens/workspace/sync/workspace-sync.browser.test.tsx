@@ -28,7 +28,6 @@ const NO_TERMINALS: WorkspaceTerminals = {
   isListed: false,
   listedAt: 0,
   liveTerminalIds: [],
-  knownTerminalIds: [],
   standaloneTerminalIds: [],
 };
 
@@ -89,7 +88,6 @@ function Harness(scenario: Scenario) {
         paneId: workspaceLayout?.focusedPaneId ?? null,
       })}
       terminals={NO_TERMINALS}
-      isTerminalCreateActive={false}
       agentVisibility={agentVisibility}
       agentsHydrated={false}
       branchName={null}

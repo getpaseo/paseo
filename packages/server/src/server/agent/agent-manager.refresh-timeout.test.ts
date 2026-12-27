@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import { AgentManager } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { startAgentRun } from "./agent-prompt.js";
 import { startProviderSwitchTurn } from "./provider-switch-turn.js";
 import type {

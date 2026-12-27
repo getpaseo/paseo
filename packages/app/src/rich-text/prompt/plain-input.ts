@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import type { NativeSyntheticEvent, TextInputKeyPressEventData } from "react-native";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import type { PromptEditorProps, PromptSnapshot } from "./types";
@@ -27,7 +27,8 @@ export function useResetKey({ resetKey, initialText, replaceText }: ResetKeyOpti
   const initialTextRef = useRef(initialText);
   initialTextRef.current = initialText;
   const appliedResetKeyRef = useRef(resetKey);
-  useEffect(() => {
+  // Before paint, so an input that moved to another draft never shows the last one's text.
+  useLayoutEffect(() => {
     if (appliedResetKeyRef.current === resetKey) return;
     appliedResetKeyRef.current = resetKey;
     replaceText(initialTextRef.current);

@@ -1,7 +1,7 @@
 import { Image } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { useMemo, useEffect, useId, useRef } from "react";
-import { useFetchQueries } from "@/data/query";
+import { useLocalQueries } from "@/data/query";
 import { createAssistantImageFileAcquisition } from "@/assistant-image/file-acquisition";
 import {
   persistAttachmentFromBytes,
@@ -14,6 +14,7 @@ import { resolveAssistantImageSource } from "@/utils/assistant-image-source";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { resolveMarkdownPreviewImageSource } from "./image-source";
+import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
@@ -62,6 +63,8 @@ export function useMarkdownSource(
     commandNames?: ReadonlySet<string>;
     forgeReferencePattern?: string;
     destinations?: MarkdownDestinations;
+    /** Pass a stable array; a new one prepares the text again. */
+    matcherPatterns?: readonly MarkdownMatcherPattern[];
   } = {},
   /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
   occurrence?: string,
@@ -81,7 +84,7 @@ export function useMarkdownSource(
     [isEphemeral, occurrenceKey],
   );
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
-  const { commandNames, forgeReferencePattern, destinations = "host" } = links;
+  const { commandNames, forgeReferencePattern, destinations = "host", matcherPatterns } = links;
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
   const streaming = options?.streaming === true;
@@ -92,10 +95,19 @@ export function useMarkdownSource(
         commandNames,
         forgeReferencePattern,
         destinations,
+        matcherPatterns,
         // Every reveal of a live reply is new text; caching them would push out settled messages.
         cache: !streaming,
       }),
-    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations, streaming],
+    [
+      text,
+      workspaceRoot,
+      commandNames,
+      forgeReferencePattern,
+      destinations,
+      matcherPatterns,
+      streaming,
+    ],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {
@@ -122,7 +134,7 @@ export function useMarkdownSource(
       unavailableMessage: "Image unavailable",
     });
   });
-  const results = useFetchQueries(
+  const results = useLocalQueries(
     acquisitions.map((acquisition, index) => ({
       queryKey: ["markdownImage", acquisition?.key ?? sources[index]],
       // A host that hasn't connected yet has no client. Its images stay pending until it does: the
@@ -186,7 +198,7 @@ export function useMarkdownSource(
     (source) =>
       resolved.get(source) ?? (/^(https?:|data:|blob:)/i.test(source) ? source : undefined),
   );
-  const decoded = useFetchQueries(
+  const decoded = useLocalQueries(
     displayUrls.map((uri, index) => ({
       queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
       refetchOnReconnect: true,
@@ -217,6 +229,8 @@ export function useMarkdownSource(
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
     linkRecognition: prepared.linkRecognition,
     linkSource: prepared.linkSource,
+    isBuiltInLink: prepared.isBuiltInLink,
+    builtInLinkPattern: prepared.builtInLinkPattern,
     imageSources: Object.fromEntries([...resolved].map(([source, url]) => [url, source])),
   };
 }
