@@ -124,6 +124,8 @@ Agent 和终端共用 `workspace.write`，因为两者都可以在工作区中�
 
 预设在创建时展开，不会作为动态角色保存，因此未来新增权限不会静默扩大已有账号的权限范围。
 
+插件 RPC 和订阅默认需要 `daemon.manage`（仅限所有者）。`collaborator` 账号仍能通过 `daemon.read` 看到已安装插件的界面，但除非插件声明了它们拥有的权限，否则 RPC 和订阅调用都会失败（参见 [daemon 端 RPC](/docs/reference/plugins#add-plugin-specific-backend-behavior)）。
+
 外部 [MCP](/docs/mcp) 服务器的 Bearer 令牌独立管理，并使用面向 MCP 工具的预设（`read`、`orchestrate`、`full`）。
 
 ## 登出设备与移除访问 {#revoking-access}

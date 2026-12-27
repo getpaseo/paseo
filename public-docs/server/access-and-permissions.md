@@ -126,6 +126,8 @@ When creating an invite with `paseo access invite --role <role>`, the CLI expand
 
 Presets expand at creation time and are not stored as dynamic roles, so future permission additions never silently widen an existing account.
 
+Plugin RPCs and subscriptions default to `daemon.manage` (Owner-only). Collaborators still see installed plugin UI through `daemon.read`, but RPC and subscription calls fail unless the plugin declares a permission they hold (see [Plugin RPC permissions](/docs/reference/plugins#add-plugin-specific-backend-behavior)).
+
 External [MCP](/docs/mcp) server Bearer tokens are managed separately and use presets (`read`, `orchestrate`, `full`) tailored to MCP tools.
 
 ## Signing out and removing access {#revoking-access}
