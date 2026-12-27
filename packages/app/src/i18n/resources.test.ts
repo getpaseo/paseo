@@ -730,7 +730,7 @@ describe("translation resources", () => {
     expect(en.modelSelector.profiles).toBe("Profiles");
     expect(en.providerCatalog.title).toBe("Add provider");
     expect(en.providerCatalog.actions.installInstructions).toBe("Install instructions");
-    expect(en.pairing.link.title).toBe("Paste pairing link");
+    expect(en.pairing.link.title).toBe("Paste invite link");
     expect(en.pairing.connectionMethods.direct.title).toBe("Direct connection");
   });
 
@@ -781,9 +781,7 @@ describe("translation resources", () => {
     expect(en.message.dictation.insert).toBe("Insert transcription");
     expect(en.message.dictation.insertAndSend).toBe("Insert transcription and send");
     expect(en.message.dictation.discard).toBe("Discard recording");
-    expect(en.message.dictation.status.transcriptionFailed).toBe(
-      "Transcription failed · Audio saved · {{reason}}",
-    );
+    expect(en.message.dictation.transcriptionFailedReason).toBe("Transcription failed: {{reason}}");
     expect(en.message.question.submit).toBe("Submit");
     expect(en.message.question.answerPlaceholder).toBe("Type your answer...");
     expect(en.message.question.otherPlaceholder).toBe("Other...");

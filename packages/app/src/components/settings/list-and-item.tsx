@@ -1,10 +1,8 @@
-import { createContext, useContext, useMemo, type ReactElement, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { AppearanceText as Text } from "@/appearance/text";
 import { PageLayout } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   SETTINGS_LIST_AND_ITEM_MIN_WIDTH,
   SETTINGS_LIST_COLUMN_WIDTH,
@@ -14,6 +12,7 @@ import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { useSettingsScrollPosition } from "@/navigation/settings-presentation";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { WindowChromeRegion } from "@/utils/desktop-window";
+import { SettingsIconButton, SettingsIconButtons, type SettingsIcon } from "./icon-button";
 import { SelectedRowContext } from "./item-row";
 
 const BesideListContext = createContext(false);
@@ -29,7 +28,7 @@ export function useIsBesideSettingsList(): boolean {
   return useContext(BesideListContext);
 }
 
-/** True inside a Settings list while it occupies the narrow 320px column beside an open item. */
+/** True inside a Settings list while it occupies the narrow column beside an open item. */
 export function useIsSettingsListColumn(): boolean {
   return useContext(ListColumnContext);
 }
@@ -37,7 +36,7 @@ export function useIsSettingsListColumn(): boolean {
 /** The list's main control, at the end of its title. Beside an item it is the icon alone. */
 export interface SettingsListAction {
   label: string;
-  icon: ReactElement;
+  icon: SettingsIcon;
   onPress: () => void;
   disabled?: boolean;
   testID: string;
@@ -144,7 +143,14 @@ export function SettingsListAndItem({
 }
 
 function ListActionButton({ action, iconOnly }: { action: SettingsListAction; iconOnly: boolean }) {
-  const button = (
+  if (iconOnly) {
+    return (
+      <SettingsIconButtons>
+        <SettingsIconButton {...action} />
+      </SettingsIconButtons>
+    );
+  }
+  return (
     <Button
       variant="secondary"
       leftIcon={action.icon}
@@ -153,17 +159,8 @@ function ListActionButton({ action, iconOnly }: { action: SettingsListAction; ic
       accessibilityLabel={action.label}
       testID={action.testID}
     >
-      {iconOnly ? null : action.label}
+      {action.label}
     </Button>
-  );
-  if (!iconOnly) return button;
-  return (
-    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent side="bottom">
-        <Text style={styles.tooltip}>{action.label}</Text>
-      </TooltipContent>
-    </Tooltip>
   );
 }
 
@@ -183,9 +180,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   hidden: {
     display: "none",
-  },
-  tooltip: {
-    color: theme.colors.popoverForeground,
-    fontSize: theme.fontSize.base,
   },
 }));

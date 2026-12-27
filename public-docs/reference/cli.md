@@ -450,7 +450,7 @@ Controls local and remote Paseo daemons. Root aliases exist for `paseo start`, `
 | `paseo daemon reload`                   | Local or `--host` | Validate and apply runtime-safe `config.json` changes without restarting. Reports `appliedPaths`, `restartRequiredPaths`, and `overrideControlledPaths`.                                                                                                                         |
 | `paseo daemon pair`                     | Local or `--host` | Print the pairing QR code, link, and relay connection URI. Fails with `RELAY_DISABLED` when relay is off unless `--relay` is passed.                                                                                                                                             |
 | `paseo daemon config <get\|set\|unset>` | Local (`--home`)  | Read or edit `config.json` and reload if running: `get [path]`, `set <path> <value>` (`--string` prevents JSON parsing), `unset <path>`. Sensitive keys are redacted in `get`.                                                                                                   |
-| `paseo daemon set-password`             | Local (`--home`)  | Set or change the daemon password interactively. Pass `--remove` to clear it. Access control stays as it is.                                                                                                                                                                     |
+| `paseo daemon set-password`             | Local (`--home`)  | Set or change the host password interactively. Pass `--remove` to clear it. Access control stays as it is.                                                                                                                                                                       |
 
 ```bash
 paseo daemon config set daemon.listen 127.0.0.1:6799 --home ~/paseo-test
@@ -488,18 +488,18 @@ paseo host rm hst_123
 
 :::
 
-:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — Manage daemon access control {#paseo-access}]
-Turns access control on or off and manages accounts, paired devices, and single-use invitations. Works against a running daemon or directly against `paseo.db` when the local daemon is stopped.
+:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — Manage access control {#paseo-access}]
+Turns access control on or off and manages accounts, signed-in devices, and single-use invites. Works against a running daemon or directly against `paseo.db` when the local daemon is stopped.
 
-| Subcommand                           | Flags and behavior                                                                                                                                                                                                                         |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `paseo access status`                | Show whether access control is on, whether the relay requires invitations, and which account you are using.                                                                                                                                |
-| `paseo access enable`                | Require paired devices, invitations, or the daemon password. Also requires invitations over the relay.                                                                                                                                     |
-| `paseo access disable`               | Let direct network clients connect without pairing. A daemon password, if set, is still required.                                                                                                                                          |
-| `paseo access require-relay-invites` | Require invitations over the relay and leave direct connections open. Cannot be undone.                                                                                                                                                    |
-| `paseo access invite`                | Create a single-use invitation. `--account <name>` invites a new person; `--add-device <accountId>` adds a device to an existing account; `--role <collaborator\|owner>` (default `collaborator`); `--expires <duration>` (default `24h`). |
-| `paseo access ls`                    | List accounts, paired devices, and pending invitations.                                                                                                                                                                                    |
-| `paseo access revoke <id>`           | Revoke an account (`acc_`), device (`cred_`), or invitation (`inv_`). Disconnects active sessions immediately.                                                                                                                             |
+| Subcommand                           | Flags and behavior                                                                                                                                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo access status`                | Show whether access control is on, whether invite-only relay is on, and which account you are using.                                                                                                                                   |
+| `paseo access enable`                | Require a saved sign-in, an invite, or the host password on every remote route. Also turns on invite-only relay.                                                                                                                       |
+| `paseo access disable`               | Let direct connections connect with no sign-in required. Invite-only relay stays on, and a host password, if set, is still required.                                                                                                   |
+| `paseo access require-relay-invites` | Turn on invite-only relay and leave direct connections as they are. Cannot be undone.                                                                                                                                                  |
+| `paseo access invite`                | Create a single-use invite. `--account <name>` invites a new person; `--add-device <accountId>` adds a device to an existing account; `--role <collaborator\|owner>` (default `collaborator`); `--expires <duration>` (default `24h`). |
+| `paseo access ls`                    | List accounts (with role `owner`, `collaborator`, or `service`), signed-in devices, and pending invites.                                                                                                                               |
+| `paseo access revoke <id>`           | Remove an account (`acc_`), sign out a device (`cred_`), or revoke an invite (`inv_`). Disconnects active sessions immediately.                                                                                                        |
 
 ```bash
 paseo access enable

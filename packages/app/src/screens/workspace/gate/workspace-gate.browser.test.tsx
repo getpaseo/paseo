@@ -6,6 +6,10 @@ import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { FirstContent, SwitchDestination } from "@/mobile-panels/switch-cover";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
+import {
+  resolveGateSwitchContent,
+  resolveRetainedGateSwitchMount,
+} from "@/screens/workspace/gate/workspace-gate";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -230,5 +234,74 @@ describe("WorkspaceGate", () => {
     expect(query("workspace-content")).toBe(content);
     expect(getComputedStyle(content).visibility).toBe("visible");
     expect(query("workspace-recovery-action")).toBeNull();
+  });
+
+  it("retains the switch mount identity across post-finish commits on the same workspace and resets on rebind", () => {
+    const idle = resolveRetainedGateSwitchMount(null, {
+      workspaceKey: "srv:ws-1",
+      switchDestination: null,
+      isFocused: true,
+      cover: null,
+    });
+    expect(idle).toEqual({ workspaceKey: "srv:ws-1", switchId: 0, liftOnMount: false });
+
+    // Commit 1: destination opens for switch 42.
+    const commit1 = resolveRetainedGateSwitchMount(idle, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: switchDestinationProbe(42),
+      isFocused: true,
+      cover: null,
+    });
+    expect(commit1).toEqual({ workspaceKey: "srv:ws-2", switchId: 42, liftOnMount: false });
+
+    // Commit 2: finishIfReady clears switchDestination before native pulls Commit 1.
+    // The marker must retain switchId=42 so a coalesced Fabric transaction still mounts it.
+    const commit2 = resolveRetainedGateSwitchMount(commit1, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: null,
+      isFocused: true,
+      cover: null,
+    });
+    expect(commit2).toEqual({ workspaceKey: "srv:ws-2", switchId: 42, liftOnMount: false });
+
+    // Rebinding to another workspace without an active switch clears the retained switchId.
+    const rebound = resolveRetainedGateSwitchMount(commit2, {
+      workspaceKey: "srv:ws-3",
+      switchDestination: null,
+      isFocused: true,
+      cover: null,
+    });
+    expect(rebound).toEqual({ workspaceKey: "srv:ws-3", switchId: 0, liftOnMount: false });
+  });
+
+  it("derives gate readiness and native liftOnMount from one FirstContent mapping", () => {
+    expect(resolveGateSwitchContent(null)).toBeNull();
+    expect(resolveGateSwitchContent(LOADING)).toEqual({ kind: "waiting", reason: "local" });
+    expect(
+      resolveGateSwitchContent({ kind: "loading", hostName: "Laptop", waitingFor: "connection" }),
+    ).toEqual({ kind: "fallthrough", view: "host-wait" });
+    expect(
+      resolveGateSwitchContent({ kind: "loading", hostName: "Laptop", waitingFor: "workspace" }),
+    ).toEqual({ kind: "fallthrough", view: "host-wait" });
+    expect(resolveGateSwitchContent(UNARCHIVING)).toEqual({
+      kind: "fallthrough",
+      view: "recovery",
+    });
+
+    const hostWaitMount = resolveRetainedGateSwitchMount(null, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: switchDestinationProbe(7),
+      isFocused: true,
+      cover: { kind: "loading", hostName: "Laptop", waitingFor: "workspace" },
+    });
+    expect(hostWaitMount.liftOnMount).toBe(true);
+
+    const cacheWaitMount = resolveRetainedGateSwitchMount(null, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: switchDestinationProbe(8),
+      isFocused: true,
+      cover: LOADING,
+    });
+    expect(cacheWaitMount.liftOnMount).toBe(false);
   });
 });

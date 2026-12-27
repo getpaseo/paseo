@@ -4,9 +4,18 @@ export interface SortableItemSlot {
   size: number;
 }
 
+function sortableSourcePrefix(listId: string): string {
+  return `sortable:${listId}:`;
+}
+
 /** Single source of truth for a SortableList item's Draggable source ID. */
 export function sortableSourceId(listId: string, itemKey: string): string {
-  return `sortable:${listId}:${itemKey}`;
+  return `${sortableSourcePrefix(listId)}${itemKey}`;
+}
+
+/** Whether `sourceId` belongs to a Draggable owned by `listId`. */
+export function isSortableSourceForList(sourceId: string | undefined, listId: string): boolean {
+  return Boolean(sourceId?.startsWith(sortableSourcePrefix(listId)));
 }
 
 /** Single source of truth for a SortableList container's DropZone target ID. */

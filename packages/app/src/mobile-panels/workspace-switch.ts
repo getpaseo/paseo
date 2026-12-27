@@ -36,6 +36,10 @@ export interface SwitchPresentation {
   covering: boolean;
 }
 
+export type SwitchCoverCommand =
+  | { kind: "cover"; switchId: number }
+  | { kind: "uncover"; switchId: number; force: boolean };
+
 export interface SwitchDestination {
   readonly id: number;
   measure?(signal: "committed" | "listReady" | { rows: number }): void;
@@ -89,11 +93,13 @@ const COVER_PRESENTATION: SwitchPresentation = { covering: true };
 export function createWorkspaceSwitch(deps: {
   diagnostics?: SwitchDiagnostics;
   present(state: SwitchPresentation): void;
+  onCoverCommand?(command: SwitchCoverCommand): void;
   prepare(destination: ActiveWorkspaceSelection): () => void;
   navigate(destination: ActiveWorkspaceSelection): void;
   afterPaint: AfterPaintScheduler;
 }): WorkspaceSwitchController {
   let nextId = 0;
+  let lastCoveredId = 0;
   let active: ActiveSwitch | null = null;
   let presentation: SwitchPresentation = IDLE_PRESENTATION;
   let navigatingSelf = false;
@@ -143,7 +149,12 @@ export function createWorkspaceSwitch(deps: {
 
   /** Drop the switch with no destination frame to wait for: uncover and go idle now. */
   function abandon(): void {
+    const abandonedId = active?.id ?? lastCoveredId;
+    const wasCovering = presentation.covering;
     const ended = endAttempt();
+    if (wasCovering || ended) {
+      deps.onCoverCommand?.({ kind: "uncover", switchId: abandonedId, force: true });
+    }
     applyPresentation(IDLE_PRESENTATION);
     if (ended) emit();
     setActivity(false);
@@ -153,6 +164,7 @@ export function createWorkspaceSwitch(deps: {
   function finishIfReady(attempt: ActiveSwitch): void {
     if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "fallthrough") return;
     endAttempt();
+    deps.onCoverCommand?.({ kind: "uncover", switchId: attempt.id, force: false });
     applyPresentation(IDLE_PRESENTATION);
     // Scheduled before listeners run, so a switch begun by one of them cancels it.
     cancelPendingIdle = deps.afterPaint.schedule(() => setActivity(false));
@@ -183,6 +195,12 @@ export function createWorkspaceSwitch(deps: {
       present(content: FirstContent) {
         if (!active || active.id !== id) return;
         active.content = content;
+        if (content.kind === "fallthrough") {
+          // Arm a mount-synchronized cover before `laidOut()` runs in the next task so `CF`'s
+          // mount transaction can lift atomically before draw without triggering a React emit
+          // inside `useLayoutEffect`.
+          deps.onCoverCommand?.({ kind: "uncover", switchId: id, force: false });
+        }
         finishIfReady(active);
       },
       relinquish() {
@@ -249,7 +267,9 @@ export function createWorkspaceSwitch(deps: {
       // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
       if (endAttempt()) emit();
       const id = ++nextId;
+      lastCoveredId = id;
       deps.diagnostics?.begin(id, pressMs);
+      deps.onCoverCommand?.({ kind: "cover", switchId: id });
       applyPresentation(COVER_PRESENTATION);
       try {
         // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()

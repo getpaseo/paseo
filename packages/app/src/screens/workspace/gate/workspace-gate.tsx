@@ -11,24 +11,73 @@ import { isWeb } from "@/constants/platform";
 import {
   SWITCH_ERROR_CONTENT,
   SwitchDestinationProvider,
+  SwitchMountMarker,
   useSwitchDestinationReport,
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
-import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
+import {
+  renderWorkspaceRouteGate,
+  resolveWorkspaceLoadingSwitchContent,
+} from "@/screens/workspace/workspace-route-state-views";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
 const SWITCH_RECOVERY_CONTENT: FirstContent = { kind: "fallthrough", view: "recovery" };
 
-function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstContent | null {
-  if (!cover || cover.kind === "loading") return null;
+/** Single readiness mapping for gated route states, shared by the JS report and native mount marker. */
+export function resolveGateSwitchContent(
+  cover: GatedWorkspaceRouteState | null,
+): FirstContent | null {
+  if (!cover) return null;
+  if (cover.kind === "loading") {
+    return resolveWorkspaceLoadingSwitchContent(cover.waitingFor);
+  }
   if (cover.kind === "unreachable" || cover.kind === "recoveryInspectionFailed") {
     return SWITCH_ERROR_CONTENT;
   }
   return SWITCH_RECOVERY_CONTENT;
+}
+
+export interface RetainedGateSwitchMount {
+  readonly workspaceKey: string;
+  readonly switchId: number;
+  readonly liftOnMount: boolean;
+}
+
+/**
+ * Retains the destination switch identity for a workspace across post-finish re-renders so that if
+ * Fabric coalesces Commit 1 (switch active) and Commit 2 (`switchDestination` cleared after
+ * `finishIfReady`) before the UI thread pulls the first mount transaction, `SwitchMountMarker`
+ * still attaches with `switchId` and lifts the native cover.
+ */
+export function resolveRetainedGateSwitchMount(
+  previous: RetainedGateSwitchMount | null,
+  input: {
+    workspaceKey: string;
+    switchDestination: SwitchDestination | null;
+    isFocused: boolean;
+    cover: GatedWorkspaceRouteState | null;
+  },
+): RetainedGateSwitchMount {
+  const liftOnMount = resolveGateSwitchContent(input.cover)?.kind === "fallthrough";
+  if (input.isFocused && input.switchDestination) {
+    return {
+      workspaceKey: input.workspaceKey,
+      switchId: input.switchDestination.id,
+      liftOnMount,
+    };
+  }
+  if (previous && previous.workspaceKey === input.workspaceKey) {
+    return previous;
+  }
+  return {
+    workspaceKey: input.workspaceKey,
+    switchId: 0,
+    liftOnMount: false,
+  };
 }
 
 /**
@@ -113,15 +162,31 @@ export function WorkspaceGate({
     () => ({ isWorkspaceFocused: isPaneRouteFocused }),
     [isPaneRouteFocused],
   );
-  useSwitchDestinationReport(switchDestination, resolveGateSwitchReport(cover));
+  const retainedMountRef = useRef<RetainedGateSwitchMount | null>(null);
+  const retainedMount = resolveRetainedGateSwitchMount(retainedMountRef.current, {
+    workspaceKey,
+    switchDestination,
+    isFocused,
+    cover,
+  });
+  retainedMountRef.current = retainedMount;
+
+  // Loading covers report through `WorkspaceLoading` via `resolveWorkspaceLoadingSwitchContent`.
+  const gateSwitchReport = cover?.kind === "loading" ? null : resolveGateSwitchContent(cover);
+  useSwitchDestinationReport(switchDestination, gateSwitchReport);
 
   return (
     <View style={styles.host}>
-      {/* The probe and the cover are siblings, so each needs its own key per workspace. */}
+      {/* The probe, marker, and cover are siblings, so each needs its own key per workspace. */}
       <SwitchLaidOutProbe
         key={`probe:${workspaceKey}`}
         destination={switchDestination}
         isRouteFocused={isFocused}
+      />
+      <SwitchMountMarker
+        key={`marker:${workspaceKey}`}
+        switchId={retainedMount.switchId}
+        liftOnMount={retainedMount.liftOnMount}
       />
       {gate.isContentMounted ? (
         <View

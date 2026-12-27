@@ -563,4 +563,104 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     expect(reorders).toEqual([]);
     session.cancel(dragId2);
   });
+
+  it("supports custom payloads, external hover indicator slots (including empty lists), mid-drag layout updates, and external drop", () => {
+    const session = createDragSession();
+    const externalDrops: Array<{ payload: DragPayload; insertionIndex: number }> = [];
+    const ctrl = createSortableController({
+      listId: "pane-b",
+      session,
+      axis: "horizontal",
+      feedback: "indicator",
+      keys: ["d", "e"],
+      disabled: false,
+      writeDisplacement: () => {},
+      onCommitReorder: () => {},
+      onExternalDrop: (payload, insertionIndex) => {
+        externalDrops.push({ payload, insertionIndex });
+      },
+    });
+    ctrl.reportRowLayout("d", { x: 0, y: 0, width: 100, height: 32 });
+    ctrl.reportRowLayout("e", { x: 104, y: 0, width: 100, height: 32 });
+
+    const incoming: DragPayload = { kind: "workspace-tab", paneId: "pane-a", tabId: "tab-x" };
+    const listRect: WindowRect = { x: 400, y: 10, width: 300, height: 36 };
+
+    const seq = ctrl.beginExternalHover();
+    // Simulate freshly measured row rects (e.g. after an equal-width reorder)
+    ctrl.applyMeasuredListRect(seq, listRect);
+    ctrl.applyMeasuredRowRect(seq, "d", { x: 400, y: 10, width: 100, height: 32 });
+    ctrl.applyMeasuredRowRect(seq, "e", { x: 504, y: 10, width: 100, height: 32 });
+
+    // Hover before midpoint of d -> indicator index 0
+    ctrl.updateFromDropContext({
+      payload: incoming,
+      pointer: { x: 420, y: 20, dx: 0, dy: 0 },
+      targetRect: listRect,
+      localPoint: { x: 20, y: 10 },
+    });
+    expect(ctrl.getIndicatorState()).toEqual({ index: 0, offset: 0 });
+
+    // Hover between d and e -> indicator index 1 at gap midpoint (102)
+    ctrl.updateFromDropContext({
+      payload: incoming,
+      pointer: { x: 520, y: 20, dx: 0, dy: 0 },
+      targetRect: listRect,
+      localPoint: { x: 120, y: 10 },
+    });
+    expect(ctrl.getIndicatorState()).toEqual({ index: 1, offset: 102 });
+
+    // Hover past midpoint of e -> indicator index 2 at end of e (204)
+    ctrl.updateFromDropContext({
+      payload: incoming,
+      pointer: { x: 650, y: 20, dx: 0, dy: 0 },
+      targetRect: listRect,
+      localPoint: { x: 250, y: 10 },
+    });
+    expect(ctrl.getIndicatorState()).toEqual({ index: 2, offset: 204 });
+
+    // Leave clears indicator cleanly
+    ctrl.handleLeave();
+    expect(ctrl.getIndicatorState()).toBeNull();
+
+    // Re-enter and drop at index 1
+    ctrl.beginExternalHover();
+    ctrl.handleDrop({
+      payload: incoming,
+      pointer: { x: 520, y: 20, dx: 0, dy: 0 },
+      targetRect: listRect,
+      localPoint: { x: 120, y: 10 },
+    });
+    expect(ctrl.getIndicatorState()).toBeNull();
+    expect(externalDrops).toEqual([{ payload: incoming, insertionIndex: 1 }]);
+
+    // Empty target list accepts external drop at index 0
+    ctrl.syncProps({
+      axis: "horizontal",
+      feedback: "indicator",
+      keys: [],
+      disabled: false,
+      onExternalDrop: (payload, insertionIndex) => {
+        externalDrops.push({ payload, insertionIndex });
+      },
+    });
+    ctrl.beginExternalHover();
+    ctrl.updateFromDropContext({
+      payload: incoming,
+      pointer: { x: 450, y: 20, dx: 0, dy: 0 },
+      targetRect: listRect,
+      localPoint: { x: 50, y: 10 },
+    });
+    expect(ctrl.getIndicatorState()).toEqual({ index: 0, offset: 0 });
+    ctrl.handleDrop({
+      payload: incoming,
+      pointer: { x: 450, y: 20, dx: 0, dy: 0 },
+      targetRect: listRect,
+      localPoint: { x: 50, y: 10 },
+    });
+    expect(externalDrops).toEqual([
+      { payload: incoming, insertionIndex: 1 },
+      { payload: incoming, insertionIndex: 0 },
+    ]);
+  });
 });

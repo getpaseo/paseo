@@ -259,7 +259,7 @@ function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[]
   const writeKey = async (value: string | null) => {
     const entries = [saved({}, { keyStored: value !== null })];
     const answerWrite = settings.holdSecretReplies();
-    const written = settings.writer().saveSecret("apiKey", value);
+    const written = settings.writer().saveSecrets([{ key: "apiKey", value }]);
     publish(entries);
     answerWrite();
     await expect.poll(() => settings.snapshots.length).toBeGreaterThan(0);

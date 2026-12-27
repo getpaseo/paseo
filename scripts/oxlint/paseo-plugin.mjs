@@ -1467,9 +1467,838 @@ const noConnectionInQueryKey = {
   },
 };
 
+const POSITIVE_ONLINE_NAMES = new Set([
+  "isConnected",
+  "connected",
+  "isOnline",
+  "online",
+  "isHostConnected",
+  "hostConnected",
+  "hostIsConnected",
+  "hostIsOnline",
+]);
+
+const NEGATIVE_OFFLINE_NAMES = new Set([
+  "isOffline",
+  "offline",
+  "isDisconnected",
+  "disconnected",
+  "isHostOffline",
+  "isHostDisconnected",
+  "hostOffline",
+  "hostDisconnected",
+  "isHostUnavailable",
+]);
+
+const CONNECTION_HOOK_NAMES = new Set(["useHostRuntimeIsConnected", "isHostRuntimeConnected"]);
+const CONNECTION_STATUS_HOOK_NAMES = new Set(["useHostRuntimeConnectionStatus"]);
+const HOST_CLIENT_HOOK_NAMES = new Set(["useHostRuntimeClient"]);
+const HOST_SNAPSHOT_HOOK_NAMES = new Set(["useHostRuntimeSnapshot"]);
+const CONNECTION_STATUS_NAMES = new Set([
+  "connectionStatus",
+  "hostConnectionStatus",
+  "hostStatus",
+  "hostState",
+  "connection",
+]);
+const REMOUNT_KEY_NAMES = new Set(["connectionEpoch", "clientGeneration"]);
+
+const DOM_OBJECT_RE = /^(?:webview|el|element|node|iframe|ref|container|target|document|window)$/i;
+const DEVICE_OBJECT_RE = /^device$/i;
+const STATUS_HOST_OBJECT_RE = /(?:labelHost|targetHost|^connection$)/;
+const STATE_HOST_OBJECT_RE = /(?:^host$|Host$)/;
+const FAULT_NAME_RE =
+  /(?:error|err|fail|unsupported|unavailable|loading|pending|fetching|refreshing)/i;
+const SUPPORT_NAME_RE = /(?:^supported$|^isSupported$|^supports[A-Z])/;
+const STATUS_INDICATOR_COMPONENTS = new Set(["StatusBadge", "HostStatusDot", "HostStatusIcon"]);
+const ALERT_COMPONENT_RE = /(?:^Alert$|^InlineAlert$|Alert$)/;
+
+export const NO_CONNECTION_GATED_RENDER_MESSAGE =
+  "Do not hide or replace cached UI when the host disconnects. Keep cached data visible, " +
+  "disable host actions, and show an offline banner instead (only render an offline fallback " +
+  "when cached data is absent).";
+
+export const NO_CONNECTION_KEY_REMOUNT_MESSAGE =
+  "Do not key a component on connectionEpoch or clientGeneration — reconnects and client swaps " +
+  "unmount the subtree and discard local UI state.";
+
+const UNKNOWN_OFFLINE = { value: "unknown", mentionsConnection: false };
+
+function negateTri(value) {
+  if (value === "true") return "false";
+  if (value === "false") return "true";
+  return "unknown";
+}
+
+function isCallTo(node, nameSet) {
+  if (node?.type !== "CallExpression") return false;
+  if (node.callee.type === "Identifier") return nameSet.has(node.callee.name);
+  if (node.callee.type === "MemberExpression") {
+    const member = staticMemberName(node.callee);
+    return typeof member === "string" && nameSet.has(member);
+  }
+  return false;
+}
+
+function isHostSnapshotExpr(node, sourceCode, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (isCallTo(expr, HOST_SNAPSHOT_HOOK_NAMES)) return true;
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, sourceCode);
+  return (
+    def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    def.node.id.type === "Identifier" &&
+    isHostSnapshotExpr(def.node.init, sourceCode, seen)
+  );
+}
+
+function isHostClientExpr(node, sourceCode, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (isCallTo(expr, HOST_CLIENT_HOOK_NAMES)) return true;
+  if (expr.type === "MemberExpression") {
+    return staticMemberName(expr) === "client" && isHostSnapshotExpr(expr.object, sourceCode, seen);
+  }
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, sourceCode);
+  if (def?.type !== "Variable" || def.parent.kind !== "const") return false;
+  if (def.node.id.type === "Identifier") {
+    return isHostClientExpr(def.node.init, sourceCode, seen);
+  }
+  return (
+    def.node.id.type === "ObjectPattern" &&
+    patternPropertyKeyForBinding(def.node.id, expr.name) === "client" &&
+    isHostSnapshotExpr(def.node.init, sourceCode, seen)
+  );
+}
+
+function isMemberConnectionStatus(expr) {
+  const prop = staticMemberName(expr);
+  if (prop === "connectionStatus") return true;
+  const obj = unwrapExpression(expr.object);
+  if (prop === "host") {
+    return obj?.type === "Identifier" && /(?:^state$|State$)/.test(obj.name);
+  }
+  if (prop === "state") {
+    return obj?.type === "Identifier" && STATE_HOST_OBJECT_RE.test(obj.name);
+  }
+  if (prop !== "status") return false;
+  if (obj?.type === "Identifier") return STATUS_HOST_OBJECT_RE.test(obj.name);
+  if (obj?.type === "MemberExpression") {
+    const objProp = staticMemberName(obj);
+    return (
+      typeof objProp === "string" && (STATUS_HOST_OBJECT_RE.test(objProp) || objProp === "host")
+    );
+  }
+  return false;
+}
+
+function isConnectionStatusExpr(node, sourceCode, seen = new Set()) {
+  const expr = unwrapExpression(node);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (isCallTo(expr, CONNECTION_STATUS_HOOK_NAMES)) return true;
+  if (expr.type === "LogicalExpression" && expr.operator === "??") {
+    return isConnectionStatusExpr(expr.left, sourceCode, seen);
+  }
+  if (expr.type === "MemberExpression") return isMemberConnectionStatus(expr);
+  if (expr.type !== "Identifier") return false;
+  const def = findDefinition(expr, sourceCode);
+  if (def?.type === "Variable" && def.parent.kind === "const") {
+    if (
+      def.node.id.type === "Identifier" &&
+      def.node.init &&
+      isConnectionStatusExpr(def.node.init, sourceCode, seen)
+    ) {
+      return true;
+    }
+    if (
+      def.node.id.type === "ObjectPattern" &&
+      patternPropertyKeyForBinding(def.node.id, expr.name) === "connectionStatus"
+    ) {
+      return true;
+    }
+  }
+  return CONNECTION_STATUS_NAMES.has(expr.name);
+}
+
+function matchesObjectPattern(node, pattern, matchCurrent = false) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "Identifier") return pattern.test(expr.name);
+  if (expr.type === "MemberExpression") {
+    const prop = staticMemberName(expr);
+    return (matchCurrent && prop === "current") || (typeof prop === "string" && pattern.test(prop));
+  }
+  return false;
+}
+
+function isEmptyRender(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return true;
+  if (expr.type === "Literal") {
+    return expr.value === null || expr.value === false || expr.value === "";
+  }
+  if (expr.type === "Identifier" && expr.name === "undefined") return true;
+  return expr.type === "UnaryExpression" && expr.operator === "void";
+}
+
+function isFunctionNode(node) {
+  return (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  );
+}
+
+function getEnclosingFunction(node) {
+  for (let current = node.parent; current; current = current.parent) {
+    if (isFunctionNode(current)) return current;
+  }
+  return null;
+}
+
+function unwrapUseMemoBody(callNode) {
+  if (
+    callNode?.type !== "CallExpression" ||
+    callNode.callee.type !== "Identifier" ||
+    callNode.callee.name !== "useMemo"
+  ) {
+    return null;
+  }
+  const fn = callNode.arguments[0];
+  if (!fn || (fn.type !== "ArrowFunctionExpression" && fn.type !== "FunctionExpression")) {
+    return null;
+  }
+  if (fn.body.type !== "BlockStatement") return fn.body;
+  if (fn.body.body.length === 1 && fn.body.body[0].type === "ReturnStatement") {
+    return fn.body.body[0].argument;
+  }
+  return null;
+}
+
+function evalLogicalOffline(operator, left, right, rightNode) {
+  const mentionsConnection = left.mentionsConnection || right.mentionsConnection;
+  if (operator === "&&") {
+    if (left.value === "false" || right.value === "false") {
+      return { value: "false", mentionsConnection };
+    }
+    if (left.value === "true" && right.value === "true") {
+      return { value: "true", mentionsConnection };
+    }
+    return { value: "unknown", mentionsConnection };
+  }
+  if (operator === "||") {
+    if (left.value === "true" || right.value === "true") {
+      return { value: "true", mentionsConnection };
+    }
+    if (left.value === "false" && right.value === "false") {
+      return { value: "false", mentionsConnection };
+    }
+    return { value: "unknown", mentionsConnection };
+  }
+  if (operator === "??") {
+    const rightLit = unwrapExpression(rightNode);
+    if (rightLit?.type === "Literal" && typeof rightLit.value === "boolean") {
+      const litTri = rightLit.value ? "true" : "false";
+      if (left.value === litTri) return { value: litTri, mentionsConnection: true };
+    }
+    return { value: "unknown", mentionsConnection };
+  }
+  return UNKNOWN_OFFLINE;
+}
+
+function isNullishNode(node) {
+  return (
+    (node?.type === "Literal" && node.value === null) ||
+    (node?.type === "Identifier" && node.name === "undefined")
+  );
+}
+
+function nameOfflineInfo(name) {
+  if (POSITIVE_ONLINE_NAMES.has(name)) return { value: "false", mentionsConnection: true };
+  if (NEGATIVE_OFFLINE_NAMES.has(name)) return { value: "true", mentionsConnection: true };
+  return UNKNOWN_OFFLINE;
+}
+
+function createOfflineEvaluator(sourceCode, localPropValues) {
+  function lookupLocalParamProp(def) {
+    const fn = getEnclosingFunction(def.name);
+    const fnProps = fn ? localPropValues.get(fn) : null;
+    const param = fn?.params[0];
+    if (!fnProps || param?.type !== "ObjectPattern") return null;
+    const key = patternPropertyKeyForBinding(param, def.name.name);
+    return typeof key === "string" && fnProps.has(key) ? fnProps.get(key) : null;
+  }
+
+  function evalBinaryOffline(expr, seen) {
+    const isEq = expr.operator === "===" || expr.operator === "==";
+    const isNeq = expr.operator === "!==" || expr.operator === "!=";
+    if (!isEq && !isNeq) return UNKNOWN_OFFLINE;
+
+    const pairs = [
+      [unwrapExpression(expr.left), unwrapExpression(expr.right)],
+      [unwrapExpression(expr.right), unwrapExpression(expr.left)],
+    ];
+    for (const [other, lit] of pairs) {
+      if (lit?.type === "Literal" && typeof lit.value === "boolean") {
+        const inner = evalOfflineInfo(other, seen);
+        if (inner.value === "unknown") {
+          return { value: "unknown", mentionsConnection: inner.mentionsConnection };
+        }
+        const matches = (inner.value === "true") === lit.value;
+        return { value: isEq === matches ? "true" : "false", mentionsConnection: true };
+      }
+      if (
+        lit?.type === "Literal" &&
+        (lit.value === "online" || lit.value === "offline") &&
+        isConnectionStatusExpr(other, sourceCode)
+      ) {
+        const matchesOffline = lit.value === "offline";
+        return { value: isEq === matchesOffline ? "true" : "false", mentionsConnection: true };
+      }
+      if (isNullishNode(lit) && isHostClientExpr(other, sourceCode)) {
+        return { value: isEq ? "true" : "false", mentionsConnection: true };
+      }
+    }
+    return UNKNOWN_OFFLINE;
+  }
+
+  function evalMemberOffline(expr) {
+    const prop = staticMemberName(expr);
+    if (typeof prop !== "string") return UNKNOWN_OFFLINE;
+    if (prop === "isConnected" && matchesObjectPattern(expr.object, DOM_OBJECT_RE, true)) {
+      return UNKNOWN_OFFLINE;
+    }
+    if (
+      (prop === "isOnline" || prop === "online") &&
+      matchesObjectPattern(expr.object, DEVICE_OBJECT_RE)
+    ) {
+      return UNKNOWN_OFFLINE;
+    }
+    if (expr.object.type === "Identifier") {
+      const def = findDefinition(expr.object, sourceCode);
+      const fn = def?.type === "Parameter" ? getEnclosingFunction(def.name) : null;
+      const fnProps = fn && fn.params[0] === def.name ? localPropValues.get(fn) : null;
+      if (fnProps?.has(prop)) return { value: fnProps.get(prop), mentionsConnection: true };
+    }
+    if (prop === "client" && isHostSnapshotExpr(expr.object, sourceCode)) {
+      return { value: "false", mentionsConnection: true };
+    }
+    return nameOfflineInfo(prop);
+  }
+
+  function evalIdentifierOffline(expr, seen) {
+    const def = findDefinition(expr, sourceCode);
+    if (def?.type === "Parameter") {
+      const propagated = lookupLocalParamProp(def);
+      if (propagated) return { value: propagated, mentionsConnection: true };
+    }
+    if (def?.type === "Variable" && def.parent.kind === "const") {
+      if (def.node.id.type === "Identifier" && def.node.init) {
+        const initInfo = evalOfflineInfo(def.node.init, seen);
+        if (initInfo.mentionsConnection) return initInfo;
+      } else if (def.node.id.type === "ObjectPattern") {
+        const key = patternPropertyKeyForBinding(def.node.id, expr.name);
+        if (typeof key === "string") {
+          const keyInfo = nameOfflineInfo(key);
+          if (keyInfo.mentionsConnection) return keyInfo;
+        }
+      }
+    }
+    return nameOfflineInfo(expr.name);
+  }
+
+  function evalCallOffline(expr, seen) {
+    if (expr.callee.type === "Identifier" && expr.callee.name === "Boolean" && expr.arguments[0]) {
+      return evalOfflineInfo(expr.arguments[0], seen);
+    }
+    const memoBody = unwrapUseMemoBody(expr);
+    if (memoBody) return evalOfflineInfo(memoBody, seen);
+    if (isCallTo(expr, CONNECTION_HOOK_NAMES) || isCallTo(expr, HOST_CLIENT_HOOK_NAMES)) {
+      return { value: "false", mentionsConnection: true };
+    }
+    return UNKNOWN_OFFLINE;
+  }
+
+  function evalOfflineInfo(node, seen = new Set()) {
+    const expr = unwrapExpression(node);
+    if (!expr || seen.has(expr)) return UNKNOWN_OFFLINE;
+    seen.add(expr);
+
+    if (expr.type === "UnaryExpression" && expr.operator === "!") {
+      const inner = evalOfflineInfo(expr.argument, seen);
+      return { value: negateTri(inner.value), mentionsConnection: inner.mentionsConnection };
+    }
+    if (expr.type === "LogicalExpression") {
+      return evalLogicalOffline(
+        expr.operator,
+        evalOfflineInfo(expr.left, seen),
+        evalOfflineInfo(expr.right, seen),
+        expr.right,
+      );
+    }
+    if (expr.type === "ConditionalExpression") {
+      const test = evalOfflineInfo(expr.test, seen);
+      if (
+        (test.value === "false" && isEmptyRender(expr.alternate)) ||
+        (test.value === "true" && isEmptyRender(expr.consequent))
+      ) {
+        return { value: "false", mentionsConnection: true };
+      }
+      return { value: "unknown", mentionsConnection: test.mentionsConnection };
+    }
+    if (expr.type === "BinaryExpression") return evalBinaryOffline(expr, seen);
+    if (expr.type === "CallExpression") return evalCallOffline(expr, seen);
+    if (expr.type === "MemberExpression") return evalMemberOffline(expr);
+    if (expr.type === "Identifier") return evalIdentifierOffline(expr, seen);
+    return UNKNOWN_OFFLINE;
+  }
+
+  return (node) => evalOfflineInfo(node).value;
+}
+
+function visitDirectSubtree(node, visitor) {
+  if (!node || typeof node !== "object" || isFunctionNode(node)) return false;
+  if (visitor(node)) return true;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent" || !value) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (visitDirectSubtree(item, visitor)) return true;
+      }
+    } else if (typeof value === "object" && visitDirectSubtree(value, visitor)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function containsDirectJsx(node) {
+  return visitDirectSubtree(
+    node,
+    (current) => current.type === "JSXElement" || current.type === "JSXFragment",
+  );
+}
+
+function collectDirectReturns(node) {
+  const returns = [];
+  visitDirectSubtree(node, (current) => {
+    if (current.type === "ReturnStatement") returns.push(current);
+    return false;
+  });
+  return returns;
+}
+
+function isRenderFunction(fnNode) {
+  if (fnNode.body.type !== "BlockStatement") return containsDirectJsx(fnNode.body);
+  if (!containsDirectJsx(fnNode.body)) return false;
+  return collectDirectReturns(fnNode.body).some(
+    (ret) => ret.argument && !isEmptyRender(ret.argument),
+  );
+}
+
+function isAbsenceLiteral(node) {
+  return (
+    (node?.type === "Literal" &&
+      (node.value === null || node.value === false || node.value === 0)) ||
+    (node?.type === "Identifier" && node.name === "undefined")
+  );
+}
+
+function isAbsenceCondition(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "UnaryExpression" && expr.operator === "!") return true;
+  if (expr.type === "BinaryExpression") {
+    if (expr.operator !== "===" && expr.operator !== "==") return false;
+    return (
+      isAbsenceLiteral(unwrapExpression(expr.left)) ||
+      isAbsenceLiteral(unwrapExpression(expr.right))
+    );
+  }
+  if (expr.type === "LogicalExpression" && (expr.operator === "||" || expr.operator === "&&")) {
+    return isAbsenceCondition(expr.left) || isAbsenceCondition(expr.right);
+  }
+  return false;
+}
+
+function hasDataAbsenceEnclosingIf(node, fnNode, evalOffline) {
+  let child = node;
+  for (let current = node.parent; current && current !== fnNode; current = current.parent) {
+    if (
+      current.type === "IfStatement" &&
+      current.consequent === child &&
+      evalOffline(current.test) === "unknown" &&
+      isAbsenceCondition(current.test)
+    ) {
+      return true;
+    }
+    child = current;
+  }
+  return false;
+}
+
+function identifierOrMemberName(node) {
+  if (node?.type === "Identifier") return node.name;
+  if (node?.type === "MemberExpression") return staticMemberName(node);
+  return null;
+}
+
+function binaryHasFaultLiteral(expr) {
+  const left = unwrapExpression(expr.left);
+  const right = unwrapExpression(expr.right);
+  return (
+    (left?.type === "Literal" &&
+      typeof left.value === "string" &&
+      FAULT_NAME_RE.test(left.value)) ||
+    (right?.type === "Literal" &&
+      typeof right.value === "string" &&
+      FAULT_NAME_RE.test(right.value))
+  );
+}
+
+function isFaultOrUnsupportedPredicate(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return false;
+  if (expr.type === "UnaryExpression" && expr.operator === "!") {
+    const name = identifierOrMemberName(unwrapExpression(expr.argument));
+    return typeof name === "string" && SUPPORT_NAME_RE.test(name);
+  }
+  const directName = identifierOrMemberName(expr);
+  if (typeof directName === "string") return FAULT_NAME_RE.test(directName);
+  if (expr.type === "BinaryExpression") {
+    return (
+      binaryHasFaultLiteral(expr) ||
+      isFaultOrUnsupportedPredicate(expr.left) ||
+      isFaultOrUnsupportedPredicate(expr.right)
+    );
+  }
+  if (expr.type === "LogicalExpression") {
+    return isFaultOrUnsupportedPredicate(expr.left) || isFaultOrUnsupportedPredicate(expr.right);
+  }
+  return false;
+}
+
+function isOnlineFaultGuard(testNode, evalOffline) {
+  const expr = unwrapExpression(testNode);
+  if (expr?.type !== "LogicalExpression" || expr.operator !== "&&") return false;
+  const leftVal = evalOffline(expr.left);
+  const rightVal = evalOffline(expr.right);
+  return (
+    (leftVal === "false" && rightVal === "unknown" && isFaultOrUnsupportedPredicate(expr.right)) ||
+    (rightVal === "false" && leftVal === "unknown" && isFaultOrUnsupportedPredicate(expr.left))
+  );
+}
+
+function statementAlwaysReturns(node) {
+  if (!node) return false;
+  if (node.type === "ReturnStatement") return true;
+  if (node.type === "BlockStatement") return node.body.some(statementAlwaysReturns);
+  if (node.type === "IfStatement") {
+    return statementAlwaysReturns(node.consequent) && statementAlwaysReturns(node.alternate);
+  }
+  return false;
+}
+
+function jsxElementName(node) {
+  const expr = unwrapExpression(node);
+  if (expr?.type !== "JSXElement") return null;
+  const name = expr.openingElement?.name;
+  return name?.type === "JSXIdentifier" ? name.name : null;
+}
+
+function isStatusIndicatorJsx(node) {
+  const name = jsxElementName(node);
+  return name !== null && STATUS_INDICATOR_COMPONENTS.has(name);
+}
+
+function isAlertOnlyJsx(node) {
+  const name = jsxElementName(node);
+  return name !== null && ALERT_COMPONENT_RE.test(name);
+}
+
+function isContentReturn(ret) {
+  return ret.argument && !isEmptyRender(ret.argument) && !isAlertOnlyJsx(ret.argument);
+}
+
+function hasNonEmptyNonAlertFallthrough(ifNode) {
+  if (ifNode.alternate && collectDirectReturns(ifNode.alternate).some(isContentReturn)) {
+    return true;
+  }
+  if (ifNode.parent?.type !== "BlockStatement") return false;
+  const siblings = ifNode.parent.body;
+  for (let i = siblings.indexOf(ifNode) + 1; i < siblings.length; i += 1) {
+    if (collectDirectReturns(siblings[i]).some(isContentReturn)) return true;
+  }
+  return false;
+}
+
+function identifierReferencesRemountKey(node, sourceCode, seen) {
+  if (REMOUNT_KEY_NAMES.has(node.name)) return true;
+  if (isPropertyName(node)) return false;
+  const def = findDefinition(node, sourceCode);
+  if (def?.type !== "Variable" || def.parent.kind !== "const") return false;
+  if (def.node.id.type === "Identifier" && def.node.init) {
+    return referencesRemountKey(def.node.init, sourceCode, seen);
+  }
+  if (def.node.id.type === "ObjectPattern") {
+    const key = patternPropertyKeyForBinding(def.node.id, node.name);
+    return typeof key === "string" && REMOUNT_KEY_NAMES.has(key);
+  }
+  return false;
+}
+
+function referencesRemountKey(node, sourceCode, seen = new Set()) {
+  if (!node || typeof node !== "object" || seen.has(node) || isFunctionNode(node)) return false;
+  seen.add(node);
+  if (node.type === "Identifier") {
+    return identifierReferencesRemountKey(node, sourceCode, seen);
+  }
+  return visitDirectSubtree(node, (child) =>
+    child === node
+      ? false
+      : child.type === "Identifier" && identifierReferencesRemountKey(child, sourceCode, seen),
+  );
+}
+
+function collectLocalFunctions(programNode) {
+  const localFns = new Map();
+  for (const stmt of programNode.body) {
+    if (stmt.type === "FunctionDeclaration" && stmt.id) {
+      localFns.set(stmt.id.name, stmt);
+    } else if (stmt.type === "VariableDeclaration") {
+      for (const decl of stmt.declarations) {
+        if (
+          decl.id.type === "Identifier" &&
+          decl.init &&
+          (decl.init.type === "ArrowFunctionExpression" || decl.init.type === "FunctionExpression")
+        ) {
+          localFns.set(decl.id.name, decl.init);
+        }
+      }
+    }
+  }
+  return localFns;
+}
+
+function extractJsxPropEntries(openingElement) {
+  const entries = [];
+  for (const attr of openingElement.attributes) {
+    if (
+      attr.type === "JSXAttribute" &&
+      attr.name?.type === "JSXIdentifier" &&
+      attr.value?.type === "JSXExpressionContainer"
+    ) {
+      entries.push([attr.name.name, attr.value.expression]);
+    }
+  }
+  return entries;
+}
+
+function extractObjectPropEntries(objectExpr) {
+  const entries = [];
+  for (const prop of objectExpr.properties) {
+    if (prop.type === "Property" && !prop.computed) {
+      entries.push([propertyName(prop.key), prop.value]);
+    }
+  }
+  return entries;
+}
+
+function resolvesToLocalFunction(identNode, fnNode, sourceCode) {
+  const def = findDefinition(identNode, sourceCode);
+  return Boolean(def) && (def.node === fnNode || def.node === fnNode.parent);
+}
+
+function resolveLocalCallSite(node, localFns, sourceCode) {
+  if (node.type === "JSXOpeningElement" && node.name?.type === "JSXIdentifier") {
+    const fnNode = localFns.get(node.name.name);
+    return fnNode && resolvesToLocalFunction(node.name, fnNode, sourceCode)
+      ? { fnNode, entries: extractJsxPropEntries(node) }
+      : null;
+  }
+  if (
+    node.type === "CallExpression" &&
+    node.callee.type === "Identifier" &&
+    node.arguments[0]?.type === "ObjectExpression"
+  ) {
+    const fnNode = localFns.get(node.callee.name);
+    return fnNode && resolvesToLocalFunction(node.callee, fnNode, sourceCode)
+      ? { fnNode, entries: extractObjectPropEntries(node.arguments[0]) }
+      : null;
+  }
+  return null;
+}
+
+function recordCallSiteProps(node, localFns, sourceCode, callProps, callCounts) {
+  const site = resolveLocalCallSite(node, localFns, sourceCode);
+  if (!site) return;
+  const { fnNode, entries } = site;
+  callCounts.set(fnNode, (callCounts.get(fnNode) ?? 0) + 1);
+  let propMap = callProps.get(fnNode);
+  if (!propMap) {
+    propMap = new Map();
+    callProps.set(fnNode, propMap);
+  }
+  for (const [name, expr] of entries) {
+    let list = propMap.get(name);
+    if (!list) {
+      list = [];
+      propMap.set(name, list);
+    }
+    list.push(expr);
+  }
+}
+
+function walkAst(node, onNode) {
+  if (!node || typeof node !== "object") return;
+  onNode(node);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent" || !value) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) walkAst(item, onNode);
+    } else if (typeof value === "object") {
+      walkAst(value, onNode);
+    }
+  }
+}
+
+function consensusOfflineValue(exprs, evalOffline) {
+  let consensus = null;
+  for (const expr of exprs) {
+    const val = evalOffline(expr);
+    if (val === "unknown") return null;
+    if (consensus === null) consensus = val;
+    else if (consensus !== val) return null;
+  }
+  return consensus;
+}
+
+// Propagate connection-state prop values across same-file non-exported helper components.
+function collectLocalPropValues(programNode, sourceCode) {
+  const localFns = collectLocalFunctions(programNode);
+  const callProps = new Map();
+  const callCounts = new Map();
+  walkAst(programNode, (node) =>
+    recordCallSiteProps(node, localFns, sourceCode, callProps, callCounts),
+  );
+
+  const localPropValues = new Map();
+  const evalOffline = createOfflineEvaluator(sourceCode, localPropValues);
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    let changed = false;
+    for (const [fnNode, propMap] of callProps) {
+      const totalCalls = callCounts.get(fnNode) ?? 0;
+      for (const [propName, exprs] of propMap) {
+        if (exprs.length !== totalCalls) continue;
+        const consensus = consensusOfflineValue(exprs, evalOffline);
+        if (!consensus) continue;
+        let fnMap = localPropValues.get(fnNode);
+        if (!fnMap) {
+          fnMap = new Map();
+          localPropValues.set(fnNode, fnMap);
+        }
+        if (fnMap.get(propName) !== consensus) {
+          fnMap.set(propName, consensus);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  return localPropValues;
+}
+
+const noConnectionGatedRender = {
+  create(context) {
+    const sourceCode = context.sourceCode;
+    let evalOffline = () => "unknown";
+
+    return {
+      Program(node) {
+        evalOffline = createOfflineEvaluator(sourceCode, collectLocalPropValues(node, sourceCode));
+      },
+
+      IfStatement(node) {
+        const fn = getEnclosingFunction(node);
+        if (!fn || !isRenderFunction(fn)) return;
+        if (hasDataAbsenceEnclosingIf(node, fn, evalOffline)) return;
+        if (!statementAlwaysReturns(node.consequent)) return;
+
+        const offlineVal = evalOffline(node.test);
+        if (offlineVal === "unknown") return;
+
+        const consequentReturns = collectDirectReturns(node.consequent);
+        const consequentIsEmpty =
+          consequentReturns.length > 0 &&
+          consequentReturns.every((ret) => !ret.argument || isEmptyRender(ret.argument));
+
+        if (offlineVal === "true") {
+          if (consequentIsEmpty || hasNonEmptyNonAlertFallthrough(node)) {
+            context.report({ node, message: NO_CONNECTION_GATED_RENDER_MESSAGE });
+          }
+          return;
+        }
+
+        if (!consequentIsEmpty && !isOnlineFaultGuard(node.test, evalOffline)) {
+          context.report({ node, message: NO_CONNECTION_GATED_RENDER_MESSAGE });
+        }
+      },
+
+      ConditionalExpression(node) {
+        const fn = getEnclosingFunction(node);
+        if (fn && hasDataAbsenceEnclosingIf(node, fn, evalOffline)) return;
+        if (!containsDirectJsx(node.consequent) && !containsDirectJsx(node.alternate)) return;
+
+        const offlineVal = evalOffline(node.test);
+        if (offlineVal === "unknown") return;
+
+        const onlineBranch = offlineVal === "false" ? node.consequent : node.alternate;
+        if (isEmptyRender(onlineBranch) || isStatusIndicatorJsx(onlineBranch)) return;
+        if (offlineVal === "false" && isOnlineFaultGuard(node.test, evalOffline)) return;
+
+        context.report({ node, message: NO_CONNECTION_GATED_RENDER_MESSAGE });
+      },
+
+      LogicalExpression(node) {
+        if (node.operator !== "&&") return;
+        const fn = getEnclosingFunction(node);
+        if (fn && hasDataAbsenceEnclosingIf(node, fn, evalOffline)) return;
+        if (
+          !containsDirectJsx(node.right) ||
+          isEmptyRender(node.right) ||
+          isStatusIndicatorJsx(node.right)
+        ) {
+          return;
+        }
+
+        const offlineVal = evalOffline(node.left);
+        if (offlineVal !== "false" || isOnlineFaultGuard(node.left, evalOffline)) return;
+
+        context.report({ node, message: NO_CONNECTION_GATED_RENDER_MESSAGE });
+      },
+
+      JSXAttribute(node) {
+        if (node.name?.type !== "JSXIdentifier" || node.name.name !== "key") return;
+        if (node.value?.type !== "JSXExpressionContainer") return;
+        if (referencesRemountKey(node.value.expression, sourceCode)) {
+          context.report({ node, message: NO_CONNECTION_KEY_REMOUNT_MESSAGE });
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
+    "no-connection-gated-render": noConnectionGatedRender,
     "no-connection-in-query-key": noConnectionInQueryKey,
     "no-raw-pid-liveness-assert": noRawPidLivenessAssert,
     "no-raw-pressable": noRawPressable,

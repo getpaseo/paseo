@@ -7,17 +7,14 @@ import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { FOOTER_HEIGHT } from "@/constants/layout";
-import type { TransportState } from "@/dictation";
 import { awaitsDictationDecision, type DictationStatus } from "@/hooks/use-dictation";
 import type { Theme } from "@/styles/theme";
-import { resolveDictationMessage } from "./dictation-message";
 import { VolumeMeter } from "./volume-meter";
 
 interface DictationOverlayProps {
   volume: number;
   duration: number;
   status: DictationStatus;
-  transportState: TransportState;
   onCancel: () => void;
   onAccept: () => void;
   onAcceptAndSend: () => void;
@@ -31,12 +28,14 @@ function formatDuration(seconds: number): string {
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
 }
 
-/** Fills the composer while a recording is captured, transcribed or waiting on a decision. */
+/**
+ * Fills the composer while a recording is captured, transcribed or waiting on a decision. It holds
+ * controls only, at one size. `useDictationWithToasts` says what went wrong.
+ */
 export function DictationOverlay({
   volume,
   duration,
   status,
-  transportState,
   onCancel,
   onAccept,
   onAcceptAndSend,
@@ -45,16 +44,13 @@ export function DictationOverlay({
 }: DictationOverlayProps) {
   const { t } = useTranslation();
   const awaitsDecision = awaitsDictationDecision(status);
-  const hasAudio = !(status.kind === "empty" && status.reason === "no-audio");
-  const isCapturing = status.kind === "recording";
-  const message = resolveDictationMessage(t, { status, transportState });
 
   if (status.kind === "idle") {
     return null;
   }
 
   return (
-    <View style={styles.container}>
+    <View testID="dictation-bar" style={styles.container}>
       <Pressable
         onPress={awaitsDecision ? onDiscard : onCancel}
         accessibilityRole="button"
@@ -67,42 +63,25 @@ export function DictationOverlay({
       </Pressable>
 
       <View style={styles.center}>
-        {hasAudio ? (
-          <View style={styles.meterRow}>
-            <View style={[styles.meterSlot, !isCapturing && styles.closedMeterSlot]}>
-              <ThemedVolumeMeter
-                uniProps={onAccentColorMapping}
-                volume={volume}
-                isMuted={!isCapturing}
-                orientation="horizontal"
-                variant={message ? "compact" : "default"}
-              />
-            </View>
-            <Text style={styles.timer}>{formatDuration(duration)}</Text>
-          </View>
-        ) : null}
-        {message ? (
-          <Text
-            testID="dictation-message"
-            numberOfLines={isCapturing ? 2 : 3}
-            accessibilityLiveRegion="polite"
-            style={styles.message}
-          >
-            {message}
-          </Text>
-        ) : null}
-      </View>
-
-      {hasAudio ? (
-        <View style={styles.actions}>
-          <DictationActions
-            status={status}
-            onAccept={onAccept}
-            onAcceptAndSend={onAcceptAndSend}
-            onRetry={onRetry}
+        <View style={styles.meterSlot}>
+          <ThemedVolumeMeter
+            uniProps={onAccentColorMapping}
+            volume={volume}
+            isMuted={status.kind !== "recording"}
+            orientation="horizontal"
           />
         </View>
-      ) : null}
+        <Text style={styles.timer}>{formatDuration(duration)}</Text>
+      </View>
+
+      <View style={styles.actions}>
+        <DictationActions
+          status={status}
+          onAccept={onAccept}
+          onAcceptAndSend={onAcceptAndSend}
+          onRetry={onRetry}
+        />
+      </View>
     </View>
   );
 }
@@ -175,7 +154,7 @@ const accentIconMapping = (theme: Theme) => ({
 });
 
 const BUTTON_SIZE = 44;
-/** The meter's widest variant. Holding it keeps the timer still when the meter shrinks. */
+/** The dots grow with volume. A fixed slot keeps the timer still. */
 const METER_WIDTH = 40;
 
 const styles = StyleSheet.create((theme) => ({
@@ -190,33 +169,19 @@ const styles = StyleSheet.create((theme) => ({
   },
   center: {
     flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  meterRow: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: theme.spacing[4],
   },
   meterSlot: {
     width: METER_WIDTH,
     alignItems: "center",
   },
-  // Resting dots need only the timer's height. That leaves the bar room for a third message line.
-  closedMeterSlot: {
-    height: theme.fontSize.lg,
-    justifyContent: "center",
-  },
   timer: {
     fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.semibold,
     fontVariant: ["tabular-nums"],
-    color: theme.colors.accentForeground,
-  },
-  message: {
-    fontSize: theme.fontSize.sm,
-    textAlign: "center",
-    paddingHorizontal: theme.spacing[2],
     color: theme.colors.accentForeground,
   },
   // Room for both buttons in every state, so the timer stays centered on the same point.

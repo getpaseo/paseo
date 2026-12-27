@@ -31,6 +31,123 @@ import { useModelPickerShortcut } from "./control-items";
 import { AgentSettingsDrawer } from "./agent-settings-drawer";
 import type { AgentSheetControls } from "./sheet-home";
 
+export interface CompactModelSheetRenderState {
+  visible: boolean;
+  isMounted: boolean;
+  onClose: () => void;
+  onDismiss: () => void;
+  toggleActionId: string | undefined;
+}
+
+export interface CompactModelSheetShellProps {
+  /** The agent or draft being configured. The sheet and its pages belong to it. */
+  targetKey: string;
+  selectedProvider: string;
+  triggerLabel: string;
+  selectedModelLabel: string;
+  thinkingLabel: string | null;
+  effortKeys: ReturnType<typeof useShortcutKeys>;
+  onOpen?: () => void;
+  onClose?: () => void;
+  disabled?: boolean;
+  serverId?: string | null;
+  glyphs: ToolbarGlyphs;
+  /** False when the toolbar is too narrow for labels: the trigger shows the provider glyph only. */
+  showLabels: boolean;
+  renderSheet: (state: CompactModelSheetRenderState) => ReactNode;
+}
+
+export function selectAvailableModelProviders(
+  providers: ProviderSelectorProvider[],
+  selectedProvider: string,
+  canSwitchProvider: boolean,
+): ProviderSelectorProvider[] {
+  if (canSwitchProvider) return providers;
+  const fixedProvider =
+    providers.find((entry) => entry.id === selectedProvider) ?? providers[0] ?? null;
+  return fixedProvider ? [fixedProvider] : [];
+}
+
+/**
+ * Shared compact model trigger and keyed sheet lifecycle owner. Keeps visibility, dismissal
+ * teardown, keyboard dismissal, and toggle shortcuts in one place while letting callers mount
+ * expensive sheet contents lazily.
+ */
+export function CompactModelSheetShell({
+  targetKey,
+  selectedProvider,
+  triggerLabel,
+  selectedModelLabel,
+  thinkingLabel,
+  effortKeys,
+  onOpen,
+  onClose,
+  disabled = false,
+  serverId = null,
+  glyphs,
+  showLabels,
+  renderSheet,
+}: CompactModelSheetShellProps) {
+  const { t } = useTranslation();
+  const toggleActionId = useModelPickerShortcut(disabled).action?.id;
+  const [isOpen, setIsOpen] = useKeyedState(targetKey, false);
+  const [isSheetMounted, setIsSheetMounted] = useKeyedState(targetKey, false);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const ModelIcon = useProviderIcon(selectedProvider, serverId);
+  const hasSelectedProvider = selectedProvider.trim().length > 0;
+
+  const open = useCallback(() => {
+    Keyboard.dismiss();
+    setIsSheetMounted(true);
+    setIsOpen(true);
+    onOpen?.();
+  }, [onOpen, setIsOpen, setIsSheetMounted]);
+
+  const close = useCallback(() => {
+    setIsOpen(false);
+    onClose?.();
+  }, [onClose, setIsOpen]);
+
+  const handleDismiss = useCallback(() => {
+    setIsSheetMounted((current) => (isOpenRef.current ? current : false));
+  }, [setIsSheetMounted]);
+
+  const toggle = useCallback(() => {
+    if (isOpen) {
+      close();
+      return;
+    }
+    open();
+  }, [close, isOpen, open]);
+
+  return (
+    <>
+      <ModelSheetTrigger
+        ModelIcon={hasSelectedProvider ? ModelIcon : null}
+        modelLabel={shortModelLabel(triggerLabel)}
+        thinkingLabel={thinkingLabel}
+        glyphs={glyphs}
+        iconOnly={!showLabels && hasSelectedProvider}
+        isOpen={isOpen}
+        disabled={disabled}
+        onPress={toggle}
+        accessibilityLabel={t("modelSelector.selectedModel", {
+          model: selectedModelLabel,
+        })}
+        effortKeys={effortKeys}
+      />
+      {renderSheet({
+        visible: isOpen,
+        isMounted: isSheetMounted || isOpen,
+        onClose: close,
+        onDismiss: handleDismiss,
+        toggleActionId,
+      })}
+    </>
+  );
+}
+
 interface CompactModelSheetProps {
   /** The agent or draft being configured. The sheet and its pages belong to it. */
   targetKey: string;
@@ -90,85 +207,91 @@ export function CompactModelSheet({
   controls,
   pluginItems,
 }: CompactModelSheetProps) {
-  const { t } = useTranslation();
-  const toggleActionId = useModelPickerShortcut(disabled).action?.id;
-  const [isOpen, setIsOpen] = useKeyedState(targetKey, false);
-  const availableProviders = useMemo(() => {
-    if (canSwitchProvider) return providers;
-    const fixedProvider =
-      providers.find((entry) => entry.id === selectedProvider) ?? providers[0] ?? null;
-    return fixedProvider ? [fixedProvider] : [];
-  }, [canSwitchProvider, providers, selectedProvider]);
+  const availableProviders = useMemo(
+    () => selectAvailableModelProviders(providers, selectedProvider, canSwitchProvider),
+    [canSwitchProvider, providers, selectedProvider],
+  );
   const labels = useSelectedModelLabels({
     providers: availableProviders,
     selectedProvider,
     selectedModel,
     isLoading,
   });
-  const ModelIcon = useProviderIcon(selectedProvider, serverId);
-  const hasSelectedProvider = selectedProvider.trim().length > 0;
 
-  const open = useCallback(() => {
-    Keyboard.dismiss();
-    setIsOpen(true);
-    onOpen?.();
-  }, [onOpen, setIsOpen]);
-
-  const close = useCallback(() => {
-    setIsOpen(false);
-    onClose?.();
-  }, [onClose, setIsOpen]);
-
-  const toggle = useCallback(() => {
-    if (isOpen) {
-      close();
-      return;
-    }
-    open();
-  }, [close, isOpen, open]);
+  const renderSheet = useCallback(
+    ({
+      visible,
+      isMounted,
+      onClose: handleClose,
+      onDismiss,
+      toggleActionId,
+    }: CompactModelSheetRenderState) =>
+      isMounted ? (
+        <AgentSettingsDrawer
+          key={targetKey}
+          visible={visible}
+          onClose={handleClose}
+          onDismiss={onDismiss}
+          toggleActionId={toggleActionId}
+          contextBridge={contextBridge}
+          providers={availableProviders}
+          selectedProvider={selectedProvider}
+          selectedModel={selectedModel}
+          selectedModelLabel={labels.selectedModelLabel}
+          canSwitchProvider={canSwitchProvider}
+          serverId={serverId}
+          disabled={disabled}
+          controls={controls}
+          pluginItems={pluginItems}
+          profiles={profiles}
+          onSelect={onSelect}
+          onApplyProfile={onApplyProfile}
+          onEditProfiles={onEditProfiles}
+          onCreateProfile={onCreateProfile}
+          onEditProfile={onEditProfile}
+          onRetryProvider={onRetryProvider}
+          isRetryingProvider={isRetryingProvider}
+        />
+      ) : null,
+    [
+      availableProviders,
+      canSwitchProvider,
+      contextBridge,
+      controls,
+      disabled,
+      isRetryingProvider,
+      labels.selectedModelLabel,
+      onApplyProfile,
+      onCreateProfile,
+      onEditProfile,
+      onEditProfiles,
+      onRetryProvider,
+      onSelect,
+      pluginItems,
+      profiles,
+      selectedModel,
+      selectedProvider,
+      serverId,
+      targetKey,
+    ],
+  );
 
   return (
-    <>
-      <ModelSheetTrigger
-        ModelIcon={hasSelectedProvider ? ModelIcon : null}
-        modelLabel={shortModelLabel(labels.triggerLabel)}
-        thinkingLabel={thinkingLabel}
-        glyphs={glyphs}
-        iconOnly={!showLabels && hasSelectedProvider}
-        isOpen={isOpen}
-        disabled={disabled}
-        onPress={toggle}
-        accessibilityLabel={t("modelSelector.selectedModel", {
-          model: labels.selectedModelLabel,
-        })}
-        effortKeys={effortKeys}
-      />
-
-      <AgentSettingsDrawer
-        key={targetKey}
-        visible={isOpen}
-        onClose={close}
-        toggleActionId={toggleActionId}
-        contextBridge={contextBridge}
-        providers={availableProviders}
-        selectedProvider={selectedProvider}
-        selectedModel={selectedModel}
-        selectedModelLabel={labels.selectedModelLabel}
-        canSwitchProvider={canSwitchProvider}
-        serverId={serverId}
-        disabled={disabled}
-        controls={controls}
-        pluginItems={pluginItems}
-        profiles={profiles}
-        onSelect={onSelect}
-        onApplyProfile={onApplyProfile}
-        onEditProfiles={onEditProfiles}
-        onCreateProfile={onCreateProfile}
-        onEditProfile={onEditProfile}
-        onRetryProvider={onRetryProvider}
-        isRetryingProvider={isRetryingProvider}
-      />
-    </>
+    <CompactModelSheetShell
+      targetKey={targetKey}
+      selectedProvider={selectedProvider}
+      triggerLabel={labels.triggerLabel}
+      selectedModelLabel={labels.selectedModelLabel}
+      thinkingLabel={thinkingLabel}
+      effortKeys={effortKeys}
+      onOpen={onOpen}
+      onClose={onClose}
+      disabled={disabled}
+      serverId={serverId}
+      glyphs={glyphs}
+      showLabels={showLabels}
+      renderSheet={renderSheet}
+    />
   );
 }
 
@@ -176,7 +299,7 @@ export function CompactModelSheet({
  * The folded model control in the toolbar: the provider glyph, then the model and thinking
  * labels for as long as they fit.
  */
-interface ModelSheetTriggerProps {
+export interface ModelSheetTriggerProps {
   /** The selected provider's glyph, or null before a provider is selected. */
   ModelIcon: ReturnType<typeof useProviderIcon> | null;
   modelLabel: string;
@@ -256,7 +379,7 @@ function resolveModelTriggerWidthSeeds(input: {
   return { frameKey, initialFrameWidth, measurerKey, initialFullWidth };
 }
 
-function ModelSheetTrigger({
+export function ModelSheetTrigger({
   ModelIcon,
   modelLabel,
   thinkingLabel,

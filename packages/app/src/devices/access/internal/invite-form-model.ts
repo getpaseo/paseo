@@ -13,17 +13,16 @@ import {
   type InviteProgress,
 } from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
-import { findOpenRoutes, type SignInRules } from "@getpaseo/protocol/sign-in-status";
 import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import { toErrorMessage } from "@/utils/error-messages";
 
 /**
- * The `+ Pair or invite` form: who the invite is for, how they reach this host, the link that
- * comes back and what became of it. Plain data and commands with no React, so the whole flow is
- * testable with a fake `createInvitation`. See docs/forms.md.
+ * The invite sheet's model: either "Connect another device" (for your own account or another
+ * person's account, opening straight on creating & sharing a QR code) or "Invite someone" (name
+ * and honest role selector, then QR code). Plain data and commands with no React, so the whole
+ * flow is testable with a fake `createInvitation`. See docs/forms.md.
  */
 
-export type InviteAudience = "self" | "other";
 export type InviteRole = AccessPermissionPreset;
 export type InviteConnection = "relay" | "direct" | "tailscale";
 export type InviteNameError = "required" | "tooLong";
@@ -35,14 +34,54 @@ export const INVITE_EXPIRES_IN_MS = 10 * 60_000;
 export const MAX_NAME_LENGTH = 128;
 const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tailscale"];
 
+export type InviteRoleCapabilityKind = "allow" | "deny" | "host";
+
+export interface InviteRoleCapabilityItem {
+  readonly kind: InviteRoleCapabilityKind;
+  readonly key: string;
+}
+
+export interface InviteRoleCapabilitySpec {
+  readonly summaryKey: string;
+  readonly headingKey: string;
+  readonly items: readonly InviteRoleCapabilityItem[];
+}
+
+/**
+ * Honest summary of what the app allows and refuses for each role, plus the Collaborator host-user
+ * statement. Every allow/deny line matches `operation-permissions.ts`.
+ */
+export const INVITE_ROLE_CAPABILITIES: Record<InviteRole, InviteRoleCapabilitySpec> = {
+  collaborator: {
+    summaryKey: "devices.invite.roleSummaryCollaborator",
+    headingKey: "devices.invite.roleHeadingCollaborator",
+    items: [
+      { kind: "allow", key: "devices.invite.capabilityRunAgents" },
+      { kind: "allow", key: "devices.invite.capabilitySeeChats" },
+      { kind: "deny", key: "devices.invite.capabilityHostSettingsCollaborator" },
+      { kind: "deny", key: "devices.invite.capabilityManagePeopleCollaborator" },
+      { kind: "host", key: "devices.invite.capabilityHostUserStatement" },
+    ],
+  },
+  owner: {
+    summaryKey: "devices.invite.roleSummaryOwner",
+    headingKey: "devices.invite.roleHeadingOwner",
+    items: [
+      { kind: "allow", key: "devices.invite.capabilityRunAgents" },
+      { kind: "allow", key: "devices.invite.capabilitySeeChats" },
+      { kind: "allow", key: "devices.invite.capabilityHostSettingsOwner" },
+      { kind: "allow", key: "devices.invite.capabilityManagePeopleOwner" },
+      { kind: "deny", key: "devices.invite.capabilityRemoveFirstOwner" },
+    ],
+  },
+};
+
 export interface InviteEndpoints {
   /**
-   * False while the host is away, or has come back and not yet answered again. The form still
+   * False while the host is away, or has come back and not yet answered again. The sheet still
    * shows its earlier answers and makes no invite from them.
    */
   current: boolean;
-  /** What a device without an invite needs. Null when the host would not say; no warning is shown then. */
-  signInRules: SignInRules | null;
   /** The relay pairing URL, when relay is on. */
   relayPairingUrl: string | null;
   /** Relay is off and the caller may turn it on. */
@@ -60,11 +99,16 @@ export interface InviteTargetAccount {
   role: InviteRole;
 }
 
+export type InviteFlow =
+  | { kind: "connect_device"; targetAccount: InviteTargetAccount | null }
+  | { kind: "invite_someone" };
+
 export interface InviteFormSeed {
-  /** The signed-in account, which `My device` adds a device to. Null until the host says. */
+  flow: InviteFlow;
+  /** The confirmed signed-in account on the current connection; null while unknown or stale. */
   currentAccountId: string | null;
-  /** Set when the form opens from `Add device` on a shared account. */
-  targetAccount: InviteTargetAccount | null;
+  /** Non-null when reading the signed-in account failed on the current connection. */
+  accountError?: string | null;
   /** Null until the host answers. */
   endpoints: InviteEndpoints | null;
 }
@@ -73,8 +117,13 @@ export interface InviteFormDeps {
   createInvitation(
     request: AccessInvitationRequest,
   ): Promise<{ token: string; invitation: AccessInvitationSummary }>;
+  /** Re-reads the signed-in account after an identity read failure. */
+  retryAccount?(): void;
   now?(): number;
 }
+
+/** Whether the footer offers `Create new invite`, and whether it can act right now. */
+export type InviteRetryState = "hidden" | "disabled" | "ready";
 
 /** Why no invite came back. A failure without a message of its own is worded by the view. */
 export type InviteSubmitError =
@@ -83,103 +132,25 @@ export type InviteSubmitError =
   | { kind: "noLink" };
 
 interface InviteFormFields {
-  /** Waiting for the host to say how it can be reached, or who is signed in. */
+  flow: InviteFlow;
+  /** Waiting for the host to say how it can be reached, or which account to target. */
   loading: boolean;
-  audience: InviteAudience;
   name: string;
   role: InviteRole;
-  /** The connection the invite goes over; null when none is chosen. */
+  /** The connection the QR code / link is currently showing; null when none exists. */
   connection: InviteConnection | null;
   /** Connections that exist on the host, in display order. */
   connections: InviteConnection[];
-  /** The connection shown to the user went away. None is chosen until they pick another. */
-  connectionLost: InviteConnection | null;
-  /** Relay is the chosen connection, but the host has it turned off. */
+  /** Relay is the selected connection, and the host has it turned off. */
   relayIsOff: boolean;
-  showAudience: boolean;
-  showNameAndRole: boolean;
-  /** Who the invite is for, or null for the signed-in account's own device. */
+  /** Who the invite is for, or null for the Owner's own device. */
   recipient: string | null;
   nameError: InviteNameError | null;
   submitError: InviteSubmitError | null;
-  /**
-   * A collaborator link is going over a route that also lets an uninvited device in as owner, so
-   * the role limits nothing until access control is on.
-   */
-  openRouteWarning: boolean;
+  /** Whether the Invite someone form can submit right now. */
   canSubmit: boolean;
-}
-
-/** The share step always has its link and the time left; the other steps have neither. */
-export type InviteFormState =
-  | (InviteFormFields & { step: "form" | "creating" })
-  | (InviteFormFields & {
-      step: "share";
-      link: string;
-      /** Whether the recipient opens the link or pastes it into Add host. */
-      linkKind: InviteLinkKind;
-      /** Time left, counted from the clock as of the last `refresh`. */
-      expiry: InviteExpiry;
-      /** Anything but `live` means the link can no longer be used. */
-      status: InviteStatus;
-    });
-
-export interface InviteFormModel {
-  getState(): InviteFormState;
-  subscribe(listener: () => void): () => void;
-  /** Null when the host stops saying; the form goes back to loading. */
-  applyCurrentAccount(accountId: string | null): void;
-  applyEndpoints(endpoints: InviteEndpoints | null): void;
-  /** The host's accounts directory, each time it arrives. It tells what became of the invite. */
-  applyDirectory(directory: AccessAccountsSnapshot): void;
-  setAudience(audience: InviteAudience): void;
-  setName(name: string): void;
-  setRole(role: InviteRole): void;
-  setConnection(connection: InviteConnection): void;
-  /** Creates the invite and moves to the share step. A failure stays on the form. */
-  submit(): Promise<void>;
-  /** Re-reads the clock. Listeners hear about it only when the time left or `status` changed. */
-  refresh(): void;
-  /** Leaves the share step for a fresh invite, to the same person unless they already joined. */
-  startOver(): void;
-}
-
-/** What the form said when it was submitted. The creating and share steps describe this. */
-interface Submitted {
-  audience: InviteAudience;
-  name: string;
-  role: InviteRole;
-  connection: InviteConnection;
-  recipient: string | null;
-}
-
-/** Where the form is. Each step carries what only it has. */
-type Phase =
-  | { step: "form" }
-  | { step: "creating"; submitted: Submitted }
-  | {
-      step: "share";
-      submitted: Submitted;
-      link: ShareableLink;
-      expiresAtMs: number;
-      invitation: AccessInvitationSummary;
-      progress: InviteProgress;
-    };
-
-interface Inputs {
-  audience: InviteAudience;
-  name: string;
-  role: InviteRole;
-  connectionChoice: InviteConnection | null;
-  /** The connection the form last showed as chosen, so its disappearance is not silent. */
-  shownConnection: InviteConnection | null;
-  currentAccountId: string | null;
-  endpoints: InviteEndpoints | null;
-  /** The last directory to arrive; it can list a new invite before the create request answers. */
-  directory: AccessAccountsSnapshot | null;
-  phase: Phase;
-  nameError: InviteNameError | null;
-  submitError: InviteSubmitError | null;
+  /** Whether the footer shows `Create new invite` and whether it can run right now. */
+  retry: InviteRetryState;
 }
 
 /**
@@ -187,6 +158,81 @@ interface Inputs {
  * host address that only Add host understands.
  */
 export type InviteLinkKind = "open" | "paste";
+
+/** The share step carries the link for the currently selected route (null when Relay tab is off). */
+export type InviteFormState =
+  | (InviteFormFields & { step: "form" | "creating" })
+  | (InviteFormFields & {
+      step: "share";
+      link: string | null;
+      /** Whether the recipient opens the link or pastes it into Add host. */
+      linkKind: InviteLinkKind;
+      /** Time left, counted from the clock as of the last `refresh`. */
+      expiry: InviteExpiry;
+      /** Anything but `live` means the link can no longer be used. */
+      status: InviteStatus;
+      /** Label of the newly added device once redeemed, when known. */
+      joinedDeviceLabel: string | null;
+    });
+
+export interface InviteFormModel {
+  getState(): InviteFormState;
+  subscribe(listener: () => void): () => void;
+  /** Updates the confirmed signed-in account (null while unknown or stale) and any read error. */
+  applyCurrentAccount(accountId: string | null, accountError?: string | null): void;
+  applyEndpoints(endpoints: InviteEndpoints | null): void;
+  /** The host's accounts directory, each time it arrives. Tells what became of the invite. */
+  applyDirectory(directory: AccessAccountsSnapshot): void;
+  setName(name: string): void;
+  setRole(role: InviteRole): void;
+  setConnection(connection: InviteConnection): void;
+  /** Creates the invite for Invite someone and moves to the share step. */
+  submit(): Promise<void>;
+  /** Re-reads the clock. Listeners hear about it only when the time left or `status` changed. */
+  refresh(): void;
+  /**
+   * Starts a fresh invite: in `connect_device`, immediately creates a new invite (or retries a
+   * failed one); in `invite_someone`, returns to the form step keeping the name unless joined.
+   */
+  startOver(): void;
+}
+
+/** What was submitted when the invite was created. */
+interface Submitted {
+  name: string;
+  role: InviteRole;
+  recipient: string | null;
+}
+
+/** Where the flow is. Each step carries what only it has. */
+type Phase =
+  | { step: "form" }
+  | { step: "creating"; submitted: Submitted }
+  | {
+      step: "share";
+      submitted: Submitted;
+      token: string;
+      expiresAtMs: number;
+      invitation: AccessInvitationSummary;
+      progress: InviteProgress;
+    };
+
+interface Inputs {
+  name: string;
+  role: InviteRole;
+  connectionChoice: InviteConnection | null;
+  /** Confirmed signed-in account on the current connection, or null while unknown/stale. */
+  currentAccountId: string | null;
+  accountError: string | null;
+  endpoints: InviteEndpoints | null;
+  /** The last directory to arrive; it can list a new invite before the create request answers. */
+  directory: AccessAccountsSnapshot | null;
+  phase: Phase;
+  /** True while `connect_device` should auto-create as soon as endpoints and account are ready. */
+  wantsAutoCreate: boolean;
+  nameError: InviteNameError | null;
+  submitError: InviteSubmitError | null;
+}
 
 interface ShareableLink {
   url: string;
@@ -234,30 +280,6 @@ function availableConnections(endpoints: InviteEndpoints | null): Connections {
   return { offered, ready };
 }
 
-/**
- * Whether a collaborator invite goes over a connection that also admits a device with no invite
- * as an owner, so its role limits nothing.
- */
-function letsUninvitedIn(
-  rules: SignInRules | null,
-  connection: InviteConnection | null,
-  isCollaboratorInvite: boolean,
-): boolean {
-  if (!isCollaboratorInvite || connection === null || rules === null) return false;
-  const open = findOpenRoutes(rules);
-  return connection === "relay" ? open.relay : open.direct;
-}
-
-/** The role the link's holder ends up with: the account's own, or the one picked for a new one. */
-function recipientRole(
-  targetAccount: InviteTargetAccount | null,
-  asksWho: boolean,
-  pickedRole: InviteRole,
-): InviteRole | null {
-  if (targetAccount) return targetAccount.role;
-  return asksWho ? pickedRole : null;
-}
-
 function validateName(name: string): InviteNameError | null {
   const trimmed = name.trim();
   if (trimmed.length === 0) return "required";
@@ -277,136 +299,180 @@ function sameExpiry(a: InviteExpiry, b: InviteExpiry): boolean {
 export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): InviteFormModel {
   const now = deps.now ?? Date.now;
   const listeners = new Set<() => void>();
-  const { targetAccount } = seed;
+  const { flow } = seed;
+  const targetAccount = flow.kind === "connect_device" ? flow.targetAccount : null;
+
   let inputs: Inputs = {
-    audience: "self",
     name: "",
     role: "collaborator",
     connectionChoice: null,
-    shownConnection: null,
     currentAccountId: seed.currentAccountId,
+    accountError: seed.accountError ?? null,
     endpoints: seed.endpoints,
     directory: null,
     phase: { step: "form" },
+    wantsAutoCreate: flow.kind === "connect_device",
     nameError: null,
     submitError: null,
   };
+  let requestInFlight = false;
 
-  /**
-   * The chosen connection if it is still offered. One that was shown and is gone leaves nothing
-   * chosen, so the invite never goes out over a connection the user did not pick. With nothing
-   * shown yet: a ready connection, else relay waiting to be turned on.
-   */
+  interface CreationReadiness {
+    available: Connections;
+    targetAccountId: string | null;
+    accountFailed: boolean;
+    loading: boolean;
+    readyToCreate: boolean;
+  }
+
+  /** One place decides whether the form has everything needed to issue an invite right now. */
+  function resolveCreationReadiness(current: Inputs): CreationReadiness {
+    const available = availableConnections(current.endpoints);
+    const targetAccountId =
+      flow.kind === "connect_device" ? (targetAccount?.id ?? current.currentAccountId) : null;
+    const needsAccount = flow.kind === "connect_device" && targetAccount === null;
+    const accountFailed = needsAccount && current.accountError !== null;
+    const loading =
+      !accountFailed && (current.endpoints === null || (needsAccount && targetAccountId === null));
+    const readyToCreate =
+      !loading &&
+      !accountFailed &&
+      current.endpoints?.current === true &&
+      available.ready.length > 0 &&
+      (!needsAccount || targetAccountId !== null);
+    return { available, targetAccountId, accountFailed, loading, readyToCreate };
+  }
+
   function resolveConnection(
     current: Inputs,
     { offered, ready }: Connections,
-  ): { connection: InviteConnection | null; lost: InviteConnection | null } {
+  ): InviteConnection | null {
     if (current.connectionChoice && offered.includes(current.connectionChoice)) {
-      return { connection: current.connectionChoice, lost: null };
+      return current.connectionChoice;
     }
-    const shown = current.shownConnection;
-    if (shown !== null && !offered.includes(shown) && offered.length > 0) {
-      return { connection: null, lost: shown };
-    }
-    return { connection: ready[0] ?? offered[0] ?? null, lost: null };
+    return ready[0] ?? offered[0] ?? null;
   }
 
-  function recipientOf(audience: InviteAudience, name: string): string | null {
+  function recipientOf(name: string): string | null {
     if (targetAccount) return targetAccount.label;
-    return audience === "other" ? name.trim() || null : null;
+    return flow.kind === "invite_someone" ? name.trim() || null : null;
   }
 
-  function deriveFields(current: Inputs): InviteFormFields {
-    const available = availableConnections(current.endpoints);
-    const { phase } = current;
-    const submitted = phase.step === "form" ? null : phase.submitted;
-    const resolved = submitted
-      ? { connection: submitted.connection, lost: null }
-      : resolveConnection(current, available);
-    const { connection } = resolved;
-    const audience = submitted ? submitted.audience : current.audience;
-    const name = submitted ? submitted.name : current.name;
-    const role = submitted ? submitted.role : current.role;
-    const asksWho = !targetAccount && audience === "other";
-    const needsCurrentAccount = !targetAccount && audience === "self";
-    const relayIsOff =
-      connection === "relay" &&
-      current.endpoints !== null &&
-      current.endpoints.relayPairingUrl === null;
-    const loading =
-      current.endpoints === null || (needsCurrentAccount && current.currentAccountId === null);
+  function deriveShareState(
+    baseFields: Omit<InviteFormFields, "retry">,
+    phase: Extract<Phase, { step: "share" }>,
+    current: Inputs,
+    readyToCreate: boolean,
+  ): Extract<InviteFormState, { step: "share" }> {
+    const timeLeftMs = phase.expiresAtMs - now();
+    const shareLinks = current.endpoints ? linksFor(phase.token, current.endpoints) : null;
+    const chosen =
+      baseFields.connection && shareLinks ? (shareLinks[baseFields.connection] ?? null) : null;
+    const linkKind: InviteLinkKind =
+      chosen?.kind ?? (baseFields.connection === "relay" ? "open" : "paste");
+    const joinedDeviceLabel =
+      phase.progress.ending === "joined" ? phase.progress.deviceLabel : null;
+    const status: InviteStatus = phase.progress.ending ?? (timeLeftMs <= 0 ? "expired" : "live");
+    let retry: InviteRetryState = "hidden";
+    if (status === "expired" || status === "inactive") {
+      retry = flow.kind === "invite_someone" || readyToCreate ? "ready" : "disabled";
+    }
     return {
-      loading,
-      audience,
-      name,
-      role,
-      connection,
-      connections: available.offered,
-      connectionLost: resolved.lost,
-      relayIsOff,
-      showAudience: !targetAccount,
-      showNameAndRole: asksWho,
-      recipient: submitted ? submitted.recipient : recipientOf(audience, name),
-      nameError: current.nameError,
-      submitError: current.submitError,
-      openRouteWarning: letsUninvitedIn(
-        current.endpoints?.signInRules ?? null,
-        connection,
-        recipientRole(targetAccount, asksWho, role) === "collaborator",
-      ),
-      canSubmit:
-        phase.step === "form" &&
-        !loading &&
-        current.endpoints?.current === true &&
-        connection !== null &&
-        !relayIsOff,
+      ...baseFields,
+      retry,
+      step: "share",
+      link: chosen?.url ?? null,
+      linkKind,
+      expiry: describeInviteExpiry(timeLeftMs),
+      status,
+      joinedDeviceLabel,
+    };
+  }
+
+  function derivePreShareState(
+    baseFields: Omit<InviteFormFields, "retry">,
+    phase: Exclude<Phase, { step: "share" }>,
+    current: Inputs,
+    readiness: CreationReadiness,
+  ): Extract<InviteFormState, { step: "form" | "creating" }> {
+    const waitingToAutoCreate =
+      flow.kind === "connect_device" &&
+      phase.step === "form" &&
+      current.wantsAutoCreate &&
+      baseFields.submitError === null &&
+      readiness.loading;
+    let retry: InviteRetryState = "hidden";
+    if (
+      flow.kind === "connect_device" &&
+      phase.step === "form" &&
+      baseFields.submitError !== null
+    ) {
+      retry = readiness.accountFailed || readiness.readyToCreate ? "ready" : "disabled";
+    }
+    return {
+      ...baseFields,
+      retry,
+      step: waitingToAutoCreate ? "creating" : phase.step,
     };
   }
 
   function derive(current: Inputs): InviteFormState {
-    const fields = deriveFields(current);
+    const readiness = resolveCreationReadiness(current);
+    const connection = resolveConnection(current, readiness.available);
     const { phase } = current;
-    if (phase.step !== "share") return { ...fields, step: phase.step };
-    const timeLeftMs = phase.expiresAtMs - now();
-    return {
-      ...fields,
-      step: "share",
-      link: phase.link.url,
-      linkKind: phase.link.kind,
-      expiry: describeInviteExpiry(timeLeftMs),
-      status: phase.progress.ending ?? (timeLeftMs <= 0 ? "expired" : "live"),
+    const submitted = phase.step === "form" ? null : phase.submitted;
+    const name = submitted ? submitted.name : current.name;
+    const role = submitted ? submitted.role : current.role;
+    const relayIsOff =
+      connection === "relay" &&
+      current.endpoints !== null &&
+      current.endpoints.relayPairingUrl === null;
+    const submitError: InviteSubmitError | null =
+      current.submitError ??
+      (readiness.accountFailed && current.accountError !== null
+        ? { kind: "failed", message: current.accountError }
+        : null);
+
+    const baseFields: Omit<InviteFormFields, "retry"> = {
+      flow,
+      loading: readiness.loading,
+      name,
+      role,
+      connection,
+      connections: readiness.available.offered,
+      relayIsOff,
+      recipient: submitted ? submitted.recipient : recipientOf(name),
+      nameError: current.nameError,
+      submitError,
+      canSubmit: flow.kind === "invite_someone" && phase.step === "form" && readiness.readyToCreate,
     };
+
+    if (phase.step === "share") {
+      return deriveShareState(baseFields, phase, current, readiness.readyToCreate);
+    }
+    return derivePreShareState(baseFields, phase, current, readiness);
   }
 
   let state = derive(inputs);
 
-  /** A connection counts as shown once the user can see and pick it, not while a spinner is up. */
-  function rememberShownConnection(): void {
-    if (state.connection !== null && state.step === "form" && !state.loading) {
-      inputs = { ...inputs, shownConnection: state.connection };
-    }
-  }
-  rememberShownConnection();
-
-  function publish(next: Partial<Inputs>): void {
-    inputs = { ...inputs, ...next };
+  function notify(): void {
     state = derive(inputs);
-    rememberShownConnection();
     for (const listener of listeners) listener();
   }
 
-  function buildRequest(submitted: Submitted): AccessInvitationRequest | null {
+  function publish(next: Partial<Inputs>): void {
+    inputs = { ...inputs, ...next };
+    notify();
+  }
+
+  function buildRequest(
+    submitted: Submitted,
+    targetAccountId: string | null,
+  ): AccessInvitationRequest | null {
     const expiresInMs = INVITE_EXPIRES_IN_MS;
-    if (targetAccount) {
-      return { targetKind: "existing_account", targetAccountId: targetAccount.id, expiresInMs };
-    }
-    if (submitted.audience === "self") {
-      if (inputs.currentAccountId === null) return null;
-      return {
-        targetKind: "existing_account",
-        targetAccountId: inputs.currentAccountId,
-        expiresInMs,
-      };
+    if (flow.kind === "connect_device") {
+      if (targetAccountId === null) return null;
+      return { targetKind: "existing_account", targetAccountId, expiresInMs };
     }
     return {
       targetKind: "new_account",
@@ -416,33 +482,32 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     };
   }
 
-  async function submit(): Promise<void> {
-    if (!state.canSubmit || state.connection === null) return;
-    const { connection } = state;
-    if (state.showNameAndRole) {
-      const nameError = validateName(inputs.name);
-      if (nameError) {
-        publish({ nameError });
-        return;
-      }
-    }
+  async function createInvite(): Promise<void> {
+    if (requestInFlight) return;
+    const { readyToCreate, targetAccountId } = resolveCreationReadiness(inputs);
+    if (!readyToCreate) return;
     const submitted: Submitted = {
-      audience: inputs.audience,
       name: inputs.name.trim(),
       role: inputs.role,
-      connection,
-      recipient: recipientOf(inputs.audience, inputs.name),
+      recipient: recipientOf(inputs.name),
     };
-    const request = buildRequest(submitted);
+    const request = buildRequest(submitted, targetAccountId);
     if (request === null) return;
-    publish({ phase: { step: "creating", submitted }, submitError: null, nameError: null });
+
+    requestInFlight = true;
+    publish({
+      phase: { step: "creating", submitted },
+      wantsAutoCreate: false,
+      submitError: null,
+      nameError: null,
+    });
     try {
       const created = await deps.createInvitation(request);
-      const link = inputs.endpoints
-        ? linksFor(created.token, inputs.endpoints)[connection]
-        : undefined;
-      if (link === undefined) {
-        // The address went away while the invite was made. The unused invite expires on its own.
+      const afterLinks = inputs.endpoints ? linksFor(created.token, inputs.endpoints) : null;
+      const anyLink = afterLinks
+        ? CONNECTION_ORDER.some((connection) => afterLinks[connection] !== undefined)
+        : false;
+      if (!anyLink) {
         publish({ phase: { step: "form" }, submitError: { kind: "noLink" } });
         return;
       }
@@ -462,7 +527,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         phase: {
           step: "share",
           submitted,
-          link,
+          token: created.token,
           expiresAtMs: now() + lifetimeMs,
           invitation,
           progress,
@@ -475,28 +540,58 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
           ? { kind: "connectionLost" }
           : { kind: "failed", message: toErrorMessage(error) },
       });
+    } finally {
+      requestInFlight = false;
     }
+  }
+
+  function maybeAutoCreate(): void {
+    if (
+      flow.kind !== "connect_device" ||
+      !inputs.wantsAutoCreate ||
+      requestInFlight ||
+      inputs.phase.step !== "form"
+    ) {
+      return;
+    }
+    if (!resolveCreationReadiness(inputs).readyToCreate) return;
+    void createInvite();
+  }
+
+  // Trigger immediately when seeded ready for `connect_device`.
+  maybeAutoCreate();
+
+  async function submit(): Promise<void> {
+    if (flow.kind !== "invite_someone" || !state.canSubmit) return;
+    const nameError = validateName(inputs.name);
+    if (nameError) {
+      publish({ nameError });
+      return;
+    }
+    await createInvite();
   }
 
   function applyDirectory(directory: AccessAccountsSnapshot): void {
     inputs = { ...inputs, directory };
     const { phase } = inputs;
-    if (phase.step !== "share") return;
-    const progress = followInvite(phase.progress, {
-      invitation: phase.invitation,
-      directory,
-      expired: now() >= phase.expiresAtMs,
-    });
-    const next: Phase = { ...phase, progress };
-    if (progress.ending === phase.progress.ending) {
-      // The screen reads the same; keep what the next directory is compared with.
-      inputs = { ...inputs, phase: next };
+    if (phase.step === "share") {
+      const progress = followInvite(phase.progress, {
+        invitation: phase.invitation,
+        directory,
+        expired: now() >= phase.expiresAtMs,
+      });
+      const next: Phase = { ...phase, progress };
+      if (progress.ending === phase.progress.ending) {
+        inputs = { ...inputs, phase: next };
+        return;
+      }
+      publish({ phase: next });
       return;
     }
-    publish({ phase: next });
+    maybeAutoCreate();
   }
 
-  /** Edits count only while the form is open; the creating and share steps describe what was sent. */
+  /** Edits count only while the Invite someone form is open. */
   function editForm(next: Partial<Inputs>): void {
     if (inputs.phase.step === "form") publish(next);
   }
@@ -509,19 +604,24 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         listeners.delete(listener);
       };
     },
-    applyCurrentAccount(currentAccountId) {
-      if (inputs.currentAccountId !== currentAccountId) publish({ currentAccountId });
+    applyCurrentAccount(currentAccountId, accountError = null) {
+      if (inputs.currentAccountId === currentAccountId && inputs.accountError === accountError) {
+        return;
+      }
+      publish({ currentAccountId, accountError });
+      maybeAutoCreate();
     },
     applyEndpoints(endpoints) {
-      if (!sameEndpoints(inputs.endpoints, endpoints)) publish({ endpoints });
+      if (sameEndpoints(inputs.endpoints, endpoints)) return;
+      publish({ endpoints });
+      maybeAutoCreate();
     },
     applyDirectory,
-    setAudience: (audience) => editForm({ audience, nameError: null, submitError: null }),
     setName: (name) => editForm({ name, nameError: null, submitError: null }),
     setRole: (role) => editForm({ role }),
     setConnection(connection) {
-      if (state.connections.includes(connection)) {
-        editForm({ connectionChoice: connection, submitError: null });
+      if (state.connections.includes(connection) && inputs.connectionChoice !== connection) {
+        publish({ connectionChoice: connection });
       }
     },
     submit,
@@ -530,12 +630,26 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       const next = derive(inputs);
       if (next.step !== "share") return;
       if (next.status === state.status && sameExpiry(next.expiry, state.expiry)) return;
-      publish({});
+      notify();
     },
     startOver() {
+      if (flow.kind === "connect_device") {
+        if (requestInFlight) return;
+        const retryIdentity = resolveCreationReadiness(inputs).accountFailed;
+        publish({
+          phase: { step: "form" },
+          wantsAutoCreate: true,
+          submitError: null,
+          ...(retryIdentity ? { accountError: null } : {}),
+        });
+        if (retryIdentity) {
+          deps.retryAccount?.();
+        }
+        maybeAutoCreate();
+        return;
+      }
       const { phase } = inputs;
       if (phase.step !== "share") return;
-      // Inviting the same name again would create a second account for someone already in.
       const name = phase.progress.ending === "joined" ? "" : inputs.name;
       publish({ phase: { step: "form" }, name, submitError: null });
     },

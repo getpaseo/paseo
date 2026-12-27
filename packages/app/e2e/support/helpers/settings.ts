@@ -215,7 +215,7 @@ export async function selectHostConnectionType(
   page: Page,
   type: "direct" | "relay",
 ): Promise<void> {
-  const label = type === "direct" ? "Direct connection" : "Paste pairing link";
+  const label = type === "direct" ? "Direct connection" : "Paste invite link";
   await page.getByRole("button", { name: label }).click();
 }
 
@@ -466,7 +466,7 @@ export async function openCompactSettingsHost(page: Page): Promise<void> {
 
 export async function expectAddHostMethodOptions(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Direct connection" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Paste pairing link" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Paste invite link" })).toBeVisible();
 }
 
 export async function fillDirectHostUri(page: Page, uri: string): Promise<void> {

@@ -655,6 +655,8 @@ interface AdaptiveModalSheetBaseProps {
    * the close button, backdrop, drag, Back and Escape all do nothing. Default true.
    */
   dismissible?: boolean;
+  /** Disable swipe-down and auto backdrop/Back dismiss so `onClose` can confirm before dismissal. */
+  preventAutoDismiss?: boolean;
   onDismiss?: () => void;
   children: ReactNode;
   /** Sticky footer rendered below the scrollable content. */
@@ -903,13 +905,20 @@ function ignoreClose() {}
 /** A sheet that must stay open ignores every way of closing it, including its own close button. */
 function resolveDismissal({
   dismissible = true,
+  preventAutoDismiss = false,
   onClose,
   showCloseButton = true,
-}: Pick<AdaptiveModalSheetProps, "dismissible" | "onClose" | "showCloseButton">) {
+}: Pick<
+  AdaptiveModalSheetProps,
+  "dismissible" | "preventAutoDismiss" | "onClose" | "showCloseButton"
+>) {
+  const effectiveClose = dismissible ? onClose : ignoreClose;
   return {
     dismissible,
-    onClose: dismissible ? onClose : ignoreClose,
+    onClose: effectiveClose,
     showCloseButton: showCloseButton && dismissible,
+    autoDismissible: dismissible && !preventAutoDismiss,
+    onBackdropPress: dismissible && preventAutoDismiss ? effectiveClose : undefined,
   };
 }
 
@@ -919,6 +928,7 @@ function AdaptiveModalSheetPresentation({
   visible,
   onClose: requestedClose,
   dismissible: requestedDismissible,
+  preventAutoDismiss = false,
   layout,
   dialog,
   onSheetDismissed,
@@ -942,11 +952,13 @@ function AdaptiveModalSheetPresentation({
   onSheetDismissed: () => void;
 }) {
   const { t } = useTranslation();
-  const { dismissible, onClose, showCloseButton } = resolveDismissal({
-    dismissible: requestedDismissible,
-    onClose: requestedClose,
-    showCloseButton: requestedShowCloseButton,
-  });
+  const { dismissible, onClose, showCloseButton, autoDismissible, onBackdropPress } =
+    resolveDismissal({
+      dismissible: requestedDismissible,
+      preventAutoDismiss,
+      onClose: requestedClose,
+      showCloseButton: requestedShowCloseButton,
+    });
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const { surface, host, back } = layout;
   const hostsInStack = host === "stack";
@@ -972,12 +984,12 @@ function AdaptiveModalSheetPresentation({
       headerBack();
       return true;
     }
-    if (back === "close") {
+    if (back === "close" || preventAutoDismiss) {
       onClose();
       return true;
     }
     return false;
-  }, [dismissible, headerBack, back, onClose]);
+  }, [dismissible, headerBack, back, preventAutoDismiss, onClose]);
   // A dialog stays on screen while it fades out and while it holds the dim for one above it.
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible: surface === "dialog" ? dialog.present : visible,
@@ -1048,8 +1060,9 @@ function AdaptiveModalSheetPresentation({
         onChange={handleSheetChange}
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
-        enablePanDownToClose={dismissible}
-        backdropDismissible={dismissible}
+        enablePanDownToClose={autoDismissible}
+        backdropDismissible={autoDismissible}
+        onBackdropPress={onBackdropPress}
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}

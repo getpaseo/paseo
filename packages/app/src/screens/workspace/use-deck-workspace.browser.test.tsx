@@ -10,9 +10,6 @@ import { Dimensions, Text, View, type LayoutChangeEvent } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import {
-  unstable_IdlePriority as IdlePriority,
-  unstable_ImmediatePriority as ImmediatePriority,
-  unstable_LowPriority as LowPriority,
   unstable_NormalPriority as NormalPriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
@@ -40,12 +37,18 @@ import {
   createMemoryRouteLocationStore,
   RouteLocationProvider,
   useDeferredActiveWorkspaceSelection,
+  type RouteLocationStore,
 } from "@/navigation/route-location";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import {
+  expectPassiveEffectsAfterTaskEnd,
+  flushScheduler,
+  markCommitTaskEnd,
+} from "@/test/scheduler-split";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
@@ -76,58 +79,6 @@ afterEach(() => {
   useSessionStore.setState({ sessions: {} });
 });
 
-function waitForSchedulerPriority(priority: number): Promise<void> {
-  return new Promise((resolve) => {
-    scheduleTask(priority, () => resolve());
-  });
-}
-
-/**
- * Waits until all `ImmediatePriority`, `UserBlockingPriority`, and `NormalPriority` scheduler
- * tasks (including React's passive-effect flush and any follow-up commits they schedule) have
- * drained, using explicit scheduler priority barriers rather than an arbitrary macrotask count.
- */
-async function flushScheduler(): Promise<void> {
-  await waitForSchedulerPriority(LowPriority);
-  await waitForSchedulerPriority(IdlePriority);
-  await waitForSchedulerPriority(LowPriority);
-}
-
-function expectPassiveEffectsAfterTaskEnd(
-  events: readonly string[],
-  { fromId, toId }: { fromId: string; toId: string },
-): void {
-  const layoutIdx = events.indexOf(`layout:${toId}`);
-  const taskEndIdx = events.indexOf(`task-end:${toId}`);
-  const unmountIdx = events.indexOf(`passive-unmount:${fromId}`);
-  const mountIdx = events.indexOf(`passive-mount:${toId}`);
-  expect(layoutIdx).toBeGreaterThanOrEqual(0);
-  expect(taskEndIdx).toBeGreaterThan(layoutIdx);
-  expect(unmountIdx).toBeGreaterThan(taskEndIdx);
-  expect(mountIdx).toBeGreaterThan(taskEndIdx);
-}
-
-/**
- * Schedules a marker at `ImmediatePriority` (higher than React's `NormalPriority` passive-effect
- * flush) after crossing scheduler's 5 ms yield slice so the browser finishes the commit macrotask
- * and drains its microtasks before the next scheduler turn.
- *
- * - Clean split: the commit task yields without flushing passive effects, microtasks find no
- *   `SyncLane` work, and this `ImmediatePriority` task runs BEFORE `NormalPriority` passive effects.
- * - Sync layout leak: React's post-commit microtask (`processRootScheduleInMicrotask`) sees the
- *   `SyncLane` update and flushes passive effects synchronously before the next scheduler turn,
- *   so passive effects run BEFORE this marker.
- */
-function markCommitTaskEnd(events: string[], label: string): void {
-  const yieldDeadline = performance.now() + 6;
-  while (performance.now() < yieldDeadline) {
-    // Exceed scheduler's 5 ms host-yield interval (matching a real destination commit).
-  }
-  scheduleTask(ImmediatePriority, () => {
-    events.push(label);
-  });
-}
-
 function layoutEvent(width: number): LayoutChangeEvent {
   return {
     nativeEvent: {
@@ -140,6 +91,26 @@ const WS_A = workspaceRef("srv", "ws-a");
 const WS_A_CLONE: WorkspaceRef = { ...WS_A };
 const WS_B = workspaceRef("srv", "ws-b");
 const WS_C = workspaceRef("srv", "ws-c");
+
+function createOptimisticRouteStore(initialPathname: string) {
+  let pendingWorkspace: WorkspaceRef | null = null;
+  const baseStore = createMemoryRouteLocationStore(initialPathname);
+  const store: RouteLocationStore = {
+    getSnapshot: () => baseStore.getSnapshot(),
+    getCurrentLocation: () => baseStore.getCurrentLocation(),
+    getCommittedActiveWorkspace: () => baseStore.getCommittedActiveWorkspace(),
+    getPendingSameHostWorkspace: () => pendingWorkspace,
+    subscribe: (listener) => baseStore.subscribe(listener),
+    subscribeCommitted: (listener) => baseStore.subscribeCommitted(listener),
+  };
+  return {
+    store,
+    setPending: (next: WorkspaceRef | null) => {
+      pendingWorkspace = next;
+    },
+    setPathname: (pathname: string) => baseStore.setPathname(pathname),
+  };
+}
 const LABEL_ROW_STYLE = { width: 90, flexDirection: "row" as const };
 const LABEL_TEXT_STYLE = { fontSize: 16, fontFamily: "monospace" };
 const FRAME_STYLE = { width: 120 };
@@ -917,6 +888,53 @@ describe("useDeckWorkspace", () => {
     });
 
     expect(observedRefs.at(-1)).toBe(WS_A_CLONE);
+  });
+
+  it("holds an optimistic same-host switch without flipping back when routeWorkspace prop stays stale before deferred REPLACE_PARAMS commits", async () => {
+    const renderedDeckIds: (string | null)[] = [];
+    const optimistic = createOptimisticRouteStore("/h/srv/workspace/ws-a");
+
+    function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
+      const deckWorkspace = useDeckWorkspace(routeWorkspace);
+      renderedDeckIds.push(deckWorkspace?.workspaceId ?? null);
+      return null;
+    }
+
+    flushSync(() => {
+      root.render(
+        <RouteLocationProvider store={optimistic.store}>
+          <Harness routeWorkspace={WS_A} />
+        </RouteLocationProvider>,
+      );
+    });
+    expect(renderedDeckIds).toEqual(["ws-a"]);
+
+    // Case-1 optimistic switch advances routeStore to ws-b while the prop passed to
+    // useDeckWorkspace remains ws-a until deferred REPLACE_PARAMS commits (including when
+    // React Compiler memoizes useHostWorkspaceRoute on unchanged params).
+    optimistic.setPending(WS_B);
+    optimistic.setPathname("/h/srv/workspace/ws-b");
+
+    await flushScheduler();
+    await flushScheduler();
+
+    // Must land on ws-b once and never bounce back to ws-a.
+    expect(renderedDeckIds).toEqual(["ws-a", "ws-b"]);
+
+    // When deferred REPLACE_PARAMS commits and clears the pending override, passing the
+    // matching ws-b ref keeps the deck stable with no revert.
+    optimistic.setPending(null);
+    flushSync(() => {
+      root.render(
+        <RouteLocationProvider store={optimistic.store}>
+          <Harness routeWorkspace={optimistic.store.getSnapshot().activeWorkspaceRef} />
+        </RouteLocationProvider>,
+      );
+    });
+    await flushScheduler();
+
+    expect(renderedDeckIds.at(-1)).toBe("ws-b");
+    expect(renderedDeckIds.filter((id) => id === "ws-a")).toHaveLength(1);
   });
 });
 

@@ -60,7 +60,7 @@ vi.mock("./session.js", () => ({
   },
 }));
 
-import { createTestServerResources } from "./test-utils/session-stubs.js";
+import { createTestServerAuth, createTestServerResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 class RecordingPushNotificationSender implements PushNotificationSender {
@@ -162,6 +162,7 @@ function createServer(
     onChange: vi.fn(() => () => {}),
   };
 
+  const serverResources = createTestServerResources();
   const server = new VoiceAssistantWebSocketServer(
     createStub<HTTPServer>({}),
     createStub<pino.Logger>(createLogger()),
@@ -172,10 +173,10 @@ function createServer(
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(), ...createTestServerResources() },
+    { allowedOrigins: new Set(), ...serverResources },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
-    undefined,
+    createTestServerAuth({ database: serverResources.database }),
     undefined,
     terminalManager,
     undefined,

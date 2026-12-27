@@ -22,9 +22,6 @@ export interface DictationStreamFailure {
 interface DictationGateBehavior {
   holdStart?: (attemptIndex: number) => boolean;
   failChunk?: (attemptIndex: number, seq: number) => DictationStreamFailure | null;
-  /** Leaves a stream's chunks unanswered. The live microphone sends the next one after a change. */
-  holdChunks?: (attemptIndex: number) => boolean;
-  holdFinish?: boolean;
   failFinish?: (attemptIndex: number) => DictationStreamFailure | null;
   transcriptText: string;
 }
@@ -97,9 +94,6 @@ export function createDictationStreamController(gate: DaemonWebSocketGate) {
       if (failure) {
         return streamErrorReply(parsed.dictationId, failure);
       }
-      if (behavior.holdChunks?.(attemptIndex)) {
-        return "hold";
-      }
       return {
         reply: {
           type: "dictation_stream_ack",
@@ -118,9 +112,6 @@ export function createDictationStreamController(gate: DaemonWebSocketGate) {
       const failure = behavior.failFinish?.(streamOrder.indexOf(parsed.dictationId)) ?? null;
       if (failure) {
         return streamErrorReply(parsed.dictationId, failure);
-      }
-      if (behavior.holdFinish) {
-        return "hold";
       }
       return {
         reply: {

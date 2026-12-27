@@ -16,6 +16,7 @@ import { Pressable, Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { CoreActionsProvider } from "@/core-actions";
+import { DragProvider } from "@/dnd";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
 import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
@@ -134,17 +135,19 @@ function ShellTestProviders({
 }) {
   return (
     <PortalProvider>
-      <ViewportProvider>
-        <ShellLayoutProvider intent={SHELL_INTENT} reconcileOverlayStore={false}>
-          <NewTabLauncherProvider value={TEST_LAUNCHER}>
-            <SettledPanelContext.Provider value={settledStore}>
-              <WorkspaceSwitchProvider bindNavigation={false} overrides={SWITCH_OVERRIDES}>
-                {children}
-              </WorkspaceSwitchProvider>
-            </SettledPanelContext.Provider>
-          </NewTabLauncherProvider>
-        </ShellLayoutProvider>
-      </ViewportProvider>
+      <DragProvider>
+        <ViewportProvider>
+          <ShellLayoutProvider intent={SHELL_INTENT} reconcileOverlayStore={false}>
+            <NewTabLauncherProvider value={TEST_LAUNCHER}>
+              <SettledPanelContext.Provider value={settledStore}>
+                <WorkspaceSwitchProvider bindNavigation={false} overrides={SWITCH_OVERRIDES}>
+                  {children}
+                </WorkspaceSwitchProvider>
+              </SettledPanelContext.Provider>
+            </NewTabLauncherProvider>
+          </ShellLayoutProvider>
+        </ViewportProvider>
+      </DragProvider>
     </PortalProvider>
   );
 }

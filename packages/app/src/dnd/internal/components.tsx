@@ -190,6 +190,7 @@ export function Draggable<P extends DragPayload>({
   children,
 }: DraggableProps<P>): ReactElement {
   const { session, overlayX, overlayY } = useDragRuntime();
+  const keyboard = useContext(DragHandleKeyboardContext);
   const getDragging = useCallback(() => session.isDraggingSource(id), [id, session]);
   const isDragging = useSyncExternalStore(session.subscribeState, getDragging, getDragging);
   const source = useMemo<DragSourceConfig>(
@@ -208,6 +209,7 @@ export function Draggable<P extends DragPayload>({
   return (
     <PointerDriverHost
       source={source}
+      keyboard={handleOnly ? null : keyboard}
       simultaneousGestureRef={simultaneousGestureRef}
       style={style}
       testID={testID}
@@ -225,7 +227,7 @@ export const DragHandle = (props: DragHandleProps): ReactElement => {
   return <PointerDragHandle {...props} keyboard={keyboard} />;
 };
 
-const matchesAccepts = <K extends keyof DragPayloadMap>(
+export const matchesAccepts = <K extends keyof DragPayloadMap>(
   accepts: DropAccepts<K>,
   p: DragPayload,
 ): p is Extract<DragPayload, { kind: K }> =>
@@ -385,11 +387,20 @@ export function useDragScrollContainer(
     session.unregisterContainer,
   );
   const isV = axis === "vertical";
-  const scrollProps = useMemo(() => {
-    const report = (patch: { offset?: number; contentSize?: number; viewportSize?: number }) => {
+  const report = useCallback(
+    (patch: { offset?: number; contentSize?: number; viewportSize?: number }) => {
       if (slotRef.current) session.reportContainerScroll(id, slotRef.current.token, patch);
-    };
-    return {
+    },
+    [id, session, slotRef],
+  );
+  const reportScrollMetrics = useCallback(
+    (metrics: { offset: number; contentSize: number; viewportSize: number }) => {
+      report(metrics);
+    },
+    [report],
+  );
+  const scrollProps = useMemo(
+    () => ({
       onScroll: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
         const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
         report({
@@ -402,10 +413,11 @@ export function useDragScrollContainer(
       onLayout: (e: LayoutChangeEvent) =>
         report({ viewportSize: isV ? e.nativeEvent.layout.height : e.nativeEvent.layout.width }),
       scrollEventThrottle: 16,
-    };
-  }, [id, isV, session, slotRef]);
+    }),
+    [isV, report],
+  );
   return useMemo(
-    () => ({ scrollProps, ScrollScope: scope.ScrollScope }),
-    [scope.ScrollScope, scrollProps],
+    () => ({ scrollProps, reportScrollMetrics, ScrollScope: scope.ScrollScope }),
+    [reportScrollMetrics, scope.ScrollScope, scrollProps],
   );
 }

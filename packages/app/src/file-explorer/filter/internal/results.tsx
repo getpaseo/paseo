@@ -71,6 +71,7 @@ export function FileFilterResults({
       queryError ??
       (!canFetch && isHostUnavailable ? t("workspace.terminal.hostDisconnected") : null),
     isFetching: search.isFetching,
+    isOffline: !canFetch,
     showHiddenFiles,
   });
 
@@ -122,7 +123,7 @@ export function FileFilterResults({
       {view.status === "error" ? (
         <>
           <Text style={styles.errorText}>{view.message}</Text>
-          <Button variant="outline" size="sm" onPress={handleRetry}>
+          <Button variant="outline" size="sm" disabled={!canFetch} onPress={handleRetry}>
             {t("workspace.fileExplorer.actions.retry")}
           </Button>
         </>

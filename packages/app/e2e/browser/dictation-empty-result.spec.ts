@@ -7,7 +7,8 @@ import {
 } from "../support/helpers/composer";
 import {
   discardDictation,
-  expectDictationMessage,
+  expectDictationDecision,
+  expectDictationToast,
   expectEmptyDictation,
   installSyntheticMicrophone,
   observeDictation,
@@ -112,11 +113,8 @@ test("keeps the timer visible when transcription fails", async ({ page }) => {
     await openAgentRoute(page, agent);
     await expectComposerVisible(page);
     await recordDictation(page, observed);
-    await expectDictationMessage(page, /^Transcription failed · Audio saved · ./, {
-      timeout: 20_000,
-    });
-    await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
-    await expect(page.getByText(/^\d{2}:\d{2}$/)).toBeVisible();
+    await expectDictationToast(page, /^Transcription failed: ./, { timeout: 20_000 });
+    await expectDictationDecision(page);
     await discardDictation(page);
     await expect(composerLocator(page)).toBeEditable();
   } finally {

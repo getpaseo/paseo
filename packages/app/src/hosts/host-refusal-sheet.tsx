@@ -513,7 +513,7 @@ function HostRefusalSheet({
           />
         ) : null}
 
-        {showPasswordForm || !followUpPresentation ? null : (
+        {followUpPresentation ? (
           <HostRefusalFollowUps
             presentation={followUpPresentation}
             size={controlSize}
@@ -521,7 +521,7 @@ function HostRefusalSheet({
             onAction={handleFollowUpPress}
             testIDPrefix="host-refusal-sheet"
           />
-        )}
+        ) : null}
 
         <HostRefusalRemoveHost
           serverId={serverId}

@@ -81,6 +81,11 @@ export interface DaemonAuthConfig {
   >;
 }
 
+/** Auth config once daemon startup has constructed the access service. */
+export interface ResolvedDaemonAuthConfig extends DaemonAuthConfig {
+  accessService: AccessService;
+}
+
 export interface BearerAuthRejectContext {
   path: string;
   method: string;
@@ -109,28 +114,6 @@ export function hashDaemonPassword(password: string): string {
 
 export function hashDaemonPasswordAsync(password: string): Promise<string> {
   return hash(password, DAEMON_PASSWORD_BCRYPT_COST);
-}
-
-export function resolveDaemonPasswordHash(auth: DaemonAuthConfig | undefined): string | undefined {
-  return auth?.getPasswordHash ? auth.getPasswordHash() : auth?.password;
-}
-
-export async function verifyDaemonPasswordToken(
-  auth: DaemonAuthConfig | undefined,
-  token: string | null,
-  options?: VerifyDaemonPasswordOptions,
-): Promise<DaemonPasswordVerification> {
-  const password = resolveDaemonPasswordHash(auth);
-  if (!password) {
-    return { ok: true, throttled: false };
-  }
-  if (token === null) {
-    return { ok: false, throttled: false };
-  }
-  if (auth?.verifyPassword) {
-    return auth.verifyPassword(token, options);
-  }
-  return { ok: await compare(token, password), throttled: false };
 }
 
 export function extractHttpBearerToken(value: string | undefined): string | null {
@@ -189,7 +172,7 @@ export function separateUpgradePassword<
 }
 
 export function createRequireBearerMiddleware(
-  auth: DaemonAuthConfig | undefined,
+  auth: ResolvedDaemonAuthConfig,
   onReject?: (context: BearerAuthRejectContext) => void,
 ): RequestHandler {
   return (req, res, next) => {
@@ -199,66 +182,23 @@ export function createRequireBearerMiddleware(
       return;
     }
 
-    const accessService = auth?.accessService;
-    if (accessService) {
-      const peer: "loopback" | "external" = isLoopbackRemoteAddress(req.socket.remoteAddress)
-        ? "loopback"
-        : "external";
-      void (async () => {
-        try {
-          const resolved = await resolveAccessHttpIdentity(
-            req,
-            res,
-            auth,
-            accessService,
-            localIpc,
-            peer,
-            onReject,
-          );
-          if (!resolved) return;
-          if (auth.checkHttpAdmitWithPlugins) {
-            const admit = await auth.checkHttpAdmitWithPlugins({ ...resolved, peer });
-            if (!admit.allowed) {
-              res.status(403).json({
-                error: admit.message,
-                ...(admit.action ? { action: admit.action } : {}),
-              });
-              return;
-            }
-          }
-          next();
-        } catch (error) {
-          next(error);
-        }
-      })();
-      return;
-    }
-
-    const password = resolveDaemonPasswordHash(auth);
-    if (!password) {
-      next();
-      return;
-    }
-
+    const peer: "loopback" | "external" = isLoopbackRemoteAddress(req.socket?.remoteAddress)
+      ? "loopback"
+      : "external";
     void (async () => {
       try {
-        const token = extractHttpBearerToken(req.header("authorization"));
-        const sourceKey = passwordSourceKeyForHttpRequest(req);
-        const verification = await verifyDaemonPasswordToken(auth, token, { sourceKey });
-        if (!verification.ok) {
-          onReject?.({
-            path: req.path,
-            method: req.method,
-            hasToken: token !== null,
-          });
-          if (verification.throttled) {
-            res.status(429).json({ error: "Too many authentication attempts" });
-          } else {
-            res.status(401).json({ error: "Unauthorized" });
+        const resolved = await resolveAccessHttpIdentity(req, res, auth, localIpc, peer, onReject);
+        if (!resolved) return;
+        if (auth.checkHttpAdmitWithPlugins) {
+          const admit = await auth.checkHttpAdmitWithPlugins({ ...resolved, peer });
+          if (!admit.allowed) {
+            res.status(403).json({
+              error: admit.message,
+              ...(admit.action ? { action: admit.action } : {}),
+            });
+            return;
           }
-          return;
         }
-
         next();
       } catch (error) {
         next(error);
@@ -270,8 +210,7 @@ export function createRequireBearerMiddleware(
 async function resolveAccessHttpIdentity(
   req: Parameters<RequestHandler>[0],
   res: Parameters<RequestHandler>[1],
-  auth: DaemonAuthConfig,
-  accessService: AccessService,
+  auth: ResolvedDaemonAuthConfig,
   localIpc: boolean,
   peer: "loopback" | "external",
   onReject?: (context: BearerAuthRejectContext) => void,
@@ -287,7 +226,7 @@ async function resolveAccessHttpIdentity(
   if (auth.authorizeHttpWithPlugins) {
     const pluginResult = await auth.authorizeHttpWithPlugins({
       headers: req.headers,
-      ...(req.socket.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
+      ...(req.socket?.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
       peer,
     });
     if (pluginResult.kind === "rejected") {
@@ -315,13 +254,9 @@ async function resolveAccessHttpIdentity(
       };
     }
   }
-  const isProtected = accessService.isProtected() || Boolean(resolveDaemonPasswordHash(auth));
-  if (!isProtected) {
-    return { accountId: "owner", authMethod: "unprotected" };
-  }
   const token = extractHttpBearerToken(req.header("authorization"));
   const sourceKey = passwordSourceKeyForHttpRequest(req);
-  const admission = await accessService.admitHttpRequest({
+  const admission = await auth.accessService.admitHttpRequest({
     localIpc,
     bearerToken: token,
     sourceKey,
@@ -333,7 +268,7 @@ async function resolveAccessHttpIdentity(
     });
     return null;
   }
-  return { accountId: admission.accountId, authMethod: "header_bearer" };
+  return { accountId: admission.accountId, authMethod: admission.authMethod };
 }
 
 const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);
@@ -362,12 +297,7 @@ export interface ResolveAgentMcpCallerInput {
   resolveAgentToken: (token: string) => string | null;
   localIpc?: boolean;
   sourceKey?: string;
-  passwordHash: string | undefined;
-  verifyPassword?: (
-    token: string,
-    options?: VerifyDaemonPasswordOptions,
-  ) => Promise<DaemonPasswordVerification>;
-  accessService?: AccessService;
+  accessService: AccessService;
 }
 
 /**
@@ -404,30 +334,14 @@ export async function resolveAgentMcpCaller(
     return { kind: "agent", agentId: boundAgentId };
   }
 
-  if (input.accessService) {
-    const admitted = await input.accessService.admitAgentMcpBearer({
-      localIpc: input.localIpc === true,
-      bearerToken: token,
-      hasAuthorizationHeader: input.authorizationHeader !== undefined,
-      sourceKey: input.sourceKey,
-    });
-    if (admitted.ok) {
-      return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
-    }
-    return admitted.throttled ? { kind: "throttled" } : { kind: "unauthorized" };
+  const admitted = await input.accessService.admitAgentMcpBearer({
+    localIpc: input.localIpc === true,
+    bearerToken: token,
+    hasAuthorizationHeader: input.authorizationHeader !== undefined,
+    sourceKey: input.sourceKey,
+  });
+  if (admitted.ok) {
+    return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
   }
-
-  if (input.passwordHash) {
-    const verification = input.verifyPassword
-      ? await input.verifyPassword(token, { sourceKey: input.sourceKey })
-      : { ok: await compare(token, input.passwordHash), throttled: false };
-    if (verification.ok) {
-      return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
-    }
-    if (verification.throttled) {
-      return { kind: "throttled" };
-    }
-  }
-
-  return { kind: "unauthorized" };
+  return admitted.throttled ? { kind: "throttled" } : { kind: "unauthorized" };
 }

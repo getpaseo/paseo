@@ -52,25 +52,46 @@ export interface SortableControllerConfig {
     toIndex: number,
     dragStartKeys: readonly string[],
   ) => void;
+  onExternalDrop?: (payload: DragPayload, insertionIndex: number) => void;
 }
 
-interface ActivePointerDrag {
-  dragSeq: number;
+interface MeasuredListTrack {
+  seq: number;
+  snapshotListRect: WindowRect | null;
+  liveListRect: WindowRect | null;
+  hasLiveTargetRect: boolean;
+  hasScrolledSinceBegin: boolean;
+  pendingRowRects: Map<string, WindowRect>;
+  slots: SortableItemSlot[];
+  slotsDirty: boolean;
+}
+
+interface ActivePointerDrag extends MeasuredListTrack {
   ownedDragId: number | null;
   key: string;
   fromIndex: number;
   targetIndex: number;
   dragStartKeys: readonly string[];
   startPointer: { x: number; y: number } | null;
-  snapshotListRect: WindowRect | null;
-  liveListRect: WindowRect | null;
-  hasLiveTargetRect: boolean;
-  hasScrolledSinceBegin: boolean;
   anchorSource: "none" | "layout" | "measured";
   activeRawRect: WindowRect | null;
-  pendingRowRects: Map<string, WindowRect>;
-  slots: SortableItemSlot[];
-  slotsDirty: boolean;
+}
+
+interface ExternalHoverDrag extends MeasuredListTrack {
+  lastPointer: { x: number; y: number } | null;
+}
+
+function createMeasuredListTrack(seq: number, slots: SortableItemSlot[]): MeasuredListTrack {
+  return {
+    seq,
+    snapshotListRect: null,
+    liveListRect: null,
+    hasLiveTargetRect: false,
+    hasScrolledSinceBegin: false,
+    pendingRowRects: new Map(),
+    slots,
+    slotsDirty: false,
+  };
 }
 
 const isValidRect = (r: WindowRect | null | undefined): r is WindowRect =>
@@ -82,9 +103,11 @@ export function createSortableController(initial: SortableControllerConfig) {
   let keys: readonly string[] = initial.keys;
   let disabled: boolean = initial.disabled;
   let onCommitReorder = initial.onCommitReorder;
+  let onExternalDrop = initial.onExternalDrop;
   let dragSeqCounter = 0;
 
   let activeDrag: ActivePointerDrag | null = null;
+  let externalHover: ExternalHoverDrag | null = null;
   let previewAnchor: PreviewAnchor | null = null;
   let indicatorState: IndicatorState | null = null;
 
@@ -181,15 +204,19 @@ export function createSortableController(initial: SortableControllerConfig) {
     });
   };
 
-  const drainPendingRowRects = (drag: ActivePointerDrag) => {
-    if (drag.hasScrolledSinceBegin || !drag.snapshotListRect || drag.pendingRowRects.size === 0) {
+  const drainPendingRowRects = (track: MeasuredListTrack) => {
+    if (
+      track.hasScrolledSinceBegin ||
+      !track.snapshotListRect ||
+      track.pendingRowRects.size === 0
+    ) {
       return;
     }
-    for (const [key, rect] of drag.pendingRowRects) {
-      storeRelativeRowRect(drag.snapshotListRect, key, rect);
+    for (const [key, rect] of track.pendingRowRects) {
+      storeRelativeRowRect(track.snapshotListRect, key, rect);
     }
-    drag.pendingRowRects.clear();
-    drag.slotsDirty = true;
+    track.pendingRowRects.clear();
+    track.slotsDirty = true;
   };
 
   const tryResolvePreviewAnchor = (drag: ActivePointerDrag) => {
@@ -219,9 +246,93 @@ export function createSortableController(initial: SortableControllerConfig) {
 
   const clearPointerDrag = () => {
     activeDrag = null;
+    externalHover = null;
     resetDisplacements();
     setIndicatorState(null);
     setPreviewAnchor(null);
+  };
+
+  const resolveExternalInsertion = (
+    hover: ExternalHoverDrag,
+    pointer: { x: number; y: number },
+    listRect: WindowRect,
+  ): { insertionIndex: number; offset: number } => {
+    if (hover.slotsDirty || (hover.slots.length === 0 && keys.length > 0)) {
+      hover.slots = buildSlotsFromLayouts(keys);
+      hover.slotsDirty = false;
+    }
+    const localPointer = axis === "vertical" ? pointer.y - listRect.y : pointer.x - listRect.x;
+    const insertionIndex = computeInsertionIndex(localPointer, hover.slots);
+    return {
+      insertionIndex,
+      offset: computeIndicatorOffset(hover.slots, insertionIndex),
+    };
+  };
+
+  const resetTrackForResize = (track: MeasuredListTrack): number => {
+    track.snapshotListRect = null;
+    track.hasScrolledSinceBegin = false;
+    track.pendingRowRects.clear();
+    track.slotsDirty = true;
+    return track.seq;
+  };
+
+  const applyTrackListRect = (track: MeasuredListTrack, rect: WindowRect): void => {
+    if (!track.snapshotListRect) {
+      track.snapshotListRect = rect;
+      drainPendingRowRects(track);
+    }
+    // Never overwrite a live (potentially scroll-shifted) targetRect from DragSession.
+    if (!track.hasLiveTargetRect) {
+      track.liveListRect = rect;
+    }
+  };
+
+  const applyTrackRowRect = (
+    track: MeasuredListTrack,
+    itemKey: string,
+    rect: WindowRect,
+  ): boolean => {
+    if (track.hasScrolledSinceBegin) return false;
+    if (track.snapshotListRect) {
+      storeRelativeRowRect(track.snapshotListRect, itemKey, rect);
+      track.slotsDirty = true;
+    } else {
+      track.pendingRowRects.set(itemKey, rect);
+    }
+    return true;
+  };
+
+  const applyTrackLiveRect = (track: MeasuredListTrack, nextRect: WindowRect): void => {
+    if (
+      track.liveListRect &&
+      (track.liveListRect.x !== nextRect.x || track.liveListRect.y !== nextRect.y)
+    ) {
+      track.hasScrolledSinceBegin = true;
+    }
+    track.hasLiveTargetRect = true;
+    track.liveListRect = nextRect;
+  };
+
+  const getActiveTrack = (): MeasuredListTrack | null => activeDrag ?? externalHover;
+
+  const getTrackForSeq = (seq: number): MeasuredListTrack | null => {
+    const track = getActiveTrack();
+    return track && track.seq === seq ? track : null;
+  };
+
+  const refreshExternalIndicator = (hover: ExternalHoverDrag): void => {
+    if (!hover.lastPointer || !hover.liveListRect) return;
+    const next = resolveExternalInsertion(hover, hover.lastPointer, hover.liveListRect);
+    setIndicatorState({ index: next.insertionIndex, offset: next.offset });
+  };
+
+  const startExternalHover = (): ExternalHoverDrag => {
+    externalHover = {
+      ...createMeasuredListTrack(++dragSeqCounter, buildSlotsFromLayouts(keys)),
+      lastPointer: null,
+    };
+    return externalHover;
   };
 
   const keyboard = createKeyboardReorderController({
@@ -324,25 +435,42 @@ export function createSortableController(initial: SortableControllerConfig) {
       keys: readonly string[];
       disabled: boolean;
       onCommitReorder?: SortableControllerConfig["onCommitReorder"];
+      onExternalDrop?: SortableControllerConfig["onExternalDrop"];
     }) => {
+      const keysChanged =
+        keys.length !== next.keys.length || keys.some((k, i) => k !== next.keys[i]);
       axis = next.axis;
       feedback = next.feedback;
       keys = next.keys;
       disabled = next.disabled;
       if (next.onCommitReorder) onCommitReorder = next.onCommitReorder;
+      onExternalDrop = next.onExternalDrop;
       keyboard.syncList({ keys, axis, disabled });
-      if (disabled && activeDrag) {
+      if (keysChanged && externalHover) {
+        externalHover.slotsDirty = true;
+      }
+      if (disabled && (activeDrag || externalHover)) {
         cancelActiveDrag();
       }
     },
 
     reportRowLayout: (key: string, box: RowLayoutBox) => {
+      const prev = rowLayouts.get(key);
+      const changed =
+        !prev ||
+        prev.x !== box.x ||
+        prev.y !== box.y ||
+        prev.width !== box.width ||
+        prev.height !== box.height;
       rowLayouts.set(key, box);
       if (activeDrag) {
-        if (activeDrag.slots.length < activeDrag.dragStartKeys.length) {
+        if (changed || activeDrag.slots.length < activeDrag.dragStartKeys.length) {
           activeDrag.slotsDirty = true;
         }
         tryResolvePreviewAnchor(activeDrag);
+      }
+      if (externalHover && (changed || externalHover.slots.length < keys.length)) {
+        externalHover.slotsDirty = true;
       }
     },
 
@@ -360,8 +488,11 @@ export function createSortableController(initial: SortableControllerConfig) {
       }
     },
 
+    isOwnDragActive: (): boolean => activeDrag !== null,
+
     beginDrag: (itemKey: string, fromIndex: number): number => {
       keyboard.cancel();
+      externalHover = null;
       resetDisplacements();
       setIndicatorState(null);
       setPreviewAnchor(null);
@@ -372,90 +503,108 @@ export function createSortableController(initial: SortableControllerConfig) {
       const ownsSession = activeSessionDrag?.sourceId === expectedSourceId;
 
       activeDrag = {
-        dragSeq,
+        ...createMeasuredListTrack(dragSeq, buildSlotsFromLayouts(keys)),
         ownedDragId: ownsSession ? activeSessionDrag.dragId : null,
         key: itemKey,
         fromIndex,
         targetIndex: fromIndex,
         dragStartKeys: keys.slice(),
         startPointer: ownsSession ? { ...activeSessionDrag.startPointer } : null,
-        snapshotListRect: null,
-        liveListRect: null,
-        hasLiveTargetRect: false,
-        hasScrolledSinceBegin: false,
         anchorSource: "none",
         activeRawRect: null,
-        pendingRowRects: new Map(),
-        slots: buildSlotsFromLayouts(keys),
-        slotsDirty: false,
       };
       return dragSeq;
     },
 
+    beginExternalHover: (): number => {
+      if (activeDrag) return activeDrag.seq;
+      return startExternalHover().seq;
+    },
+
+    resetMeasurementsForResize: (): number | null => {
+      const track = getActiveTrack();
+      return track ? resetTrackForResize(track) : null;
+    },
+
     applyMeasuredListRect: (dragSeq: number, rect: WindowRect | null) => {
-      if (!activeDrag || activeDrag.dragSeq !== dragSeq || !isValidRect(rect)) return;
-      const copy = { ...rect };
-      if (!activeDrag.snapshotListRect) {
-        activeDrag.snapshotListRect = copy;
-        drainPendingRowRects(activeDrag);
+      if (!isValidRect(rect)) return;
+      const track = getTrackForSeq(dragSeq);
+      if (!track) return;
+      applyTrackListRect(track, { ...rect });
+      if (track === activeDrag) {
+        tryResolvePreviewAnchor(activeDrag);
+      } else if (track === externalHover) {
+        refreshExternalIndicator(externalHover);
       }
-      // Never overwrite a live (potentially scroll-shifted) targetRect from DragSession.
-      if (!activeDrag.hasLiveTargetRect) {
-        activeDrag.liveListRect = copy;
-      }
-      tryResolvePreviewAnchor(activeDrag);
     },
 
     applyMeasuredRowRect: (dragSeq: number, itemKey: string, rect: WindowRect | null) => {
-      if (!activeDrag || activeDrag.dragSeq !== dragSeq || !isValidRect(rect)) return;
-      if (activeDrag.hasScrolledSinceBegin) return;
+      if (!isValidRect(rect)) return;
+      const track = getTrackForSeq(dragSeq);
+      if (!track) return;
       const copy = { ...rect };
-      if (itemKey === activeDrag.key) {
-        activeDrag.activeRawRect = copy;
+      if (!applyTrackRowRect(track, itemKey, copy)) return;
+      if (track === activeDrag) {
+        if (itemKey === activeDrag.key) {
+          activeDrag.activeRawRect = copy;
+        }
+        tryResolvePreviewAnchor(activeDrag);
+      } else if (track === externalHover) {
+        refreshExternalIndicator(externalHover);
       }
-      if (activeDrag.snapshotListRect) {
-        storeRelativeRowRect(activeDrag.snapshotListRect, itemKey, copy);
-        activeDrag.slotsDirty = true;
-      } else {
-        activeDrag.pendingRowRects.set(itemKey, copy);
-      }
-      tryResolvePreviewAnchor(activeDrag);
     },
 
-    updateFromDropContext: (ctx: DropContext<Extract<DragPayload, { kind: "sortable-item" }>>) => {
-      if (!activeDrag || ctx.payload.groupId !== initial.listId) return;
+    updateFromDropContext: (ctx: DropContext) => {
       if (!isValidRect(ctx.targetRect)) return;
       const nextRect = { ...ctx.targetRect };
-      if (
-        activeDrag.liveListRect &&
-        (activeDrag.liveListRect.x !== nextRect.x || activeDrag.liveListRect.y !== nextRect.y)
-      ) {
-        activeDrag.hasScrolledSinceBegin = true;
+      if (activeDrag) {
+        applyTrackLiveRect(activeDrag, nextRect);
+        tryResolvePreviewAnchor(activeDrag);
+        updatePointerTarget(activeDrag, ctx.pointer, nextRect);
+        return;
       }
-      activeDrag.hasLiveTargetRect = true;
-      activeDrag.liveListRect = nextRect;
-      tryResolvePreviewAnchor(activeDrag);
-      updatePointerTarget(activeDrag, ctx.pointer, nextRect);
+
+      const hover = externalHover ?? startExternalHover();
+      applyTrackLiveRect(hover, nextRect);
+      hover.lastPointer = { x: ctx.pointer.x, y: ctx.pointer.y };
+      refreshExternalIndicator(hover);
     },
 
     handleLeave: () => {
-      if (!activeDrag) return;
-      activeDrag.targetIndex = activeDrag.fromIndex;
-      resetDisplacements();
-      setIndicatorState(null);
+      if (activeDrag) {
+        activeDrag.targetIndex = activeDrag.fromIndex;
+        resetDisplacements();
+        setIndicatorState(null);
+        return;
+      }
+      if (externalHover) {
+        externalHover = null;
+        setIndicatorState(null);
+      }
     },
 
-    handleDrop: (ctx: DropContext<Extract<DragPayload, { kind: "sortable-item" }>>) => {
-      if (!activeDrag || ctx.payload.groupId !== initial.listId) return;
-      const drag = activeDrag;
-      const rect = isValidRect(ctx.targetRect) ? ctx.targetRect : drag.liveListRect;
-      const resolved = rect ? resolvePointerDestination(drag, ctx.pointer, rect) : null;
-      const finalTarget = resolved ? resolved.targetIndex : drag.targetIndex;
-      const { key, fromIndex, dragStartKeys } = drag;
-      clearPointerDrag();
-      if (finalTarget !== fromIndex) {
-        onCommitReorder(key, fromIndex, finalTarget, dragStartKeys);
+    handleDrop: (ctx: DropContext) => {
+      if (activeDrag) {
+        const drag = activeDrag;
+        const rect = isValidRect(ctx.targetRect) ? ctx.targetRect : drag.liveListRect;
+        const resolved = rect ? resolvePointerDestination(drag, ctx.pointer, rect) : null;
+        const finalTarget = resolved ? resolved.targetIndex : drag.targetIndex;
+        const { key, fromIndex, dragStartKeys } = drag;
+        clearPointerDrag();
+        if (finalTarget !== fromIndex) {
+          onCommitReorder(key, fromIndex, finalTarget, dragStartKeys);
+        }
+        return;
       }
+
+      const hover = externalHover ?? startExternalHover();
+      const rect = isValidRect(ctx.targetRect) ? ctx.targetRect : hover.liveListRect;
+      const insertionIndex = rect
+        ? resolveExternalInsertion(hover, ctx.pointer, rect).insertionIndex
+        : keys.length;
+      externalHover = null;
+      setIndicatorState(null);
+      onExternalDrop?.(ctx.payload, insertionIndex);
     },
 
     handleDragEnd: (_dropped: boolean) => {

@@ -1,6 +1,7 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
+  AfterWorkspaceSwitch,
   loadingSwitchContent,
   SWITCH_ERROR_CONTENT,
   useSwitchDestination,
@@ -1510,13 +1511,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       onRewindComplete={handleRewindComplete}
     >
       {hasAgentComposer ? (
-        <RewindCommandCenterRegistration
-          serverId={serverId}
-          agentId={agentId}
-          capabilities={agentState.capabilities}
-          timelineSync={historyPresentation.timelineSync}
-          enabled={isPaneFocused}
-        />
+        <AfterWorkspaceSwitch key={`${serverId}:${agentId}`}>
+          <RewindCommandCenterRegistration
+            serverId={serverId}
+            agentId={agentId}
+            capabilities={agentState.capabilities}
+            timelineSync={historyPresentation.timelineSync}
+            enabled={isPaneFocused}
+          />
+        </AfterWorkspaceSwitch>
       ) : null}
       <View style={styles.root}>
         {dock}

@@ -1,8 +1,22 @@
-import React, { act, useMemo, useRef, type ReactNode } from "react";
+import React, {
+  act,
+  createRef,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
+import {
+  unstable_UserBlockingPriority as UserBlockingPriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BottomSheetScope,
@@ -10,6 +24,11 @@ import {
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
 import { withContentDrag } from "@/components/ui/content-drag";
+import {
+  expectPassiveEffectsAfterTaskEnd,
+  flushScheduler,
+  markCommitTaskEnd,
+} from "@/test/scheduler-split";
 import type { DragAxis, DragPayload } from "../../types";
 import { createDragSession, type DragSession } from "../session";
 import {
@@ -94,6 +113,8 @@ function SheetGroupHarness({
           axis={axis}
           disabled={disabled}
           simultaneousGestureRef={withSimultaneous ? simultaneousRef : undefined}
+          overlayX={overlayX}
+          overlayY={overlayY}
         >
           <View testID="list-root">
             <PointerDriverHost
@@ -134,6 +155,81 @@ function lastAttachedRef(
   return undefined;
 }
 
+function WorkspaceGroupProbe({
+  workspaceKey,
+  session,
+  events,
+}: {
+  workspaceKey: string;
+  session: DragSession;
+  events: string[];
+}) {
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  const source = useMemo(
+    () => ({
+      id: `${workspaceKey}:row-1`,
+      payload: ITEM_1,
+      disabled: false,
+      handleOnly: false,
+      axis: "horizontal" as const,
+    }),
+    [workspaceKey],
+  );
+
+  useLayoutEffect(() => {
+    events.push(`layout:${workspaceKey}`);
+    markCommitTaskEnd(events, `task-end:${workspaceKey}`);
+  }, [events, workspaceKey]);
+
+  useEffect(() => {
+    events.push(`passive-mount:${workspaceKey}`);
+    return () => {
+      events.push(`passive-unmount:${workspaceKey}`);
+    };
+  }, [events, workspaceKey]);
+
+  return (
+    <PointerDragGroup axis="horizontal" overlayX={overlayX} overlayY={overlayY}>
+      <View>
+        <PointerDriverHost
+          source={source}
+          session={session}
+          overlayX={overlayX}
+          overlayY={overlayY}
+        >
+          <View />
+        </PointerDriverHost>
+      </View>
+    </PointerDragGroup>
+  );
+}
+
+function SwitchGroupHarness({
+  session,
+  events,
+  switchRef,
+}: {
+  session: DragSession;
+  events: string[];
+  switchRef: { current: ((nextKey: string) => void) | null };
+}) {
+  const [workspaceKey, setWorkspaceKey] = useState("ws-a");
+  switchRef.current = (nextKey: string) => {
+    scheduleTask(UserBlockingPriority, () => {
+      setWorkspaceKey(nextKey);
+    });
+  };
+  return (
+    <WorkspaceGroupProbe
+      key={workspaceKey}
+      workspaceKey={workspaceKey}
+      session={session}
+      events={events}
+    />
+  );
+}
+
 describe("PointerDragGroup native driver mount", () => {
   it("attaches one sheet pan gesture across multiple rows, avoids an extra layout box, and rebinds with live handlerTag on recreation", () => {
     expect(REQUIRES_TRANSFORM_HOST_EPOCH_RESET).toBe(true);
@@ -147,10 +243,11 @@ describe("PointerDragGroup native driver mount", () => {
       root?.render(<SheetGroupHarness session={session} attachLog={attachLog} />);
     });
 
-    // Two descendant PointerDriverHost rows share ONE sheet attachment (not two).
+    // Two descendant PointerDriverHost rows share ONE sheet attachment with zero layout-effect churn.
     const attachCount = attachLog.filter((e) => e.action === "attach").length;
     const detachCount = attachLog.filter((e) => e.action === "detach").length;
-    expect(attachCount - detachCount).toBe(1);
+    expect(attachCount).toBe(1);
+    expect(detachCount).toBe(0);
     const initialRef = lastAttachedRef(attachLog);
     expect(initialRef?.current).toBeDefined();
     expect(initialRef?.current?.handlerTag).toBeGreaterThan(0);
@@ -196,5 +293,40 @@ describe("PointerDragGroup native driver mount", () => {
     expect(reenabledRef?.current).toBeDefined();
     expect(reenabledRef?.current?.handlerTag).toBeGreaterThan(0);
     expect(reenabledRef).not.toBe(afterSimRef);
+  });
+
+  it("keeps passive effects out of a DefaultLane commit task when mounting PointerDragGroup with rows", async () => {
+    const session = createDragSession();
+    const events: string[] = [];
+    const switchRef = createRef<(nextKey: string) => void>();
+
+    const prevActEnv = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      flushSync(() => {
+        root?.render(
+          <SwitchGroupHarness session={session} events={events} switchRef={switchRef} />,
+        );
+      });
+      await flushScheduler();
+      events.length = 0;
+
+      // Mirror a split workspace switch: DefaultLane update mounting a fresh PointerDragGroup.
+      switchRef.current?.("ws-b");
+      await flushScheduler();
+
+      expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
+
+      flushSync(() => {
+        root?.unmount();
+      });
+      root = null;
+    } finally {
+      (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    }
   });
 });

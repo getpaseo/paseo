@@ -1,5 +1,4 @@
 import { expect, test, type Page } from "../support/fixtures";
-import type { ElementHandle, Locator } from "@playwright/test";
 import {
   composerLocator,
   expectComposerText,
@@ -12,9 +11,13 @@ import {
 } from "../support/helpers/daemon-websocket-gate";
 import {
   discardDictation,
-  expectDictationMessage,
+  expectDictationDecision,
+  expectDictationToast,
+  expectNoDictationToast,
   installSyntheticMicrophone,
+  loseMicrophone,
   retryDictation,
+  withholdMicrophoneAudio,
 } from "../support/helpers/dictation";
 import {
   createDictationStreamController,
@@ -38,13 +41,12 @@ async function confirmDictationInsert(page: Page): Promise<void> {
 }
 
 async function expectOfflineProcessingWithAudio(page: Page): Promise<void> {
-  // Confirming an empty recording transitions to empty(no-audio) with Retry/message;
-  // confirming with buffered PCM keeps the overlay in processing with Cancel enabled.
+  // Confirming an empty recording closes the bar with a toast; confirming with buffered PCM keeps the overlay in processing with Cancel enabled.
   await expect(page.getByRole("button", { name: "Insert transcription", exact: true })).toHaveCount(
     0,
   );
   await expect(page.getByRole("button", { name: "Retry dictation", exact: true })).toHaveCount(0);
-  await expect(page.getByText(/No audio|No transcription/)).toHaveCount(0);
+  await expectNoDictationToast(page);
   await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeEnabled();
 }
 
@@ -90,10 +92,6 @@ async function waitForStreamChunk(
     .poll(() => dictation.getStreamAt(streamIndex)?.chunks.has(seq) ?? false, { timeout })
     .toBe(true);
   return dictation.getStreamAt(streamIndex)!.chunks.get(seq)!;
-}
-
-function isSameElement(locator: Locator, earlier: ElementHandle | null) {
-  return locator.evaluate((element, first) => element === first, earlier);
 }
 
 test.describe("Decoupled dictation capture and transport resilience", () => {
@@ -163,11 +161,10 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
         await startRecording(page);
         await waitForCapturedSecond(page);
         expect(dictation.getStreamCount()).toBe(0);
-        await expectDictationMessage(page, "Offline · Recording locally");
+        await expectNoDictationToast(page);
 
         await confirmDictationInsert(page);
         await expectOfflineProcessingWithAudio(page);
-        await expectDictationMessage(page, "Waiting for host · Audio saved");
         expect(dictation.getStreamCount()).toBe(0);
 
         gate.restore();
@@ -202,7 +199,7 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
     }
   });
 
-  test("reports retries in one warning toast and keeps a failed recording for Retry or Discard", async ({
+  test("stays silent through retries and keeps a failed recording for Retry or Discard", async ({
     page,
   }) => {
     const agent = await seedMockAgentWorkspace({
@@ -212,39 +209,31 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
     await installSyntheticMicrophone(page);
     const gate = await installDaemonWebSocketGate(page);
     const dictation = createDictationStreamController(gate);
-    const toast = page.getByTestId("dictation-retry-toast");
-    const expectNoErrorToast = (reason: string) =>
-      expect(page.getByText(reason, { exact: true })).toHaveCount(0);
 
     try {
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
 
-      await test.step("one toast counts the attempts and leaves on recovery", async () => {
-        const failStreamsBefore = (heldAttempt: number) =>
-          dictation.configure({
-            failChunk: (attempt) =>
-              attempt < heldAttempt ? { error: "Transient STT disconnect", retryable: true } : null,
-            holdChunks: () => true,
-            transcriptText: "",
-          });
-        failStreamsBefore(1);
+      await test.step("retries while recording leave the bar as it was", async () => {
+        dictation.configure({
+          failChunk: (attempt) =>
+            attempt < 2 ? { error: "Transient STT disconnect", retryable: true } : null,
+          transcriptText: "Recovered on the third stream",
+        });
         await startRecording(page);
+        const bar = page.getByTestId("dictation-bar");
+        const box = await bar.boundingBox();
 
-        await expect(toast).toHaveText("Connection issue · Retrying (1/3) — audio saved");
-        await expectDictationMessage(page, "Connection issue · Retrying (1/3) — audio saved");
-        const firstToast = await toast.elementHandle();
+        for (const attempt of [1, 2]) {
+          await waitForStreamChunk(dictation, attempt, 0, 10_000);
+          await expectNoDictationToast(page);
+          await expect(bar).toHaveText(/^\d{2}:\d{2}$/);
+          expect(await bar.boundingBox()).toEqual(box);
+        }
 
-        failStreamsBefore(2);
-        await expect(toast).toHaveText("Connection issue · Retrying (2/3) — audio saved");
-        expect(await isSameElement(toast, firstToast)).toBe(true);
-        await expectNoErrorToast("Transient STT disconnect");
-
-        dictation.configure({ transcriptText: "Recovered on the third stream" });
-        await expect(toast).toHaveCount(0);
-        await expect(page.getByTestId("dictation-message")).toHaveCount(0);
         await confirmDictationInsert(page);
         await expectComposerText(page, "Recovered on the third stream");
+        await expectNoDictationToast(page);
         await fillComposerDraft(page, "");
       });
 
@@ -257,11 +246,8 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
         await startRecording(page);
         await waitForStreamChunk(dictation, 0, 0);
         await confirmDictationInsert(page);
-        await expectDictationMessage(
-          page,
-          "Transcription failed · Audio saved · Speech model missing",
-        );
-        await expectNoErrorToast("Speech model missing");
+        await expectDictationToast(page, "Transcription failed: Speech model missing");
+        await expectDictationDecision(page);
       };
 
       await test.step("Retry sends the saved recording again", async () => {
@@ -280,6 +266,29 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
         await expect(composerLocator(page)).toBeEditable();
         await expectComposerText(page, "Kept draft");
         expect(dictation.getStreamCount()).toBe(1);
+      });
+
+      await test.step("a lost microphone keeps what it captured for Retry", async () => {
+        await fillComposerDraft(page, "");
+        dictation.resetStreams();
+        dictation.configure({ transcriptText: "Captured before the microphone left" });
+        await startRecording(page);
+        await waitForStreamChunk(dictation, 0, 0);
+        await loseMicrophone(page);
+        await expectDictationToast(page, "Recording interrupted");
+        await expectDictationDecision(page);
+        await retryDictation(page);
+        await expectComposerText(page, "Captured before the microphone left");
+      });
+
+      await test.step("a recording without audio closes the bar", async () => {
+        await withholdMicrophoneAudio(page);
+        await startRecording(page);
+        await confirmDictationInsert(page);
+        await expectDictationToast(page, "No audio captured");
+        await expect(page.getByTestId("dictation-bar")).toHaveCount(0);
+        await expect(composerLocator(page)).toBeEditable();
+        await expectComposerText(page, "Captured before the microphone left");
       });
     } finally {
       await agent.cleanup();

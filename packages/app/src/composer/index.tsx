@@ -126,7 +126,10 @@ import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
-import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
+import {
+  AutocompleteAnchor,
+  AutocompletePopoverOverlay,
+} from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
@@ -191,9 +194,10 @@ import { ComposerGithubPicker } from "./github-picker";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
+import { useQueryClient } from "@tanstack/react-query";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
-import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
+import { getCachedCheckoutForge, useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import { getForgePresentation } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import { useComposerForgeAutoAttach } from "./forge-auto-attach";
@@ -201,6 +205,7 @@ import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { usePluginAttachmentPicker } from "@/plugins";
 import { useKeyedObject, useKeyedState } from "@/hooks/use-keyed-state";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
 import type { WorkspaceFileComposerAttachment } from "@/attachments/types";
@@ -535,9 +540,9 @@ function ComposerKeyboardRegistration(props: ComposerKeyboardActionArgs) {
   return null;
 }
 
-function ComposerAutocomplete(props: React.ComponentProps<typeof AutocompletePopover>) {
+function ComposerAutocomplete(props: React.ComponentProps<typeof AutocompletePopoverOverlay>) {
   const { isActiveComposer } = useComposerKeyboardScope();
-  return <AutocompletePopover {...props} visible={isActiveComposer && props.visible} />;
+  return <AutocompletePopoverOverlay {...props} visible={isActiveComposer && props.visible} />;
 }
 
 function resolveMessageInputPassthroughAction(
@@ -647,14 +652,12 @@ interface ComposerAutocompleteHandle {
   onKeyPress: (event: ComposerKeyPressEvent) => boolean;
 }
 
-function ComposerAutocompleteBinding({
+function ComposerAutocompleteBindingInner({
   text,
   cursor,
   recall,
   configuration,
   inputRef,
-  children,
-  anchorStyle,
   show,
   ref,
 }: {
@@ -666,8 +669,6 @@ function ComposerAutocompleteBinding({
     "userInput" | "cursorIndex" | "onAutocompleteApplied"
   >;
   inputRef: React.RefObject<MessageInputRef | null>;
-  children: React.ReactNode;
-  anchorStyle: React.ComponentProps<typeof View>["style"];
   show: boolean;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
@@ -700,30 +701,50 @@ function ComposerAutocompleteBinding({
   return (
     <ComposerAutocomplete
       visible={autocomplete.isVisible && isShown}
-      anchorStyle={anchorStyle}
       options={autocomplete.options}
       selectedIndex={autocomplete.selectedIndex}
       onSelect={onSelect}
       status={autocomplete.status}
-    >
-      {children}
-    </ComposerAutocomplete>
+    />
   );
 }
 
-function ComposerForgeBinding({
+function ComposerAutocompleteBinding({
+  targetKey,
+  needed,
+  ...rest
+}: React.ComponentProps<typeof ComposerAutocompleteBindingInner> & {
+  targetKey: string;
+  needed: boolean;
+}) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={needed}>
+      <ComposerAutocompleteBindingInner {...rest} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function ComposerForgeBindingInner({
   text,
   configuration,
   ref,
   onResolvingChange,
 }: {
   text: ComposerTextSource;
-  configuration: Omit<Parameters<typeof useComposerForgeAutoAttach>[0], "text">;
+  configuration: Omit<Parameters<typeof useComposerForgeAutoAttach>[0], "text" | "remoteUrl">;
   ref: React.Ref<ReturnType<typeof useComposerForgeAutoAttach>>;
   onResolvingChange: (resolving: boolean) => void;
 }) {
+  const checkoutStatusQuery = useCheckoutStatusQuery({
+    serverId: configuration.serverId,
+    cwd: configuration.cwd,
+  });
   const value = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
-  const binding = useComposerForgeAutoAttach({ ...configuration, text: value });
+  const binding = useComposerForgeAutoAttach({
+    ...configuration,
+    remoteUrl: resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
+    text: value,
+  });
   useImperativeHandle(ref, () => binding, [binding]);
   const lastReportedRef = useRef(false);
   useEffect(() => {
@@ -732,6 +753,112 @@ function ComposerForgeBinding({
     onResolvingChange(binding.isResolving);
   }, [binding.isResolving, onResolvingChange]);
   return null;
+}
+
+function ComposerForgeBinding({
+  targetKey,
+  needed,
+  ...rest
+}: React.ComponentProps<typeof ComposerForgeBindingInner> & {
+  targetKey: string;
+  needed: boolean;
+}) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={needed}>
+      <ComposerForgeBindingInner {...rest} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function ComposerGithubPickerHostInner({
+  client,
+  serverId,
+  cwd,
+  isConnected,
+  supportsForgeSearch,
+  searchQuery,
+  selectedAttachments,
+  hasGithubAttachment,
+  open,
+  anchorRef,
+  onOpenChange,
+  onSearchQueryChange,
+  onToggleItem,
+}: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  serverId: string;
+  cwd: string;
+  isConnected: boolean;
+  supportsForgeSearch: boolean;
+  searchQuery: string;
+  selectedAttachments: ComposerAttachment[];
+  hasGithubAttachment: boolean;
+  open: boolean;
+  anchorRef: React.RefObject<View | null>;
+  onOpenChange: (open: boolean) => void;
+  onSearchQueryChange: (query: string) => void;
+  onToggleItem: (item: ForgeSearchItem) => void;
+}) {
+  const { t } = useTranslation();
+  // Composer stays mounted for each focused agent, so avoid a forge CLI call
+  // until the forge-specific picker or attachment presentation is visible.
+  const { forge } = useCheckoutPrStatusQuery({
+    serverId,
+    cwd,
+    enabled: isConnected && cwd.trim().length > 0 && (open || hasGithubAttachment),
+  });
+  const forgePresentation = useMemo(() => getForgePresentation(forge), [forge]);
+  const githubSearchQueryTrimmed = searchQuery.trim();
+  const githubSearchResultsQuery = useForgeSearchQuery({
+    client,
+    serverId,
+    cwd,
+    query: githubSearchQueryTrimmed,
+    supportsForgeSearch,
+    enabled: resolveGithubSearchEnabled(open, isConnected, cwd),
+  });
+  const githubSearchItemsRaw = githubSearchResultsQuery.isPlaceholderData
+    ? undefined
+    : githubSearchResultsQuery.data?.items;
+  const githubSearchItems = useMemo(() => githubSearchItemsRaw ?? [], [githubSearchItemsRaw]);
+  const githubEmptyText = githubSearchResultsQuery.isFetching
+    ? t("composer.github.searching")
+    : t("composer.github.noResults");
+
+  return (
+    <ComposerGithubPicker
+      items={githubSearchItems}
+      searchQuery={searchQuery}
+      searchPending={
+        githubSearchResultsQuery.isPlaceholderData || githubSearchResultsQuery.isFetching
+      }
+      emptyText={githubEmptyText}
+      selectedAttachments={selectedAttachments}
+      open={open}
+      anchorRef={anchorRef}
+      changeRequestContext={forgePresentation.changeRequestContext}
+      onOpenChange={onOpenChange}
+      onSearchQueryChange={onSearchQueryChange}
+      onToggleItem={onToggleItem}
+    />
+  );
+}
+
+function ComposerGithubPickerHost({
+  targetKey,
+  open,
+  hasGithubAttachment,
+  ...rest
+}: React.ComponentProps<typeof ComposerGithubPickerHostInner> & { targetKey: string }) {
+  return (
+    <AfterWorkspaceSwitch key={targetKey} needed={open || hasGithubAttachment}>
+      <ComposerGithubPickerHostInner
+        open={open}
+        hasGithubAttachment={hasGithubAttachment}
+        {...rest}
+      />
+    </AfterWorkspaceSwitch>
+  );
 }
 
 interface ComposerCancelButtonProps {
@@ -1072,17 +1199,16 @@ function ComposerContentImpl({
     onOpenWorkspaceAttachment,
   });
   const setSelectedAttachments = onChangeAttachments;
-  const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
+  const queryClient = useQueryClient();
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
   );
   const forgeAutoAttachRef = useRef<ReturnType<typeof useComposerForgeAutoAttach>>(null);
-  const [isForgeResolving, setIsForgeResolving] = useState(false);
+  const [isForgeResolving, setIsForgeResolving] = useKeyedState(targetKey, false);
   const forgeConfiguration = useMemo(
     () => ({
       // A mode without attachments sends text as written, so links stay text.
       enabled: mode.showAttachments,
-      remoteUrl: resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
       attachments,
       client,
       isConnected,
@@ -1095,7 +1221,6 @@ function ComposerContentImpl({
     }),
     [
       mode.showAttachments,
-      checkoutStatusQuery.status,
       attachments,
       client,
       isConnected,
@@ -1107,6 +1232,12 @@ function ComposerContentImpl({
       onForgeChangeRequestAutoAttach,
     ],
   );
+  const hasLiveDraftText = useSyncExternalStore(
+    textSource.subscribe,
+    () => textSource.getSnapshot().trim().length > 0,
+    () => textSource.getSnapshot().trim().length > 0,
+  );
+  const [isInputFocused, setIsInputFocused] = useKeyedState(targetKey, false);
   const cursor = useKeyedObject(targetKey, createCursorStore);
   const cursorPublication = useMemo(
     () => new AfterPaintPublication<number>((position) => cursor.setState(position)),
@@ -1968,12 +2099,22 @@ function ComposerContentImpl({
     [voiceButtonDisabled],
   );
 
+  const stableHandleCancelAgent = useStableEvent(handleCancelAgent);
+  const stableHandleToggleRealtimeVoice = useStableEvent(handleToggleRealtimeVoice);
+  const stableOnChangeText = useStableEvent(setUserInput);
+  const stableHandleSubmit = useStableEvent(handleSubmit);
+  const stableHandleQueue = useStableEvent(handleQueue);
+  const stableHandleCommandKeyPress = useStableEvent(handleCommandKeyPress);
+  const stableAddImages = useStableEvent(addImages);
+  const stableHandlePasteFiles = useStableEvent(handlePasteFiles);
+  const stableHandleNativePasteImages = useStableEvent(handleNativePasteImages);
+
   const activeActionContent = useMemo(
     () => (
       <ComposerCancelButton
         discGlyphSize={discGlyphSize}
         cancelButtonStyle={cancelButtonStyle}
-        handleCancelAgent={handleCancelAgent}
+        handleCancelAgent={stableHandleCancelAgent}
         isConnected={isConnected}
         isCancellingAgent={isCancellingAgent}
         agentInterruptKeys={agentInterruptKeys}
@@ -1984,7 +2125,7 @@ function ComposerContentImpl({
       agentInterruptKeys,
       discGlyphSize,
       cancelButtonStyle,
-      handleCancelAgent,
+      stableHandleCancelAgent,
       isCancellingAgent,
       isConnected,
       t,
@@ -2002,7 +2143,7 @@ function ComposerContentImpl({
         <View style={styles.rightControls}>
           <ComposerVoiceModeButton
             glyph={toolbarGlyph}
-            handleToggleRealtimeVoice={handleToggleRealtimeVoice}
+            handleToggleRealtimeVoice={stableHandleToggleRealtimeVoice}
             isConnected={isConnected}
             isVoiceSwitching={isVoiceSwitching}
             realtimeVoiceButtonStyle={realtimeVoiceButtonStyle}
@@ -2013,7 +2154,7 @@ function ComposerContentImpl({
       ) : null,
     [
       toolbarGlyph,
-      handleToggleRealtimeVoice,
+      stableHandleToggleRealtimeVoice,
       hasAgent,
       isAgentRunning,
       isConnected,
@@ -2059,31 +2200,11 @@ function ComposerContentImpl({
     () => selectedAttachments.some((attachment) => forgeItemKey(attachment) !== null),
     [selectedAttachments],
   );
-  // Composer stays mounted for each focused agent, so avoid a forge CLI call
-  // until the forge-specific picker or attachment presentation is visible.
-  const { forge } = useCheckoutPrStatusQuery({
-    serverId,
-    cwd,
-    enabled: isConnected && cwd.trim().length > 0 && (isGithubPickerOpen || hasGithubAttachment),
-  });
-  const forgePresentation = useMemo(() => getForgePresentation(forge), [forge]);
 
-  const githubSearchQueryTrimmed = githubSearchQuery.trim();
-  const githubSearchResultsQuery = useForgeSearchQuery({
-    client,
-    serverId,
-    cwd,
-    query: githubSearchQueryTrimmed,
-    supportsForgeSearch,
-    enabled: resolveGithubSearchEnabled(isGithubPickerOpen, isConnected, cwd),
-  });
-
-  const githubSearchItemsRaw = githubSearchResultsQuery.isPlaceholderData
-    ? undefined
-    : githubSearchResultsQuery.data?.items;
-  const githubSearchItems = useMemo(() => githubSearchItemsRaw ?? [], [githubSearchItemsRaw]);
-
-  const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {
+  const getAttachmentMenuItems = useStableEvent((): AttachmentMenuItem[] => {
+    const forgePresentation = getForgePresentation(
+      getCachedCheckoutForge(queryClient, serverId, cwd),
+    );
     const items: AttachmentMenuItem[] = [
       {
         id: "image",
@@ -2126,15 +2247,7 @@ function ComposerContentImpl({
       },
     );
     return items;
-  }, [
-    forgePresentation,
-    handlePasteImage,
-    handlePickFile,
-    handlePickImage,
-    pluginAttachments.menuItems,
-    setIsGithubPickerOpen,
-    t,
-  ]);
+  });
 
   const handleToggleGithubItem = useCallback(
     (item: ForgeSearchItem) => {
@@ -2179,26 +2292,21 @@ function ComposerContentImpl({
     attachButtonRef.current = node;
   }, []);
 
-  const handleSelectionChange = useCallback(
-    (selection: { start: number; end: number }) => {
-      if (isWeb) {
-        cursorPublication.stage(selection.start);
-      } else {
-        cursor.setState(selection.start);
-      }
-    },
-    [cursorPublication, cursor],
-  );
+  const handleSelectionChange = useStableEvent((selection: { start: number; end: number }) => {
+    if (isWeb) {
+      cursorPublication.stage(selection.start);
+    } else {
+      cursor.setState(selection.start);
+    }
+  });
 
-  const handleFocusChange = useCallback(
-    (focused: boolean) => {
-      reportInputFocus(focused);
-      if (focused) {
-        onAttentionInputFocus?.();
-      }
-    },
-    [onAttentionInputFocus, reportInputFocus],
-  );
+  const handleFocusChange = useStableEvent((focused: boolean) => {
+    setIsInputFocused(focused);
+    reportInputFocus(focused);
+    if (focused) {
+      onAttentionInputFocus?.();
+    }
+  });
 
   const handleLightboxClose = useCallback(() => {
     setLightboxMetadata(null);
@@ -2319,7 +2427,7 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
+  const submitLoadingPressHandler = isAgentRunning ? stableHandleCancelAgent : undefined;
   // The message and its buttons come from one source. A command error is shown first; dismissing
   // it reveals any failed startup settings with their Retry and Dismiss.
   const commandError = useMemo<ComposerError | null>(() => {
@@ -2369,10 +2477,6 @@ function ComposerContentImpl({
       t,
     ],
   );
-  const githubEmptyText = githubSearchResultsQuery.isFetching
-    ? t("composer.github.searching")
-    : t("composer.github.noResults");
-
   const stagedSwitchBannerNode = useMemo(() => {
     if (!stagedSwitch || !stagedProviderLabel || isStagedSwitchInFlight) return null;
     const message = isAgentRunning
@@ -2412,8 +2516,8 @@ function ComposerContentImpl({
         editingSession={editingSession}
         submissionError={sendErrorNode}
         value={textSource.getSnapshot()}
-        onChangeText={setUserInput}
-        onSubmit={handleSubmit}
+        onChangeText={stableOnChangeText}
+        onSubmit={stableHandleSubmit}
         hasExternalContent={hasExternalContent}
         allowEmptySubmit={allowEmptySubmit}
         submitButtonAccessibilityLabel={submitButtonAccessibilityLabel}
@@ -2424,16 +2528,16 @@ function ComposerContentImpl({
         preserveTextOnSubmit={submitBehavior === "preserve-and-lock"}
         attachments={selectedAttachments}
         cwd={cwd}
-        attachmentMenuItems={attachmentMenuItems}
+        getAttachmentMenuItems={getAttachmentMenuItems}
         onAttachButtonRef={handleAttachButtonRef}
-        onAddImages={mode.showAttachments ? addImages : undefined}
-        onPasteFiles={mode.showAttachments ? handlePasteFiles : undefined}
-        onPasteImages={mode.showAttachments ? handleNativePasteImages : undefined}
+        onAddImages={mode.showAttachments ? stableAddImages : undefined}
+        onPasteFiles={mode.showAttachments ? stableHandlePasteFiles : undefined}
+        onPasteImages={mode.showAttachments ? stableHandleNativePasteImages : undefined}
         client={client}
         isReadyForDictation={isDictationReady}
         placeholder={messagePlaceholder}
         autoFocus={messageInputAutoFocus}
-        autoFocusKey={`${targetKey}:${autoFocusKey ?? ""}`}
+        autoFocusKey={messageInputAutoFocus ? `${targetKey}:${autoFocusKey ?? ""}` : undefined}
         disabled={isSubmitLoading}
         leftContent={leftContent}
         beforeVoiceContent={beforeVoiceContent}
@@ -2445,9 +2549,9 @@ function ComposerContentImpl({
         defaultSendBehavior={activeSendBehavior}
         sendShortcut={appSettings.sendShortcut}
         muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
-        onQueue={supportsQueue ? handleQueue : undefined}
+        onQueue={supportsQueue ? stableHandleQueue : undefined}
         onSubmitLoadingPress={submitLoadingPressHandler}
-        onKeyPress={handleCommandKeyPress}
+        onKeyPress={stableHandleCommandKeyPress}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
         inputWrapperStyle={inputWrapperStyle}
@@ -2512,44 +2616,46 @@ function ComposerContentImpl({
             {!isFullscreen && sendErrorNode}
 
             <ComposerInputCap fullscreen={isFullscreen}>
-              <ComposerAutocompleteBinding
-                text={textSource}
-                cursor={cursor}
-                recall={recall}
-                inputRef={messageInputRef}
-                anchorStyle={messageInputContainerStyle}
-                show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
-                ref={autocompleteRef}
-                configuration={autocompleteConfiguration}
-              >
+              <AutocompleteAnchor style={messageInputContainerStyle}>
+                {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
+                {messageInputNode}
                 <ComposerForgeBinding
-                  key={targetKey}
+                  targetKey={targetKey}
+                  needed={hasLiveDraftText}
                   text={textSource}
                   configuration={forgeConfiguration}
                   ref={forgeAutoAttachRef}
                   onResolvingChange={setIsForgeResolving}
                 />
-
-                {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
-                {messageInputNode}
-                <ComposerGithubPicker
-                  items={githubSearchItems}
+                <ComposerAutocompleteBinding
+                  targetKey={targetKey}
+                  needed={isInputFocused}
+                  text={textSource}
+                  cursor={cursor}
+                  recall={recall}
+                  inputRef={messageInputRef}
+                  show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
+                  ref={autocompleteRef}
+                  configuration={autocompleteConfiguration}
+                />
+                <ComposerGithubPickerHost
+                  targetKey={targetKey}
+                  client={client}
+                  serverId={serverId}
+                  cwd={cwd}
+                  isConnected={isConnected}
+                  supportsForgeSearch={supportsForgeSearch}
                   searchQuery={githubSearchQuery}
-                  searchPending={
-                    githubSearchResultsQuery.isPlaceholderData ||
-                    githubSearchResultsQuery.isFetching
-                  }
-                  emptyText={githubEmptyText}
                   selectedAttachments={selectedAttachments}
+                  hasGithubAttachment={hasGithubAttachment}
                   open={isGithubPickerOpen}
                   anchorRef={attachButtonRef}
-                  changeRequestContext={forgePresentation.changeRequestContext}
                   onOpenChange={handleGithubPickerOpenChange}
                   onSearchQueryChange={setGithubSearchQuery}
                   onToggleItem={handleToggleGithubItem}
                 />
                 {pluginAttachments.picker}
-              </ComposerAutocompleteBinding>
+              </AutocompleteAnchor>
             </ComposerInputCap>
           </View>
         </View>

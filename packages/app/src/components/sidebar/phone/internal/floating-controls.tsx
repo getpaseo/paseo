@@ -9,6 +9,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { useOpenNewWorkspace } from "@/components/sidebar/sidebar-nav-rows";
 import type { SidebarListBottomInsets } from "@/components/sidebar/sidebar-list-scroll";
+import { useSidebarSurface } from "@/components/sidebar-surface";
 import {
   FloatingBar,
   FloatingBarRow,
@@ -200,13 +201,14 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   /** How far the bottom scrim overhangs above the controls; defaults to `FloatingBar`'s overhang. */
   scrimOverhang?: number;
 }) {
+  const sidebarSurface = useSidebarSurface();
   const renderFloatingBar = useCallback(
     (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => (
       <FloatingBar
         bottomInset={bottomSafeArea}
         contentHeight={FLOATING_CONTROL_SIZE}
         scrimOverhang={scrimOverhang}
-        backdrop="surfaceSidebar"
+        backdrop={sidebarSurface}
         testID="sidebar-floating-bar"
       >
         <FloatingBarRow>
@@ -222,7 +224,7 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
         </FloatingBarRow>
       </FloatingBar>
     ),
-    [actions, bottomSafeArea, more, scrimOverhang],
+    [actions, bottomSafeArea, more, scrimOverhang, sidebarSurface],
   );
 
   return (

@@ -11,7 +11,8 @@ export const MAX_RETRY_ATTEMPTS = 3;
 const RETRY_BACKOFF_BASE_MS = [1_000, 2_000, 4_000] as const;
 const RETRY_JITTER_RATIO = 0.25;
 const MAX_CHUNKS_PER_FLUSH_TURN = 128;
-const FALLBACK_ERROR_REASON = "Dictation transcription failed";
+/** Stands in for a failure that came without a message. */
+export const FALLBACK_ERROR_REASON = "Dictation transcription failed";
 
 export type TransportEmptyReason = "no-audio" | "no-transcript";
 
@@ -139,7 +140,7 @@ export class DictationTranscriptionTransport {
   private activeDictationId: string | null = null;
   private streamStarted = false;
   private nextSeq = 0;
-  private highestProgressSeq = -1;
+  private highestPartialLength = 0;
   private retryAttempt = 0;
   private finalizeRequested = false;
   private latestPartialText = "";
@@ -213,7 +214,7 @@ export class DictationTranscriptionTransport {
 
     this.reader = reader;
     this.retryAttempt = 0;
-    this.highestProgressSeq = -1;
+    this.highestPartialLength = 0;
     this.finalizeRequested = reader.isSealed();
     this.unsubscribeReader = reader.subscribe(() => this.handleReaderUpdate());
 
@@ -228,8 +229,7 @@ export class DictationTranscriptionTransport {
       this.enterEmptyNoAudio();
       return;
     }
-    const isFinishing = this.finalizeRequested && this.streamStarted;
-    if (isFinishing || this.state.kind === "finalizing" || this.state.kind === "completed") {
+    if (this.state.kind === "finalizing" || this.state.kind === "completed") {
       return;
     }
 
@@ -242,7 +242,7 @@ export class DictationTranscriptionTransport {
       return;
     }
 
-    if (this.activeDictationId !== null && this.streamStarted) {
+    if (this.state.kind === "streaming" && this.activeDictationId !== null && this.streamStarted) {
       const dictationId = this.activeDictationId;
       const epoch = this.streamEpoch;
       this.setState({ kind: "finalizing" });
@@ -266,7 +266,7 @@ export class DictationTranscriptionTransport {
     if (this.reader === null || this.reader.getChunkCount() === 0) {
       this.detachReader();
       this.retryAttempt = 0;
-      this.highestProgressSeq = -1;
+      this.highestPartialLength = 0;
       this.finalizeRequested = false;
       this.setState({ kind: "idle" });
       return false;
@@ -289,7 +289,7 @@ export class DictationTranscriptionTransport {
     this.invalidateActiveStream({ cancelOnServer: true });
     this.detachReader();
     this.retryAttempt = 0;
-    this.highestProgressSeq = -1;
+    this.highestPartialLength = 0;
     this.finalizeRequested = false;
     this.setState({ kind: "idle" });
   }
@@ -375,7 +375,7 @@ export class DictationTranscriptionTransport {
   }
 
   private handleReaderUpdate(): void {
-    if (this.finalizeRequested || !this.streamStarted || this.activeDictationId === null) {
+    if (this.state.kind !== "streaming" || !this.streamStarted || this.activeDictationId === null) {
       return;
     }
     void this.ensureChunksFlushed(this.activeDictationId, this.streamEpoch);
@@ -412,17 +412,19 @@ export class DictationTranscriptionTransport {
     }
 
     if (event.type === "ack") {
-      // Reset retries only when server acks strictly new chunk progress, preventing infinite
-      // loops when non-blocking ack(-1) or replayed acks precede repeated STT failures.
-      if (event.ackSeq >= 0 && event.ackSeq > this.highestProgressSeq) {
-        this.highestProgressSeq = event.ackSeq;
-        this.retryAttempt = 0;
-        this.showStreamProgress();
-      }
+      // Chunk acks fire on receipt before STT runs, so only non-empty partials prove
+      // transcription progress and reset the retry budget.
       return;
     }
 
     if (event.type === "partial") {
+      // Only strictly longer active transcripts prove new progress; replaying an already-seen
+      // prefix from seq 0 after a restart must not replenish the retry budget.
+      const trimmedLength = event.text.trim().length;
+      if (trimmedLength > this.highestPartialLength) {
+        this.highestPartialLength = trimmedLength;
+        this.retryAttempt = 0;
+      }
       this.latestPartialText = event.text;
       for (const listener of this.partialListeners) {
         listener(event.text);
@@ -480,23 +482,13 @@ export class DictationTranscriptionTransport {
     }
 
     this.streamStarted = true;
-    this.showStreamProgress();
     if (this.finalizeRequested) {
+      this.setState({ kind: "finalizing" });
       await this.finishActiveStream(dictationId, epoch);
       return;
     }
+    this.setState({ kind: "streaming" });
     await this.ensureChunksFlushed(dictationId, epoch);
-  }
-
-  /**
-   * An accepted start does not end a retry: the replay can hit the same failure again. The retry
-   * stays visible until the server takes audio past the point where the last attempt failed.
-   */
-  private showStreamProgress(): void {
-    if (!this.streamStarted || this.retryAttempt > 0) {
-      return;
-    }
-    this.setState({ kind: this.finalizeRequested ? "finalizing" : "streaming" });
   }
 
   private ensureChunksFlushed(dictationId: string, epoch: number): Promise<boolean> {

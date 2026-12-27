@@ -13,7 +13,10 @@ import { MessageInput } from "./input";
 
 vi.stubGlobal("React", React);
 
-type NativeProps = Pick<TextInputProps, "defaultValue" | "onChangeText" | "onSelectionChange">;
+type NativeProps = Pick<
+  TextInputProps,
+  "defaultValue" | "onChangeText" | "onSelectionChange" | "onFocus"
+>;
 
 /** Every native text view that has rendered, with the listeners it was last given. */
 const nativeViews = vi.hoisted(() => new Map<HTMLTextAreaElement, NativeProps>());
@@ -58,6 +61,9 @@ afterEach(() => {
 });
 
 const NO_ATTACHMENTS: [] = [];
+function getNoAttachmentMenuItems(): [] {
+  return NO_ATTACHMENTS;
+}
 
 function noop() {}
 
@@ -93,7 +99,7 @@ function renderComposer(first: TextReplacement) {
               onSelectionChange={owner.onSelectionChange}
               onSubmit={noop}
               attachments={NO_ATTACHMENTS}
-              attachmentMenuItems={NO_ATTACHMENTS}
+              getAttachmentMenuItems={getNoAttachmentMenuItems}
               cwd="/workspace"
               client={null}
               defaultSendBehavior="interrupt"
@@ -149,5 +155,46 @@ describe("composer with the native prompt editor", () => {
 
     expect(composer.input()).toBe(first);
     expect(composer.input().value).toBe("stored draft");
+  });
+
+  it("reuses the input across empty-to-empty switches and remounts once a draft holds text", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+    const first = composer.input();
+
+    // Pristine empty -> empty reuses the native input instance.
+    composer.show(draft("b", 0, ""));
+    expect(composer.input()).toBe(first);
+    expect(composer.input().value).toBe("");
+
+    // Hydrating draft b loads its text into the input and marks it non-empty.
+    composer.show(draft("b", 1, "saved in b"));
+    expect(composer.input()).toBe(first);
+    expect(composer.input().value).toBe("saved in b");
+
+    // Switching back to empty draft a now mounts a fresh input, deaf to late edits from b.
+    const listenersOfB = nativeViews.get(first)!;
+    composer.show(draft("a", 0, ""));
+    const fresh = composer.input();
+    expect(fresh).not.toBe(first);
+    expect(fresh.value).toBe("");
+
+    report(listenersOfB, "late from b", 11);
+    expect(composer.owner.changes).toEqual([]);
+  });
+
+  it("remounts and drops a delayed first edit after focusing an empty draft and switching to another empty draft", () => {
+    const composer = renderComposer(draft("a", 0, ""));
+    const first = composer.input();
+    const listenersOfA = nativeViews.get(first)!;
+    act(() => {
+      listenersOfA.onFocus?.({} as Parameters<NonNullable<TextInputProps["onFocus"]>>[0]);
+    });
+
+    composer.show(draft("b", 0, ""));
+    expect(composer.input()).not.toBe(first);
+
+    report(listenersOfA, "late first keystroke", 20);
+    expect(composer.owner.changes).toEqual([]);
+    expect(composer.owner.selections).toEqual([]);
   });
 });

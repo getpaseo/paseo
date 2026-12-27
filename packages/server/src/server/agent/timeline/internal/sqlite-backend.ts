@@ -600,6 +600,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
           epoch: record.epoch,
           minSeq: record.min_seq,
           nextSeq: record.next_seq,
+          size: record.active_count,
           retirementCount: record.retirement_count,
           activeSegmentStartSeq: record.active_segment_start_seq,
         },

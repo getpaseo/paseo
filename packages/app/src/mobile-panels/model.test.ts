@@ -1,6 +1,7 @@
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
+  type SwitchCoverCommand,
   type SwitchPresentation,
 } from "./workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
@@ -1332,4 +1333,102 @@ it("reports idle at once when cancelled between the reveal and the paint", () =>
 
   expect(afterPaint.scheduledCount()).toBe(0);
   expect(activity).toEqual([true, false]);
+});
+
+describe("workspace switch native cover commands", () => {
+  it("emits monotonic cover IDs across rapid double-taps, non-force uncover on ready content, and force uncover on abandon", () => {
+    const commands: SwitchCoverCommand[] = [];
+    const presentations: SwitchPresentation[] = [];
+    const controller = createWorkspaceSwitch({
+      present: (next) => presentations.push(next),
+      onCoverCommand: (command) => commands.push(command),
+      prepare: () => () => {},
+      navigate: () => {},
+      afterPaint: createManualAfterPaintScheduler(),
+    });
+
+    const firstId = controller.begin({ serverId: "srv", workspaceId: "ws-1" }, () => {});
+    expect(firstId).toBe(1);
+    expect(commands).toEqual([{ kind: "cover", switchId: 1 }]);
+    expect(presentations).toEqual([{ covering: true }]);
+
+    // Local wait does not emit an uncover command.
+    const firstDest = controller.getOpeningDestination("srv", "ws-1")!;
+    firstDest.present({ kind: "waiting", reason: "local" });
+    expect(commands).toEqual([{ kind: "cover", switchId: 1 }]);
+
+    // Rapid second tap emits cover(2) without lifting or calling present() twice.
+    const secondId = controller.begin({ serverId: "srv", workspaceId: "ws-2" }, () => {});
+    expect(secondId).toBe(2);
+    expect(commands).toEqual([
+      { kind: "cover", switchId: 1 },
+      { kind: "cover", switchId: 2 },
+    ]);
+    expect(presentations).toEqual([{ covering: true }]);
+
+    // Stale first destination is ignored.
+    firstDest.present({ kind: "fallthrough", view: "chat" });
+    firstDest.laidOut();
+    expect(commands).toEqual([
+      { kind: "cover", switchId: 1 },
+      { kind: "cover", switchId: 2 },
+    ]);
+
+    // Ready content on active destination requests a non-force mount-synchronized uncover
+    // immediately (so native can arm liftRequestedSwitchId before CF mounts), while JS
+    // presentation still waits for laidOut().
+    const secondDest = controller.getOpeningDestination("srv", "ws-2")!;
+    secondDest.present({ kind: "fallthrough", view: "chat" });
+    expect(commands).toEqual([
+      { kind: "cover", switchId: 1 },
+      { kind: "cover", switchId: 2 },
+      { kind: "uncover", switchId: 2, force: false },
+    ]);
+    expect(controller.getPresentation()).toEqual({ covering: true });
+
+    // laidOut() finishes the JS switch and triggers non-force uncover idempotently.
+    secondDest.laidOut();
+    expect(controller.getPresentation()).toEqual({ covering: false });
+    expect(commands).toEqual([
+      { kind: "cover", switchId: 1 },
+      { kind: "cover", switchId: 2 },
+      { kind: "uncover", switchId: 2, force: false },
+      { kind: "uncover", switchId: 2, force: false },
+    ]);
+
+    // Abandon / cancel / relinquish uses force: true so cover lifts without waiting for a mount.
+    commands.length = 0;
+    const thirdId = controller.begin({ serverId: "srv", workspaceId: "ws-3" }, () => {});
+    expect(thirdId).toBe(3);
+    controller.cancel();
+    expect(commands).toEqual([
+      { kind: "cover", switchId: 3 },
+      { kind: "uncover", switchId: 3, force: true },
+    ]);
+
+    // Redundant cancel while already idle emits nothing.
+    commands.length = 0;
+    controller.cancel();
+    expect(commands).toEqual([]);
+  });
+
+  it("emits force uncover when begin throws before attempt assignment", () => {
+    const commands: SwitchCoverCommand[] = [];
+    const close = () => {};
+    const controller = createWorkspaceSwitch({
+      present() {},
+      onCoverCommand: (command) => commands.push(command),
+      prepare() {
+        throw new Error("boom");
+      },
+      navigate() {},
+      afterPaint: createManualAfterPaintScheduler(),
+    });
+
+    expect(() => controller.begin({ serverId: "srv", workspaceId: "ws-1" }, close)).toThrow("boom");
+    expect(commands).toEqual([
+      { kind: "cover", switchId: 1 },
+      { kind: "uncover", switchId: 1, force: true },
+    ]);
+  });
 });

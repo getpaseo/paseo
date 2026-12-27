@@ -107,6 +107,12 @@ export interface DragScrollContainerOptions {
   disabled?: boolean;
 }
 
+export interface DragScrollMetrics {
+  offset: number;
+  contentSize: number;
+  viewportSize: number;
+}
+
 export interface DragScrollContainerBinding {
   scrollProps: {
     onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
@@ -114,6 +120,7 @@ export interface DragScrollContainerBinding {
     onLayout: (event: LayoutChangeEvent) => void;
     scrollEventThrottle: number;
   };
+  reportScrollMetrics: (metrics: DragScrollMetrics) => void;
   ScrollScope: (props: { children: ReactNode }) => ReactNode;
 }
 
@@ -125,8 +132,20 @@ export interface SortableListRenderItemInfo<T> {
   isDragging: boolean;
 }
 
+export interface SortableItemLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SortableExternalDrop<K extends keyof DragPayloadMap = keyof DragPayloadMap> {
+  accepts: DropAccepts<K>;
+  onDrop: (payload: Extract<DragPayload, { kind: K }>, insertionIndex: number) => void;
+}
+
 /**
- * Props for a single-list reorderable container built on `@/dnd`.
+ * Props for a reorderable list container built on `@/dnd`.
  *
  * Note on React Native Fabric (`REQUIRES_TRANSFORM_HOST_EPOCH_RESET`): when a drop moves rows on
  * Fabric, the moved rows' transform host views reset their key epoch in the same commit as the new
@@ -134,16 +153,26 @@ export interface SortableListRenderItemInfo<T> {
  * row's subtree therefore resets on drop; keep state that must survive a reorder in the list's
  * owner keyed by item key.
  */
-export interface SortableListProps<T> {
+export interface SortableListProps<T, K extends keyof DragPayloadMap = keyof DragPayloadMap> {
   data: readonly T[];
   keyExtractor: (item: T, index: number) => string;
   renderItem: (info: SortableListRenderItemInfo<T>) => ReactElement;
   onReorder: (nextData: T[], movedKey: string, fromIndex: number, toIndex: number) => void;
   axis?: "vertical" | "horizontal";
+  /** Constrains pointer movement during drag. Defaults to `axis`; pass `"both"` for cross-container drags. */
+  dragAxis?: DragAxis;
   handleOnly?: boolean;
   feedback?: SortableFeedback;
   disabled?: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  /** Optional typed payload factory for items that can also drop onto external `<DropZone>`s or sibling lists. */
+  getItemPayload?: (item: T, index: number) => DragPayload;
+  /** Optional cross-container drop target configuration for external payloads dropped into this list. */
+  externalDrop?: SortableExternalDrop<K>;
+  /** Optional callback reporting each item wrapper's layout bounds relative to the list container. */
+  onItemLayout?: (key: string, layout: SortableItemLayout) => void;
+  /** Optional trailing content rendered inside the list container after the items. */
+  footer?: ReactNode;
   renderPreview?: (item: T) => ReactNode;
   renderInsertionIndicator?: (index: number) => ReactElement | null;
   style?: StyleProp<ViewStyle>;

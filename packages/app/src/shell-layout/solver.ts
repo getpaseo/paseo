@@ -574,6 +574,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
       minWidth: effectiveTrailingMinWidth,
       containerWidth: workspaceRowWidth,
       tabRailWidth: trailingTabRailWidth,
+      touchesVerticalBar: trailingPlacement !== "hidden" && viewport.verticalBarEdge === "trailing",
     },
     chromeCorners,
   };

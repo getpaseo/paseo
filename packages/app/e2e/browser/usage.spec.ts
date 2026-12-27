@@ -1207,6 +1207,48 @@ test.describe("login usage, clocks, and backoff", () => {
     }
   });
 
+  test("keeps cached usage reports visible across disconnect with Refresh disabled until reconnect", async ({
+    page,
+  }) => {
+    await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
+    const reading = new Date();
+    const login = await installLoginUsage(usageReading(reading, 40));
+    try {
+      const transport = await installDaemonWebSocketGate(page);
+      await page.setViewportSize(WIDE);
+      await gotoAppShell(page);
+      await openUsageFromItem(page);
+      const modal = usageModal(page);
+      const refreshAll = page.getByRole("button", { name: "Refresh all", exact: true });
+      const cardRefresh = modal.getByRole("button", { name: "Refresh Claude", exact: true });
+
+      await test.step("shows loaded usage reports with Refresh enabled while online", async () => {
+        await expect(modal.getByText("40% used", { exact: true })).toBeVisible();
+        await expect(refreshAll).toBeEnabled({ timeout: 30_000 });
+        await expect(cardRefresh).toBeEnabled();
+      });
+
+      await test.step("keeps cached reports visible and disables Refresh while disconnected", async () => {
+        transport.drop();
+        await expect(refreshAll).toBeDisabled({ timeout: 15_000 });
+        await expect(cardRefresh).toBeDisabled();
+        await expect(modal.getByText("40% used", { exact: true })).toBeVisible();
+        await expect(modal.getByText(/Connect to /)).toHaveCount(0);
+      });
+
+      await test.step("re-enables Refresh after reconnect and refreshes cleanly", async () => {
+        await login.setReport(usageReading(reading, 55));
+        transport.restore();
+        await expect(refreshAll).toBeEnabled({ timeout: 30_000 });
+        await expect(cardRefresh).toBeEnabled();
+        await refreshAllUsage(page);
+        await expect(modal.getByText("55% used", { exact: true })).toBeVisible();
+      });
+    } finally {
+      await login.cleanup();
+    }
+  });
+
   test("Refresh all keeps quota visible after a timeout and shows only reset details when back on track", async ({
     page,
   }) => {
@@ -1444,6 +1486,11 @@ test.describe("sidebar usage item and polling", () => {
     await page.setViewportSize(COMPACT);
     await expect(usageItem(page)).toHaveCount(0);
     const requestsBeforeHiding = usage.listRequests();
+    // Advance past the compact drawer's 50ms requestIdleCallback warmup before jumping 5 minutes.
+    // When the fold completes in <50ms, Playwright's fastForward clamps both the 50ms idle callback
+    // and TanStack Query's 5-minute gcTime to the same tick and runs gcTime first (lower timer ID),
+    // evicting cached reports right before the offscreen UsageSidebarItem mounts.
+    await fastForwardUsageClock(page, usage, 50);
     await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeHiding);
 
