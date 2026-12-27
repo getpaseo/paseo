@@ -98,7 +98,10 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-function triggerScrollBeginDrag(scroller: HTMLElement) {
+function triggerScrollDragEvent(
+  scroller: HTMLElement,
+  eventName: "onScrollBeginDrag" | "onScrollEndDrag",
+) {
   const fiberKey = Object.keys(scroller).find((key) => key.startsWith("__reactFiber$"));
   if (!fiberKey) throw new Error("Expected React fiber on scroller element");
   let fiber = (
@@ -108,7 +111,7 @@ function triggerScrollBeginDrag(scroller: HTMLElement) {
     >
   )[fiberKey];
   while (fiber) {
-    const handler = fiber.memoizedProps?.onScrollBeginDrag;
+    const handler = fiber.memoizedProps?.[eventName];
     if (typeof handler === "function") {
       handler({
         nativeEvent: {
@@ -122,41 +125,18 @@ function triggerScrollBeginDrag(scroller: HTMLElement) {
     }
     fiber = fiber.return as typeof fiber;
   }
-  throw new Error("Expected onScrollBeginDrag handler in ScrollView fiber tree");
+  throw new Error(`Expected ${eventName} handler in ScrollView fiber tree`);
 }
 
-function triggerScrollEndDrag(scroller: HTMLElement) {
-  const fiberKey = Object.keys(scroller).find((key) => key.startsWith("__reactFiber$"));
-  if (!fiberKey) throw new Error("Expected React fiber on scroller element");
-  let fiber = (
-    scroller as unknown as Record<
-      string,
-      { return?: unknown; memoizedProps?: Record<string, unknown> }
-    >
-  )[fiberKey];
-  while (fiber) {
-    const handler = fiber.memoizedProps?.onScrollEndDrag;
-    if (typeof handler === "function") {
-      handler({
-        nativeEvent: {
-          contentOffset: { x: scroller.scrollLeft, y: scroller.scrollTop },
-          contentSize: { width: scroller.scrollWidth, height: scroller.scrollHeight },
-          layoutMeasurement: { width: scroller.clientWidth, height: scroller.clientHeight },
-        },
-        timeStamp: Date.now(),
-      });
-      return;
-    }
-    fiber = fiber.return as typeof fiber;
-  }
-  throw new Error("Expected onScrollEndDrag handler in ScrollView fiber tree");
-}
-
-async function setMobilePanelTarget(target: "agent" | "agent-list" | "file-explorer") {
+async function openMobileSidebar() {
   await act(async () => {
-    usePanelStore.setState((state) => ({
-      mobilePanel: { target, revision: state.mobilePanel.revision + 1 },
-    }));
+    usePanelStore.getState().showMobileAgentList();
+  });
+}
+
+async function closeMobileSidebar() {
+  await act(async () => {
+    usePanelStore.getState().showMobileAgent();
   });
 }
 
@@ -375,7 +355,7 @@ describe("NativeStreamViewport", () => {
       expect(lastRowRectBeforeSidebar).toBeDefined();
 
       // 2. Open sidebar while at idle (500 dp) -> collapses off-screen reserve back to 100 dp.
-      await setMobilePanelTarget("agent-list");
+      await openMobileSidebar();
       await expect
         .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
         .toBeNull();
@@ -388,7 +368,7 @@ describe("NativeStreamViewport", () => {
       ).toBe(lastRowRectBeforeSidebar!.top);
 
       // 3. Close sidebar WITHOUT switching -> restores compact idle reserve (500 dp) with zero jump.
-      await setMobilePanelTarget("agent");
+      await closeMobileSidebar();
       await expect
         .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
         .not.toBeNull();
@@ -403,20 +383,20 @@ describe("NativeStreamViewport", () => {
 
       // 4. Begin user drag -> immediately promotes reserve to full 2000 dp.
       await act(async () => {
-        triggerScrollBeginDrag(scroller);
+        triggerScrollDragEvent(scroller, "onScrollBeginDrag");
       });
       await expect.poll(countRenderedRows).toBeGreaterThan(rowsRestoredIdle + 6);
       expect(host.querySelector(`[data-testid="${scrollReserveRowTestId}"]`)).not.toBeNull();
       const rowsAtScroll = countRenderedRows();
       await act(async () => {
-        triggerScrollEndDrag(scroller);
+        triggerScrollDragEvent(scroller, "onScrollEndDrag");
       });
       await waitForCommitsToStop();
       expect(countRenderedRows()).toBe(rowsAtScroll);
 
       // 5. Open sidebar while at full scroll reserve (2000 dp) -> collapses back to 100 dp.
       const scrollAfterDrag = scroller.scrollTop;
-      await setMobilePanelTarget("agent-list");
+      await openMobileSidebar();
       await expect
         .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
         .toBeNull();
@@ -426,7 +406,7 @@ describe("NativeStreamViewport", () => {
       expect(scroller.scrollTop).toBe(scrollAfterDrag);
 
       // 6. Close sidebar without switching -> restores compact idle reserve (500 dp), not 2000 dp.
-      await setMobilePanelTarget("agent");
+      await closeMobileSidebar();
       await expect
         .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
         .not.toBeNull();
