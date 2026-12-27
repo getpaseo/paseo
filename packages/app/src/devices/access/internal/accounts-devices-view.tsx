@@ -1,8 +1,10 @@
-import { useCallback, useState } from "react";
-import { View } from "react-native";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import { EditAccountSheet } from "@/accounts";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsAddRow, SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { Alert } from "@/components/ui/alert";
 import {
   ConnectedClientsSection,
   DevicesAccessSection,
@@ -13,20 +15,25 @@ import {
 import { canManageDaemon } from "@/devices/can-manage-access";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { TailscaleSection } from "@/devices/ways-to-connect";
+import { useRetainedValue } from "@/hooks/use-retained-value";
 import { useHostName } from "@/devices/use-host-name";
+import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import {
   OtherConnectionsSection,
   SharedAccessSection,
   YourAccountSection,
+  type AccountsSectionActions,
 } from "./accounts-sections";
-import type { InviteTargetAccount } from "./invite-form-model";
+import type { InviteFlow, InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
 import { PairOrInviteModal } from "./pair-or-invite-modal";
 import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-rows";
 import type { AccessControlChange, AccessControlEffects } from "./access-control-effects";
 import { AccessControlSheet } from "./access-control-sheet";
 import type { SheetOutcome } from "./change-lock";
+import type { SignOutEffects } from "./sign-out-effects";
+import { SignOutSheet } from "./sign-out-sheet";
 import { useAccessActions, type AccessActions } from "./use-access-actions";
 import { useDaemonAccess, type DaemonAccess } from "./use-daemon-access";
 
@@ -75,14 +82,70 @@ function AccessLoadRow({ state }: { state: DaemonAccess["state"] }) {
   );
 }
 
+function DevicesOfflineNotice() {
+  const { t } = useTranslation();
+  return (
+    <View style={[settingsStyles.card, styles.emptyCard]} testID="devices-offline-notice">
+      <Text style={styles.emptyText}>{t("devices.offline.unavailable")}</Text>
+    </View>
+  );
+}
+
+function OfflineConnectionBanner({
+  connectionStatus,
+}: {
+  connectionStatus: HostRuntimeConnectionStatus;
+}) {
+  const { t } = useTranslation();
+  const title =
+    connectionStatus === "connecting"
+      ? t("devices.offline.reconnecting")
+      : t("devices.offline.hostOffline");
+  return <Alert size="sm" variant="warning" title={title} testID="devices-offline-banner" />;
+}
+
 /** The sheet is mounted fresh for each open, so one edit never carries into the next. */
-function useEditProfile(serverId: string, model: DevicesScreenModel | null) {
+function useEditProfile(input: {
+  serverId: string;
+  model: DevicesScreenModel | null;
+  liveModel: DevicesScreenModel | null;
+  isOnline: boolean;
+}) {
+  const { serverId, model, liveModel, isOnline } = input;
   const account = model !== null && model.mode !== "legacy" ? model.yourAccount : null;
-  const [editing, setEditing] = useState(false);
-  const editProfile = useCallback(() => setEditing(true), []);
-  const close = useCallback(() => setEditing(false), []);
-  const editProfileSheet = account ? (
-    <EditAccountSheet visible={editing} onClose={close} serverId={serverId} account={account} />
+  const liveAccountId =
+    liveModel !== null && liveModel.mode !== "legacy" ? (liveModel.yourAccount?.id ?? null) : null;
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const editProfile = useCallback(() => {
+    if (account) setEditingAccountId(account.id);
+  }, [account]);
+  const close = useCallback(() => setEditingAccountId(null), []);
+
+  // Once the live connection answers, close if the signed-in account changed or disappeared so an
+  // open draft never morphs into another account or reopens by itself later.
+  const accountChanged =
+    editingAccountId !== null &&
+    liveModel !== null &&
+    (liveModel.mode === "legacy" || liveAccountId !== editingAccountId);
+  if (accountChanged) {
+    setEditingAccountId(null);
+  }
+
+  const editingAccount =
+    editingAccountId !== null && account?.id === editingAccountId ? account : null;
+  const accountConfirmed =
+    isOnline &&
+    editingAccount !== null &&
+    liveModel !== null &&
+    liveAccountId === editingAccount.id;
+  const editProfileSheet = editingAccount ? (
+    <EditAccountSheet
+      visible
+      onClose={close}
+      serverId={serverId}
+      account={editingAccount}
+      accountConfirmed={accountConfirmed}
+    />
   ) : null;
   return { editProfile, editProfileSheet };
 }
@@ -118,16 +181,17 @@ function useAccessControl(input: {
   const requestTurnOff = useCallback(() => setConfirming("turn_off"), []);
   const requestRelayInvites = useCallback(() => setConfirming("require_relay_invites"), []);
 
-  const switchRow = (owner: OwnerModel) => (
+  const switchRow = (owner: OwnerModel, disabled: boolean) => (
     <AccessControlSwitchRow
       setting={owner.hostAccess.accessControl}
+      disabled={disabled}
       onRequestEnable={requestTurnOn}
       onRequestDisable={requestTurnOff}
     />
   );
-  const relayCallout = (owner: OwnerModel) =>
+  const relayCallout = (owner: OwnerModel, disabled: boolean) =>
     effectsOf("require_relay_invites", owner) ? (
-      <RelayInvitesCallout onRequest={requestRelayInvites} />
+      <RelayInvitesCallout disabled={disabled} onRequest={requestRelayInvites} />
     ) : null;
 
   const effects = confirming && effectsOf(confirming, model);
@@ -155,76 +219,124 @@ function useAccessControl(input: {
   return { switchRow, relayCallout, sheet };
 }
 
-/**
- * The Devices screen of a host with accounts: who may connect, which accounts and devices exist,
- * and the switches that change it. A host without accounts keeps the screen it always had.
- */
-export function AccountsDevicesView({ data }: { data: DevicesData }) {
-  const { serverId, serverInfo } = data;
-  const access = useDaemonAccess(serverId, data.isOnline && data.daemonAccounts);
-  const passwordConfigured = serverInfo?.passwordConfigured === true;
-  const actions = useAccessActions(access, { passwordConfigured });
-  const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
-  const handleCloseInvite = useCallback(() => setInviteFor(null), []);
-  // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
-  // time instead of a minute less.
-  const nowMs = freshestNowMs(data.nowMs, access.state);
-  const model = buildModel(data, access, nowMs);
-  const { editProfile, editProfileSheet } = useEditProfile(serverId, model);
-  const accessControl = useAccessControl({
-    serverId,
-    model,
-    actions,
-  });
+/** Whom a sheet signs out: one device, or a person with all their devices. */
+interface SignOutTarget {
+  kind: "device" | "person";
+  id: string;
+}
 
-  if (!data.isOnline || model?.mode === "legacy") {
-    return <LegacyDevicesView data={data} />;
+/** The name and effects of a target, or null while signing it out is not offered. */
+function findSignOut(
+  { kind, id }: SignOutTarget,
+  model: DevicesScreenModel | null,
+): { name: string; effects: SignOutEffects } | null {
+  if (model === null || model.mode === "legacy") return null;
+  const shared = model.mode === "collaborator" ? [] : model.sharedAccounts;
+  if (kind === "person") {
+    const account = shared.find((entry) => entry.id === id);
+    return account?.removal ? { name: account.label, effects: account.removal } : null;
   }
-  if (model === null) {
-    return (
-      <View>
-        <AccessLoadRow state={access.state} />
-      </View>
-    );
+  const device = [...(model.yourAccount ? [model.yourAccount] : []), ...shared]
+    .flatMap((account) => account.devices)
+    .find((entry) => entry.credentialId === id);
+  return device?.signOut ? { name: device.label, effects: device.signOut } : null;
+}
+
+/** What the rows of people and devices can do, and the sheet that confirms signing one out. */
+function useSignOut(input: {
+  serverId: string;
+  model: DevicesScreenModel | null;
+  actions: AccessActions;
+  nowMs: number;
+}) {
+  const { serverId, model, actions, nowMs } = input;
+  const hostName = useHostName(serverId);
+  const [target, setTarget] = useState<SignOutTarget | null>(null);
+  const close = useCallback(() => setTarget(null), []);
+  const { revokeInvitation, signOutDevice, removeAccount } = actions;
+  const rowActions = useMemo<AccountsSectionActions>(
+    () => ({
+      requestSignOut: (device) => setTarget({ kind: "device", id: device.credentialId }),
+      requestRemoval: (account) => setTarget({ kind: "person", id: account.id }),
+      revokeInvitation,
+    }),
+    [revokeInvitation],
+  );
+  const confirm = useCallback(async (): Promise<SheetOutcome> => {
+    if (!target) return { status: "done" };
+    return target.kind === "device" ? signOutDevice(target.id) : removeAccount(target.id);
+  }, [removeAccount, signOutDevice, target]);
+
+  const found = target && findSignOut(target, model);
+  // The device or person can go while the sheet is open, which leaves nothing to confirm.
+  if (target && !found) {
+    setTarget(null);
   }
-  const connectivity = canManageDaemon(serverInfo?.permissions) ? (
-    <TailscaleSection serverId={serverId} />
-  ) : null;
-  if (model.mode === "collaborator") {
-    return (
-      <View>
-        <YourAccountSection
-          serverId={serverId}
-          account={model.yourAccount}
-          nowMs={nowMs}
-          actions={actions}
-          onEditProfile={editProfile}
-        />
-        {connectivity}
-        {editProfileSheet}
-      </View>
-    );
-  }
+  const sheet =
+    target && found ? (
+      <SignOutSheet
+        key={target.id}
+        target={target.kind}
+        name={found.name}
+        hostName={hostName}
+        effects={found.effects}
+        nowMs={nowMs}
+        onConfirm={confirm}
+        onClose={close}
+      />
+    ) : null;
+  return { rowActions, sheet };
+}
+
+function OwnerDevicesBody({
+  data,
+  model,
+  nowMs,
+  controlsDisabled,
+  accessControl,
+  signOutActions,
+  showConnectivity,
+  onEditProfile,
+  onConnectAnotherDevice,
+  onInviteSomeone,
+  onConnectDeviceForAccount,
+}: {
+  data: DevicesData;
+  model: OwnerModel;
+  nowMs: number;
+  controlsDisabled: boolean;
+  accessControl: ReturnType<typeof useAccessControl>;
+  signOutActions: AccountsSectionActions;
+  showConnectivity: boolean;
+  onEditProfile: () => void;
+  onConnectAnotherDevice: () => void;
+  onInviteSomeone: () => void;
+  onConnectDeviceForAccount: (account: InviteTargetAccount) => void;
+}) {
+  const { t } = useTranslation();
+  const { serverId, serverInfo } = data;
   return (
-    <View>
+    <>
       <View style={settingsStyles.section}>
         <SignInStatusAlert status={model.hostAccess.signIn} />
       </View>
       <DevicesAccessSection
         serverId={serverId}
-        isOnline
+        disabled={controlsDisabled}
         serverInfo={serverInfo}
         connections={data.connections}
-        accessControl={accessControl.switchRow(model)}
-        callout={accessControl.relayCallout(model)}
+        accessControl={accessControl.switchRow(model, controlsDisabled)}
+        callout={accessControl.relayCallout(model, controlsDisabled)}
       />
       {model.yourAccount ? (
         <YourAccountSection
           serverId={serverId}
           account={model.yourAccount}
           nowMs={nowMs}
-          actions={actions}
-          onEditProfile={editProfile}
+          actions={signOutActions}
+          disabled={controlsDisabled}
+          onEditProfile={onEditProfile}
+          onConnectAnotherDevice={onConnectAnotherDevice}
         />
       ) : null}
       <SharedAccessSection
@@ -232,23 +344,167 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         accounts={model.sharedAccounts}
         invitations={model.sharedInvitations}
         nowMs={nowMs}
-        actions={actions}
-        onAddDeviceForAccount={setInviteFor}
+        actions={signOutActions}
+        disabled={controlsDisabled}
+        onInviteSomeone={model.canInvitePeople ? onInviteSomeone : undefined}
+        onAddDeviceForAccount={onConnectDeviceForAccount}
       />
       {model.otherConnections ? (
         <OtherConnectionsSection sessions={model.otherConnections} />
-      ) : null}
-      {connectivity}
-      {model.otherConnections ? null : <ConnectedClientsSection data={data} />}
+      ) : (
+        <ConnectedClientsSection data={data}>
+          {model.yourAccount ? null : (
+            <SettingsAddRow
+              label={t("devices.access.connectAnotherDevice")}
+              onPress={onConnectAnotherDevice}
+              disabled={controlsDisabled}
+              testID="devices-connect-another-device"
+            />
+          )}
+        </ConnectedClientsSection>
+      )}
+      {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
       <HostsSectionIfAny data={data} />
-      {editProfileSheet}
-      <PairOrInviteModal
-        serverId={serverId}
-        visible={inviteFor !== null}
-        targetAccount={inviteFor}
-        onClose={handleCloseInvite}
+    </>
+  );
+}
+
+/**
+ * The Devices screen of a host with accounts: who may connect, which accounts and devices exist,
+ * and the switches that change it. A host without accounts keeps the screen it always had.
+ * Once loaded, the screen stays mounted across disconnects and reconnects so no open sheet
+ * disappears mid-action.
+ */
+export function AccountsDevicesView({
+  data,
+  renderConnectionAlert,
+}: {
+  data: DevicesData;
+  renderConnectionAlert: (fallback?: ReactNode) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const { serverId, serverInfo, isOnline, connectionStatus } = data;
+  const access = useDaemonAccess(serverId, isOnline && data.daemonAccounts);
+  const actions = useAccessActions(access);
+  // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
+  // time instead of a minute less.
+  const nowMs = freshestNowMs(data.nowMs, access.state);
+  // Never treat an offline host with no handshake as a legacy host: wait until `serverInfo` arrives.
+  // Also wait for the first connected-clients read on accounts hosts so `Devices` above `Ways to
+  // connect` settles in one paint instead of shifting the rows below it.
+  const clientsSettled = !data.daemonAccounts || data.clients.status !== "loading";
+  const liveModel =
+    isOnline && serverInfo !== null && clientsSettled ? buildModel(data, access, nowMs) : null;
+  // Keep the last settled screen while the host is away or re-reading after a reconnect so every
+  // sheet on this page stays mounted in one structure.
+  const model = useRetainedValue(liveModel, liveModel !== null);
+
+  const [inviteFlow, setInviteFlow] = useState<InviteFlow | null>(null);
+  const handleCloseInvite = useCallback(() => setInviteFlow(null), []);
+  const handleConnectAnotherDevice = useCallback(
+    () => setInviteFlow({ kind: "connect_device", targetAccount: null }),
+    [],
+  );
+  const handleConnectDeviceForAccount = useCallback(
+    (account: InviteTargetAccount) =>
+      setInviteFlow({ kind: "connect_device", targetAccount: account }),
+    [],
+  );
+  const handleInviteSomeone = useCallback(() => setInviteFlow({ kind: "invite_someone" }), []);
+  const { editProfile, editProfileSheet } = useEditProfile({
+    serverId,
+    model,
+    liveModel,
+    isOnline,
+  });
+  const accessControl = useAccessControl({ serverId, model, actions });
+  const signOut = useSignOut({ serverId, model, actions, nowMs });
+
+  if (model === null) {
+    return (
+      <View>
+        {renderConnectionAlert()}
+        {isOnline ? <AccessLoadRow state={access.state} /> : <DevicesOfflineNotice />}
+      </View>
+    );
+  }
+
+  const controlsDisabled = !isOnline || liveModel === null;
+
+  const offlineFallback = !isOnline ? (
+    <OfflineConnectionBanner connectionStatus={connectionStatus} />
+  ) : undefined;
+  const connectionAlert = renderConnectionAlert(offlineFallback);
+  const accessErrorBanner =
+    isOnline && access.state.status === "error" ? (
+      <View style={settingsStyles.section}>
+        <Alert
+          size="sm"
+          variant="error"
+          title={t("devices.access.loadError")}
+          description={access.state.message}
+          testID="devices-access-error-banner"
+        />
+      </View>
+    ) : null;
+
+  const showConnectivity = canManageDaemon(serverInfo?.permissions);
+
+  let body: ReactNode;
+  if (model.mode === "legacy") {
+    body = <LegacyDevicesView data={data} disabled={controlsDisabled} />;
+  } else if (model.mode === "collaborator") {
+    body = (
+      <>
+        <YourAccountSection
+          serverId={serverId}
+          account={model.yourAccount}
+          nowMs={nowMs}
+          actions={signOut.rowActions}
+          disabled={controlsDisabled}
+          onEditProfile={editProfile}
+        />
+        {showConnectivity ? <TailscaleSection serverId={serverId} /> : null}
+      </>
+    );
+  } else {
+    body = (
+      <OwnerDevicesBody
+        data={data}
+        model={model}
+        nowMs={nowMs}
+        controlsDisabled={controlsDisabled}
+        accessControl={accessControl}
+        signOutActions={signOut.rowActions}
+        showConnectivity={showConnectivity}
+        onEditProfile={editProfile}
+        onConnectAnotherDevice={handleConnectAnotherDevice}
+        onInviteSomeone={handleInviteSomeone}
+        onConnectDeviceForAccount={handleConnectDeviceForAccount}
       />
+    );
+  }
+
+  return (
+    <View>
+      {connectionAlert}
+      {accessErrorBanner}
+      {body}
+      {editProfileSheet}
+      <PairOrInviteModal serverId={serverId} flow={inviteFlow} onClose={handleCloseInvite} />
       {accessControl.sheet}
+      {signOut.sheet}
     </View>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  emptyCard: {
+    padding: theme.spacing[4],
+    alignItems: "center",
+  },
+  emptyText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+}));

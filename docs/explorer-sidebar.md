@@ -120,9 +120,14 @@ accept only reordering inside the source pane.
 
 A dock builds its content the first time that workspace's Explorer is on screen and keeps it through
 later hides, so work that has to run while Explorer is closed belongs to the workspace screen, not a
-panel. The frame reads visibility for its own workspace from the layout store, because
-`trailing.placement` follows the route and can still describe the previous workspace during a switch.
-The compact overlay on web builds eagerly so a swipe has content to reveal.
+panel. The compact overlay on web builds eagerly so a swipe has content to reveal.
+
+During a workspace switch the route names the destination before its screen is ready.
+`PresentedWorkspaceProvider` owns which workspace is on screen, and both the deck and the shell's
+Explorer width read it, so the chat and the dock change in one commit. Read the presented workspace
+for anything drawn around the chat; the route is for what answers the press, like the highlighted
+sidebar row. It is React state set from its own task because a store read through
+`useSyncExternalStore` renders urgently and puts the screen's effects ahead of its first frame.
 
 Cmd+E shows or hides Explorer without changing its selected view. All layouts use the same
 workspace tabs, launcher, and panel host. Below 600 points the shell is the swipeable Explorer

@@ -90,8 +90,13 @@ a ShadowTree commit. What follows from that:
   pointer events, goes on a separate node.
 - Native `Animated` ignores the system Reduce Motion setting, so reduced motion is decided where a
   slide is planned (`getMobilePanelSlideStart`), for both drivers.
-- A docked panel keeps constant interpolations. A view that drops its native-driven style keeps the
-  last value the driver wrote.
+- Closed overlays rest offscreen in static layout (`left: -width` / `right: -width` inside an
+  `overflow: "hidden"` host), so both closed overlays and docked panels share `translateX = 0` and
+  `backdrop.opacity = 0` at position `0`. The native driver keeps one immutable
+  `Animated.multiply(progress, widthValue)` graph for the lifetime of `MobilePanelOverlay` and
+  never animates overlay container opacity, so `dock <-> overlay` transitions commit atomically in
+  Fabric without out-of-band native writes, dual-graph overwrites, or iOS `UIGlassEffect`
+  cold-launch breakage.
 
 ## Why one position
 
@@ -186,8 +191,10 @@ definition, no longer eligible to begin.
   animated props back to React through a collector that forgets entries older than two seconds. A JS
   stall across an animation's end loses the final value, and the next React commit reverts the view
   to its last synced props. Upstream fixed the collector in 4.4.3, which needs React Native 0.83.
-- Gesture start and progress must not update React state. The retained overlay is already mounted and
-  offscreen; only the position and the views the driver moves change during a drag.
+- Gesture progress must not update React state; only the position and the views the driver moves
+  change during a drag. At gesture start, `MobilePanelsProvider` publishes only the opening overlay
+  panel via `useIsMobilePanelOpening` so compact native Explorer can mount on demand on the first
+  opening swipe without idle pre-mounting or re-rendering other panels.
 - Hidden tabs and workspaces use `RetainedPanel`. It owns a non-collapsible native root, visibility,
   pointer events, and the active signal consumed by `useRetainedPanelActive`.
 - Panels whose gesture wrapper already owns visibility use `RetainedPanelActivity` to provide the

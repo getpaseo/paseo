@@ -283,6 +283,9 @@ export const SWITCH_HEIGHT = bySizing({
   pointer: SWITCH_POINTER.trackHeight,
 });
 
+/** What a card's row leaves between the card's border and the row's content. */
+export const CARD_ROW_PADDING = SPACING[4];
+
 /**
  * Standard card-row rail geometry (padding + switch-matched minHeight) shared by settings rows
  * and non-settings card list/skeleton rows so their rails and heights stay in lockstep.
@@ -293,7 +296,7 @@ export function createCardRowGeometry(theme: Theme) {
     alignItems: "center" as const,
     justifyContent: "space-between" as const,
     paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
+    paddingHorizontal: CARD_ROW_PADDING,
     // As tall as a row holding a switch, so rows with and without one line up.
     minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
   };

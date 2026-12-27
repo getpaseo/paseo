@@ -31,7 +31,7 @@ import {
   toWorkspaceMcpInspectPayload,
   toWorkspaceMcpListItem,
 } from "../discovery-projections.js";
-import { summarizeAgentActivity } from "../activity-curator.js";
+import { formatRecentAgentActivity, normalizeAgentActivityLimit } from "../activity-curator.js";
 import {
   inheritAgentBackground,
   inheritWorkspaceBackground,
@@ -578,19 +578,21 @@ export function createHostResolver(input: {
           },
           async getActivity(args) {
             const requestedId = args.agentId as string;
-            const limit = args.limit as number | undefined;
+            const effectiveLimit = normalizeAgentActivityLimit(args.limit as number | undefined);
             const agent = (await client.fetchAgent(requestedId))?.agent;
             if (!agent) throw new Error(`Agent ${requestedId} not found`);
-            const timeline = await client.fetchAgentTimeline(agent.id, {
-              direction: "tail",
-              limit: limit ?? 0,
+            const history = await client.fetchAllAgentTimeline(agent.id, {
+              maxEntries: effectiveLimit,
+              projection: "projected",
             });
             return result({
               agentId: agent.id,
-              ...summarizeAgentActivity(
-                timeline.entries.map((entry) => entry.item),
-                limit,
-              ),
+              ...formatRecentAgentActivity({
+                items: history.entries.map((entry) => entry.item),
+                hasOlder: history.hasOlder,
+                totalProjected: history.totalCount,
+                limit: effectiveLimit,
+              }),
               currentModeId: agent.currentModeId,
             });
           },

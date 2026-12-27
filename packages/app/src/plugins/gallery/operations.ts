@@ -8,7 +8,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { patchDaemonConfig } from "@/data/daemon-config";
 import { pluginListQueryKey, pluginUpdatesQueryKey } from "@/plugins/plugin-list";
-import { pluginErrorText } from "./error-text";
+import { toErrorMessage } from "@/utils/error-messages";
 
 export type PluginOperationKind =
   | "install"
@@ -243,7 +243,7 @@ async function installOnHost(
     writePlugin(access, serverId, plugin);
     return { serverId, subject, status: "done", plugin };
   } catch (cause) {
-    return { serverId, subject, status: "failed", error: pluginErrorText(cause) };
+    return { serverId, subject, status: "failed", error: toErrorMessage(cause) };
   }
 }
 
@@ -303,7 +303,7 @@ async function applyUpdates(
     );
     return outcomes;
   } catch (cause) {
-    const error = pluginErrorText(cause);
+    const error = toErrorMessage(cause);
     return proposals.map(({ id }) => ({ serverId, subject: id, status: "failed", error }));
   }
 }
@@ -322,7 +322,7 @@ async function changeOnHosts(
         const plugin = await change(serverId);
         return { serverId, subject: pluginId, status: "done", plugin };
       } catch (cause) {
-        const error = pluginErrorText(cause);
+        const error = toErrorMessage(cause);
         return { serverId, subject: pluginId, status: "failed", error };
       } finally {
         finish(serverId, pluginId);

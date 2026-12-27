@@ -241,6 +241,26 @@ export function resolveSelectedModelLabel(input: {
   );
 }
 
+/**
+ * Resolves the selected model label from the active provider snapshot entry alone, without
+ * building selector rows for every other enabled provider.
+ */
+export function resolveSingleProviderSelectedModelLabel(input: {
+  entry: ProviderSnapshotEntry | null | undefined;
+  selectedProvider: string;
+  selectedModel: string;
+  isLoading: boolean;
+  isConnected?: boolean;
+}): string {
+  const providers = input.entry ? [buildSelectorProvider(input.entry, input.isConnected)] : [];
+  return resolveSelectedModelLabel({
+    providers,
+    selectedProvider: input.selectedProvider,
+    selectedModel: input.selectedModel,
+    isLoading: input.isLoading,
+  });
+}
+
 export function buildSelectedTriggerLabel(modelLabel: string): string {
   return modelLabel;
 }

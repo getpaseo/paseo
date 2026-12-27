@@ -163,6 +163,7 @@ const INBOUND_PERMISSION = {
   get_daemon_config_request: "daemon.read",
   get_providers_snapshot_request: ["daemon.read", "hub.execute"],
   github_search_request: "workspace.read",
+  "heartbeat.live.sync.request": "automation.manage",
   "hub.execution.agent.create.request": "hub.execute",
   "hub.execution.agent.validate.request": "hub.execute",
   "hub.execution.control.request": "hub.execute",
@@ -568,6 +569,8 @@ const OUTBOUND_PERMISSION = {
   "schedule/resume/response": "automation.manage",
   "schedule/run-once/response": "automation.manage",
   "schedule/update/response": "automation.manage",
+  "heartbeat.live.sync.response": "automation.manage",
+  "heartbeat.live.update": "automation.manage",
   script_status_update: "workspace.read",
   send_agent_message_response: ["workspace.write", "hub.execute"],
   set_agent_feature_response: "workspace.write",
@@ -645,5 +648,8 @@ export function requiredPermissionForOutbound(
     (message.payload.status === "agent_created" || message.payload.status === "agent_create_failed")
   )
     return ["workspace.write", "hub.execute"];
+  // Answers import and resume, which need `workspace.write` to send.
+  if (message.type === "status" && message.payload.status === "agent_resumed")
+    return "workspace.write";
   return OUTBOUND_PERMISSION[message.type];
 }

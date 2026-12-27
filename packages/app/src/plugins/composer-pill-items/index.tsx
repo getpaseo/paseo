@@ -5,7 +5,14 @@ import type {
   PluginOpenScreenInput,
   PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
-import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+  type RefObject,
+} from "react";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
@@ -20,7 +27,7 @@ import {
   usePluginPopoverAnchor,
   type PluginEnvironment,
 } from "../popover";
-import { useInstalledPlugins } from "../registry";
+import { pluginRegistry, useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
 import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./frame";
@@ -32,6 +39,18 @@ type PopoverContent = ComponentType<PluginComposerPillPopoverProps>;
 interface ComposerPillItemTarget {
   plugin: InstalledPlugin;
   item: PluginComposerPillItemContribution;
+}
+
+/** Lightweight presence check for `PluginComposerPillItems` on one host. */
+export function useHasPluginComposerPillItems(serverId: string): boolean {
+  const getSnapshot = useCallback(
+    () =>
+      pluginRegistry
+        .getSnapshot()
+        .some((plugin) => plugin.serverId === serverId && plugin.composerPillItems.length > 0),
+    [serverId],
+  );
+  return useSyncExternalStore(pluginRegistry.subscribe, getSnapshot, getSnapshot);
 }
 
 /**

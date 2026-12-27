@@ -19,6 +19,16 @@ import type { ProviderSelectorProvider } from "@/provider-selection/provider-sel
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { layoutDelivery } from "@/test/resize";
 import { isShown } from "@/test/visibility";
+import { CommandCenterProvider, useCommandCenterContributions } from "@/command-center/provider";
+import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
+import { useSessionStore, type Agent } from "@/stores/session-store";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
+import { createTestIdleAgent } from "@/test/agent";
+import { createConnectedHostClient } from "@/test/connected-host";
+import { seedSessionHosts } from "@/test/seed-session";
+import { createSwitchDriver } from "@/test/workspace-switch";
+import { workspaceRef } from "@/workspace/ref";
+import { AgentControls, DraftAgentControls } from "./index";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -159,12 +169,14 @@ const MANY_PROVIDERS: ProviderSelectorProvider[] = [
 ];
 
 function FoldedHarness({
+  targetKey = "agent",
   providers = PROVIDERS,
   selectedModel = "claude-opus-4",
   onSelectModel = () => {},
   onSelectThinking = () => {},
   onSelectMode = () => {},
 }: {
+  targetKey?: string;
   providers?: ProviderSelectorProvider[];
   selectedModel?: string;
   onSelectModel?: (provider: string, modelId: string) => void;
@@ -205,7 +217,7 @@ function FoldedHarness({
   );
   return (
     <CompactModelSheet
-      targetKey="agent"
+      targetKey={targetKey}
       providers={providers}
       selectedProvider="claude"
       selectedModel={selectedModel}
@@ -481,5 +493,313 @@ describe("folded model trigger before layout events", () => {
 
     await settleLayout();
     expect(shownLabels()).toEqual(first);
+  });
+});
+
+function rerender(node: ReactNode) {
+  act(() => {
+    root?.render(
+      <OuterProviders client={queryClient!}>
+        <ViewportProvider>
+          <CoreRegistriesProvider>
+            <KeyboardRoot>
+              <PortalProvider>
+                <BottomSheetModalProvider>
+                  {node}
+                  <PortalHost name="modal" />
+                </BottomSheetModalProvider>
+              </PortalProvider>
+            </KeyboardRoot>
+          </CoreRegistriesProvider>
+        </ViewportProvider>
+      </OuterProviders>,
+    );
+  });
+}
+
+const DRAFT_PROVIDER_DEFINITIONS = [
+  {
+    id: "claude",
+    label: "Claude",
+    defaultModeId: "default",
+    modes: [{ id: "default", label: "Default", description: "" }],
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    defaultModeId: "default",
+    modes: [{ id: "default", label: "Default", description: "" }],
+  },
+] as unknown as Parameters<typeof DraftAgentControls>[0]["providerDefinitions"];
+const DRAFT_MODELS = [
+  { provider: "claude" as const, id: "claude-sonnet-4-6", label: "Sonnet 4.6", isDefault: true },
+];
+const DRAFT_MODE_OPTIONS = [{ id: "default", label: "Default", description: "" }];
+const DRAFT_THINKING_OPTIONS = [{ id: "high", label: "High" }];
+const EMPTY_DRAFT_OPTIONS = {};
+const SELECT_PROVIDER_AND_MODEL = () => true;
+
+describe("lazy AgentSettingsDrawer and compact AgentControls", () => {
+  afterEach(() => {
+    act(() => seedSessionHosts([]));
+    useSessionStore.getState().clearSession("srv-compact-controls");
+  });
+
+  it("keeps AgentSettingsDrawer unmounted while closed and resets cleanly across target switches", async () => {
+    await page.viewport(820, 1180);
+    const driver = createSwitchDriver(workspaceRef("srv-draft-lazy", "ws-draft"));
+    let secondaryCatalogReads = 0;
+    const lazyProbedProviders: ProviderSelectorProvider[] = [
+      PROVIDERS[0],
+      {
+        id: "codex",
+        label: "Codex",
+        get modelSelection() {
+          secondaryCatalogReads += 1;
+          return PROVIDERS[1].modelSelection;
+        },
+      },
+    ];
+    const renderDraft = (draftId: string) => (
+      <driver.Provider>
+        <CommandCenterProvider>
+          <ComposerKeyboardScopeProvider
+            isPaneFocused
+            isActiveComposer
+            isCommandCenterTarget={false}
+          >
+            <DraftAgentControls
+              showToolbar
+              isCompactLayout
+              draftId={draftId}
+              serverId="srv-draft-lazy"
+              providerDefinitions={DRAFT_PROVIDER_DEFINITIONS}
+              selectedProvider="claude"
+              modeOptions={DRAFT_MODE_OPTIONS}
+              selectedMode="default"
+              onSelectMode={NOOP}
+              models={DRAFT_MODELS}
+              selectedModel="claude-sonnet-4-6"
+              effectiveModelId="claude-sonnet-4-6"
+              onSelectModel={NOOP}
+              isModelLoading={false}
+              modelSelectorProviders={lazyProbedProviders}
+              isAllModelsLoading={false}
+              onSelectProviderAndModel={SELECT_PROVIDER_AND_MODEL}
+              thinkingOptions={DRAFT_THINKING_OPTIONS}
+              selectedThinkingOptionId="high"
+              onSelectThinkingOption={NOOP}
+              onApplyAgentProfile={NOOP}
+              options={EMPTY_DRAFT_OPTIONS}
+              onSetOption={NOOP}
+              metadata={EMPTY_DRAFT_OPTIONS}
+              onSetMetadata={NOOP}
+            />
+          </ComposerKeyboardScopeProvider>
+        </CommandCenterProvider>
+      </driver.Provider>
+    );
+
+    mount(<driver.Provider>{null}</driver.Provider>);
+    await driver.begin();
+    rerender(renderDraft("draft-a"));
+    await nextPaint();
+    // Closed trigger resolves only the selected provider; SheetAgentControlsContent keeps the drawer unmounted.
+    expect(secondaryCatalogReads).toBe(0);
+    expect(queryTestId("agent-controls-model-sheet")).toBeNull();
+
+    // Switching targets while closed still never mounts the drawer.
+    rerender(renderDraft("draft-b"));
+    await nextPaint();
+    expect(secondaryCatalogReads).toBe(0);
+
+    // Opening mounts AgentSettingsSheetDrawer and evaluates the full catalog.
+    act(() => requireTestId("combined-model-selector").click());
+    await nextPaint();
+    expect(secondaryCatalogReads).toBeGreaterThan(0);
+    expect(queryTestId("agent-controls-model-sheet")).not.toBeNull();
+
+    // Switching targetKey while open immediately closes and unmounts the drawer.
+    const readsWhileOpen = secondaryCatalogReads;
+    rerender(renderDraft("draft-c"));
+    await nextPaint();
+    expect(queryTestId("agent-controls-model-sheet")).toBeNull();
+    expect(secondaryCatalogReads).toBe(readsWhileOpen);
+  });
+
+  it("defers AgentControls Command Center registration across compact workspace switches without stale targets", async () => {
+    await page.viewport(820, 1180);
+    const serverId = "srv-compact-controls";
+    const workspace = workspaceRef(serverId, "ws-1");
+    const driver = createSwitchDriver(workspace);
+    const now = new Date("2026-12-01T12:00:00.000Z");
+    const makeAgent = (id: string, model: string): Agent => ({
+      ...createTestIdleAgent({
+        serverId,
+        id,
+        workspaceId: workspace.workspaceId,
+        title: id,
+        cwd: "/repo",
+        model,
+        runtimeInfo: {
+          provider: "claude",
+          sessionId: `s-${id}`,
+          model,
+          modeId: "default",
+          thinkingOptionId: "high",
+        },
+      }),
+      availableModes: [
+        { id: "default", label: "Default", description: "" },
+        { id: "plan", label: "Plan", description: "" },
+      ],
+      thinkingOptionId: "high",
+      options: {},
+      controls: [{ type: "toggle", key: "fast_mode", label: "Fast", defaultValue: false }],
+    });
+
+    const setAgentModel = vi.fn().mockResolvedValue(undefined);
+    const client = createConnectedHostClient({
+      serverId,
+      features: { providersSnapshot: true },
+      answers: { setAgentModel },
+    });
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: null,
+      features: { providersSnapshot: true },
+    });
+    store.setAgents(
+      serverId,
+      new Map([
+        ["agent-1", makeAgent("agent-1", "claude-opus-4")],
+        ["agent-2", makeAgent("agent-2", "claude-sonnet-4")],
+      ]),
+    );
+
+    let latestContributions: ReturnType<typeof useCommandCenterContributions>["contributions"] = [];
+    function CommandProbe() {
+      const { contributions } = useCommandCenterContributions();
+      latestContributions = contributions;
+      const switchModel = contributions.find((c) => c.id.endsWith(":switch-model"));
+      const selectedValue =
+        switchModel?.presentation.kind === "action" ? (switchModel.presentation.value ?? "") : "";
+      return (
+        <span data-testid="cc-agent-controls">
+          {contributions
+            .map((c) => `${c.id}:${c.id.endsWith(":switch-model") ? selectedValue : ""}`)
+            .join(",")}
+        </span>
+      );
+    }
+
+    const renderAgent = (agentId: string) => (
+      <driver.Provider>
+        <CommandCenterProvider>
+          <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
+            <AgentControls serverId={serverId} agentId={agentId} showToolbar isCompactLayout />
+            <CommandProbe />
+          </ComposerKeyboardScopeProvider>
+        </CommandCenterProvider>
+      </driver.Provider>
+    );
+
+    mount(renderAgent("agent-1"));
+    act(() => {
+      queryClient!.setQueryData(providersSnapshotQueryKey(serverId, "/repo"), {
+        entries: [
+          {
+            provider: "claude",
+            label: "Claude",
+            enabled: true,
+            status: "ready" as const,
+            defaultModeId: "default",
+            modes: [
+              { id: "default", label: "Default" },
+              { id: "plan", label: "Plan" },
+            ],
+            models: [
+              {
+                id: "claude-opus-4",
+                label: "Opus 4",
+                isDefault: true,
+                thinkingOptions: [
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High" },
+                ],
+                defaultThinkingOptionId: "high",
+              },
+              {
+                id: "claude-sonnet-4",
+                label: "Sonnet 4",
+                thinkingOptions: [
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High" },
+                ],
+                defaultThinkingOptionId: "high",
+              },
+            ],
+          },
+        ],
+        generatedAt: now.toISOString(),
+        requestId: "req-1",
+      });
+    });
+    await vi.waitFor(() => {
+      expect(requireTestId("cc-agent-controls").textContent).toContain(
+        `agent:${serverId}:agent-1:switch-model:Opus 4`,
+      );
+    });
+    expect(shownText("combined-model-selector-model-label")).toBe("Opus 4");
+    expect(queryTestId("agent-controls-model-sheet")).toBeNull();
+
+    // Start a workspace switch to agent-2: old agent-1 commands unregister immediately,
+    // new agent-2 trigger shows immediately, and new agent-2 commands wait for reveal.
+    await driver.begin();
+    rerender(renderAgent("agent-2"));
+    expect(shownText("combined-model-selector-model-label")).toBe("Sonnet 4");
+    expect(requireTestId("cc-agent-controls").textContent).toBe("");
+    expect(queryTestId("agent-controls-model-sheet")).toBeNull();
+
+    await driver.reveal();
+    await vi.waitFor(() => {
+      expect(requireTestId("cc-agent-controls").textContent).toContain(
+        `agent:${serverId}:agent-2:switch-model:Sonnet 4`,
+      );
+    });
+    const revealedSwitchModel = latestContributions.find((c) => c.id.endsWith(":switch-model"));
+    expect(revealedSwitchModel?.sublist?.kind).toBe("items");
+    const sublistItems =
+      revealedSwitchModel?.sublist?.kind === "items" ? revealedSwitchModel.sublist.items : [];
+    const sonnetItem = sublistItems.find((item) => item.id.endsWith(":claude:claude-sonnet-4"));
+    const opusItem = sublistItems.find((item) => item.id.endsWith(":claude:claude-opus-4"));
+    expect(sonnetItem?.presentation.kind).toBe("choice");
+    expect(sonnetItem?.presentation.kind === "choice" && sonnetItem.presentation.selected).toBe(
+      true,
+    );
+    expect(opusItem?.presentation.kind === "choice" && opusItem.presentation.selected).toBe(false);
+    await act(async () => {
+      await opusItem?.run?.();
+    });
+    expect(setAgentModel).toHaveBeenCalledWith("agent-2", "claude-opus-4", {
+      expectedProvider: "claude",
+    });
+
+    // Opening the trigger mounts the lazy sheet host with full controls.
+    act(() => requireTestId("combined-model-selector").click());
+    await vi.waitFor(() => {
+      expect(queryTestId("agent-controls-model-sheet")).not.toBeNull();
+    });
+    expect(queryTestId("agent-controls-model")).not.toBeNull();
+    expect(queryTestId("mode-control")).not.toBeNull();
+
+    // Switching back to agent-1 while open closes and unmounts the sheet cleanly.
+    rerender(renderAgent("agent-1"));
+    await nextPaint();
+    expect(queryTestId("agent-controls-model-sheet")).toBeNull();
+    expect(shownText("combined-model-selector-model-label")).toBe("Opus 4");
   });
 });

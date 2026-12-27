@@ -10,6 +10,7 @@ import React, {
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import { I18nextProvider } from "react-i18next";
 import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -303,9 +304,11 @@ function SidebarTestRootProviders({
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <ToastProvider>
-              <SidebarChromeTestProviders compact={compact} command={command}>
-                {children}
-              </SidebarChromeTestProviders>
+              <DragProvider>
+                <SidebarChromeTestProviders compact={compact} command={command}>
+                  {children}
+                </SidebarChromeTestProviders>
+              </DragProvider>
             </ToastProvider>
           </CoreActionsProvider>
         </I18nextProvider>
@@ -576,9 +579,9 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
 
         // 3. A drawable chat lifts the cover in one step.
         dest.present({ kind: "fallthrough", view: "chat" });
-        expect(controller.getPresentation()).toEqual({ covering: false });
-        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
         expect(controller.getSnapshot()).toBeNull();
+        await expect.poll(() => controller.getPresentation()).toEqual({ covering: false });
+        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
       });
     }
   }

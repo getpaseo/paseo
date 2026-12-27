@@ -21,6 +21,7 @@ import {
   resetSeededPageState,
 } from "../support/helpers/archive-tab";
 import { rewindConversationAt } from "../support/helpers/rewind-flow";
+import { reloadAgentFromTabMenu } from "../support/helpers/workspace-tabs";
 
 async function completeSubmittedTurn(
   page: Page,
@@ -65,12 +66,6 @@ async function expectPrompts(page: Page, prompts: string[]): Promise<void> {
   const messages = page.getByTestId("user-message");
   await expect(messages).toHaveCount(prompts.length);
   await expect(messages).toContainText(prompts);
-}
-
-async function reloadAgentFromTabMenu(page: Page, agentId: string): Promise<void> {
-  const tabId = `workspace-tab-agent_${agentId}`;
-  await page.getByTestId(tabId).filter({ visible: true }).first().click({ button: "right" });
-  await page.getByTestId(`workspace-tab-context-agent_${agentId}-reload-agent`).click();
 }
 
 async function archiveAgentByClosingTab(

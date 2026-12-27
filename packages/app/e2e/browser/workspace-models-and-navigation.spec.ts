@@ -34,6 +34,7 @@ import {
   submitMessage,
 } from "../support/helpers/composer";
 import { loadDaemonClientConstructor } from "../support/helpers/daemon-client-loader";
+import { createIsolatedTestDaemonEnv } from "../../../server/src/test-utils/isolated-daemon-env.mjs";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
@@ -612,10 +613,15 @@ async function startRestartDaemon(input: {
   }
 
   const serverDir = path.resolve(__dirname, "../../../server");
+  const daemonHome = mkdtempSync(path.join(tmpdir(), "paseo-e2e-restart-home-"));
+  const cleanup = async () => {
+    await killProcessTree(child);
+    rmSync(daemonHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
   const child = spawnTsx("scripts/supervisor-entrypoint.ts", ["--dev"], {
     cwd: serverDir,
     env: withDisabledE2ESpeechEnv({
-      ...process.env,
+      ...createIsolatedTestDaemonEnv(process.env, daemonHome),
       PASEO_HOME: input.paseoHome,
       PASEO_SERVER_ID: RESTART_SERVER_ID,
       PASEO_LISTEN: `127.0.0.1:${port}`,
@@ -636,7 +642,7 @@ async function startRestartDaemon(input: {
   try {
     await waitForServer(port, child);
   } catch (error) {
-    await killProcessTree(child);
+    await cleanup();
     throw new Error(
       `${error instanceof Error ? error.message : String(error)}\nDaemon stderr:\n${stderr}`,
       { cause: error },
@@ -645,7 +651,7 @@ async function startRestartDaemon(input: {
 
   return {
     port,
-    close: () => killProcessTree(child),
+    close: cleanup,
   };
 }
 

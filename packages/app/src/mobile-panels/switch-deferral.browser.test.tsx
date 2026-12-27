@@ -12,6 +12,9 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
+import { Composer } from "@/composer";
+import type { ComposerTextSource } from "@/composer/text-source";
+import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { ToastProvider } from "@/contexts/toast-context";
 import { queryClient } from "@/data/query-client";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
@@ -138,7 +141,6 @@ function Screen() {
       layoutTabs={state.layoutTabs}
       focusedPane={state.focusedPane}
       terminals={state.terminals}
-      isTerminalCreateActive={false}
       agentVisibility={state.agentVisibility}
       agentsHydrated={false}
       branchName={null}
@@ -356,4 +358,58 @@ it("publishes the destination's file search action after reveal", async () => {
   expect(container?.textContent).toBe("none");
   await view.reveal();
   expect(container?.textContent).toBe("files");
+});
+
+const EMPTY_TEXT_SOURCE: ComposerTextSource = {
+  subscribe: () => () => {},
+  getSnapshot: () => "",
+};
+const EMPTY_ATTACHMENTS: [] = [];
+const EMPTY_TEXT_REPLACEMENT = {
+  kind: "initial" as const,
+  documentKey: "doc-1",
+  key: "doc-1:0",
+  text: "",
+};
+const NOOP = () => {};
+const DICTATION_TARGET = { key: "agent-1", sendsTo: "agent-1", open: null };
+const ZERO_REVISION = () => 0;
+
+describe("composer deferral during a workspace switch", () => {
+  it("defers ComposerForgeBinding checkout query on empty drafts during a switch until reveal", async () => {
+    const host = await connectRecordingHost();
+    const view = await mount();
+    await view.startSwitch();
+    await view.render(
+      <ToastProvider>
+        <CoreRegistriesProvider registries={createCoreRegistries()}>
+          <CommandCenterProvider>
+            <KeyboardShiftProvider>
+              <Composer
+                serverId={SERVER_ID}
+                agentId="agent-1"
+                dictationTarget={DICTATION_TARGET}
+                workspaceId={WORKSPACE.workspaceId}
+                isPaneFocused
+                textSource={EMPTY_TEXT_SOURCE}
+                onChangeText={NOOP}
+                textReplacement={EMPTY_TEXT_REPLACEMENT}
+                attachments={EMPTY_ATTACHMENTS}
+                onChangeAttachments={NOOP}
+                cwd={DIRECTORY}
+                getDraftRevision={ZERO_REVISION}
+                clearDraft={NOOP}
+                isCompactLayout
+              />
+            </KeyboardShiftProvider>
+          </CommandCenterProvider>
+        </CoreRegistriesProvider>
+      </ToastProvider>,
+    );
+
+    expect(host.asked).not.toContain("checkout");
+
+    await view.reveal();
+    await vi.waitFor(() => expect(host.asked).toContain("checkout"));
+  });
 });

@@ -16,12 +16,12 @@ function ad(...args) {
 ad("press", 'label="Pair a device"', "--settle");
 ad("wait", "text", "Relay", "10000");
 ad("press", 'label="Relay"', "--settle");
-ad("wait", "text", "Pairing QR code", "10000");
+ad("wait", "text", "Connection QR code", "10000");
 const { data } = JSON.parse(ad("snapshot", "-i", "--json"));
 const sheet = data.nodes.find((node) => node.label === "Bottom Sheet");
-const qr = data.nodes.find((node) => node.label === "Pairing QR code");
+const qr = data.nodes.find((node) => node.label === "Connection QR code");
 assert(sheet?.rect, "Pairing sheet must be visible");
-assert(qr?.rect, "Pairing QR code must be visible");
+assert(qr?.rect, "Connection QR code must be visible");
 assert(qr.rect.x > sheet.rect.x, "QR must have an unclipped left margin inside the sheet");
 assert(
   qr.rect.x + qr.rect.width < sheet.rect.x + sheet.rect.width,

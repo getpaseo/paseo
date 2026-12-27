@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceScriptPayload } from "@getpaseo/protocol/messages";
-import { scriptStatus, summarizeScripts } from "./script-status";
+import { hasUnhealthyScripts, scriptStatus, summarizeScripts } from "./script-status";
 
 function service(
   scriptName: string,
@@ -85,5 +85,26 @@ describe("summarizeScripts", () => {
       tone: "running",
       running: ["lint"],
     });
+  });
+});
+
+describe("hasUnhealthyScripts", () => {
+  it("agrees with summarizeScripts().tone === 'unhealthy' without building a summary", () => {
+    expect(hasUnhealthyScripts([])).toBe(false);
+    expect(
+      hasUnhealthyScripts([service("api", { lifecycle: "stopped", health: "unhealthy" })]),
+    ).toBe(false);
+    expect(
+      hasUnhealthyScripts([
+        script("lint", "running"),
+        service("web", { lifecycle: "running", health: "healthy" }),
+      ]),
+    ).toBe(false);
+    expect(
+      hasUnhealthyScripts([
+        service("web", { lifecycle: "running", health: "healthy" }),
+        service("api", { lifecycle: "running", health: "unhealthy" }),
+      ]),
+    ).toBe(true);
   });
 });

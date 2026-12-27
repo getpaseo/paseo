@@ -1,5 +1,5 @@
 import * as pty from "node-pty";
-import { randomUUID } from "crypto";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import {
   accessSync,
   chmodSync,
@@ -32,7 +32,6 @@ import {
 import { signalProcessTree } from "../utils/tree-kill.js";
 import {
   createHeadlessTerminalEmulator,
-  resolveTerminalVtEngine,
   type TerminalCommandFinishedInfo,
 } from "./headless-terminal.js";
 import {
@@ -675,7 +674,7 @@ export async function createTerminal(
   } = options;
   const resolvedShell = shell ?? resolveDefaultTerminalShell({ env: baseEnv });
 
-  const id = options.id ?? randomUUID();
+  const id = options.id ?? createTerminalId();
   let activeDefaultColors: TerminalDefaultColors | undefined = defaultColors;
   const listeners = new Set<(msg: ServerMessage) => void>();
   const exitListeners = new Set<(info: TerminalExitInfo) => void>();
@@ -725,8 +724,6 @@ export async function createTerminal(
   const terminal = await createHeadlessTerminalEmulator({
     rows,
     cols,
-    // The controlling daemon's environment decides, not the one a surviving worker started with.
-    engine: resolveTerminalVtEngine(baseEnv ?? process.env),
     // ConPTY keeps its own screen buffer, so growing the screen must not pull history back in.
     resizePullScrollback: process.platform !== "win32",
     palette: resolveTerminalPalette(defaultColors),
@@ -897,17 +894,16 @@ export async function createTerminal(
   }
 
   function writeOutputToHeadless(data: string): void {
-    terminal.write(data, () => {
-      if (disposed || killed) {
-        return;
-      }
-      // Commit protocol modes with the parsed bytes, so a replay cut cannot
-      // combine an older screen with modes from queued future output.
-      stateRevision += 1;
-      for (const listener of listeners) {
-        listener({ type: "output", data, revision: stateRevision });
-      }
-    });
+    terminal.write(data);
+    if (disposed || killed) {
+      return;
+    }
+    // Commit protocol modes with the parsed bytes, so a replay cut cannot
+    // combine an older screen with modes from queued future output.
+    stateRevision += 1;
+    for (const listener of listeners) {
+      listener({ type: "output", data, revision: stateRevision });
+    }
   }
 
   // Pipe PTY output to terminal emulator
@@ -1056,14 +1052,8 @@ export async function createTerminal(
 
   function subscribe(listener: (msg: ServerMessage) => void): () => void {
     let active = true;
-    let snapshotDelivered = false;
-    const queuedMessages: ServerMessage[] = [];
     const subscriptionListener = (msg: ServerMessage): void => {
       if (!active) {
-        return;
-      }
-      if (!snapshotDelivered) {
-        queuedMessages.push(msg);
         return;
       }
       listener(msg);
@@ -1071,23 +1061,16 @@ export async function createTerminal(
 
     listeners.add(subscriptionListener);
 
-    terminal.flush(() => {
-      if (!disposed && active && listeners.has(subscriptionListener)) {
-        snapshotDelivered = true;
-        listener({
-          type: "snapshotReady",
-          revision: stateRevision,
-          replayPreamble: getReplayPreamble(),
-        });
-        for (const message of queuedMessages.splice(0)) {
-          listener(message);
-        }
-      }
-    });
+    if (!disposed) {
+      listener({
+        type: "snapshotReady",
+        revision: stateRevision,
+        replayPreamble: getReplayPreamble(),
+      });
+    }
 
     return () => {
       active = false;
-      queuedMessages.length = 0;
       listeners.delete(subscriptionListener);
     };
   }

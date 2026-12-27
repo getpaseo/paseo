@@ -1,3 +1,4 @@
+import { DaemonRpcError } from "@getpaseo/client";
 import { describe, expect, test } from "vitest";
 import {
   buildWorkspaceLabelPickerRows,
@@ -97,7 +98,7 @@ describe("workspace label projection", () => {
     ]);
   });
 
-  test("owns online filtering and target precedence in one public projection", () => {
+  test("keeps cached labels from offline hosts while honoring target precedence and excluding unsupported hosts", () => {
     const projection = projectWorkspaceLabels(
       {
         online: {
@@ -112,14 +113,23 @@ describe("workspace label projection", () => {
           error: null,
           labels: [
             { name: "urgent", color: "sky" },
-            { name: "Hidden", color: "emerald" },
+            { name: "Cached", color: "emerald" },
           ],
+        },
+        unsupported: {
+          serverId: "unsupported",
+          status: "unsupported",
+          error: null,
+          labels: [{ name: "Ignored", color: "amber" }],
         },
       },
       "offline",
     );
 
-    expect(projection.labels).toEqual([{ name: "Urgent", color: "red" }]);
+    expect(projection.labels).toEqual([
+      { name: "Cached", color: "emerald" },
+      { name: "urgent", color: "sky" },
+    ]);
     expect(projection.targetHost?.status).toBe("offline");
   });
 
@@ -334,13 +344,12 @@ describe("workspace label projection", () => {
     let deleteCalls = 0;
     const model = createWorkspaceLabelManagerModel({
       update: async () => {
-        // The daemon client appends the correlation it failed on to every RPC error.
-        throw Object.assign(
-          new Error(
-            "A label with that name already exists requestType=workspace.label.update.request code=label_name_taken",
-          ),
-          { requestType: "workspace.label.update.request", code: "label_name_taken" },
-        );
+        throw new DaemonRpcError({
+          requestId: "update",
+          requestType: "workspace.label.update.request",
+          code: "label_name_taken",
+          error: "A label with that name already exists",
+        });
       },
       inspectDelete: async () => ({ affectedWorkspaceCount: 7 }),
       delete: async () => {

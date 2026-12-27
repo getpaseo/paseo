@@ -5,7 +5,7 @@ import { View } from "react-native";
 import { i18n } from "@/i18n/i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PinnedUsageSource, UsageSidebarItemState } from "./pinned";
-import { UsageItemButton } from "./sidebar-item";
+import { UsageItemButton, UsageSidebarRoot } from "./sidebar-item";
 import { useUsageSummaryLines } from "./summary-lines";
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -436,5 +436,130 @@ describe("UsageItemButton while its row resizes", () => {
     await expect.poll(() => summaryText(container)).toContain("32%");
     await settle(container);
     expect(summaryText(container)).toBe(summaryText(fresh.container));
+  });
+});
+
+describe("UsageSidebarRoot measurement cache across remounts", () => {
+  it("reuses cached measurements across child remounts and nested UsageSidebarRoot with zero skeleton flash", async () => {
+    function RemountableUsage({
+      slot,
+      typographyKey = "14:system",
+    }: {
+      slot: "phone" | "footer" | "hidden";
+      typographyKey?: string;
+    }) {
+      return (
+        <UsageSidebarRoot>
+          <View style={WIDTH_244}>
+            {slot === "phone" ? (
+              <UsageItemButton
+                key="phone-usage"
+                label="Usage"
+                state={STATE_1}
+                errorLabel="Error"
+                onPress={NOOP}
+                typographyKey={typographyKey}
+              />
+            ) : null}
+            {slot === "footer" ? (
+              <UsageSidebarRoot>
+                <UsageItemButton
+                  key="footer-usage"
+                  label="Usage"
+                  state={STATE_1}
+                  errorLabel="Error"
+                  onPress={NOOP}
+                  typographyKey={typographyKey}
+                />
+              </UsageSidebarRoot>
+            ) : null}
+          </View>
+        </UsageSidebarRoot>
+      );
+    }
+
+    const { container, render } = mountRow(<RemountableUsage slot="phone" />, 260);
+    await expect
+      .poll(() =>
+        container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+      )
+      .toBe("false");
+    await expect
+      .poll(() => container.querySelectorAll('[data-testid="sidebar-usage-measure"]').length)
+      .toBe(0);
+
+    // Unmount phone UsageItemButton completely (simulating fold/unfold transition).
+    render(<RemountableUsage slot="hidden" />);
+    expect(container.querySelector('[data-testid="sidebar-usage"]')).toBeNull();
+
+    // Remount inside a nested UsageSidebarRoot (matching PhoneSidebarChrome -> SidebarFooter):
+    // frame 1 must immediately show populated usage text with zero skeleton and zero measure copies.
+    render(<RemountableUsage slot="footer" />);
+    const trigger = container.querySelector<HTMLElement>('[data-testid="sidebar-usage"]')!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.getAttribute("aria-busy")).toBe("false");
+    expect(container.querySelector('[data-testid="sidebar-usage-skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-usage-measure"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="sidebar-usage-pinned-value"]')?.textContent,
+    ).toContain("31%");
+
+    // Changing typographyKey (same invalidation axis as fontScale) misses the cache on remount,
+    // mounts hidden measurement copies, and settles cleanly once measured.
+    render(<RemountableUsage slot="hidden" />);
+    render(<RemountableUsage slot="footer" typographyKey="18:mono" />);
+    expect(
+      container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+    ).toBe("true");
+    expect(container.querySelector('[data-testid="sidebar-usage-measure"]')).not.toBeNull();
+    await expect
+      .poll(() =>
+        container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+      )
+      .toBe("false");
+    await expect
+      .poll(() => container.querySelectorAll('[data-testid="sidebar-usage-measure"]').length)
+      .toBe(0);
+  });
+
+  it("isolates measurement caches across independent UsageSidebarRoot instances", async () => {
+    const first = mountRow(
+      <UsageSidebarRoot>
+        <View style={WIDTH_244}>
+          <UsageItemButton
+            label="Usage"
+            state={STATE_1}
+            errorLabel="Error"
+            onPress={NOOP}
+            typographyKey="14:system"
+          />
+        </View>
+      </UsageSidebarRoot>,
+      260,
+    );
+    await expect
+      .poll(() =>
+        first.container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+      )
+      .toBe("false");
+
+    // A separate UsageSidebarRoot starts unmeasured (no global leakage across instances).
+    const second = mountRow(
+      <UsageSidebarRoot>
+        <View style={WIDTH_244}>
+          <UsageItemButton
+            label="Usage"
+            state={STATE_1}
+            errorLabel="Error"
+            onPress={NOOP}
+            typographyKey="14:system"
+          />
+        </View>
+      </UsageSidebarRoot>,
+      260,
+    );
+    expect(
+      second.container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+    ).toBe("true");
   });
 });
