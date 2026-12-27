@@ -5516,7 +5516,7 @@ Inputs are parsed once in the plugin process; outputs are parsed once on the cli
 
 Inside an RPC or subscription handler, `context` carries `{ paseo, account, origin }`:
 
-- `context.paseo` runs with the caller's live permissions (intersected with the session ceiling) and stamps the caller's account. Permission changes and revocations apply immediately, including mid-subscription. It stays valid only until the RPC returns or the subscription is released; later calls fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
+- `context.paseo` runs with the caller's live permissions (intersected with the session ceiling) and stamps the caller's account. Permission changes and revocations apply immediately, including mid-subscription. It stays valid only until the RPC returns or the subscription is released; later calls on it or any handle obtained from it fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
 - `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
 - `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
 

@@ -4657,7 +4657,7 @@ export default function contribute(server: PluginServerContext) {
 
 在 RPC 或订阅处理函数内，`context` 包含 `{ paseo, account, origin }`：
 
-- `context.paseo` 以调用方的实时权限（与会话上限取交集）运行，并自动标记调用方账户。权限变更或撤销会立即生效，包括订阅进行期间。它只在 RPC 返回或订阅释放之前有效；之后的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。
+- `context.paseo` 以调用方的实时权限（与会话上限取交集）运行，并自动标记调用方账户。权限变更或撤销会立即生效，包括订阅进行期间。它只在 RPC 返回或订阅释放之前有效；之后对它或对从它获取的句柄的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。
 - `context.account` 是调用方的 `PluginAccount`（`{ id, service, label, permissions, metadata }`）。
 - `context.origin` 是 `PluginCallOrigin`（`{ sessionId?, agentId?, scheduleId?, transport? }`）。
 
