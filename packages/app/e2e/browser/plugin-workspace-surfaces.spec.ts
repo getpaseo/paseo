@@ -985,6 +985,13 @@ function Several() {
   ));
 }
 
+function PerAgent({ presentation }) {
+  if (presentation === "button") {
+    return <WorkspaceRowMenuItem icon="Bot" label="Main agent" onSelect={() => {}} />;
+  }
+  return Several();
+}
+
 function Off() {
   return <WorkspaceRowMenuItem icon="Ban" disabled onSelect={() => { probe.runs += 1; }} />;
 }
@@ -997,6 +1004,7 @@ export default function contribute(client) {
   add("slow", "Sync workspace", Slow);
   add("several", "Several items", Several);
   add("off", "Unavailable item", Off);
+  add("per-agent", "One per agent", PerAgent);
   return () => {};
 }
 `;
@@ -2604,6 +2612,12 @@ test("workspace row buttons act from the row, and the user chooses which ones sh
           await expect(slow).toHaveAttribute("aria-busy", "true");
           await slow.click();
           expect((await rowButtonProbe(page)).runs).toBe(1);
+          await away.hover();
+          await expect(pluginButtons).toHaveCount(0);
+          await row.hover();
+          await expect(slow).toHaveAttribute("aria-busy", "true");
+          await slow.click();
+          expect((await rowButtonProbe(page)).runs).toBe(1);
           expect(page.url()).toBe(openUrl);
           await finishSlowRowButton(page);
           await expect(page.getByText(`Sync failed for ${other.workspaceId}`)).toBeVisible();
@@ -2622,14 +2636,18 @@ test("workspace row buttons act from the row, and the user chooses which ones sh
           expect((await rowButtonProbe(page)).runs).toBe(1);
           expect(page.url()).toBe(openUrl);
           await openRowMenu(page, other.workspaceId);
-          await expect(menuItem(page, "Second agent")).toBeVisible();
+          await expect(menuItem(page, "Second agent")).toHaveCount(2);
           await expect(menuItem(page, "Flag for follow-up")).toBeVisible();
           await page.keyboard.press("Escape");
           await chooseRowButtons(
             page,
             ["Several items", "Unavailable item"],
-            ["Flag for follow-up"],
+            ["Flag for follow-up", "One per agent"],
           );
+          await row.hover();
+          await expect(row.getByLabel("Main agent", { exact: true })).toBeVisible();
+          await expect(pluginButtons).toHaveCount(2);
+          await chooseRowButtons(page, ["One per agent"], []);
         });
 
         await test.step("a compact layout keeps the action in the row's menu", async () => {

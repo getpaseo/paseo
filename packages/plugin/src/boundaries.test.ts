@@ -1680,8 +1680,11 @@ describe("workspace row menu item SDK boundary", () => {
       } from "@getpaseo/plugin/client";
       import { WorkspaceRowMenuItem, type WorkspaceRowMenuItemProps } from "@getpaseo/plugin/client/ui";
 
-      function Flag({ workspaceId, host, layout }: PluginWorkspaceRowMenuItemProps) {
+      function Flag({ workspaceId, host, layout, presentation }: PluginWorkspaceRowMenuItemProps) {
         if (layout.compact) return null;
+        if (presentation === "button") {
+          return <WorkspaceRowMenuItem icon="Flag" onSelect={() => {}} />;
+        }
         const props: WorkspaceRowMenuItemProps = {
           icon: "Flag",
           label: \`\${host.id}:\${workspaceId}\`,
@@ -1700,9 +1703,12 @@ describe("workspace row menu item SDK boundary", () => {
         const contribution: PluginWorkspaceRowMenuItemContribution = {
           id: "flag",
           title: "Flag",
+          button: { icon: "Flag" },
           Component: Flag,
         };
         const remove: () => void = client.addWorkspaceRowMenuItem(contribution);
+        // @ts-expect-error a button needs an icon
+        client.addWorkspaceRowMenuItem({ id: "bare-button", title: "Bare", button: {}, Component: Flag });
         // @ts-expect-error title is required on workspace row menu item contribution
         client.addWorkspaceRowMenuItem({ id: "missing-title", Component: Flag });
         // @ts-expect-error icon is required on WorkspaceRowMenuItem
