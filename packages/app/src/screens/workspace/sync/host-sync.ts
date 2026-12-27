@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { prefetchDaemonConfig } from "@/hooks/use-daemon-config";
 import { prefetchProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useRunAfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import {
@@ -53,7 +54,12 @@ export function usePrefetchWorkspaceProviders(
     if (!isFocused || !isConnected || !client || !directory || !supportsProvidersSnapshot) {
       return;
     }
-    const prefetch = () => prefetchProvidersSnapshot(serverId, client, { cwd: directory });
+    const prefetch = () => {
+      prefetchProvidersSnapshot(serverId, client, { cwd: directory });
+      // The agent-profile picker in a new-workspace draft reads the daemon config, never the
+      // snapshot alone; warm it here too so the draft does not mount against an empty cache.
+      prefetchDaemonConfig(serverId, client);
+    };
     if (holdForSwitch) return runAfterSwitch(prefetch);
     prefetch();
   }, [

@@ -95,7 +95,7 @@ export async function connectReconnectingHost(input: {
         { wrapper: Wrapper },
       );
       unmounts.push(view.unmount);
-      return { result: view.result, renders, rerender: () => view.rerender() };
+      return { result: view.result, renders, rerender: () => view.rerender(), unmount: () => view.unmount() };
     },
     async disconnect() {
       act(() => connection.disconnect());
