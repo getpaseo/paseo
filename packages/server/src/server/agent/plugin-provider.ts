@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { readFileStamp } from "../../utils/file-stamp.js";
+import { stripAgentIdentityEnv } from "../paseo-env.js";
 import { FORMER_ACP_PROVIDER_IDS } from "./former-acp-providers.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
 import { join, resolve as resolvePath } from "node:path";
@@ -1579,7 +1580,7 @@ class PluginAgentClient implements AgentClient {
       this.runtime.connectedLaunch
         ? {
             ...this.runtime.connectedLaunch,
-            env: { ...this.runtime.connectedLaunch.env, ...config.env },
+            env: stripAgentIdentityEnv({ ...this.runtime.connectedLaunch.env, ...config.env }),
           }
         : undefined,
     );

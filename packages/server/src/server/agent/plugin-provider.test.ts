@@ -3573,7 +3573,7 @@ describe("plugin provider launch and status", () => {
     }
   });
 
-  test("exposes the session launch for usage discovery", async () => {
+  test("exposes the session launch for usage discovery without per-agent identity vars", async () => {
     const harness = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());
     registry.replace([{ ...harness.registration, command: [process.execPath, "acp"] }]);
@@ -3581,15 +3581,40 @@ describe("plugin provider launch and status", () => {
       const client = registry.clients()[harness.registration.id]!;
       const session = await client.createSession(
         { provider: harness.registration.id, cwd: "/workspace" },
-        { env: { HOME: "/session-home" } },
+        {
+          env: {
+            HOME: "/session-home",
+            PASEO_AGENT_ID: "agent-1",
+            PASEO_AGENT_CWD: "/workspace",
+            PASEO_WORKSPACE_ID: "ws-1",
+          },
+        },
       );
-      expect(session.usageSession?.()).toMatchObject({
+      const opened = harness.inputs.find((value) => value.type === "session.open");
+      expect(opened).toMatchObject({
+        config: {
+          env: {
+            HOME: "/session-home",
+            PASEO_AGENT_ID: "agent-1",
+            PASEO_AGENT_CWD: "/workspace",
+            PASEO_WORKSPACE_ID: "ws-1",
+          },
+        },
+      });
+      const usageSession = session.usageSession?.();
+      expect(usageSession).toMatchObject({
         provider: harness.registration.id,
         model: "plugin-model",
         env: { HOME: "/session-home" },
         launch: { command: process.execPath, args: ["acp"], env: { HOME: "/session-home" } },
         sessionKey: expect.any(String),
       });
+      expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_CWD");
+      expect(usageSession?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_CWD");
+      expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
       await session.close();
       expect(session.usageSession?.()).toBeNull();
     } finally {

@@ -386,7 +386,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
         send({ method: "session/update", params: { sessionId: "native", update: {
           sessionUpdate: "available_commands_update",
           availableCommands: ["goal", "compact", "schedule", "browser", "plan", "grill-me",
-            "teamwork", "learn", "boost", "agy-customizations", "antigravity-guide", "diagnose"]
+            "teamwork", "learn", "boost", "usage", "agy-customizations", "antigravity-guide", "diagnose"]
             .map(name => ({ name, description: name })),
         } } });
       }
@@ -427,6 +427,7 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
           "teamwork",
           "learn",
           "boost",
+          "usage",
         ].map((name) => ({ name, description: name, kind: "command" })),
         ...["agy-customizations", "antigravity-guide", "diagnose"].map((name) => ({
           name,
