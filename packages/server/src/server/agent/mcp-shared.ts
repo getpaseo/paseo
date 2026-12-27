@@ -259,7 +259,7 @@ export function parseDurationString(input: string): number {
     return Number.parseInt(trimmed, 10) * 1000;
   }
 
-  if (!/^(?:\d+[smhd])+$/.test(trimmed)) {
+  if (!/^(?:\d+[smhd]\s*)+$/.test(trimmed)) {
     throw new Error(`Invalid duration format: ${input}. Use formats like: 5m, 30s, 1h, 2h30m, 1d`);
   }
 
