@@ -79,6 +79,14 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
       show: (content, options) => visibleHost().show(content, options),
       copied: (label) => visibleHost().copied(label),
       error: (message) => visibleHost().error(message),
+      whenIdle: (callback) => {
+        const host = visibleHost();
+        if (host.whenIdle) {
+          host.whenIdle(callback);
+        } else {
+          callback();
+        }
+      },
     };
   }, [appToast, sidebarToast]);
 

@@ -92,6 +92,44 @@ describe("createSidebarWorkspaceEntry workspace directory label", () => {
   });
 });
 
+describe("createSidebarWorkspaceEntry branch resolution", () => {
+  it("falls back to persisted branch on cold start when gitRuntime is absent", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.branch = "feature/cold-start";
+    descriptor.gitRuntime = undefined;
+
+    const entry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+
+    expect(entry.currentBranch).toBe("feature/cold-start");
+  });
+
+  it("prefers live gitRuntime.currentBranch over persisted branch", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.branch = "feature/old";
+    descriptor.gitRuntime = {
+      currentBranch: "feature/live",
+      isDirty: false,
+    };
+
+    const entry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+
+    expect(entry.currentBranch).toBe("feature/live");
+  });
+
+  it("treats detached HEAD in gitRuntime as null instead of falling back to persisted branch", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.branch = "feature/stale";
+    descriptor.gitRuntime = {
+      currentBranch: null,
+      isDirty: false,
+    };
+
+    const entry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+
+    expect(entry.currentBranch).toBeNull();
+  });
+});
+
 interface OrderedItem {
   key: string;
 }
@@ -919,44 +957,112 @@ describe("deriveSidebarLoadingState", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: true,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
         hasProjects: false,
       }),
-    ).toEqual({ isLoading: true, isInitialLoad: true, isRevalidating: false });
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: true,
+      isRevalidating: false,
+    });
   });
 
   it("stays loading but not initial once projects are visible", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: true,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
         hasProjects: true,
       }),
-    ).toEqual({ isLoading: true, isInitialLoad: false, isRevalidating: false });
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: false,
+      isRevalidating: false,
+    });
   });
 
   it("clears loading once workspaces have hydrated", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: true,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: ["srv"],
         hasProjects: true,
       }),
-    ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+    });
   });
 
   it("short-circuits to idle when inactive", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: false,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
         hasProjects: false,
       }),
-    ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+    });
+  });
+
+  it("reports initial-load while the host registry has not finished loading yet", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: false,
+        serverIds: [],
+        hydratedServerIds: [],
+        hasProjects: false,
+      }),
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: true,
+      isRevalidating: false,
+    });
+  });
+
+  it("clears initial-load once the host registry finishes with zero registered hosts", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: [],
+        hydratedServerIds: [],
+        hasProjects: false,
+      }),
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+    });
+  });
+
+  it("shows cached rows from Host A immediately even while Host B is slow or offline", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["srv-a", "srv-b"],
+        hydratedServerIds: ["srv-a"],
+        hasProjects: true,
+      }),
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: false,
+      isRevalidating: false,
+    });
   });
 });
 

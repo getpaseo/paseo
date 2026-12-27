@@ -1,4 +1,4 @@
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import {
   getDesktopHost,
   type BrowserProfileCatalogEntry,
@@ -58,7 +58,7 @@ export function resolveBrowserProfile(
 /** One catalog cache shared across browser panes and Settings. */
 export function useBrowserProfileCatalog() {
   const list = getDesktopHost()?.browser?.listProfiles;
-  return useFetchQuery({
+  return useLocalQuery({
     dataShape: "list",
     queryKey: BROWSER_PROFILES_QUERY_KEY,
     enabled: list !== undefined,

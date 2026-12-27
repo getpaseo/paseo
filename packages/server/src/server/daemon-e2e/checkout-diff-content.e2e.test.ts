@@ -1,11 +1,11 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { createDaemonTestContext } from "../test-utils/index.js";
+import { createGitFixture } from "../../test-utils/git-fixture.js";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
@@ -14,13 +14,10 @@ function git(cwd: string, ...args: string[]): string {
 test.each(["uncommitted", "base", "commit"] as const)(
   "%s diff preserves removed SQL comments and their deletion counts",
   async (mode) => {
+    const cwd = (await createGitFixture()).dir;
     const ctx = await createDaemonTestContext();
-    const cwd = mkdtempSync(join(tmpdir(), "checkout-diff-content-"));
 
     try {
-      git(cwd, "init", "-b", "main");
-      git(cwd, "config", "user.name", "Test");
-      git(cwd, "config", "user.email", "test@example.com");
       writeFileSync(join(cwd, "query.sql"), "-- old comment\nSELECT 1;\n");
       writeFileSync(join(cwd, "control.sql"), "SELECT 1;\n");
       git(cwd, "add", ".");
@@ -82,7 +79,6 @@ test.each(["uncommitted", "base", "commit"] as const)(
         );
     } finally {
       await ctx.cleanup();
-      rmSync(cwd, { recursive: true, force: true });
     }
   },
   60_000,
@@ -91,13 +87,10 @@ test.each(["uncommitted", "base", "commit"] as const)(
 test.each(["single", "batch", "rename"] as const)(
   "%s diff includes hunks from a repository subdirectory before and after commit",
   async (shape) => {
+    const cwd = (await createGitFixture()).dir;
     const ctx = await createDaemonTestContext();
-    const cwd = mkdtempSync(join(tmpdir(), "checkout-diff-subdirectory-"));
 
     try {
-      git(cwd, "init", "-b", "main");
-      git(cwd, "config", "user.name", "Test");
-      git(cwd, "config", "user.email", "test@example.com");
       git(cwd, "config", "core.autocrlf", "false");
       const subdirectory = join(cwd, "sub");
       mkdirSync(subdirectory);
@@ -151,19 +144,15 @@ test.each(["single", "batch", "rename"] as const)(
       await expectSubdirectoryDiff("base");
     } finally {
       await ctx.cleanup();
-      rmSync(cwd, { recursive: true, force: true });
     }
   },
   60_000,
 );
 
 test("All changes subscriptions refresh on file edits and commits", async () => {
+  const cwd = (await createGitFixture()).dir;
   const ctx = await createDaemonTestContext();
-  const cwd = mkdtempSync(join(tmpdir(), "checkout-diff-all-"));
   try {
-    git(cwd, "init", "-b", "main");
-    git(cwd, "config", "user.name", "Test");
-    git(cwd, "config", "user.email", "test@example.com");
     writeFileSync(join(cwd, "file.txt"), "base\n");
     git(cwd, "add", ".");
     git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "base");
@@ -217,18 +206,14 @@ test("All changes subscriptions refresh on file edits and commits", async () => 
     }
   } finally {
     await ctx.cleanup();
-    await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 60_000);
 
 test("large source diffs stay renderable for reads, subscriptions, and commit files", async () => {
+  const cwd = (await createGitFixture()).dir;
   const ctx = await createDaemonTestContext();
-  const cwd = mkdtempSync(join(tmpdir(), "checkout-diff-budget-"));
   const runGit = promisify(execFile);
   try {
-    git(cwd, "init", "-b", "main");
-    git(cwd, "config", "user.name", "Test");
-    git(cwd, "config", "user.email", "test@example.com");
     git(cwd, "config", "core.autocrlf", "false");
     const original = "const value = Math.max(42, 7);\n".repeat(Math.ceil((5 * 1024 * 1024) / 30));
     writeFileSync(join(cwd, "generated.ts"), original);
@@ -290,18 +275,14 @@ test("large source diffs stay renderable for reads, subscriptions, and commit fi
     });
   } finally {
     await ctx.cleanup();
-    await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }, 60_000);
 
 test("streams whole-file batches and answers a same-socket ping before the revision ends", async () => {
+  const cwd = (await createGitFixture()).dir;
   const ctx = await createDaemonTestContext();
-  const cwd = mkdtempSync(join(tmpdir(), "diff-stream-wire-"));
   let probe: Awaited<ReturnType<typeof openDiffWireProbe>> | null = null;
   try {
-    git(cwd, "init", "-b", "main");
-    git(cwd, "config", "user.name", "Test");
-    git(cwd, "config", "user.email", "test@example.com");
     writeFileSync(join(cwd, "README"), "base\n");
     git(cwd, "add", ".");
     git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "base");
@@ -339,7 +320,6 @@ test("streams whole-file batches and answers a same-socket ping before the revis
   } finally {
     probe?.socket.terminate();
     await ctx.cleanup();
-    rmSync(cwd, { recursive: true, force: true });
   }
 }, 60_000);
 
@@ -430,16 +410,13 @@ async function openDiffWireProbe(port: number, cwd: string) {
 }
 
 test("SDK diff journey publishes a tag tree, commits a one-file refresh and shares two sockets", async () => {
+  const cwd = (await createGitFixture()).dir;
   const ctx = await createDaemonTestContext();
-  const cwd = mkdtempSync(join(tmpdir(), "sdk-stream-diff-"));
   const { DaemonClient } = await import("../test-utils/daemon-client.js");
   const { startGitCommandMetrics, stopGitCommandMetrics } =
     await import("../../utils/run-git-command.js");
   const second = new DaemonClient({ url: `ws://127.0.0.1:${ctx.daemon.port}/ws` });
   try {
-    git(cwd, "init", "-b", "main");
-    git(cwd, "config", "user.name", "Test");
-    git(cwd, "config", "user.email", "test@example.com");
     writeFileSync(join(cwd, "a.ts"), "export const a = 1;\n");
     writeFileSync(join(cwd, "b.ts"), "export const b = 1;\n");
     git(cwd, "add", ".");
@@ -497,17 +474,13 @@ test("SDK diff journey publishes a tag tree, commits a one-file refresh and shar
   } finally {
     await second.close();
     await ctx.cleanup();
-    rmSync(cwd, { recursive: true, force: true });
   }
 }, 45000);
 
 test("commit-file RPC keeps the existing read ceiling for patches larger than one MiB", async () => {
+  const cwd = (await createGitFixture()).dir;
   const ctx = await createDaemonTestContext();
-  const cwd = mkdtempSync(join(tmpdir(), "commit-file-budget-"));
   try {
-    git(cwd, "init", "-b", "main");
-    git(cwd, "config", "user.name", "Test");
-    git(cwd, "config", "user.email", "test@example.com");
     writeFileSync(join(cwd, "large.txt"), "base\n");
     git(cwd, "add", ".");
     git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "base");
@@ -522,17 +495,13 @@ test("commit-file RPC keeps the existing read ceiling for patches larger than on
     expect(actual.file?.hunks).toEqual(expected?.hunks);
   } finally {
     await ctx.cleanup();
-    rmSync(cwd, { recursive: true, force: true });
   }
 }, 30000);
 
 test("commit-file RPC selects renamed content when the source path becomes a directory", async () => {
+  const cwd = (await createGitFixture()).dir;
   const ctx = await createDaemonTestContext();
-  const cwd = mkdtempSync(join(tmpdir(), "commit-rename-directory-"));
   try {
-    git(cwd, "init", "-b", "main");
-    git(cwd, "config", "user.name", "Test");
-    git(cwd, "config", "user.email", "test@example.com");
     writeFileSync(join(cwd, "a.txt"), "original line\n".repeat(16));
     git(cwd, "add", ".");
     git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "base");
@@ -552,6 +521,5 @@ test("commit-file RPC selects renamed content when the source path becomes a dir
     expect(actual.file?.hunks).toEqual(expected?.hunks);
   } finally {
     await ctx.cleanup();
-    rmSync(cwd, { recursive: true, force: true });
   }
 }, 30000);

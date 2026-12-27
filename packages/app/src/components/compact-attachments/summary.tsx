@@ -23,7 +23,7 @@ export function AttachmentSummary({
 }) {
   return (
     <PressHighlight
-      style={styles.fill}
+      style={styles.fit}
       highlightStyle={styles.pressed}
       onPress={onPress}
       accessibilityRole="button"
@@ -73,7 +73,8 @@ const styles = StyleSheet.create((theme) => {
     borderWidth: 0,
   } as const;
   return {
-    fill: { ...row, flex: 1, minWidth: 0 },
+    // As wide as its content wants, and no wider than the line has room for.
+    fit: { ...row, flexShrink: 1, minWidth: 0 },
     pressed: { backgroundColor: theme.colors.surface2 },
     cluster: { flexDirection: "row", flexShrink: 0 },
     tile,
@@ -81,7 +82,6 @@ const styles = StyleSheet.create((theme) => {
     count: { flexShrink: 0, color: theme.colors.foreground, fontSize: theme.fontSize.base },
     kinds: {
       flexShrink: 1,
-      flexGrow: 1,
       minWidth: 0,
       color: theme.colors.foregroundMuted,
       fontSize: theme.fontSize.sm,

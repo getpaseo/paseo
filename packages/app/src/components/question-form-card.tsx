@@ -19,6 +19,7 @@ import type { PendingPermission } from "@/types/shared";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { isWeb } from "@/constants/platform";
 import { FormTextInput } from "@/components/ui/form-field";
+import { CONTROL_FOCUS_RING_EXTENT } from "@/components/ui/control-geometry";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
@@ -400,9 +401,9 @@ export function QuestionFormCard({
       setSelections((prev) => ({ ...prev, [qIndex]: next }));
 
       // Single-select: an option and a custom answer replace each other, as in Claude Code.
-      // Multi-select keeps both. The editing surface owns its text and never replays state
-      // (docs/forms.md), so clearing state alone would leave stale text on screen that
-      // submit ignores; clear the surface explicitly.
+      // Multi-select keeps both. The editing surface owns its text and never replays state,
+      // so clearing state alone would leave stale text on screen that submit ignores;
+      // clear the surface explicitly.
       if (!multiSelect && otherTexts[qIndex]) {
         setOtherTexts((prev) => {
           const nextTexts = { ...prev };
@@ -688,9 +689,11 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     flexShrink: 1,
     minHeight: 0,
+    margin: -CONTROL_FOCUS_RING_EXTENT,
   },
   bodyContent: {
     gap: theme.spacing[3],
+    padding: CONTROL_FOCUS_RING_EXTENT,
   },
   questionBlock: {
     gap: theme.spacing[2],
@@ -752,7 +755,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   optionPreviewText: {
     lineHeight: 20,
-    ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "break-word" } : null),
   },
   selectionControl: {
     width: 18,

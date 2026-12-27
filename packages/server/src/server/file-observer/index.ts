@@ -1,5 +1,5 @@
 import type { CreateObservationBackend } from "./internal/contracts.js";
-import { createLinuxBackend } from "./internal/linux.js";
+import { createLinuxBackends } from "./internal/linux.js";
 import { createNativeChangesBackend } from "./internal/native-changes.js";
 import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createObserverPaths } from "./internal/paths.js";
@@ -29,6 +29,8 @@ export interface FileObserverOptions {
 export type FileObserverCallback = (error: Error | null, events: FileChange[]) => void;
 
 export interface FileObserverSubscription {
+  // Both are barriers. Once `updateIgnore` resolves, nothing below a newly excluded path is
+  // delivered. Once `unsubscribe` resolves, no scan, queued event, handle or callback remains.
   updateIgnore(paths: string[]): Promise<void>;
   unsubscribe(): Promise<void>;
 }
@@ -78,6 +80,6 @@ export function createFileObserver(): FileObserver {
           host.precision === "changes"
             ? createNativeChangesBackend(host)
             : createNativeRecursiveBackend(host, paths)
-      : (host) => createLinuxBackend(host, paths);
+      : createLinuxBackends(paths);
   return new FileObserverService(createBackend, paths);
 }

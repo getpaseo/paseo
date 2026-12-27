@@ -2,7 +2,10 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { PluginIdSchema, PluginRequirementsSchema } from "@getpaseo/protocol/messages";
-import { validatePluginRequirements } from "@getpaseo/protocol/plugin-requirements";
+import {
+  assertPluginCompatibility,
+  validatePluginRequirements,
+} from "@getpaseo/protocol/plugin-requirements";
 
 const MANIFEST_FILENAME = "paseo-plugin.json";
 const PluginBuildCommandSchema = z
@@ -60,5 +63,20 @@ export async function readPluginManifest(directory: string): Promise<PluginManif
   }
   const manifest = PluginManifestSchema.parse(raw);
   validatePluginRequirements(manifest.requirements);
+  return manifest;
+}
+
+/** The manifest of a plugin this daemon is about to run: right ID, satisfied requirements. */
+export async function readDaemonPluginManifest(input: {
+  directory: string;
+  version: string;
+  builtinId?: string;
+}): Promise<PluginManifest> {
+  const { directory, version, builtinId } = input;
+  const manifest = await readPluginManifest(directory);
+  if (builtinId !== undefined && manifest.id !== builtinId) {
+    throw new Error(`Built-in plugin ${builtinId} has manifest ID ${manifest.id}`);
+  }
+  assertPluginCompatibility({ ...manifest, version, runtime: "daemon" });
   return manifest;
 }

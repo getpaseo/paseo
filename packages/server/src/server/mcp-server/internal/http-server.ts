@@ -266,7 +266,7 @@ export function createMcpServerRoutes(
       sendJson(res, 421, {
         error: "misdirected_request",
         error_description:
-          "This address is not one Paseo knows. Set it as the public URL in Paseo's MCP Server settings.",
+          "This address is not one Paseo knows. Add it as a custom URL in Paseo's MCP Server settings.",
       });
       return;
     }

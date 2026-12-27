@@ -7,8 +7,10 @@
  *
  * 1. Add the entry below and drop both logo inks in `public/sponsors/`.
  * 2. In the sponsors table after the intro of `README.md`, `README.zh-CN.md`,
- *    `README.ja.md` and `README.ko.md`, replace a "become a sponsor" cell with
- *    the logo and its description, in this same order, linked to `sponsorHref(sponsor, "readme")`
+ *    `README.ja.md` and `README.ko.md`, put the logo and its description in
+ *    the "become a sponsor" cell, or in a new row when there is none, two cells
+ *    to a row and in this same order. A "become a sponsor" cell fills a row left
+ *    with one sponsor. Link the logo to `sponsorHref(sponsor, "readme")`
  *    with both inks referenced from `packages/website/public`, so the README
  *    renders from the repository and never waits on a site deploy.
  *    `sponsors.test.ts` fails until they match.
@@ -57,6 +59,25 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
     },
     description:
       "Logits is a neolab that trains custom models and offers optimized inference for enterprises.",
+  },
+  {
+    name: "my.host",
+    url: "https://my.host/",
+    logo: {
+      onDark: "/sponsors/myhost-on-dark.svg",
+      onLight: "/sponsors/myhost-on-light.svg",
+    },
+    description: "my.host offers fast, affordable VPS servers, ready for your AI agents via MCP.",
+  },
+  {
+    name: "Coreload",
+    url: "https://coreload.com",
+    logo: {
+      onDark: "/sponsors/coreload-on-dark.svg",
+      onLight: "/sponsors/coreload-on-light.svg",
+    },
+    description:
+      "Agent-scale CI. 2× faster & 14× cheaper than GitHub. Independently verified #1 on runnersbench.com.",
   },
 ];
 

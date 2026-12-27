@@ -15,6 +15,7 @@ import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import {
+  activeDraftText,
   applyClearDraftRecord,
   editDraftRecordText,
   collectReferencedAttachmentIdsFromState,
@@ -53,6 +54,7 @@ interface DraftStoreActions {
   getDraftInput: (draftKey: string) => DraftInput | undefined;
   hydrateDraftInput: (input: { draftKey: string }) => Promise<DraftInput | undefined>;
   saveDraftInput: (input: { draftKey: string; draft: DraftInput }) => void;
+  restoreDraftInputIfEmpty: (input: { draftKey: string; draft: DraftInput }) => boolean;
   /** Saves what `update` makes of the current input; an emptied input abandons the draft. */
   updateDraftInput: (input: {
     draftKey: string;
@@ -66,6 +68,8 @@ interface DraftStoreActions {
    * `editDraftText` for the input's own edits.
    */
   replaceDraftText: (input: { draftKey: string; text: string }) => void;
+  /** `replaceDraftText` with what `update` makes of the current text, empty when it was sent. */
+  updateDraftText: (input: { draftKey: string; update: (current: string) => string }) => void;
   markDraftLifecycle: (input: { draftKey: string; lifecycle: DraftLifecycleState }) => void;
   clearDraftInput: (input: {
     draftKey: string;
@@ -360,6 +364,19 @@ export const useDraftStore = create<DraftStore>()(
         scheduleAttachmentGc();
       },
 
+      restoreDraftInputIfEmpty: ({ draftKey, draft }) => {
+        get().flushDraftText(draftKey);
+        const store = get();
+        const record = store.drafts[draftKey];
+        if (record?.lifecycle === "active") {
+          const current = toDraftInputIfReady(record);
+          if (!current || hasDraftContent(current)) return false;
+        }
+        if (!hasDraftContent(draft)) return false;
+        store.saveDraftInput({ draftKey, draft });
+        return true;
+      },
+
       updateDraftInput: ({ draftKey, update }) => {
         get().flushDraftText(draftKey);
         const next = update(get().getDraftInput(draftKey) ?? { text: "", attachments: [] });
@@ -398,6 +415,14 @@ export const useDraftStore = create<DraftStore>()(
             [draftKey]: (state.textReplacementRequestByDraftKey[draftKey] ?? 0) + 1,
           },
         }));
+      },
+
+      updateDraftText: ({ draftKey, update }) => {
+        get().flushDraftText(draftKey);
+        get().replaceDraftText({
+          draftKey,
+          text: update(activeDraftText(get().drafts[draftKey])),
+        });
       },
 
       markDraftLifecycle: ({ draftKey, lifecycle }) => {
@@ -628,8 +653,8 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     if (previousRecord === nextRecord) {
       continue;
     }
-    const previousText = previousRecord?.lifecycle === "active" ? previousRecord.input.text : "";
-    const nextText = nextRecord.lifecycle === "active" ? nextRecord.input.text : "";
+    const previousText = activeDraftText(previousRecord);
+    const nextText = activeDraftText(nextRecord);
     if (previousText !== nextText) {
       cancelStagedDraftText(draftKey);
       if (!textReplacementChanged) {

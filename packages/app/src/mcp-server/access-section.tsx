@@ -21,11 +21,13 @@ import {
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatTimeAgo } from "@/utils/time";
 import { ApprovalCodeSheet, TokenSheet } from "./grant-sheets";
-import type { McpServerAccess, McpServerLoad, McpServerModel } from "./model";
+import { useMcpServer } from "./host";
+import type { McpServerAccess, McpServerAccessLoad, McpServerLoad, McpServerModel } from "./model";
 import {
   credentialAccess,
   defaultAccessSelection,
@@ -62,7 +64,7 @@ export function AccessSection({
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
-  access: McpServerLoad<McpServerAccess>;
+  access: McpServerAccessLoad;
 }) {
   const { t } = useTranslation();
   const [creating, setCreating] = useState<Grant | null>(null);
@@ -70,18 +72,20 @@ export function AccessSection({
   const createCode = useCallback(() => setCreating("code"), []);
   const stopCreating = useCallback(() => setCreating(null), []);
 
+  // Who can reach the server is for those who manage access; everyone else has nothing to see.
+  if (access.kind === "forbidden") return null;
+
   return (
     <>
       <SettingsSection title={t("mcpServer.auth.section")}>
-        <AuthCard model={model} status={status} signInSupported={signInSupported} />
-        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
-        <AccessGrants
+        <AuthCard
           model={model}
           status={status}
-          access={access}
-          onCreateToken={createToken}
+          signInSupported={signInSupported}
           onCreateCode={createCode}
         />
+        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
+        <AccessGrants model={model} status={status} access={access} onCreateToken={createToken} />
       </SettingsSection>
       <TokenSheet model={model} visible={creating === "token"} onClose={stopCreating} />
       <ApprovalCodeSheet model={model} visible={creating === "code"} onClose={stopCreating} />
@@ -113,17 +117,23 @@ function authSwitches(
   };
 }
 
-/** Tokens and sign-in switch independently. A tunnel needs one of them on. */
+/**
+ * Bearer tokens and OAuth switch independently. A tunnel needs one of them on. While OAuth is on,
+ * its menu creates an approval code for a sign-in that cannot reach a Paseo app.
+ */
 function AuthCard({
   model,
   status,
   signInSupported,
+  onCreateCode,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
+  onCreateCode(): void;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const configureAuth = useMutation({
     mutationFn: (auth: McpServerConfigureAuthPatch) => model.configure({ auth }),
   });
@@ -142,6 +152,23 @@ function AuthCard({
     : undefined;
   // The error shows under the switch the owner last changed.
   const changedSignIn = configureAuth.variables?.oauth !== undefined;
+  const oauthMenu = useMemo(
+    () => ({
+      label: t("mcpServer.auth.oauthActions"),
+      testID: "mcp-server-oauth-menu",
+      items: (
+        <DropdownMenuItem
+          description={t("mcpServer.access.createCodeHint")}
+          disabled={offline}
+          onSelect={onCreateCode}
+          testID="mcp-server-create-code"
+        >
+          {t("mcpServer.access.createCode")}
+        </DropdownMenuItem>
+      ),
+    }),
+    [offline, onCreateCode, t],
+  );
 
   return (
     <SettingsCard>
@@ -151,18 +178,21 @@ function AuthCard({
           bearerLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.bearerTokensHint")
         }
         value={bearerEnabled}
-        onValueChange={configureAuth.isPending || bearerLocked ? undefined : setBearerTokens}
-        disabled={configureAuth.isPending || bearerLocked}
+        onValueChange={
+          offline || configureAuth.isPending || bearerLocked ? undefined : setBearerTokens
+        }
+        disabled={offline || configureAuth.isPending || bearerLocked}
         error={changedSignIn ? undefined : error}
         testID="mcp-server-auth-bearer"
       />
       {signInSupported ? (
         <SettingsSwitch
-          label={t("mcpServer.auth.signIn")}
-          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.signInHint")}
+          label={t("mcpServer.auth.oauth")}
+          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.oauthHint")}
           value={signInEnabled}
-          onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
-          disabled={configureAuth.isPending || signInLocked}
+          onValueChange={offline || configureAuth.isPending || signInLocked ? undefined : setSignIn}
+          disabled={offline || configureAuth.isPending || signInLocked}
+          menu={status.auth.oauth === true ? oauthMenu : undefined}
           error={changedSignIn ? error : undefined}
           testID="mcp-server-auth-sign-in"
         />
@@ -200,15 +230,14 @@ function AccessGrants({
   status,
   access,
   onCreateToken,
-  onCreateCode,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   access: McpServerLoad<McpServerAccess>;
   onCreateToken(): void;
-  onCreateCode(): void;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   if (access.kind === "error") {
     return (
       <InlineAlert
@@ -223,32 +252,21 @@ function AccessGrants({
   }
 
   const { credentials, approvals } = access.value;
-  const signIn = status.auth.oauth === true;
   // Tokens and sign-ins stay listed while both are off, so the owner can still revoke them.
   const showCredentials = !isOpen(status) || credentials.length > 0;
 
   return (
     <>
-      {status.auth.bearerTokens || signIn ? (
+      {status.auth.bearerTokens ? (
         <SettingsCard>
-          {status.auth.bearerTokens ? (
-            <SettingsAction
-              label={t("mcpServer.access.createToken")}
-              hint={t("mcpServer.access.createTokenHint")}
-              actionLabel={t("mcpServer.token.create")}
-              onPress={onCreateToken}
-              testID="mcp-server-create-token"
-            />
-          ) : null}
-          {signIn ? (
-            <SettingsAction
-              label={t("mcpServer.access.createCode")}
-              hint={t("mcpServer.access.createCodeHint")}
-              actionLabel={t("mcpServer.code.create")}
-              onPress={onCreateCode}
-              testID="mcp-server-create-code"
-            />
-          ) : null}
+          <SettingsAction
+            label={t("mcpServer.access.createToken")}
+            hint={t("mcpServer.access.createTokenHint")}
+            actionLabel={t("mcpServer.token.create")}
+            onPress={onCreateToken}
+            disabled={offline}
+            testID="mcp-server-create-token"
+          />
         </SettingsCard>
       ) : null}
       {approvals.length > 0 ? <ApprovalsCard model={model} approvals={approvals} /> : null}
@@ -278,6 +296,7 @@ function ApprovalsCard({
 
 function ApprovalRow({ model, approval }: { model: McpServerModel; approval: McpServerApproval }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const review = useCallback(() => model.reviewApproval(approval.id), [model, approval.id]);
   return (
     <SettingsAction
@@ -288,6 +307,7 @@ function ApprovalRow({ model, approval }: { model: McpServerModel; approval: Mcp
       })}
       actionLabel={t("mcpServer.access.review")}
       onPress={review}
+      disabled={offline}
       testID={`mcp-server-approval-${approval.id}`}
     />
   );
@@ -326,6 +346,7 @@ function CredentialsCard({
 
 function DefaultAccessRow({ model, status }: { model: McpServerModel; status: McpServerStatus }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const selection = defaultAccessSelection(status.auth.defaultPermissions);
   const choose = useMutation({
     mutationFn: (value: DefaultAccessSelection) => {
@@ -349,14 +370,22 @@ function DefaultAccessRow({ model, status }: { model: McpServerModel; status: Mc
     return list;
   }, [selection, t]);
 
+  const { mutate } = choose;
+  const onValueChange = useCallback(
+    (value: DefaultAccessSelection) => {
+      if (!offline) mutate(value);
+    },
+    [mutate, offline],
+  );
   return (
     <SettingsSelect
+      key={offline ? "offline" : "online"}
       label={t("mcpServer.auth.defaultAccess")}
       hint={defaultAccessHint(activeValue, status, t)}
       value={activeValue}
       options={options}
-      onValueChange={choose.mutate}
-      disabled={choose.isPending}
+      onValueChange={onValueChange}
+      disabled={offline || choose.isPending}
       error={
         choose.error
           ? t("mcpServer.server.saveFailed", { message: choose.error.message })
@@ -392,6 +421,7 @@ function CredentialRow({
   credential: McpServerCredential;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const revoke = useMutation({ mutationFn: () => model.revoke(credential.id) });
   const { mutate } = revoke;
   const confirmRevoke = useCallback(async () => {
@@ -420,7 +450,7 @@ function CredentialRow({
         variant="outline"
         onPress={onRevoke}
         loading={revoke.isPending}
-        disabled={revoke.isPending}
+        disabled={offline || revoke.isPending}
         accessibilityLabel={`${t("mcpServer.access.revoke")} ${credential.label}`}
         testID={`mcp-server-revoke-${credential.id}`}
       >

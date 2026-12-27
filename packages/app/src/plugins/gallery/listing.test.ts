@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { PluginListingIndex, PluginListing } from "@getpaseo/protocol/plugin-registry";
+import type {
+  PluginListingDetail,
+  PluginListingIndex,
+  PluginListing,
+} from "@getpaseo/protocol/plugin-registry";
 import {
   ALL_CATEGORIES,
   featuredListings,
@@ -7,6 +11,7 @@ import {
   formatInstallCount,
   listingFirstImage,
   listingImages,
+  listingOverview,
   listingText,
 } from "./listing";
 
@@ -93,6 +98,27 @@ describe("listing presentation", () => {
       description: "other/beta description",
     });
     expect(listingText(entry, "ja").name).toBe("beta");
+  });
+
+  it("resolves overview translations from regional locale to base language, then trimmed English readme", () => {
+    const detail = {
+      ...listing("other/beta"),
+      readme: "  # Beta\n\nEnglish body\n  ",
+      overviewTranslations: {
+        fr: "  # Bêta\n\nTexte français\n  ",
+        "en-US": "# Stray override",
+      },
+    } as PluginListingDetail;
+    expect(listingOverview(detail, "fr-CA")).toBe("# Bêta\n\nTexte français");
+    expect(listingOverview(detail, "en-US")).toBe("# Beta\n\nEnglish body");
+    expect(listingOverview(detail, "ja-JP")).toBe("# Beta\n\nEnglish body");
+    expect(
+      listingOverview(
+        { ...detail, overviewTranslations: { fr: "# Bêta", "fr-CA": "  " } },
+        "fr-CA",
+      ),
+    ).toBe("# Bêta");
+    expect(listingOverview(detail, "toString")).toBe("# Beta\n\nEnglish body");
   });
 
   it("formats install counts compactly", () => {

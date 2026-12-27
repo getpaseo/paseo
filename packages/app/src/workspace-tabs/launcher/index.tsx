@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
+import type { WorkspaceTabLaunchDestination } from "@/workspace/screen-model";
 import Globe from "lucide-react-native/icons/globe";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
@@ -37,15 +38,10 @@ import { getBuiltInLaunchOrder, type BuiltInLaunchItemId } from "./internal/cata
 
 export type WorkspaceTabLaunchPurpose = "primary" | "supporting";
 
-export type WorkspaceTabLaunchDestination =
-  | { kind: "open"; paneId?: string }
-  | { kind: "replace"; tabId: string };
-
 export interface NewTabLauncher {
   showChanges: boolean;
   showPullRequest: boolean;
   showBrowser: boolean;
-  terminalDisabled: boolean;
   launch: (selection: NewTabSelection, destination: WorkspaceTabLaunchDestination) => void;
 }
 
@@ -143,7 +139,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         label: t("workspace.tabs.fallback.terminal"),
         Icon: SquareTerminal,
         shortcutActionId: "paseo/workspace.terminal.new",
-        disabled: launcher.terminalDisabled,
+        disabled: false,
         panelKind: "terminal",
         launch: launchSelection(BUILT_IN_SELECTIONS.terminal),
       },
@@ -220,7 +216,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
           id: `terminal-profile:${profile.id}`,
           label: profile.name,
           terminalIconKey: getTerminalProfileIcon(profile),
-          disabled: launcher.terminalDisabled,
+          disabled: false,
           panelKind: "terminal",
           launch: launchSelection({ kind: "terminal", profile }),
         })),

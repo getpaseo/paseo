@@ -16,6 +16,7 @@ export interface SessionsSnapshot {
     {
       hasHydratedWorkspaces?: boolean;
       hasWorkspaceDirectorySnapshot?: boolean;
+      hasRestoredCachedDirectory?: boolean;
       workspaces: Map<string, WorkspaceDescriptor>;
       projects?: Map<string, ProjectDescriptor>;
     }
@@ -149,6 +150,20 @@ export function selectWorkspaceDirectoryServerIds(
   });
 }
 
+export function selectSettledCachedDirectoryServerIds(
+  state: SessionsSnapshot,
+  serverIds: readonly string[],
+): string[] {
+  return serverIds.filter((serverId) => {
+    const session = state.sessions[serverId];
+    return (
+      session?.hasHydratedWorkspaces === true ||
+      session?.hasWorkspaceDirectorySnapshot === true ||
+      session?.hasRestoredCachedDirectory === true
+    );
+  });
+}
+
 export function selectWorkspaceStructure(
   state: SessionsSnapshot,
   serverIds: readonly string[],
@@ -271,6 +286,12 @@ export function composeWorkspaceStructure(input: {
     storedOrder: input.projectOrder,
     getKey: (project) => project.viewKey,
   });
+
+  if (!input.workspaceOrderByProject) {
+    return orderedProjects === input.structure.projects
+      ? input.structure
+      : { projects: orderedProjects, unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys };
+  }
 
   return {
     // Keep the shared automatic projection immutable when applying a sidebar preference.

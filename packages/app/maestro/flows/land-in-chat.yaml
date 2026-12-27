@@ -12,7 +12,15 @@ appId: sh.paseo
     timeout: 30000
 
 - tapOn:
-    id: "welcome-direct-connection"
+    id: "welcome-connect-manually"
+
+- extendedWaitUntil:
+    visible:
+      id: "add-host-method-direct"
+    timeout: 10000
+
+- tapOn:
+    id: "add-host-method-direct"
 
 - extendedWaitUntil:
     visible:

@@ -1,20 +1,20 @@
 ---
 title: Related projects
-description: Projects related to Paseo and built by the community.
+description: Community-built plugins, integrations, and hosting setups for Paseo.
 nav: Related projects
-order: 7
-category: Getting started
+order: 91
+category: Community
 ---
 
 # Related projects
 
-These projects are related to Paseo and built by the community.
+Community-built plugins, editor integrations, and hosting setups that extend Paseo.
 
 ## Plugins
 
-Browse the [plugin registry](/plugins) for reviewed community plugins. To share your own, follow
-[Publish a plugin](/docs/plugins/publishing) for package preparation and submission.
-Plugins run unsandboxed; read their listing and source before installing.
+Browse reviewed community plugins in the [plugin registry](/plugins). To build and publish your own, see [Plugins](/docs/plugins).
+
+Plugins run unsandboxed with full local access. Review a plugin's listing and source code before installing it.
 
 ## Tools and integrations
 

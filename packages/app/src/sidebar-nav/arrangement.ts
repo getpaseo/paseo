@@ -1,10 +1,11 @@
-import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
+import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import {
   isBuiltinSidebarItemId,
   moveSidebarNavItem,
   resolveSidebarNavItems,
   setSidebarNavItemVisible,
   type PluginSidebarNavItem,
+  type SectionPluginGroups,
   type SidebarNavItem,
   type SidebarNavPreference,
   type SidebarSection,
@@ -25,24 +26,34 @@ interface Holding<Held extends SidebarNavItem> {
   ordered: boolean;
 }
 
-function pluginItems(section: SidebarSection): Holding<PluginSidebarNavItem> {
+function pluginItems<Section extends SidebarSection>(
+  section: Section,
+): Holding<PluginSidebarNavItem<Section>> {
   return {
     section,
-    holds: (item): item is PluginSidebarNavItem => item.kind === "plugin",
+    holds: (item): item is PluginSidebarNavItem<Section> => item.kind === "plugin",
     ordered: true,
   };
 }
 
-function everyItem<Section extends SidebarSection>(
-  section: Section,
-): Holding<SidebarNavItem<Section>> {
-  return {
-    section,
-    holds: (item): item is SidebarNavItem<Section> =>
-      item.kind === "plugin" || isBuiltinSidebarItemId(section, item.id),
-    ordered: true,
-  };
+function isFooterIcon(item: SidebarNavItem): boolean {
+  return (
+    item.kind === "plugin" && item.group.kind === "footer" && isPluginSidebarFooterIcon(item.group)
+  );
 }
+
+const footerRows: Holding<SidebarNavItem<"footer">> = {
+  section: "footer",
+  holds: (item): item is SidebarNavItem<"footer"> =>
+    !isFooterIcon(item) && (item.kind === "plugin" || isBuiltinSidebarItemId("footer", item.id)),
+  ordered: true,
+};
+
+const footerIcons: Holding<PluginSidebarNavItem<"footer">> = {
+  section: "footer",
+  holds: (item): item is PluginSidebarNavItem<"footer"> => isFooterIcon(item),
+  ordered: true,
+};
 
 interface PlaceDefinition {
   /** Translation keys for the place's name and what it is for. */
@@ -77,7 +88,7 @@ const ARRANGEMENTS = {
     footer: {
       title: "settings.appearance.sidebar.footer.title",
       info: "settings.appearance.sidebar.footer.description",
-      holdings: [everyItem("footer")],
+      holdings: [footerRows, footerIcons],
     },
   },
 } as const satisfies Record<SidebarLayout, Record<string, PlaceDefinition>>;
@@ -111,7 +122,7 @@ export type SidebarArrangement<L extends SidebarLayout = SidebarLayout> = L exte
 /** What the arrangement is made from: the user's stored lists and the plugins' items. */
 export interface SidebarItemSources {
   preferences: Record<SidebarSection, readonly SidebarNavPreference[]>;
-  pluginGroups: Record<SidebarSection, readonly PluginSidebarGroup[]>;
+  pluginGroups: { [Section in SidebarSection]: readonly SectionPluginGroups[Section][] };
 }
 
 /** The stored lists a command rewrites. */

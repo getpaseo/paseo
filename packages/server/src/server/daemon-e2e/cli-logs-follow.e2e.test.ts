@@ -1,21 +1,154 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { once } from "node:events";
-import { mkdir, mkdtemp } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
+import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+
+function agentCommand(
+  action: "logs" | "wait",
+  { daemon, agentId }: { daemon: TestPaseoDaemon; agentId: string },
+) {
+  const cliArgs = [
+    "--conditions=source",
+    "--import",
+    "tsx",
+    fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+    "--host",
+    `127.0.0.1:${daemon.port}`,
+    action,
+    agentId,
+  ];
+  const env = { ...process.env, PASEO_HOME: daemon.paseoHome };
+  return { cliArgs, env };
+}
+
+async function expectFollowTranscript({
+  command: { cliArgs, env },
+  emit,
+  options = [],
+}: {
+  command: ReturnType<typeof agentCommand>;
+  emit: () => Promise<string>;
+  options?: string[];
+}) {
+  let stdout = "";
+  let stderr = "";
+  const follow = spawn(
+    process.execPath,
+    [...cliArgs, "--follow", "--tail", "0", "--no-color", ...options],
+    {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  try {
+    const exited = once(follow, "close");
+    follow.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    follow.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    await expect
+      .poll(
+        () => {
+          if (follow.exitCode !== null)
+            throw new Error(`CLI exited before following logs: ${stderr}`);
+          return stdout;
+        },
+        { timeout: 20_000 },
+      )
+      .toContain("Following logs");
+    const expected = await emit();
+    await expect.poll(() => stdout, { timeout: 10_000 }).toContain(expected + "\n");
+    follow.kill("SIGINT");
+    await exited;
+    const separator = "---\n";
+    expect(stdout, stderr).toContain(separator);
+    expect(stdout.slice(stdout.indexOf(separator) + separator.length).trim(), stderr).toBe(
+      expected,
+    );
+  } finally {
+    follow.kill("SIGTERM");
+  }
+}
+
+test("logs shows error notifications in text and preserves every level in JSON", async () => {
+  const daemon = await createTestPaseoDaemon();
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const agent = await client.createAgent({ provider: "claude", cwd: daemon.paseoHome });
+    const history = [
+      {
+        type: "notification" as const,
+        level: "error" as const,
+        message: "Policy rejected.\nRemove the blocked token.",
+      },
+      { type: "notification" as const, level: "warning" as const, message: "Retry required." },
+      { type: "notification" as const, level: "info" as const, message: "Ready to retry." },
+    ];
+    for (const item of history) await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
+    const command = agentCommand("logs", { daemon, agentId: agent.id });
+    const { cliArgs, env } = command;
+    async function readLogs(...args: string[]) {
+      const { stdout } = await promisify(execFile)(process.execPath, [...cliArgs, ...args], {
+        env,
+      });
+      return stdout;
+    }
+    expect(await readLogs("--tail", "100", "--no-color")).toBe(
+      "[Error] Policy rejected.\nRemove the blocked token.\n",
+    );
+    expect(JSON.parse(await readLogs("--json"))).toEqual({
+      agentId: agent.id,
+      items: history,
+    });
+    expect(await readLogs("--tail", "1")).toBe("No activity to display.\n");
+
+    await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "Ready for another prompt.",
+    });
+    const wait = agentCommand("wait", { daemon, agentId: agent.id });
+    const preview = await promisify(execFile)(
+      process.execPath,
+      [...wait.cliArgs, "--json", "--timeout", "2"],
+      { env },
+    );
+    expect(JSON.parse(preview.stdout)).toMatchObject({
+      status: "idle",
+      message: "Agent is idle.\nLast 5 activity items:\nReady for another prompt.",
+    });
+
+    await expectFollowTranscript({
+      command,
+      emit: async () => {
+        await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
+          type: "notification",
+          level: "error",
+          message: "Live rejection.\nTry again.",
+        });
+        return "[Error] Live rejection.\nTry again.";
+      },
+    });
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
 
 // A real daemon and CLI with a deterministic provider emitting two text chunks.
 // The live Claude reproduction is recorded in the PR; this locks its CLI behavior.
 test("logs --follow preserves the same assistant text as one-shot logs", async () => {
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  let follow: ReturnType<typeof spawn> | undefined;
-  let stdout = "";
-  let stderr = "";
   try {
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
@@ -25,67 +158,26 @@ test("logs --follow preserves the same assistant text as one-shot logs", async (
       title: "Follow transcript regression",
       modeId: "bypassPermissions",
     });
-    follow = spawn(
-      process.execPath,
-      [
-        "--conditions=source",
-        "--import",
-        "tsx",
-        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
-        "--host",
-        `127.0.0.1:${daemon.port}`,
-        "logs",
-        "--follow",
-        agent.id,
-        "--tail",
-        "0",
-        "--filter",
-        "assistant_message",
-      ],
-      {
-        env: { ...process.env, PASEO_HOME: daemon.paseoHome },
-        stdio: ["ignore", "pipe", "pipe"],
+    await expectFollowTranscript({
+      command: agentCommand("logs", { daemon, agentId: agent.id }),
+      emit: async () => {
+        await client.sendMessage(agent.id, "respond with exactly: paseo-pr-cycle 한국어 보고서");
+        await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle", 20_000);
+        const transcript = await client.fetchAgentTimeline(agent.id, {
+          direction: "tail",
+          limit: 100,
+          projection: "projected",
+        });
+        const assistantText = transcript.entries
+          .filter((row) => row.item.type === "assistant_message")
+          .map((row) => (row.item.type === "assistant_message" ? row.item.text : ""))
+          .join("");
+        expect(assistantText).not.toBe("");
+        return assistantText.trim();
       },
-    );
-    const exited = once(follow, "exit");
-    follow.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
+      options: ["--filter", "assistant_message"],
     });
-    follow.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    await expect
-      .poll(
-        () => {
-          if (follow?.exitCode !== null) {
-            throw new Error(`CLI exited before following logs: ${stderr}`);
-          }
-          return stdout;
-        },
-        { timeout: 20_000 },
-      )
-      .toContain("Following logs");
-    await client.sendMessage(agent.id, "respond with exactly: paseo-pr-cycle 한국어 보고서");
-    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle", 20_000);
-    const transcript = await client.fetchAgentTimeline(agent.id, {
-      direction: "tail",
-      limit: 100,
-      projection: "projected",
-    });
-    const assistantText = transcript.entries
-      .filter((row) => row.item.type === "assistant_message")
-      .map((row) => (row.item.type === "assistant_message" ? row.item.text : ""))
-      .join("");
-    expect(assistantText).not.toBe("");
-    // Completion closes the message while follow mode is still running.
-    // Then stop through the CLI's normal signal path.
-    await expect.poll(() => stdout, { timeout: 10_000 }).toContain(`${assistantText.trim()}\n`);
-    follow.kill("SIGINT");
-    await exited;
-    const output = stdout.slice(stdout.indexOf("---\n") + 4).trim();
-    expect(output, stderr).toBe(assistantText.trim());
   } finally {
-    follow?.kill("SIGTERM");
     await client.close();
     await daemon.close();
   }
@@ -147,8 +239,7 @@ test.each([
 ])(
   "logs --follow $label keeps history, live items and notices on their channels",
   async ({ flags }) => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-json-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-json-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });
@@ -233,8 +324,7 @@ test.each([
 ])(
   "logs --follow $label exits when stdout closes before saved history is written",
   async ({ command, flags }) => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-closed-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-closed-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });
@@ -289,8 +379,7 @@ test.each([
 test.skipIf(process.platform === "win32")(
   "logs --follow stops on SIGINT while subscription startup is waiting",
   async () => {
-    await mkdir(".artifacts", { recursive: true });
-    const paseoHomeRoot = await mkdtemp(resolve(".artifacts/logs-follow-startup-"));
+    const paseoHomeRoot = await createTempDir("logs-follow-startup-");
     const workDir = join(paseoHomeRoot, "static");
     await mkdir(workDir);
     const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir });

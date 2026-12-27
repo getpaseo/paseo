@@ -117,6 +117,25 @@ const singleSelectQuestion = {
 };
 
 describe("QuestionFormCard other answers", () => {
+  it("keeps the Other field's focus ring inside the scrollable question body", () => {
+    const card = mountCard(singleSelectQuestion);
+    const input = card.otherInput();
+    act(() => input.focus());
+
+    const body = card.view.getByTestId("question-form-body");
+    body.scrollTop = body.scrollHeight;
+    const frame = input.parentElement!;
+    const style = getComputedStyle(frame);
+    const ring = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+    expect(ring).toBeGreaterThan(0);
+
+    const field = frame.getBoundingClientRect();
+    const viewport = body.getBoundingClientRect();
+    expect(field.left - ring).toBeGreaterThanOrEqual(viewport.left);
+    expect(field.right + ring).toBeLessThanOrEqual(viewport.right);
+    expect(field.bottom + ring).toBeLessThanOrEqual(viewport.bottom);
+  });
+
   it("keeps checked options when the other answer is typed afterwards (multi-select)", () => {
     const card = mountCard(multiSelectQuestion);
 

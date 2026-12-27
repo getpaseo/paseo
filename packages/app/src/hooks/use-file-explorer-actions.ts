@@ -1,66 +1,58 @@
 import { useCallback, useMemo } from "react";
-import { useTranslation } from "react-i18next";
 import { useSessionStore, type AgentFileExplorerState } from "@/stores/session-store";
-import { revealExplorerDirectory } from "@/file-explorer/tree";
-import { clearFileFilter } from "@/file-explorer/filter";
 import {
   type DirectoryListingResult,
   invalidateExplorerDirectoryListings,
 } from "@/file-explorer/directory-listings";
 import {
-  buildWorkspaceExplorerStateKey,
-  expandWorkspaceExplorerPaths,
   listWorkspaceExplorerDirectory,
-  normalizeWorkspaceValue,
+  reloadWorkspaceExplorerDirectoryBatch,
+  revealWorkspaceExplorerDirectory,
   revealWorkspaceExplorerEntry,
-  showWorkspaceExplorerEntry,
-  showWorkspaceExplorerHiddenFiles,
   updateWorkspaceExplorerState,
-  type FileExplorerWorkspaceScope,
   type WorkspaceFileTree,
 } from "@/file-explorer/workspace-tree";
 import { parentExplorerPath } from "@/utils/explorer-paths";
+import type { WorkspaceRef } from "@/workspace/ref";
 
-export { buildWorkspaceExplorerStateKey, type FileExplorerWorkspaceScope };
+function normalizeWorkspaceRoot(value: string | null | undefined): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
-export function useFileExplorerActions(params: { serverId: string } & FileExplorerWorkspaceScope) {
-  const { t } = useTranslation();
-  const { serverId, workspaceId, workspaceRoot } = params;
-  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+export function useFileExplorerActions({
+  workspace,
+  workspaceRoot,
+}: {
+  workspace: WorkspaceRef;
+  workspaceRoot?: string | null;
+}) {
+  const client = useSessionStore((state) => state.sessions[workspace.serverId]?.client ?? null);
   const normalizedWorkspaceRoot = useMemo(
-    () => normalizeWorkspaceValue(workspaceRoot),
+    () => normalizeWorkspaceRoot(workspaceRoot),
     [workspaceRoot],
   );
-  const workspaceStateKey = useMemo(
-    () =>
-      buildWorkspaceExplorerStateKey({
-        workspaceId,
-        workspaceRoot: normalizedWorkspaceRoot,
-      }),
-    [workspaceId, normalizedWorkspaceRoot],
-  );
 
-  const tree = useMemo<WorkspaceFileTree | null>(
-    () =>
-      workspaceStateKey
-        ? { serverId, stateKey: workspaceStateKey, workspaceRoot: normalizedWorkspaceRoot }
-        : null,
-    [normalizedWorkspaceRoot, serverId, workspaceStateKey],
+  const tree = useMemo<WorkspaceFileTree>(
+    () => ({ workspace, workspaceRoot: normalizedWorkspaceRoot }),
+    [normalizedWorkspaceRoot, workspace],
   );
 
   const updateExplorerState = useCallback(
     (
       updater: (prev: AgentFileExplorerState) => AgentFileExplorerState,
-    ): AgentFileExplorerState | null => (tree ? updateWorkspaceExplorerState(tree, updater) : null),
-    [tree],
+    ): AgentFileExplorerState | null => updateWorkspaceExplorerState(workspace, updater),
+    [workspace],
   );
 
   const requestDirectoryListing = useCallback(
     async (
       path: string,
       options?: { recordHistory?: boolean; setCurrentPath?: boolean },
-    ): Promise<DirectoryListingResult> =>
-      tree ? listWorkspaceExplorerDirectory(tree, path, options) : null,
+    ): Promise<DirectoryListingResult> => listWorkspaceExplorerDirectory(tree, path, options),
     [tree],
   );
 
@@ -76,57 +68,16 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
 
   /** Expands to a directory and into it. `select` also selects it and scrolls the tree to it. */
   const revealDirectory = useCallback(
-    async (directoryPath: string, { select = false }: { select?: boolean } = {}) => {
-      if (!tree) return;
-      const listed = await revealExplorerDirectory({
-        directoryPath,
-        requestDirectoryListing,
-        showHiddenFiles: showWorkspaceExplorerHiddenFiles,
-        expandPaths: (paths) => expandWorkspaceExplorerPaths(tree.stateKey, paths),
-      });
-      clearFileFilter(tree.stateKey);
-      if (listed && select) showWorkspaceExplorerEntry(tree, directoryPath);
+    async (directoryPath: string, options?: { select?: boolean }) => {
+      await revealWorkspaceExplorerDirectory(tree, directoryPath, options);
     },
-    [requestDirectoryListing, tree],
+    [tree],
   );
 
   /** Expands to an entry, selects it, and asks the tree to scroll to it. */
   const revealEntry = useCallback(
-    async (entryPath: string): Promise<boolean> =>
-      tree ? revealWorkspaceExplorerEntry(tree, entryPath) : false,
+    async (entryPath: string): Promise<boolean> => revealWorkspaceExplorerEntry(tree, entryPath),
     [tree],
-  );
-
-  const requestFileDownloadToken = useCallback(
-    async (path: string, root: string | null = normalizedWorkspaceRoot) => {
-      if (!root) {
-        throw new Error(t("workspace.fileExplorer.states.unavailable"));
-      }
-      if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      const payload = await client.requestDownloadToken(root, path);
-      if (payload.error) {
-        throw new Error(payload.error);
-      }
-      return payload;
-    },
-    [client, normalizedWorkspaceRoot, t],
-  );
-
-  const requestFileBytes = useCallback(
-    async (path: string, maxBytes: number, root: string | null = normalizedWorkspaceRoot) => {
-      if (!root) {
-        throw new Error(t("workspace.fileExplorer.states.unavailable"));
-      }
-      if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      // No request timeout: a large file over a slow relay legitimately takes longer than the
-      // 60 s default, and a dead connection still rejects on disconnect.
-      return client.readFile(root, path, undefined, maxBytes, 0);
-    },
-    [client, normalizedWorkspaceRoot, t],
   );
 
   const createEntry = useCallback(
@@ -208,15 +159,19 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
       invalidateExplorerDirectoryListings(updateExplorerState, retainedPaths),
     [updateExplorerState],
   );
+  const reloadDirectoryBatch = useCallback(
+    async (paths: readonly string[]) => {
+      await reloadWorkspaceExplorerDirectoryBatch(tree, paths);
+    },
+    [tree],
+  );
 
   return {
-    workspaceStateKey,
     revealDirectory,
     revealEntry,
     requestDirectoryListing,
     invalidateDirectoryListings,
-    requestFileDownloadToken,
-    requestFileBytes,
+    reloadDirectoryBatch,
     createEntry,
     renameEntry,
     duplicateEntry,

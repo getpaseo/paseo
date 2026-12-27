@@ -20,7 +20,8 @@ import {
   type WorkspaceTabLaunchItem,
   type WorkspaceTabLaunchPurpose,
 } from "@/workspace-tabs/launcher";
-import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 import type { PaneHost } from "@/panels/panel-manifest";
 import type { PanelIconProps } from "@/panels/panel-registry";
 
@@ -88,47 +89,33 @@ function LaunchItemShortcut({ actionId }: { actionId: string }) {
 }
 
 export function WorkspaceNewTabMenuContent({
-  serverId,
-  workspaceId,
+  workspace,
   purpose,
   host,
   panePanelKinds,
   paneId,
 }: {
-  serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef;
   purpose: WorkspaceTabLaunchPurpose;
   host: PaneHost;
   panePanelKinds: readonly WorkspaceTabTarget["kind"][];
   paneId?: string;
 }) {
   const { t } = useTranslation();
-  const showRecoveryRows = host === "main" && Boolean(workspaceId);
-  const workspaceKey = useMemo(
-    () =>
-      showRecoveryRows && workspaceId
-        ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId })
-        : null,
-    [serverId, showRecoveryRows, workspaceId],
+  const showRecoveryRows = host === "main";
+  const canReopenClosedTab = useCanReopenClosedWorkspaceTab(
+    showRecoveryRows ? workspace.key : null,
   );
-  const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspaceKey);
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => (showRecoveryRows && workspaceId ? { serverId, workspaceId } : null),
-      [serverId, showRecoveryRows, workspaceId],
-    ),
-  );
+  const archivedAgents = useArchivedAgentsMenu(showRecoveryRows ? workspace : null);
   const handleReopenClosedTab = useCallback(() => {
-    if (workspaceKey) {
-      void reopenClosedWorkspaceTab(workspaceKey);
-    }
-  }, [workspaceKey]);
+    void reopenClosedWorkspaceTab(workspace.key);
+  }, [workspace.key]);
   const reopenShortcut = useMemo(
     () => <LaunchItemShortcut actionId="paseo/workspace.tab.reopen-closed" />,
     [],
   );
   const groups = useWorkspaceTabLaunchCatalog({
-    serverId,
+    serverId: workspace.serverId,
     purpose,
     host,
     surface: "menu",

@@ -5,7 +5,10 @@ import type {
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
+import {
+  fetchAgentTimelineOnce,
+  type TimelineReadOptions,
+} from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
   normalizeWorkspaceDescriptor,
@@ -15,7 +18,7 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import type { AgentDirectoryDelta } from "@/utils/agent-directory-sync";
-import { AgentDirectoryReplica } from "./agent-replica";
+import { AgentDirectoryReplica, type AgentArchiveOverlay } from "./agent-replica";
 import {
   WorkspaceDirectoryReplica,
   type WorkspaceDirectoryDelta,
@@ -234,10 +237,11 @@ export class DirectorySync {
       markAgentError: (error: string) => void;
     },
     private readonly checkpoints?: DirectoryCheckpointStorage,
+    onAgentsObservedChange?: (agentIds: readonly string[]) => void,
   ) {
     const persist = (mutations: readonly DirectoryReplicaMutation[]) =>
       this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
-    this.agents = new AgentDirectoryReplica(serverId, persist);
+    this.agents = new AgentDirectoryReplica(serverId, persist, onAgentsObservedChange);
     this.workspaces = new WorkspaceDirectoryReplica(serverId);
   }
 
@@ -327,7 +331,7 @@ export class DirectorySync {
     this.releaseScriptStatusEvents();
     this.fullDemandSources.clear();
     this.routeDemandIds.clear();
-    workspaceLabels.disconnect(this.serverId);
+    workspaceLabels.removeHost(this.serverId);
   }
 
   private releaseSubscriptions(): void {
@@ -538,6 +542,10 @@ export class DirectorySync {
     return this.requestDemandRefresh(true);
   }
 
+  waitForPendingDemandRefresh(): Promise<void> {
+    return this.demandRefresh ?? Promise.resolve();
+  }
+
   async loadCachedAgent(agentId: string): Promise<void> {
     if (!this.checkpoints) return;
     if (useSessionStore.getState().sessions[this.serverId]?.agents.has(agentId)) return;
@@ -584,7 +592,13 @@ export class DirectorySync {
       if (!useSessionStore.getState().sessions[this.serverId]) return;
       this.flushPendingWorkspaceDeltas();
       this.agents.commitCached(cached.agents);
-      this.workspaces.commitCached(cached);
+      const hasWorkspaceSnapshot =
+        cached.workspaces.size > 0 ||
+        cached.projects.size > 0 ||
+        (cached.checkpoint?.workspaces !== undefined && cached.checkpoint?.projects !== undefined);
+      if (hasWorkspaceSnapshot) {
+        this.workspaces.commitCached(cached);
+      }
       if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
       this.cacheAccepted = true;
     })().finally(() => useSessionStore.getState().markCachedDirectoryRestored(this.serverId));
@@ -613,10 +627,11 @@ export class DirectorySync {
   async fetchTimeline(
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineReadOptions,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { client } = this.requireOnline();
     const token = this.agents.captureTimeline(agentId);
-    const page = await fetchAgentTimelineOnce(client, agentId, request);
+    const page = await fetchAgentTimelineOnce(client, agentId, request, options);
     if (page.agent && this.agents.submitTimelineAgent(token, page.agent)) {
       this.revision += 1;
       this.persistCheckpoint();
@@ -834,6 +849,26 @@ export class DirectorySync {
 
   archiveAgent(agentId: string, archivedAt: string): void {
     this.agents.archive(agentId, archivedAt);
+  }
+
+  getObservedAgent(agentId: string): Agent | undefined {
+    return this.agents.getObservedAgent(agentId);
+  }
+
+  getObservedArchiveState(agentId: string): "active" | "archived" | undefined {
+    return this.agents.getObservedArchiveState(agentId);
+  }
+
+  setAgentArchiveOverlay(agentId: string, overlay: AgentArchiveOverlay | null): void {
+    this.agents.setArchiveOverlay(agentId, overlay);
+  }
+
+  commitObservedAgentArchived(agentId: string, archivedAt: string): void {
+    this.agents.commitObservedArchived(agentId, archivedAt);
+  }
+
+  commitObservedAgentActive(agentId: string, fallbackAgent?: Agent): void {
+    this.agents.commitObservedActive(agentId, fallbackAgent);
   }
 
   removeAgent(agentId: string): void {

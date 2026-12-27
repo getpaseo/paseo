@@ -1,9 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
 import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
 import { z } from "zod";
+import {
+  DEFAULT_DAEMON_LISTEN,
+  getDaemonConfigPath,
+  parseConfigText,
+} from "./daemon-config-layout.js";
 
+import { BUNDLED_FORMER_ACP_PROVIDERS } from "./agent/former-acp-providers.js";
 import {
   AgentProviderRuntimeSettingsMapSchema,
   migrateProviderSettings,
@@ -19,8 +24,14 @@ import {
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
+import { parseRelayEndpointInput } from "@getpaseo/protocol/relay-endpoints";
 import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
+
+const RelayEndpointSchema = z.string().superRefine((value, context) => {
+  const parsed = parseRelayEndpointInput(value);
+  if (!parsed.ok) context.addIssue({ code: "custom", message: parsed.error });
+});
 
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
 // protocol are wire schemas there, which ignore unknown keys, so tighten them here.
@@ -139,11 +150,19 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
   z
     .object({
       provider: z.literal("openai"),
-      ...OpenAiConnectionFields,
+      apiKey: OpenAiConnectionFields.apiKey.describe(
+        "Optional API key for custom OpenAI-compatible servers.",
+      ),
+      baseUrl: OpenAiConnectionFields.baseUrl.describe(
+        "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com.",
+      ),
       model: SpeechModelSchema,
       voice: z.string().trim().min(1).optional(),
     })
-    .strict(),
+    .strict()
+    .describe(
+      "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated.",
+    ),
 ]);
 
 const FeatureDictationSchema = z
@@ -211,27 +230,18 @@ function isLegacyProviderEntry(value: unknown): boolean {
   return typeof (command as Record<string, unknown>).mode === "string";
 }
 
-// Catalog providers that moved from `extends: "acp"` to a bundled plugin with the same ID.
-const BUNDLED_FORMER_ACP_PROVIDERS = [
-  // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once legacy configs have migrated.
-  "goose",
-  // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once legacy configs have migrated.
-  "hermes",
-] as const;
-
 function normalizeAgentProviders(value: unknown): unknown {
   if (!isConfigRecord(value)) return value;
 
   const rawProviders: Record<string, unknown> = { ...value };
-  for (const providerId of BUNDLED_FORMER_ACP_PROVIDERS) {
+  for (const { id: providerId, defaultCommand } of BUNDLED_FORMER_ACP_PROVIDERS) {
     const entry = configRecord(rawProviders[providerId]);
     if (entry?.extends !== "acp") continue;
     const { extends: _base, description: _description, command, ...overrides } = entry;
     const usesDefaultCommand =
       Array.isArray(command) &&
-      command.length === 2 &&
-      command[0] === providerId &&
-      command[1] === "acp";
+      command.length === defaultCommand.length &&
+      command.every((arg, index) => arg === defaultCommand[index]);
     rawProviders[providerId] = {
       ...overrides,
       ...(command !== undefined && !usesDefaultCommand ? { command } : {}),
@@ -279,7 +289,7 @@ export const DaemonMcpServerAuthConfigSchema = z
       .boolean()
       .optional()
       .describe(
-        "Let apps sign in over OAuth 2.1, approved by the owner from a connected device. Defaults to false.",
+        "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
       ),
     defaultPermissions: z
       .array(DaemonPermissionSchema)
@@ -397,8 +407,8 @@ export const PersistedConfigSchema = z
               .describe(
                 "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               ),
-            endpoint: z.string().optional(),
-            publicEndpoint: z.string().optional(),
+            endpoint: RelayEndpointSchema.optional(),
+            publicEndpoint: RelayEndpointSchema.optional(),
             useTls: z.boolean().optional(),
             publicUseTls: z.boolean().optional(),
           })
@@ -486,11 +496,10 @@ export type PersistedConfig = Omit<PersistedConfigSchemaOutput, "agents"> & {
   };
 };
 
-const CONFIG_FILENAME = "config.json";
 const DEFAULT_PERSISTED_CONFIG = PersistedConfigSchema.parse({
   version: 1,
   daemon: {
-    listen: "127.0.0.1:6767",
+    listen: DEFAULT_DAEMON_LISTEN,
     cors: {
       allowedOrigins: ["https://app.paseo.sh"],
     },
@@ -510,7 +519,7 @@ interface LoggerLike {
 }
 
 function getConfigPath(paseoHome: string): string {
-  return path.join(paseoHome, CONFIG_FILENAME);
+  return getDaemonConfigPath(paseoHome);
 }
 
 function getLogger(logger: LoggerLike | undefined): LoggerLike | undefined {
@@ -635,7 +644,7 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
-  const config = parseConfigFile(configPath, raw, log);
+  const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -669,7 +678,7 @@ export async function loadPersistedConfigAsync(
       );
     }
   }
-  const config = parseConfigFile(configPath, raw, log);
+  const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -688,10 +697,14 @@ export function readPersistedConfig(
       return options.defaultsIfMissing ? structuredClone(DEFAULT_PERSISTED_CONFIG) : {};
     throw error;
   }
-  return parseConfigFile(configPath, raw);
+  return parsePersistedConfigFile(configPath, raw);
 }
 
-function parseConfigFile(configPath: string, raw: string, logger?: LoggerLike): PersistedConfig {
+export function parsePersistedConfigFile(
+  configPath: string,
+  raw: string,
+  logger?: LoggerLike,
+): PersistedConfig {
   let parsed: unknown;
   try {
     parsed = parseConfigText(raw);
@@ -710,11 +723,6 @@ function parseConfigFile(configPath: string, raw: string, logger?: LoggerLike): 
     throw new Error(`[Config] Invalid config in ${configPath}:\n${issues}`);
   }
   return result.data as PersistedConfig;
-}
-
-/** Editors such as Windows Notepad save UTF-8 with a byte order mark, which JSON.parse rejects. */
-function parseConfigText(raw: string): unknown {
-  return JSON.parse(raw.replace(/^\uFEFF/, ""));
 }
 
 function configPathParts(field: string): string[] {

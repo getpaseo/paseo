@@ -1,9 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import path from "path";
 import { WebSocket } from "ws";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 
 let ctx: DaemonTestContext;
@@ -11,12 +9,12 @@ let cwd: string;
 
 beforeEach(async () => {
   ctx = await createDaemonTestContext();
-  cwd = mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  cwd = createTempDirSync("daemon-e2e-", { cleanup: "manual" });
 });
 
 afterEach(async () => {
   await ctx.cleanup();
-  rmSync(cwd, { recursive: true, force: true });
+  await removeTempDir(cwd);
 }, 60000);
 
 describe("a message larger than the daemon accepts", () => {
