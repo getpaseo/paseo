@@ -181,4 +181,58 @@ describe("PluginMarkdownSurface", () => {
       }),
     ).toBeNull();
   });
+
+  it("preserves stateful child state when the first extension is installed and the last is removed", () => {
+    let toggleExpanded: (() => void) | null = null;
+    let mounts = 0;
+
+    function StatefulPanel() {
+      const [expanded, setExpanded] = React.useState(false);
+      React.useEffect(() => {
+        mounts += 1;
+      }, []);
+      toggleExpanded = () => setExpanded((current) => !current);
+      const registry = useContext(CodeFenceRegistryContext);
+      const rendered = registry.render({ code: "x", language: "chart", phase: "complete" });
+      return (
+        <div data-testid="stateful-panel" data-expanded={String(expanded)}>
+          {rendered ?? <Text>fallback</Text>}
+        </div>
+      );
+    }
+
+    act(() => {
+      root?.render(
+        <PluginMarkdownSurface serverId={HOST_A} workspaceId="ws-1">
+          <StatefulPanel />
+        </PluginMarkdownSurface>,
+      );
+    });
+
+    expect(mounts).toBe(1);
+    act(() => toggleExpanded?.());
+    expect(
+      container?.querySelector('[data-testid="stateful-panel"]')?.getAttribute("data-expanded"),
+    ).toBe("true");
+
+    // Installing the first markdown extension must not remount the panel.
+    installCodeBlockPlugin(HOST_A, "chart-plugin", () => {});
+    expect(mounts).toBe(1);
+    expect(
+      container?.querySelector('[data-testid="stateful-panel"]')?.getAttribute("data-expanded"),
+    ).toBe("true");
+    expect(container?.querySelector('[data-testid="plugin-chart"]')?.textContent).toBe(
+      "workspace:",
+    );
+
+    // Removing the last markdown extension must not remount the panel either.
+    act(() => {
+      pluginRegistry.removeHost(HOST_A);
+    });
+    expect(mounts).toBe(1);
+    expect(
+      container?.querySelector('[data-testid="stateful-panel"]')?.getAttribute("data-expanded"),
+    ).toBe("true");
+    expect(container?.querySelector('[data-testid="plugin-chart"]')).toBeNull();
+  });
 });

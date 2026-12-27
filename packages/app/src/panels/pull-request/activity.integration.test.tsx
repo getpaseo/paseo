@@ -53,8 +53,9 @@ function Rail() {
   );
   return <span>{descriptor.label}</span>;
 }
+let latestDiscoveredPullRequest = false;
 function Discovery({ active, workspaceActive }: { active: boolean; workspaceActive: boolean }) {
-  useWorkspacePullRequestDiscovery({
+  latestDiscoveredPullRequest = useWorkspacePullRequestDiscovery({
     workspaceKey,
     serverId,
     cwd,
@@ -235,7 +236,10 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
     .getQueryCache()
     .getAll()
     .map((query) => query.state.data);
+  expect(latestDiscoveredPullRequest).toBe(true);
   view.rerender(<Tree surface={false} content={false} />);
+  // Closing Explorer keeps reporting the known cached PR (e.g. for the New Tab menu) without refetching.
+  expect(latestDiscoveredPullRequest).toBe(true);
   await act(async () => {
     source.connection.disconnect();
     onlineManager.setOnline(false);

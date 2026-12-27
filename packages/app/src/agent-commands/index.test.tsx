@@ -140,9 +140,15 @@ describe("AgentCommandsProvider command names cache", () => {
     renderHarness("agent-a", 4);
     expect(latestHints?.names).toBe(firstNamesA);
 
-    // AgentCommandsProvider no longer round-trips command names through JSON.stringify/JSON.parse.
-    expect(parseSpy).not.toHaveBeenCalled();
-    expect(stringifySpy).not.toHaveBeenCalledWith(["deploy", "review"]);
-    expect(stringifySpy).not.toHaveBeenCalledWith(["ship"]);
+    // AgentCommandsProvider no longer round-trips its command-name sets through JSON.
+    const serializedCommandSets = stringifySpy.mock.calls.filter(([value]) => {
+      if (!Array.isArray(value)) return false;
+      return value.includes("deploy") || value.includes("review") || value.includes("ship");
+    });
+    const parsedCommandSets = parseSpy.mock.calls.filter(([text]) => {
+      return typeof text === "string" && (text.includes("deploy") || text.includes("ship"));
+    });
+    expect(serializedCommandSets).toEqual([]);
+    expect(parsedCommandSets).toEqual([]);
   });
 });

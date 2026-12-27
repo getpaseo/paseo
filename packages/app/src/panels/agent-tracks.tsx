@@ -1,16 +1,6 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { isAgentBusy, isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
-import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactElement,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { View } from "react-native";
 import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
@@ -19,29 +9,27 @@ import { ComposerTrackBar } from "@/composer/tracks";
 import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSettings } from "@/hooks/use-settings";
-import { useRunAfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { usePaneContext } from "@/panels/pane-context";
-import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
-import { buttonMatches } from "@/plugins/buttons/model";
-import { pluginButtonStore } from "@/plugins/buttons/store";
-import { pluginRegistry } from "@/plugins/registry";
-import { useHostFeatureAvailability } from "@/runtime/host-features";
-import { useHostRuntimeStore } from "@/runtime/host-runtime";
+import {
+  PluginComposerPillItems,
+  PluginComposerPills,
+  useHasPluginComposerPillItems,
+  useHasPluginComposerPills,
+} from "@/plugins";
 import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
-import { liveHeartbeatsStoreOf } from "@/schedules/live-heartbeats";
-import { selectSubagentBucket } from "@/stores/session-agent-index";
+import { useHasAgentHeartbeats } from "@/schedules/live-heartbeats";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
   useArchiveProviderSubagent,
   useArchiveSubagent,
   useDetachSubagent,
+  useHasSubagentsForParent,
+  useRefreshProviderSubagents,
   useSubagentSheetTab,
   useSubagentsForParent,
 } from "@/subagents";
 import { ParentAgentPill } from "@/subagents/parent";
-import { parentPrefix } from "@/subagents/provider-index";
-import { refreshProviderSubagents, useProviderSubagentStore } from "@/subagents/provider-store";
 import { SubagentsTrack } from "@/subagents/track";
 import { isInOtherWorkspace } from "@/subagents/workspace-meta";
 import type { TodoEntry } from "@/types/stream";
@@ -50,92 +38,6 @@ import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
 import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
-
-const NO_SUBSCRIPTION = () => () => {};
-const ignoreRefreshError = () => undefined;
-
-function hasAnyPaseoSubagent(
-  state: ReturnType<typeof useSessionStore.getState>,
-  serverId: string,
-  parentAgentId: string,
-): boolean {
-  const parent = { serverId, agentId: parentAgentId };
-  for (const session of Object.values(state.sessions)) {
-    const bucket = selectSubagentBucket(session.agentIndex, parent);
-    if (!bucket) continue;
-    for (const agent of bucket.values()) {
-      if (!agent.archivedAt && !agent.background) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function hasAgentHeartbeat(
-  items: readonly ScheduleSummary[] | undefined,
-  agentId: string,
-): boolean {
-  if (!items) return false;
-  for (const schedule of items) {
-    if (
-      schedule.target.type === "agent" &&
-      schedule.target.agentId === agentId &&
-      schedule.status !== "completed"
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function useHasAgentHeartbeats(serverId: string, agentId: string): boolean {
-  const runtime = useHostRuntimeStore();
-  // COMPAT(liveHeartbeats): added in v0.23.0, remove fallback after 2027-06-26.
-  const useLegacyFallback = useHostFeatureAvailability(serverId, "liveHeartbeats") === false;
-  const store = useMemo(
-    () => (useLegacyFallback ? null : liveHeartbeatsStoreOf(serverId, runtime)),
-    [runtime, serverId, useLegacyFallback],
-  );
-  const getSnapshot = useCallback(
-    () =>
-      useLegacyFallback ? true : hasAgentHeartbeat(store?.getSnapshot()?.data?.items, agentId),
-    [agentId, store, useLegacyFallback],
-  );
-  return useSyncExternalStore(store?.subscribe ?? NO_SUBSCRIPTION, getSnapshot, getSnapshot);
-}
-
-function useHasPluginComposerPills(
-  serverId: string,
-  workspaceId: string,
-  agentId: string,
-): boolean {
-  const getItemSnapshot = useCallback(() => {
-    for (const plugin of pluginRegistry.getSnapshot()) {
-      if (plugin.serverId === serverId && plugin.composerPillItems.length > 0) {
-        return true;
-      }
-    }
-    return false;
-  }, [serverId]);
-  const hasItems = useSyncExternalStore(pluginRegistry.subscribe, getItemSnapshot, getItemSnapshot);
-
-  const getButtonSnapshot = useCallback(() => {
-    for (const entry of pluginButtonStore.getSnapshot()) {
-      if (buttonMatches(entry, serverId, workspaceId, agentId)) {
-        return true;
-      }
-    }
-    return false;
-  }, [agentId, serverId, workspaceId]);
-  const hasButtons = useSyncExternalStore(
-    pluginButtonStore.subscribe,
-    getButtonSnapshot,
-    getButtonSnapshot,
-  );
-
-  return hasItems || hasButtons;
-}
 
 /**
  * The pane's ambient context — workspace changes, subagents, and tasks — as a row of pills above
@@ -155,26 +57,28 @@ export const AgentTracks = memo(function AgentTracks({
   const { serverId, workspaceId } = workspace;
   const trackTargetKey = `${serverId}:${workspaceId}:${agentId}`;
 
-  const hasSessionTracks = useSessionStore((state) => {
+  // Single owner for provider subagent discovery across both empty and populated track states.
+  useRefreshProviderSubagents({ serverId, parentAgentId: agentId });
+
+  const hasAgentSessionTracks = useSessionStore((state) => {
     const session = state.sessions[serverId];
     if ((session?.agentTasks.get(agentId)?.length ?? 0) > 0) return true;
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-    if ((agent?.backgroundWork?.count ?? 0) > 0) return true;
-    return hasAnyPaseoSubagent(state, serverId, agentId);
+    return (agent?.backgroundWork?.count ?? 0) > 0;
   });
+  const hasSubagents = useHasSubagentsForParent({ serverId, parentAgentId: agentId });
   const hasDiffStat = useWorkspaceHasDiffStat(serverId, workspaceId);
-  const hasProviderSubagents = useProviderSubagentStore(
-    (state) => (state.descriptors.get(parentPrefix(serverId, agentId))?.size ?? 0) > 0,
-  );
   const hasHeartbeats = useHasAgentHeartbeats(serverId, agentId);
-  const hasPluginPills = useHasPluginComposerPills(serverId, workspaceId, agentId);
+  const hasPluginPillItems = useHasPluginComposerPillItems(serverId);
+  const hasPluginButtons = useHasPluginComposerPills(serverId, workspaceId, agentId);
   const hasAnyTrack =
     parentAgentId !== null ||
-    hasSessionTracks ||
+    hasAgentSessionTracks ||
+    hasSubagents ||
     hasDiffStat ||
-    hasProviderSubagents ||
     hasHeartbeats ||
-    hasPluginPills;
+    hasPluginPillItems ||
+    hasPluginButtons;
 
   // Keep tracks mounted for the current target once activated so transient error states
   // (e.g. a failed background-work stop dismissal) stay visible if the summary count drops to 0.
@@ -186,25 +90,6 @@ export const AgentTracks = memo(function AgentTracks({
       setLatchedTargetKey(trackTargetKey);
     }
   }, [hasAnyTrack, latchedTargetKey, trackTargetKey]);
-
-  // While the track bar is fast-pathed empty, still run post-switch provider subagent discovery so
-  // provider subagents that were not yet loaded into the store populate and activate the bar.
-  const providerSubagentRefreshClient = useSessionStore((state) => {
-    if (showTracks) return null;
-    const session = state.sessions[serverId];
-    return session?.serverInfo?.features?.providerSubagents === true
-      ? (session.client ?? null)
-      : null;
-  });
-  const runAfterSwitch = useRunAfterWorkspaceSwitch();
-  useEffect(() => {
-    if (showTracks || !providerSubagentRefreshClient) return;
-    return runAfterSwitch(() => {
-      void refreshProviderSubagents(providerSubagentRefreshClient, serverId, agentId).catch(
-        ignoreRefreshError,
-      );
-    });
-  }, [agentId, providerSubagentRefreshClient, runAfterSwitch, serverId, showTracks]);
 
   if (!showTracks) {
     return null;
@@ -235,7 +120,10 @@ const AgentTracksContent = memo(function AgentTracksContent({
   trackTargetKey: string;
 }): ReactElement {
   const { serverId, workspaceId } = workspace;
-  const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
+  const subagentRows = useSubagentsForParent(
+    { serverId, parentAgentId: agentId },
+    { refresh: false },
+  );
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
     state.sessions[serverId]?.agentTasks.get(agentId),
   );

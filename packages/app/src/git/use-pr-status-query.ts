@@ -25,23 +25,31 @@ export function getCachedCheckoutForge(queryClient: QueryClient, serverId: strin
   return normalizeForge(cached?.forge);
 }
 
-export function useCheckoutPrStatusQuery({
+export function checkoutPrStatusQueryInput({
   serverId,
   cwd,
   enabled = true,
 }: UseCheckoutPrStatusQueryOptions) {
-  const query = useHostQuery({
+  return {
     serverId,
     queryKey: checkoutPrStatusQueryKey(serverId, cwd),
-    read: async (hostClient) =>
-      normalizeCheckoutPrStatusPayload(await hostClient.checkoutPrStatus(cwd)),
+    read: async (hostClient: { checkoutPrStatus(directory: string): Promise<unknown> }) =>
+      normalizeCheckoutPrStatusPayload(
+        (await hostClient.checkoutPrStatus(cwd)) as Parameters<
+          typeof normalizeCheckoutPrStatusPayload
+        >[0],
+      ),
     enabled: Boolean(cwd) && enabled,
-    dataShape: "value",
-    staleTimeMs: "untilInvalidated",
+    dataShape: "value" as const,
+    staleTimeMs: "untilInvalidated" as const,
     // Refetch on mount only after explicit invalidation (e.g. reconnect) — see
     // useCheckoutStatusQuery for the rationale.
-    refetchOnMount: true,
-  });
+    refetchOnMount: true as const,
+  };
+}
+
+export function useCheckoutPrStatusQuery(options: UseCheckoutPrStatusQueryOptions) {
+  const query = useHostQuery(checkoutPrStatusQueryInput(options));
 
   return {
     status: query.data?.status ?? null,

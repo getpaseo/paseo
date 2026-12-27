@@ -92,10 +92,13 @@ const FOCUSED: Scenario = {
   visibleAgentIds: [AGENT_ID],
 };
 
-function Harness(scenario: Scenario) {
-  const layoutTabs = useWorkspaceLayoutTabs(WORKSPACE.key);
+function Harness({
+  workspace = WORKSPACE,
+  ...scenario
+}: Scenario & { workspace?: typeof WORKSPACE }) {
+  const layoutTabs = useWorkspaceLayoutTabs(workspace.key);
   const { workspaceLayout, uiTabs } = layoutTabs;
-  const agentVisibility = useWorkspaceAgentVisibility(WORKSPACE);
+  const agentVisibility = useWorkspaceAgentVisibility(workspace);
   return (
     <WorkspaceSync
       {...scenario}
@@ -384,34 +387,6 @@ describe("WorkspaceSync", () => {
     const modelA = createTestWorkspaceScreenModel(WORKSPACE);
     const modelB = createTestWorkspaceScreenModel(SECOND_WORKSPACE);
 
-    function DynamicHarness({
-      workspace,
-      scenario,
-    }: {
-      workspace: typeof WORKSPACE;
-      scenario: Scenario;
-    }) {
-      const layoutTabs = useWorkspaceLayoutTabs(workspace.key);
-      const { workspaceLayout, uiTabs } = layoutTabs;
-      const agentVisibility = useWorkspaceAgentVisibility(workspace);
-      return (
-        <WorkspaceSync
-          {...scenario}
-          layoutTabs={layoutTabs}
-          focusedPane={deriveWorkspacePaneState({
-            layout: workspaceLayout,
-            tabs: uiTabs,
-            paneId: workspaceLayout?.focusedPaneId ?? null,
-          })}
-          terminals={NO_TERMINALS}
-          agentVisibility={agentVisibility}
-          agentsHydrated={false}
-          branchName={null}
-          markdownPathOpener={markdownPathOpener}
-        />
-      );
-    }
-
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -423,7 +398,7 @@ describe("WorkspaceSync", () => {
             <ToastProvider>
               <WorkspaceProvider workspace={workspace}>
                 <WorkspaceScreenModelProvider model={model}>
-                  <DynamicHarness workspace={workspace} scenario={scenario} />
+                  <Harness workspace={workspace} {...scenario} />
                 </WorkspaceScreenModelProvider>
               </WorkspaceProvider>
             </ToastProvider>
