@@ -29,7 +29,7 @@ const TAILNET = { hostPort: "100.101.102.103:6767", useTls: false };
 const RELAY_ONLY: InviteEndpoints = {
   current: true,
   relayPairingUrl: OFFER_URL,
-  canEnableRelay: false,
+  showsRelayOff: false,
   directEndpoints: [],
   tailscaleEndpoint: null,
 };
@@ -38,7 +38,7 @@ const EVERYTHING: InviteEndpoints = {
   directEndpoints: [LAN],
   tailscaleEndpoint: TAILNET,
 };
-const RELAY_OFF: InviteEndpoints = { ...RELAY_ONLY, relayPairingUrl: null, canEnableRelay: true };
+const RELAY_OFF: InviteEndpoints = { ...RELAY_ONLY, relayPairingUrl: null, showsRelayOff: true };
 const NOTHING: InviteEndpoints = { ...RELAY_ONLY, relayPairingUrl: null };
 
 function linkOver(endpoints: { relay?: true; direct?: typeof LAN }): string | undefined {
@@ -636,7 +636,7 @@ describe("connections and expiry", () => {
 
   it("prefers a ready connection over relay that is still off", () => {
     const { model } = openForm({
-      endpoints: { ...EVERYTHING, relayPairingUrl: null, canEnableRelay: true },
+      endpoints: { ...EVERYTHING, relayPairingUrl: null, showsRelayOff: true },
     });
     expect(model.getState()).toMatchObject({
       connection: "direct",
@@ -648,7 +648,7 @@ describe("connections and expiry", () => {
   it("shows relayIsOff on the share step if the user switches to an off relay tab, and resolves once enabled", async () => {
     const harness = openForm({
       flow: CONNECT_SELF,
-      endpoints: { ...EVERYTHING, relayPairingUrl: null, canEnableRelay: true },
+      endpoints: { ...EVERYTHING, relayPairingUrl: null, showsRelayOff: true },
     });
     await harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
     expect(harness.model.getState()).toMatchObject({

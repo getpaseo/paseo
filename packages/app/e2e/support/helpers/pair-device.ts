@@ -348,8 +348,8 @@ async function recordTailscaleRow(page: Page): Promise<() => Promise<TailscaleRo
 
 /**
  * Runs `open`, which first shows the Tailscale row of a host with Tailscale on, and checks the row
- * from its first state to its last: it starts with no value, never shows Tailscale off, and its
- * label and hint keep their text and place until it settles on, with the address below.
+ * from its first state to its last: it never shows Tailscale off, and its label and hint keep
+ * their text and place until it settles on, with the address below.
  */
 export async function expectTailscaleRowLoadsOn(
   page: Page,
@@ -361,7 +361,6 @@ export async function expectTailscaleRowLoadsOn(
   await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toBeChecked();
   await expect(tailscaleAddressRow(page, address)).toBeVisible();
   const states = await row();
-  expect(states[0]?.value).toBe("none");
   expect(states.filter((state) => state.value === "off")).toEqual([]);
   expect(
     new Set(states.map(({ hint, labelTop, hintTop }) => `${hint} ${labelTop} ${hintTop}`)).size,

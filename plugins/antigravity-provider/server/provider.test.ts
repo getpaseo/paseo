@@ -940,7 +940,8 @@ describe("installation", () => {
     `);
     const installation = createAntigravityProvider().installation!;
     expect(installation.installUrl).toBe("https://antigravity.google/docs/getting-started?tab=cli");
-    expect(installation.update).toBeUndefined();
+    expect(typeof installation.checkForUpdates).toBe("function");
+    expect(typeof installation.update).toBe("function");
     await expect(
       installation.inspect!({ launch: { ...launch, resolved: true }, signal }),
     ).resolves.toEqual({

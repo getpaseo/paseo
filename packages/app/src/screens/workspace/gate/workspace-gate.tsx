@@ -18,6 +18,7 @@ import {
   renderWorkspaceRouteGate,
   resolveWorkspaceLoadingSwitchContent,
 } from "@/screens/workspace/workspace-route-state-views";
+import { watchdog } from "@/watchdog";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
@@ -105,8 +106,8 @@ function SwitchLaidOutProbe({
     [isRouteFocused],
   );
   useLayoutEffect(() => {
-    if (isRouteFocused) destination?.measure?.("committed");
     if (!destination || !isRouteFocused) return;
+    watchdog?.workspaceSwitch.committed(destination.id);
     if (hasLaidOutRef.current) {
       destination.laidOut();
       return;

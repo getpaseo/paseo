@@ -103,7 +103,12 @@ export function createGitMutationService(deps: {
 
   return {
     async checkoutExistingBranch(cwd, branch) {
-      const resolution = await workspaceGitService.validateBranchRef(cwd, branch);
+      // A previous switch may have created the local branch, or another checkout
+      // may have removed it while the branch picker was open.
+      const resolution = await workspaceGitService.validateBranchRef(cwd, branch, {
+        force: true,
+        reason: "switch-branch",
+      });
       if (resolution.kind === "not-found") {
         throw new Error(`Branch not found: ${branch}`);
       }

@@ -15,6 +15,30 @@ export interface AgyLaunchInspection {
   error?: unknown;
 }
 
+/** Arguments configured before `acp`, or all arguments when `acp` is absent. */
+export function agyPrefixArgs(args: readonly string[]): readonly string[] {
+  const acp = args.indexOf("acp");
+  return acp === -1 ? args : args.slice(0, acp);
+}
+
+/**
+ * True only when `launch` invokes the `agy` executable directly with no extra arguments before
+ * `acp`, so appending `update` targets the CLI's own updater instead of a wrapper or flag.
+ */
+export function isDirectAgyLaunch(launch: Pick<ProviderLaunch, "command" | "args">): boolean {
+  const command = launch.command.trim();
+  if (!command) return false;
+  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
+  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  return stem === "agy" && agyPrefixArgs(launch.args).length === 0;
+}
+
+/** Drop cached and in-flight version probes so post-update reads always re-probe the binary. */
+export function invalidateAgyVersionCache(): void {
+  agyVersionCache.clear();
+  agyVersionInFlight.clear();
+}
+
 export function parseSemverTriplet(version: string): readonly [number, number, number] | null {
   const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
   if (!match) return null;
@@ -127,8 +151,7 @@ export async function inspectAgyLaunch(
   const { signal, timeoutMs } = options;
   signal?.throwIfAborted();
   // The launch ends with the `acp` subcommand and its flags; the version comes from the CLI itself.
-  const acp = launch.args.indexOf("acp");
-  const prefix = acp === -1 ? launch.args : launch.args.slice(0, acp);
+  const prefix = agyPrefixArgs(launch.args);
   const cacheKey = await agyLaunchCacheKey(launch, prefix);
   signal?.throwIfAborted();
   if (cacheKey === null) {
@@ -152,7 +175,8 @@ export async function inspectAgyLaunch(
     const run = probeAgyVersion(launch, prefix, VERSION_PROBE_TIMEOUT_MS)
       .then((version) => {
         // An empty answer is a failed probe, not a property of the binary, so the next check asks again.
-        if (version !== undefined) {
+        // Skip caching when invalidateAgyVersionCache() cleared or replaced this in-flight probe.
+        if (version !== undefined && agyVersionInFlight.get(cacheKey) === run) {
           if (agyVersionCache.size >= VERSION_CACHE_LIMIT) agyVersionCache.clear();
           agyVersionCache.set(cacheKey, version);
         }

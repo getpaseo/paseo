@@ -292,6 +292,7 @@ export const ptBR: TranslationResources = {
     attachments: {
       addImage: "Adicionar imagem",
       pasteImage: "Colar imagem",
+      takePhoto: "Tirar foto",
       addFile: "Enviar arquivo",
       addIssueOrPr: "Adicionar issue ou PR",
       addIssueOrPr_mr: "Adicionar issue ou MR",
@@ -1992,8 +1993,10 @@ export const ptBR: TranslationResources = {
   imageAttachmentPicker: {
     permissionTitle: "Permissão obrigatória",
     permissionMessage: "Permita acesso à sua biblioteca de fotos para anexar imagens.",
-    errorTitle: "Erro",
+    cameraPermissionMessage: "Permita acesso à câmera para tirar uma foto.",
+    openSettings: "Abrir configurações",
     failedToSelect: "Falha ao selecionar imagem",
+    failedToCapture: "Falha ao tirar foto",
     dialogTitle: "Anexar imagens",
     dialogFilterName: "Imagens",
   },
@@ -2177,23 +2180,84 @@ export const ptBR: TranslationResources = {
     waysToConnect: "Formas de conexão",
     docs: "Docs",
     docsAccessibility: "Abrir documentação de conectividade",
+    refresh: "Atualizar",
+    refreshing: "Atualizando...",
+    updateDocs: "Como atualizar",
+    launchSource: "Definido por {{source}}",
     relay: {
       title: "Relay",
       hint: "Sem configuração, criptografia de ponta a ponta, escaneie um código QR",
+      connected: "Conectado",
+      connecting: "Conectando...",
+      reconnecting: "Reconectando...",
+      unreachable: "Não foi possível conectar",
+      off: "Desativado",
+      launch: "Definido por PASEO_RELAY_ENABLED ou --relay",
+      update: "Atualize este host para controlar o relay",
+      statusError: "Não foi possível verificar o relay",
+      turnOnError: "Não foi possível ativar o relay",
+      turnOffError: "Não foi possível desativar o relay",
+      turnOff: {
+        title: "Desativar o relay?",
+        confirm: "Desativar o relay",
+        confirming: "Desativando...",
+        thisDevice:
+          "Este dispositivo usa o relay e será desconectado imediatamente. Você precisará de acesso local ou direto para reativar o relay.",
+        allDevices:
+          "Todos os dispositivos listados ficarão desconectados até você reativar o relay.",
+        devices: "Estes dispositivos ficarão desconectados até você reativar o relay.",
+        deviceCount_one:
+          "{{count}} dispositivo conectado ficará desconectado até você reativar o relay.",
+        deviceCount_other:
+          "{{count}} dispositivos conectados ficarão desconectados até você reativar o relay.",
+      },
+      server: {
+        title: "Servidor de relay",
+        default: "Padrão",
+        defaultHint: "relay.paseo.sh (hospedado pelo Paseo)",
+        custom: "Personalizado",
+        customHint: "Seu próprio servidor de relay",
+        encryption: "O tráfego é criptografado de ponta a ponta. O relay não consegue lê-lo.",
+        encryptionDocs: "Como funciona a criptografia do relay",
+        endpoint: "Endereço",
+        endpointEmpty: "Digite o endereço de um relay",
+        endpointTls: "Usa wss://{{endpoint}} (TLS)",
+        endpointNoTls: "Usa ws://{{endpoint}} (sem TLS)",
+        publicDisclosure: "Endereço diferente para outros dispositivos",
+        publicEndpoint: "Endereço para outros dispositivos",
+        publicTls: "Os links de convite usarão wss://{{endpoint}} (TLS)",
+        publicNoTls: "Os links de convite usarão ws://{{endpoint}} (sem TLS)",
+        saving: "Salvando...",
+        saveError: "Não foi possível salvar o servidor de relay",
+        needsNewInvite: {
+          onlyThisDevice:
+            "Este dispositivo será desconectado e precisará de um novo link de convite para se reconectar.",
+          thisDevice:
+            "Este dispositivo e os listados abaixo serão desconectados e precisarão de um novo link de convite para se reconectar.",
+          devices:
+            "Estes dispositivos serão desconectados e precisarão de um novo link de convite para se reconectar.",
+        },
+        reconnects: {
+          onlyThisDevice:
+            "Este dispositivo será desconectado brevemente enquanto o host se reconecta.",
+          thisDevice:
+            "Este dispositivo e os listados abaixo serão desconectados brevemente enquanto o host se reconecta.",
+          devices:
+            "Estes dispositivos serão desconectados brevemente enquanto o host se reconecta.",
+        },
+        deviceCount_one: "{{count}} dispositivo está conectado pelo relay.",
+        deviceCount_other: "{{count}} dispositivos estão conectados pelo relay.",
+      },
     },
     tailscale: {
       hint: "Conexão direta pela sua tailnet, digite um endereço",
       unavailable: "O Tailscale não está em execução neste host",
       install: "Baixar o Tailscale",
-      refresh: "Atualizar",
-      refreshing: "Atualizando...",
       waiting: "Aguardando o Tailscale iniciar neste host",
       alwaysOn: "Sempre ativado. Este host já escuta no Tailscale.",
       socket: "Indisponível em um socket local",
       launch: "Definido por PASEO_LISTEN ou --listen",
-      launchSource: "Definido por {{source}}",
       update: "Atualize este host para usar o Tailscale",
-      updateDocs: "Como atualizar",
       address: "Em um celular com Tailscale, adicione um host com este endereço",
       statusError: "Não foi possível verificar o Tailscale",
       turnOnError: "Não foi possível ativar o Tailscale",

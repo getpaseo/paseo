@@ -289,6 +289,7 @@ export const en = {
     attachments: {
       addImage: "Add image",
       pasteImage: "Paste image",
+      takePhoto: "Take photo",
       addFile: "Upload file",
       addIssueOrPr: "Add issue or PR",
       addIssueOrPr_mr: "Add issue or MR",
@@ -1993,8 +1994,10 @@ export const en = {
   imageAttachmentPicker: {
     permissionTitle: "Permission required",
     permissionMessage: "Please allow access to your photo library to attach images.",
-    errorTitle: "Error",
+    cameraPermissionMessage: "Please allow camera access to take a photo.",
+    openSettings: "Open Settings",
     failedToSelect: "Failed to select image",
+    failedToCapture: "Failed to take photo",
     dialogTitle: "Attach images",
     dialogFilterName: "Images",
   },
@@ -2178,20 +2181,78 @@ export const en = {
     waysToConnect: "Ways to connect",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
-    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
+    refresh: "Refresh",
+    refreshing: "Refreshing...",
+    updateDocs: "How to update",
+    launchSource: "Set by {{source}}",
+    relay: {
+      title: "Relay",
+      hint: "No setup, end-to-end encrypted, scan a QR code",
+      connected: "Connected",
+      connecting: "Connecting...",
+      reconnecting: "Reconnecting...",
+      unreachable: "Can't connect",
+      off: "Off",
+      launch: "Set by PASEO_RELAY_ENABLED or --relay",
+      update: "Update this host to control Relay",
+      statusError: "Couldn't check Relay",
+      turnOnError: "Couldn't turn on Relay",
+      turnOffError: "Couldn't turn off Relay",
+      turnOff: {
+        title: "Turn off Relay?",
+        confirm: "Turn off Relay",
+        confirming: "Turning off...",
+        thisDevice:
+          "This device uses Relay and will disconnect right away. You'll need local or direct access to turn Relay back on.",
+        allDevices: "All listed devices will disconnect until you turn Relay back on.",
+        devices: "These devices will disconnect until you turn Relay back on.",
+        deviceCount_one: "{{count}} connected device will disconnect until you turn Relay back on.",
+        deviceCount_other:
+          "{{count}} connected devices will disconnect until you turn Relay back on.",
+      },
+      server: {
+        title: "Relay server",
+        default: "Default",
+        defaultHint: "relay.paseo.sh (hosted by Paseo)",
+        custom: "Custom",
+        customHint: "Your own relay server",
+        encryption: "Traffic is end-to-end encrypted. The relay can't read it.",
+        encryptionDocs: "How relay encryption works",
+        endpoint: "Endpoint",
+        endpointEmpty: "Enter a relay address",
+        endpointTls: "Uses wss://{{endpoint}} (TLS)",
+        endpointNoTls: "Uses ws://{{endpoint}} (no TLS)",
+        publicDisclosure: "Different address for other devices",
+        publicEndpoint: "Address for other devices",
+        publicTls: "Invite links will use wss://{{endpoint}} (TLS)",
+        publicNoTls: "Invite links will use ws://{{endpoint}} (no TLS)",
+        saving: "Saving...",
+        saveError: "Couldn't save relay server",
+        needsNewInvite: {
+          onlyThisDevice: "This device will disconnect and need a new invite link to reconnect.",
+          thisDevice:
+            "This device and the devices below will disconnect and need a new invite link to reconnect.",
+          devices: "These devices will disconnect and need a new invite link to reconnect.",
+        },
+        reconnects: {
+          onlyThisDevice: "This device will disconnect briefly while the host reconnects.",
+          thisDevice:
+            "This device and the devices below will disconnect briefly while the host reconnects.",
+          devices: "These devices will disconnect briefly while the host reconnects.",
+        },
+        deviceCount_one: "{{count}} device is connected through Relay.",
+        deviceCount_other: "{{count}} devices are connected through Relay.",
+      },
+    },
     tailscale: {
       hint: "Direct over your tailnet, enter an address",
       unavailable: "Tailscale is not running on this host",
       install: "Get Tailscale",
-      refresh: "Refresh",
-      refreshing: "Refreshing...",
       waiting: "Waiting for Tailscale to start on this host",
       alwaysOn: "Always on. This host already listens on Tailscale.",
       socket: "Unavailable on a local socket",
       launch: "Set by PASEO_LISTEN or --listen",
-      launchSource: "Set by {{source}}",
       update: "Update this host to use Tailscale",
-      updateDocs: "How to update",
       address: "On a phone with Tailscale, add a host at this address",
       statusError: "Could not check Tailscale",
       turnOnError: "Could not turn on Tailscale",
@@ -4553,6 +4614,10 @@ export type TranslationResources = TranslationResourcesBase & {
       };
     };
   devices: TranslationResourcesBase["devices"] & {
+    relay: {
+      turnOff: Partial<Record<DeviceCountPluralKey, string>>;
+      server: Partial<Record<DeviceCountPluralKey, string>>;
+    };
     access: TranslationResourcesBase["devices"]["access"] &
       Partial<Record<DeviceCountPluralKey, string>>;
   };
