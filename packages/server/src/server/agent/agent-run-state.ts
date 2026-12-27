@@ -540,7 +540,16 @@ export class ForegroundPromptStart {
   }
 
   /** The prompt's dispatch is over; no further run will be created for it. */
-  end(): void {
+  end(unboundError?: Error): void {
+    if (
+      !this.done &&
+      unboundError &&
+      (!this.run || (this.run.start.status === "failed" && this.run.start.stale))
+    ) {
+      this.done = true;
+      this.rejectStarted(unboundError);
+      return;
+    }
     this.settle(this.run, { ended: true });
   }
 
