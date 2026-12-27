@@ -69,10 +69,10 @@ afterEach(async () => {
 function createRuntime(
   child: OmpChild,
   launches: OmpRuntimeLaunch[] = [],
-  options?: { requestTimeoutMs?: number },
+  options?: { requestTimeoutMs?: number; logger?: pino.Logger },
 ): OmpCliRuntime {
   return new OmpCliRuntime({
-    logger: pino({ level: "silent" }),
+    logger: options?.logger ?? pino({ level: "silent" }),
     command: ["omp"],
     commandsRpcName: "get_available_commands",
     requestTimeoutMs: options?.requestTimeoutMs,
@@ -852,5 +852,87 @@ describe("OMP CLI runtime", () => {
     exitOnCommand(child, "abort");
 
     await expect(session.abort()).resolves.toBeUndefined();
+  });
+
+  test("logs the OMP log file pattern with the resolved log dir when the process exits unexpectedly", async () => {
+    const lines: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write: (line: string) => {
+          lines.push(line);
+        },
+      },
+    );
+    const child = createOmpChild();
+    const session = await createRuntime(child, [], { logger }).startSession({
+      cwd: "/workspace/project",
+      env: {
+        HOME: "/fixture/omp-home",
+        PI_CONFIG_DIR: ".omp",
+        OMP_PROFILE: "default",
+        PI_PROFILE: "default",
+      },
+    });
+    const events: string[] = [];
+    session.onEvent((event) => events.push(event.type));
+
+    child.emit("exit", 1, null);
+
+    expect(events).toContain("process_exit");
+    const messages = lines.map((line) => (JSON.parse(line) as { msg?: string }).msg ?? "");
+    expect(messages).toContain(
+      `OMP RPC process exited; OMP file logs: ${path.join(
+        "/fixture/omp-home",
+        ".omp",
+        "logs",
+        "omp.<YYYY-MM-DD>.<pid>.log",
+      )}`,
+    );
+  });
+
+  test("does not log the OMP log hint when the session is closed cleanly", async () => {
+    const lines: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write: (line: string) => {
+          lines.push(line);
+        },
+      },
+    );
+    const child = createOmpChild();
+    const session = await createRuntime(child, [], { logger }).startSession({
+      cwd: "/workspace/project",
+    });
+
+    await session.close();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(lines).toEqual([]);
+  });
+
+  test("still reports process exit when the OMP log directory cannot be resolved", async () => {
+    const lines: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write: (line: string) => {
+          lines.push(line);
+        },
+      },
+    );
+    const child = createOmpChild();
+    const session = await createRuntime(child, [], { logger }).startSession({
+      cwd: "/workspace/project",
+      env: { OMP_PROFILE: "not a valid profile" },
+    });
+    const events: string[] = [];
+    session.onEvent((event) => events.push(event.type));
+
+    child.emit("exit", 1, null);
+
+    expect(events).toContain("process_exit");
+    expect(lines).toEqual([]);
   });
 });
