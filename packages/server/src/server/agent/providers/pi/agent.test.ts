@@ -397,13 +397,15 @@ class SessionEvents {
     });
   }
 
+  timelineEvents() {
+    return this.events.filter(
+      (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+        event.type === "timeline",
+    );
+  }
+
   timelineItems() {
-    return this.events
-      .filter(
-        (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
-          event.type === "timeline",
-      )
-      .map((event) => event.item);
+    return this.timelineEvents().map((event) => event.item);
   }
 
   timelineAndCompletionEvents() {
@@ -3451,6 +3453,260 @@ describe("PiRpcAgentSession steering", () => {
         messageId: "entry-2",
         clientMessageId: "client-steer-2",
       },
+    ]);
+  });
+
+  test("defers a steered user message until the streaming assistant reply ends", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "first chunk " },
+    });
+
+    await session.steerActiveTurn("follow-up", {
+      expectedTurnId: turnId,
+      clientMessageId: "client-steer-1",
+    });
+    fakeSession.finishSubmittedUserMessage({
+      id: "entry-steer-1",
+      parentId: null,
+      text: "follow-up",
+    });
+
+    // The steered prompt waits for the in-flight assistant reply to finish.
+    expect(events.timelineItems()).toEqual([
+      { type: "assistant_message", text: "first chunk ", messageId: "response-1" },
+    ]);
+
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "trailing chunk" },
+    });
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+
+    expect(events.timelineItems()).toEqual([
+      { type: "assistant_message", text: "first chunk ", messageId: "response-1" },
+      { type: "assistant_message", text: "trailing chunk", messageId: "response-1" },
+      {
+        type: "user_message",
+        text: "follow-up",
+        messageId: "entry-steer-1",
+        clientMessageId: "client-steer-1",
+      },
+    ]);
+    expect(events.timelineEvents().map((event) => event.turnId)).toEqual([turnId, turnId, turnId]);
+  });
+
+  test("flushes multiple deferred steers in admission order across message_end", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", content: [] },
+    });
+    await session.steerActiveTurn("steer one", {
+      expectedTurnId: turnId,
+      clientMessageId: "client-steer-1",
+    });
+    await session.steerActiveTurn("steer two", {
+      expectedTurnId: turnId,
+      clientMessageId: "client-steer-2",
+    });
+    fakeSession.finishSubmittedUserMessage({ id: "entry-1", parentId: null, text: "steer one" });
+    fakeSession.finishSubmittedUserMessage({ id: "entry-2", parentId: null, text: "steer two" });
+
+    // Even before any text chunk arrives (and without a responseId), the message is open.
+    expect(events.timelineItems()).toEqual([]);
+
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "reply" },
+    });
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+
+    const items = events.timelineItems();
+    expect(items.map((item) => item.type)).toEqual([
+      "assistant_message",
+      "user_message",
+      "user_message",
+    ]);
+    expect(items.slice(1)).toEqual([
+      {
+        type: "user_message",
+        text: "steer one",
+        messageId: "entry-1",
+        clientMessageId: "client-steer-1",
+      },
+      {
+        type: "user_message",
+        text: "steer two",
+        messageId: "entry-2",
+        clientMessageId: "client-steer-2",
+      },
+    ]);
+  });
+
+  test("flushes deferred steered user messages when the turn finishes without message_end", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "buffered reply" },
+    });
+
+    await session.steerActiveTurn("follow-up", {
+      expectedTurnId: turnId,
+      clientMessageId: "client-steer-1",
+    });
+    fakeSession.finishSubmittedUserMessage({
+      id: "entry-steer-1",
+      parentId: null,
+      text: "follow-up",
+    });
+
+    expect(events.timelineItems()).toEqual([]);
+
+    fakeSession.finishTurn({
+      role: "assistant",
+      responseId: "response-1",
+      stopReason: "stop",
+      content: [],
+    });
+    await flushTurnScheduling();
+
+    expect(events.timelineAndCompletionEvents()).toEqual([
+      {
+        type: "timeline",
+        item: { type: "assistant_message", text: "buffered reply", messageId: "response-1" },
+      },
+      {
+        type: "timeline",
+        item: {
+          type: "user_message",
+          text: "follow-up",
+          messageId: "entry-steer-1",
+          clientMessageId: "client-steer-1",
+        },
+      },
+      { type: "turn_completed" },
+    ]);
+  });
+
+  test("flushes deferred steered user messages when a turn is canceled without message_end", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "partial" },
+    });
+    await session.steerActiveTurn("follow-up", {
+      expectedTurnId: turnId,
+      clientMessageId: "client-steer-1",
+    });
+    fakeSession.finishSubmittedUserMessage({
+      id: "entry-steer-1",
+      parentId: null,
+      text: "follow-up",
+    });
+
+    await session.interrupt();
+
+    expect(events.timelineItems()).toEqual([
+      { type: "assistant_message", text: "partial", messageId: "response-1" },
+      {
+        type: "user_message",
+        text: "follow-up",
+        messageId: "entry-steer-1",
+        clientMessageId: "client-steer-1",
+      },
+    ]);
+    await expect(events.nextTurnCancellation()).resolves.toEqual({
+      type: "turn_canceled",
+      provider: "pi",
+      reason: "interrupted",
+      turnId,
+    });
+  });
+
+  test("flushes deferred steered user messages when a second assistant message starts without message_end", async () => {
+    const { pi, session, events } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("work");
+
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-1", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "first" },
+    });
+    await session.steerActiveTurn("follow-up", {
+      expectedTurnId: turnId,
+      clientMessageId: "client-steer-1",
+    });
+    fakeSession.finishSubmittedUserMessage({
+      id: "entry-steer-1",
+      parentId: null,
+      text: "follow-up",
+    });
+    fakeSession.emit({
+      type: "message_start",
+      message: { role: "assistant", responseId: "response-2", content: [] },
+    });
+    fakeSession.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "second" },
+    });
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "assistant", responseId: "response-2", content: [] },
+    });
+
+    expect(events.timelineItems()).toEqual([
+      { type: "assistant_message", text: "first", messageId: "response-1" },
+      {
+        type: "user_message",
+        text: "follow-up",
+        messageId: "entry-steer-1",
+        clientMessageId: "client-steer-1",
+      },
+      { type: "assistant_message", text: "second", messageId: "response-2" },
     ]);
   });
 

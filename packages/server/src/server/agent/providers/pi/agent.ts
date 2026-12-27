@@ -1247,6 +1247,7 @@ export class PiRpcAgentSession implements AgentSession {
   private activeTurnId: string | null = null;
   private activeClientMessageId: string | null = null;
   private activeAssistantMessageId: string | null = null;
+  private activeAssistantMessageOpen = false;
   private readonly activeAssistantContent = new MessageContentStream();
   private activeTurnStarted = false;
   private activeTurnStartedEmitted = false;
@@ -1263,6 +1264,8 @@ export class PiRpcAgentSession implements AgentSession {
   private promptPreflight: { turnId: string; sawCustomMessage: boolean } | null = null;
   private readonly pendingPromptResults = new Map<string, boolean>();
   private readonly pendingSteerSubmissions: PiPendingSteerSubmission[] = [];
+  private readonly deferredUserMessages: Array<Extract<AgentStreamEvent, { type: "timeline" }>> =
+    [];
   currentLeafOverrideId: string | null | undefined;
   private readonly treeUserEntriesById = new Map<string, PiCapturedEntry>();
   private readonly pendingExtensionResults = new Map<string, PendingExtensionResult>();
@@ -1388,6 +1391,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.usagePoller.startTurn();
     this.activeClientMessageId = options?.clientMessageId ?? null;
     this.activeAssistantMessageId = null;
+    this.activeAssistantMessageOpen = false;
     this.activeAssistantContent.reset();
     this.activeTurnStarted = false;
     this.activeTurnStartedEmitted = false;
@@ -1395,6 +1399,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSettledMessages = null;
     this.activePromptRequestId = null;
     this.pendingSteerSubmissions.length = 0;
+    this.deferredUserMessages.length = 0;
     this.clearNoTurnBuffers();
     // tryHandleOutOfBand decides synchronously, so learn the extension commands before a
     // slash command can arrive mid-turn.
@@ -1453,7 +1458,7 @@ export class PiRpcAgentSession implements AgentSession {
         if (this.closed || this.activeTurnId !== turnId) {
           return;
         }
-        this.flushActiveAssistantContent(turnId);
+        this.finishActiveAssistantMessage(turnId);
         this.usagePoller.stopTurn();
         this.activeTurnId = null;
         this.activeClientMessageId = null;
@@ -1461,7 +1466,6 @@ export class PiRpcAgentSession implements AgentSession {
         this.activeTurnStartedEmitted = false;
         this.autonomousTurnId = null;
         this.pendingSettledMessages = null;
-        this.activeAssistantMessageId = null;
         this.pendingSteerSubmissions.length = 0;
         this.clearNoTurnBuffers();
         if (isPiRequestAbortError(error)) {
@@ -1679,7 +1683,7 @@ export class PiRpcAgentSession implements AgentSession {
         this.interruptingTurn = null;
       }
       if (terminalError) {
-        this.flushActiveAssistantContent(turnId);
+        this.finishActiveAssistantMessage(turnId);
         this.usagePoller.stopTurn();
         this.activeTurnId = null;
         this.activeClientMessageId = null;
@@ -1687,7 +1691,6 @@ export class PiRpcAgentSession implements AgentSession {
         this.activeTurnStartedEmitted = false;
         this.autonomousTurnId = null;
         this.pendingSettledMessages = null;
-        this.activeAssistantMessageId = null;
         this.pendingSteerSubmissions.length = 0;
         this.clearNoTurnBuffers();
         this.emit({
@@ -1705,7 +1708,7 @@ export class PiRpcAgentSession implements AgentSession {
       (this.activeTurnId || this.activeTurnStarted) &&
       this.currentTurnIdForEvent() === turnId
     ) {
-      this.flushActiveAssistantContent(turnId);
+      this.finishActiveAssistantMessage(turnId);
       this.usagePoller.stopTurn();
       this.activeTurnId = null;
       this.activeClientMessageId = null;
@@ -1713,7 +1716,6 @@ export class PiRpcAgentSession implements AgentSession {
       this.activeTurnStartedEmitted = false;
       this.autonomousTurnId = null;
       this.pendingSettledMessages = null;
-      this.activeAssistantMessageId = null;
       this.pendingSteerSubmissions.length = 0;
       this.clearNoTurnBuffers();
       this.emit({
@@ -1775,6 +1777,7 @@ export class PiRpcAgentSession implements AgentSession {
       this.pendingExtensionHydrations.size ||
       this.pendingOutput ||
       this.pendingSteerSubmissions.length ||
+      this.deferredUserMessages.length ||
       this.pendingNoTurnOutputs.length ||
       this.interruptingTurn
     )
@@ -2228,7 +2231,7 @@ export class PiRpcAgentSession implements AgentSession {
     const clientMessageId = pendingSteer
       ? pendingSteer.clientMessageId
       : this.activeClientMessageId;
-    this.emit({
+    const event: Extract<AgentStreamEvent, { type: "timeline" }> = {
       type: "timeline",
       provider: this.provider,
       turnId: this.currentTurnIdForEvent(),
@@ -2238,7 +2241,14 @@ export class PiRpcAgentSession implements AgentSession {
         messageId: entry.id,
         ...(clientMessageId ? { clientMessageId } : {}),
       },
-    });
+    };
+    // Defer a steered prompt while an assistant message is streaming so its trailing chunks
+    // stay attached to the turn they started in rather than the follow-up's visual turn.
+    if (this.isAssistantMessageStreaming()) {
+      this.deferredUserMessages.push(event);
+      return true;
+    }
+    this.emit(event);
     return true;
   }
 
@@ -2386,15 +2396,16 @@ export class PiRpcAgentSession implements AgentSession {
     this.rejectAllExtensionResults(new Error(error));
     this.interruptingTurn = null;
     if (!this.activeTurnId && !this.activeTurnStarted) {
+      this.activeAssistantMessageOpen = false;
       this.activeAssistantContent.reset();
+      this.deferredUserMessages.length = 0;
       return;
     }
     const turnId = this.currentTurnIdForEvent();
-    this.flushActiveAssistantContent(turnId);
+    this.finishActiveAssistantMessage(turnId);
     this.usagePoller.stopTurn();
     this.activeTurnId = null;
     this.activeClientMessageId = null;
-    this.activeAssistantMessageId = null;
     this.activeTurnStarted = false;
     this.activeTurnStartedEmitted = false;
     this.autonomousTurnId = null;
@@ -2658,6 +2669,27 @@ export class PiRpcAgentSession implements AgentSession {
     );
   }
 
+  private isAssistantMessageStreaming(): boolean {
+    return this.activeAssistantMessageOpen || this.activeAssistantMessageId !== null;
+  }
+
+  private flushDeferredUserMessages(): void {
+    if (this.deferredUserMessages.length === 0) {
+      return;
+    }
+    const pending = this.deferredUserMessages.splice(0);
+    for (const event of pending) {
+      this.emit(event);
+    }
+  }
+
+  private finishActiveAssistantMessage(turnId: string | undefined, responseId?: string): void {
+    this.flushActiveAssistantContent(turnId, responseId);
+    this.activeAssistantMessageOpen = false;
+    this.activeAssistantMessageId = null;
+    this.flushDeferredUserMessages();
+  }
+
   private flushActiveAssistantContent(turnId: string | undefined, responseId?: string): void {
     this.emitMessageContentChunks(this.activeAssistantContent.finish(), turnId, responseId);
   }
@@ -2700,7 +2732,8 @@ export class PiRpcAgentSession implements AgentSession {
     turnId: string | undefined,
   ): void {
     if (event.message.role === "assistant") {
-      this.flushActiveAssistantContent(turnId);
+      this.finishActiveAssistantMessage(turnId);
+      this.activeAssistantMessageOpen = true;
       this.activeAssistantMessageId = event.message.responseId || null;
       this.activeAssistantContent.reset();
       this.firstToken.replyStarted(Date.now());
@@ -2712,8 +2745,7 @@ export class PiRpcAgentSession implements AgentSession {
     turnId: string | undefined,
   ): void {
     if (event.message.role === "assistant") {
-      this.flushActiveAssistantContent(turnId, event.message.responseId);
-      this.activeAssistantMessageId = null;
+      this.finishActiveAssistantMessage(turnId, event.message.responseId);
       const step = piReplyStep(event.message, this.firstToken.replyEnded());
       if (step) {
         this.turnMeter.step(step, Date.now());
@@ -2826,8 +2858,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private completeTurn(turnId: string | undefined, messages: PiAgentMessage[]): void {
-    this.flushActiveAssistantContent(turnId);
-    this.activeAssistantMessageId = null;
+    this.finishActiveAssistantMessage(turnId);
     const errorMessage = latestPiErrorMessage(messages);
     if (
       this.interruptingTurn &&
