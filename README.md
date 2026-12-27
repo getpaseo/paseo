@@ -56,7 +56,7 @@ Paseo is an open source environment for working with coding agents. Start them, 
 
 ## Sponsors
 
-<!-- Sponsors: one cell per sponsor in the order of packages/website/src/data/sponsors.ts, two to a row. A "become a sponsor" cell fills a row left with one sponsor. -->
+<!-- Sponsors: follow the instructions in packages/website/src/data/sponsors.ts. -->
 <table>
   <tr valign="top">
     <td align="center" width="50%"><a href="https://hoplite.sh/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/hoplite-on-dark.svg"><img src="packages/website/public/sponsors/hoplite-on-light.svg" alt="Hoplite" height="56"></picture></a><br><sub>Hoplite runs swarms of coding agents in the cloud.</sub></td>
