@@ -236,6 +236,18 @@ export interface WorkspaceRowBadgeProps {
 /** One item on a sidebar workspace row's meta line. Render it from a workspace row badge item's `Component`. */
 export declare const WorkspaceRowBadge: ComponentType<WorkspaceRowBadgeProps>;
 
+export interface WorkspaceRowMenuItemProps {
+  /** A Lucide icon name, inline SVG, or a component. */
+  icon: PluginIcon;
+  /** Defaults to the item's `title`. */
+  label?: string;
+  disabled?: boolean;
+  /** Runs after the menu closes. Paseo shows what it throws or rejects with in a toast. */
+  onSelect(): void | Promise<void>;
+}
+/** One item in a sidebar workspace row's menu. Render it from a workspace row menu item's `Component`. */
+export declare const WorkspaceRowMenuItem: ComponentType<WorkspaceRowMenuItemProps>;
+
 export interface ComposerPillProps {
   /** A Lucide icon name, inline SVG, or a component. */
   icon: PluginIcon;

@@ -857,6 +857,21 @@ items after its own.
 - Previews (Settings > Host appearance) pass no `workspace` to `WorkspaceMetaRow`, so plugin items
   stay off them.
 
+## Contribute workspace row menu items
+
+The [public reference](../public-docs/reference/plugins.md#workspace-row-menu-items) owns the author API.
+The host lives in `packages/app/src/plugins/workspace-row-menu-items/`; `SidebarWorkspaceMenuItems` draws a
+host's items last, so the kebab, the context menu, and the compact sheet share them.
+
+- The host reads the plugin registry inside the menu, not in the row. A closed menu mounts nothing, so
+  an item costs the sidebar nothing until someone opens a menu.
+- Items come after Archive because a plugin can render `null` until its data loads. In a menu that
+  opens downward, a late item above Archive would move Archive under the pointer.
+- There is no separator. The host cannot tell whether any item will draw, and a separator above
+  nothing reads as a broken menu.
+- A row unmounts when the menu closes, before an async `onSelect` settles. Failures go to the app's
+  toast.
+
 ## Contribute file panels
 
 Client `addFilePanel` registrations become the body of a file tab. The tab stats the file, picks a

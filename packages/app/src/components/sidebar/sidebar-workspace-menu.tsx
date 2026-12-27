@@ -35,6 +35,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Shortcut } from "@/components/ui/shortcut";
+import { PluginWorkspaceRowMenuItems } from "@/plugins/workspace-row-menu-items";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { bySizing } from "@/components/ui/control-geometry";
@@ -301,6 +302,9 @@ function SidebarWorkspaceMenuItems({
         >
           {archiveLabel ?? t("sidebar.workspace.actions.archive")}
         </WorkspaceMenuItem>
+      ) : null}
+      {serverId && workspaceId ? (
+        <PluginWorkspaceRowMenuItems serverId={serverId} workspaceId={workspaceId} />
       ) : null}
     </>
   );

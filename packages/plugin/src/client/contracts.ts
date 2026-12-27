@@ -188,6 +188,22 @@ export interface PluginWorkspaceRowBadgeItemContribution<Text extends PluginText
   Component: ComponentType<PluginWorkspaceRowBadgeItemProps>;
 }
 
+export interface PluginWorkspaceRowMenuItemProps extends PluginHostProps {
+  /** The row the menu belongs to, which need not be the workspace on screen. */
+  workspaceId: string;
+}
+
+/**
+ * An item in the menu of every sidebar workspace row on the plugin's host, mounted while the menu
+ * is open. Render `WorkspaceRowMenuItem`, or nothing when the item does not apply to this workspace.
+ */
+export interface PluginWorkspaceRowMenuItemContribution<Text extends PluginText = string> {
+  id: string;
+  /** The item's label, unless `WorkspaceRowMenuItem` passes its own. */
+  title: Text;
+  Component: ComponentType<PluginWorkspaceRowMenuItemProps>;
+}
+
 /**
  * A Lucide icon name, inline SVG markup, or a component. Components receive the surface's size
  * and color; buttons widen the props with their host and target context.
@@ -360,6 +376,9 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addAgentPanel(contribution: PluginAgentPanelContribution<PluginText>): PluginCleanup;
   addWorkspaceRowBadgeItem(
     contribution: PluginWorkspaceRowBadgeItemContribution<PluginText>,
+  ): PluginCleanup;
+  addWorkspaceRowMenuItem(
+    contribution: PluginWorkspaceRowMenuItemContribution<PluginText>,
   ): PluginCleanup;
   /**
    * Registers a workspace-scoped panel.
