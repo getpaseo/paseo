@@ -104,7 +104,7 @@ export function AppDemo({ player, label, replayLabel, caption, layout }: AppDemo
                 </motion.p>
               ) : null}
               <motion.div aria-hidden="true" variants={RISING} className={layout.phone}>
-                <PhoneFrame sidebar time="18:56">
+                <PhoneFrame time="18:56">
                   <MobilePlugin />
                 </PhoneFrame>
               </motion.div>

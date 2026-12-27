@@ -12,12 +12,10 @@ type TimelinePage = Extract<
 
 /** One agent's stored rows, and the pages the daemon would answer reads of them with. */
 export interface TestTimelineProjection {
-  append: (row: {
-    seq: number;
-    timestamp: string;
-    turnId: string;
-    item: AgentTimelineItem;
-  }) => void;
+  /** Answers with the start of the stored row it changed, which the daemon names to its clients. */
+  append: (row: { seq: number; timestamp: string; turnId: string; item: AgentTimelineItem }) => {
+    seqStart: number;
+  };
   retire: (retirement: { seq: number; retireFromSeq: number }) => void;
   selectPage: (request: {
     direction: TimelinePage["direction"];

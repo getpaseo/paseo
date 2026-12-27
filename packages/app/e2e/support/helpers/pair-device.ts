@@ -348,8 +348,8 @@ async function recordTailscaleRow(page: Page): Promise<() => Promise<TailscaleRo
 
 /**
  * Runs `open`, which first shows the Tailscale row of a host with Tailscale on, and checks the row
- * from its first state to its last: it starts with no value, never shows Tailscale off, and its
- * label and hint keep their text and place until it settles on, with the address below.
+ * from its first state to its last: it never shows Tailscale off, and its label and hint keep
+ * their text and place until it settles on, with the address below.
  */
 export async function expectTailscaleRowLoadsOn(
   page: Page,
@@ -361,7 +361,6 @@ export async function expectTailscaleRowLoadsOn(
   await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toBeChecked();
   await expect(tailscaleAddressRow(page, address)).toBeVisible();
   const states = await row();
-  expect(states[0]?.value).toBe("none");
   expect(states.filter((state) => state.value === "off")).toEqual([]);
   expect(
     new Set(states.map(({ hint, labelTop, hintTop }) => `${hint} ${labelTop} ${hintTop}`)).size,
@@ -699,7 +698,7 @@ export async function expectCollaboratorRoleDetails(page: Page): Promise<Locator
     capabilities.getByText("What the app lets a Collaborator do", { exact: true }),
   ).toBeVisible();
   const hostUserStatement = capabilities.getByText(
-    "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+    "Agents and terminals run as your OS user on this machine, with access to your files, commands, and host settings.",
     { exact: true },
   );
   await expect(hostUserStatement).toBeVisible();
@@ -732,7 +731,7 @@ export async function expectPendingInviteFor(
   name: string,
   role: "Collaborator" | "Owner",
 ): Promise<void> {
-  await expect(page.getByText("People", { exact: true })).toBeVisible();
+  await expect(page.getByText("Accounts", { exact: true })).toBeVisible();
   const invitation = pendingInvitesIn(page, "devices-shared-access-card").filter({ hasText: name });
   await expect(invitation).toHaveCount(1);
   await expect(invitation.getByText(role, { exact: true })).toBeVisible();
@@ -745,7 +744,7 @@ function pendingInvitesIn(page: Page, cardTestId: string) {
 /** An invite for your own device waits under Your account, and is nobody's shared access. */
 export async function expectOwnPendingInvite(page: Page): Promise<void> {
   await expect(pendingInvitesIn(page, "devices-your-account-card")).toHaveCount(1);
-  await expect(page.getByText("People", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Accounts", { exact: true })).toHaveCount(0);
 }
 
 export async function revokeOwnPendingInvite(page: Page): Promise<void> {

@@ -24,7 +24,7 @@ const RAW_TEXT_INPUT_SOURCE_RE = /(?:^|\/)components\/ui\/text-input(?:\/|$)/;
 export const NO_RAW_TEXT_INPUT_MESSAGE =
   "A raw EditingTextInput has no form chrome, focus ring, or inner outline suppression. Use " +
   "FormTextInput (@/components/ui/form-field) for forms and textareas, or SearchField " +
-  "(@/components/ui/search-field) for search inputs. See docs/forms.md and docs/design.md §2.";
+  "(@/components/ui/search-field) for search inputs. See docs/design.md §2.";
 
 const SETTINGS_STYLES_SOURCE_RE = /(?:^|\/)styles\/settings(?:\.ts)?$/;
 const RAW_SETTINGS_ROW_PROPS = new Set(["row", "rowContent", "rowTitle", "rowHint"]);

@@ -19,7 +19,7 @@ import type { FakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import type { LocalFilePayload } from "@/utils/save-local-file";
 
 export interface FakeOutputMute extends OutputMute {
-  calls: Array<"mute" | "restore">;
+  calls: Array<"acquire" | "release">;
 }
 
 export function createFakeOutputMute(): FakeOutputMute {
@@ -27,11 +27,16 @@ export function createFakeOutputMute(): FakeOutputMute {
   return {
     isSupported: true,
     calls,
-    async mute() {
-      calls.push("mute");
-    },
-    async restore() {
-      calls.push("restore");
+    acquire() {
+      calls.push("acquire");
+      let released = false;
+      return {
+        async release() {
+          if (released) return;
+          released = true;
+          calls.push("release");
+        },
+      };
     },
   };
 }

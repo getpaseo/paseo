@@ -2,15 +2,16 @@ import { fireEvent, waitFor } from "@testing-library/react";
 import X from "lucide-react-native/icons/x";
 import React, { act, forwardRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text, View } from "react-native";
+import { Text, View, type ViewStyle } from "react-native";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
-import { FloatingButton } from "./floating-action-button";
+import { FloatingActionButton, FloatingButton, FloatingCapsule } from "./floating-action-button";
 import {
   FLOATING_CHROME_BORDER_WIDTH,
   FLOATING_CONTROL_SIZE,
   FLOATING_GAP,
+  FLOATING_RAIL,
 } from "./floating-control";
 import { getPillMaterial, PillGroup, PillSurface } from "./pill-surface";
 import {
@@ -19,6 +20,49 @@ import {
   type GlassSurfaceAdapter,
   type GlassViewAdapterProps,
 } from "./pill-surface.glass";
+
+type WithUnistylesFactory = (component: unknown, mapping?: unknown) => unknown;
+
+const glassTestHooks = vi.hoisted(() => ({
+  withUnistylesWrapper: null as ((original: WithUnistylesFactory) => WithUnistylesFactory) | null,
+  pillSurfaceOverride: null as {
+    PillSurface?: unknown;
+    PillGroup?: unknown;
+  } | null,
+}));
+
+vi.mock("react-native-unistyles", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-native-unistyles")>();
+  return {
+    ...actual,
+    withUnistyles: ((component: unknown, mapping?: unknown) => {
+      const factory = glassTestHooks.withUnistylesWrapper
+        ? glassTestHooks.withUnistylesWrapper(actual.withUnistyles as WithUnistylesFactory)
+        : (actual.withUnistyles as WithUnistylesFactory);
+      return factory(component, mapping);
+    }) as typeof actual.withUnistyles,
+  };
+});
+
+vi.mock("./pill-surface", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pill-surface")>();
+  const { createElement, forwardRef: reactForwardRef } = await import("react");
+  return {
+    ...actual,
+    PillSurface: reactForwardRef<View, Record<string, unknown>>(
+      function MockedPillSurface(props, ref) {
+        const Impl = (glassTestHooks.pillSurfaceOverride?.PillSurface ??
+          actual.PillSurface) as React.ComponentType<Record<string, unknown>>;
+        return createElement(Impl, { ...props, ref });
+      },
+    ),
+    PillGroup: reactForwardRef<View, Record<string, unknown>>(function MockedPillGroup(props, ref) {
+      const Impl = (glassTestHooks.pillSurfaceOverride?.PillGroup ??
+        actual.PillGroup) as React.ComponentType<Record<string, unknown>>;
+      return createElement(Impl, { ...props, ref });
+    }),
+  };
+});
 
 function createFakeGlassAdapter(available: boolean): GlassSurfaceAdapter {
   const FakeGlassView = forwardRef<View, GlassViewAdapterProps>(function FakeGlassView(
@@ -85,6 +129,89 @@ function readGlassNode(container: HTMLElement, testID: string) {
     colorScheme: element!.getAttribute("data-glass-color-scheme"),
     tintColor: element!.getAttribute("data-glass-tint"),
   };
+}
+
+interface CapturedNativeStyle {
+  kind: "glass-view" | "glass-container";
+  testID: string | undefined;
+  resolvedStyle: Record<string, unknown>;
+  dependencies: string[];
+  maxUnistylesKeysPerEntry: number;
+}
+
+/**
+ * Mirrors `withUnistyles.native.tsx`'s `getSecrets`: flattens only one array level
+ * (`styleProps.flat()`), resolves at most the first `unistyles_*` key per entry, and
+ * `Object.assign`s the result so nested arrays become ignored numeric keys (`"0"`, `"1"`, ...).
+ */
+function resolveNativeWithUnistylesStyle(styleProps: unknown): {
+  resolvedStyle: Record<string, unknown>;
+  dependencies: string[];
+  maxUnistylesKeysPerEntry: number;
+} {
+  const entries = Array.isArray(styleProps) ? styleProps.flat() : [styleProps];
+  const resolvedStyle: Record<string, unknown> = {};
+  const dependencies: string[] = [];
+  let maxUnistylesKeysPerEntry = 0;
+
+  for (const entry of entries.filter(Boolean)) {
+    if (typeof entry !== "object" || entry === null) {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    const unistylesKeys = Object.keys(record).filter((key) => key.startsWith("unistyles_"));
+    maxUnistylesKeysPerEntry = Math.max(maxUnistylesKeysPerEntry, unistylesKeys.length);
+
+    if (unistylesKeys.length > 0) {
+      const secret = record[unistylesKeys[0]] as {
+        uni__getStyles: () => Record<string, unknown>;
+        uni__dependencies: string[];
+      };
+      Object.assign(resolvedStyle, secret.uni__getStyles());
+      dependencies.push(...secret.uni__dependencies);
+    } else {
+      Object.assign(resolvedStyle, record);
+    }
+  }
+
+  return { resolvedStyle, dependencies, maxUnistylesKeysPerEntry };
+}
+
+function createNativeWithUnistylesRecorder() {
+  const captures: CapturedNativeStyle[] = [];
+
+  const recordWithUnistyles =
+    (originalWithUnistyles: WithUnistylesFactory): WithUnistylesFactory =>
+    (component, mapping) => {
+      const Wrapped = originalWithUnistyles(component, mapping) as React.ComponentType<
+        Record<string, unknown>
+      >;
+      return forwardRef<unknown, Record<string, unknown>>(
+        function NativeStyleCapturingUnistyles(props, ref) {
+          const captured = resolveNativeWithUnistylesStyle(props.style);
+          // `PillSurface` sets `glassEffectStyle`; `PillGroup` sets `spacing` on its container.
+          const kind: CapturedNativeStyle["kind"] =
+            "glassEffectStyle" in props ? "glass-view" : "glass-container";
+          captures.push({
+            kind,
+            testID: typeof props.testID === "string" ? props.testID : undefined,
+            ...captured,
+          });
+          // React Native silently ignores numeric keys produced by Object.assign(acc, nestedArray);
+          // strip them only when forwarding to DOM so CSSStyleDeclaration doesn't throw before assertions run.
+          const domSafeStyle = Object.fromEntries(
+            Object.entries(captured.resolvedStyle).filter(([key]) => !/^\d+$/.test(key)),
+          );
+          return React.createElement(Wrapped, {
+            ...props,
+            style: domSafeStyle,
+            ref,
+          });
+        },
+      );
+    };
+
+  return { captures, recordWithUnistyles };
 }
 
 let root: Root;
@@ -314,5 +441,122 @@ describe("iOS Liquid Glass PillSurface and PillGroup", () => {
     expect(getComputedStyle(primaryEl).backgroundColor).not.toBe(
       getComputedStyle(raisedEl).backgroundColor,
     );
+  });
+
+  it("preserves nested position styles and separate unistyles secrets through native 1-level withUnistyles", () => {
+    const recorder = createNativeWithUnistylesRecorder();
+    try {
+      glassTestHooks.withUnistylesWrapper = recorder.recordWithUnistyles;
+      const ios = createGlassPillSurface(createFakeGlassAdapter(true));
+      glassTestHooks.pillSurfaceOverride = ios;
+
+      const pillThemeFirst = {
+        unistyles_pill_first: {
+          uni__getStyles: () => ({ borderColor: "#123456" }),
+          uni__dependencies: ["Theme"],
+        },
+      } as unknown as ViewStyle;
+      const pillThemeSecond = {
+        unistyles_pill_second: {
+          uni__getStyles: () => ({ opacity: 0.75 }),
+          uni__dependencies: ["AdaptiveThemes"],
+        },
+      } as unknown as ViewStyle;
+      const groupThemeFirst = {
+        unistyles_group_first: {
+          uni__getStyles: () => ({ paddingHorizontal: 8 }),
+          uni__dependencies: ["Theme"],
+        },
+      } as unknown as ViewStyle;
+      const groupThemeSecond = {
+        unistyles_group_second: {
+          uni__getStyles: () => ({ paddingVertical: 4 }),
+          uni__dependencies: ["AdaptiveThemes"],
+        },
+      } as unknown as ViewStyle;
+
+      act(() =>
+        root.render(
+          <FloatingActionButton
+            icon={X}
+            accessibilityLabel="Jump to file"
+            bottomInset={20}
+            onPress={vi.fn()}
+            testID="changes-jump-to-file"
+          />,
+        ),
+      );
+
+      const fabCaptures = recorder.captures.filter((entry) => entry.kind === "glass-view");
+      expect(fabCaptures).toHaveLength(1);
+      expect(fabCaptures[0].resolvedStyle).toMatchObject({
+        position: "absolute",
+        right: FLOATING_RAIL,
+        bottom: FLOATING_GAP + 20,
+        width: FLOATING_CONTROL_SIZE,
+        height: FLOATING_CONTROL_SIZE,
+        borderRadius: FLOATING_CONTROL_SIZE / 2,
+        borderWidth: FLOATING_CHROME_BORDER_WIDTH,
+      });
+      expect(fabCaptures[0].maxUnistylesKeysPerEntry).toBeLessThanOrEqual(1);
+
+      recorder.captures.length = 0;
+
+      act(() =>
+        root.render(
+          <ios.PillGroup
+            testID="ios-nested-group"
+            style={[
+              { flexDirection: "row", alignItems: "center" },
+              [{ gap: FLOATING_GAP }, [{ marginBottom: 10 }, groupThemeFirst, groupThemeSecond]],
+            ]}
+          >
+            <FloatingCapsule
+              testID="ios-nested-capsule"
+              style={[[{ marginTop: 6 }, pillThemeFirst, pillThemeSecond]]}
+            >
+              <Text>Capsule</Text>
+            </FloatingCapsule>
+          </ios.PillGroup>,
+        ),
+      );
+
+      const capsuleCapture = recorder.captures.find(
+        (entry) => entry.kind === "glass-view" && entry.testID === "ios-nested-capsule",
+      );
+      expect(capsuleCapture).toBeDefined();
+      expect(capsuleCapture!.resolvedStyle).toMatchObject({
+        height: FLOATING_CONTROL_SIZE,
+        flexDirection: "row",
+        alignItems: "center",
+        marginTop: 6,
+        borderColor: "#123456",
+        opacity: 0.75,
+      });
+      expect(capsuleCapture!.dependencies).toEqual(
+        expect.arrayContaining(["Theme", "AdaptiveThemes"]),
+      );
+      expect(capsuleCapture!.maxUnistylesKeysPerEntry).toBe(1);
+
+      const groupCapture = recorder.captures.find(
+        (entry) => entry.kind === "glass-container" && entry.testID === "ios-nested-group",
+      );
+      expect(groupCapture).toBeDefined();
+      expect(groupCapture!.resolvedStyle).toMatchObject({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: FLOATING_GAP,
+        marginBottom: 10,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+      });
+      expect(groupCapture!.dependencies).toEqual(
+        expect.arrayContaining(["Theme", "AdaptiveThemes"]),
+      );
+      expect(groupCapture!.maxUnistylesKeysPerEntry).toBe(1);
+    } finally {
+      glassTestHooks.pillSurfaceOverride = null;
+      glassTestHooks.withUnistylesWrapper = null;
+    }
   });
 });

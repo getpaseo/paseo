@@ -539,7 +539,7 @@ test.describe("Provider settings, catalog, and removal", () => {
         gate.holdNextServerMessage(CONFIG_RESPONSE);
         await clickRemoveProviderAndAcceptWarning(page, {
           name: CUSTOM_PROVIDER.name,
-          consequence: "This deletes the provider entry from config.json.",
+          consequence: "Deletes this provider from config.json.",
         });
         await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
         await expectProviderSource(client, undefined);
@@ -1241,7 +1241,7 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       gate.holdNextServerMessage(CONFIG_RESPONSE);
       await clickRemoveProviderAndAcceptWarning(page, {
         name: ROW_CUSTOM.name,
-        consequence: "This deletes the provider entry from config.json.",
+        consequence: "Deletes this provider from config.json.",
         choose: () => chooseRowAction(page, ROW_CUSTOM.name, "Remove"),
       });
       await gate.waitForHeldServerMessage(CONFIG_RESPONSE);

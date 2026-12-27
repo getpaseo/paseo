@@ -4,7 +4,7 @@ import {
   unstable_UserBlockingPriority as UserBlockingPriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
-import { useActiveWorkspaceRef } from "@/navigation/route-location";
+import { useActiveWorkspaceRef, useRouteLocationStore } from "@/navigation/route-location";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 const PresentedWorkspaceContext = createContext<WorkspaceRef | null>(null);
@@ -60,7 +60,9 @@ function useScheduledWorkspace(routeWorkspace: WorkspaceRef | null): WorkspaceRe
  * itself, such as the highlighted sidebar row, reads the route.
  */
 export function PresentedWorkspaceProvider({ children }: { children: ReactNode }) {
+  const routeStore = useRouteLocationStore();
   const workspace = useScheduledWorkspace(useActiveWorkspaceRef());
+  useEffect(() => routeStore.reportPresentedWorkspace(workspace), [routeStore, workspace]);
   return <PresentedWorkspaceContext value={workspace}>{children}</PresentedWorkspaceContext>;
 }
 

@@ -17,6 +17,7 @@ import { orderCheckoutDiffFiles } from "@/git/diff-order";
 import { accessStatusQueryKey } from "@/data/access-status";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import { hostConnectivityQueryKeys } from "@/data/host-connectivity";
 import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
   normalizeProvidersSnapshotCwd,
@@ -440,9 +441,9 @@ function applyDaemonConfigStatus(input: {
     daemonConfigQueryKey(input.serverId),
     payload.config,
   );
-  void input.queryClient.invalidateQueries({
-    queryKey: daemonPairingOfferQueryKey(input.serverId),
-  });
+  for (const queryKey of hostConnectivityQueryKeys(input.serverId)) {
+    void input.queryClient.invalidateQueries({ queryKey });
+  }
 }
 
 function setCheckoutDiffPayload(input: {

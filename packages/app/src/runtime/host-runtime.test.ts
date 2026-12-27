@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppStateStatus } from "react-native";
 import {
   bindHostRuntimeAppState,
@@ -44,6 +44,10 @@ import {
 import type { DaemonProbeResult } from "@/utils/test-daemon-connection";
 import { createAppDeviceKeyStore } from "@/devices/device-key-store";
 import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { answerTimelineRead, createTestTimelineProjection } from "@/test/timeline-page";
+import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
+import type { TimelineResponsePayload } from "@/timeline/viewed-timeline-sync";
 import { replicaPayloadBytes } from "./replica-cache/payload-bytes";
 import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cache/row-store";
 
@@ -75,6 +79,8 @@ class FakeDaemonClient {
   > = [];
   public sentAgentMessages: Array<Parameters<DaemonClient["sendAgentMessage"]>> = [];
   public sendAgentMessageFailures: Error[] = [];
+  public fetchAgentTimeline: DaemonClient["fetchAgentTimeline"] = () =>
+    Promise.reject(new Error("No timeline was expected to be read"));
   private agentUpdateListeners = new Set<
     (message: Extract<SessionOutboundMessage, { type: "agent_update" }>) => void
   >();
@@ -6562,6 +6568,81 @@ describe("HostRuntimeStore", () => {
     expect(pairedHost?.label).toBe("Custom name");
 
     store.syncHosts([]);
+  });
+});
+
+describe("HostRuntimeStore reloading a chat", () => {
+  it("shows the host's rows, not the answer to a read sent before the reload", async () => {
+    const host = makeHost();
+    const agentId = "agent-reloaded";
+    const client = new FakeDaemonClient();
+    const reads: ReturnType<typeof createDeferred<TimelineResponsePayload>>[] = [];
+    client.fetchAgentTimeline = () => {
+      const read = createDeferred<TimelineResponsePayload>();
+      reads.push(read);
+      return read.promise;
+    };
+    const page = (text: string): TimelineResponsePayload => {
+      const history = createTestTimelineProjection("claude");
+      const item = { type: "assistant_message" as const, text, messageId: "reply" };
+      history.append({ seq: 1, item, turnId: "turn", timestamp: "2026-12-27T10:00:00.000Z" });
+      const request = planTimelineTailFetch();
+      return answerTimelineRead({
+        history,
+        head: 1,
+        request,
+        limit: request.limit,
+        epoch: "epoch-1",
+        agentId,
+        agent: null,
+      });
+    };
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => client as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          client.setConnectionState({ status: "connected" });
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    onTestFinished(() => {
+      store.syncHosts([]);
+      useSessionStore.getState().clearSession(host.serverId);
+    });
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const owner = store.createViewedTimelineOwner(host.serverId, {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: new Promise(() => undefined), release: async () => undefined }),
+      fetchPage: () => new Promise(() => undefined),
+      fetchLatestTail: async () => undefined,
+      reportError: () => undefined,
+    });
+    onTestFinished(() => owner.dispose());
+    useSessionStore.getState().setViewedTimelineSync(host.serverId, owner);
+    owner.replaceVisibleAgentIds("test", [agentId]);
+    const shownText = () => {
+      const session = useSessionStore.getState().sessions[host.serverId];
+      return session?.agentStreamTail.get(agentId)?.map((item) => "text" in item && item.text);
+    };
+
+    const earlier = store.fetchAgentTimeline(host.serverId, agentId, planTimelineTailFetch());
+    const reload = store.replaceAgentTimeline(host.serverId, agentId);
+    expect(reads).toHaveLength(2);
+    reads[0].resolve(page("damaged"));
+    await earlier;
+    expect(shownText()).toEqual(["damaged"]);
+    reads[1].resolve(page("repaired"));
+    await reload;
+    expect(shownText()).toEqual(["repaired"]);
   });
 });
 
