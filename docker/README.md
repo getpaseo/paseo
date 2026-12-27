@@ -37,10 +37,10 @@ docker build --build-arg PASEO_VERSION=0.1.102 -t paseo:0.1.102 -f docker/base/D
 
 The Docker workflow runs non-publishing checks on `main`. Stable `vX.Y.Z` tags publish both the version tag and `latest`. Beta tags publish only the exact prerelease tag and leave `latest` unchanged.
 
-To replace a Docker image in place without triggering desktop, APK, or EAS rebuilds from a `v*` tag push, dispatch the workflow manually:
+To replace a Docker image in place without triggering desktop, APK, or EAS rebuilds from a `v*` tag push, dispatch the workflow manually from a ref whose `package.json` version matches `paseo_version` (`docker/base/Dockerfile` enforces an exact match):
 
 ```bash
-gh workflow run docker.yml --ref main -f paseo_version=0.1.102-beta.1 -f publish=true
+gh workflow run docker.yml --ref v0.1.102-beta.1 -f paseo_version=0.1.102-beta.1 -f publish=true
 ```
 
 Manual publishes require an explicit `paseo_version` and build from the checked-out source tree. For prerelease versions, the workflow publishes only that exact prerelease tag.

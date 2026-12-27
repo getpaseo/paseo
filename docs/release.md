@@ -33,7 +33,7 @@ npm dist-tags are independent pointers:
 2. When starting from an older tag, verify `.github/workflows/npm-release.yml` exists (`git cat-file -e HEAD:.github/workflows/npm-release.yml`); cherry-pick release tooling from `main` if missing.
 3. Commit approved `CHANGELOG.md`, `CHANGELOG.zh-CN.md`, and any requested ACP catalog update (`npm run acp:version-drift:update`), run `format`/`lint`/`typecheck`, then run `npm run release:prep:<mode>` (updates `package-lock.json` and `nix/npm-deps.hash` check runs in `CI`).
 4. Push `release/*` before tagging so `npm run release:push` does not trigger a second branch CI run.
-5. Right after pushing `release/*`, open the unmerged reconcile PR from `reconcile/vX.Y.Z` (or `-beta.N`) using `npm run release:reconcile -- --ref origin/release/...`. At Ship, re-run with `--tag vX.Y.Z` after `release:push`; if `git status` is clean, merge in parallel with `NPM Release` and tag builds.
+5. Right after pushing `release/*`, branch `reconcile/vX.Y.Z` (or `-beta.N`) from current `origin/main` (not from `release/*`, because `scripts/reconcile-release.mjs` edits the current checkout) and open the unmerged reconcile PR using `npm run release:reconcile -- --ref origin/release/...`. At Ship, re-run with `--tag vX.Y.Z` after `release:push`; if `git status` is clean, merge in parallel with `NPM Release` and tag builds.
 
 **Hotfix version collision:** If a stable hotfix takes the version a patch beta line would promote to (for example `0.13.3` ships while `0.13.3-beta.2` soaks), continue the beta line on `0.13.4-beta.1` from the tested beta tag. Run `npm run release:check`, bump with `npm version 0.13.4-beta.1 --include-workspace-root --no-git-tag-version`, commit `chore(release): cut 0.13.4-beta.1`, push for CI, and ship with `npm run release:push`.
 
@@ -120,10 +120,7 @@ Committed exports live under `assets/store-screenshots/output/` (see [its README
 
 ## Fixing a failed release build
 
-- **Docker-only retries:** Never push or force-push a `v*` tag (it rebuilds desktop, APK, and EAS). Dispatch Docker manually:
-  ```bash
-  gh workflow run docker.yml --ref main -f paseo_version=X.Y.Z-beta.N -f publish=true
-  ```
+- **Docker-only retries:** Never push or force-push a `v*` tag (it rebuilds desktop, APK, and EAS). Dispatch `docker.yml` manually from a ref whose `package.json` matches `paseo_version`; see [docker/README.md](../docker/README.md#building-locally-and-publishing).
 - **Non-Docker retries:** Force-move the target retry tag onto the fixed commit: `desktop-vX.Y.Z`, `desktop-macos-vX.Y.Z`, `desktop-linux-vX.Y.Z`, `desktop-windows-vX.Y.Z`, or `android-vX.Y.Z`.
 - **NPM Release failures:** Fix the cause and rerun on the same tag. Do not move the `v*` tag; `scripts/publish-release-packages.mjs` skips already-visible versions.
 - **Manual draft publish:** Editing `--draft=false` directly bypasses updater-manifest guarantees; use only when the release is intentionally unavailable to desktop updaters.
