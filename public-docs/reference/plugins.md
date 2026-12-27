@@ -13,7 +13,7 @@ Start with the [plugin quickstart](/docs/plugins) to create your first plugin.
 Local plugins are directory sources installed into one Paseo daemon. A plugin can contribute:
 
 - React Native screens and sidebar header and footer items to Paseo clients;
-- a [sidebar view](/docs/plugins/sidebar-views) that replaces the sidebar list, and [badges](#workspace-row-badge-items) on workspace rows;
+- a [sidebar view](/docs/plugins/sidebar-views) that replaces the sidebar list, and [badges](#workspace-row-badge-items) and [menu items](#workspace-row-menu-items) on workspace rows;
 - workspace and agent panels opened as workspace tabs, and the [layout](#workspace-layout) of those tabs;
 - [file panels](#file-panels) for viewing or editing matching files;
 - global, workspace, and agent actions in the Command Center, with [keyboard shortcuts](#actions);
@@ -2851,13 +2851,18 @@ import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
 
 function FollowUp({ workspaceId }: PluginWorkspaceRowMenuItemProps) {
   const paseo = usePaseo();
-  const flagged = useWorkspace(workspaceId, (workspace) => workspace.metadata.followUp === true);
+  const flagged = useWorkspace(
+    workspaceId,
+    (workspace) => workspace.metadata["follow-up.flagged"] === true,
+  );
   return (
     <WorkspaceRowMenuItem
       icon={flagged ? "FlagOff" : "Flag"}
       label={flagged ? "Clear follow-up flag" : "Flag for follow-up"}
       onSelect={() =>
-        paseo.workspaces.ref(workspaceId).setMetadata({ followUp: flagged ? null : true })
+        paseo.workspaces
+          .ref(workspaceId)
+          .setMetadata({ "follow-up.flagged": flagged ? null : true })
       }
     />
   );
