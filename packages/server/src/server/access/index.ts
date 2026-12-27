@@ -446,7 +446,7 @@ export class AccessService {
       return {
         kind: "rejected",
         reason: "credential_revoked",
-        message: "Credential revoked",
+        message: "Device signed out",
         authMethod: input.authMethod,
       };
     }

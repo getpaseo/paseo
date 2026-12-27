@@ -1,4 +1,4 @@
-# LegendList 3.7.1 for the native chat timeline (docs/agent-stream-disclosure.md).
+# LegendList 3.7.1 for the native chat timeline (docs/chat-timeline.md).
 # Upstream: https://github.com/LegendApp/legend-list/issues/593 covers changes 1–12 below.
 # react-native.js and react-native.mjs carry the same hunks; each has a "Paseo patch" comment.
 #

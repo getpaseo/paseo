@@ -25,6 +25,7 @@ export interface SyntheticMicrophone {
   holdNextClose(): CloseHandle;
   deliverPcmFrame(options?: { fill?: number; processorIndex?: number }): void;
   hasAudioProcessHandler(processorIndex?: number): boolean;
+  onTrackStop(listener: (trackIndex: number) => void): () => void;
   endLatestTrack(): void;
 }
 
@@ -50,11 +51,20 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
   const heldCloses: HeldCloseEntry[] = [];
   const unheldCloses: Array<Promise<void>> = [];
   const processors: ScriptProcessorNode[] = [];
+  const trackStopListeners = new Set<(trackIndex: number) => void>();
 
   const openClonedStream = () => {
     const opening = stream.clone();
     openedStreams.push(opening);
-    tracks.push(...opening.getTracks());
+    for (const track of opening.getTracks()) {
+      const trackIndex = tracks.length;
+      const origStop = track.stop.bind(track);
+      track.stop = () => {
+        for (const listener of trackStopListeners) listener(trackIndex);
+        origStop();
+      };
+      tracks.push(track);
+    }
     return opening;
   };
 
@@ -153,6 +163,12 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
       const processor =
         processorIndex !== undefined ? processors[processorIndex] : processors.at(-1);
       return Boolean(processor?.onaudioprocess);
+    },
+    onTrackStop(listener: (trackIndex: number) => void) {
+      trackStopListeners.add(listener);
+      return () => {
+        trackStopListeners.delete(listener);
+      };
     },
     endLatestTrack() {
       tracks.at(-1)?.dispatchEvent(new Event("ended"));

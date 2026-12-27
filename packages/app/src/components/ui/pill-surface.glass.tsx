@@ -1,5 +1,12 @@
 import { Children, forwardRef, type ComponentType, type Ref } from "react";
-import { useColorScheme, type ColorValue, type View, type ViewProps } from "react-native";
+import {
+  useColorScheme,
+  type ColorValue,
+  type StyleProp,
+  type View,
+  type ViewProps,
+  type ViewStyle,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import {
@@ -38,6 +45,42 @@ export interface GlassSurfaceAdapter {
 
 const neutralGlassMapping = (theme: Theme) => pillGlassThemeProps(theme, "raised");
 const accentTintGlassMapping = (theme: Theme) => pillGlassThemeProps(theme, "primary");
+
+type FlatViewStyleEntry = Exclude<
+  StyleProp<ViewStyle>,
+  readonly unknown[] | false | null | undefined | ""
+>;
+type NestedViewStyle = StyleProp<ViewStyle> | readonly NestedViewStyle[];
+
+const isStyleArray = (value: NestedViewStyle): value is readonly NestedViewStyle[] =>
+  Array.isArray(value);
+
+/**
+ * Native `withUnistyles` (`withUnistyles.native.tsx`) calls `styleProps.flat()` once and then
+ * `Object.assign`s each entry, turning nested arrays into ignored numeric keys (`"0"`, `"1"`, ...).
+ * Recursively flatten array nesting while keeping each style object separate so every entry keeps
+ * its own `unistyles_*` metadata and theme dependencies (avoiding `StyleSheet.flatten`'s merge).
+ */
+function flattenStyleForWithUnistyles(style: StyleProp<ViewStyle>): StyleProp<ViewStyle> {
+  if (!isStyleArray(style) || !style.some(isStyleArray)) {
+    return style;
+  }
+  const flat: FlatViewStyleEntry[] = [];
+  const collect = (entry: NestedViewStyle): void => {
+    if (!entry) {
+      return;
+    }
+    if (isStyleArray(entry)) {
+      for (const item of entry) {
+        collect(item);
+      }
+      return;
+    }
+    flat.push(entry);
+  };
+  collect(style);
+  return flat.length > 0 ? flat : undefined;
+}
 
 /**
  * Builds the iOS `PillSurface`, `PillGroup`, and `getPillMaterial` primitives over an injected
@@ -100,7 +143,7 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
         isInteractive={interactive && !disabled}
         uniProps={tone === "primary" ? accentTintGlassMapping : neutralGlassMapping}
         pointerEvents={pointerEvents}
-        style={[styles.glass, disabled && styles.disabled, style]}
+        style={flattenStyleForWithUnistyles([styles.glass, disabled && styles.disabled, style])}
         testID={testID}
       >
         {highlightedOverlayStyle ? (
@@ -157,7 +200,7 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
         ref={ref}
         spacing={spacing}
         pointerEvents={pointerEvents}
-        style={style}
+        style={flattenStyleForWithUnistyles(style)}
         testID={testID}
       >
         {children}

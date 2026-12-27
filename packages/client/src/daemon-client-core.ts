@@ -176,6 +176,8 @@ import type {
   UsageReportEntry,
   DaemonGetStatusResponse,
   DaemonTailscaleSetResponse,
+  DaemonRelaySetRequest,
+  DaemonRelaySetResponse,
   DaemonGetPairingOfferResponse,
   DaemonConfigReloadResponse,
   DaemonAuthPasswordSetResponse,
@@ -1138,6 +1140,9 @@ interface UsageListReportsPayload {
   reports: UsageReportEntry[];
 }
 type DaemonStatusPayload = DaemonGetStatusResponse["payload"];
+/** Omitted settings keep their value. A null address returns to its default. */
+export type SetRelayConfigInput = Omit<DaemonRelaySetRequest, "type" | "requestId">;
+export type SetRelayConfigResult = DaemonRelaySetResponse["payload"];
 type DaemonPairingOfferPayload = DaemonGetPairingOfferResponse["payload"];
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
@@ -1231,7 +1236,10 @@ export interface FetchAgentOptions {
 }
 type LegacyFetchAgentOptions = Omit<FetchAgentOptions, "agentId">;
 export interface FetchAgentTimelineOptions {
-  /** Prefer whole-turn pages when supported; older hosts retain item-based paging. */
+  /**
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached, within the
+   * host's page budget. A large turn can span multiple pages. Older hosts retain item-based paging.
+   */
   wholeTurns?: boolean;
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;
@@ -7968,6 +7976,26 @@ export class DaemonClientCore {
     return this.sendCorrelatedSessionRequest({
       message: { type: "daemon.tailscale.set.request", enabled, confirmed },
       responseType: "daemon.tailscale.set.response",
+    });
+  }
+
+  /**
+   * Turns the relay on or off and changes its address, applied while the host runs.
+   * `endpoint: null` returns to the hosted relay and drops the public address too. A change that
+   * disconnects relay clients does nothing and resolves with `confirmationRequired` until it is
+   * sent again with `confirmed: true`.
+   */
+  async setRelayConfig(input: SetRelayConfigInput): Promise<SetRelayConfigResult> {
+    // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
+    if (this.hostFeatures()?.relayControls !== true) {
+      throw new HostFeatureUnsupportedError(
+        "relayControls",
+        "Update the host to change relay settings.",
+      );
+    }
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "daemon.relay.set.request", ...input },
+      responseType: "daemon.relay.set.response",
     });
   }
 

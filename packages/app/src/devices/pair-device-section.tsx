@@ -16,7 +16,8 @@ import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { CopyableLink } from "./copyable-link";
 import { PairingQrTile } from "./pairing-qr-tile";
-import { useRelayPairing, type RelayOfferState } from "./use-relay-pairing";
+import { describeRelayLock } from "./relay-hint";
+import { useRelayPairing, type RelayLock, type RelayOfferState } from "./use-relay-pairing";
 
 const RELAY_DOCS_URL = "https://paseo.sh/docs/security";
 export const CONNECTIVITY_DOCS_URL = "https://paseo.sh/docs/connectivity";
@@ -65,6 +66,7 @@ export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDev
         isConnected={isConnected}
         isDisconnected={isDisconnected}
         canConfigureRelay={canConfigureRelay}
+        relayLock={enableRelay.lock}
         enablePending={enableRelay.isPending}
         enableError={enableRelay.error}
         onRetry={retry}
@@ -83,6 +85,7 @@ interface PairDeviceBodyProps {
   isConnected: boolean;
   isDisconnected: boolean;
   canConfigureRelay: boolean;
+  relayLock: RelayLock | null;
   enablePending: boolean;
   enableError: Error | null;
   onRetry: () => void;
@@ -177,9 +180,10 @@ function RelayConsent(props: PairDeviceBodyProps) {
       {props.enableError ? (
         <Alert size="sm" variant="error" description={props.enableError.message} />
       ) : null}
-      {!props.canConfigureRelay ? (
-        <Alert size="sm" variant="warning" description={t("pairing.device.updateRequired")} />
-      ) : null}
+      <RelayConsentBlocker
+        canConfigureRelay={props.canConfigureRelay}
+        relayLock={props.relayLock}
+      />
       <View style={styles.actions}>
         <Button variant="secondary" style={FLEX_ONE_STYLE} onPress={props.onClose}>
           {t("pairing.device.notNow")}
@@ -209,6 +213,26 @@ function RelayConsent(props: PairDeviceBodyProps) {
       </View>
     </View>
   );
+}
+
+/** Why relay cannot be turned on from here, when it cannot. */
+function RelayConsentBlocker({
+  canConfigureRelay,
+  relayLock,
+}: Pick<PairDeviceBodyProps, "canConfigureRelay" | "relayLock">) {
+  const { t } = useTranslation();
+  if (relayLock) {
+    return (
+      <Alert
+        size="sm"
+        variant="warning"
+        title={t("devices.invite.relayOff")}
+        description={describeRelayLock(relayLock.source, t)}
+      />
+    );
+  }
+  if (canConfigureRelay) return null;
+  return <Alert size="sm" variant="warning" description={t("pairing.device.updateRequired")} />;
 }
 
 function RelayHeroBadge() {

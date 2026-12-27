@@ -222,8 +222,11 @@ export {
   type DeviceKeyStore,
   type DictationStreamErrorOptions,
   type PerDaemonDeviceKeys,
+  type SetRelayConfigInput,
+  type SetRelayConfigResult,
   type StartDictationStreamOptions,
 } from "./daemon-client.js";
+export type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 export type {
   AccessAccountAvatarGetResponse,
   AccessAccountAvatarSetResponse,
@@ -593,11 +596,16 @@ export interface PaseoAgentRefetchResult {
 export interface PaseoAgentTimelineRefetchOptions {
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;
+  /**
+   * Maximum projected entries to return, capped at the host's page budget (200 rows / 512 KiB).
+   * Omitted or `0` returns one default bounded page.
+   */
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   /**
-   * Extends a `tail` or `before` page back to the start of the oldest turn it touches, so
-   * `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn.
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached while
+   * staying within the host's page budget. A large turn can span multiple pages; while `hasOlder`
+   * is true, follow `startCursor` with `before` requests or use `pages()`.
    */
   wholeTurns?: boolean;
   requestId?: string;

@@ -168,6 +168,7 @@ import {
   resolveRelayLaunchSources,
   resolveReloadableConfig,
   resolveListenAddress,
+  type ListenOverrideSource,
   type ResolvedDaemonSettings,
   type CliConfigOverrides,
 } from "./config.js";
@@ -482,6 +483,7 @@ export interface PaseoDaemonConfig {
     env: NodeJS.ProcessEnv;
     cli?: CliConfigOverrides;
     overrideControlledPaths: string[];
+    listenOverrideSource?: ListenOverrideSource;
     relayEnabledFallback: boolean;
     startupPersisted: PersistedConfig;
   };
@@ -1225,6 +1227,7 @@ async function assemblePaseoDaemon({
     http: httpServer,
     listen: config.listen,
     overridden: isListenOverridden(config),
+    overrideSource: config.configReload?.listenOverrideSource,
     getMain: () => boundListenTarget,
     getTailscaleNetwork: dependencies.getTailscaleNetwork,
   });

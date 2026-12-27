@@ -41,6 +41,13 @@ export {
   editPersistedConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
+export {
+  applyRelaySettingsChange,
+  assertRelayChangeUnlocked,
+  RelaySettingsError,
+  type RelayLocks,
+  type RelaySettingsChange,
+} from "./relay-settings.js";
 export { getMainListenAddress } from "./listeners.js";
 
 const DEFAULT_APP_BASE_URL = "https://app.paseo.sh";
@@ -510,22 +517,35 @@ function resolveTrustedProxiesConfig(
   );
 }
 
+export type ListenOverrideSource = "--listen" | "PASEO_LISTEN";
+
 // PASEO_LISTEN can be:
 // - host:port (TCP), with optional comma-separated extra TCP listeners
 // - /path/to/socket (Unix socket)
 // - unix:///path/to/socket (Unix socket)
 // Default is TCP at 127.0.0.1:6767
+export function resolveListenConfig(
+  env: NodeJS.ProcessEnv,
+  cli: CliConfigOverrides | undefined,
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): { listen: string; overrideSource?: ListenOverrideSource } {
+  if (cli?.listen !== undefined) {
+    return { listen: cli.listen, overrideSource: "--listen" };
+  }
+  if (env.PASEO_LISTEN !== undefined) {
+    return { listen: env.PASEO_LISTEN, overrideSource: "PASEO_LISTEN" };
+  }
+  return {
+    listen: persisted.daemon?.listen ?? `127.0.0.1:${env.PORT ?? DEFAULT_DAEMON_PORT}`,
+  };
+}
+
 export function resolveListenAddress(
   env: NodeJS.ProcessEnv,
   cli: CliConfigOverrides | undefined,
   persisted: ReturnType<typeof loadPersistedConfig>,
 ): string {
-  return (
-    cli?.listen ??
-    env.PASEO_LISTEN ??
-    persisted.daemon?.listen ??
-    `127.0.0.1:${env.PORT ?? DEFAULT_DAEMON_PORT}`
-  );
+  return resolveListenConfig(env, cli, persisted).listen;
 }
 
 // An empty value means no password is configured. A whitespace-only value is rejected so a
@@ -708,11 +728,12 @@ export function resolveConfigFromPersisted(
   const relayEnabledFallback =
     options?.relayEnabledFallback ?? persisted.daemon?.relay?.enabled === undefined;
   const { overrideControlledPaths, ...settings } = resolveReloadableConfig(persisted, options);
+  const listenConfig = resolveListenConfig(env, cli, persisted);
   const { openai, speech } = resolveSpeechConfig({ paseoHome, env, persisted });
   const voiceLlm = resolveVoiceLlmConfig(env, persisted);
   return {
     ...settings,
-    listen: resolveListenAddress(env, cli, persisted),
+    listen: listenConfig.listen,
     paseoHome,
     desktopManaged: env.PASEO_DESKTOP_MANAGED === "1",
     worktreesRoot: resolveWorktreesRoot(paseoHome, persisted),
@@ -736,6 +757,7 @@ export function resolveConfigFromPersisted(
       env: { ...env },
       cli: cli ? { ...cli } : undefined,
       overrideControlledPaths,
+      ...(listenConfig.overrideSource ? { listenOverrideSource: listenConfig.overrideSource } : {}),
       relayEnabledFallback,
       startupPersisted: persisted,
     },

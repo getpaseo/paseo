@@ -5,8 +5,6 @@ import {
   ChartNoAxesColumn,
   Circle,
   Mic,
-  MoreHorizontal,
-  PanelRight,
   Plus,
   Split,
   SquareTerminal,
@@ -15,6 +13,14 @@ import type * as React from "react";
 import { useTranslation } from "react-i18next";
 import { HOMEPAGE_PR } from "../homepage-pr";
 import { CodexIcon } from "../icons";
+import {
+  ExplorerGlyph,
+  GlassButton,
+  GlassCapsule,
+  MenuGlyph,
+  MoreGlyph,
+  TabCountGlyph,
+} from "./atoms";
 
 // The conversation is the desktop mockup's: the "Paseo homepage" workspace on devbox.
 const TOOL_ROWS = [
@@ -28,23 +34,21 @@ const TOOL_ROWS = [
 
 function Header() {
   return (
-    <div className="flex h-[64px] shrink-0 items-center gap-[8px] px-[12px] text-mock-fg-muted">
-      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
-        <path d="M14 17h16M14 22h16M14 27h8" stroke="currentColor" strokeWidth="1.5" />
-      </svg>
+    <div className="flex h-[72px] shrink-0 items-center gap-[8px] px-[16px]">
+      <GlassButton>
+        <MenuGlyph />
+      </GlassButton>
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium leading-[19px] text-mock-fg">
+        <span className="block truncate text-[16px] font-medium leading-[20px]">
           Paseo homepage
         </span>
-        <span className="block text-[13px] leading-[16px]">paseo</span>
+        <span className="block text-[13px] leading-[17px] text-mock-fg-muted">paseo</span>
       </span>
-      <span className="flex w-[132px] shrink-0 items-center justify-around">
-        <span className="grid size-[16px] place-items-center rounded-[2px] border-[1.5px] text-[10px] leading-none">
-          2
-        </span>
-        <MoreHorizontal size={20} />
-        <PanelRight size={20} strokeWidth={1.75} />
-      </span>
+      <GlassCapsule>
+        <TabCountGlyph count={2} />
+        <ExplorerGlyph />
+        <MoreGlyph />
+      </GlassCapsule>
     </div>
   );
 }
@@ -142,7 +146,7 @@ function Composer() {
           <span className="flex shrink-0 items-center gap-[5px]">
             <CodexIcon size={19} className="shrink-0 text-mock-fg" />
             <span className="whitespace-nowrap text-[15px] text-mock-fg-muted">GPT-5.6-Sol</span>
-            <span className="whitespace-nowrap text-[15px] text-mock-fg-muted">Medium</span>
+            <span className="whitespace-nowrap text-[15px] text-mock-fg-xmuted">Medium</span>
           </span>
           <span className="flex-1" />
           <Circle size={19} className="shrink-0 text-mock-surface3" strokeWidth={2.5} />
@@ -160,8 +164,7 @@ export function MobileChat() {
   return (
     <>
       <Header />
-      <div className="relative flex min-h-0 flex-1 flex-col bg-mock-surface0">
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[48px] bg-linear-to-b from-mock-surface1 to-transparent" />
+      <div className="flex min-h-0 flex-1 flex-col">
         <CommandTurn />
         <div className="min-h-0 flex-1 overflow-hidden pt-[6px]">
           <Transcript />

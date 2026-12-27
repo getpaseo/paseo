@@ -64,6 +64,8 @@ export interface TimelinePrompts {
 
 export interface TimelineCommit {
   row: AgentTimelineRow;
+  /** Canonical stored row anchor (`timeline_rows.seq_start`). */
+  seqStart: number;
   epoch: string;
   /** Rewinds applied to this history so far. */
   retirementCount: number;
@@ -437,6 +439,7 @@ export class AgentTimeline {
           return {
             kind: "duplicate",
             row: existing,
+            seqStart: existing.seq,
             epoch: head.epoch,
             retirementCount: head.retirementCount,
           };
@@ -676,6 +679,7 @@ export class AgentTimeline {
       this.track(scope, result.head);
       const commit: TimelineCommit = {
         row: result.row,
+        seqStart: result.row.seq,
         epoch: result.head.epoch,
         retirementCount: result.head.retirementCount,
       };
@@ -934,10 +938,11 @@ export class AgentTimeline {
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
   ): Promise<TimelineCommit[]> {
-    const { rows, head } = await this.backendFor(scope).append(scope, entries.map(boundEntry));
+    const { committed, head } = await this.backendFor(scope).append(scope, entries.map(boundEntry));
     this.track(scope, head);
-    return rows.map((row) => ({
+    return committed.map(({ row, seqStart }) => ({
       row,
+      seqStart,
       epoch: head.epoch,
       retirementCount: head.retirementCount,
     }));

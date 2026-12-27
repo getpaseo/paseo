@@ -16,7 +16,7 @@ import { EndPinnedScrollView } from "@/agent-stream/native-end-pin";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { FirstContent, SwitchDestination } from "@/mobile-panels/switch-cover";
-import { createWorkspaceSwitch, type SwitchCoverCommand } from "@/mobile-panels/workspace-switch";
+import { createWorkspaceSwitch } from "@/mobile-panels/workspace-switch";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
 import {
   resolveGateSwitchContent,
@@ -24,6 +24,7 @@ import {
 } from "@/screens/workspace/gate/workspace-gate";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
 import { flushScheduler } from "@/test/scheduler-split";
 import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -325,17 +326,15 @@ describe("WorkspaceGate", () => {
 
   it("arms native cover uncover in a post-commit microtask ahead of queued inbound updates and passive effects without leaking SyncLane work", async () => {
     const order: string[] = [];
-    const commands: SwitchCoverCommand[] = [];
     const afterPaint = createManualAfterPaintScheduler();
     const controller = createWorkspaceSwitch({
-      present: (state) => order.push(`present:${state.covering}`),
-      onCoverCommand: (command) => {
-        commands.push(command);
-        order.push(`command:${command.kind}:${command.switchId}`);
-      },
+      cover: createRecordingSwitchCover(order),
       prepare: () => () => {},
       navigate: () => {},
       afterPaint,
+    });
+    controller.subscribe(() => {
+      if (!controller.getSnapshot()) order.push("switch-ended");
     });
 
     let triggerInboundWsUpdate: (() => void) | null = null;
@@ -393,7 +392,6 @@ describe("WorkspaceGate", () => {
       const switchId = controller.begin(WORKSPACE, noop);
       expect(switchId).toBe(1);
       order.length = 0;
-      commands.length = 0;
 
       container = document.createElement("div");
       Object.assign(container.style, { display: "flex", width: "400px", height: "400px" });
@@ -415,15 +413,15 @@ describe("WorkspaceGate", () => {
       );
 
       await flushScheduler();
-      await expect.poll(() => order).toContain("present:false");
+      await expect.poll(() => order).toContain("switch-ended");
       await expect.poll(() => order).toContain("inbound-ws-macrotask");
 
       const layoutIdx = order.indexOf("layout:0:1");
       const contentReadyIdx = order.indexOf("content-size-ready");
-      const uncoverIdx = order.indexOf("command:uncover:1");
+      const uncoverIdx = order.indexOf("lift:1");
       const inboundWsIdx = order.indexOf("inbound-ws-macrotask");
       const passiveMountIdx = order.indexOf("passive-mount:0");
-      const presentFalseIdx = order.indexOf("present:false");
+      const emitIdx = order.indexOf("switch-ended");
 
       expect(layoutIdx).toBeGreaterThanOrEqual(0);
       expect(contentReadyIdx).toBeGreaterThan(layoutIdx);
@@ -434,11 +432,10 @@ describe("WorkspaceGate", () => {
       // strictly BEFORE the queued inbound WS macrotask AND strictly BEFORE passive effects flush.
       expect(uncoverIdx).toBeLessThan(inboundWsIdx);
       expect(uncoverIdx).toBeLessThan(passiveMountIdx);
-      // JS presentation + useSyncExternalStore emit stay deferred out of the microtask checkpoint.
-      expect(presentFalseIdx).toBeGreaterThan(uncoverIdx);
-      expect(commands).toContainEqual({ kind: "uncover", switchId: 1, force: false });
+      // The useSyncExternalStore emit stays deferred out of the microtask checkpoint.
+      expect(emitIdx).toBeGreaterThan(uncoverIdx);
+      expect(order.filter((entry) => entry.includes("lift:"))).toEqual(["lift:1"]);
       expect(controller.getSnapshot()).toBeNull();
-      expect(controller.getPresentation()).toEqual({ covering: false });
     } finally {
       inboundChannel.port1.close();
       inboundChannel.port2.close();

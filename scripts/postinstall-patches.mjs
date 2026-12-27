@@ -94,20 +94,6 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@legendapp/list",
     patchPrefix: "@legendapp+list+",
   },
-  // Native sidebar lists. Besides gesture sessions and panel-gesture arbitration, the drop gives
-  // each moved cell a fresh transform host. Reanimated re-applies a view's last animated
-  // transform to every React commit, so a reused host painted one frame of new order plus old
-  // drag translate (upstream computerjazz/react-native-draggable-flatlist#621, open).
-  // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
-  // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
-  // on launch. No upstream fix.
-  // A nested list measures its position in that container again when a drag begins: content above
-  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
-  // autoscroll then worked from the old position. No upstream fix.
-  {
-    nodeModulesPath: "node_modules/react-native-draggable-flatlist",
-    patchPrefix: "react-native-draggable-flatlist+",
-  },
   // Web pointer capture: capture only pointers the handler still tracks after pointer-down, so a
   // touch-only pan that fails the mouse leaves browser text selection alone. Keep until upstream
   // stops capturing pointers a handler has rejected.
@@ -138,7 +124,7 @@ const patchedPackages = [
     patchPrefix: "@gorhom+bottom-sheet+",
   },
   // Android resize: retain until upstream clears descendant geometry when the SVG canvas resizes.
-  // The native pixel regression is included in the patch; preserve the separate transform hunks.
+  // Native tests live in packages/app/native-tests/react-native-svg; preserve the transform hunks.
   // Android lengths: retain until upstream ignores invalid lengths such as `-inf` instead of throwing.
   // Android paths: retain until upstream stops at malformed path data instead of throwing.
   // Android icon bitmap cache: shares rendered bitmaps across identical static SVG icons behind a

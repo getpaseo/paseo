@@ -90,6 +90,16 @@ function buildService(gitOptions: FakeGitOptions = {}) {
   return { service, snapshotCalls, invalidateCalls };
 }
 
+function buildCachedService(dir: string) {
+  const git = new WorkspaceGitServiceImpl({
+    logger,
+    paseoHome: join(dir, ".git", "paseo-home"),
+    // Keep every switch inside the lifetime of the first branch lookup.
+    deps: { now: () => new Date(0) },
+  });
+  return { git, service: createGitMutationService({ workspaceGitService: git, logger }) };
+}
+
 const tempRepos: string[] = [];
 
 function initRepo(extraBranch?: string): string {
@@ -209,6 +219,41 @@ describe("checkoutExistingBranch", () => {
       includeForge: true,
       reason: "switch-branch",
     });
+  });
+
+  test("switching back to a newly tracked branch reuses the local branch", async () => {
+    const dir = initClonedRepo();
+    execFileSync("git", ["push", "origin", "main:refs/heads/feature"], { cwd: dir });
+    const { git, service } = buildCachedService(dir);
+    try {
+      expect(await service.checkoutExistingBranch(dir, "feature")).toEqual({ source: "remote" });
+      await service.checkoutExistingBranch(dir, "main");
+      expect(await service.checkoutExistingBranch(dir, "feature")).toEqual({ source: "local" });
+      expect(headBranch(dir)).toBe("feature");
+      expect(upstreamOf(dir, "feature")).toBe("origin/feature");
+    } finally {
+      await git.dispose();
+    }
+  });
+
+  test("a deleted branch cannot turn a cached switch into a detached tag checkout", async () => {
+    const dir = initRepo("release");
+    execFileSync("git", ["tag", "release"], { cwd: dir });
+    const { git, service } = buildCachedService(dir);
+    try {
+      expect(await git.validateBranchRef(dir, "release")).toEqual({
+        kind: "local",
+        name: "release",
+      });
+      execFileSync("git", ["branch", "-d", "release"], { cwd: dir });
+
+      await expect(service.checkoutExistingBranch(dir, "release")).rejects.toThrow(
+        "Branch not found: release",
+      );
+      expect(headBranch(dir)).toBe("main");
+    } finally {
+      await git.dispose();
+    }
   });
 
   test("a cached branch cannot validate a padded name", async () => {

@@ -64,6 +64,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
@@ -1294,11 +1295,13 @@ describe("narrowed route-commit subscribers", () => {
     const core = createCoreRegistries();
     const afterPaint = createManualAfterPaintScheduler();
     const controller = createWorkspaceSwitch({
-      present: (state) => events.push(`present:${state.covering}`),
-      onCoverCommand: (command) => events.push(`cover-cmd:${command.kind}:${command.switchId}`),
+      cover: createRecordingSwitchCover(events),
       prepare: () => () => {},
       navigate: () => {},
       afterPaint,
+    });
+    controller.subscribe(() => {
+      if (!controller.getSnapshot()) events.push("switch-ended");
     });
 
     function SwitchableChatPane({ workspace }: { workspace: WorkspaceRef }) {
@@ -1370,15 +1373,14 @@ describe("narrowed route-commit subscribers", () => {
     // Microtask uncover invariant: native uncover command fires AFTER Commit 1's layout and
     // STRICTLY BEFORE task-end:ws-b (ImmediatePriority macrotask) and passive effects!
     const layoutIdx = events.indexOf("layout:ws-b");
-    const uncoverIdx = events.indexOf("cover-cmd:uncover:1");
+    const uncoverIdx = events.indexOf("lift:1");
     const taskEndIdx = events.indexOf("task-end:ws-b");
-    const presentFalseIdx = events.indexOf("present:false");
 
     expect(uncoverIdx).toBeGreaterThan(layoutIdx);
     expect(uncoverIdx).toBeLessThan(taskEndIdx);
-    expect(presentFalseIdx).toBeGreaterThan(uncoverIdx);
+    expect(events.indexOf("switch-ended")).toBeGreaterThan(uncoverIdx);
+    expect(events.filter((event) => event.includes("lift:"))).toEqual(["lift:1"]);
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
 
     queryClient.clear();
   });
