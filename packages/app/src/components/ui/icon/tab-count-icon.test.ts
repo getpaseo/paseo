@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { renderWebProbe } from "@/components/icons/test-web-probe";
 import { formatTabCount } from "./tab-count-icon";
-import { renderWebProbe } from "./test-web-probe";
 
 function readTagAttributes(markup: string, tagName: string): Record<string, string> {
   const tagMatch = markup.match(new RegExp(`<${tagName}\\b([^>]*)/?>`));
@@ -33,26 +33,27 @@ describe("TabCountIcon SVG geometry", () => {
     const result = await renderWebProbe(`
       import React from "react";
       import { renderToStaticMarkup } from "react-dom/server";
+      import "@/styles/unistyles";
       import { LucideProvider } from "lucide-react-native/context";
-      import PanelRight from "lucide-react-native/icons/panel-right";
-      import { TabCountIcon } from "@/components/icons/tab-count-icon";
+      import { Icon, TabCountIcon } from "@/components/ui/icon";
+
 
       const cases = [
-        { label: "touch-pill", size: 24, strokeWidth: 1.75, color: "#A1A5A4", count: 1 },
-        { label: "pointer-narrow", size: 16, strokeWidth: 1.75, color: "#71717a", count: 12 },
-        { label: "pointer-wide", size: 16, strokeWidth: 1.5, color: "#a1a1aa", count: 120 },
+        { label: "touch-pill", size: 24, strokeWidth: 1.75, count: 1 },
+        { label: "pointer-narrow", size: 16, strokeWidth: 1.75, count: 12 },
+        { label: "pointer-wide", size: 16, strokeWidth: 1.5, count: 120 },
       ];
 
       const output = cases.map((c) => ({
         label: c.label,
         tabCountMarkup: renderToStaticMarkup(
           <LucideProvider strokeWidth={c.strokeWidth}>
-            <TabCountIcon count={c.count} size={c.size} color={c.color} />
+            <TabCountIcon count={c.count} size={c.size} />
           </LucideProvider>,
         ),
         panelRightMarkup: renderToStaticMarkup(
           <LucideProvider strokeWidth={c.strokeWidth}>
-            <PanelRight size={c.size} color={c.color} />
+            <Icon name="sidebar-right" size={c.size} />
           </LucideProvider>,
         ),
       }));
