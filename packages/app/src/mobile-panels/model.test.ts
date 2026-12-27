@@ -1524,12 +1524,12 @@ describe("workspace switch native cover commands", () => {
     ]);
     expect(controller.getPresentation()).toEqual({ covering: true });
 
-    // laidOut() arms native uncover synchronously while deferring JS presentation + emit.
+    // present() already armed the native lift, so laidOut() sends it nothing more while JS
+    // presentation + emit stay deferred.
     secondDest.laidOut();
     expect(commands).toEqual([
       { kind: "cover", switchId: 1 },
       { kind: "cover", switchId: 2 },
-      { kind: "uncover", switchId: 2, force: false },
       { kind: "uncover", switchId: 2, force: false },
     ]);
     expect(controller.getPresentation()).toEqual({ covering: true });

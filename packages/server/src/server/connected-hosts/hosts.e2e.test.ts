@@ -2905,10 +2905,11 @@ test(
     await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
     const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
     const remote = await origin.paseo.hosts.client(serverId);
-    const response = await remote.agents.ref(agent.id).timeline.refetch({ limit: 0 });
+    const response = await remote.agents.ref(agent.id).timeline.fetchAll();
     const messages = response.entries.flatMap((row) =>
       row.item.type === "user_message" ? [row.item.text] : [],
     );
+    expect(response.pageCount).toBeGreaterThan(1);
     expect(messages).toHaveLength(rowCount);
     expect(messages.every((message) => message === text)).toBe(true);
     expect(
@@ -2922,16 +2923,8 @@ test(
 test("a host channel waits for its downstream consumer without blocking sibling requests", async () => {
   const b = await daemon();
   const destination = await api(b);
-  const workspace = await destination.paseo.workspaces.create({
-    source: { kind: "directory", path: b.workDir },
-  });
-  const agent = await workspace.agents.create({
-    config: { provider: "claude/claude-test", modeId: "full-access" },
-    title: "Flow-controlled history",
-  });
-  const text = "x".repeat(240 * 1024);
-  for (let index = 0; index < 50; index++)
-    await b.daemon.agentManager.appendTimelineItem(agent.id, { type: "user_message", text });
+  const payload = Buffer.alloc(2 * 1024 * 1024, 0x78);
+  await writeFile(join(b.workDir, "flow-control.bin"), payload);
 
   const channel = createHostChannelTransport(
     destination.client,
@@ -2955,26 +2948,20 @@ test("a host channel waits for its downstream consumer without blocking sibling 
     reconnect: { enabled: false },
     transportFactory: () => channel,
   });
-  const remote = createPaseoApi(consumer);
   cleanup.push(async () => {
     forward.resolve();
-    await remote.dispose();
     await consumer.close();
   });
   await consumer.connect();
-  const history = remote.agents.ref(agent.id).timeline.refetch({ limit: 0 });
-  void history.catch(() => {}); // Cleanup can close the request after an earlier assertion fails.
+  const fileRead = consumer.readFile(b.workDir, "flow-control.bin");
+  void fileRead.catch(() => {}); // Cleanup can close the request after an earlier assertion fails.
   await received.promise;
   // A round trip on the same physical link must progress while this channel is held.
   await destination.client.ping();
   expect(binaryFrames).toBe(1);
   forward.resolve();
-  const response = await history;
-  const messages = response.entries.flatMap((row) =>
-    row.item.type === "user_message" ? [row.item.text] : [],
-  );
-  expect(messages).toHaveLength(50);
-  expect(messages.every((message) => message === text)).toBe(true);
+  const downloaded = await fileRead;
+  expect(Buffer.from(downloaded.bytes).equals(payload)).toBe(true);
   await consumer.ping();
 });
 

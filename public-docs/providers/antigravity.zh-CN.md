@@ -18,6 +18,14 @@ Antigravity 内置于 Paseo 且默认启用，无需安装插件或额外配置�
 
 如果 `agy` 不在 daemon 的 PATH 中，请使用[命令覆盖](/docs/providers/custom#custom-binary)，并在参数中保留 `acp`。
 
+## 更新 {#updates}
+
+打开 **设置 → Providers → Antigravity** 可以检查 `agy` CLI 是否有新版本，或运行 `agy update`。只有在你打开 Provider 设置或手动刷新检查时，Paseo 才会查询对应平台和架构（`linux_amd64`、`linux_arm64`、`darwin_amd64`、`darwin_arm64`、`windows_amd64` 或 `windows_arm64`）的官方 Antigravity CLI 发布清单。
+
+如果无法访问清单、请求超时、响应内容无法解析，或当前主机架构没有已发布的清单，Paseo 会将更新状态显示为未知。
+
+点击 **Update** 会直接运行 `agy update` 并实时输出日志。自动更新要求使用直接的 `agy` 命令，且在 `acp` 之前不包含额外参数；如果你配置了封装脚本或额外的 `acp` 前置参数，请手动更新 CLI。
+
 ## 权限 {#permissions}
 
 Paseo 连接到 `agy acp`，并显示 CLI 提供的权限模式。**Full access** 是默认模式。

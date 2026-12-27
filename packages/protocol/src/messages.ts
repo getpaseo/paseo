@@ -2469,14 +2469,14 @@ export const AgentTimelineCursorSchema = z.object({
 });
 
 export const FetchAgentTimelineRequestMessageSchema = z.object({
-  // Keep available turns whole for tail/before pages; after catch-up stays incremental.
+  // Best-effort turn extension on tail/before pages within the host's page budget; after catch-up stays incremental.
   wholeTurns: z.boolean().optional(),
   type: z.literal("fetch_agent_timeline_request"),
   agentId: z.string(),
   requestId: z.string(),
   direction: z.enum(["tail", "before", "after"]).optional(),
   cursor: AgentTimelineCursorSchema.optional(),
-  // 0 means "all matching rows for this query window".
+  // Maximum projected entries to return, capped by the host's page budget. 0 or omitted returns one default bounded page.
   limit: z.number().int().nonnegative().optional(),
   // Default should be projected for app timeline loading.
   projection: z.enum(["projected", "canonical"]).optional(),
@@ -5538,9 +5538,9 @@ export const AgentStreamMessageSchema = z.object({
     agentId: z.string(),
     event: AgentStreamEventPayloadSchema,
     timestamp: z.string(),
-    // Present for timeline events. Maps 1:1 to canonical in-memory timeline rows.
+    // Present for timeline events. Maps 1:1 to canonical source sequence numbers.
     seq: z.number().int().nonnegative().optional(),
-    // The seq where the row this event updates starts. Absent from hosts that do not send it.
+    // Canonical stored row anchor (`timeline_rows.seq_start`) this event updates. Absent on older hosts.
     seqStart: z.number().int().nonnegative().optional(),
     epoch: z.string().optional(),
   }),
@@ -9889,6 +9889,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.providerSnapshotReferences]: z.boolean().optional(),
       [CLIENT_CAPS.timelineReplacementInvalidation]: z.boolean().optional(),
       [CLIENT_CAPS.timelineRewindOperations]: z.boolean().optional(),
+      [CLIENT_CAPS.boundedTimelinePages]: z.boolean().optional(),
       [CLIENT_CAPS.timelineNotifications]: z.boolean().optional(),
       [CLIENT_CAPS.pluginTimelineItems]: z.boolean().optional(),
       [CLIENT_CAPS.timelineProviderSwitches]: z.boolean().optional(),

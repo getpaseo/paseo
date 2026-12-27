@@ -20,6 +20,14 @@ Antigravity is built into Paseo and enabled by default. You do not need a plugin
 
 If `agy` is outside your daemon PATH, use a [command override](/docs/providers/custom#custom-binary) and keep `acp` in the arguments.
 
+## Updates
+
+Open **Settings → Providers → Antigravity** to check for a newer `agy` CLI release or run `agy update`. Paseo checks the official Antigravity CLI release manifest for your platform and architecture (`linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64`, `windows_amd64`, or `windows_arm64`) only when you open provider settings or refresh the check.
+
+If the manifest cannot be reached, times out, returns an unreadable response, or your host architecture has no published manifest, Paseo reports the update status as unknown.
+
+Clicking **Update** runs `agy update` directly and streams its output. Automatic updates require a direct `agy` command with no extra arguments before `acp`; if you configured a wrapper command or extra pre-`acp` flags, update your CLI manually.
+
 ## Permissions
 
 Paseo connects to `agy acp` and shows the permission modes that the CLI provides. **Full access** is the default mode.
