@@ -21,7 +21,7 @@ import {
   runFollowMode,
   runOneShotMode,
 } from "./logs.js";
-import { readLogHistory } from "./logs-history.js";
+import { readLogHistory, selectLogTail } from "./logs-history.js";
 
 // Two in a row still fit inside Vitest's 5 s test timeout, so a stall reports the unmet expectation.
 const FOLLOW_WAIT = { timeout: 2_000 };
@@ -337,10 +337,7 @@ describe("createFollowTranscriptWriter", () => {
       error: null,
     } as const;
     const chunks: string[] = [];
-    const writer = createFollowTranscriptWriter((chunk) => chunks.push(chunk), undefined, {
-      items: [call],
-      tailCount: 1,
-    });
+    const writer = createFollowTranscriptWriter((chunk) => chunks.push(chunk), undefined, [call]);
     writer.push({ ...call, status: "completed" });
     expect(chunks.join("")).toBe("[Bash]\n");
     writer.end();
@@ -371,7 +368,7 @@ describe("createFollowTranscriptWriter", () => {
         output += chunk;
       },
       undefined,
-      { items: history, tailCount: tail },
+      selectLogTail(history, tail, "transcript"),
     );
     writer.push({ ...call, status: "completed" });
     expect(output).toBe(expected);
@@ -447,6 +444,14 @@ describe("createFollowJsonWriter", () => {
   });
 });
 
+/** The client's real page iterator over a fake timeline RPC. */
+function pagesOver(
+  fetch: DaemonClient["fetchAgentTimeline"],
+): DaemonClient["fetchAgentTimelinePages"] {
+  return (agentId, options) =>
+    iterateAgentTimelinePages((pageOptions) => fetch(agentId, pageOptions), options);
+}
+
 function createFollowTestClient(overrides?: {
   initialState?: ConnectionState;
   fetchAgentTimeline?: DaemonClient["fetchAgentTimeline"];
@@ -495,12 +500,7 @@ function createFollowTestClient(overrides?: {
   };
 
   const client = {
-    fetchAgentTimelinePages(agentId: string, options?: PaseoAgentTimelinePagesOptions) {
-      return iterateAgentTimelinePages(
-        (pageOptions) => client.fetchAgentTimeline(agentId, pageOptions),
-        options,
-      );
-    },
+    fetchAgentTimelinePages: pagesOver((...args) => client.fetchAgentTimeline(...args)),
     subscribeConnectionStatus(listener: (status: ConnectionState) => void) {
       listeners.add(listener);
       listener(state);
@@ -747,7 +747,7 @@ describe("runFollowMode", () => {
       await runFollowMode({
         client: harness.client as unknown as DaemonClient,
         agentId: "agent_1",
-        options: { daemonTarget: { kind: "endpoint", host: "127.0.0.1:1234" }, tail: "0" },
+        options: { daemonTarget: { kind: "endpoint", host: "127.0.0.1:1234" }, tail: "10" },
         sinceTimestampMs: undefined,
       });
     } catch (error) {
@@ -889,12 +889,7 @@ function createTimelineHistory(
     append,
     requests,
     fetchAgentTimeline,
-    fetchAgentTimelinePages(agentId: string, options?: PaseoAgentTimelinePagesOptions) {
-      return iterateAgentTimelinePages(
-        (pageOptions) => fetchAgentTimeline(agentId, pageOptions),
-        options,
-      );
-    },
+    fetchAgentTimelinePages: pagesOver(fetchAgentTimeline),
   };
 }
 
@@ -1068,6 +1063,18 @@ describe("follow logs history", () => {
 
     expect(transcript).toBe(userLines(1, 250));
     expect(header).toContain("(last 250 entries;");
+  });
+
+  it("does not count an entry the transcript leaves out", async () => {
+    const items: AgentTimelineItem[] = [
+      ...userRows(2),
+      { type: "notification", level: "info", message: "note" },
+    ];
+
+    const { transcript, header } = await follow(createTimelineHistory(items), { tail: "2" });
+
+    expect(transcript).toBe(userLines(2, 2));
+    expect(header).toContain("(last 1 entry;");
   });
 
   it("finds --filter matches older than one page", async () => {

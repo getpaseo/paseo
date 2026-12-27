@@ -5,7 +5,10 @@ import {
   type PaseoAgentTimelinePagesOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { projectAgentActivityItems } from "@getpaseo/server/agent-activity";
+import {
+  createSettledActivityCounter,
+  projectAgentActivityItems,
+} from "@getpaseo/server/agent-activity";
 
 /** What `--tail` counts: raw timeline items (`--json`) or curated transcript entries. */
 export type LogView = "items" | "transcript";
@@ -57,19 +60,6 @@ export function selectLogTail(
 }
 
 /**
- * Whether older history can no longer change the last `tail` entries. The transcript joins
- * neighbouring text, including one message split around notices, so it also needs an older
- * entry that ends such a join.
- */
-function coversTail(items: AgentTimelineItem[], tail: number, view: LogView): boolean {
-  if (items.length < tail) return false;
-  if (view === "items") return true;
-  return projectAgentActivityItems(items)
-    .slice(0, -tail)
-    .some((item) => item.type !== "notification" && item.type !== "plugin");
-}
-
-/**
  * Matching history, oldest first, read newest page first only as far back as `tail` needs.
  *
  * `--since` never ends the walk by itself: an entry keeps its place but carries the time of its
@@ -96,22 +86,27 @@ export async function readLogHistory(
       ? DEFAULT_TIMELINE_PAGE_LIMIT
       : Math.min(DEFAULT_TIMELINE_PAGE_LIMIT, tail + lookBehind);
 
-  let entries: FetchAgentTimelinePayload["entries"] = [];
+  const countSettled = view === "transcript" ? createSettledActivityCounter() : undefined;
+  const pages: FetchAgentTimelinePayload["entries"][] = [];
+  let covered = 0;
   let newest: FetchAgentTimelinePayload["endCursor"] = null;
-  let pageCount = 0;
   for await (const page of client.fetchAgentTimelinePages(agentId, {
     ...pageOptions,
     direction: "tail",
     limit,
   })) {
-    pageCount += 1;
     newest ??= page.endCursor;
-    entries = page.entries.filter(matches).concat(entries);
-    const items = entries.map((entry) => entry.item);
-    if (tail !== undefined && coversTail(items, tail, view)) break;
+    const matched = page.entries.filter(matches);
+    pages.push(matched);
+    if (tail === undefined) continue;
+    covered = countSettled
+      ? countSettled(matched.map((entry) => entry.item))
+      : covered + matched.length;
+    if (covered >= tail) break;
   }
+  let entries = pages.toReversed().flat();
 
-  if (catchUp && pageCount > 1 && newest) {
+  if (catchUp && pages.length > 1 && newest) {
     const rows = new Map(entries.map((entry) => [entry.seqStart, entry]));
     for await (const page of client.fetchAgentTimelinePages(agentId, {
       ...pageOptions,

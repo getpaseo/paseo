@@ -104,11 +104,6 @@ export interface FollowTranscriptWriter {
   end(): void;
 }
 
-interface FollowTranscriptHistory {
-  items: readonly AgentTimelineItem[];
-  tailCount: number;
-}
-
 function lastNonWhitespaceIndex(text: string): number {
   for (let index = text.length - 1; index >= 0; index -= 1) {
     if (!/\s/.test(text[index])) {
@@ -116,6 +111,10 @@ function lastNonWhitespaceIndex(text: string): number {
     }
   }
   return -1;
+}
+
+function curateHistory(items: readonly AgentTimelineItem[]) {
+  return curateProjectedActivityEntries(items, { includeErrorNotifications: true });
 }
 
 /**
@@ -130,16 +129,10 @@ function lastNonWhitespaceIndex(text: string): number {
 export function createFollowTranscriptWriter(
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
   filter?: string,
-  history?: FollowTranscriptHistory,
+  /** Projected entries to print first, so deduplication remembers the tool rows it printed. */
+  historyItems: readonly AgentTimelineItem[] = [],
 ): FollowTranscriptWriter {
-  let historyItems: AgentTimelineItem[] = [];
-  // Limit the transcript after projection, so deduplication remembers the tool rows it printed.
-  if (history) {
-    historyItems = selectLogTail(history.items, history.tailCount, "transcript");
-  }
-  const historyTranscript = curateProjectedActivityEntries(historyItems, {
-    includeErrorNotifications: true,
-  })
+  const historyTranscript = curateHistory(historyItems)
     .map((entry) => entry.text)
     .join("\n");
   if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
@@ -416,10 +409,7 @@ export async function runFollowMode({
 
     const writer = json
       ? createFollowJsonWriter(options.filter)
-      : createFollowTranscriptWriter(undefined, options.filter, {
-          items: existingItems,
-          tailCount,
-        });
+      : createFollowTranscriptWriter(undefined, options.filter, shownItems);
     finishTranscript = writer.end;
 
     if (json) {
@@ -429,7 +419,10 @@ export async function runFollowMode({
     }
 
     // Subscribe to new events
-    const shown = shownItems.length;
+    // The transcript leaves some entries out, such as notices that are not errors.
+    const shown = json
+      ? shownItems.length
+      : shownItems.filter((item) => curateHistory([item]).length > 0).length;
     const tailLabel = shown === 0 ? "no history" : `last ${shown} entr${shown === 1 ? "y" : "ies"}`;
 
     // Keep stdout parseable in JSON mode: one timeline item per line, notices on stderr.
