@@ -282,6 +282,23 @@ it("clamps negative remaining counts and percentages when premium quota is excee
   });
 });
 
+it("shows a used-up premium quota when GitHub clears has_quota", async () => {
+  const report = await fetchPremiumQuota({
+    has_quota: false,
+    entitlement: 1500,
+    remaining: -3,
+    percent_remaining: 0,
+    unlimited: false,
+  });
+  expect(report).toMatchObject({
+    status: "available",
+    windows: [{ id: "premium_interactions", usedPct: 100, remainingPct: 0 }],
+    details: expect.arrayContaining([
+      { id: "premium_remaining", label: "Premium requests remaining", value: "0 / 1500" },
+    ]),
+  });
+});
+
 it.each([
   undefined,
   null,

@@ -130,8 +130,9 @@ export async function fetchUsage(
     if (
       !snapshot ||
       snapshot.unlimited ||
-      snapshot.has_quota === false ||
-      snapshot.entitlement === 0
+      snapshot.entitlement === 0 ||
+      // GitHub also clears has_quota once a real allowance is used up.
+      (snapshot.has_quota === false && !snapshot.entitlement)
     )
       continue;
     if (snapshot.percent_remaining != null) {
