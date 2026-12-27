@@ -136,7 +136,7 @@ import {
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
-import { useComposerPluginCommands } from "@/agent-commands";
+import { useAgentCommandHints, useComposerPluginCommands } from "@/agent-commands";
 import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
@@ -1302,6 +1302,7 @@ function ComposerContentImpl({
     workspaceId,
     agentId,
   });
+  const agentCommandNames = useAgentCommandHints()?.names;
   // One switch for every client-side command, built-in or plugin, on the send and queue paths.
   const handlesClientCommands = mode.runsClientCommands;
   const pluginClientSlashCommands = handlesClientCommands
@@ -1512,7 +1513,11 @@ function ComposerContentImpl({
   /** Runs `text` as a client command when it is one; false sends it to the agent. */
   const runComposerClientCommand = useCallback(
     (text: string, hasAttachments: boolean): boolean => {
-      const clientSlashCommand = resolveClientSlashCommand({ text, hasAttachments });
+      const clientSlashCommand = resolveClientSlashCommand({
+        text,
+        hasAttachments,
+        agentCommandNames,
+      });
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) return true;
       const pluginSlashCommand = resolvePluginClientSlashCommand({
         text,
@@ -1522,7 +1527,12 @@ function ComposerContentImpl({
       runPluginClientSlashCommand(pluginSlashCommand, hasAttachments);
       return true;
     },
-    [pluginClientSlashCommands, runClientSlashCommand, runPluginClientSlashCommand],
+    [
+      agentCommandNames,
+      pluginClientSlashCommands,
+      runClientSlashCommand,
+      runPluginClientSlashCommand,
+    ],
   );
 
   const { pickImages, takePhoto } = useImageAttachmentPicker();

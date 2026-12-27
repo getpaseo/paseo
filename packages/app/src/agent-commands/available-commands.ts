@@ -1,5 +1,5 @@
 import type { AgentSlashCommand } from "./use-query";
-import { CLIENT_SLASH_COMMANDS, type ClientSlashCommand } from "@/client-slash-commands";
+import { clientSlashCommandsBeside, type ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { mergeSlashCommandSources } from "@/plugins/client-slash-commands/model";
 import type { PromptCommand, PromptCommands } from "@/rich-text";
@@ -30,7 +30,7 @@ export interface AvailableCommandsInput {
 
 export function availableCommandsOf(input: AvailableCommandsInput): AvailableCommands {
   const atStart = mergeSlashCommandSources({
-    builtIn: CLIENT_SLASH_COMMANDS,
+    builtIn: clientSlashCommandsBeside(new Set(input.commands.map((command) => command.name))),
     plugins: input.pluginCommands,
     provider: input.commands,
     onPluginCollision: input.onPluginCollision ?? (() => {}),
