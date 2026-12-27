@@ -464,7 +464,9 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
         observed.push([...requests]);
       }
       assert.deepStrictEqual(observed[0], [{ direction: "tail", limit: 5, cursor: undefined }]);
-      for (const index of [1, 2, 3, 4, 7, 8, 11, 12]) {
+      // Text asks for one extra row: older history can still join the oldest entry it prints.
+      assert.deepStrictEqual(observed[1], [{ direction: "tail", limit: 6, cursor: undefined }]);
+      for (const index of [2, 3, 4, 7, 8, 11, 12]) {
         assert(observed[index].length >= 2);
         assert.strictEqual(observed[index][0].direction, "tail");
         assert.strictEqual(observed[index][0].cursor, undefined);
@@ -482,8 +484,8 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
         assert(cursors.every((cursor) => cursor.epoch === epoch));
         assert(cursors.every((cursor, i) => i === 0 || cursor.seq < cursors[i - 1].seq));
       }
-      for (const index of [1, 3, 4, 8, 11, 12]) assert(observed[index].length >= 3);
-      assert.strictEqual(observed[2].length, 2);
+      for (const index of [3, 4, 8, 12]) assert(observed[index].length >= 3);
+      for (const index of [2, 11]) assert.strictEqual(observed[index].length, 2);
       assert.deepStrictEqual(observed[5], []);
       assert.deepStrictEqual(observed[6], []);
       assert.deepStrictEqual(observed[9], []);

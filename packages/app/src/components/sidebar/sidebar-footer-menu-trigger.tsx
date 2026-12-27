@@ -1,9 +1,8 @@
 import type { ReactElement, RefObject } from "react";
 import { Text, View } from "react-native";
-import type { LucideIcon } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { DensityIcon } from "@/components/ui/density-icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { density } from "@/styles/density";
 import {
@@ -22,7 +21,7 @@ export function SidebarFooterMenuTrigger({
   testID,
   buttonRef,
 }: {
-  icon: LucideIcon;
+  icon: IconName;
   label: string;
   menuOpen: boolean;
   testID: string;
@@ -45,11 +44,7 @@ export function SidebarFooterMenuTrigger({
                 {chrome.showBareHighlight ? (
                   <SidebarFooterIconHighlight visible={pressed || open} />
                 ) : null}
-                <DensityIcon
-                  icon={icon}
-                  size="md"
-                  color={hovered ? "foreground" : "foregroundMuted"}
-                />
+                <Icon name={icon} tone={hovered ? "foreground" : undefined} />
               </>
             )}
           </DropdownMenuTrigger>

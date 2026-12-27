@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { microphoneOwners } from "@/audio/microphone-owners";
+import { createElectronOutputMute } from "@/audio/output-mute.electron";
+import { createDeferred } from "@/test-utils/deferred";
 import {
   createDictationStoreHarness,
   dictationStatusOf,
@@ -36,12 +38,14 @@ describe("dictation with the browser's microphone", () => {
     expect(atob(daemon.chunkPayloads[0].audio).length).toBeGreaterThan(0);
   });
 
-  it("restores muted audio and frees the microphone when its track ends", async () => {
+  it("mutes only after first audio frame and restores muted audio when its track ends", async () => {
     const { store, mic, outputMute, notices, input } = createWebHarness();
     await store.start(input("A", { muteOutput: true }));
-    expect(outputMute.calls).toEqual(["mute"]);
+    expect(outputMute.calls).toEqual([]);
+    mic.deliverPcmFrame();
+    expect(outputMute.calls).toEqual(["acquire"]);
     mic.endLatestTrack();
-    expect(outputMute.calls).toEqual(["mute", "restore"]);
+    expect(outputMute.calls).toEqual(["acquire", "release"]);
     expect(notices).toEqual([{ kind: "interrupted" }]);
     expect(store.getState().activeCaptureTargetKey).toBeNull();
   });
@@ -92,7 +96,7 @@ describe("dictation with the browser's microphone", () => {
     await store.start(input("A"));
     expect(pluginCanRecord()).toBe(false);
     mic.endLatestTrack();
-    expect(pluginCanRecord()).toBe(true);
+    await vi.waitFor(() => expect(pluginCanRecord()).toBe(true));
 
     // 3. Dictation keeps the microphone after its composer closes, until it is finished.
     const composer = openComposer(store, dictationTarget("B"));
@@ -104,5 +108,74 @@ describe("dictation with the browser's microphone", () => {
     await store.confirm("B", { autoSend: false });
     expect(pluginCanRecord()).toBe(true);
     await whenDictationStatus(store, "B", "idle");
+  });
+
+  it("awaits async Electron unmute IPC before track.stop() and bounds stalls so teardown never hangs", async () => {
+    const events: string[] = [];
+    let muteDispatched = createDeferred<void>();
+    const unmuteStarted = createDeferred<void>();
+    const finishUnmute = createDeferred<void>();
+    let stallUnmute = false;
+
+    const electronOutputMute = createElectronOutputMute({
+      getPlatform: () => "darwin",
+      releaseTimeoutMs: 50,
+      invoke: async (_command, args) => {
+        events.push(`ipc:${args.muted}`);
+        if (args.muted) {
+          muteDispatched.resolve();
+          return;
+        }
+        unmuteStarted.resolve();
+        if (stallUnmute) {
+          await new Promise<void>(() => {});
+        }
+        await finishUnmute.promise;
+        events.push("ipc:unmuted");
+      },
+    });
+
+    const mic = installSyntheticMicrophone();
+    mic.onTrackStop(() => events.push("track:stop"));
+    const { store, input } = createDictationStoreHarness(createFakeDictationDaemon(), {
+      createAudioSource: createDictationAudioSource,
+      outputMute: electronOutputMute,
+    });
+
+    await store.start(input("A", { muteOutput: true }));
+    expect(events).toEqual([]);
+
+    const track = mic.openedStreams[0].getAudioTracks()[0];
+    mic.deliverPcmFrame();
+    await muteDispatched.promise;
+    expect(events).toEqual(["ipc:true"]);
+
+    const confirmPromise = store.confirm("A", { autoSend: false });
+    await unmuteStarted.promise;
+    expect(track.readyState).toBe("live");
+    expect(events).toEqual(["ipc:true", "ipc:false"]);
+
+    finishUnmute.resolve();
+    await confirmPromise;
+    expect(track.readyState).toBe("ended");
+    expect(events).toEqual(["ipc:true", "ipc:false", "ipc:unmuted", "track:stop"]);
+
+    // When OS audio hangs, the bounded cap still lets cancel() close the mic track cleanly.
+    vi.useFakeTimers();
+    try {
+      stallUnmute = true;
+      muteDispatched = createDeferred<void>();
+      await store.start(input("B", { muteOutput: true }));
+      const stalledTrack = mic.openedStreams[1].getAudioTracks()[0];
+      mic.deliverPcmFrame();
+      await muteDispatched.promise;
+
+      const cancelPromise = store.cancel("B");
+      await vi.advanceTimersByTimeAsync(50);
+      await cancelPromise;
+      expect(stalledTrack.readyState).toBe("ended");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -33,7 +33,9 @@ const CORE_RETIRED_TERMS: readonly RetiredTerm[] = [
     pattern: /\benroll(?:ed|ing|s|ment)?\b/i,
     replacement: "signed in / saved sign-in",
   },
-  { label: "Shared access", pattern: /\bshared access\b/i, replacement: "People" },
+  { label: "Shared access", pattern: /\bshared access\b/i, replacement: "Accounts" },
+  { label: "people", pattern: /\bpeople\b/i, replacement: "accounts" },
+  { label: "login", pattern: /\blogins?\b/i, replacement: "sign-in" },
   { label: "relay latch", pattern: /\brelay latch\b/i, replacement: "invite-only relay" },
   {
     label: "relay requirement",
@@ -152,6 +154,14 @@ describe("access vocabulary (retired words check)", () => {
       {
         key: "onboarding.install.npm.getPairingLink",
         text: en.onboarding.install.npm.getPairingLink,
+      },
+      {
+        key: "providerUsage.loginRejected",
+        text: en.providerUsage.loginRejected,
+      },
+      {
+        key: "providerUsage.loginExpired",
+        text: en.providerUsage.loginExpired,
       },
     ];
 

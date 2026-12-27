@@ -84,8 +84,7 @@ async function command(name, args) {
     async (_, input) => {
       const handlers = global.lifecycle.createDaemonCommandHandlers({
         outputMute: {
-          mute: async () => {},
-          restore: async () => {},
+          setWindowDesired: async () => {},
           restoreAll: async () => {},
         },
       });

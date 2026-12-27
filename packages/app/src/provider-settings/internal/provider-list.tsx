@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { SettingsAddRow, SettingsCard } from "@/components/settings";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -58,12 +58,12 @@ export function ProviderList({
   const { entries, isLoading } = useProvidersSnapshot(serverId);
   const listed = useMemo(() => readListedProviders(entries), [entries]);
   const { rows, canReorder, reorder } = useProviderOrder(serverId, listed);
-  const handleDragEnd = useCallback(
+  const handleReorder = useCallback(
     (next: ListedRow[]) => reorder(next.map((row) => row.id)),
     [reorder],
   );
   const renderProvider = useCallback(
-    ({ item, isActive }: DraggableRenderItemInfo<ListedRow>) => (
+    ({ item, isDragging }: SortableListRenderItemInfo<ListedRow>) => (
       <View style={settingsStyles.rowBorder}>
         <ListedProvider
           serverId={serverId}
@@ -71,7 +71,7 @@ export function ProviderList({
           label={item.label}
           selected={selectedProviderId === item.id}
           reorderable={canReorder}
-          dragging={isActive}
+          dragging={isDragging}
           onOpen={onOpenProvider}
           onRemoved={onRemoved}
         />
@@ -90,16 +90,14 @@ export function ProviderList({
   } else {
     body = (
       <SettingsCard testID="provider-list">
-        <DraggableList
+        <SortableList
           data={rows}
           keyExtractor={providerKey}
           renderItem={renderProvider}
-          onDragEnd={handleDragEnd}
-          extraData={renderProvider}
-          scrollEnabled={false}
-          scaleActiveRow={false}
-          useDragHandle
-          containerStyle={styles.rows}
+          onReorder={handleReorder}
+          handleOnly
+          disabled={!canReorder}
+          style={styles.rows}
         />
         <SettingsAddRow
           label={t("settings.providers.addProvider")}
