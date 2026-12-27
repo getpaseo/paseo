@@ -473,9 +473,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1.5],
     marginTop: theme.spacing[1],
   },
-  // One line of hint text tall, so the mark centers on the first line when the hint wraps.
+  // About one line of hint text tall, so the mark centers on the first line when the hint wraps.
+  // The negative margin takes that height out of the row: the text alone sizes the line, in any
+  // font.
   hintMark: {
     height: Math.round(theme.fontSize.sm * 1.2),
+    marginBottom: -Math.round(theme.fontSize.sm * 1.2),
     justifyContent: "center",
     flexShrink: 0,
   },
