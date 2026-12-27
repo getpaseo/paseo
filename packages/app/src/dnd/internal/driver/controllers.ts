@@ -233,7 +233,10 @@ export function createWebPointerController(
     onPointerCancel: (id: number) => void (id === pid && cancel()),
     onKeyDown: (key: string) => (key === "Escape" && phase !== "idle" ? (cancel(), true) : false),
     onBlur: () => void (phase !== "idle" && cancel()),
-    dispose: cancel,
+    dispose: (options?: { preserveActive?: boolean }) => {
+      if (options?.preserveActive && phase === "active") return;
+      cancel();
+    },
   };
 }
 

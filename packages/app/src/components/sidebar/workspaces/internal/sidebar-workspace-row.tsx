@@ -1,6 +1,6 @@
 import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
 import { useWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback";
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -33,7 +33,6 @@ import {
 } from "@/components/sidebar/workspace-trailing";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { showsSidebarServiceStatus } from "@/constants/presentation";
-import { usesTouchLongPressHold } from "@/constants/touch-timing";
 import { useToast } from "@/contexts/toast-context";
 import { DragHandle } from "@/dnd";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -61,6 +60,7 @@ import {
   useSidebarRowShortcut,
   useSidebarWorkspaceEntry,
 } from "./model-provider";
+import { useSidebarDragPressGuard } from "./sidebar-drag-sequence";
 import { useSidebarWorkspaceSwitch } from "./sidebar-workspace-switch-context";
 import type { SidebarRowPlacement } from "./types";
 
@@ -292,13 +292,7 @@ function SidebarWorkspaceRowInner({
   const isEditingTitle = titleEditor !== null;
   const disableDrag = isEditingTitle || isSelectionMode;
 
-  const didDragRef = useRef(false);
-  if (usesTouchLongPressHold && isDragging) {
-    didDragRef.current = true;
-  }
-  const clearDidDrag = useCallback(() => {
-    didDragRef.current = false;
-  }, []);
+  const { didDragRef, onPressIn: clearDidDrag } = useSidebarDragPressGuard(isDragging);
 
   const {
     onPress: handleNavigatePress,

@@ -1,14 +1,53 @@
-import { useCallback, type MutableRefObject, type ReactElement } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type MutableRefObject,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import type { ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { SidebarSurfaceProvider, useSidebarSurface } from "@/components/sidebar-surface";
 import { isNative as platformIsNative } from "@/constants/platform";
+import { usesTouchLongPressHold } from "@/constants/touch-timing";
 import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { useSidebarModelPortalBridge } from "./model-provider";
 import {
   SidebarWorkspaceSwitchProvider,
   useSidebarWorkspaceSwitch,
 } from "./sidebar-workspace-switch-context";
+
+export interface SidebarDragPressGuard {
+  didDragRef: RefObject<boolean>;
+  onPressIn: () => void;
+  consumeDidDrag: () => boolean;
+}
+
+/**
+ * Single press-suppression policy for draggable sidebar rows and headers: suppresses a trailing
+ * `onPress` after a committed touch long-press drag lifts and releases in place.
+ */
+export function useSidebarDragPressGuard(isDragging: boolean): SidebarDragPressGuard {
+  const didDragRef = useRef(false);
+  useLayoutEffect(() => {
+    if (usesTouchLongPressHold && isDragging) {
+      didDragRef.current = true;
+    }
+  }, [isDragging]);
+
+  const onPressIn = useCallback(() => {
+    didDragRef.current = false;
+  }, []);
+
+  const consumeDidDrag = useCallback(() => {
+    if (!didDragRef.current) return false;
+    didDragRef.current = false;
+    return true;
+  }, []);
+
+  return { didDragRef, onPressIn, consumeDidDrag };
+}
 
 export interface SidebarDragSequenceProps<T> {
   items: readonly T[];

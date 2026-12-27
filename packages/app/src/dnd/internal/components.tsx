@@ -363,6 +363,24 @@ const NOOP_SCROLL_PROPS: DragScrollContainerBinding["scrollProps"] = {
   scrollEventThrottle: 16,
 };
 
+function scrollNodeToOffset(
+  node: DragScrollContainerOptions["scrollRef"]["current"],
+  axis: DragScrollContainerOptions["axis"],
+  offset: number,
+  animated: boolean,
+): boolean {
+  if (!node) return false;
+  if ("scrollTo" in node && typeof node.scrollTo === "function") {
+    node.scrollTo(axis === "vertical" ? { y: offset, animated } : { x: offset, animated });
+    return true;
+  }
+  if ("scrollToOffset" in node && typeof node.scrollToOffset === "function") {
+    node.scrollToOffset({ offset, animated });
+    return true;
+  }
+  return false;
+}
+
 export function useDragScrollContainer(
   options: DragScrollContainerOptions,
 ): DragScrollContainerBinding {
@@ -395,6 +413,12 @@ export function useDragScrollContainer(
   });
   useLayoutEffect(() => scope.setIds(chain), [chain, scope]);
 
+  const scrollTo = useCallback(
+    (offset: number, opts?: { animated?: boolean }) =>
+      scrollNodeToOffset(scrollRef.current, axis, offset, opts?.animated ?? false),
+    [axis, scrollRef],
+  );
+
   const spec = useMemo<ScrollContainerSpec>(
     () => ({
       id,
@@ -404,23 +428,9 @@ export function useDragScrollContainer(
       disabled,
       parentScrollContainerIds: parentIds,
       measure: (cb) => measureViewNode(scrollRef.current, cb),
-      scrollTo: (offset) => {
-        const node = scrollRef.current;
-        if (!node) return false;
-        if ("scrollTo" in node && typeof node.scrollTo === "function") {
-          node.scrollTo(
-            axis === "vertical" ? { y: offset, animated: false } : { x: offset, animated: false },
-          );
-          return true;
-        }
-        if ("scrollToOffset" in node && typeof node.scrollToOffset === "function") {
-          node.scrollToOffset({ offset, animated: false });
-          return true;
-        }
-        return false;
-      },
+      scrollTo: (offset) => scrollTo(offset, { animated: false }),
     }),
-    [axis, disabled, edgePx, id, maxSpeedPx, parentIds, scrollRef],
+    [axis, disabled, edgePx, id, maxSpeedPx, parentIds, scrollRef, scrollTo],
   );
   const containerOps = useMemo<RegistryOps<ScrollContainerSpec> | null>(
     () =>
@@ -466,7 +476,7 @@ export function useDragScrollContainer(
     };
   }, [isV, report, session]);
   return useMemo(
-    () => ({ scrollProps, reportScrollMetrics, ScrollScope: scope.ScrollScope }),
-    [reportScrollMetrics, scope.ScrollScope, scrollProps],
+    () => ({ scrollProps, scrollTo, reportScrollMetrics, ScrollScope: scope.ScrollScope }),
+    [reportScrollMetrics, scope.ScrollScope, scrollProps, scrollTo],
   );
 }

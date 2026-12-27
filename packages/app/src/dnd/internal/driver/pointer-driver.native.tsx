@@ -173,7 +173,9 @@ function GroupedPointerDriverHost({
   const [rowToken] = useState(() => controller.allocateRowToken());
   const overlay = useMemo<OverlayPair>(() => ({ x: overlayX, y: overlayY }), [overlayX, overlayY]);
   const preserveActiveRef = useRef(preserveActiveOnUnmount);
-  preserveActiveRef.current = preserveActiveOnUnmount;
+  useLayoutEffect(() => {
+    preserveActiveRef.current = preserveActiveOnUnmount;
+  }, [preserveActiveOnUnmount]);
 
   useLayoutEffect(() => {
     controller.upsertRow(rowToken, { source, session, overlay });

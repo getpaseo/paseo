@@ -2,6 +2,7 @@ import React, {
   act,
   createRef,
   memo,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -34,6 +35,7 @@ import {
 } from "@/test/scheduler-split";
 import type { DragAxis, DragPayload } from "../../types";
 import { createDragSession, type DragSession } from "../session";
+import { NativeDragGroupContext, type NativeDragGroupController } from "./native-drag-group";
 import {
   PointerDragGroup,
   PointerDragHandle,
@@ -335,6 +337,62 @@ const NestedContentDragList = memo(function NestedContentDragList({
 
 const OuterContentDragScroll = withContentDrag(FakeSheetScroll);
 
+function NativeGroupControllerProbe({
+  controllerRef,
+}: {
+  controllerRef: { current: NativeDragGroupController | null };
+}) {
+  controllerRef.current = useContext(NativeDragGroupContext);
+  return null;
+}
+
+function UnmountRowHarness({
+  session,
+  preserveActiveOnUnmount,
+  mountRow,
+  controllerRef,
+}: {
+  session: DragSession;
+  preserveActiveOnUnmount: boolean;
+  mountRow: boolean;
+  controllerRef: { current: NativeDragGroupController | null };
+}) {
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  const source = useMemo(
+    () => ({
+      id: "unmount-row",
+      payload: ITEM_1,
+      disabled: false,
+      handleOnly: true,
+      axis: "vertical" as const,
+    }),
+    [],
+  );
+  return (
+    <PointerDragGroup axis="vertical" overlayX={overlayX} overlayY={overlayY}>
+      <View>
+        <NativeGroupControllerProbe controllerRef={controllerRef} />
+        {mountRow ? (
+          <PointerDriverHost
+            source={source}
+            isDragging={false}
+            preserveActiveOnUnmount={preserveActiveOnUnmount}
+            session={session}
+            overlayX={overlayX}
+            overlayY={overlayY}
+            testID="unmount-host"
+          >
+            <PointerDragHandle variant="container" testID="unmount-handle">
+              <View />
+            </PointerDragHandle>
+          </PointerDriverHost>
+        ) : null}
+      </View>
+    </PointerDragGroup>
+  );
+}
+
 describe("PointerDragGroup native driver mount", () => {
   it("attaches one sheet pan gesture across multiple rows, avoids an extra layout box, and rebinds with live handlerTag on recreation", () => {
     expect(REQUIRES_TRANSFORM_HOST_EPOCH_RESET).toBe(true);
@@ -526,5 +584,90 @@ describe("PointerDragGroup native driver mount", () => {
     });
     expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("true");
     expect(listRenders).toEqual([]);
+  });
+
+  it("wires preserveActiveOnUnmount through GroupedPointerDriverHost to preserve or cancel an active drag on row unmount", () => {
+    vi.useFakeTimers();
+    try {
+      const drops: string[] = [];
+      const session = createDragSession();
+      session.registerTarget({
+        id: "list-zone",
+        disabled: false,
+        priority: 0,
+        depth: 0,
+        scrollContainerIds: [],
+        measure: (cb) => cb({ x: 0, y: 0, width: 300, height: 300 }),
+        match: (p) => ({ onDrop: () => void drops.push(p.kind) }),
+      });
+      const controllerRef = createRef<NativeDragGroupController | null>();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      const renderState = (preserveActiveOnUnmount: boolean, mountRow: boolean) => {
+        act(() => {
+          root?.render(
+            <GestureHandlerRootView>
+              <UnmountRowHarness
+                session={session}
+                preserveActiveOnUnmount={preserveActiveOnUnmount}
+                mountRow={mountRow}
+                controllerRef={controllerRef}
+              />
+            </GestureHandlerRootView>,
+          );
+        });
+      };
+
+      const armViaNativeHandle = (sid: number) => {
+        const handleEl = document.querySelector('[data-testid="unmount-handle"]');
+        if (!(handleEl instanceof HTMLElement)) throw new Error("Missing unmount-handle");
+        const touch = new Touch({
+          identifier: sid,
+          target: handleEl,
+          pageX: 20,
+          pageY: 20,
+          clientX: 20,
+          clientY: 20,
+        });
+        act(() => {
+          handleEl.dispatchEvent(
+            new TouchEvent("touchstart", {
+              bubbles: true,
+              cancelable: true,
+              touches: [touch],
+              targetTouches: [touch],
+              changedTouches: [touch],
+            }),
+          );
+          controllerRef.current?.beginPanTouch(sid, 20, 20);
+          vi.advanceTimersByTime(220);
+        });
+      };
+
+      // With preserveActiveOnUnmount=true (virtualized list): unmounting the dragged row keeps drag active and drops cleanly.
+      renderState(true, true);
+      armViaNativeHandle(1);
+      expect(session.getStatus()).toBe("active");
+      renderState(true, false);
+      expect(session.getStatus()).toBe("active");
+      act(() => {
+        controllerRef.current?.move(1, 20, 80);
+        controllerRef.current?.end(1, true, 20, 80);
+      });
+      expect(session.getStatus()).toBe("idle");
+      expect(drops).toEqual(["sortable-item"]);
+
+      // With preserveActiveOnUnmount=false (default): unmounting the dragged row cancels the drag immediately.
+      renderState(false, true);
+      armViaNativeHandle(2);
+      expect(session.getStatus()).toBe("active");
+      renderState(false, false);
+      expect(session.getStatus()).toBe("idle");
+      expect(drops).toEqual(["sortable-item"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

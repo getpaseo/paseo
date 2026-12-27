@@ -49,17 +49,6 @@ const WEB_VIEWPORT_TOUCH_STYLE = isNative
   ? undefined
   : ({ touchAction: "pan-y" } as unknown as ViewStyle);
 
-function scrollContainerTo(node: ScrollableRef | null, y: number, animated: boolean): void {
-  if (!node) return;
-  if ("scrollTo" in node && typeof node.scrollTo === "function") {
-    node.scrollTo({ y, animated });
-    return;
-  }
-  if ("scrollToOffset" in node && typeof node.scrollToOffset === "function") {
-    node.scrollToOffset({ offset: y, animated });
-  }
-}
-
 function measure(view: View | null): Promise<{ y: number; height: number } | null> {
   if (!view) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -124,7 +113,7 @@ export function SidebarListScroll({
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollableRef | null>(null);
-  const { scrollProps, ScrollScope } = useDragScrollContainer({
+  const { scrollProps, scrollTo, ScrollScope } = useDragScrollContainer({
     scrollRef,
     axis: "vertical",
   });
@@ -132,9 +121,9 @@ export function SidebarListScroll({
   useEffect(() => {
     if (scrollResetKey !== undefined && prevScrollResetKeyRef.current !== scrollResetKey) {
       prevScrollResetKeyRef.current = scrollResetKey;
-      scrollContainerTo(scrollRef.current, 0, false);
+      scrollTo(0, { animated: false });
     }
-  }, [scrollResetKey]);
+  }, [scrollResetKey, scrollTo]);
   const bottomInsets = useSidebarListBottomInsets();
   const topScrimHeight = useContext(TopScrimHeightContext);
   const sidebarSurface = useSidebarSurface();
@@ -144,20 +133,23 @@ export function SidebarListScroll({
     [topScrimHeight],
   );
 
-  const reveal = useCallback(async (block: View) => {
-    const [viewport, content, group] = await Promise.all([
-      measure(viewportRef.current),
-      measure(contentRef.current),
-      measure(block),
-    ]);
-    if (!viewport || !content || !group) return;
-    // Scroll until the group's end is in view, but never so far that its header leaves the top.
-    const hidden = group.y + group.height - (viewport.y + viewport.height);
-    const distance = Math.min(hidden, group.y - viewport.y);
-    if (distance <= 0) return;
-    const offset = viewport.y - content.y;
-    scrollContainerTo(scrollRef.current, offset + distance, true);
-  }, []);
+  const reveal = useCallback(
+    async (block: View) => {
+      const [viewport, content, group] = await Promise.all([
+        measure(viewportRef.current),
+        measure(contentRef.current),
+        measure(block),
+      ]);
+      if (!viewport || !content || !group) return;
+      // Scroll until the group's end is in view, but never so far that its header leaves the top.
+      const hidden = group.y + group.height - (viewport.y + viewport.height);
+      const distance = Math.min(hidden, group.y - viewport.y);
+      if (distance <= 0) return;
+      const offset = viewport.y - content.y;
+      scrollTo(offset + distance, { animated: true });
+    },
+    [scrollTo],
+  );
 
   const content = useMemo(
     () => (

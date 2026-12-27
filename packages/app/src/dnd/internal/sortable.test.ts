@@ -773,4 +773,97 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
     expect(reorders).toEqual([]);
   });
+
+  it("preserves full-list indices across sparse noncontiguous virtualized measurement windows in displace and indicator modes", () => {
+    const allKeys = Array.from({ length: 100 }, (_, i) => `k${i}`);
+    const rowHeight = 40;
+    const measuredIndices = [
+      ...Array.from({ length: 10 }, (_, i) => i),
+      ...Array.from({ length: 10 }, (_, i) => 80 + i),
+    ];
+
+    const runSparseDrag = (
+      feedback: "displace" | "indicator",
+      fromIndex: number,
+      dropLocalY: number,
+    ) => {
+      const session = createDragSession();
+      let emittedOrder: string[] | null = null;
+      const offsets = new Map<string, DisplacementCell>();
+      const ctrl = createSortableController({
+        listId: `sparse-${feedback}`,
+        session,
+        axis: "vertical",
+        feedback,
+        keys: allKeys,
+        disabled: false,
+        writeDisplacement: (cell, value) => {
+          cell.value = value;
+        },
+        onCommitReorder: (_key, from, to, startKeys) => {
+          emittedOrder = moveItem(startKeys, from, to);
+        },
+      });
+      for (const idx of measuredIndices) {
+        const key = allKeys[idx]!;
+        const cell: DisplacementCell = { value: 0 };
+        offsets.set(key, cell);
+        ctrl.registerRowOffset(key, cell);
+        ctrl.reportRowLayout(key, { x: 0, y: idx * rowHeight, width: 200, height: rowHeight });
+      }
+      const movedKey = allKeys[fromIndex]!;
+      const payload: DragPayload = {
+        kind: "sortable-item",
+        groupId: `sparse-${feedback}`,
+        itemId: movedKey,
+        index: fromIndex,
+      };
+      const listRect: WindowRect = { x: 0, y: 0, width: 200, height: allKeys.length * rowHeight };
+      const dragId = session.activate({
+        sourceId: sortableSourceId(`sparse-${feedback}`, movedKey),
+        payload,
+        axis: "vertical",
+        pointer: { x: 50, y: fromIndex * rowHeight + 20 },
+      });
+      ctrl.beginDrag(movedKey, fromIndex);
+      ctrl.updateFromDropContext(mkCtx(payload, 50, dropLocalY, listRect));
+      const displacementSnapshot = new Map<string, number>();
+      for (const [key, cell] of offsets) {
+        if (cell.value !== 0) displacementSnapshot.set(key, cell.value);
+      }
+      const indicatorSnapshot = ctrl.getIndicatorState();
+      ctrl.handleDrop(mkCtx(payload, 50, dropLocalY, listRect));
+      session.cancel(dragId);
+      return { emittedOrder, displacementSnapshot, indicatorSnapshot };
+    };
+
+    // Displace mode: dragging k84 past k85 (mid 85*40 + 20 = 3420) moves it exactly one slot (84 -> 85).
+    const displaceDown = runSparseDrag("displace", 84, 85 * rowHeight + 25);
+    expect(displaceDown.displacementSnapshot).toEqual(new Map([["k85", -rowHeight]]));
+    expect(displaceDown.emittedOrder).toEqual(moveItem(allKeys, 84, 85));
+
+    // Displace mode: dragging k85 upward past k84 (mid 3380) moves it back one slot (85 -> 84).
+    const displaceUp = runSparseDrag("displace", 85, 84 * rowHeight + 15);
+    expect(displaceUp.displacementSnapshot).toEqual(new Map([["k84", rowHeight]]));
+    expect(displaceUp.emittedOrder).toEqual(moveItem(allKeys, 85, 84));
+
+    // Indicator mode across the same sparse window: 84 -> 85, 85 -> 84, and gap boundaries 8 -> 9, 81 -> 80.
+    const indicatorDown = runSparseDrag("indicator", 84, 85 * rowHeight + 25);
+    expect(indicatorDown.indicatorSnapshot).toEqual({ index: 86, offset: 86 * rowHeight });
+    expect(indicatorDown.emittedOrder).toEqual(moveItem(allKeys, 84, 85));
+
+    const indicatorUp = runSparseDrag("indicator", 85, 84 * rowHeight + 15);
+    expect(indicatorUp.indicatorSnapshot).toEqual({ index: 84, offset: 84 * rowHeight });
+    expect(indicatorUp.emittedOrder).toEqual(moveItem(allKeys, 85, 84));
+
+    // Dragging k8 just past k9's midpoint stays at the end of the top window (index 9), never jumping the gap to 79.
+    const topWindowBoundary = runSparseDrag("indicator", 8, 9 * rowHeight + 25);
+    expect(topWindowBoundary.indicatorSnapshot).toEqual({ index: 10, offset: 10 * rowHeight });
+    expect(topWindowBoundary.emittedOrder).toEqual(moveItem(allKeys, 8, 9));
+
+    // Dragging k81 just above k80's midpoint stays at the start of the bottom window (index 80).
+    const bottomWindowBoundary = runSparseDrag("indicator", 81, 80 * rowHeight + 10);
+    expect(bottomWindowBoundary.indicatorSnapshot).toEqual({ index: 80, offset: 80 * rowHeight });
+    expect(bottomWindowBoundary.emittedOrder).toEqual(moveItem(allKeys, 81, 80));
+  });
 });

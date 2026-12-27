@@ -1,6 +1,14 @@
-import React, { act, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import React, {
+  act,
+  createRef,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import { FlatList, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatchTopOverlayKeyDown, useOverlayKeyHandler } from "@/keyboard";
@@ -42,6 +50,30 @@ const styles = RNStyleSheet.create({
     paddingHorizontal: 8,
     gap: 8,
     backgroundColor: "#f4f4f5",
+  },
+  nestedHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    gap: 8,
+    backgroundColor: "#f4f4f5",
+    height: 32,
+  },
+  nestedWorkspaceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    gap: 8,
+    backgroundColor: "#f4f4f5",
+    height: 36,
+  },
+  virtualizedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    gap: 8,
+    backgroundColor: "#f4f4f5",
+    height: 40,
   },
   handle: { width: 24, height: 24 },
   tabContent: {
@@ -262,8 +294,6 @@ interface NestedProjectBlock {
 }
 
 const nestedProjectKey = (p: NestedProjectBlock) => p.id;
-const NESTED_HEADER_STYLE = [styles.rowContent, { height: 32 }];
-const NESTED_ROW_STYLE = [styles.rowContent, { height: 36 }];
 
 function NestedProjectBlockView({
   project,
@@ -285,7 +315,7 @@ function NestedProjectBlockView({
         disabled={row.id === editingRowId}
         testID={`ws-handle-${row.id}`}
       >
-        <View testID={`ws-row-${row.id}`} style={NESTED_ROW_STYLE}>
+        <View testID={`ws-row-${row.id}`} style={styles.nestedWorkspaceRow}>
           <Text>{row.label}</Text>
         </View>
       </DragHandle>
@@ -298,7 +328,7 @@ function NestedProjectBlockView({
         <View
           accessibilityRole="button"
           testID={`project-header-${project.id}`}
-          style={NESTED_HEADER_STYLE}
+          style={styles.nestedHeaderRow}
         >
           <Text>{project.id}</Text>
         </View>
@@ -400,6 +430,81 @@ function NestedSidebarScene({
         />
       </ScrollScope>
     </ScrollView>
+  );
+}
+
+const INITIAL_VIRTUALIZED_ITEMS: RowItem[] = Array.from({ length: 45 }, (_, i) => ({
+  id: `v${i}`,
+  label: `Row ${i}`,
+  size: 40,
+}));
+const ONE_CELL: readonly number[] = [0];
+const oneCellKey = () => "content";
+
+function VirtualizedSidebarScene({
+  reorderLog,
+  removeKeyRef,
+}: {
+  reorderLog: string[][];
+  removeKeyRef: { current: ((id: string) => void) | null };
+}) {
+  const scrollRef = useRef<FlatList<number>>(null);
+  const { scrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+  });
+  const [items, setItems] = useState<RowItem[]>(INITIAL_VIRTUALIZED_ITEMS);
+  removeKeyRef.current = (id: string) => {
+    setItems((prev) => removeItemById(prev, id));
+  };
+
+  const handleReorder = useCallback(
+    (next: RowItem[]) => {
+      reorderLog.push(next.map(keyOf));
+      setItems(next);
+    },
+    [reorderLog],
+  );
+
+  const renderRow = useCallback(
+    ({ item }: SortableListRenderItemInfo<RowItem>) => (
+      <DragHandle variant="container" testID={`vhandle-${item.id}`}>
+        <View testID={`vrow-${item.id}`} style={styles.virtualizedRow}>
+          <Text>{item.label}</Text>
+        </View>
+      </DragHandle>
+    ),
+    [],
+  );
+
+  const renderContentCell = useCallback(
+    () => (
+      <ScrollScope>
+        <SortableList
+          data={items}
+          keyExtractor={keyOf}
+          renderItem={renderRow}
+          onReorder={handleReorder}
+          handleOnly
+          virtualized
+          testID="virtualized-sortable"
+        />
+      </ScrollScope>
+    ),
+    [ScrollScope, handleReorder, items, renderRow],
+  );
+
+  return (
+    <FlatList
+      ref={scrollRef}
+      data={ONE_CELL}
+      keyExtractor={oneCellKey}
+      renderItem={renderContentCell}
+      extraData={items}
+      style={styles.scroller}
+      {...scrollProps}
+      testID="virtualized-outer-list"
+    />
   );
 }
 
@@ -1141,5 +1246,87 @@ describe("SortableList browser behavior", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       firePointer(window, "pointerup", scrollerRect.left + 40, scrollerRect.bottom - 4, 104);
     });
+  });
+
+  it("preserves an active virtualized SortableList drag across source row unmount and cancels when the dragged key is removed", async () => {
+    const reorderLog: string[][] = [];
+    const removeKeyRef = createRef<((id: string) => void) | null>();
+
+    mount(<VirtualizedSidebarScene reorderLog={reorderLog} removeKeyRef={removeKeyRef} />);
+
+    // Confirm initial window mounts top items and virtualizes far-off rows.
+    expect(document.querySelector('[data-testid="vrow-v0"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="vrow-v35"]')).toBeNull();
+
+    // Let ResizeObserver report outerList layout so VirtualizedList computes non-zero window limits.
+    const outerList = byId("virtualized-outer-list");
+    const scrollOuterTo = async (targetTop: number) => {
+      await act(async () => {
+        outerList.scrollTop = targetTop;
+        outerList.dispatchEvent(new Event("scroll"));
+        await new Promise((resolve) => setTimeout(resolve, 140));
+      });
+    };
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    // Scroll down so a mid-list window mounts past initialNumToRender (10) and offscreen cells virtualize out.
+    await scrollOuterTo(300);
+    await scrollOuterTo(480);
+    await expect
+      .poll(() => document.querySelector('[data-testid="vrow-v20"]'), { timeout: 3000 })
+      .not.toBeNull();
+
+    // Start dragging v20 downward (v20 is outside initialNumToRender=10 so VirtualizedList unmounts it when scrolled past).
+    const v20Handle = byId("vhandle-v20");
+    const startPt = centerOf(v20Handle);
+    act(() => {
+      firePointer(v20Handle, "pointerdown", startPt.x, startPt.y, 201);
+      firePointer(window, "pointermove", startPt.x, startPt.y + 8, 201);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+
+    // Scroll far enough down that v20's source row unmounts from the virtualized list while v43 is visible inside the viewport.
+    for (const y of [1000, 1400, 1680]) {
+      await scrollOuterTo(y);
+    }
+    const sortableEl = byId("virtualized-sortable");
+    await expect
+      .poll(() => sortableEl.querySelector('[data-testid="vrow-v20"]'), { timeout: 3000 })
+      .toBeNull();
+    await expect
+      .poll(() => sortableEl.querySelector('[data-testid="vrow-v43"]'), { timeout: 3000 })
+      .not.toBeNull();
+
+    // Active drag stayed alive across v20's unmount; releasing over visible v43 commits exactly one reorder moving v20 to index 43.
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+    const v43El = sortableEl.querySelector<HTMLElement>('[data-testid="vrow-v43"]');
+    if (!v43El) throw new Error("Missing vrow-v43");
+    const v43Pt = centerOf(v43El);
+    act(() => {
+      firePointer(window, "pointermove", v43Pt.x, v43Pt.y + 4, 201);
+      firePointer(window, "pointerup", v43Pt.x, v43Pt.y + 4, 201);
+    });
+    expect(reorderLog).toHaveLength(1);
+    expect(reorderLog[0]?.indexOf("v20")).toBe(43);
+    expect(reorderLog[0]).toHaveLength(45);
+
+    // Starting another drag and removing its key from data cancels cleanly with no reorder.
+    const v42Handle = sortableEl.querySelector<HTMLElement>('[data-testid="vhandle-v42"]');
+    if (!v42Handle) throw new Error("Missing vhandle-v42");
+    const v42Pt = centerOf(v42Handle);
+    act(() => {
+      firePointer(v42Handle, "pointerdown", v42Pt.x, v42Pt.y, 202);
+      firePointer(window, "pointermove", v42Pt.x, v42Pt.y + 8, 202);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+    act(() => {
+      removeKeyRef.current?.("v42");
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).toBeNull();
+    act(() => {
+      firePointer(window, "pointerup", v42Pt.x, v42Pt.y + 20, 202);
+    });
+    expect(reorderLog).toHaveLength(1);
   });
 });

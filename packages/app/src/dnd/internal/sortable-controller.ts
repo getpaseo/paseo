@@ -165,11 +165,14 @@ export function createSortableController(initial: SortableControllerConfig) {
 
   const buildSlotsFromLayouts = (orderedKeys: readonly string[]): SortableItemSlot[] => {
     const slots: SortableItemSlot[] = [];
-    for (const key of orderedKeys) {
+    for (let i = 0; i < orderedKeys.length; i += 1) {
+      const key = orderedKeys[i];
+      if (key === undefined) continue;
       const box = rowLayouts.get(key);
       if (!box) continue;
       slots.push({
         key,
+        index: i,
         start: axis === "vertical" ? box.y : box.x,
         size: axis === "vertical" ? box.height : box.width,
       });
@@ -410,7 +413,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       const targetIndex = insertionIndexToTargetIndex(
         insertionIndex,
         drag.fromIndex,
-        drag.slots.length,
+        drag.dragStartKeys.length,
       );
       return {
         targetIndex,

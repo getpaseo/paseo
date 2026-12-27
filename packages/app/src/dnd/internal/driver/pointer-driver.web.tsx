@@ -246,9 +246,22 @@ function cancelPointerKeyDown(ctrl: WebPointerController, key: string): boolean 
 }
 
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, keyboard, isDragging, style, testID, session, children } = props;
+  const {
+    source,
+    keyboard,
+    isDragging,
+    preserveActiveOnUnmount = false,
+    style,
+    testID,
+    session,
+    children,
+  } = props;
   const ref = useRef<View>(null);
   const detachRef = useRef<(() => void) | null>(null);
+  const preserveActiveRef = useRef(preserveActiveOnUnmount);
+  useLayoutEffect(() => {
+    preserveActiveRef.current = preserveActiveOnUnmount;
+  }, [preserveActiveOnUnmount]);
   const [ctrl] = useState(() => {
     const c = createWebPointerController(
       session,
@@ -310,7 +323,11 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
                 // lostpointercapture bubbles: taking capture from a child (e.g. an ancestor
                 // GestureDetector's PointerEventManager capturing event.target on pointerdown)
                 // fires lostpointercapture on that child, which must not cancel our capture.
-                if (e.target === el) onCancel(e);
+                // When a virtualized source row unmounts while active, removing the element from
+                // the DOM also releases element capture while window listeners keep tracking.
+                if (e.target === el && !(preserveActiveRef.current && !el.isConnected)) {
+                  onCancel(e);
+                }
               },
             ]);
           }
@@ -342,7 +359,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
       if (isEl(el)) {
         el.removeEventListener("pointerdown", onDown);
       }
-      ctrl.dispose();
+      ctrl.dispose({ preserveActive: preserveActiveRef.current });
     };
   }, [ctrl]);
 

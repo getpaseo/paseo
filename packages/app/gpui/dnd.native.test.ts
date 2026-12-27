@@ -30,10 +30,13 @@ interface Telemetry {
   handlePresses: number;
   bodyPresses: number;
   tabPresses: number;
+  sidebarPresses: string[];
   previewRenders: number;
   siblingRenders: number;
   sortableReorders: number;
   sortableOrder: string[];
+  sidebarReorders: number;
+  sidebarOrder: string[];
   unhandledEscapes: number;
 }
 
@@ -295,6 +298,36 @@ test.skipIf(!endpoint || !dndScene)(
     await expect
       .poll(async () => (await readTelemetry()).sortableOrder, { timeout: 5_000 })
       .toEqual(["s3", "s2", "s1"]);
+  },
+  30_000,
+);
+
+test.skipIf(!endpoint || !dndScene)(
+  "container DragHandle wrapping Pressable supports normal click and pointer drag reorder on GPUI",
+  async () => {
+    const row1 = await boxOf("sidebar-row-sb1");
+    const row3 = await boxOf("sidebar-row-sb3");
+
+    // 1. Plain click on the nested Pressable opens/activates the row without reordering.
+    await driver.clickAt(center(row1));
+    await expect
+      .poll(async () => (await readTelemetry()).sidebarPresses, { timeout: 5_000 })
+      .toEqual(["sb1"]);
+    expect((await readTelemetry()).sidebarOrder).toEqual(["sb1", "sb2", "sb3"]);
+
+    // 2. Dragging the nested Pressable past row 3 reorders [sb2, sb3, sb1] without firing a second press.
+    const from = center(row1);
+    const to = center(row3);
+    await driver.request("mouseMove", { ...from });
+    await driver.request("mouseDown", { ...from });
+    await driver.request("mouseMove", { x: from.x, y: from.y + 10, button: "left" });
+    await driver.request("mouseMove", { x: from.x, y: to.y + 4, button: "left" });
+    await driver.request("mouseUp", { x: from.x, y: to.y + 4 });
+
+    await expect
+      .poll(async () => (await readTelemetry()).sidebarOrder, { timeout: 5_000 })
+      .toEqual(["sb2", "sb3", "sb1"]);
+    expect((await readTelemetry()).sidebarPresses).toEqual(["sb1"]);
   },
   30_000,
 );

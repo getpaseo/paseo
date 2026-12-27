@@ -131,6 +131,7 @@ export interface DragScrollContainerBinding {
     onLayout: (event: LayoutChangeEvent) => void;
     scrollEventThrottle: number;
   };
+  scrollTo: (offset: number, options?: { animated?: boolean }) => boolean;
   reportScrollMetrics: (metrics: DragScrollMetrics) => void;
   ScrollScope: (props: { children: ReactNode }) => ReactNode;
 }

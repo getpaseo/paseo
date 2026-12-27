@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PointerEvent } from "react-native";
@@ -44,7 +44,6 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb as platformIsWeb } from "@/constants/platform";
-import { usesTouchLongPressHold } from "@/constants/touch-timing";
 import { useToast } from "@/contexts/toast-context";
 import { DragHandle } from "@/dnd";
 import { getDesktopHost } from "@/desktop/host";
@@ -61,6 +60,7 @@ import { getStatusDotColor } from "@/utils/status-dot-color";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { useSidebarModelStores } from "./model-provider";
 import { resolveNoProjectCreateServerId } from "./projection";
+import { useSidebarDragPressGuard } from "./sidebar-drag-sequence";
 import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
 
 const ThemedExternalLink = withUnistyles(ExternalLink);
@@ -286,22 +286,13 @@ function GroupHeaderWithMenu({
     hosts: menu.hosts,
   });
 
-  const didDragRef = useRef(false);
-  if (usesTouchLongPressHold && isDragging) {
-    didDragRef.current = true;
-  }
-  const handlePressIn = useCallback(() => {
-    didDragRef.current = false;
-  }, []);
+  const { onPressIn: handlePressIn, consumeDidDrag } = useSidebarDragPressGuard(isDragging);
 
   const handlePress = useCallback(() => {
-    if (didDragRef.current) {
-      didDragRef.current = false;
-      return;
-    }
+    if (consumeDidDrag()) return;
     if (header.collapsed) onExpand?.();
     onToggleFold(header.fold);
-  }, [header.collapsed, header.fold, onExpand, onToggleFold]);
+  }, [consumeDidDrag, header.collapsed, header.fold, onExpand, onToggleFold]);
 
   const handlePointerEnter = useCallback(
     (event: PointerEvent) => {
@@ -412,22 +403,13 @@ function PlainGroupHeader({
   const sidebarSurface = useSidebarSurface();
   const surfaceStyles = useSidebarSurfaceStyles();
 
-  const didDragRef = useRef(false);
-  if (usesTouchLongPressHold && isDragging) {
-    didDragRef.current = true;
-  }
-  const handlePressIn = useCallback(() => {
-    didDragRef.current = false;
-  }, []);
+  const { onPressIn: handlePressIn, consumeDidDrag } = useSidebarDragPressGuard(isDragging);
 
   const handlePress = useCallback(() => {
-    if (didDragRef.current) {
-      didDragRef.current = false;
-      return;
-    }
+    if (consumeDidDrag()) return;
     if (header.collapsed) onExpand?.();
     onToggleFold(header.fold);
-  }, [header.collapsed, header.fold, onExpand, onToggleFold]);
+  }, [consumeDidDrag, header.collapsed, header.fold, onExpand, onToggleFold]);
 
   const handlePointerEnter = useCallback((event: PointerEvent) => {
     if (isHoverPointer(event)) setIsHovered(true);

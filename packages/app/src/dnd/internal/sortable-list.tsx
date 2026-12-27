@@ -613,14 +613,15 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     [controller],
   );
 
+  const targetId = sortableListTargetId(listId);
   const handleContainerLayout = useCallback(() => {
+    session.remeasureTarget(targetId);
     const seq = controller.resetMeasurementsForResize();
     if (seq !== null) {
       measureListAndRows(seq);
     }
-  }, [controller, measureListAndRows]);
+  }, [controller, measureListAndRows, session, targetId]);
 
-  const targetId = sortableListTargetId(listId);
   const { depth } = useDropTargetRegistration({
     id: targetId,
     accepts,
@@ -645,35 +646,12 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     }),
     [controller, onItemLayout, resolvedKeyExtractor],
   );
-  const virtualizedExtraData = useMemo(
-    () => ({
-      transformEpochs,
-      renderItem,
-      renderPreview,
-      handleOnly,
-      feedback,
-      disabled,
-      itemStyle,
-      getItemPayload,
-      effectiveDragAxis,
-    }),
-    [
-      disabled,
-      effectiveDragAxis,
-      feedback,
-      getItemPayload,
-      handleOnly,
-      itemStyle,
-      renderItem,
-      renderPreview,
-      transformEpochs,
-    ],
-  );
-  const renderVirtualizedItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<T>) => {
+  const renderSortableRow = useCallback(
+    (item: T, index: number): ReactElement => {
       const itemKey = resolvedKeyExtractor(item, index);
       return (
         <SortableRow
+          key={useVirtualizedList ? undefined : itemKey}
           listId={listId}
           itemKey={itemKey}
           item={item}
@@ -683,7 +661,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
           handleOnly={handleOnly}
           feedback={feedback}
           disabled={disabled}
-          virtualized
+          virtualized={useVirtualizedList}
           transformEpoch={transformEpochs[itemKey] ?? 0}
           itemStyle={itemStyle}
           session={session}
@@ -717,7 +695,12 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
       resolvedKeyExtractor,
       session,
       transformEpochs,
+      useVirtualizedList,
     ],
+  );
+  const renderVirtualizedItem = useCallback(
+    ({ item, index }: ListRenderItemInfo<T>) => renderSortableRow(item, index),
+    [renderSortableRow],
   );
   const renderVirtualizedFooter = useCallback(() => footer ?? null, [footer]);
 
@@ -751,7 +734,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
                 keyExtractor={resolvedKeyExtractor}
                 renderItem={renderVirtualizedItem}
                 CellRendererComponent={VirtualizedSortableCell}
-                extraData={virtualizedExtraData}
+                extraData={renderSortableRow}
                 scrollEnabled={false}
                 windowSize={VIRTUALIZED_WINDOW_SIZE}
                 removeClippedSubviews={false}
@@ -761,35 +744,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
             </VirtualizedCellContext.Provider>
           ) : (
             <>
-              {items.map((item, index) => {
-                const itemKey = resolvedKeyExtractor(item, index);
-                return (
-                  <SortableRow
-                    key={itemKey}
-                    listId={listId}
-                    itemKey={itemKey}
-                    item={item}
-                    index={index}
-                    axis={axis}
-                    dragAxis={effectiveDragAxis}
-                    handleOnly={handleOnly}
-                    feedback={feedback}
-                    disabled={disabled}
-                    virtualized={false}
-                    transformEpoch={transformEpochs[itemKey] ?? 0}
-                    itemStyle={itemStyle}
-                    session={session}
-                    controller={controller}
-                    getItemPayload={getItemPayload}
-                    onItemLayout={onItemLayout}
-                    renderItem={renderItem}
-                    renderPreview={renderPreview}
-                    onStartDrag={handleStartDrag}
-                    onEndDrag={handleEndDrag}
-                    onRegisterRowNode={registerRowNode}
-                  />
-                );
-              })}
+              {items.map(renderSortableRow)}
               {footer}
             </>
           )}

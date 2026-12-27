@@ -114,8 +114,20 @@ function useGpuiKeyboardProps(
 }
 
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, keyboard, style, testID, session, children } = props;
+  const {
+    source,
+    keyboard,
+    preserveActiveOnUnmount = false,
+    style,
+    testID,
+    session,
+    children,
+  } = props;
   const viewRef = useRef<View>(null);
+  const preserveActiveRef = useRef(preserveActiveOnUnmount);
+  useLayoutEffect(() => {
+    preserveActiveRef.current = preserveActiveOnUnmount;
+  }, [preserveActiveOnUnmount]);
 
   const [ctrl] = useState(() =>
     createGpuiPointerController(
@@ -142,7 +154,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   );
 
   useLayoutEffect(() => ctrl.updateConfig(source), [ctrl, source]);
-  useEffect(() => () => ctrl.dispose(), [ctrl]);
+  useEffect(() => () => ctrl.dispose({ preserveActive: preserveActiveRef.current }), [ctrl]);
 
   const onPointerDown = useCallback(
     (event: PointerEvent) => ctrl.onPointerDown(toSample(event), false),
