@@ -127,7 +127,7 @@ test.describe("context window meter", () => {
 
 const DESKTOP = { width: 1440, height: 900 };
 const COMPACT = { width: 390, height: 844 };
-const LOGIN_EXPIRED = /^Login expired .*Run claude to refresh it\.$/;
+const LOGIN_EXPIRED = /^Sign-in expired .*Run claude to refresh it\.$/;
 
 for (const layout of [
   {

@@ -3213,6 +3213,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.closed || target.subscription) {
       return;
     }
+    // A retry holds a setup slot for the subscribe only. A folder check or canary write on a hung
+    // mount never returns, and inside the slot it would block setup for every workspace.
     if (!(await this.deps.workspaceFolderExists(target.watchPath))) {
       this.scheduleWorkingTreeWatchRecovery(target);
       return;

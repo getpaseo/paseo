@@ -1,4 +1,5 @@
 import type { DictationAudioSourceConfig, DictationAudioSourceController } from "@/dictation";
+import type { CaptureLiveCleanup } from "@/dictation/audio-source.types";
 
 export interface FakeDictationAudioSource {
   factory: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
@@ -17,6 +18,9 @@ export function createFakeDictationAudioSource(): FakeDictationAudioSource {
   let nextStart: (() => Promise<void>) | null = null;
   let nextStop: (() => Promise<void>) | null = null;
   let isPaused = false;
+  let isCapturing = false;
+  let reportedLive = false;
+  let liveCleanup: CaptureLiveCleanup | null = null;
   const stopCalls: Array<{ discard?: boolean } | undefined> = [];
 
   const setPaused = (paused: boolean) => {
@@ -25,6 +29,14 @@ export function createFakeDictationAudioSource(): FakeDictationAudioSource {
     }
     isPaused = paused;
     activeConfig?.onPausedChange?.(paused);
+  };
+
+  const releaseLive = async (): Promise<void> => {
+    const cleanup = liveCleanup;
+    liveCleanup = null;
+    if (cleanup) {
+      await cleanup();
+    }
   };
 
   return {
@@ -37,23 +49,40 @@ export function createFakeDictationAudioSource(): FakeDictationAudioSource {
           const handler = nextStart;
           nextStart = null;
           await handler?.();
+          isCapturing = true;
+          reportedLive = false;
         },
         async stop(options) {
           stopCalls.push(options);
+          isCapturing = false;
+          reportedLive = false;
+          await releaseLive();
           const handler = nextStop;
           nextStop = null;
           await handler?.();
           setPaused(false);
         },
-        async destroy() {},
+        async destroy() {
+          isCapturing = false;
+          reportedLive = false;
+          await releaseLive();
+        },
         getVolume: () => 0,
         isPaused: () => isPaused,
       };
     },
     emitPcm(pcm) {
+      if (isCapturing && !reportedLive && pcm.byteLength > 0) {
+        reportedLive = true;
+        const cleanup = activeConfig?.onCaptureLive?.();
+        liveCleanup = typeof cleanup === "function" ? cleanup : null;
+      }
       activeConfig?.onPcmSegment(pcm);
     },
     triggerInterruption() {
+      isCapturing = false;
+      reportedLive = false;
+      void releaseLive();
       activeConfig?.onInterruption?.();
     },
     setNextStart(fn) {

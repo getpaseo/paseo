@@ -5,6 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import {
   IconButtonChromeOrientationProvider,
+  IconButtonChromeProvider,
   iconButtonChromeGlyphSize,
   type IconButtonChromeOrientation,
 } from "@/components/ui/icon-button-chrome";
@@ -106,11 +107,11 @@ export const FloatingActionButton = forwardRef<View, FloatingActionButtonProps>(
 export type FloatingCapsuleOrientation = IconButtonChromeOrientation;
 
 /**
- * Icon buttons sharing one capsule chrome, sized by its buttons. Style each with the `floating`
- * icon-button chrome: a `40×40` circle centred inside the `46px` interior with a uniform `3px`
- * concentric inset, so the buttons meet edge to edge and the end glyphs centre half a control in
- * from the chrome's ends. Pass `floating={false}` when the capsule sits inline in a header, and
- * `orientation="vertical"` inside a vertical bar column.
+ * Icon buttons sharing one capsule chrome, sized by its buttons. It publishes the pill scope, which
+ * gives each the `floating` icon-button chrome: a `40×40` circle centred inside the `46px` interior
+ * with a uniform `3px` concentric inset, so the buttons meet edge to edge and the end glyphs centre
+ * half a control in from the chrome's ends. Pass `floating={false}` when the capsule sits inline in
+ * a header, and `orientation="vertical"` inside a vertical bar column.
  */
 export function FloatingCapsule({
   children,
@@ -130,7 +131,7 @@ export function FloatingCapsule({
     () => [isVertical ? styles.verticalCapsule : styles.capsule, style],
     [isVertical, style],
   );
-  // Horizontal is the default orientation context; only vertical capsules need a provider.
+  // Horizontal is the default orientation context; only vertical capsules need its provider.
   const content = isVertical ? (
     <IconButtonChromeOrientationProvider value="vertical">
       {children}
@@ -140,7 +141,7 @@ export function FloatingCapsule({
   );
   return (
     <PillSurface floating={floating} style={capsuleStyle} testID={testID}>
-      {content}
+      <IconButtonChromeProvider value="pill">{content}</IconButtonChromeProvider>
     </PillSurface>
   );
 }

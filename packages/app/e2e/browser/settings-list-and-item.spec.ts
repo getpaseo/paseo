@@ -747,14 +747,14 @@ test.describe("an agent profile opened from the Agent profiles list", () => {
       await expectAgentProfileList(page);
 
       const addProfile = agentProfileAddButton(page);
-      await expect(addProfile).toHaveText("New profile");
+      await expect(addProfile).toHaveText("New agent profile");
 
       await openAgentProfileEditor(page, first.name);
       await expectAgentProfileBesideList(page, first);
       await expect(addProfile).toHaveText("");
-      await expect(addProfile).toHaveAccessibleName("New profile");
+      await expect(addProfile).toHaveAccessibleName("New agent profile");
       await addProfile.hover();
-      await expect(page.getByRole("tooltip")).toHaveText("New profile");
+      await expect(page.getByRole("tooltip")).toHaveText("New agent profile");
 
       // Switching profiles (including an ID holding `%2F`) replaces the history step and reloads cleanly.
       await openAgentProfileEditor(page, second.name);
@@ -766,7 +766,7 @@ test.describe("an agent profile opened from the Agent profiles list", () => {
 
       await page.goBack();
       await expectAgentProfileList(page);
-      await expect(addProfile).toHaveText("New profile");
+      await expect(addProfile).toHaveText("New agent profile");
       await page.goForward();
       await expectAgentProfileBesideList(page, second);
 

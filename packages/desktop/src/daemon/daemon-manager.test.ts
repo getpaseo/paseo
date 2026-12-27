@@ -146,8 +146,7 @@ describe("daemon-manager commands", () => {
   });
 
   const noopOutputMute: OutputMuteController = {
-    mute: async () => {},
-    restore: async () => {},
+    setWindowDesired: async () => {},
     restoreAll: async () => {},
   };
 
@@ -324,8 +323,7 @@ describe("daemon-manager commands", () => {
 
     const handlers = createDaemonCommandHandlers({
       outputMute: {
-        mute: async () => {},
-        restore: async () => {},
+        setWindowDesired: async () => {},
         restoreAll: async () => {
           events.push("restore-mute:start");
           markRestoreStarted();
@@ -349,15 +347,12 @@ describe("daemon-manager commands", () => {
     ]);
   });
 
-  it("registers arg-less mute_output and restore_output commands keyed on senderWebContentsId", async () => {
+  it("registers set_output_mute_desired keyed on senderWebContentsId", async () => {
     const calls: string[] = [];
     const handlers = createDaemonCommandHandlers({
       outputMute: {
-        mute: async (windowId) => {
-          calls.push(`mute:${windowId}`);
-        },
-        restore: async (windowId) => {
-          calls.push(`restore:${windowId}`);
+        setWindowDesired: async (windowId, muted) => {
+          calls.push(`desired:${windowId}:${muted}`);
         },
         restoreAll: async () => {
           calls.push("restoreAll");
@@ -365,9 +360,15 @@ describe("daemon-manager commands", () => {
       },
     });
 
-    await handlers.mute_output?.({ windowId: 999 }, { senderWebContentsId: 7 });
-    await handlers.restore_output?.({ windowId: 999 }, { senderWebContentsId: 7 });
-    expect(calls).toEqual(["mute:7", "restore:7"]);
+    await handlers.set_output_mute_desired?.(
+      { muted: true, windowId: 999 },
+      { senderWebContentsId: 7 },
+    );
+    await handlers.set_output_mute_desired?.(
+      { muted: false, windowId: 999 },
+      { senderWebContentsId: 7 },
+    );
+    expect(calls).toEqual(["desired:7:true", "desired:7:false"]);
   });
 });
 
@@ -514,8 +515,7 @@ describe("desktop stops and terminals", () => {
       const handlers = createDaemonCommandHandlers({
         attachments,
         outputMute: {
-          mute: async () => {},
-          restore: async () => {},
+          setWindowDesired: async () => {},
           restoreAll: async () => {},
         },
       });

@@ -1,4 +1,11 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -16,6 +23,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { EndPinnedScrollView } from "@/agent-stream/native-end-pin";
 import { UserMessage } from "@/components/message";
 import { createUserMessageExpansion } from "@/components/user-message/expansion";
 import { UserMessageExpansionContext } from "@/components/user-message/expansion-context";
@@ -29,10 +37,12 @@ import { createCoreRegistries } from "@/core-actions";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useGlobalWorkspaceArchiveAction } from "@/hooks/use-global-workspace-archive-action";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useCombinedMeasuredWidthSelection, useMeasuredWidth } from "@/hooks/use-measured-width";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import { useWorkspaceExplorerGestureEnabled } from "@/mobile-panels/explorer-open-gesture";
+import { createWorkspaceSwitch } from "@/mobile-panels/workspace-switch";
 import {
   createMemoryRouteLocationStore,
   RouteLocationProvider,
@@ -43,6 +53,7 @@ import {
 } from "@/navigation/route-location";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { makeShellIntent } from "@/screens/workspace/explorer-sidebar/testing";
+import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
 import {
   PresentedWorkspaceProvider,
   useDeckWorkspace,
@@ -52,6 +63,8 @@ import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-work
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
@@ -60,6 +73,7 @@ import {
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
+import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import {
   isWorkspaceArchiveAttemptPending,
@@ -131,6 +145,21 @@ const TEST_SAFE_AREA = {
 };
 const TEST_GLYPHS = composerToolbarGeometry("touch").glyphs;
 const TEST_NOOP = () => {};
+const SWITCH_CHAT_SCROLL_STYLE = { width: 390, height: 400 } as const;
+const SWITCH_CHAT_ROW_STYLE = { width: 390, height: 120 } as const;
+const READY_SWITCH_GATE: WorkspaceGateState = {
+  ...coverWorkspace({ routeState: { kind: "ready" }, isHoldingHandoff: false }),
+  isPaneRouteFocused: true,
+  paneFocusSuspended: false,
+  visibleAgentIds: [],
+  actions: {
+    onRetryHost: TEST_NOOP,
+    onManageHost: TEST_NOOP,
+    onDismissMissingWorkspace: TEST_NOOP,
+    onUnarchiveWorkspace: TEST_NOOP,
+    onRetryRecoveryInspection: TEST_NOOP,
+  },
+};
 const TEST_TOAST = {
   show: () => TEST_NOOP,
   copied: TEST_NOOP,
@@ -1258,5 +1287,101 @@ describe("narrowed route-commit subscribers", () => {
 
     expect(probeRenders).toBe(0);
     useWorkspaceLayoutStore.setState({ focusRequest: null });
+  });
+
+  it("arms native cover uncover in the post-commit microtask without triggering a SyncLane commit or T8 passive-effect split leak", async () => {
+    const events: string[] = [];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const core = createCoreRegistries();
+    const afterPaint = createManualAfterPaintScheduler();
+    const controller = createWorkspaceSwitch({
+      cover: createRecordingSwitchCover(events),
+      prepare: () => () => {},
+      navigate: () => {},
+      afterPaint,
+    });
+    controller.subscribe(() => {
+      if (!controller.getSnapshot()) events.push("switch-ended");
+    });
+
+    function SwitchableChatPane({ workspace }: { workspace: WorkspaceRef }) {
+      const destination = useSyncExternalStore(
+        controller.subscribe,
+        () => controller.getOpeningDestination(workspace.serverId, workspace.workspaceId),
+        () => controller.getOpeningDestination(workspace.serverId, workspace.workspaceId),
+      );
+      const [, setIsRevealed] = useKeyedState(workspace.key, false);
+
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
+
+      const handleContentSizeChange = useCallback(() => {
+        events.push(`list-ready:${workspace.workspaceId}`);
+        setIsRevealed(true);
+        destination?.present({ kind: "fallthrough", view: "chat" });
+      }, [destination, setIsRevealed, workspace.workspaceId]);
+
+      return (
+        <WorkspaceProvider workspace={workspace}>
+          <WorkspaceGate gate={READY_SWITCH_GATE} isFocused switchDestination={destination}>
+            <EndPinnedScrollView
+              key={workspace.key}
+              endPinMode="initial"
+              style={SWITCH_CHAT_SCROLL_STYLE}
+              onContentSizeChange={handleContentSizeChange}
+            >
+              <View style={SWITCH_CHAT_ROW_STYLE} />
+            </EndPinnedScrollView>
+          </WorkspaceGate>
+        </WorkspaceProvider>
+      );
+    }
+
+    function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
+      const deckWorkspace = useDeckWorkspace(routeWorkspace);
+      return (
+        <QueryClientProvider client={queryClient}>
+          <CoreRegistriesProvider registries={core}>
+            <LayoutCommitDeferralProvider value={deckWorkspace?.key ?? null}>
+              {deckWorkspace ? <SwitchableChatPane workspace={deckWorkspace} /> : null}
+            </LayoutCommitDeferralProvider>
+          </CoreRegistriesProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    host.style.display = "flex";
+    host.style.width = "390px";
+    host.style.height = "400px";
+
+    flushSync(() => {
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
+    });
+    await flushScheduler();
+    events.length = 0;
+
+    controller.begin(WS_B, TEST_NOOP);
+    flushSync(() => {
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
+    });
+    await flushScheduler();
+
+    // T8 invariant: ws-a passive unmount and ws-b passive mount MUST run strictly AFTER task-end:ws-b.
+    // If finishIfReady called emit() synchronously inside the microtask, useSyncExternalStore would
+    // schedule SyncLane in Commit 1's microtask checkpoint and flush passive effects BEFORE task-end:ws-b.
+    expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });
+
+    // Microtask uncover invariant: native uncover command fires AFTER Commit 1's layout and
+    // STRICTLY BEFORE task-end:ws-b (ImmediatePriority macrotask) and passive effects!
+    const layoutIdx = events.indexOf("layout:ws-b");
+    const uncoverIdx = events.indexOf("lift:1");
+    const taskEndIdx = events.indexOf("task-end:ws-b");
+
+    expect(uncoverIdx).toBeGreaterThan(layoutIdx);
+    expect(uncoverIdx).toBeLessThan(taskEndIdx);
+    expect(events.indexOf("switch-ended")).toBeGreaterThan(uncoverIdx);
+    expect(events.filter((event) => event.includes("lift:"))).toEqual(["lift:1"]);
+    expect(controller.getSnapshot()).toBeNull();
+
+    queryClient.clear();
   });
 });

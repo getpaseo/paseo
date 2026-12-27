@@ -1,8 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import PanelLeft from "lucide-react-native/icons/panel-left";
+import { StyleSheet } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
@@ -10,15 +9,9 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/utils/desktop-window";
 import { useEffectiveOverlay, useLeadingPresentation } from "@/shell-layout/provider";
-import {
-  extraMutedIconColorMapping,
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-  useIconButtonChromeScope,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
+import { useIconButtonChromeScope } from "@/components/ui/icon-button-chrome";
 import { ToolbarPill } from "@/components/ui/toolbar-chrome";
-
-const ThemedPanelLeft = withUnistyles(PanelLeft);
 
 interface SidebarMenuToggleProps {
   style?: StyleProp<ViewStyle>;
@@ -28,26 +21,6 @@ interface SidebarMenuToggleProps {
   pillTestID?: string;
   testID?: string;
   nativeID?: string;
-}
-
-const MOBILE_MENU_LINE_WIDTH = 16;
-const MOBILE_MENU_LINE_SHORT_WIDTH = 8;
-const MOBILE_MENU_LINE_HEIGHT = 1.5;
-
-function MobileMenuIcon({ extraMuted }: { extraMuted: boolean }) {
-  const color = extraMuted ? styles.mobileMenuLineExtraMuted : styles.mobileMenuLineMuted;
-  const lineStyle = useMemo(() => [styles.mobileMenuLine, color], [color]);
-  const shortLineStyle = useMemo(
-    () => [styles.mobileMenuLine, styles.mobileMenuLineShort, color],
-    [color],
-  );
-  return (
-    <View style={styles.mobileMenuIcon} pointerEvents="none">
-      <View style={lineStyle} />
-      <View style={lineStyle} />
-      <View style={shortLineStyle} />
-    </View>
-  );
 }
 
 function SidebarMenuToggleButton({
@@ -65,8 +38,6 @@ function SidebarMenuToggleButton({
   dataSet?: Record<string, string>;
 }) {
   const { t } = useTranslation();
-  const chromeScope = useIconButtonChromeScope();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
   const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
   const toggleAgentListForLayout = usePanelStore((state) => state.toggleAgentListForLayout);
   const toggleShortcutKeys = useMemo(
@@ -79,7 +50,6 @@ function SidebarMenuToggleButton({
   }, [toggleAgentListForLayout, isMobile]);
 
   const accessibilityState = useMemo(() => ({ expanded: isOpen }), [isOpen]);
-  const useExtraMuted = extraMutedIdleIcon && chromeScope !== "pill";
 
   return (
     <HeaderToggleButton
@@ -96,14 +66,10 @@ function SidebarMenuToggleButton({
       accessibilityLabel={isOpen ? t("shell.menu.close") : t("shell.menu.open")}
       accessibilityState={accessibilityState}
     >
-      {isMobile ? (
-        <MobileMenuIcon extraMuted={useExtraMuted} />
-      ) : (
-        <ThemedPanelLeft
-          size={glyphSize}
-          uniProps={useExtraMuted ? extraMutedIconColorMapping : mutedIconColorMapping}
-        />
-      )}
+      <Icon
+        name={isMobile ? "menu" : "sidebar-left"}
+        bareTone={extraMutedIdleIcon ? "extraMuted" : undefined}
+      />
     </HeaderToggleButton>
   );
 }
@@ -201,28 +167,8 @@ const styles = StyleSheet.create((theme) => ({
   leadingToggleWide: {
     marginLeft: -theme.spacing[2],
   },
-  mobileMenuIcon: {
-    width: MOBILE_MENU_LINE_WIDTH,
-    height: 12,
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-  },
   desktopMenuIconSpace: {
     width: theme.iconSize.md,
     height: theme.iconSize.md,
-  },
-  mobileMenuLine: {
-    width: MOBILE_MENU_LINE_WIDTH,
-    height: MOBILE_MENU_LINE_HEIGHT,
-    borderRadius: theme.borderRadius.full,
-  },
-  mobileMenuLineMuted: {
-    backgroundColor: theme.colors.foregroundMuted,
-  },
-  mobileMenuLineExtraMuted: {
-    backgroundColor: theme.colors.foregroundExtraMuted,
-  },
-  mobileMenuLineShort: {
-    width: MOBILE_MENU_LINE_SHORT_WIDTH,
   },
 }));

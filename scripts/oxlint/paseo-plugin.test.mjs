@@ -668,6 +668,42 @@ test("repository config enforces rich-text-boundary across packages/app/src", ()
   assert.match(rejected.output, /rich-text-boundary/);
 });
 
+const SF_SYMBOL_RULE = "paseo/sf-symbol-boundary";
+
+test("expo-symbols loads only inside the icon module", () => {
+  for (const [form, source] of Object.entries(importForms("expo-symbols"))) {
+    for (const filename of [
+      "packages/app/src/components/left-sidebar.tsx",
+      "packages/app/src/components/ui/icon-button.tsx",
+    ]) {
+      const rejected = lint(source, SF_SYMBOL_RULE, undefined, filename);
+      assert.equal(rejected.failed, true, `${form} in ${filename}\n${rejected.output}`);
+      assert.match(rejected.output, /components\/ui\/icon\//, form);
+    }
+    const allowed = lint(
+      source,
+      SF_SYMBOL_RULE,
+      undefined,
+      "packages/app/src/components/ui/icon/internal/icon-glyph.ios.tsx",
+    );
+    assert.equal(allowed.failed, false, `${form}\n${allowed.output}`);
+  }
+});
+
+test("repository config enforces sf-symbol-boundary across packages/app/src", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const rejected = lintWithConfig(
+    'import { SymbolView } from "expo-symbols";\nexport { SymbolView };\n',
+    config,
+    "packages/app/src/composer/probe.tsx",
+  );
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /sf-symbol-boundary/);
+});
+
 const WINDOW_GEOMETRY_RULE = "paseo/no-raw-window-geometry";
 const SIDE_SAFE_AREA_RULE = "paseo/no-side-safe-area-insets";
 

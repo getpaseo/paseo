@@ -8,6 +8,7 @@ import {
   mergeProcessEnv,
   resolvePaseoNodeEnv,
   stripAppImageRuntimeEnv,
+  stripAgentIdentityEnv,
 } from "./paseo-env.js";
 import { stripAppImageRuntimeEnv as stripFromProcess } from "../utils/spawn.js";
 
@@ -371,5 +372,36 @@ describe("stripAppImageRuntimeEnv", () => {
     expect("APPDIR" in rootEnv).toBe(false);
     expect("ARGV0" in rootEnv).toBe(false);
     expect(rootEnv.PATH).toBe("/usr/local/bin:/usr/bin");
+  });
+});
+
+describe("stripAgentIdentityEnv", () => {
+  test("removes per-agent Paseo identity variables without mutating the input", () => {
+    const input = {
+      HOME: "/home/alice",
+      PASEO_AGENT_ID: "agent-1",
+      PASEO_AGENT_CWD: "/repo",
+      PASEO_WORKSPACE_ID: "ws-1",
+      PASEO_CUSTOM: "keep",
+    };
+    expect(stripAgentIdentityEnv(input, { platform: "linux" })).toEqual({
+      HOME: "/home/alice",
+      PASEO_CUSTOM: "keep",
+    });
+    expect(input.PASEO_AGENT_ID).toBe("agent-1");
+  });
+
+  test("matches identity variables case-insensitively on Windows", () => {
+    expect(
+      stripAgentIdentityEnv(
+        {
+          HOME: "C:\\Users\\alice",
+          paseo_agent_id: "agent-1",
+          Paseo_Agent_Cwd: "C:\\repo",
+          PASEO_WORKSPACE_ID: "ws-1",
+        },
+        { platform: "win32" },
+      ),
+    ).toEqual({ HOME: "C:\\Users\\alice" });
   });
 });

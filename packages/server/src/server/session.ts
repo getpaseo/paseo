@@ -1,3 +1,4 @@
+// New session subsystems live under `session/<domain>/`, not in this file.
 import {
   findCheckoutWorkspace,
   listCheckoutCandidates,
@@ -7,6 +8,7 @@ import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   projectAgentMessageReceipt,
+  type AgentPromptSource,
   type AgentMessageBehavior,
   type AgentMessageDelivery,
   type AgentMessageReceipt,
@@ -62,12 +64,11 @@ import type {
   AgentCreateRequest,
 } from "@getpaseo/protocol/messages";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
-import { startProviderSwitchTurn } from "./agent/provider-switch-turn.js";
+import { switchProviderAndSend } from "./agent/provider-switch-turn.js";
 import {
   isDaemonBackgroundWorkItem,
   type AgentBackgroundWorkItem,
 } from "./agent/background-work/index.js";
-import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { ensureDirectory } from "./ensure-directory.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
@@ -140,6 +141,7 @@ import {
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
+  AgentTurnBusyError,
   resolveLocalSenderTitle,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -192,11 +194,7 @@ import {
   type WorkspaceLabelService,
 } from "./workspace-labels/index.js";
 
-import {
-  AgentManager,
-  AgentProviderSwitchStartError,
-  AgentRunCancellationError,
-} from "./agent/agent-manager.js";
+import { AgentManager, AgentRunCancellationError } from "./agent/agent-manager.js";
 import { buildTimelinePromptIndex } from "./agent/timeline-prompt-index.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
@@ -266,7 +264,6 @@ import {
   resolveWorkspaceName,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
-  type ProjectMutation,
   type ProjectRegistry,
   type WorkspaceMutation,
   type WorkspaceRegistry,
@@ -280,6 +277,10 @@ import {
   createWorkspaceObservationCoordinator,
   type WorkspaceObservationCoordinator,
 } from "./session/workspace-git-observer/workspace-observation-coordinator.js";
+import {
+  createWorkspaceUpdatesService,
+  type WorkspaceUpdatesService,
+} from "./session/workspace-updates/workspace-updates-service.js";
 import {
   createAgentStructuredTextGeneration,
   createGitMetadataGenerator,
@@ -365,14 +366,8 @@ import {
   resolveWorkspaceDescriptorName,
   resolveWorkspaceRootAgent,
   summarizeFetchWorkspacesEntries,
-  workspaceIdsOnCheckout,
   WorkspaceDirectory,
-  type WorkspaceUpdatesFilter,
 } from "./workspace-directory.js";
-import {
-  shouldEmitPendingBootstrapUpdate,
-  type BootstrapUpdateSnapshot,
-} from "./workspace-bootstrap-dedupe.js";
 import {
   createPaseoWorktree,
   type CreatePaseoWorktreeInput,
@@ -557,6 +552,29 @@ type FetchAgentsResponseEntry = FetchAgentsResponsePayload["entries"][number];
 type FetchAgentsResponsePageInfo = FetchAgentsResponsePayload["pageInfo"];
 type AgentUpdatesFilter = FetchAgentsRequestFilter;
 type CreateAgentRequestMessage = Extract<SessionInboundMessage, { type: "create_agent_request" }>;
+type AgentProviderSwitchRequest = Extract<
+  SessionInboundMessage,
+  { type: "agent.provider.switch.request" }
+>;
+
+type SendAgentMessageRequestMessage = Extract<
+  SessionInboundMessage,
+  { type: "send_agent_message_request" }
+>;
+
+/** A message that switches provider waits its turn, and names its mode with the target. */
+function assertCanSwitchProvider(
+  msg: Pick<SendAgentMessageRequestMessage, "activeTurnBehavior" | "sessionMode">,
+): void {
+  if (msg.activeTurnBehavior !== "queue") {
+    throw new Error('A message with `providerSwitch` needs `activeTurnBehavior: "queue"`.');
+  }
+  if (msg.sessionMode !== undefined) {
+    throw new Error(
+      "A message with `providerSwitch` cannot set `sessionMode`. Use `providerSwitch.modeId`.",
+    );
+  }
+}
 
 interface ResolvedSessionCreateAgentIntent {
   config: AgentSessionConfig;
@@ -565,11 +583,6 @@ interface ResolvedSessionCreateAgentIntent {
   createdDirectoryWorkspace: boolean;
 }
 
-type FetchWorkspacesRequestMessage = Extract<
-  SessionInboundMessage,
-  { type: "fetch_workspaces_request" }
->;
-type FetchWorkspacesRequestFilter = NonNullable<FetchWorkspacesRequestMessage["filter"]>;
 type FetchWorkspacesResponsePayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
@@ -581,37 +594,11 @@ type WorkspaceGithubSearchRepositoriesResponsePayload = Extract<
   SessionOutboundMessage,
   { type: "workspace.github.search_repositories.response" }
 >["payload"];
-type WorkspaceUpdatePayload = Extract<
-  SessionOutboundMessage,
-  { type: "workspace_update" }
->["payload"];
-interface PendingWorkspaceFlush {
-  optionsByWorkspaceId: Map<string, WorkspaceUpdateOptions | undefined>;
-  promise: Promise<void>;
-  resolve: () => void;
-  reject: (error: unknown) => void;
-}
-
 interface TimelineSubscription {
   owner: OwnedSubscription;
   agentIds: ReadonlySet<string>;
   /** The chats this subscription has sent a message about. */
   sentAgentIds: Set<string>;
-}
-
-interface WorkspaceUpdatesSubscriptionState {
-  subscriptionId: string;
-  owner: OwnedSubscription;
-  syncEnabled?: boolean;
-  filter?: WorkspaceUpdatesFilter;
-  isBootstrapping: boolean;
-  pendingUpdatesByWorkspaceId: Map<string, WorkspaceUpdatePayload>;
-  lastEmittedByWorkspaceId: Map<string, WorkspaceUpdatePayload>;
-  visibleEmptyProjectIds?: Set<string>;
-  activeFlush: Promise<void> | null;
-  queuedFlush: PendingWorkspaceFlush | null;
-  outboundPacedByWorkspaceId: Map<string, WorkspaceUpdatePayload>;
-  outboundPump: Promise<void> | null;
 }
 
 class SessionRequestError extends Error {
@@ -833,6 +820,7 @@ export interface SessionOptions {
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getSourceLocalEndpoint?: (source: object) => string | undefined;
   isSourceLocalClient?: (source?: object) => boolean;
+  isSourceOnRelay?: (source: object | undefined) => boolean;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   listConnectedClients?: (options?: {
     includeInternal?: boolean;
@@ -897,11 +885,6 @@ type RegistryTransition = "created" | "unarchived" | "existing";
 
 interface ArchivedRecordSnapshot {
   archivedAt?: string | null;
-}
-
-interface WorkspaceUpdateOptions {
-  removedProjectId?: string;
-  optimisticStatus?: WorkspaceDescriptorPayload["status"];
 }
 
 function resolveDirectorySync(service: DirectorySyncService | undefined): DirectorySyncService {
@@ -1117,15 +1100,6 @@ export class Session {
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private unsubscribeProjectConfigChanges: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
-  // Per-workspace hold counts for close_items_request: enqueueWorkspaceUpdates drains
-  // immediately on the first agent completion, so holding only the target workspaces stops
-  // mid-batch flushes while letting unrelated workspaces and in-batch archive hooks proceed.
-  private readonly heldWorkspaceUpdateCounts = new Map<string, number>();
-  private readonly heldWorkspaceUpdatesPending = new Set<string>();
-  private readonly workspaceUpdatesSubscriptions = new Map<
-    string,
-    WorkspaceUpdatesSubscriptionState
-  >();
   private readonly workspaceLabelService: WorkspaceLabelService | null;
   private readonly eventSubscriptions = new Map<
     string,
@@ -1151,6 +1125,7 @@ export class Session {
   private readonly workspaceArchiveFactory: WorkspaceArchiveFactory;
   private readonly workspaceObservation: WorkspaceObservationCoordinator;
   private readonly workspaceDirectory: WorkspaceDirectory;
+  private readonly workspaceUpdates: WorkspaceUpdatesService;
   private readonly voiceSessions: VoiceSessions;
   private readonly checkoutSession: CheckoutSession;
   private readonly diffSession: DiffSession;
@@ -1164,6 +1139,7 @@ export class Session {
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly getSourceLocalEndpoint?: (source: object) => string | undefined;
+  private readonly isSourceOnRelay?: (source: object | undefined) => boolean;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
@@ -1418,7 +1394,7 @@ export class Session {
     this.checkoutSession = new CheckoutSession({
       host: {
         emit: (msg) => this.emit(msg),
-        emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
+        emitWorkspaceUpdateForCwd: (cwd) => this.workspaceUpdates.emitForCwd(cwd),
         handleWorkspaceGitBranchSnapshot: (cwd, branchName) =>
           this.workspaceObservation.handleBranchSnapshot(cwd, branchName),
         isWorkspaceObserved: (cwd) => this.workspaceObservation.isObservingCwd(cwd),
@@ -1460,7 +1436,7 @@ export class Session {
     const workspaceGitObserver = createWorkspaceGitObserverService({
       workspaceGitService: this.workspaceGitService,
       projectConfigStore: this.projectConfigStore,
-      emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
+      emitWorkspaceUpdateForCwd: (cwd) => this.workspaceUpdates.emitForCwd(cwd),
       emitStatusUpdate: (cwd, snapshot) => this.checkoutSession.emitStatusUpdate(cwd, snapshot),
       onSnapshot: (cwd, snapshot) => this.workspaceObservation.onLiveSnapshot(cwd, snapshot),
       onBranchChanged,
@@ -1469,14 +1445,9 @@ export class Session {
     this.workspaceObservation = createWorkspaceObservationCoordinator({
       observer: workspaceGitObserver,
       logger: this.sessionLogger,
-      hasWorkspaceSubscriptions: () => this.workspaceUpdatesSubscriptions.size > 0,
+      hasWorkspaceSubscriptions: () => this.workspaceUpdates.hasSubscriptions(),
       wantsCheckoutStatusUpdates: () => this.wantsEvent("checkout_status_update"),
-      listSubscriptionDescriptors: () =>
-        Array.from(this.workspaceUpdatesSubscriptions.values()).flatMap((subscription) =>
-          Array.from(subscription.lastEmittedByWorkspaceId.values()).flatMap((update) =>
-            update.kind === "upsert" ? [update.workspace] : [],
-          ),
-        ),
+      listSubscriptionDescriptors: () => this.workspaceUpdates.listSubscribedWorkspaces(),
       listObservationTargets: () => this.workspaceDirectory.listObservationTargets(),
       listObservationStatusByWorkspaceId: (workspaceIds) =>
         this.workspaceDirectory.listObservationStatusByWorkspaceId(workspaceIds),
@@ -1537,7 +1508,7 @@ export class Session {
         return this.workspaceGitService.getSnapshot(cwd, snapshotOptions);
       },
       onOneShotSnapshot: async (cwd) => {
-        await this.emitWorkspaceUpdateForCwd(cwd);
+        await this.workspaceUpdates.emitForCwd(cwd);
       },
     });
     this.scheduleSession = new ScheduleSession({
@@ -1624,6 +1595,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
+    this.isSourceOnRelay = options.isSourceOnRelay;
     this.daemonSession = new DaemonSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1820,6 +1792,19 @@ export class Session {
         workspace.branch ??
         null,
       buildWorkspaceDescriptor: (input) => this.buildWorkspaceDescriptor(input),
+    });
+    this.workspaceUpdates = createWorkspaceUpdatesService({
+      workspaceRegistry: this.workspaceRegistry,
+      workspaceDirectory: this.workspaceDirectory,
+      describeWorkspaces: (workspaceIds) =>
+        this.buildWorkspaceDescriptorMap({ workspaceIds, includeGitData: true }),
+      directorySync: this.directorySync,
+      observation: this.workspaceObservation,
+      supportsProjectless: (source) =>
+        this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source),
+      runForSource: (source, run) => this.delivery.forSource(source, run),
+      emit: (message) => this.emit(message),
+      logger: this.sessionLogger,
     });
 
     this.voiceSessions = new VoiceSessions(
@@ -2116,6 +2101,14 @@ export class Session {
       : this.supports(CLIENT_CAPS.timelineRewindOperations);
   }
 
+  // COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 once client floor >= v0.23.0.
+  // The only place that decides which clients get pages without a row or byte budget.
+  private usesLegacyTimelinePages(source?: object): boolean {
+    return source
+      ? !this.supportsForSource(CLIENT_CAPS.boundedTimelinePages, source)
+      : !this.supports(CLIENT_CAPS.boundedTimelinePages);
+  }
+
   private wireEpoch(epoch: string, retirementCount: number, source?: object): string {
     return this.appliesRewinds(source) ? epoch : legacyWireEpoch(epoch, retirementCount);
   }
@@ -2165,40 +2158,17 @@ export class Session {
   }
 
   async emitWorkspaceUpdateForWorkspaceId(workspaceId: string): Promise<void> {
-    await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
-  }
-
-  private async emitCreatedWorkspaceUpdate(
-    workspace: WorkspaceDescriptorPayload,
-    optimisticStatus?: WorkspaceDescriptorPayload["status"],
-  ): Promise<void> {
-    if (this.workspaceUpdatesSubscriptions.size > 0) {
-      await this.emitWorkspaceUpdatesForWorkspaceIds(
-        [workspace.id],
-        optimisticStatus ? { optimisticStatus } : undefined,
-      );
-      return;
-    }
-    // COMPAT(workspaceCreateCausalUpdate): added in v0.1.106, remove after 2027-01-12.
-    // Older clients create before subscribing and require the causal update beside the response.
-    if (workspace.background) return;
-    this.emit({
-      type: "workspace_update",
-      payload: {
-        kind: "upsert",
-        workspace: optimisticStatus ? { ...workspace, status: optimisticStatus } : workspace,
-      },
-    });
+    await this.workspaceUpdates.emitForWorkspaceIds([workspaceId]);
   }
 
   private readonly publishWorkspaceArchiveUpdates = (
     workspaceIds: Iterable<string>,
   ): Promise<void> =>
     this.onWorkspaceArchiveUpdate?.(workspaceIds) ??
-    this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+    this.workspaceUpdates.emitForWorkspaceIds(workspaceIds);
 
   async emitWorkspaceUpdatesForExternalWorkspaceIds(workspaceIds: Iterable<string>): Promise<void> {
-    await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+    await this.workspaceUpdates.emitForWorkspaceIds(workspaceIds);
   }
 
   async syncWorkspaceGitObserversForExternalWorkspaceIds(
@@ -2502,7 +2472,7 @@ export class Session {
   private subscribeWorkspaceProducers(): void {
     this.unsubscribeProjectMutations ??=
       this.projectRegistry.subscribeToMutations?.((mutation) =>
-        this.enqueueRegistryMutation(() => this.handleProjectMutation(mutation)),
+        this.enqueueRegistryMutation(() => this.workspaceUpdates.applyProjectMutation(mutation)),
       ) ?? null;
     this.unsubscribeWorkspaceMutations ??=
       this.workspaceRegistry.subscribeToMutations?.((mutation) =>
@@ -2526,12 +2496,14 @@ export class Session {
       if (this.workspaceObservation.isObservingCwd(repoRoot)) {
         return;
       }
-      void this.emitWorkspaceUpdateForCwd(repoRoot).catch((error) =>
-        this.sessionLogger.warn(
-          { err: error, cwd: repoRoot },
-          "Failed to emit workspace update after shared paseo.json change",
-        ),
-      );
+      void this.workspaceUpdates
+        .emitForCwd(repoRoot)
+        .catch((error) =>
+          this.sessionLogger.warn(
+            { err: error, cwd: repoRoot },
+            "Failed to emit workspace update after shared paseo.json change",
+          ),
+        );
     });
   }
 
@@ -2599,7 +2571,7 @@ export class Session {
         return;
       }
       await this.agentUpdates.flushPendingUpdates();
-      await this.emitWorkspaceUpdatesForWorkspaceIds(
+      await this.workspaceUpdates.emitForWorkspaceIds(
         [mutation.workspaceId],
         mutation.expectsInitialAgent ? { optimisticStatus: "running" } : undefined,
       );
@@ -2613,78 +2585,6 @@ export class Session {
       this.sessionLogger.warn(
         { err: error, workspaceId: mutation.workspaceId, mutationKind: mutation.kind },
         "Failed to apply workspace mutation to session",
-      );
-    }
-  }
-
-  private async handleProjectMutation(mutation: ProjectMutation): Promise<void> {
-    for (const subscription of this.workspaceUpdatesSubscriptions.values()) {
-      await this.handleProjectMutationForSubscription(mutation, subscription);
-    }
-  }
-
-  private async handleProjectMutationForSubscription(
-    mutation: ProjectMutation,
-    subscription: WorkspaceUpdatesSubscriptionState,
-  ): Promise<void> {
-    try {
-      if (this.isCleanedUp) {
-        return;
-      }
-      const projectWorkspaceIds = (await this.workspaceRegistry.listActive())
-        .filter(
-          (workspace) =>
-            workspace.projectId === mutation.projectId &&
-            !this.workspaceRegistry.isBroadcastDeferred?.(workspace.workspaceId),
-        )
-        .map((workspace) => workspace.workspaceId);
-
-      if (mutation.kind === "remove") {
-        // Archived workspaces can still represent an empty project in this subscription.
-        for (const [workspaceId, update] of subscription.lastEmittedByWorkspaceId) {
-          const projectId =
-            update.kind === "upsert" ? update.workspace.projectId : update.emptyProject?.projectId;
-          if (projectId === mutation.projectId && !projectWorkspaceIds.includes(workspaceId)) {
-            projectWorkspaceIds.push(workspaceId);
-          }
-        }
-        const visibleWorkspaceIds = projectWorkspaceIds.filter((workspaceId) => {
-          const lastEmitted = subscription.lastEmittedByWorkspaceId.get(workspaceId);
-          return (
-            lastEmitted?.kind === "upsert" ||
-            (lastEmitted?.kind === "remove" &&
-              lastEmitted.emptyProject?.projectId === mutation.projectId)
-          );
-        });
-        let updateIds = visibleWorkspaceIds;
-        if (
-          updateIds.length === 0 &&
-          subscription.visibleEmptyProjectIds?.has(mutation.projectId)
-        ) {
-          updateIds = [mutation.projectId];
-        }
-        if (updateIds.length === 0) {
-          return;
-        }
-        for (const workspaceId of projectWorkspaceIds) {
-          this.workspaceObservation.forgetWorkspace(workspaceId);
-        }
-        await this.enqueueWorkspaceUpdates(new Set(updateIds), subscription, {
-          removedProjectId: mutation.projectId,
-        });
-        return;
-      }
-
-      if (mutation.kind === "archive" || mutation.project?.archivedAt) {
-        for (const workspaceId of projectWorkspaceIds) {
-          this.workspaceObservation.forgetWorkspace(workspaceId);
-        }
-      }
-      await this.enqueueWorkspaceUpdates(new Set(projectWorkspaceIds), subscription, undefined);
-    } catch (error) {
-      this.sessionLogger.warn(
-        { err: error, projectId: mutation.projectId, mutationKind: mutation.kind },
-        "Failed to apply project mutation to session",
       );
     }
   }
@@ -3078,6 +2978,7 @@ export class Session {
       event: serializedEvent,
       timestamp: event.timestamp ?? new Date().toISOString(),
       ...(typeof event.seq === "number" ? { seq: event.seq } : {}),
+      ...(typeof event.seqStart === "number" ? { seqStart: event.seqStart } : {}),
       ...(typeof event.epoch === "string" ? { epoch: event.epoch } : {}),
     };
   }
@@ -3785,6 +3686,8 @@ export class Session {
   }
 
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
+    // A dispatcher in this `??` chain must not be `async`: it would always return a Promise, even
+    // for messages it does not handle, and no later dispatcher would run.
     const promise =
       this.dispatchDomainSessionMessage(msg) ??
       this.dispatchSubscriptionMessage(msg, source) ??
@@ -4520,10 +4423,14 @@ export class Session {
   ): Promise<void> | undefined {
     switch (msg.type) {
       case "daemon.get_status.request":
-        return this.daemonSession.handleGetStatusRequest(
-          msg,
-          source && this.getSourceLocalEndpoint?.(source),
-        );
+        return this.daemonSession.handleGetStatusRequest(msg, {
+          localEndpoint: source && this.getSourceLocalEndpoint?.(source),
+          usesRelay: this.isSourceOnRelay?.(source) === true,
+        });
+      case "daemon.relay.set.request":
+        return this.daemonSession.handleSetRelayRequest(msg, {
+          usesRelay: this.isSourceOnRelay?.(source) === true,
+        });
       case "daemon.tailscale.set.request":
         return this.daemonSession.handleSetTailscaleRequest(
           msg,
@@ -5144,7 +5051,7 @@ export class Session {
         }
       }
 
-      await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+      await this.workspaceUpdates.emitForWorkspaceIds(affectedWorkspaceIds);
 
       this.emit({
         type: "agent.detach.response",
@@ -5191,25 +5098,22 @@ export class Session {
       PromiseSettledResult<{ agentId: string; archivedAt: string; workspaceId: string | null }>
     > = [];
 
-    await this.withCoalescedWorkspaceUpdates(
-      targetWorkspaceIds,
-      agentIds,
-      async (affectedWorkspaceIds) => {
-        archiveResults = await Promise.allSettled(
-          agentIds.map((agentId) =>
-            limit(async () => {
-              const result = await this.archiveAgentForClose(agentId, {
-                emitWorkspaceUpdate: false,
-              });
-              if (result.workspaceId) {
-                affectedWorkspaceIds.add(result.workspaceId);
-              }
-              return result;
-            }),
-          ),
-        );
-      },
-    );
+    await this.workspaceUpdates.holdWhile(targetWorkspaceIds, async (affectedWorkspaceIds) => {
+      archiveResults = await Promise.allSettled(
+        agentIds.map((agentId) =>
+          limit(async () => {
+            const result = await this.archiveAgentForClose(agentId, {
+              emitWorkspaceUpdate: false,
+            });
+            if (result.workspaceId) {
+              affectedWorkspaceIds.add(result.workspaceId);
+            }
+            return result;
+          }),
+        ),
+      );
+      await Promise.all(agentIds.map((agentId) => this.agentUpdates.flushAgentUpdates(agentId)));
+    });
 
     const agents: Array<{ agentId: string; archivedAt: string }> = [];
     const failedAgents: Array<{ agentId: string; error: string }> = [];
@@ -5414,7 +5318,7 @@ export class Session {
         .filter((workspace) => workspace.projectId === existing.projectId)
         .map((workspace) => workspace.workspaceId);
       if (affectedWorkspaceIds.length > 0) {
-        await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+        await this.workspaceUpdates.emitForWorkspaceIds(affectedWorkspaceIds);
       }
     } catch (error) {
       this.sessionLogger.error(
@@ -5464,7 +5368,7 @@ export class Session {
         .filter((workspace) => workspace.projectId === projectId)
         .map((workspace) => workspace.workspaceId);
       if (affectedWorkspaceIds.length > 0) {
-        await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+        await this.workspaceUpdates.emitForWorkspaceIds(affectedWorkspaceIds);
       }
     } catch (error) {
       this.emit({
@@ -5709,7 +5613,7 @@ export class Session {
       removedWorkspaceIds.length > 0
         ? removedWorkspaceIds
         : [projectWorkspaces[0]?.workspaceId ?? projectId];
-    await this.emitWorkspaceUpdatesForWorkspaceIds(updateIds, { removedProjectId: projectId });
+    await this.workspaceUpdates.emitForWorkspaceIds(updateIds, { removedProjectId: projectId });
   }
 
   private async handleWorkspaceTitleSetRequest(
@@ -5845,7 +5749,7 @@ export class Session {
           error: null,
         },
       });
-      await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
+      await this.workspaceUpdates.emitForWorkspaceIds([workspaceId]);
     } catch (error) {
       this.sessionLogger.error(
         { err: error, workspaceId, requestId },
@@ -5917,7 +5821,7 @@ export class Session {
         return;
       }
       emitResponse(true, nextPinnedAt, null);
-      await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
+      await this.workspaceUpdates.emitForWorkspaceIds([workspaceId]);
     } catch (error) {
       this.sessionLogger.error(
         { ...logContext, err: error },
@@ -7026,8 +6930,9 @@ export class Session {
       type: "agent.timeline.replacement",
       payload: { agentId, epoch: legacyEpoch },
     };
+    // The replay below is the only copy of the history these clients get, so it holds every row.
     const readActiveRows = async () =>
-      (await this.agentManager.fetchTimeline(agentId, { limit: 0 })).rows;
+      (await this.agentManager.fetchTimeline(agentId, { limit: 0, legacyPages: true })).rows;
 
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
       if (this.appliesRewinds()) this.emit(rewind);
@@ -7097,7 +7002,14 @@ export class Session {
       this.emitForSource(
         {
           type: "agent_stream",
-          payload: { agentId, event, timestamp: row.timestamp, seq: row.seq, epoch },
+          payload: {
+            agentId,
+            event,
+            timestamp: row.timestamp,
+            seq: row.seq,
+            seqStart: row.seqStart,
+            epoch,
+          },
         },
         source,
       );
@@ -8296,13 +8208,6 @@ export class Session {
     return findWorkspaceIdForPath(this.workspaceRegistry, cwd);
   }
 
-  private matchesWorkspaceFilter(input: {
-    workspace: WorkspaceDescriptorPayload;
-    filter: FetchWorkspacesRequestFilter | undefined;
-  }): boolean {
-    return this.workspaceDirectory.matchesFilter(input);
-  }
-
   private async listFetchWorkspacesEntries(
     request: Extract<SessionInboundMessage, { type: "fetch_workspaces_request" }>,
     options?: { includeProjectless?: boolean },
@@ -8331,155 +8236,6 @@ export class Session {
       }
       throw error;
     }
-  }
-
-  private recordWorkspaceUpdateVisibility(
-    subscription: WorkspaceUpdatesSubscriptionState,
-    payload: WorkspaceUpdatePayload,
-  ): void {
-    if (payload.kind === "upsert") {
-      if (payload.workspace.projectId) {
-        subscription.visibleEmptyProjectIds?.delete(payload.workspace.projectId);
-      }
-    } else {
-      if (payload.emptyProject) {
-        subscription.visibleEmptyProjectIds?.add(payload.emptyProject.projectId);
-      }
-      if (payload.removedProjectId) {
-        subscription.visibleEmptyProjectIds?.delete(payload.removedProjectId);
-      }
-    }
-  }
-
-  private enqueueOutboundWorkspacePayloads(
-    subscription: WorkspaceUpdatesSubscriptionState,
-    payloads: readonly WorkspaceUpdatePayload[],
-  ): void {
-    if (
-      payloads.length === 0 ||
-      this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription
-    ) {
-      return;
-    }
-    if (payloads.length === 1) {
-      const payload = payloads[0];
-      const workspaceId = payload.kind === "upsert" ? payload.workspace.id : payload.id;
-      // Supersede any older unsent burst frame for this workspace before emitting immediately
-      // so interactive RPC handlers (create/open/detach) never wait behind or get overwritten
-      // by a draining multi-workspace burst.
-      subscription.outboundPacedByWorkspaceId.delete(workspaceId);
-      this.recordWorkspaceUpdateVisibility(subscription, payload);
-      subscription.lastEmittedByWorkspaceId.set(workspaceId, payload);
-      subscription.owner.emit({ type: "workspace_update", payload });
-      return;
-    }
-    // Queue multi-workspace bursts for paced one-at-a-time draining without holding
-    // `activeFlush` or blocking unrelated interactive RPC replies. Latest-wins per
-    // workspace ID prevents stale queued frames from overwriting newer state.
-    for (const payload of payloads) {
-      const workspaceId = payload.kind === "upsert" ? payload.workspace.id : payload.id;
-      this.recordWorkspaceUpdateVisibility(subscription, payload);
-      subscription.lastEmittedByWorkspaceId.set(workspaceId, payload);
-      subscription.outboundPacedByWorkspaceId.set(workspaceId, payload);
-    }
-    if (!subscription.outboundPump) {
-      this.pumpOutboundWorkspaceUpdates(subscription);
-    }
-  }
-
-  private pumpOutboundWorkspaceUpdates(subscription: WorkspaceUpdatesSubscriptionState): void {
-    const pump = (async () => {
-      while (subscription.outboundPacedByWorkspaceId.size > 0) {
-        if (
-          this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription ||
-          subscription.owner.signal.aborted
-        ) {
-          subscription.outboundPacedByWorkspaceId.clear();
-          return;
-        }
-        const nextEntry = subscription.outboundPacedByWorkspaceId.entries().next().value;
-        if (!nextEntry) {
-          return;
-        }
-        const [workspaceId, payload] = nextEntry;
-        subscription.outboundPacedByWorkspaceId.delete(workspaceId);
-        try {
-          await subscription.owner.emitAndWait({ type: "workspace_update", payload });
-        } catch (error) {
-          subscription.outboundPacedByWorkspaceId.clear();
-          if (!subscription.owner.signal.aborted) {
-            this.sessionLogger.debug(
-              { err: error, subscriptionId: subscription.subscriptionId },
-              "Stopping workspace_update burst after send failure",
-            );
-          }
-          return;
-        }
-      }
-    })().finally(() => {
-      if (subscription.outboundPump === pump) {
-        subscription.outboundPump = null;
-      }
-      if (
-        subscription.outboundPacedByWorkspaceId.size > 0 &&
-        this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) === subscription &&
-        !subscription.owner.signal.aborted
-      ) {
-        this.pumpOutboundWorkspaceUpdates(subscription);
-      }
-    });
-    subscription.outboundPump = pump;
-  }
-
-  private flushBootstrappedWorkspaceUpdates(
-    subscription: WorkspaceUpdatesSubscriptionState,
-    options?: {
-      snapshotByWorkspaceId?: Map<string, BootstrapUpdateSnapshot>;
-    },
-  ): void {
-    if (
-      this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription ||
-      !subscription.isBootstrapping
-    ) {
-      return;
-    }
-
-    subscription.isBootstrapping = false;
-    const pending = Array.from(subscription.pendingUpdatesByWorkspaceId.values());
-    subscription.pendingUpdatesByWorkspaceId.clear();
-
-    const payloadsToEmit: WorkspaceUpdatePayload[] = [];
-    for (const payload of pending) {
-      if (payload.kind === "upsert") {
-        const snapshot = options?.snapshotByWorkspaceId?.get(payload.workspace.id);
-        const updateActivityAtMs = payload.workspace.activityAt
-          ? Date.parse(payload.workspace.activityAt)
-          : null;
-        const shouldEmit = shouldEmitPendingBootstrapUpdate({
-          snapshot: snapshot
-            ? {
-                status: snapshot.status,
-                statusEnteredAt: snapshot.statusEnteredAt,
-                activityAtMs: snapshot.activityAtMs,
-                waitingOn: snapshot.waitingOn,
-                heartbeatCount: snapshot.heartbeatCount,
-              }
-            : null,
-          update: {
-            status: payload.workspace.status,
-            statusEnteredAt: payload.workspace.statusEnteredAt ?? null,
-            activityAtMs: Number.isNaN(updateActivityAtMs) ? null : updateActivityAtMs,
-            waitingOn: payload.workspace.waitingOn,
-            heartbeatCount: payload.workspace.heartbeatCount,
-          },
-        });
-        if (!shouldEmit) {
-          continue;
-        }
-      }
-      payloadsToEmit.push(payload);
-    }
-    this.enqueueOutboundWorkspacePayloads(subscription, payloadsToEmit);
   }
 
   private async buildProjectDescriptor(
@@ -8662,319 +8418,6 @@ export class Session {
     releaseWorkspaceServicePortPlan(workspaceId);
   }
 
-  private async withCoalescedWorkspaceUpdates(
-    targetWorkspaceIds: ReadonlySet<string>,
-    agentIds: readonly string[],
-    work: (affectedWorkspaceIds: Set<string>) => Promise<void>,
-  ): Promise<void> {
-    const affectedWorkspaceIds = new Set<string>();
-    for (const workspaceId of targetWorkspaceIds) {
-      this.heldWorkspaceUpdateCounts.set(
-        workspaceId,
-        (this.heldWorkspaceUpdateCounts.get(workspaceId) ?? 0) + 1,
-      );
-    }
-    try {
-      await work(affectedWorkspaceIds);
-      await Promise.all(agentIds.map((agentId) => this.agentUpdates.flushAgentUpdates(agentId)));
-    } finally {
-      for (const workspaceId of targetWorkspaceIds) {
-        const nextCount = (this.heldWorkspaceUpdateCounts.get(workspaceId) ?? 0) - 1;
-        if (nextCount > 0) {
-          this.heldWorkspaceUpdateCounts.set(workspaceId, nextCount);
-        } else {
-          this.heldWorkspaceUpdateCounts.delete(workspaceId);
-        }
-      }
-    }
-    const workspaceIdsToEmit: string[] = [];
-    for (const workspaceId of new Set([...targetWorkspaceIds, ...affectedWorkspaceIds])) {
-      if (this.heldWorkspaceUpdateCounts.has(workspaceId)) continue;
-      if (
-        this.heldWorkspaceUpdatesPending.has(workspaceId) ||
-        affectedWorkspaceIds.has(workspaceId)
-      ) {
-        this.heldWorkspaceUpdatesPending.delete(workspaceId);
-        workspaceIdsToEmit.push(workspaceId);
-      }
-    }
-    if (workspaceIdsToEmit.length > 0) {
-      try {
-        await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIdsToEmit);
-      } catch (error) {
-        this.sessionLogger.warn(
-          { err: error, workspaceIds: workspaceIdsToEmit },
-          "Failed to emit batched workspace updates after close_items",
-        );
-      }
-    }
-  }
-
-  private async emitWorkspaceUpdatesForWorkspaceIds(
-    workspaceIds: Iterable<string>,
-    options?: WorkspaceUpdateOptions,
-  ): Promise<void> {
-    const immediateWorkspaceIds = new Set<string>();
-    for (const workspaceId of workspaceIds) {
-      if (this.workspaceRegistry.isBroadcastDeferred?.(workspaceId)) continue;
-      if (!options && (this.heldWorkspaceUpdateCounts.get(workspaceId) ?? 0) > 0) {
-        this.heldWorkspaceUpdatesPending.add(workspaceId);
-        continue;
-      }
-      immediateWorkspaceIds.add(workspaceId);
-    }
-    if (immediateWorkspaceIds.size === 0) return;
-    await Promise.all(
-      [...this.workspaceUpdatesSubscriptions.values()].map((subscription) =>
-        this.enqueueWorkspaceUpdates(immediateWorkspaceIds, subscription, options),
-      ),
-    );
-  }
-
-  private mergeWorkspaceUpdateOptions(
-    existing: WorkspaceUpdateOptions | undefined,
-    incoming: WorkspaceUpdateOptions | undefined,
-  ): WorkspaceUpdateOptions | undefined {
-    if (!existing) return incoming;
-    if (!incoming) return existing;
-    return {
-      optimisticStatus: incoming.optimisticStatus ?? existing.optimisticStatus,
-      removedProjectId: incoming.removedProjectId ?? existing.removedProjectId,
-    };
-  }
-
-  private enqueueWorkspaceUpdates(
-    workspaceIds: ReadonlySet<string>,
-    subscription: WorkspaceUpdatesSubscriptionState,
-    options: WorkspaceUpdateOptions | undefined,
-  ): Promise<void> {
-    if (this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription) {
-      return Promise.resolve();
-    }
-    if (!subscription.queuedFlush) {
-      let resolveFlush!: () => void;
-      let rejectFlush!: (error: unknown) => void;
-      const promise = new Promise<void>((res, rej) => {
-        resolveFlush = res;
-        rejectFlush = rej;
-      });
-      subscription.queuedFlush = {
-        optionsByWorkspaceId: new Map(),
-        promise,
-        resolve: resolveFlush,
-        reject: rejectFlush,
-      };
-    }
-    for (const workspaceId of workspaceIds) {
-      const previousOptions = subscription.queuedFlush.optionsByWorkspaceId.get(workspaceId);
-      subscription.queuedFlush.optionsByWorkspaceId.set(
-        workspaceId,
-        this.mergeWorkspaceUpdateOptions(previousOptions, options),
-      );
-    }
-    const waiter = subscription.queuedFlush.promise;
-    if (!subscription.activeFlush) {
-      this.drainWorkspaceUpdateQueue(subscription);
-    }
-    return waiter;
-  }
-
-  private drainWorkspaceUpdateQueue(subscription: WorkspaceUpdatesSubscriptionState): void {
-    const run = (async () => {
-      while (subscription.queuedFlush) {
-        const batch = subscription.queuedFlush;
-        subscription.queuedFlush = null;
-        if (this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription) {
-          batch.resolve();
-          return;
-        }
-        try {
-          await this.delivery.forSource(subscription.owner.source, () =>
-            this.emitWorkspaceUpdateBatch(batch.optionsByWorkspaceId, subscription),
-          );
-          batch.resolve();
-        } catch (error) {
-          batch.reject(error);
-        }
-      }
-    })().finally(() => {
-      if (subscription.activeFlush === run) {
-        subscription.activeFlush = null;
-      }
-      if (subscription.queuedFlush) {
-        this.drainWorkspaceUpdateQueue(subscription);
-      }
-    });
-    subscription.activeFlush = run;
-  }
-
-  private collectWorkspaceUpdatePayload(
-    subscription: WorkspaceUpdatesSubscriptionState,
-    workspaceId: string,
-    payload: WorkspaceUpdatePayload,
-    payloadsToEmit: WorkspaceUpdatePayload[],
-  ): void {
-    if (subscription.isBootstrapping) {
-      this.recordWorkspaceUpdateVisibility(subscription, payload);
-      subscription.pendingUpdatesByWorkspaceId.set(workspaceId, payload);
-      return;
-    }
-    payloadsToEmit.push(payload);
-  }
-
-  private async emitWorkspaceUpdateBatch(
-    optionsByWorkspaceId: ReadonlyMap<string, WorkspaceUpdateOptions | undefined>,
-    subscription: WorkspaceUpdatesSubscriptionState,
-  ): Promise<void> {
-    if (this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription) {
-      return;
-    }
-
-    const descriptorsByWorkspaceId = await this.buildWorkspaceDescriptorMap({
-      workspaceIds: optionsByWorkspaceId.keys(),
-      includeGitData: true,
-    });
-
-    const supportsProjectless = this.supportsForSource(
-      CLIENT_CAPS.projectlessWorkspaces,
-      subscription.owner.source,
-    );
-    const payloadsToEmit: WorkspaceUpdatePayload[] = [];
-    const observationNotifications: Array<() => void> = [];
-    for (const [workspaceId, options] of optionsByWorkspaceId) {
-      if (this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription) {
-        return;
-      }
-      const workspace = descriptorsByWorkspaceId.get(workspaceId);
-      const filteredWorkspace = this.selectVisibleWorkspaceForSubscription(
-        workspace,
-        subscription.filter,
-        supportsProjectless,
-      );
-      const nextWorkspace = this.applyOptimisticWorkspaceStatus(
-        filteredWorkspace,
-        options?.optimisticStatus,
-      );
-      const lastEmitted = subscription.lastEmittedByWorkspaceId.get(workspaceId);
-      this.workspaceObservation.recordDescriptorState(workspaceId, nextWorkspace);
-      if (!nextWorkspace) {
-        if (this.shouldSkipWorkspaceRemoval(lastEmitted, options?.removedProjectId)) {
-          continue;
-        }
-        if (this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription) {
-          return;
-        }
-        subscription.lastEmittedByWorkspaceId.delete(workspaceId);
-        observationNotifications.push(() => this.workspaceObservation.onDescriptorRemoved());
-        const removePayload = await this.buildWorkspaceRemoveUpdatePayload(
-          workspaceId,
-          options?.removedProjectId,
-        );
-        const sequencedRemove = this.directorySync.sequenceWorkspaceUpdate(
-          removePayload,
-          workspace ?? null,
-          workspaceId,
-          subscription.syncEnabled === true,
-          subscription.filter?.includeBackground,
-        );
-        this.collectWorkspaceUpdatePayload(
-          subscription,
-          workspaceId,
-          sequencedRemove,
-          payloadsToEmit,
-        );
-        continue;
-      }
-
-      const nextPayload: WorkspaceUpdatePayload = this.directorySync.sequenceWorkspaceUpdate(
-        { kind: "upsert", workspace: nextWorkspace },
-        workspace ?? null,
-        workspaceId,
-        subscription.syncEnabled === true,
-        subscription.filter?.includeBackground,
-      );
-
-      if (
-        lastEmitted &&
-        lastEmitted.kind === "upsert" &&
-        equal(lastEmitted.workspace, nextWorkspace)
-      ) {
-        continue;
-      }
-
-      const previousWorkspace = lastEmitted?.kind === "upsert" ? lastEmitted.workspace : null;
-      observationNotifications.push(() =>
-        this.workspaceObservation.onDescriptorUpsert(previousWorkspace, nextWorkspace),
-      );
-      this.collectWorkspaceUpdatePayload(subscription, workspaceId, nextPayload, payloadsToEmit);
-    }
-
-    this.enqueueOutboundWorkspacePayloads(subscription, payloadsToEmit);
-    for (const notify of observationNotifications) {
-      notify();
-    }
-  }
-
-  private selectVisibleWorkspaceForSubscription(
-    workspace: WorkspaceDescriptorPayload | undefined,
-    filter: WorkspaceUpdatesSubscriptionState["filter"],
-    supportsProjectless: boolean,
-  ): WorkspaceDescriptorPayload | null {
-    if (!workspace) return null;
-    if (!supportsProjectless && workspace.projectId === null) return null;
-    return this.matchesWorkspaceFilter({ workspace, filter }) ? workspace : null;
-  }
-
-  private applyOptimisticWorkspaceStatus(
-    workspace: WorkspaceDescriptorPayload | null,
-    optimisticStatus: WorkspaceDescriptorPayload["status"] | undefined,
-  ): WorkspaceDescriptorPayload | null {
-    if (!workspace || !optimisticStatus) {
-      return workspace;
-    }
-    return { ...workspace, status: optimisticStatus };
-  }
-
-  private shouldSkipWorkspaceRemoval(
-    lastEmitted: WorkspaceUpdatePayload | undefined,
-    removedProjectId: string | undefined,
-  ): boolean {
-    if (lastEmitted?.kind === "remove") {
-      return !removedProjectId || lastEmitted.removedProjectId === removedProjectId;
-    }
-    return !lastEmitted && !removedProjectId;
-  }
-
-  private async buildWorkspaceRemoveUpdatePayload(
-    workspaceId: string,
-    removedProjectId?: string,
-  ): Promise<WorkspaceUpdatePayload> {
-    if (removedProjectId) {
-      return { kind: "remove", id: workspaceId, removedProjectId };
-    }
-    return {
-      kind: "remove",
-      id: workspaceId,
-      ...(await this.resolveProjectWithoutActiveWorkspacesForArchivedWorkspace(workspaceId)),
-    };
-  }
-
-  // When a workspace is archived its project may have no active workspaces left.
-  // Resolve that project parent so the `remove` update can carry it, keeping the
-  // sidebar in sync without a full re-hydration.
-  private async resolveProjectWithoutActiveWorkspacesForArchivedWorkspace(
-    workspaceId: string,
-  ): Promise<{ emptyProject: WorkspaceProjectDescriptorPayload } | null> {
-    const archivedWorkspace = await this.workspaceRegistry.get(workspaceId);
-    if (!archivedWorkspace || archivedWorkspace.projectId === null) {
-      return null;
-    }
-    const projectWithoutActiveWorkspaces = (await this.workspaceDirectory.listEmptyProjects()).find(
-      (project) => project.projectId === archivedWorkspace.projectId,
-    );
-    return projectWithoutActiveWorkspaces ? { emptyProject: projectWithoutActiveWorkspaces } : null;
-  }
-
   private async emitWorkspaceUpdateForTerminalContribution(
     event: TerminalWorkspaceContributionChangedEvent,
   ): Promise<void> {
@@ -8983,21 +8426,7 @@ export class Session {
     if (!event.workspaceId) {
       return;
     }
-    await this.emitWorkspaceUpdatesForWorkspaceIds([event.workspaceId]);
-  }
-
-  // A git fact (branch, diff, dirty, PR) changed at `cwd`. Every workspace whose
-  // OWN cwd is this folder re-derives its git facts from that folder (id → cwd)
-  // and emits its own per-id descriptor. This is a deliberate same-folder fan,
-  // not a cwd → id ownership lookup: git never resolves which workspace owns a
-  // path. See `workspaceIdsOnCheckout`.
-  private async emitWorkspaceUpdateForCwd(cwd: string, options?: {}): Promise<void> {
-    if (this.workspaceUpdatesSubscriptions.size === 0) return;
-    const workspaceIds = workspaceIdsOnCheckout(await this.workspaceRegistry.listActive(), cwd);
-    if (workspaceIds.length === 0) {
-      return;
-    }
-    await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds, options);
+    await this.workspaceUpdates.emitForWorkspaceIds([event.workspaceId]);
   }
 
   private async handleFetchAgents(
@@ -9161,34 +8590,23 @@ export class Session {
   ): Promise<void> {
     const owner = request.subscribe
       ? this.delivery.begin("workspaces", request.subscribe.subscriptionId, async (id) => {
-          this.workspaceUpdatesSubscriptions.get(id)?.outboundPacedByWorkspaceId.clear();
-          this.workspaceUpdatesSubscriptions.delete(id);
+          this.workspaceUpdates.unsubscribe(id);
           this.refreshObservationProducers();
           await this.workspaceObservation.reconcileNow();
         })
       : null;
     const subscriptionId = owner?.responseId;
-    const subscription: WorkspaceUpdatesSubscriptionState | null = owner
-      ? {
-          subscriptionId: owner.id,
+    const subscription = owner
+      ? this.workspaceUpdates.subscribe({
           owner,
           syncEnabled: Boolean(request.sync),
           filter: {
             ...request.filter,
             ...(request.includeBackground ? { includeBackground: true } : {}),
           },
-          isBootstrapping: true,
-          pendingUpdatesByWorkspaceId: new Map(),
-          lastEmittedByWorkspaceId: new Map(),
-          visibleEmptyProjectIds: new Set(),
-          activeFlush: null,
-          queuedFlush: null,
-          outboundPacedByWorkspaceId: new Map(),
-          outboundPump: null,
-        }
+        })
       : null;
     if (subscription) {
-      this.workspaceUpdatesSubscriptions.set(subscription.subscriptionId, subscription);
       this.refreshObservationProducers();
     }
     try {
@@ -9218,14 +8636,10 @@ export class Session {
         },
         "fetch_workspaces_response_ready",
       );
-      const snapshot = this.buildBootstrapSnapshot(clientWorkspaces);
-      if (subscription) {
-        this.seedWorkspaceSubscriptionSnapshot(
-          subscription,
-          clientWorkspaces,
-          payload.emptyProjects,
-        );
-      }
+      subscription?.seed({
+        workspaces: clientWorkspaces,
+        emptyProjects: payload.emptyProjects,
+      });
 
       this.emit({
         type: "fetch_workspaces_response",
@@ -9238,7 +8652,7 @@ export class Session {
 
       if (subscription) {
         await this.workspaceObservation.reconcileNow();
-        this.flushBootstrappedWorkspaceUpdates(subscription, snapshot);
+        subscription.goLive();
       }
     } catch (error) {
       await owner?.release();
@@ -9574,47 +8988,6 @@ export class Session {
     };
   }
 
-  // Build the bootstrap snapshot used by `flushBootstrappedWorkspaceUpdates`
-  // to decide which pending updates to drop. Captures the status,
-  // statusEnteredAt, and activityAt (parsed to ms) for each workspace entry
-  // so a status-only change (e.g. the unmask case), a statusEnteredAt-only
-  // change (e.g. a fresh unmask time), AND a fresher activity all still
-  // ship to the client.
-  private buildBootstrapSnapshot(entries: FetchWorkspacesResponseEntry[]): {
-    snapshotByWorkspaceId: Map<string, BootstrapUpdateSnapshot>;
-  } {
-    const snapshotByWorkspaceId = new Map<string, BootstrapUpdateSnapshot>();
-    for (const entry of entries) {
-      const parsedActivity = entry.activityAt ? Date.parse(entry.activityAt) : null;
-      snapshotByWorkspaceId.set(entry.id, {
-        status: entry.status,
-        statusEnteredAt: entry.statusEnteredAt ?? null,
-        activityAtMs: Number.isNaN(parsedActivity) ? null : parsedActivity,
-        waitingOn: entry.waitingOn,
-        heartbeatCount: entry.heartbeatCount,
-      });
-    }
-    return { snapshotByWorkspaceId };
-  }
-
-  private seedWorkspaceSubscriptionSnapshot(
-    subscription: WorkspaceUpdatesSubscriptionState,
-    entries: FetchWorkspacesResponseEntry[],
-    emptyProjects: WorkspaceProjectDescriptorPayload[],
-  ): void {
-    if (this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription)
-      return;
-    for (const entry of entries) {
-      subscription.lastEmittedByWorkspaceId.set(entry.id, {
-        kind: "upsert",
-        workspace: entry,
-      });
-    }
-    for (const project of emptyProjects) {
-      subscription.visibleEmptyProjectIds?.add(project.projectId);
-    }
-  }
-
   private async registerWorkspaceForImportedAgent(
     workspace: PersistedWorkspaceRecord,
   ): Promise<void> {
@@ -9730,7 +9103,7 @@ export class Session {
       this.workspaceObservation.touchWorkspace(workspace.workspaceId);
     }
     const descriptor = await this.describeWorkspaceRecord(workspace);
-    await this.emitCreatedWorkspaceUpdate(
+    await this.workspaceUpdates.emitCreated(
       descriptor,
       request.firstAgentContext ? "running" : undefined,
     );
@@ -9800,7 +9173,7 @@ export class Session {
       this.workspaceObservation.touchWorkspace(workspace.workspaceId);
     }
     const descriptor = await this.describeWorkspaceRecord(workspace);
-    await this.emitCreatedWorkspaceUpdate(
+    await this.workspaceUpdates.emitCreated(
       descriptor,
       request.firstAgentContext ? "running" : undefined,
     );
@@ -9871,7 +9244,7 @@ export class Session {
     });
 
     const descriptor = await this.describeCreatedWorktreeWorkspace(result);
-    await this.emitCreatedWorkspaceUpdate(
+    await this.workspaceUpdates.emitCreated(
       descriptor,
       request.firstAgentContext ? "running" : undefined,
     );
@@ -11011,6 +10384,7 @@ export class Session {
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
         mergeWindow: msg.mergeWindow,
+        legacyPages: this.usesLegacyTimelinePages(source),
       });
       const record =
         historySource.kind === "stored"
@@ -11090,6 +10464,9 @@ export class Session {
           error: null,
         },
       };
+      // COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 and call emitForSource.
+      // A legacy page has no byte budget, so it can exceed the transport limit. The client then gets
+      // an error for its request instead of no reply.
       if (source && this.onMessageToSource) {
         try {
           const authorized = this.delivery.authorizeReply(response, source);
@@ -11729,13 +11106,16 @@ export class Session {
       const supportsProjection = source
         ? this.supportsForSource(CLIENT_CAPS.projectedSubagentTimeline, source)
         : this.supports(CLIENT_CAPS.projectedSubagentTimeline);
+      const legacyPages = this.usesLegacyTimelinePages(source);
       const timeline = await this.agentManager.fetchProviderSubagentTimeline(
         msg.parentAgentId,
         msg.subagentId,
         {
           direction,
           cursor: msg.cursor,
-          limit: msg.limit ?? (direction === "after" ? 0 : 200),
+          // COMPAT(boundedTimelinePages): added in v0.23.0, remove the default after 2027-06-27.
+          limit: msg.limit ?? (legacyPages && direction === "after" ? 0 : undefined),
+          legacyPages,
         },
       );
       const rows = timeline.rows.filter((row) => this.supportsTimelineItem(row.item, source));
@@ -11957,6 +11337,11 @@ export class Session {
       logger: this.sessionLogger,
       ...(caller ? { caller } : {}),
     });
+    await this.setProvisionalTitle(agentId, text);
+  }
+
+  /** Name an untitled chat after its first message. */
+  private async setProvisionalTitle(agentId: string, text: string): Promise<void> {
     const stored = await this.agentStorage.get(agentId);
     if (stored && !stored.title && !stored.lastUserMessageAt) {
       const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
@@ -11977,103 +11362,152 @@ export class Session {
   }
 
   private async handleAgentProviderSwitchRequest(
-    msg: Extract<SessionInboundMessage, { type: "agent.provider.switch.request" }>,
+    msg: AgentProviderSwitchRequest,
     source?: object,
   ): Promise<void> {
-    const resolved = await this.resolveAgentIdentifier(msg.agentId);
-    if (!resolved.ok) {
+    type Outcome = Omit<
+      Extract<SessionOutboundMessage, { type: "agent.provider.switch.response" }>["payload"],
+      "requestId" | "agentId"
+    >;
+    const respond = (agentId: string, outcome: Outcome): void =>
       this.emitForSource(
         {
           type: "agent.provider.switch.response",
-          payload: {
-            requestId: msg.requestId,
-            agentId: msg.agentId,
-            accepted: false,
-            error: resolved.error,
-          },
+          payload: { requestId: msg.requestId, agentId, ...outcome },
         },
         source,
       );
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    if (!resolved.ok) {
+      respond(msg.agentId, { accepted: false, error: resolved.error });
       return;
     }
 
-    const agentId = resolved.agentId;
+    const { agentId } = resolved;
     try {
-      const { prompt, uploadedImages, clientUploadedImages, attachments } =
-        await resolveAgentPrompt({
-          paseoHome: this.paseoHome,
-          text: msg.text,
-          images: msg.images,
-          attachments: msg.attachments,
-          logger: this.sessionLogger,
-        });
-      const providerSwitch: QueuedProviderSwitch = {
-        provider: msg.provider,
+      const queued =
+        msg.text === undefined
+          ? await this.switchAgentProvider(agentId, msg)
+          : await this.switchAgentProviderAndSend(agentId, { ...msg, text: msg.text });
+      const agent = await this.getAgentPayloadById(agentId);
+      respond(agentId, {
+        accepted: true,
+        ...queued,
+        ...(agent ? { agent } : {}),
+        error: null,
+      });
+    } catch (error) {
+      if (this.delivery.requestSignal.aborted) return;
+      const agent = await this.getAgentPayloadById(agentId);
+      const moved = agent?.provider === msg.provider;
+      respond(agentId, {
+        accepted: false,
+        // The chat is on the target, and what followed failed.
+        ...(agent && moved ? { agent } : {}),
+        error: errorToFriendlyMessage(error),
+      });
+    }
+  }
+
+  private async switchAgentProvider(
+    agentId: string,
+    msg: AgentProviderSwitchRequest,
+  ): Promise<void> {
+    if (msg.activeTurnBehavior === "queue") {
+      throw new Error(
+        "A provider switch without a prompt cannot be queued. Send a message with `providerSwitch` instead.",
+      );
+    }
+    // In line with the agent's prompts, so a message sent while the target opens runs there.
+    await this.agentMessages.runInOrder(agentId, () =>
+      this.agentManager.switchAgentProvider(agentId, {
+        toProvider: msg.provider,
         model: msg.model,
         modeId: msg.modeId,
         thinkingOptionId: msg.thinkingOptionId,
         providerOptions: msg.providerOptions,
-      };
-      const request = {
-        kind: "provider_switch",
-        provider: msg.provider,
-        model: msg.model ?? null,
-        modeId: msg.modeId ?? null,
-        thinkingOptionId: msg.thinkingOptionId ?? null,
-        providerOptions: msg.providerOptions ?? null,
-        prompt,
-        ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
-      };
-      if (msg.activeTurnBehavior === "queue") {
-        await this.queueProviderSwitch(agentId, msg, providerSwitch, request, attachments);
+        interruptRunning: msg.activeTurnBehavior === "interrupt",
+        caller: this.currentCaller(),
+      }),
+    );
+  }
+
+  // COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove after 2027-06-27 once client
+  // floor >= v0.23.0. Older apps switch and send the first prompt in one request.
+  private async switchAgentProviderAndSend(
+    agentId: string,
+    msg: AgentProviderSwitchRequest & { text: string },
+  ): Promise<{ deliveryStatus: "queued"; messageId: string } | undefined> {
+    const messageId = msg.messageId ?? uuidv4();
+    const { prompt, uploadedImages, clientUploadedImages, attachments } = await resolveAgentPrompt({
+      paseoHome: this.paseoHome,
+      text: msg.text,
+      images: msg.images,
+      attachments: msg.attachments,
+      logger: this.sessionLogger,
+    });
+    const providerSwitch: QueuedProviderSwitch = {
+      provider: msg.provider,
+      model: msg.model,
+      modeId: msg.modeId,
+      thinkingOptionId: msg.thinkingOptionId,
+      providerOptions: msg.providerOptions,
+    };
+    const request = {
+      kind: "provider_switch",
+      provider: msg.provider,
+      model: msg.model ?? null,
+      modeId: msg.modeId ?? null,
+      thinkingOptionId: msg.thinkingOptionId ?? null,
+      providerOptions: msg.providerOptions ?? null,
+      prompt,
+      ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
+    };
+    const fingerprint = fingerprintRequest(request);
+    const identity = this.promptIdentity(this.accessSession?.promptAuthor());
+    const enqueue = async (): Promise<void> => {
+      await this.enqueueAgentMessage({
+        agentId,
+        messageId,
+        fingerprint,
+        text: msg.text,
+        attachments,
+        identity,
+        activeTurnBehavior: "queue",
+        providerSwitch,
+      });
+    };
+    if (msg.activeTurnBehavior === "queue") {
+      await this.messageReceipts.accept({ agentId, messageId, request, admit: enqueue });
+      await this.agentQueue.flush({ agentId });
+      return { deliveryStatus: "queued", messageId };
+    }
+
+    let queued = false;
+    const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+      const waiting = await this.agentMessages.list(agentId);
+      if (waiting.items.length > 0) {
+        // What already waits was written for the current provider, so it runs there first.
+        await enqueue();
         await this.agentQueue.flush({ agentId });
-        const queuedAgent = await this.getAgentPayloadById(agentId);
-        this.emitForSource(
-          {
-            type: "agent.provider.switch.response",
-            payload: {
-              requestId: msg.requestId,
-              agentId,
-              accepted: true,
-              deliveryStatus: "queued",
-              messageId: msg.messageId,
-              ...(queuedAgent ? { agent: queuedAgent } : {}),
-              error: null,
-            },
-          },
-          source,
-        );
-        return;
+        queued = true;
+        return "queued";
       }
-      let switchQueued = false;
-      const identity = this.promptIdentity(this.accessSession?.promptAuthor());
-      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
-        await this.enforceAgentMessagePolicy({
-          agentId,
-          text: msg.text,
-          source: "user",
-          activeTurnBehavior: msg.activeTurnBehavior,
-          messageId: msg.messageId,
-          caller: identity?.caller,
-        });
-        // The switch takes its place in the agent's message order, so a message sent while the
-        // target opens runs after it, on the target.
-        const switched = await this.agentMessages.sendDirect(
-          {
-            recipientId: agentId,
-            prompt,
-            text: msg.text,
-            attachments,
-            uploadedImages,
-            identity,
-            messageId: msg.messageId,
-            sessionMode: providerSwitch.modeId ?? undefined,
-            providerSwitch,
-            fingerprint: fingerprintRequest(request),
-          },
+      await this.enforceAgentMessagePolicy({
+        agentId,
+        text: msg.text,
+        source: "user",
+        activeTurnBehavior: msg.activeTurnBehavior,
+        messageId,
+        caller: identity?.caller,
+      });
+      try {
+        const sent = await this.agentMessages.sendDirect(
+          { recipientId: agentId, prompt, uploadedImages, identity, messageId, fingerprint },
           (joined) =>
-            startProviderSwitchTurn({
+            switchProviderAndSend({
               agentManager: this.agentManager,
+              agentStorage: this.agentStorage,
               logger: this.sessionLogger,
               agentId,
               providerSwitch,
@@ -12081,145 +11515,93 @@ export class Session {
               uploadedImages: joined.uploadedImages,
               authorsByMessageId: joined.authorsByMessageId,
               caller: identity?.caller,
-              messageId: msg.messageId,
-              beforeDispatch,
+              messageId,
+              idleOnly: true,
+              beforeDispatch: async () => {
+                await this.setProvisionalTitle(agentId, msg.text);
+                await beforeDispatch();
+              },
             }),
         );
-        if (switched.disposition === "queued") {
-          switchQueued = true;
-          void switched.receipt.dispatched.catch((error) => {
-            if (error instanceof Error && error.name === "AbortError") return;
-            this.handleAgentRunError(agentId, error, "Failed to dispatch queued provider switch");
-          });
-          await this.agentQueue.flush({ agentId });
+        if (sent.disposition === "queued") {
+          queued = true;
           return "queued";
         }
-        if (switched.disposition === "dispatched") {
-          return;
-        }
-        const stored = await this.agentStorage.get(agentId);
-        if (stored && !stored.title && !stored.lastUserMessageAt) {
-          const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: msg.text });
-          if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
-        }
-        if (switched.disposition === "turn_started") {
-          try {
-            await waitForAgentRunStartWithTimeout(
-              this.agentManager,
-              agentId,
-              switched.started,
-              this.delivery.requestSignal,
-            );
-          } catch (startError) {
-            const liveAgent = this.agentManager.getAgent(agentId) ?? switched.agent;
-            throw new AgentProviderSwitchStartError(liveAgent, startError);
-          }
-        }
-      };
-
-      await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
-
-      const agentPayload = await this.getAgentPayloadById(agentId);
-      this.emitForSource(
-        {
-          type: "agent.provider.switch.response",
-          payload: {
-            requestId: msg.requestId,
+        if (sent.disposition === "turn_started") {
+          await waitForAgentRunStartWithTimeout(
+            this.agentManager,
             agentId,
-            accepted: true,
-            ...(switchQueued
-              ? {
-                  deliveryStatus: "queued" as const,
-                  messageId: msg.messageId,
-                }
-              : {}),
-            ...(agentPayload ? { agent: agentPayload } : {}),
-            error: null,
-          },
-        },
-        source,
-      );
-    } catch (error) {
-      if (this.delivery.requestSignal.aborted) return;
-      if (error instanceof AgentProviderSwitchStartError) {
-        this.handleAgentRunError(
-          agentId,
-          error.cause ?? error,
-          "Failed to start turn after provider switch",
-        );
-        const agentPayload =
-          (await this.getAgentPayloadById(agentId)) ?? toAgentPayload(error.agent);
-        this.emitForSource(
-          {
-            type: "agent.provider.switch.response",
-            payload: {
-              requestId: msg.requestId,
-              agentId,
-              accepted: false,
-              agent: agentPayload,
-              error: errorToFriendlyMessage(error),
-            },
-          },
-          source,
-        );
-        return;
+            sent.started,
+            this.delivery.requestSignal,
+          );
+        }
+      } catch (error) {
+        const switched = this.agentManager.getAgent(agentId)?.provider === msg.provider;
+        if (switched && !(error instanceof AgentTurnBusyError)) {
+          this.handleAgentRunError(agentId, error, "Failed to start turn after provider switch");
+        }
+        throw error;
       }
-      this.emitForSource(
-        {
-          type: "agent.provider.switch.response",
-          payload: {
-            requestId: msg.requestId,
-            agentId,
-            accepted: false,
-            error: errorToFriendlyMessage(error),
-          },
-        },
-        source,
-      );
-    }
+    };
+    await this.messageReceipts.send({ agentId, messageId, request, send });
+    return queued ? { deliveryStatus: "queued", messageId } : undefined;
   }
 
-  /** Save a switch in the agent's message queue, to run once the running turn ends. */
-  private async queueProviderSwitch(
-    agentId: string,
-    msg: Extract<SessionInboundMessage, { type: "agent.provider.switch.request" }>,
-    providerSwitch: QueuedProviderSwitch,
-    request: Record<string, unknown>,
-    attachments: AgentAttachment[],
-  ): Promise<void> {
-    const identity = this.promptIdentity(this.accessSession?.promptAuthor());
-    const sender = toQueuedSenderFromIdentity(identity);
-    await this.messageReceipts.accept({
+  /** Save a message in the agent's queue, which delivers it in order. */
+  private async enqueueAgentMessage(input: {
+    agentId: string;
+    messageId?: string;
+    fingerprint?: string;
+    text: string;
+    attachments: AgentAttachment[];
+    identity?: PromptCallerIdentity;
+    /** The agent that sent it. Absent for a person's message. */
+    sender?: { agentId: string; serverId?: string };
+    activeTurnBehavior: AgentMessageBehavior;
+    sessionMode?: string;
+    providerSwitch?: QueuedProviderSwitch;
+  }): Promise<AgentMessageReceipt> {
+    const { agentId, messageId, text, identity, sender, activeTurnBehavior } = input;
+    await this.enforceAgentMessagePolicy({
       agentId,
-      messageId: msg.messageId,
-      request,
-      admit: async () => {
-        await this.enforceAgentMessagePolicy({
-          agentId,
-          text: msg.text,
-          source: "queue",
-          activeTurnBehavior: "queue",
-          messageId: msg.messageId,
-          caller: identity?.caller,
-        });
-        await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
-        const receipt = await this.agentMessages.enqueue({
-          recipientId: agentId,
-          messageId: msg.messageId,
-          fingerprint: fingerprintRequest(request),
-          text: msg.text,
-          attachments,
-          ...(sender ? { author: sender } : {}),
-          providerSwitch,
-          activeTurnBehavior: "queue",
-          clearPendingPermissions: false,
-        });
-        void receipt.dispatched.catch((error) => {
-          if (error instanceof Error && error.name === "AbortError") return;
-          this.handleAgentRunError(agentId, error, "Failed to dispatch queued provider switch");
-        });
-      },
+      text,
+      source: sender ? "agent" : "queue",
+      activeTurnBehavior,
+      messageId,
+      caller: identity?.caller,
     });
+    let source: AgentPromptSource | undefined;
+    if (sender) {
+      source = {
+        kind: "agent-message",
+        agentId: sender.agentId,
+        serverId: sender.serverId,
+        title: sender.serverId
+          ? undefined
+          : await resolveLocalSenderTitle(sender.agentId, this.agentManager, this.agentStorage),
+      };
+    } else {
+      await this.prepareAgentMessage(agentId, text, identity?.caller);
+    }
+    const author = toQueuedSenderFromIdentity(identity);
+    const receipt = await this.agentMessages.enqueue({
+      recipientId: agentId,
+      messageId,
+      fingerprint: input.fingerprint,
+      text,
+      attachments: input.attachments,
+      ...(author ? { author } : {}),
+      ...(source ? { source } : {}),
+      activeTurnBehavior,
+      sessionMode: input.sessionMode,
+      providerSwitch: input.providerSwitch,
+      clearPendingPermissions: false,
+    });
+    void receipt.dispatched.catch((error) => {
+      if (error instanceof Error && error.name === "AbortError") return;
+      this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
+    });
+    return receipt;
   }
 
   private async handleSendAgentMessageRequest(
@@ -12241,6 +11623,7 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      if (msg.providerSwitch) assertCanSwitchProvider(msg);
       // An empty id names nothing, the same as no id.
       const messageId = msg.messageId || undefined;
 
@@ -12269,54 +11652,27 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        ...(msg.providerSwitch ? { providerSwitch: msg.providerSwitch } : {}),
       };
       const fingerprint = messageId ? fingerprintRequest(request) : undefined;
       // An agent's message never reads as a person's, and no client names its own author.
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       const identity = this.promptIdentity(author, msg.sourceAgentId);
-      const sender = toQueuedSenderFromIdentity(identity);
       let messageReceipt: AgentMessageReceipt | undefined;
       const enqueue = async () => {
-        await this.enforceAgentMessagePolicy({
+        messageReceipt = await this.enqueueAgentMessage({
           agentId,
-          text: msg.text,
-          source: msg.sourceAgentId ? "agent" : "queue",
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
-          messageId,
-          caller: identity?.caller,
-        });
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
-        const receipt = await this.agentMessages.enqueue({
-          recipientId: agentId,
           messageId,
           fingerprint,
           text: msg.text,
           attachments,
-          ...(sender ? { author: sender } : {}),
+          identity,
           ...(msg.sourceAgentId
-            ? {
-                source: {
-                  kind: "agent-message" as const,
-                  agentId: msg.sourceAgentId,
-                  serverId: msg.sourceAgentServerId,
-                  title: !msg.sourceAgentServerId
-                    ? await resolveLocalSenderTitle(
-                        msg.sourceAgentId,
-                        this.agentManager,
-                        this.agentStorage,
-                      )
-                    : undefined,
-                },
-              }
+            ? { sender: { agentId: msg.sourceAgentId, serverId: msg.sourceAgentServerId } }
             : {}),
           activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
           sessionMode: msg.sessionMode,
-          clearPendingPermissions: false,
-        });
-        messageReceipt = receipt;
-        void receipt.dispatched.catch((error) => {
-          if (error instanceof Error && error.name === "AbortError") return;
-          this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
+          providerSwitch: msg.providerSwitch,
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
@@ -12335,8 +11691,6 @@ export class Session {
           agentStorage: this.agentStorage,
           agentId,
           prompt,
-          text: msg.text,
-          attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           identity,
           messageId,

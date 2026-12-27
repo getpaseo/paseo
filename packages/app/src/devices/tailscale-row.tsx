@@ -1,7 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Text, View } from "react-native";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import RotateCw from "lucide-react-native/icons/rotate-cw";
+import { View } from "react-native";
+import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -10,24 +9,26 @@ import {
   SettingsRowChildren,
   SettingsSwitch,
 } from "@/components/settings";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/contexts/toast-context";
-import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
+import { RefreshButton } from "./refresh-button";
 import { describeTailscale } from "./tailscale-hint";
 import { resolveTailscaleControlState } from "./tailscale-state";
+import { UPDATES_DOCS_URL } from "./updates-docs";
+import { useChangeHostStatus, useLiveHostStatus, type HostStatus } from "./use-host-status";
 
-const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 // A product name, the same in every language.
 const LABEL = "Tailscale";
 
-type HostClient = NonNullable<ReturnType<typeof useHostRuntimeClient>>;
+function selectTailscale({ tailscale }: HostStatus) {
+  if (!tailscale) throw new Error("Host did not report Tailscale status");
+  return tailscale;
+}
 
 /**
  * Turns Tailscale on or off for a host and shows the address a phone on the tailnet adds. Renders
@@ -39,7 +40,7 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   const connection = useHostRuntimeSnapshot(serverId)?.connectionStatus;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
   const updateLinks = useMemo(
-    () => [{ href: UPDATES_DOCS_URL, label: t("devices.tailscale.updateDocs") }],
+    () => [{ href: UPDATES_DOCS_URL, label: t("devices.updateDocs") }],
     [t],
   );
   // COMPAT(tailscale): added in v0.16.0, remove after 2027-05-25 once daemon floor >= v0.16.0.
@@ -56,11 +57,7 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   }
   if (serverInfo) {
     return (
-      <TailscaleControl
-        serverId={serverId}
-        client={client}
-        isOnline={Boolean(client && connection === "online")}
-      />
+      <TailscaleControl serverId={serverId} isOnline={Boolean(client && connection === "online")} />
     );
   }
   // Without the host the row shows no value: the switch's space stays empty.
@@ -74,42 +71,21 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   );
 }
 
-function TailscaleControl({
-  serverId,
-  client,
-  isOnline,
-}: {
-  serverId: string;
-  client: HostClient | null;
-  isOnline: boolean;
-}) {
+function TailscaleControl({ serverId, isOnline }: { serverId: string; isOnline: boolean }) {
   const { t } = useTranslation();
-  const tailscale = useTailscale(serverId, client, isOnline);
+  const tailscale = useTailscale(serverId, isOnline);
   const { status } = tailscale;
   const installLinks = useMemo(
     () => [{ href: TAILSCALE_DOWNLOAD_URL, label: t("devices.tailscale.install") }],
     [t],
   );
-  const refreshLabel = t(
-    tailscale.refreshing ? "devices.tailscale.refreshing" : "devices.tailscale.refresh",
-  );
   const refreshButton = tailscale.showRefresh ? (
-    <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger asChild>
-        <Button
-          variant="outline"
-          leftIcon={RotateCw}
-          onPress={tailscale.refresh}
-          loading={tailscale.refreshing}
-          disabled={tailscale.refreshDisabled}
-          accessibilityLabel={refreshLabel}
-          testID="devices-tailscale-refresh"
-        />
-      </TooltipTrigger>
-      <TooltipContent side="top" align="center" offset={6}>
-        <Text style={styles.tooltipText}>{refreshLabel}</Text>
-      </TooltipContent>
-    </Tooltip>
+    <RefreshButton
+      onPress={tailscale.refresh}
+      refreshing={tailscale.refreshing}
+      disabled={tailscale.refreshDisabled}
+      testID="devices-tailscale-refresh"
+    />
   ) : null;
   const switchControl = tailscale.showSwitch ? (
     <Switch
@@ -174,47 +150,20 @@ interface TailscaleChange {
  * Turning Tailscale off over the connection it would cut asks first, and nothing changes on screen
  * until the user confirms.
  */
-function useTailscale(serverId: string, client: HostClient | null, isOnline: boolean) {
+function useTailscale(serverId: string, isOnline: boolean) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const queryKey = useMemo(() => ["tailscale-status", serverId], [serverId]);
-  const fetchStatus = useCallback(async () => {
-    if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-    const { tailscale } = await client.getDaemonStatus({ includeProviders: false });
-    if (!tailscale) throw new Error("Host did not report Tailscale status");
-    return tailscale;
-  }, [client, t]);
-
-  const query = useHostQuery({
+  const changeHostStatus = useChangeHostStatus(serverId);
+  const { query, refresh: refreshMutation } = useLiveHostStatus({
     serverId,
-    queryKey,
-    read: async (hostClient) => {
-      const { tailscale } = await hostClient.getDaemonStatus({ includeProviders: false });
-      if (!tailscale) throw new Error("Host did not report Tailscale status");
-      return tailscale;
-    },
-    // Tailscale can come up after the host does; polling and returning to the window pick it up.
-    refetchInterval: 2_000,
-    refetchOnWindowFocus: true,
-    staleTimeMs: 0,
-    dataShape: "value",
+    select: selectTailscale,
   });
 
   const change = useMutation({
-    mutationFn: async ({ enabled, confirmed }: TailscaleChange) => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      await queryClient.cancelQueries({ queryKey });
-      return client.setTailscaleEnabled(enabled, confirmed);
-    },
-    onSuccess: (result) => queryClient.setQueryData(queryKey, result.tailscale),
-  });
-
-  const refreshMutation = useMutation({
-    mutationFn: async () => {
-      await queryClient.cancelQueries({ queryKey });
-      return fetchStatus();
-    },
-    onSuccess: (tailscale) => queryClient.setQueryData(queryKey, tailscale),
+    mutationFn: ({ enabled, confirmed }: TailscaleChange) =>
+      changeHostStatus(
+        (client) => client.setTailscaleEnabled(enabled, confirmed),
+        ({ tailscale }) => ({ tailscale }),
+      ),
   });
 
   const status = query.data;
@@ -301,9 +250,5 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-  },
-  tooltipText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
   },
 }));
