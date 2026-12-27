@@ -36,15 +36,22 @@ export interface DictationStoreDeps {
     serverId: string,
     listener: (client: DaemonDictationClientSource | null) => void,
   ) => () => void;
+  /** Drafts share their input's key; see `DictationTarget.key`. */
   appendToDraft: (input: { draftKey: string; text: string }) => void;
 }
 
 /** What is being dictated to. It outlives the composer that shows it. */
 export interface DictationTarget {
-  /** Identifies the text input. Every composer showing that input uses the same key. */
+  /**
+   * The key of the input's draft, which identifies the input. Every composer showing it uses the
+   * same key, and the draft takes the transcript when no composer is attached.
+   */
   readonly key: string;
-  /** The draft that receives the transcript when no composer is attached. */
-  readonly draftKey: string;
+  /**
+   * Where sending from this input goes. It can change while the input stays, such as when another
+   * host is chosen. A transcript is only sent to where it was going when the user chose to send.
+   */
+  readonly sendsTo: string;
   /** Brings the composer back on screen, or null when nothing leads back to it. */
   readonly open: (() => void) | null;
 }
@@ -59,6 +66,10 @@ export interface DictationComposer {
   /** In front of the user. A composer stays mounted while hidden. */
   isOnScreen: boolean;
   receiveTranscript: (text: string, options: { autoSend: boolean }) => void;
+}
+
+interface AttachedComposer extends DictationComposer {
+  readonly target: DictationTarget;
 }
 
 /**
@@ -120,7 +131,7 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
     onScreenTargetKeys: new Set(),
   }));
   const sessions = new Map<string, DictationSession>();
-  const composers = new Map<string, DictationComposer[]>();
+  const composers = new Map<string, AttachedComposer[]>();
   const noticeListeners = new Set<(notice: DictationNotice) => void>();
   const microphone = createDictationMicrophone({
     createAudioSource: deps.createAudioSource,
@@ -148,27 +159,27 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
     });
   }
 
-  function deliverTranscript(input: {
-    targetKey: string;
-    draftKey: string;
-    text: string;
-    autoSend: boolean;
-  }): void {
-    const attached = composers.get(input.targetKey) ?? [];
-    const composer = attached.findLast(({ isOnScreen }) => isOnScreen) ?? attached.at(-1);
-    // Never send what the user has not had a chance to read.
-    const autoSend = input.autoSend && composer !== undefined && composer.isOnScreen;
-    if (composer) {
-      composer.receiveTranscript(input.text, { autoSend });
+  function findRecipient(targetKey: string): AttachedComposer | undefined {
+    const attached = composers.get(targetKey) ?? [];
+    return attached.findLast(({ isOnScreen }) => isOnScreen) ?? attached.at(-1);
+  }
+
+  function deliverTranscript(targetKey: string, text: string, sendTo: string | null): void {
+    const recipient = findRecipient(targetKey);
+    // Never send what the user has not had a chance to read, or to where they did not choose.
+    const autoSend =
+      sendTo !== null && recipient?.isOnScreen === true && recipient.target.sendsTo === sendTo;
+    if (recipient) {
+      recipient.receiveTranscript(text, { autoSend });
     } else {
-      deps.appendToDraft({ draftKey: input.draftKey, text: input.text });
+      deps.appendToDraft({ draftKey: targetKey, text });
     }
-    if (input.autoSend && !autoSend) {
+    if (sendTo !== null && !autoSend) {
       notify({ kind: "saved_to_draft" });
     }
   }
 
-  function setComposers(targetKey: string, attached: DictationComposer[]): void {
+  function setComposers(targetKey: string, attached: AttachedComposer[]): void {
     if (attached.length > 0) {
       composers.set(targetKey, attached);
     } else {
@@ -213,16 +224,19 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
           publishSession({ ...next, target: known?.target ?? target });
         },
         onNotice: notify,
-        onTranscript: (text, { autoSend }) =>
-          deliverTranscript({ targetKey, draftKey: target.draftKey, text, autoSend }),
+        onTranscript: (text, { sendTo }) => deliverTranscript(targetKey, text, sendTo),
         onEnded: () => removeSession(targetKey),
       });
       sessions.set(targetKey, session);
       return session.start();
     },
 
-    async confirm(targetKey, options) {
-      await sessions.get(targetKey)?.confirm(options);
+    async confirm(targetKey, { autoSend }) {
+      const target =
+        findRecipient(targetKey)?.target ?? state.getState().sessionsByTargetKey[targetKey]?.target;
+      await sessions
+        .get(targetKey)
+        ?.confirm({ sendTo: autoSend && target ? target.sendsTo : null });
     },
 
     async cancel(targetKey) {
@@ -243,11 +257,12 @@ export function createDictationStore(deps: DictationStoreDeps): DictationStore {
       if (session && session.target !== target) {
         publishSession({ ...session, target });
       }
-      setComposers(targetKey, [...(composers.get(targetKey) ?? []), composer]);
+      const attached = { ...composer, target };
+      setComposers(targetKey, [...(composers.get(targetKey) ?? []), attached]);
       return () =>
         setComposers(
           targetKey,
-          (composers.get(targetKey) ?? []).filter((other) => other !== composer),
+          (composers.get(targetKey) ?? []).filter((other) => other !== attached),
         );
     },
 

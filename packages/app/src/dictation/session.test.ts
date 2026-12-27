@@ -35,7 +35,7 @@ describe("one dictation, through the store", () => {
     hungStart.reject(new DictationStreamError("Timed out starting", { retryable: true }));
     await whenDictationStatus(store, "A", "idle");
 
-    expect(drafts.get("draft:A")).toBe("survived");
+    expect(drafts.get("A")).toBe("survived");
     expect(daemon.cancelled).toEqual([daemon.started[0]]);
     const replayed = daemon.chunkPayloads.filter((c) => c.dictationId === daemon.started[1]);
     expect(replayed.map((c) => c.seq)).toEqual([0, 1]);
@@ -60,7 +60,7 @@ describe("one dictation, through the store", () => {
 
     await store.confirm("A", { autoSend: false });
     await whenDictationStatus(store, "A", "idle");
-    expect(drafts.get("draft:A")).toBe("recovered");
+    expect(drafts.get("A")).toBe("recovered");
     const payloads = daemon.chunkPayloads.map((c) => c.audio);
     expect(payloads).toEqual([payloads[0], payloads[0]]);
   });
@@ -85,7 +85,7 @@ describe("one dictation, through the store", () => {
 
     store.retry("A");
     await whenDictationStatus(store, "A", "idle");
-    expect(drafts.get("draft:A")).toBe("recovered");
+    expect(drafts.get("A")).toBe("recovered");
     expect(notices).toEqual([{ kind: "interrupted" }]);
   });
 
@@ -141,10 +141,10 @@ describe("one dictation, through the store", () => {
     expect(canSave()).toBe(true);
     store.retry("A");
     await whenDictationStatus(store, "A", "idle");
-    expect(drafts.get("draft:A")).toBe("after save");
+    expect(drafts.get("A")).toBe("after save");
     // The first attempt's late answer must not land a second transcript.
     answer.resolve({ dictationId: "stale", text: "stale" });
     await answer.promise;
-    expect(drafts.get("draft:A")).toBe("after save");
+    expect(drafts.get("A")).toBe("after save");
   });
 });

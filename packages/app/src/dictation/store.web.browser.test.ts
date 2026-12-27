@@ -29,7 +29,7 @@ describe("dictation with the browser's microphone", () => {
     expect(selectDictation(store.getState(), "A").volume).toBeGreaterThan(0);
     await store.confirm("A", { autoSend: false });
     await whenDictationStatus(store, "A", "idle");
-    expect(drafts.get("draft:A")).toBe("hello");
+    expect(drafts.get("A")).toBe("hello");
     expect(atob(daemon.chunkPayloads[0].audio).length).toBeGreaterThan(0);
   });
 

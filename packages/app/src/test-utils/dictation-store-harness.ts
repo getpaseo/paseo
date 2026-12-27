@@ -40,7 +40,7 @@ export function dictationTarget(
   key: string,
   overrides: Partial<DictationTarget> = {},
 ): DictationTarget {
-  return { key, draftKey: `draft:${key}`, open: null, ...overrides };
+  return { key, sendsTo: key, open: null, ...overrides };
 }
 
 /** Attaches a composer that is on screen, and collects what it receives. */

@@ -221,6 +221,33 @@ describe("a dictation whose composer leaves", () => {
     }
   });
 
+  it("inserts without sending when sending would now go somewhere else", async () => {
+    const daemon = transcribingDaemon("meant for the first host");
+    daemon.setConnected(false);
+    const { store, notices, record } = createDictationStoreHarness(daemon);
+    const onFirstHost = openComposer(store, dictationTarget("A", { sendsTo: "first host" }));
+    await record("A", PCM, true);
+    onFirstHost.close();
+    const onSecondHost = openComposer(store, dictationTarget("A", { sendsTo: "second host" }));
+    daemon.setConnected(true);
+    await whenStatus(store, "A", "idle");
+    expect(onSecondHost.received).toEqual([{ text: "meant for the first host", autoSend: false }]);
+    expect(notices).toEqual([{ kind: "saved_to_draft" }]);
+  });
+
+  it("sends to the destination on screen when the user chose to send", async () => {
+    const { store, microphone, input } = createDictationStoreHarness(transcribingDaemon("hello"));
+    const firstTarget = dictationTarget("A", { sendsTo: "first host" });
+    const onFirstHost = openComposer(store, firstTarget);
+    await store.start(input("A", { target: firstTarget }));
+    microphone.emitPcm(PCM);
+    onFirstHost.close();
+    const onSecondHost = openComposer(store, dictationTarget("A", { sendsTo: "second host" }));
+    await store.confirm("A", { autoSend: true });
+    await whenStatus(store, "A", "idle");
+    expect(onSecondHost.received).toEqual([{ text: "hello", autoSend: true }]);
+  });
+
   it("discards the recording and its transcription on cancel", async () => {
     const daemon = createFakeDictationDaemon({ connected: false });
     const { store, drafts, record } = createDictationStoreHarness(daemon);
@@ -260,13 +287,15 @@ describe("the dictation shown off screen", () => {
 
   it("leads back to the composer that showed it last", async () => {
     const { store, input } = createDictationStoreHarness(createFakeDictationDaemon());
-    const first = dictationTarget("A", { open: () => {} });
-    const second = dictationTarget("A", { open: () => {} });
+    const opened: string[] = [];
+    const first = dictationTarget("A", { open: () => opened.push("first") });
+    const second = dictationTarget("A", { open: () => opened.push("second") });
     const composer = openComposer(store, first);
     await store.start(input("A", { target: first }));
     composer.close();
     openComposer(store, second).close();
-    expect(store.getState().sessionsByTargetKey.A.target).toBe(second);
+    store.getState().sessionsByTargetKey.A.target.open?.();
+    expect(opened).toEqual(["second"]);
   });
 });
 
@@ -286,10 +315,7 @@ describe("a dictation in the app", () => {
     });
     return {
       ...harness,
-      start: () =>
-        harness.store.start(
-          harness.input("A", { target: dictationTarget("A", { draftKey: DRAFT_KEY }) }),
-        ),
+      start: () => harness.store.start(harness.input(DRAFT_KEY)),
     };
   }
 
@@ -306,12 +332,12 @@ describe("a dictation in the app", () => {
     if (existing !== null) {
       useDraftStore.getState().editDraftText({ draftKey: DRAFT_KEY, text: existing });
     }
-    const composer = openComposer(store, dictationTarget("A"));
+    const composer = openComposer(store, dictationTarget(DRAFT_KEY));
     await start();
     microphone.emitPcm(PCM);
     composer.close();
-    await store.confirm("A", { autoSend: false });
-    await whenStatus(store, "A", "idle");
+    await store.confirm(DRAFT_KEY, { autoSend: false });
+    await whenStatus(store, DRAFT_KEY, "idle");
 
     expect(draftText()).toBe(expected);
     expect(composer.received).toEqual([]);
@@ -325,8 +351,8 @@ describe("a dictation in the app", () => {
     useDraftStore.getState().clearDraftInput({ draftKey: DRAFT_KEY, lifecycle: "sent" });
     await start();
     microphone.emitPcm(PCM);
-    await store.confirm("A", { autoSend: false });
-    await whenStatus(store, "A", "idle");
+    await store.confirm(DRAFT_KEY, { autoSend: false });
+    await whenStatus(store, DRAFT_KEY, "idle");
     expect(draftText()).toBe("spoken words");
   });
 
@@ -334,13 +360,13 @@ describe("a dictation in the app", () => {
     const { store, microphone, notices, start } = createAppHarness(
       transcribingDaemon("spoken words"),
     );
-    const composer = openComposer(store, dictationTarget("A"));
+    const composer = openComposer(store, dictationTarget(DRAFT_KEY));
     await start();
     microphone.emitPcm(PCM);
-    const confirmed = store.confirm("A", { autoSend: true });
+    const confirmed = store.confirm(DRAFT_KEY, { autoSend: true });
     composer.close();
     await confirmed;
-    await whenStatus(store, "A", "idle");
+    await whenStatus(store, DRAFT_KEY, "idle");
     expect(draftText()).toBe("spoken words");
     expect(notices).toEqual([{ kind: "saved_to_draft" }]);
   });
@@ -349,16 +375,16 @@ describe("a dictation in the app", () => {
     const offline = createFakeDictationDaemon({ connected: false });
     const reconnected = transcribingDaemon("after reconnect");
     const { store, microphone, start } = createAppHarness(offline);
-    const composer = openComposer(store, dictationTarget("A"));
+    const composer = openComposer(store, dictationTarget(DRAFT_KEY));
     await start();
     microphone.emitPcm(PCM);
     composer.close();
-    await store.confirm("A", { autoSend: false });
-    expect(statusOf(store, "A")).toBe("uploading");
-    expect(selectDictation(store.getState(), "A").canSaveRecording).toBe(true);
+    await store.confirm(DRAFT_KEY, { autoSend: false });
+    expect(statusOf(store, DRAFT_KEY)).toBe("uploading");
+    expect(selectDictation(store.getState(), DRAFT_KEY).canSaveRecording).toBe(true);
 
     useSessionStore.getState().updateSessionClient("host", asDaemonClient(reconnected));
-    await whenStatus(store, "A", "idle");
+    await whenStatus(store, DRAFT_KEY, "idle");
     expect(offline.started).toEqual([]);
     expect(reconnected.chunks).toHaveLength(1);
     expect(draftText()).toBe("after reconnect");
@@ -371,6 +397,6 @@ describe("a dictation in the app", () => {
     microphone.emitPcm(PCM);
     daemon.setConnected(true);
     await daemon.waitFor(() => daemon.chunks.length === 1);
-    expect(statusOf(store, "A")).toBe("recording");
+    expect(statusOf(store, DRAFT_KEY)).toBe("recording");
   });
 });

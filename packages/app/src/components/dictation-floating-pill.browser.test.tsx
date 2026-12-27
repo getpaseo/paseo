@@ -87,7 +87,7 @@ describe("DictationFloatingPill", () => {
     await start();
     await press("Insert transcription");
     await act(() => whenDictationStatus(store, "A", "idle"));
-    expect(drafts.get("draft:A")).toBe("from the pill");
+    expect(drafts.get("A")).toBe("from the pill");
     expect(pill()).toBeNull();
   });
 

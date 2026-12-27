@@ -76,7 +76,8 @@ export interface DictationSessionDeps {
   saveLocalFile: (file: LocalFilePayload) => Promise<unknown>;
   onChange: (session: DictationSnapshot) => void;
   onNotice: (notice: DictationNotice) => void;
-  onTranscript: (text: string, options: { autoSend: boolean }) => void;
+  /** `sendTo` is what `confirm` was given, or null when the transcript is only to be inserted. */
+  onTranscript: (text: string, options: { sendTo: string | null }) => void;
   /** The session holds nothing anymore. Called once, before its transcript is delivered. */
   onEnded: () => void;
 }
@@ -101,7 +102,7 @@ export class DictationSession {
   private volume = 0;
   private duration = 0;
   private durationTimer: ReturnType<typeof setInterval> | null = null;
-  private autoSend = false;
+  private sendTo: string | null = null;
 
   constructor(private readonly deps: DictationSessionDeps) {
     this.holder = {
@@ -162,13 +163,13 @@ export class DictationSession {
     return null;
   }
 
-  /** Stops recording and transcribes it. */
-  async confirm(options: { autoSend: boolean }): Promise<void> {
+  /** Stops recording and transcribes it. `sendTo` is where to send the transcript, or null. */
+  async confirm(options: { sendTo: string | null }): Promise<void> {
     if (this.phase !== "recording") {
       return;
     }
     this.phase = "stopping";
-    this.autoSend = options.autoSend;
+    this.sendTo = options.sendTo;
     this.stopTimer();
     this.publish();
     try {
@@ -235,13 +236,13 @@ export class DictationSession {
 
   private handleTransportState(next: TransportState): void {
     if (next.kind === "completed") {
-      const autoSend = this.autoSend;
+      const sendTo = this.sendTo;
       this.end();
-      this.deps.onTranscript(next.text, { autoSend });
+      this.deps.onTranscript(next.text, { sendTo });
       return;
     }
     if (next.kind === "empty") {
-      this.autoSend = false;
+      this.sendTo = null;
       // Without audio there is nothing to retry.
       if (next.reason === "no-audio") {
         this.end();
@@ -249,7 +250,7 @@ export class DictationSession {
       this.deps.onNotice(next);
     }
     if (next.kind === "failed") {
-      this.autoSend = false;
+      this.sendTo = null;
       // `failCapture` reports the microphone's own failures.
       if (next.cause === "transcription") {
         console.error("[dictation] Failed to transcribe", next.reason);

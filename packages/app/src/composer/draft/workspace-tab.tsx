@@ -344,7 +344,7 @@ export function WorkspaceDraftComposer({
   );
   const returnToTab = useReturnToPaneTab();
   const dictationTarget = useMemo<DictationTarget>(
-    () => ({ key: draftStoreKey, draftKey: draftStoreKey, open: returnToTab }),
+    () => ({ key: draftStoreKey, sendsTo: draftStoreKey, open: returnToTab }),
     [draftStoreKey, returnToTab],
   );
   const draftInput = useAgentInputDraft({

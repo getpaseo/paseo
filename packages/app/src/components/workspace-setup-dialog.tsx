@@ -194,7 +194,7 @@ export function WorkspaceSetupDialog() {
   const draftKey = `workspace-setup:${serverId}:${sourceDirectory}`;
   // Nothing reopens this dialog, so its dictation has nowhere to return to.
   const dictationTarget = useMemo<DictationTarget>(
-    () => ({ key: draftKey, draftKey, open: null }),
+    () => ({ key: draftKey, sendsTo: draftKey, open: null }),
     [draftKey],
   );
   const chatDraft = useAgentInputDraft({

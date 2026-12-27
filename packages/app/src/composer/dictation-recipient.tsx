@@ -13,9 +13,12 @@ import { useEnclosingPaneFocus } from "@/panels/pane-context";
  */
 export function DictationRecipient({
   target,
+  takesText,
   onTranscript,
 }: {
   target: DictationTarget;
+  /** False while the composer shows read-only content in place of the target's input. */
+  takesText: boolean;
   onTranscript: (text: string, options: { autoSend: boolean }) => void;
 }): null {
   const { isPaneFocused } = useComposerKeyboardScope();
@@ -26,8 +29,11 @@ export function DictationRecipient({
   const isOnScreen = isPanelActive && !isCoveredBySettings && isSurfaceShown;
   const receiveTranscript = useStableEvent(onTranscript);
   useLayoutEffect(
-    () => dictationStore.attachComposer(target, { isOnScreen, receiveTranscript }),
-    [isOnScreen, receiveTranscript, target],
+    () =>
+      takesText
+        ? dictationStore.attachComposer(target, { isOnScreen, receiveTranscript })
+        : undefined,
+    [isOnScreen, receiveTranscript, takesText, target],
   );
   return null;
 }

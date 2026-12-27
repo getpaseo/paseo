@@ -2159,7 +2159,7 @@ function AgentComposer({
   const returnToTab = useReturnToPaneTab();
   const dictationTarget = useMemo<DictationTarget>(() => {
     const draftKey = buildDraftStoreKey({ serverId, agentId });
-    return { key: draftKey, draftKey, open: returnToTab };
+    return { key: draftKey, sendsTo: draftKey, open: returnToTab };
   }, [agentId, returnToTab, serverId]);
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>

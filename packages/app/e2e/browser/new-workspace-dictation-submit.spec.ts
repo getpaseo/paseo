@@ -3,6 +3,7 @@ import {
   installSyntheticMicrophone,
   sessionMessage,
 } from "../support/helpers/dictation";
+import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -27,6 +28,7 @@ import {
   seedTerminalProfiles,
   selectChatLaunch,
   selectLaunchOption,
+  terminalCommandPreview,
   terminalPromptInput,
 } from "../support/helpers/new-workspace-launch";
 
@@ -42,6 +44,7 @@ const PROMPT_PROFILE = {
   command: "echo",
   args: ["{{{prompt}}}"],
 };
+const BARE_PROFILE = { id: "echo-bare", name: "Echo bare", command: "echo", args: ["bare"] };
 
 function parseEnvelope(message: WebSocketMessage): {
   type?: unknown;
@@ -200,21 +203,25 @@ test.describe("New Workspace dictation submit", () => {
     }
   });
 
-  test("leaves the spoken prompt in the chat when a terminal was chosen meanwhile", async ({
+  test("keeps each spoken prompt with the input it was spoken into", async ({
     page,
+    onCleanup,
   }) => {
     const seeded = await seedWorkspace({ repoPrefix: "dictation-launch-switch-" });
-    const profiles = await seedTerminalProfiles([PROMPT_PROFILE]);
+    onCleanup(seeded.cleanup);
+    const profiles = await seedTerminalProfiles([PROMPT_PROFILE, BARE_PROFILE]);
+    onCleanup(profiles.restore);
     await installSyntheticMicrophone(page);
-    const harness = await installDictationFailureHarness(page, () =>
-      selectLaunchOption(page, PROMPT_PROFILE.id),
-    );
+    let beforeFinal: () => Promise<void> = async () => {};
+    const harness = await installDictationFailureHarness(page, () => beforeFinal());
+    const pill = page.getByTestId("dictation-pill");
 
-    try {
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await openNewWorkspaceComposer(page, seeded);
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, seeded);
 
+    await test.step("a terminal chosen meanwhile does not take the chat's", async () => {
+      beforeFinal = () => selectLaunchOption(page, PROMPT_PROFILE.id);
       await dictateAndSend(page, harness.waitForAudio);
       await expectDictationToast(page, "Transcription saved to draft");
       await expectComposerText(terminalPromptInput(page), "");
@@ -223,12 +230,41 @@ test.describe("New Workspace dictation submit", () => {
       await selectChatLaunch(page);
       await expectComposerText(composerLocator(page), TRANSCRIPT);
       await expect(composerLocator(page)).toBeEditable();
-    } finally {
-      await profiles.restore();
-      await seeded.cleanup();
-    }
+    });
+
+    await test.step("Chat chosen meanwhile does not take the terminal's", async () => {
+      beforeFinal = async () => {};
+      await fillComposerDraft(page, "Only for the chat");
+      await selectLaunchOption(page, PROMPT_PROFILE.id);
+      await terminalPromptInput(page).press("Control+d");
+      await expect(page.getByTestId("dictation-bar")).toBeVisible();
+      await selectChatLaunch(page);
+      await insertFromPill(pill);
+      await expectComposerText(composerLocator(page), "Only for the chat");
+      await selectLaunchOption(page, PROMPT_PROFILE.id);
+      await expectComposerText(terminalPromptInput(page), TRANSCRIPT);
+    });
+
+    await test.step("a profile that takes no prompt does not take it either", async () => {
+      await terminalPromptInput(page).fill("");
+      await terminalPromptInput(page).press("Control+d");
+      await expect(page.getByTestId("dictation-bar")).toBeVisible();
+      await selectLaunchOption(page, BARE_PROFILE.id);
+      await expect(terminalCommandPreview(page)).toHaveText("echo bare");
+      await insertFromPill(pill);
+      await expect(terminalCommandPreview(page)).toHaveText("echo bare");
+      await selectLaunchOption(page, PROMPT_PROFILE.id);
+      await expectComposerText(terminalPromptInput(page), TRANSCRIPT);
+    });
   });
 });
+
+/** The pill leaves only once the transcript has been delivered. */
+async function insertFromPill(pill: Locator): Promise<void> {
+  await expect(pill.getByText(/^00:0[1-9]$/)).toBeVisible();
+  await pill.getByRole("button", { name: "Insert transcription", exact: true }).click();
+  await expect(pill).toHaveCount(0);
+}
 
 async function startDictationWithShortcut(page: Page): Promise<void> {
   await composerLocator(page).press("Control+d");

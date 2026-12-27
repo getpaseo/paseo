@@ -27,7 +27,7 @@ import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { MessageInput } from "./input";
 
-const DICTATION_TARGET = { key: "draft", draftKey: "draft", open: null };
+const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
 
 vi.stubGlobal("React", React);
 

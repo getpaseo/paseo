@@ -32,6 +32,7 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import {
   expectNewWorkspaceDraft,
   expectNewWorkspaceProjectSelected,
+  fillNewWorkspaceDraft,
   openGlobalNewWorkspaceComposer,
   selectNewWorkspaceHost,
 } from "../support/helpers/new-workspace";
@@ -423,16 +424,22 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
     }
   });
 
-  test("leads back to New workspace on the host that was chosen there", async ({ page }) => {
+  test("stays with New workspace and the host that was chosen there", async ({
+    page,
+    onCleanup,
+  }) => {
     const otherHost = await startIsolatedHostDaemon(`srv_dictation_return_${randomUUID()}`);
+    onCleanup(otherHost.close);
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "dictation-return-",
       title: "Elsewhere",
     });
+    onCleanup(workspace.cleanup);
     const project = await seedWorkspace({
       repoPrefix: "dictation-return-host-",
       port: otherHost.port,
     });
+    onCleanup(project.cleanup);
     await installSyntheticMicrophone(page);
     const gate = await installDaemonWebSocketGate(page, { port: otherHost.port });
     const dictation = createDictationStreamController(gate);
@@ -448,37 +455,47 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
       await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
     };
 
-    try {
-      await gotoAppShell(page);
-      await addConnectedHostAndReload(page, {
-        serverId: otherHost.serverId,
-        label: "Other host",
-        port: otherHost.port,
-        primaryLabel: "This host",
-      });
+    await gotoAppShell(page);
+    await addConnectedHostAndReload(page, {
+      serverId: otherHost.serverId,
+      label: "Other host",
+      port: otherHost.port,
+      primaryLabel: "This host",
+    });
+    await openWorkspace(page, workspace.workspaceId);
+    await openGlobalNewWorkspaceComposer(page);
+    await selectNewWorkspaceHost(page, "Other host");
+    await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
+    await startRecording(page);
+    await waitForStreamChunk(dictation, 0, 0);
+
+    await test.step("from Settings", async () => {
+      await openSettings(page);
+      await returnToRecording();
+    });
+
+    await test.step("from a workspace that replaced the screen", async () => {
       await openWorkspace(page, workspace.workspaceId);
-      await openGlobalNewWorkspaceComposer(page);
-      await selectNewWorkspaceHost(page, "Other host");
-      await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
+      await returnToRecording();
+    });
+
+    await confirmDictationInsert(page);
+    await expectNewWorkspaceDraft(page, "Spoken for the other host");
+
+    await test.step("a message for that host is not sent to the one chosen afterwards", async () => {
+      await fillNewWorkspaceDraft(page, "");
       await startRecording(page);
-      await waitForStreamChunk(dictation, 0, 0);
-
-      await test.step("from Settings", async () => {
-        await openSettings(page);
-        await returnToRecording();
-      });
-
-      await test.step("from a workspace that replaced the screen", async () => {
-        await openWorkspace(page, workspace.workspaceId);
-        await returnToRecording();
-      });
-
-      await confirmDictationInsert(page);
+      await waitForStreamChunk(dictation, 1, 0);
+      await goOffline(gate);
+      await page
+        .getByRole("button", { name: "Insert transcription and send", exact: true })
+        .click();
+      await selectNewWorkspaceHost(page, "This host");
+      await expect(page.getByTestId("workspace-create-submit")).toBeEnabled();
+      gate.restore();
+      await expectDictationToast(page, "Transcription saved to draft", { timeout: 30_000 });
       await expectNewWorkspaceDraft(page, "Spoken for the other host");
-    } finally {
-      await project.cleanup();
-      await workspace.cleanup();
-      await otherHost.close();
-    }
+      await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+    });
   });
 });

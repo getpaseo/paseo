@@ -8,16 +8,17 @@ import { buildNewWorkspaceRoute, type NewWorkspaceRouteOptions } from "@/utils/h
 /**
  * The text input New workspace is showing. Chat and the terminal prompt are separate inputs, so a
  * transcript never crosses into the one the user switched to. Neither depends on the chosen host:
- * the prompt stays when the host changes, and so does a dictation into it.
+ * the prompt stays when the host changes, and so does a dictation into it. What was about to be
+ * sent does depend on it, along with the project and the launch target.
  */
 export function useNewWorkspaceDictationTarget({
-  draftKey,
+  draftKeys,
   launchTarget,
   selectLaunchTarget,
   currentRoute,
   selection,
 }: {
-  draftKey: string;
+  draftKeys: Record<LaunchTarget["kind"], string>;
   launchTarget: LaunchTarget;
   selectLaunchTarget: (target: LaunchTarget) => void;
   /** The route this screen is showing. */
@@ -32,6 +33,14 @@ export function useNewWorkspaceDictationTarget({
       isMountedRef.current = false;
     };
   }, []);
+
+  const draftKey = draftKeys[launchTarget.kind];
+  // The route to this selection names everything that decides where sending goes.
+  const selectedRoute = buildNewWorkspaceRoute({
+    ...selection,
+    draftId: currentRoute.draftId,
+    launch: formatLaunchTarget(launchTarget),
+  });
 
   const open = useStableEvent((target: LaunchTarget) => {
     // Settings and other pages open on top of this screen, which keeps its state beneath them.
@@ -51,11 +60,10 @@ export function useNewWorkspaceDictationTarget({
 
   return useMemo(
     () => ({
-      key: launchTarget.kind === "chat" ? draftKey : `${draftKey}:terminal`,
-      // The terminal prompt is not saved, so what outlives it goes to the chat draft beside it.
-      draftKey,
+      key: draftKey,
+      sendsTo: selectedRoute,
       open: () => open(launchTarget),
     }),
-    [draftKey, launchTarget, open],
+    [draftKey, launchTarget, open, selectedRoute],
   );
 }

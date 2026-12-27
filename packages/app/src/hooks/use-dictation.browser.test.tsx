@@ -76,7 +76,7 @@ describe("useDictation", () => {
       await dictation().confirmDictation();
       await whenDictationStatus(harness.store, "first", "idle");
     });
-    expect(harness.drafts.get("draft:first")).toBe("came back");
+    expect(harness.drafts.get("first")).toBe("came back");
   });
 
   it("shows each target its own dictation", async () => {

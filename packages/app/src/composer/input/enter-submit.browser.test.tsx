@@ -18,7 +18,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { createConnectedHostClient } from "@/test/connected-host";
 import { MessageInput } from "./input";
 
-const DICTATION_TARGET = { key: "draft", draftKey: "draft", open: null };
+const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
 
 vi.stubGlobal("React", React);
 

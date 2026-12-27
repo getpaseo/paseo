@@ -1113,6 +1113,10 @@ function isDictationCapturing(status: DictationStatus): boolean {
   return status.kind === "recording" || status.kind === "paused";
 }
 
+function isDictationShown(status: DictationStatus, readOnly: boolean): boolean {
+  return status.kind !== "idle" && !readOnly;
+}
+
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
   disabled: boolean,
@@ -1222,7 +1226,8 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     onPasteFiles: props.onPasteFiles,
     onPasteImages: props.onPasteImages,
     client: props.client,
-    isReadyForDictation: props.isReadyForDictation,
+    // Read-only content is not an input: it takes no dictation, and shows none from the input it hides.
+    isReadyForDictation: props.readOnly ? false : props.isReadyForDictation,
     placeholder: props.placeholder,
     autoFocus: props.autoFocus ?? false,
     autoFocusKey: props.autoFocusKey,
@@ -1663,7 +1668,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
     const hasEmptyResult = dictationStatus.kind === "empty";
     const awaitsDecision = awaitsDictationDecision(dictationStatus);
-    const showDictationOverlay = dictationStatus.kind !== "idle";
+    const showDictationOverlay = isDictationShown(dictationStatus, readOnly);
     // Restore prior editing focus after navigation only for fine pointers.
     // Restoring touch focus would reopen the software keyboard.
     // Read pointer capability when restoring, without making a pointer change itself
@@ -2374,7 +2379,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         collapsable={false}
         onLayout={handleComposerLayout}
       >
-        <DictationRecipient target={dictationTarget} onTranscript={handleDictationTranscript} />
+        <DictationRecipient
+          target={dictationTarget}
+          takesText={!readOnly}
+          onTranscript={handleDictationTranscript}
+        />
         <MessageInputAutoFocus
           enabled={autoFocus}
           autoFocusKey={autoFocusKey}
