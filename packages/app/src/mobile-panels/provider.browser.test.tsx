@@ -33,6 +33,7 @@ import { MobilePanelOverlay } from "./presentation";
 import {
   MobilePanelsProvider,
   useIsMobilePanelActive,
+  useIsMobilePanelOpening,
   useMobilePanelsRuntime,
   useSettledMobilePanel,
 } from "./provider";
@@ -757,6 +758,122 @@ it("scales Explorer open and close swipe travel and release threshold by trailin
     await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
   } finally {
     await probe.unmount();
+    usePanelStore.setState(initial, true);
+  }
+});
+
+it("signals opening on file-explorer swipe start and clears on cancel without rerendering on sidebar motion", async () => {
+  const initial = usePanelStore.getState();
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+  const explorerOpeningStates: boolean[] = [];
+  const handles = {} as {
+    openLeft: PanGesture;
+    openRight: PanGesture;
+    closeRight: PanGesture;
+    readPosition: () => number;
+  };
+  let latestSettled = usePanelStore.getState().mobilePanel;
+
+  function ExplorerOpeningSubscriber() {
+    explorerOpeningStates.push(useIsMobilePanelOpening("file-explorer"));
+    return null;
+  }
+
+  function GestureHost() {
+    handles.readPosition = useMobilePanelsRuntime().readPosition;
+    handles.openLeft = useOpenAgentListGesture(true);
+    handles.openRight = useOpenFileExplorerGesture({
+      enabled: true,
+      onOpen: () => usePanelStore.getState().showMobileFileExplorer(),
+    });
+    handles.closeRight = useCloseFileExplorerGesture(true).gesture;
+    latestSettled = useSettledMobilePanel();
+    return null;
+  }
+
+  function panEvent(translationX: number, velocityX = 0) {
+    return {
+      translationX,
+      velocityX,
+    } as unknown as GestureUpdateEvent<PanGestureHandlerEventPayload> &
+      GestureStateChangeEvent<PanGestureHandlerEventPayload>;
+  }
+
+  try {
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await act(async () => {
+      root.render(
+        <PointerCapabilitiesProvider value={touchCapabilities}>
+          <ViewportContext.Provider value={IOS_VIEWPORT}>
+            <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+              <MobilePanelsProvider>
+                <GestureHost />
+                <ExplorerOpeningSubscriber />
+              </MobilePanelsProvider>
+            </ShellLayoutProvider>
+          </ViewportContext.Provider>
+        </PointerCapabilitiesProvider>,
+      );
+    });
+    expect(explorerOpeningStates).toEqual([false]);
+
+    // Left sidebar open/close (both swipe and command) never flips or re-renders Explorer opening.
+    await act(async () => {
+      handles.openLeft.handlers.onStart?.(panEvent(0));
+      handles.openLeft.handlers.onUpdate?.(panEvent(60));
+      handles.openLeft.handlers.onFinalize?.(panEvent(60), false);
+    });
+    await act(async () => {
+      usePanelStore.getState().showMobileAgentList();
+    });
+    await act(async () => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    await expect.poll(() => latestSettled.target).toBe("agent");
+    // Wait until the left-sidebar close slide reaches center (position 0) before opening right.
+    await expect.poll(() => handles.readPosition()).toBe(0);
+    expect(explorerOpeningStates).toEqual([false]);
+
+    // Right-edge swipe start immediately signals file-explorer opening before onEnd / store commit.
+    await act(async () => {
+      handles.openRight.handlers.onStart?.(panEvent(0));
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true]);
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+
+    // Drag updates do not trigger additional re-renders.
+    await act(async () => {
+      handles.openRight.handlers.onUpdate?.(panEvent(-40));
+      handles.openRight.handlers.onUpdate?.(panEvent(-80));
+    });
+    expect(explorerOpeningStates).toEqual([false, true]);
+
+    // Cancelled swipe clears opening back to false.
+    await act(async () => {
+      handles.openRight.handlers.onFinalize?.(panEvent(-80), false);
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false]);
+
+    // Completed swipe stays opening through commit until closed.
+    await act(async () => {
+      handles.openRight.handlers.onStart?.(panEvent(0));
+      handles.openRight.handlers.onUpdate?.(panEvent(-220));
+      handles.openRight.handlers.onEnd?.(panEvent(-220, -600), true);
+    });
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false, true]);
+
+    // Programmatic close clears opening back to false.
+    await act(async () => {
+      usePanelStore.getState().showMobileAgent();
+    });
+    await expect.poll(() => explorerOpeningStates).toEqual([false, true, false, true, false]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
     usePanelStore.setState(initial, true);
   }
 });
