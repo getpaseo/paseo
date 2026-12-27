@@ -138,6 +138,7 @@ jobs:
 
           app="result-desktop/Applications/Paseo.app"
           test -x "$app/Contents/MacOS/Paseo"
+          test "$("$app/Contents/Resources/bin/paseo-output-mute" <<< "set 1 unmuted")" = '{"type":"settled","id":1}'
           test -L result-desktop/bin/paseo-desktop
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = "sh.paseo.desktop"
           find "$app" -name Info.plist -print0 | xargs -0 -n 1 plutil -lint
