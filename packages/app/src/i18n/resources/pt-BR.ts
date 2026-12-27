@@ -2329,12 +2329,12 @@ export const ptBR: TranslationResources = {
         turnOnSignsInAndClosesRelay:
           "Este dispositivo entra como {{name}}. Conexões pelo relay passarão a exigir convite permanentemente.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "Este dispositivo entra como {{name}}. Conexões pelo relay passarão a exigir convite permanentemente.",
+          "Este dispositivo entra como {{name}}. Conexões pelo relay passarão a exigir senha ou convite permanentemente.",
         turnOnStaysSignedIn: "Você continua conectado.",
         turnOnStaysSignedInAndClosesRelay:
           "Você continua conectado. Conexões pelo relay passarão a exigir convite permanentemente.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "Você continua conectado. Conexões pelo relay passarão a exigir convite permanentemente.",
+          "Você continua conectado. Conexões pelo relay passarão a exigir senha ou convite permanentemente.",
         turnOff: "Todos continuam conectados.",
         relaySignsIn: "Isso não pode ser desfeito. Este dispositivo entra como {{name}}.",
         relayStaysSignedIn: "Isso não pode ser desfeito. Você continua conectado.",

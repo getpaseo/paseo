@@ -916,7 +916,7 @@ test("leaves access control to the owner on a host with a password", async ({ pa
       await openEnableAccessControl(page);
       await expectAccessControlSheetSays(
         page,
-        "This device signs in as Owner. Relay connections will permanently require an invite.",
+        "This device signs in as Owner. Relay connections will permanently require a password or invite.",
       );
       await expectSignInAfterChange(page, "Host password or invite required");
       await confirmEnableAccessControl(page);

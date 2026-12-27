@@ -2372,12 +2372,12 @@ export const fr: TranslationResources = {
         turnOnSignsInAndClosesRelay:
           "Cet appareil se connecte en tant que {{name}}. Les connexions via le relais exigeront définitivement une invitation.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "Cet appareil se connecte en tant que {{name}}. Les connexions via le relais exigeront définitivement une invitation.",
+          "Cet appareil se connecte en tant que {{name}}. Les connexions via le relais exigeront définitivement un mot de passe ou une invitation.",
         turnOnStaysSignedIn: "Vous restez connecté.",
         turnOnStaysSignedInAndClosesRelay:
           "Vous restez connecté. Les connexions via le relais exigeront définitivement une invitation.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "Vous restez connecté. Les connexions via le relais exigeront définitivement une invitation.",
+          "Vous restez connecté. Les connexions via le relais exigeront définitivement un mot de passe ou une invitation.",
         turnOff: "Tout le monde reste connecté.",
         relaySignsIn:
           "Cette action est irréversible. Cet appareil se connecte en tant que {{name}}.",

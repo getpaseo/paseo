@@ -41,7 +41,6 @@ import {
   buildBulkCloseConfirmationMessage,
   classifyBulkClosableTabs,
   closeBulkWorkspaceTabs,
-  type BulkCloseConfirmationLabels,
 } from "./bulk";
 import {
   createClosedWorkspaceTabsStore,
@@ -101,78 +100,6 @@ const BULK_CLOSE_PROMPTS = {
     logLabel: "from pane close",
   },
 } as const;
-
-function formatBulkCloseMessage(clauses: readonly string[], includesTerminals: boolean): string {
-  let summary: string;
-  if (clauses.length === 1) {
-    summary = i18n.t("workspace.tabs.confirmations.bulk.oneItem", { first: clauses[0] });
-  } else if (clauses.length === 2) {
-    summary = i18n.t("workspace.tabs.confirmations.bulk.twoItems", {
-      first: clauses[0],
-      second: clauses[1],
-    });
-  } else {
-    summary = i18n.t("workspace.tabs.confirmations.bulk.threeItems", {
-      first: clauses[0],
-      second: clauses[1],
-      third: clauses[2],
-    });
-  }
-  return includesTerminals
-    ? `${summary} ${i18n.t("workspace.tabs.confirmations.bulk.terminalWarning")}`
-    : summary;
-}
-
-const BULK_CLOSE_LABELS: BulkCloseConfirmationLabels = {
-  all: ({ agents, terminals, tabs }) =>
-    formatBulkCloseMessage(
-      [
-        i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents }),
-        i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals }),
-        i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs }),
-      ],
-      true,
-    ),
-  agentsAndTerminals: ({ agents, terminals }) =>
-    formatBulkCloseMessage(
-      [
-        i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents }),
-        i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals }),
-      ],
-      true,
-    ),
-  terminalsAndTabs: ({ terminals, tabs }) =>
-    formatBulkCloseMessage(
-      [
-        i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals }),
-        i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs }),
-      ],
-      true,
-    ),
-  agentsAndTabs: ({ agents, tabs }) =>
-    formatBulkCloseMessage(
-      [
-        i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents }),
-        i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs }),
-      ],
-      false,
-    ),
-  terminals: ({ terminals }) =>
-    formatBulkCloseMessage(
-      [i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals })],
-      true,
-    ),
-  tabs: ({ tabs }) =>
-    formatBulkCloseMessage(
-      [i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs })],
-      false,
-    ),
-  agents: ({ agents }) =>
-    formatBulkCloseMessage(
-      [i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents })],
-      false,
-    ),
-};
 
 function getAgent(serverId: string, agentId: string): Agent | null {
   const session = useSessionStore.getState().sessions[serverId];
@@ -791,7 +718,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         isDraftModified(serverId, tab.target) ||
         getWorkspacePanelAttributes(workspaceKey, tab.tabId).modified,
     ).length;
-    const message = buildBulkCloseConfirmationMessage(promptGroups, BULK_CLOSE_LABELS);
+    const message = buildBulkCloseConfirmationMessage(promptGroups);
     const confirmed = await ports.confirm({
       title: i18n.t(titleKey),
       message:

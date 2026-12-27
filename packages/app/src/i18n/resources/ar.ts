@@ -2367,12 +2367,12 @@ export const ar: TranslationResources = {
         turnOnSignsInAndClosesRelay:
           "سيسجّل هذا الجهاز الدخول باسم {{name}}. ستتطلب اتصالات الترحيل دعوة بشكل دائم.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "سيسجّل هذا الجهاز الدخول باسم {{name}}. ستتطلب اتصالات الترحيل دعوة بشكل دائم.",
+          "سيسجّل هذا الجهاز الدخول باسم {{name}}. ستتطلب اتصالات الترحيل كلمة مرور أو دعوة بشكل دائم.",
         turnOnStaysSignedIn: "ستبقى مسجّل الدخول.",
         turnOnStaysSignedInAndClosesRelay:
           "ستبقى مسجّل الدخول. ستتطلب اتصالات الترحيل دعوة بشكل دائم.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "ستبقى مسجّل الدخول. ستتطلب اتصالات الترحيل دعوة بشكل دائم.",
+          "ستبقى مسجّل الدخول. ستتطلب اتصالات الترحيل كلمة مرور أو دعوة بشكل دائم.",
         turnOff: "يبقى الجميع مسجّلي الدخول.",
         relaySignsIn: "لا يمكن التراجع عن هذا. سيسجّل هذا الجهاز الدخول باسم {{name}}.",
         relayStaysSignedIn: "لا يمكن التراجع عن هذا. ستبقى مسجّل الدخول.",

@@ -2330,12 +2330,12 @@ export const ko: TranslationResources = {
         turnOnSignsInAndClosesRelay:
           "이 기기는 {{name}}(으)로 로그인합니다. 릴레이 연결에는 영구적으로 초대가 필요합니다.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "이 기기는 {{name}}(으)로 로그인합니다. 릴레이 연결에는 영구적으로 초대가 필요합니다.",
+          "이 기기는 {{name}}(으)로 로그인합니다. 릴레이 연결에는 영구적으로 비밀번호 또는 초대가 필요합니다.",
         turnOnStaysSignedIn: "나는 로그인 상태를 유지합니다.",
         turnOnStaysSignedInAndClosesRelay:
           "로그인 상태가 유지됩니다. 릴레이 연결에는 영구적으로 초대가 필요합니다.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "로그인 상태가 유지됩니다. 릴레이 연결에는 영구적으로 초대가 필요합니다.",
+          "로그인 상태가 유지됩니다. 릴레이 연결에는 영구적으로 비밀번호 또는 초대가 필요합니다.",
         turnOff: "모두 로그인 상태를 유지합니다.",
         relaySignsIn: "이 작업은 되돌릴 수 없습니다. 이 기기는 {{name}}(으)로 로그인합니다.",
         relayStaysSignedIn: "이 작업은 되돌릴 수 없습니다. 나는 로그인 상태를 유지합니다.",

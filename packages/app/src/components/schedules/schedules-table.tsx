@@ -9,7 +9,7 @@ import type { AggregatedSchedule } from "@/hooks/use-schedules";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { resolveScheduleTitle } from "@/utils/schedule-format";
+import { isHeartbeatSchedule, resolveScheduleTitle } from "@/utils/schedule-format";
 
 /** A schedule plus the client-derived fields the row renders. */
 export interface ScheduleRowView {
@@ -120,7 +120,7 @@ function SchedulesTableRow({
 
   const handleDelete = useCallback(() => {
     void (async () => {
-      const isHeartbeat = schedule.target.type === "agent";
+      const isHeartbeat = isHeartbeatSchedule(schedule);
       const confirmed = await confirmDialog({
         title: t(isHeartbeat ? "schedules.deleteHeartbeatTitle" : "schedules.deleteScheduleTitle"),
         message: t(

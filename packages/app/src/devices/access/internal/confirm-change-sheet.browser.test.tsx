@@ -35,6 +35,12 @@ const TURN_ON_EFFECTS: AccessControlEffects = {
   },
 };
 
+const TURN_ON_BEHIND_PASSWORD_EFFECTS: AccessControlEffects = {
+  ...TURN_ON_EFFECTS,
+  sentence: "turn_on_signs_in_and_closes_relay_behind_password",
+  signInAfter: "password_or_invite_required",
+};
+
 const TURN_OFF_EFFECTS: AccessControlEffects = {
   sentence: "turn_off",
   accountName: null,
@@ -188,5 +194,23 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
         "Another change is still being saved. Try again.",
       ),
     );
+  });
+
+  it("keeps the password condition in the relay warning when a host password is configured", () => {
+    const screen = renderSheet(
+      <AccessControlSheet
+        change="turn_on"
+        hostName="devbox"
+        effects={TURN_ON_BEHIND_PASSWORD_EFFECTS}
+        onConfirm={BUSY_OUTCOME}
+        onClose={NOOP}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "This device signs in as Mo. Relay connections will permanently require a password or invite.",
+      ),
+    ).toBeTruthy();
   });
 });

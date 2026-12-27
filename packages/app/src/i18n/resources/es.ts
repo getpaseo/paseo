@@ -2346,12 +2346,12 @@ export const es: TranslationResources = {
         turnOnSignsInAndClosesRelay:
           "Este dispositivo inicia sesión como {{name}}. Las conexiones por relay requerirán invitación de forma permanente.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "Este dispositivo inicia sesión como {{name}}. Las conexiones por relay requerirán invitación de forma permanente.",
+          "Este dispositivo inicia sesión como {{name}}. Las conexiones por relay requerirán contraseña o invitación de forma permanente.",
         turnOnStaysSignedIn: "Tu sesión sigue iniciada.",
         turnOnStaysSignedInAndClosesRelay:
           "Tu sesión sigue iniciada. Las conexiones por relay requerirán invitación de forma permanente.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "Tu sesión sigue iniciada. Las conexiones por relay requerirán invitación de forma permanente.",
+          "Tu sesión sigue iniciada. Las conexiones por relay requerirán contraseña o invitación de forma permanente.",
         turnOff: "Todos mantienen la sesión iniciada.",
         relaySignsIn: "Esto no se puede deshacer. Este dispositivo inicia sesión como {{name}}.",
         relayStaysSignedIn: "Esto no se puede deshacer. Tu sesión sigue iniciada.",

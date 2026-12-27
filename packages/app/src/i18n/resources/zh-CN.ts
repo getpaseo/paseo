@@ -2307,10 +2307,11 @@ export const zhCN: TranslationResources = {
         turnOnSignsIn: "当前设备将以 {{name}} 的身份登录。",
         turnOnSignsInAndClosesRelay: "当前设备将以 {{name}} 的身份登录。中继连接将永久需要邀请。",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "当前设备将以 {{name}} 的身份登录。中继连接将永久需要邀请。",
+          "当前设备将以 {{name}} 的身份登录。中继连接将永久需要密码或邀请。",
         turnOnStaysSignedIn: "你会保持登录。",
         turnOnStaysSignedInAndClosesRelay: "你会保持登录。中继连接将永久需要邀请。",
-        turnOnStaysSignedInAndClosesRelayBehindPassword: "你会保持登录。中继连接将永久需要邀请。",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "你会保持登录。中继连接将永久需要密码或邀请。",
         turnOff: "所有人都会保持登录。",
         relaySignsIn: "此操作无法撤销。当前设备将以 {{name}} 的身份登录。",
         relayStaysSignedIn: "此操作无法撤销。你会保持登录。",

@@ -2325,12 +2325,12 @@ export const en = {
         turnOnSignsInAndClosesRelay:
           "This device signs in as {{name}}. Relay connections will permanently require an invite.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "This device signs in as {{name}}. Relay connections will permanently require an invite.",
+          "This device signs in as {{name}}. Relay connections will permanently require a password or invite.",
         turnOnStaysSignedIn: "You stay signed in.",
         turnOnStaysSignedInAndClosesRelay:
           "You stay signed in. Relay connections will permanently require an invite.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "You stay signed in. Relay connections will permanently require an invite.",
+          "You stay signed in. Relay connections will permanently require a password or invite.",
         turnOff: "Everyone stays signed in.",
         relaySignsIn: "This can't be undone. This device signs in as {{name}}.",
         relayStaysSignedIn: "This can't be undone. You stay signed in.",

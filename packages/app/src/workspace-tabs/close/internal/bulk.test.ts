@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { i18n } from "@/i18n/i18next";
 import {
   buildBulkCloseConfirmationMessage,
   classifyBulkClosableTabs,
@@ -91,6 +92,26 @@ describe("workspace bulk close helpers", () => {
     );
 
     expect(message).toBe("This will close 1 terminal. Running terminal processes will stop.");
+  });
+
+  it("formats bulk-close confirmations in the active locale using pluralized clauses", async () => {
+    await i18n.changeLanguage("es");
+    try {
+      const message = buildBulkCloseConfirmationMessage(
+        classifyBulkClosableTabs([
+          makeAgentTab("a1"),
+          makeTerminalTab("t1"),
+          makeTerminalTab("t2"),
+          makeFileTab("/repo/README.md"),
+        ]),
+      );
+
+      expect(message).toBe(
+        "Esto va a archivar 1 agente, cerrar 2 terminales y cerrar 1 pestaña. Los procesos en ejecución en las terminales se detendrán.",
+      );
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 
   it("closes all tabs in one atomic batch and delegates destructive items to archiveAgentBatch", () => {

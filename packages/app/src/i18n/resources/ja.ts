@@ -2329,12 +2329,12 @@ export const ja: TranslationResources = {
         turnOnSignsInAndClosesRelay:
           "このデバイスは{{name}}としてサインインします。リレー接続には永続的に招待が必要になります。",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "このデバイスは{{name}}としてサインインします。リレー接続には永続的に招待が必要になります。",
+          "このデバイスは{{name}}としてサインインします。リレー接続には永続的にパスワードまたは招待が必要になります。",
         turnOnStaysSignedIn: "あなたはサインインしたままです。",
         turnOnStaysSignedInAndClosesRelay:
           "あなたはサインインしたままです。リレー接続には永続的に招待が必要になります。",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "あなたはサインインしたままです。リレー接続には永続的に招待が必要になります。",
+          "あなたはサインインしたままです。リレー接続には永続的にパスワードまたは招待が必要になります。",
         turnOff: "全員サインインしたままです。",
         relaySignsIn: "この操作は元に戻せません。このデバイスは{{name}}としてサインインします。",
         relayStaysSignedIn: "この操作は元に戻せません。あなたはサインインしたままです。",
