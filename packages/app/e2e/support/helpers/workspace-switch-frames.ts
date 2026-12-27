@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 /** What the screen shows: whose chat, and the layout it is drawn in. */
 export interface WorkspaceFrame {
@@ -104,4 +104,36 @@ export async function recordWorkspaceFrames(
       return page.evaluate(() => (window as unknown as FrameWindow).stopWorkspaceFrames());
     },
   };
+}
+
+/**
+ * Presses `first`, then `second` the moment `first` is highlighted. Fails if `first`'s workspace
+ * reached the screen before the second press, because the presses then did not overlap.
+ */
+export async function pressBeforeSwitchLands(
+  page: Page,
+  first: Locator,
+  second: Locator,
+): Promise<void> {
+  await installFrameReader(page);
+  await first.evaluate(
+    (firstRow: HTMLElement, secondRow) =>
+      new Promise<void>((resolve, reject) => {
+        const frameWindow = window as unknown as FrameWindow;
+        const shownAtPress = frameWindow.readWorkspaceFrame().workspace;
+        const observer = new MutationObserver(() => {
+          if (firstRow.getAttribute("aria-selected") !== "true") return;
+          observer.disconnect();
+          if (frameWindow.readWorkspaceFrame().workspace !== shownAtPress) {
+            reject(new Error("The first switch landed before the second press"));
+            return;
+          }
+          (secondRow as HTMLElement).click();
+          resolve();
+        });
+        observer.observe(document.body, { attributes: true, childList: true, subtree: true });
+        firstRow.click();
+      }),
+    await second.elementHandle(),
+  );
 }

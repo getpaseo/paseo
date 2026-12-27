@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -55,7 +55,7 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
-  markCommitTaskEnd,
+  useWorkspaceCommitEvents,
 } from "@/test/scheduler-split";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
@@ -191,20 +191,12 @@ function LeakProbe({
 }) {
   const [leakedFor, setLeakedFor] = useState<string | null>(null);
 
+  useWorkspaceCommitEvents(events, workspace.workspaceId);
   useLayoutEffect(() => {
-    events.push(`layout:${workspace.workspaceId}`);
-    markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
     if (forceSyncLeak && workspace.workspaceId === "ws-b" && leakedFor !== workspace.workspaceId) {
       setLeakedFor(workspace.workspaceId);
     }
   }, [events, forceSyncLeak, leakedFor, workspace.workspaceId]);
-
-  useEffect(() => {
-    events.push(`passive-mount:${workspace.workspaceId}`);
-    return () => {
-      events.push(`passive-unmount:${workspace.workspaceId}`);
-    };
-  }, [events, workspace.workspaceId]);
 
   return <Text>{`${workspace.workspaceId}:${leakedFor ?? ""}`}</Text>;
 }
@@ -223,17 +215,7 @@ function DestinationWidgets({ workspace, events }: { workspace: WorkspaceRef; ev
     frameWidth === null || pillWidth === null ? true : pillWidth <= frameWidth,
   );
 
-  useLayoutEffect(() => {
-    events.push(`layout:${workspace.workspaceId}`);
-    markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
-  }, [events, workspace.workspaceId]);
-
-  useEffect(() => {
-    events.push(`passive-mount:${workspace.workspaceId}`);
-    return () => {
-      events.push(`passive-unmount:${workspace.workspaceId}`);
-    };
-  }, [events, workspace.workspaceId]);
+  useWorkspaceCommitEvents(events, workspace.workspaceId);
 
   return (
     <View>
@@ -382,9 +364,8 @@ describe("useDeckWorkspace", () => {
       const isB = workspace.workspaceId === "ws-b";
       const expansion = isB ? expansionB : expansionA;
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
         if (isB) {
           const longBox = host.querySelector<HTMLElement>('[data-testid="long-msg-box"]');
           const shortBox = host.querySelector<HTMLElement>('[data-testid="short-msg-box"]');
@@ -402,13 +383,6 @@ describe("useDeckWorkspace", () => {
             attBox !== null && attBox.querySelector('[data-testid="attachment-summary"]') !== null;
         }
       }, [isB, workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
-      }, [workspace.workspaceId]);
 
       return (
         <UserMessageExpansionContext.Provider value={expansion}>
@@ -535,9 +509,8 @@ describe("useDeckWorkspace", () => {
       const isB = workspace.workspaceId === "ws-b";
       const providers = isB ? longProviders : shortProviders;
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
         const thinkingEl = host.querySelector<HTMLElement>(
           '[data-testid="combined-model-selector-thinking-label"]',
         );
@@ -549,13 +522,6 @@ describe("useDeckWorkspace", () => {
           thinkingShown: thinkingEl !== null,
           modelText: modelEl?.textContent ?? "",
         });
-      }, [workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
       }, [workspace.workspaceId]);
 
       return (
@@ -674,9 +640,8 @@ describe("useDeckWorkspace", () => {
     function TerminalOrChatProbe({ workspace }: { workspace: WorkspaceRef }) {
       const isChat = workspace.workspaceId === "ws-b";
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
         if (isChat) {
           const thinkingEl = host.querySelector<HTMLElement>(
             '[data-testid="combined-model-selector-thinking-label"]',
@@ -691,13 +656,6 @@ describe("useDeckWorkspace", () => {
           });
         }
       }, [isChat, workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
-      }, [workspace.workspaceId]);
 
       if (!isChat) {
         return <Text testID="terminal-view">Terminal workspace</Text>;
@@ -946,16 +904,7 @@ function RouteLeafFixture({ screens, events }: { screens: string[]; events: stri
   useLayoutEffect(() => {
     screens.push(`${workspaceId} ${dock}`);
   }, [dock, screens, workspaceId]);
-  useLayoutEffect(() => {
-    events.push(`layout:${workspaceId}`);
-    markCommitTaskEnd(events, `task-end:${workspaceId}`);
-  }, [events, workspaceId]);
-  useEffect(() => {
-    events.push(`passive-mount:${workspaceId}`);
-    return () => {
-      events.push(`passive-unmount:${workspaceId}`);
-    };
-  }, [events, workspaceId]);
+  useWorkspaceCommitEvents(events, workspaceId);
   return workspaceId ? <SlowScreen workspaceId={workspaceId} /> : null;
 }
 
@@ -965,6 +914,18 @@ describe("the right sidebar on a workspace switch", () => {
   const WIDE = "/h/srv/workspace/ws-wide";
   const OTHER_HOST = "/h/other/workspace/ws-narrow";
   const queryClient = new QueryClient();
+  let initialViewport: { width: number; height: number };
+  let initialLayout: ReturnType<typeof useWorkspaceLayoutStore.getState>;
+
+  beforeEach(() => {
+    initialViewport = { width: window.innerWidth, height: window.innerHeight };
+    initialLayout = useWorkspaceLayoutStore.getState();
+  });
+
+  afterEach(async () => {
+    useWorkspaceLayoutStore.setState(initialLayout, true);
+    await page.viewport(initialViewport.width, initialViewport.height);
+  });
 
   /** Mounts the app's own wiring; `screens` is every chat and dock pair committed since. */
   async function mountShell(initialPathname: string, { isCompact = false } = {}) {

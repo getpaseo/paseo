@@ -29,6 +29,7 @@ import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-cli
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
 import { openWorkspaceFromSidebar, workspaceRowTestId } from "../support/helpers/sidebar";
 import {
+  pressBeforeSwitchLands,
   readWorkspaceFrame,
   recordWorkspaceFrames,
   type WorkspaceFrame,
@@ -974,21 +975,13 @@ test("switching workspaces changes the chat and the Explorer in the same frame",
       ]);
     });
 
-    await test.step("when a second press follows before the first has landed", async () => {
-      const whole = [closed, narrow, wide].map((workspace) => workspace.screen);
-      const onward = await screensWhile(page, wide, async () => {
-        await narrow.row.click();
-        await wide.row.click();
-      });
-      expect(whole).toEqual(expect.arrayContaining(onward));
-      expect(onward.at(-1)).toEqual(wide.screen);
-
-      const back = await screensWhile(page, wide, async () => {
-        await closed.row.click();
-        await wide.row.click();
-      });
-      expect(whole).toEqual(expect.arrayContaining(back));
-      expect(back.at(-1)).toEqual(wide.screen);
+    await test.step("a second press before the first has landed skips the first", async () => {
+      expect(
+        await screensWhile(page, wide, () => pressBeforeSwitchLands(page, narrow.row, wide.row)),
+      ).toEqual([closed.screen, wide.screen]);
+      expect(
+        await screensWhile(page, wide, () => pressBeforeSwitchLands(page, closed.row, wide.row)),
+      ).toEqual([wide.screen]);
     });
 
     await test.step("while the Explorer's edge is held", async () => {
