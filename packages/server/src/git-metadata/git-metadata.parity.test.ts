@@ -1288,7 +1288,18 @@ describe("git-metadata parity matrix", () => {
         encoding: "utf8",
       });
 
-      const reader = createGitMetadataReader();
+      // The main checkout's `git for-each-ref` result is held until the linked worktree's
+      // read has decided what to do: join that run, or start its own.
+      const mainResult = Promise.withResolvers<void>();
+      const releaseMainResult = () => mainResult.resolve();
+      const reader = createGitMetadataReader({
+        logger: {
+          trace: (fields: { joinedInFlight?: string }) => {
+            if (fields.joinedInFlight === "repo") releaseMainResult();
+          },
+          warn: () => {},
+        },
+      });
       const mainDirs = requireDefined(
         await reader.readTopology(repoDir, { runGit: runGitCommand }),
         "mainDirs",
@@ -1301,12 +1312,33 @@ describe("git-metadata parity matrix", () => {
       // Pre-warm config so we measure only for-each-ref behavior.
       const cfg = await reader.readConfig(repoDir, mainDirs, { runGit: runGitCommand });
 
-      // Concurrent reads across linked worktrees coalesce single-flight (1 for-each-ref).
+      // A linked worktree's read that arrives while the main checkout's `git for-each-ref`
+      // is in flight joins it.
+      const mainGitRan = Promise.withResolvers<void>();
+      const holdMainResult: RunGitCommand = async (args, opts) => {
+        const result = await runGitCommand(args, opts);
+        mainGitRan.resolve();
+        await mainResult.promise;
+        return result;
+      };
+      const releaseOnOwnRun: RunGitCommand = (args, opts) => {
+        releaseMainResult();
+        return runGitCommand(args, opts);
+      };
       startGitCommandMetrics();
-      const [r1, r2] = await Promise.all([
-        reader.readRefsSnapshot(repoDir, mainDirs, { runGit: runGitCommand, config: cfg }),
-        reader.readRefsSnapshot(wtDir, wtDirs, { runGit: runGitCommand, config: cfg }),
-      ]);
+      const mainRead = reader.readRefsSnapshot(repoDir, mainDirs, {
+        runGit: holdMainResult,
+        config: cfg,
+      });
+      // Also ends if the main read settles first, so a failed read cannot hang the test.
+      await Promise.race([mainGitRan.promise, mainRead]);
+      const linkedRead = reader.readRefsSnapshot(wtDir, wtDirs, {
+        runGit: releaseOnOwnRun,
+        config: cfg,
+      });
+      // A linked read that ends without joining or running git must not leave the main one held.
+      linkedRead.then(releaseMainResult, releaseMainResult);
+      const [r1, r2] = await Promise.all([mainRead, linkedRead]);
       expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
       expect(r1?.refs.has("refs/heads/bulk-519")).toBe(true);
       expect(r2?.refs.has("refs/heads/bulk-519")).toBe(true);

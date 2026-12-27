@@ -91,8 +91,13 @@ const center = (target: Box): Point => ({
   y: target.top + target.height / 2,
 });
 
-/** Drags from one point to another, releasing once the drop preview shows. */
-async function drag(from: Point, to: Point): Promise<void> {
+/** Drags from one point to another, waiting for `previewTestID` before releasing (or cancelling with Escape). */
+async function drag(
+  from: Point,
+  to: Point,
+  options: { previewTestID?: string; cancelWithEscape?: boolean } = {},
+): Promise<void> {
+  const previewTestID = options.previewTestID ?? "split-drop-preview";
   await driver.request("mouseMove", { ...from });
   await driver.request("mouseDown", { ...from });
   for (let step = 1; step <= 10; step += 1) {
@@ -102,30 +107,50 @@ async function drag(from: Point, to: Point): Promise<void> {
       button: "left",
     });
   }
-  // Drop zones mount once React has rendered the drag; a release before that lands on nothing.
   await expect
     .poll(async () => {
       await driver.request("mouseMove", { ...to, button: "left" });
-      return (await boxes((id) => id === "split-drop-preview")).length;
+      return (await boxes((id) => id === previewTestID)).length;
     })
     .toBeGreaterThan(0);
+  if (options.cancelWithEscape) {
+    await driver.pressKey("escape");
+    await expect.poll(async () => (await boxes((id) => id === previewTestID)).length).toBe(0);
+  }
   await driver.request("mouseUp", { ...to });
 }
 
 /** Opens the first workspace and returns its one pane's tabs, at least two of them. */
 async function openTwoTabs(): Promise<string[]> {
-  // A fresh profile opens with the sidebar closed. Rows load after the sidebar opens, so an open
-  // sidebar is recognised by its own controls.
-  const has = async (testID: string) => (await boxes((id) => id === testID)).length > 0;
+  // A fresh profile opens with the sidebar closed (translated offscreen while staying mounted).
+  // `header-sidebar-pill` is only rendered while the sidebar is collapsed.
+  const hasVisible = async (testID: string) =>
+    (await boxes((id) => id === testID)).some((box) => box.left >= 0 && box.top >= 0);
   await expect
-    .poll(async () => (await has("sidebar-global-new-workspace")) || (await has("menu-button")), {
-      timeout: 15_000,
-    })
+    .poll(
+      async () =>
+        (await hasVisible("sidebar-global-new-workspace")) ||
+        (await hasVisible("header-sidebar-pill")) ||
+        (await hasVisible("menu-button")),
+      { timeout: 15_000 },
+    )
     .toBe(true);
-  if (!(await has("sidebar-global-new-workspace"))) {
+  if (
+    (await hasVisible("header-sidebar-pill")) ||
+    !(await hasVisible("sidebar-global-new-workspace"))
+  ) {
     await driver.clickAt(center(await boxOf(withTestID("menu-button"))));
   }
-  const row = await boxOf((id) => id.startsWith("sidebar-workspace-row-"), 15_000);
+  const row = await vi.waitFor(
+    async () => {
+      const found = (await boxes((id) => id.startsWith("sidebar-workspace-row-"))).find(
+        (box) => box.left >= 0 && box.top >= 0,
+      );
+      if (!found) throw new Error("No on-screen sidebar workspace row yet");
+      return found;
+    },
+    { timeout: 15_000 },
+  );
   await driver.clickAt(center(row));
   await expect.poll(async () => (await panes()).length, { timeout: 15_000 }).toBe(1);
 
@@ -140,12 +165,32 @@ async function openTwoTabs(): Promise<string[]> {
 }
 
 test.skipIf(!endpoint || !tabDragScene)(
-  "a dragged tab lands where it is dropped, on a pane edge and back on the pane",
+  "a dragged tab reorders in-strip, splits a pane edge, moves across panes, and cancels cleanly on Escape",
   async () => {
     const tabs = await openTwoTabs();
     const dragged = tabs.at(-1)!;
     const staying = tabs.slice(0, -1);
+    const first = staying[0]!;
 
+    // 1. Reorder within the same tab strip: drag last tab before the first tab.
+    const firstBox = await boxOf(withTestID(first));
+    await drag(
+      center(await boxOf(withTestID(dragged))),
+      { x: firstBox.left + 4, y: center(firstBox).y },
+      { previewTestID: "workspace-tabs-scroll-insertion-indicator" },
+    );
+    await expect.poll(tabsByPane).toEqual([[dragged, ...staying]]);
+
+    // 2. Escape mid-drag cancels without splitting the pane.
+    const onlyBeforeEscape = (await panes())[0]!;
+    await drag(
+      center(await boxOf(withTestID(dragged))),
+      { x: onlyBeforeEscape.left + onlyBeforeEscape.width - 20, y: center(onlyBeforeEscape).y },
+      { cancelWithEscape: true },
+    );
+    await expect.poll(tabsByPane).toEqual([[dragged, ...staying]]);
+
+    // 3. Split on right pane edge -> creates a second pane with `dragged`.
     const only = (await panes())[0]!;
     await drag(center(await boxOf(withTestID(dragged))), {
       x: only.left + only.width - 20,
@@ -153,9 +198,26 @@ test.skipIf(!endpoint || !tabDragScene)(
     });
     await expect.poll(tabsByPane).toEqual([staying, [dragged]]);
 
+    // 4. Cross-pane tab-strip drop: drag `dragged` from the right pane back into the left pane's strip at slot 0.
+    const leftFirstBox = await boxOf(withTestID(first));
+    await drag(
+      center(await boxOf(withTestID(dragged))),
+      { x: leftFirstBox.left + 4, y: center(leftFirstBox).y },
+      { previewTestID: "workspace-tabs-scroll-insertion-indicator" },
+    );
+    await expect.poll(tabsByPane).toEqual([[dragged, ...staying]]);
+
+    // 5. Split again and move back by dropping on the left pane's center body.
+    const singleAgain = (await panes())[0]!;
+    await drag(center(await boxOf(withTestID(dragged))), {
+      x: singleAgain.left + singleAgain.width - 20,
+      y: center(singleAgain).y,
+    });
+    await expect.poll(tabsByPane).toEqual([staying, [dragged]]);
+
     const left = (await panes()).sort((a, b) => a.left - b.left)[0]!;
     await drag(center(await boxOf(withTestID(dragged))), center(left));
     await expect.poll(tabsByPane).toEqual([[...staying, dragged]]);
   },
-  60_000,
+  90_000,
 );

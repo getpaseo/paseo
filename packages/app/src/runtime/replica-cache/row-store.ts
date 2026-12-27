@@ -2,7 +2,7 @@ import type { ReplicaDirectoryRowKind } from "./row-store-schema";
 
 export { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";
 
-export type ReplicaRowKind = ReplicaDirectoryRowKind | "accounts" | "timeline";
+export type ReplicaRowKind = ReplicaDirectoryRowKind | "accounts" | "timeline" | "sync";
 
 export interface ReplicaRowKey {
   serverId: string;

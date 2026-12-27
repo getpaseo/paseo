@@ -3,10 +3,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
 } from "../../agent-timeline-store-types.js";
-import type {
-  ProjectedTimelinePageOptions,
-  ProjectedTimelinePageSelection,
-} from "../../timeline-projection.js";
+import { selectTimelinePage, type TimelinePageSource } from "./page-selector.js";
 
 const DEFAULT_TIMELINE_FETCH_LIMIT = 200;
 
@@ -15,18 +12,19 @@ export interface TimelinePageHistory {
   /** 0 before any commit. */
   minSeq: number;
   nextSeq: number;
+  size: number;
   retirementCount: number;
   activeSegmentStartSeq: number;
 }
 
 /**
- * The fetch contract every backend shares: cursor validation, gap and stale-cursor resets, and the
- * served item budget. `selectPage` is the backend's projected page selection.
+ * The fetch contract every backend shares: cursor validation, gap and stale-cursor resets,
+ * unified page selection, and the served item budget.
  */
 export function fetchTimelinePage(input: {
   history: TimelinePageHistory;
   options: AgentTimelineFetchOptions;
-  selectPage: (options: ProjectedTimelinePageOptions) => ProjectedTimelinePageSelection;
+  source: TimelinePageSource;
 }): AgentTimelineFetchResult {
   const { history, options } = input;
   const direction = options.direction ?? "tail";
@@ -49,12 +47,13 @@ export function fetchTimelinePage(input: {
     cursor !== undefined &&
     ((hasRows && cursor.seq < history.minSeq - 1) || cursor.seq > window.maxSeq);
   const reset = staleCursor || gap;
-  const page = input.selectPage({
+  const page = selectTimelinePage(input.source, {
     bounds: window,
     direction: reset ? "tail" : direction,
     cursorSeq: cursor?.seq,
     limit: options.limit ?? DEFAULT_TIMELINE_FETCH_LIMIT,
     wholeTurns: options.wholeTurns,
+    mergeWindow: options.mergeWindow,
   });
   return {
     epoch: history.epoch,
@@ -76,5 +75,6 @@ export function fetchTimelinePage(input: {
     retirements: page.retirements,
     retirementCount: history.retirementCount,
     activeSegmentStartSeq: history.activeSegmentStartSeq,
+    totalCount: history.size,
   };
 }

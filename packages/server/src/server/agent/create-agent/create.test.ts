@@ -12,6 +12,7 @@ import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.j
 import { createAgentCommand } from "./create.js";
 import { ForegroundPromptStart } from "../agent-run-state.js";
 import type { ManagedAgent } from "../agent-manager.js";
+import { readAllAgentTimelineItems } from "../timeline/testing.js";
 
 const logger = createTestLogger();
 
@@ -551,7 +552,7 @@ test("session create records inline images on the first user message", async () 
     );
 
     await vi.waitFor(async () => {
-      const firstMessage = (await agentManager.getTimeline(snapshot.id)).find(
+      const firstMessage = (await readAllAgentTimelineItems(agentManager, snapshot.id)).find(
         (item) => item.type === "user_message",
       );
       expect(firstMessage?.images).toMatchObject([

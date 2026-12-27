@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
 import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
@@ -101,6 +101,25 @@ export async function expandConnectedClientRow(page: Page, title: string | RegEx
 async function openLegacyPairDeviceSheet(page: Page): Promise<void> {
   await page.getByTestId("devices-pair-button").click();
   await expect(page.getByTestId("devices-relay")).toBeVisible();
+}
+
+/** Opens the relay code from `Pair a device`, on a host without accounts. */
+export async function openRelayPairing(page: Page): Promise<void> {
+  await openLegacyPairDeviceSheet(page);
+  await page.getByTestId("devices-relay").click();
+}
+
+/** From the relay code of an open pairing sheet to setting the password its warning asks for. */
+export async function openPasswordStepOfPairing(pairing: Page | Locator): Promise<void> {
+  await pairing.getByTestId("pairing-set-password-button").click();
+}
+
+export async function goBackInSheet(sheet: Locator): Promise<void> {
+  await sheet.getByTestId("sheet-header-back").click();
+}
+
+export async function expectPairingSaysPasswordProtected(pairing: Page | Locator): Promise<void> {
+  await expect(pairing.getByTestId("pairing-password-protected-alert")).toBeVisible();
 }
 
 export async function preparePairingHost(
@@ -218,14 +237,17 @@ export async function cancelTailscaleTurnOff(page: Page, address: string): Promi
 
 /**
  * Confirms turning Tailscale off over the Tailscale connection, which cuts this app off the host.
- * Without the host the row shows no value at all, on or off.
+ * Without the host the row keeps its last status and disables its switch while the page shows the
+ * top connection alert.
  */
 export async function confirmTailscaleTurnOff(page: Page, address: string): Promise<void> {
   const question = answerNextDialog(page, "accept");
   await page.getByRole("switch", { name: "Tailscale", exact: true }).click();
   expect(await question).toBe(TURN_OFF_QUESTION);
-  await expect(page.getByText("Host is not connected", { exact: true })).toBeVisible();
-  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toHaveCount(0);
+  await expect(
+    page.getByTestId("host-connection-error").or(page.getByTestId("devices-offline-banner")),
+  ).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toBeDisabled();
   await expectHostUnreachableAt(address);
 }
 
@@ -501,7 +523,7 @@ export function observeDaemonStatusPolling(page: Page, port: number) {
 export async function enableRelayAndExpectOffer(page: Page): Promise<void> {
   const enableButton = page.getByRole("button", { name: "Enable relay", exact: true });
   await enableButton.click();
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toBeVisible();
   await readPairingLink(page);
   await expect(page.getByText("Enable relay?", { exact: true })).toHaveCount(0);
 }
@@ -534,9 +556,22 @@ export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon):
   return () => expect(sent()).toBe(0);
 }
 
-export async function openPairOrInviteSheet(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Pair or invite", exact: true }).click();
+export async function openConnectAnotherDevice(page: Page): Promise<void> {
+  await page.getByTestId("devices-connect-another-device").click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+}
+
+export async function openInviteSomeone(page: Page): Promise<void> {
+  await page.getByTestId("devices-invite-someone").click();
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+}
+
+export async function expectInviteSomeoneHidden(page: Page): Promise<void> {
+  await expect(page.getByTestId("devices-invite-someone")).toHaveCount(0);
+}
+
+export async function expectInviteSomeoneVisible(page: Page): Promise<void> {
+  await expect(page.getByTestId("devices-invite-someone")).toBeVisible();
 }
 
 export async function selectDevicesHost(page: Page, serverId: string): Promise<void> {
@@ -550,14 +585,13 @@ export async function expectRelayOffInPairOrInvite(page: Page): Promise<void> {
     "Relay is off on this host",
   );
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeDisabled();
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
 }
 
 export async function enableRelayInPairOrInvite(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Enable relay", exact: true }).click();
   await expect(page.getByTestId("pair-or-invite-relay-off")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toBeVisible();
 }
 
 /** Counts the daemon-config writes the app sends to the host, so a retry is seen on the wire. */
@@ -576,14 +610,14 @@ export async function expectEnableRelayFailure(
   await expect.poll(configWrites).toBe(writesBefore + 1);
   await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeEnabled();
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
 }
 
 export async function expectNoAddressToShare(page: Page): Promise<void> {
   await expect(page.getByTestId("pair-or-invite-no-address")).toContainText(
     "This host has no address to share",
   );
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeDisabled();
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
 }
 
 export async function submitInvite(page: Page): Promise<void> {
@@ -593,14 +627,14 @@ export async function submitInvite(page: Page): Promise<void> {
 
 /** The pairing link on show, once the host's offer is in it. */
 export async function readPairingLink(page: Page): Promise<string> {
-  const link = page.getByRole("textbox", { name: "Pairing link" });
+  const link = page.getByRole("textbox", { name: "Invite link" });
   await expect(link).toHaveValue(/#offer=/);
   return link.inputValue();
 }
 
 /** The shared link opens Paseo paired to this host and carries the invite the host just made. */
 export async function expectPairingOffer(page: Page, host: { serverId: string }): Promise<void> {
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toBeVisible();
   const offer = parseConnectionOfferFromUrl(await readPairingLink(page));
   expect(offer?.serverId).toBe(host.serverId);
   expect(offer?.invite).toBeTruthy();
@@ -608,15 +642,52 @@ export async function expectPairingOffer(page: Page, host: { serverId: string })
   await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
 }
 
-export async function chooseSomeoneElseAsCollaborator(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: "Someone else", exact: true }).click();
+export async function fillInviteSomeone(
+  page: Page,
+  name: string,
+  role: "collaborator" | "owner" = "collaborator",
+): Promise<void> {
   await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-  await page.getByRole("button", { name: "Collaborator", exact: true }).click();
+  await page
+    .getByRole("radio", { name: role === "owner" ? "Owner" : "Collaborator", exact: true })
+    .click();
 }
 
-/** Access control is off on the host, so the address being shared admits anyone as an owner. */
-export async function expectOpenRouteWarning(page: Page): Promise<void> {
-  await expect(page.getByText(/^Access control is off\. Anyone with this address/)).toBeVisible();
+export async function expectCollaboratorRoleDetails(page: Page): Promise<Locator> {
+  const roleCard = page.getByTestId("pair-or-invite-role");
+  const capabilities = page.getByTestId("pair-or-invite-role-capabilities");
+  await expect(
+    roleCard.getByText("Works in every project on this host", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    capabilities.getByText("What the app lets a Collaborator do", { exact: true }),
+  ).toBeVisible();
+  const hostUserStatement = capabilities.getByText(
+    "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+    { exact: true },
+  );
+  await expect(hostUserStatement).toBeVisible();
+  return hostUserStatement;
+}
+
+export async function expectOwnerRoleDetails(page: Page): Promise<void> {
+  const roleCard = page.getByTestId("pair-or-invite-role");
+  const capabilities = page.getByTestId("pair-or-invite-role-capabilities");
+  await expect(
+    roleCard.getByText("Works in every project and manages this host", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    capabilities.getByText("What the app lets an Owner do", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    capabilities.getByText("Remove this host's first Owner", { exact: true }),
+  ).toBeVisible();
+}
+
+/** The form is filled in and can be sent: nothing put it back into loading. */
+export async function expectInviteFormReady(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
 }
 
 /** A created invite waits under Shared access, by the name it was made for. */
@@ -625,7 +696,7 @@ export async function expectPendingInviteFor(
   name: string,
   role: "Collaborator" | "Owner",
 ): Promise<void> {
-  await expect(page.getByText("Shared access", { exact: true })).toBeVisible();
+  await expect(page.getByText("People", { exact: true })).toBeVisible();
   const invitation = pendingInvitesIn(page, "devices-shared-access-card").filter({ hasText: name });
   await expect(invitation).toHaveCount(1);
   await expect(invitation.getByText(role, { exact: true })).toBeVisible();
@@ -638,7 +709,7 @@ function pendingInvitesIn(page: Page, cardTestId: string) {
 /** An invite for your own device waits under Your account, and is nobody's shared access. */
 export async function expectOwnPendingInvite(page: Page): Promise<void> {
   await expect(pendingInvitesIn(page, "devices-your-account-card")).toHaveCount(1);
-  await expect(page.getByText("Shared access", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("People", { exact: true })).toHaveCount(0);
 }
 
 export async function revokeOwnPendingInvite(page: Page): Promise<void> {
@@ -647,11 +718,6 @@ export async function revokeOwnPendingInvite(page: Page): Promise<void> {
   await invitation.getByRole("button", { name: "Revoke", exact: true }).click();
   expect(await question).toContain("Revoke invite for Owner?");
   await expect(invitation).toHaveCount(0);
-}
-
-export async function cancelPairOrInviteSheet(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toHaveCount(0);
 }
 
 interface InvitationReader {
@@ -687,7 +753,7 @@ export function expectDaemonPidUnchanged(
 }
 
 export async function expectCompletePairingQr(page: Page): Promise<void> {
-  const qr = page.getByRole("img", { name: "Pairing QR code" });
+  const qr = page.getByRole("img", { name: "Connection QR code" });
   await qr.scrollIntoViewIfNeeded();
   // IntersectionObserver rounds fractional sheet/scroll coordinates.
   await expect(qr).toBeInViewport({ ratio: 0.999 });

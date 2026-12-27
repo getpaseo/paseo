@@ -566,6 +566,15 @@ export type AgentStreamEvent =
     }
   | {
       /**
+       * A shell command finished without a tool call of its own in the timeline. The daemon uses
+       * it to refresh workspace state, as it does for a completed shell tool call.
+       */
+      type: "command_finished";
+      provider: AgentProvider;
+      command: string;
+    }
+  | {
+      /**
        * Account usage the provider saw while working. The daemon merges it into the cached report
        * of the account the agent runs under; it never reaches the timeline.
        */

@@ -11,8 +11,10 @@
 export {
   MenuRoot,
   MenuTrigger,
+  MenuTriggerButton,
   useMenuTrigger,
   type MenuTriggerBinding,
+  type MenuTriggerButtonProps,
   type MenuTriggerProps,
   type MenuTriggerState,
 } from "./menu-root";
@@ -32,6 +34,7 @@ export {
   MenuLabel,
   MenuSeparator,
   MenuTextField,
+  menuRowBlockInset,
   menuRowContentInset,
   type ActionStatus,
   type MenuCheckboxItemProps,

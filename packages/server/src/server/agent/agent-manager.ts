@@ -15,7 +15,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "./agent-prompt.js";
-import { TimelineProjection } from "./timeline-projection.js";
+import { TimelineProjection, type ProjectedTimelineRow } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -137,10 +137,11 @@ import type { AgentOwner } from "./agent-owner.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
-  AgentTimelineRow,
 } from "./agent-timeline-store-types.js";
 import {
   AgentTimeline,
+  type DeliveryEvidence,
+  type DeliveryKeys,
   type TimelineAppendResult,
   type TimelineCommit,
   type TimelineHead,
@@ -151,6 +152,9 @@ import {
   type TimelineRetirementCommit,
   type TimelineRewindIntent,
   type TimelineScope,
+  type TimelineSearchOptions,
+  type TimelineSearchResult,
+  type TimelineWalkBackOptions,
 } from "./timeline/index.js";
 import {
   AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS,
@@ -2786,15 +2790,21 @@ export class AgentManager {
     await this.inFlightAgentCloses?.get(agentId)?.catch(() => undefined);
   }
 
-  async getTimeline(id: string): Promise<AgentTimelineItem[]> {
-    await this.requireHistory(id);
-    const rows = await this.timeline.readRows({ agentId: id });
-    return rows.map((row) => row.item);
+  /** The agent's timeline head, including its displayed row count, without reading any row. */
+  async describeTimeline(id: string): Promise<TimelineHead> {
+    const head = await this.timeline.describe({
+      agentId: validateAgentId(id, "describeTimeline"),
+    });
+    if (!head) {
+      throw new Error(`Unknown agent '${id}'`);
+    }
+    return head;
   }
 
-  async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
+  /** What the agent's history shows of messages sent to it, without reading the rest of it. */
+  async findDeliveryEvidence(id: string, keys: DeliveryKeys): Promise<DeliveryEvidence> {
     await this.requireHistory(id);
-    return await this.timeline.readRows({ agentId: id });
+    return await this.timeline.findDeliveryEvidence({ agentId: id }, keys);
   }
 
   /** The agent's active prompt rows and timeline head, without its replies or tool output. */
@@ -2815,6 +2825,19 @@ export class AgentManager {
   ): Promise<AgentTimelineFetchResult> {
     await this.requireHistory(id);
     return await this.timeline.fetch({ agentId: id }, options);
+  }
+
+  async *walkTimelineBack(
+    id: string,
+    options?: TimelineWalkBackOptions,
+  ): AsyncGenerator<ProjectedTimelineRow, void, undefined> {
+    await this.requireHistory(id);
+    yield* this.timeline.walkBack({ agentId: id }, options);
+  }
+
+  async searchTimeline(id: string, options: TimelineSearchOptions): Promise<TimelineSearchResult> {
+    await this.requireHistory(id);
+    return await this.timeline.search({ agentId: id }, options);
   }
 
   async listProviderSubagents(
@@ -3731,33 +3754,29 @@ export class AgentManager {
     if (!activeHead || activeHead.activeSegmentStartSeq <= 0) {
       return null;
     }
-    const activeTail = await this.timeline.fetch(scope, {
-      direction: "tail",
-      limit: HANDOFF_TAIL_LIMIT,
-      wholeTurns: true,
-    });
-    const hasPromptInSegment = activeTail.rows.some(
-      (row) => row.seq > activeHead.activeSegmentStartSeq && row.item.type === "user_message",
-    );
+    let hasPromptInSegment = false;
+    for await (const row of this.timeline.walkBack(scope, {
+      batchSize: HANDOFF_TAIL_LIMIT,
+      expected: activeHead,
+    })) {
+      if (row.seqStart <= activeHead.activeSegmentStartSeq) break;
+      if (row.item.type === "user_message") {
+        hasPromptInSegment = true;
+        break;
+      }
+    }
     if (hasPromptInSegment) {
       return null;
     }
     const agent = await this.ensureSwitchedAgentLiveForRetry(agentId, existingLive, storedRecord);
-    const markerRow = activeTail.rows.find(
-      (row) => row.seq === activeHead.activeSegmentStartSeq && row.item.type === "provider_switch",
+    const handoff = await this.buildPreSwitchHandoff(
+      scope,
+      activeHead,
+      source.fromProvider,
+      input.toProvider,
+      source.persistedTitle,
+      source.cwd,
     );
-    const fromProvider =
-      markerRow?.item.type === "provider_switch"
-        ? markerRow.item.fromProvider
-        : source.fromProvider;
-    const handoff = buildProviderSwitchHandoff({
-      rows: activeTail.rows.filter((row) => row.seq < activeHead.activeSegmentStartSeq),
-      hasOlder: activeTail.hasOlder,
-      fromProvider,
-      toProvider: input.toProvider,
-      agentTitle: source.persistedTitle,
-      cwd: source.cwd,
-    });
     const result: SwitchAgentProviderResult = {
       agent,
       handoffPrompt: prependHandoffAttachment(input.prompt, handoff.attachment),
@@ -3816,6 +3835,41 @@ export class AgentManager {
     return commitResult.row.seq;
   }
 
+  private async buildPreSwitchHandoff(
+    scope: TimelineScope,
+    head: TimelineHead,
+    fallbackFromProvider: AgentProvider,
+    toProvider: AgentProvider,
+    agentTitle: string | null,
+    cwd: string,
+  ) {
+    const beforePage = await this.timeline.fetch(scope, {
+      direction: "before",
+      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
+      limit: HANDOFF_TAIL_LIMIT,
+    });
+    const markerPage = await this.timeline.fetch(scope, {
+      direction: "before",
+      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq + 1 },
+      limit: 1,
+    });
+    const markerRow = markerPage.rows.find(
+      (row) => row.seqStart === head.activeSegmentStartSeq && row.item.type === "provider_switch",
+    );
+    const fromProvider =
+      markerRow?.item.type === "provider_switch"
+        ? markerRow.item.fromProvider
+        : fallbackFromProvider;
+    return buildProviderSwitchHandoff({
+      rows: beforePage.rows,
+      hasOlder: beforePage.hasOlder,
+      fromProvider,
+      toProvider,
+      agentTitle,
+      cwd,
+    });
+  }
+
   private async buildActiveSwitchHandoff(
     scope: TimelineScope,
     existingLive: ActiveManagedAgent | null,
@@ -3828,7 +3882,6 @@ export class AgentManager {
     const tail = await this.timeline.fetch(scope, {
       direction: "tail",
       limit: HANDOFF_TAIL_LIMIT,
-      wholeTurns: true,
     });
     return buildProviderSwitchHandoff({
       rows: tail.rows,
@@ -6012,29 +6065,15 @@ export class AgentManager {
     );
     if (hasAcceptedSegmentPrompt) return prompt;
 
-    const beforePage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
-      limit: HANDOFF_TAIL_LIMIT,
-      wholeTurns: true,
-    });
-    const markerPage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq + 1 },
-      limit: 1,
-    });
-    const markerRow = markerPage.rows.find((r) => r.seqStart === head.activeSegmentStartSeq);
-    const fromProvider =
-      markerRow?.item.type === "provider_switch" ? markerRow.item.fromProvider : agent.provider;
     const stored = this.registry ? await this.registry.get(agent.id) : null;
-    const handoff = buildProviderSwitchHandoff({
-      rows: beforePage.rows,
-      hasOlder: beforePage.hasOlder,
-      fromProvider,
-      toProvider: agent.provider,
-      agentTitle: stored?.title ?? agent.config.title ?? null,
-      cwd: agent.cwd,
-    });
+    const handoff = await this.buildPreSwitchHandoff(
+      scope,
+      head,
+      agent.provider,
+      agent.provider,
+      stored?.title ?? agent.config.title ?? null,
+      agent.cwd,
+    );
     return prependHandoffAttachment(prompt, handoff.attachment);
   }
 
@@ -8674,6 +8713,10 @@ export class AgentManager {
       for (const listener of this.usageListeners) listener(agent.id, event);
       return;
     }
+    if (event.type === "command_finished") {
+      this.refreshWorkspaceAfterCommand(agent.id, event.command);
+      return;
+    }
     if (event.type === "background_work") {
       const items =
         event.items === null
@@ -9711,18 +9754,20 @@ export class AgentManager {
           if (
             item.type === "tool_call" &&
             item.status === "completed" &&
-            item.detail?.type === "shell" &&
-            commandMayHaveChangedExternalState(item.detail.command)
+            item.detail?.type === "shell"
           ) {
-            const agent = this.agents.get(agentId);
-            if (agent) {
-              this.onWorkspaceStateMayHaveChanged?.({ cwd: agent.cwd });
-            }
+            this.refreshWorkspaceAfterCommand(agentId, item.detail.command);
           }
         },
       },
     );
     this.reportUnpublished(agentId, result);
+  }
+
+  private refreshWorkspaceAfterCommand(agentId: string, command: string): void {
+    if (!commandMayHaveChangedExternalState(command)) return;
+    const agent = this.agents.get(agentId);
+    if (agent) this.onWorkspaceStateMayHaveChanged?.({ cwd: agent.cwd });
   }
 
   private publishTimelineEvent(agentId: string, event: AgentStreamEvent, commit: TimelineCommit) {
@@ -10716,9 +10761,7 @@ export class AgentManager {
   private async requireHistory(id: string): Promise<void> {
     const normalizedId = validateAgentId(id, "requireHistory");
     if (this.agents.has(normalizedId)) return;
-    if (!(await this.timeline.describe({ agentId: normalizedId }))) {
-      throw new Error(`Unknown agent '${normalizedId}'`);
-    }
+    await this.describeTimeline(normalizedId);
   }
 
   private requireSessionAgent(id: string): ActiveManagedAgent {

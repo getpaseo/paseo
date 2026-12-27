@@ -50,6 +50,7 @@ export function PromptTextView({
 // One style per theme color a role can name.
 const runStyles = StyleSheet.create((theme) => ({
   foreground: { color: theme.colors.foreground },
-  accentBright: { color: theme.colors.accentBright },
-  surface2: { backgroundColor: theme.colors.surface2 },
+  promptAccent: { color: theme.colors.promptAccent },
+  interactionHighlight: { backgroundColor: theme.colors.interactionHighlight },
+  promptAccentFill: { backgroundColor: theme.colors.promptAccentFill },
 }));

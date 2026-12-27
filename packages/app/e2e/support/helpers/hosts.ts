@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
-import { buildSeededHost } from "./daemon-registry";
+import { buildDirectTcpConnection, buildSeededHost } from "./daemon-registry";
 import { expectAppRoute } from "./route-assertions";
 import { clickSettingsBackToWorkspace, openClientHostSettings } from "./settings";
 
@@ -69,6 +69,22 @@ async function editHostRegistry(
     registry,
   ] as const);
   await keepStorageOnNextLoad(page);
+}
+
+/** Gives a configured host these direct connections, preferring the first. */
+export async function setHostConnectionsAndReload(
+  page: Page,
+  { serverId, ports }: { serverId: string; ports: [number, ...number[]] },
+): Promise<void> {
+  const connections = ports.map((port) => buildDirectTcpConnection(`127.0.0.1:${port}`));
+  await editHostRegistry(page, (registry) =>
+    registry.map((host) =>
+      host.serverId === serverId
+        ? { ...host, connections, preferredConnectionId: connections[0].id }
+        : host,
+    ),
+  );
+  await page.reload();
 }
 
 // The multi-host UI (the command-center host label, the sidebar host filter) only renders once

@@ -4,9 +4,10 @@ import { blockDeveloperDaemon } from "./developer-daemon";
 import { connectToConfirmedHost, hostConfirmation, onAppUnderTest } from "./host-confirmation";
 import { readAccessList, runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
 import {
-  chooseSomeoneElseAsCollaborator,
   closePairOrInviteSheet,
-  openPairOrInviteSheet,
+  fillInviteSomeone,
+  openConnectAnotherDevice,
+  openInviteSomeone,
   readPairingLink,
   submitInvite,
 } from "./pair-device";
@@ -21,15 +22,38 @@ import {
 export async function openHostDevices(page: Page, host: { serverId: string }): Promise<void> {
   await selectSettingsHost(page, host.serverId);
   await openSettingsHostSection(page, host.serverId, "devices");
-  await expect(page.getByTestId("devices-your-account-card")).toBeVisible();
+  // An owner's page opens on the sign-in status; a collaborator's on their account.
+  await expect(
+    page.getByTestId("sign-in-status").or(page.getByTestId("devices-your-account-card")).first(),
+  ).toBeVisible();
+}
+
+/**
+ * The account card on Devices is for this account. Its row is a button named for the account and
+ * its summary; the role badge is not part of that name, which matters for the account named Owner.
+ */
+async function expectAccountCardFor(page: Page, account: string): Promise<void> {
+  const row = page
+    .getByTestId("devices-your-account-card")
+    .getByRole("button", { name: new RegExp(`^${account}(,|$)`) });
+  await expect(row).toBeVisible();
 }
 
 /** The account card on Devices names who this browser is signed in as. */
 export async function expectSignedInAs(page: Page, account: string): Promise<void> {
-  const card = page.getByTestId("devices-your-account-card");
-  // The name comes first in the row; the owner's role badge repeats the same word.
-  await expect(card.getByText(account, { exact: true }).first()).toBeVisible();
+  await expectAccountCardFor(page, account);
   await expectThisDeviceListedOnce(page);
+}
+
+/**
+ * The browser got in with the host password, so it is listed as a connection (`This device · ...`)
+ * rather than saved as a device under `Your account`.
+ */
+export async function expectSignedInByPassword(page: Page): Promise<void> {
+  await expect(page.getByText(/^This device · /)).toBeVisible();
+  await expect(
+    page.getByTestId("devices-your-account-card").getByText("This device", { exact: true }),
+  ).toHaveCount(0);
 }
 
 /** The host page names who this browser is signed in as, followed by that account's role. */
@@ -55,10 +79,16 @@ async function submitAndReadInvite(page: Page): Promise<string> {
 
 /** Creates an invite on the open Devices page that adds one more device to the owner's account. */
 export async function createOwnDeviceInviteLink(page: Page): Promise<string> {
-  await openPairOrInviteSheet(page);
-  const link = await submitAndReadInvite(page);
+  await openConnectAnotherDevice(page);
+  const link = await readPairingLink(page);
   await closePairOrInviteSheet(page);
   return link;
+}
+
+/** Opens Connect another device and leaves its QR code and link on screen. */
+export async function showConnectAnotherDevice(page: Page): Promise<string> {
+  await openConnectAnotherDevice(page);
+  return readPairingLink(page);
 }
 
 /** Who the host itself still holds an unredeemed invite for, as `paseo access ls` reports it. */
@@ -67,17 +97,25 @@ export async function listPendingInvitees(daemon: IsolatedHostDaemon): Promise<s
   return view.invitations.map((invitation) => invitation.target);
 }
 
-/** Creates a collaborator invite on the open Devices page. */
-export async function createInviteLinkFor(page: Page, name: string): Promise<string> {
-  const link = await showInviteFor(page, name);
+/** Creates an invite on the open Devices page. */
+export async function createInviteLinkFor(
+  page: Page,
+  name: string,
+  role: "collaborator" | "owner" = "collaborator",
+): Promise<string> {
+  const link = await showInviteFor(page, name, role);
   await closePairOrInviteSheet(page);
   return link;
 }
 
-/** Creates a collaborator invite and leaves its QR code and link on screen. */
-export async function showInviteFor(page: Page, name: string): Promise<string> {
-  await openPairOrInviteSheet(page);
-  await chooseSomeoneElseAsCollaborator(page, name);
+/** Creates an invite and leaves its QR code and link on screen. */
+export async function showInviteFor(
+  page: Page,
+  name: string,
+  role: "collaborator" | "owner" = "collaborator",
+): Promise<string> {
+  await openInviteSomeone(page);
+  await fillInviteSomeone(page, name, role);
   return submitAndReadInvite(page);
 }
 
@@ -88,26 +126,39 @@ export async function showAnotherInvite(page: Page, forName: string): Promise<vo
   await submitAndReadInvite(page);
 }
 
-/** The next invite starts without the name of the person who already joined. */
+/** Closes a completed invite sheet and opens Invite someone for the next person. */
 export async function showNextInviteFor(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: "Create new invite", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("");
-  await chooseSomeoneElseAsCollaborator(page, name);
-  await submitAndReadInvite(page);
+  await closePairOrInviteSheet(page);
+  await showInviteFor(page, name);
 }
 
-async function expectSpentLinkGone(page: Page): Promise<void> {
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
-  await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
+async function expectSpentLinkGone(page: Page, offerCreateNew: boolean): Promise<void> {
+  await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Invite link" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Create new invite", exact: true })).toBeVisible();
+  if (offerCreateNew) {
+    await expect(
+      page.getByRole("button", { name: "Create new invite", exact: true }),
+    ).toBeVisible();
+  } else {
+    await expect(page.getByRole("button", { name: "Create new invite", exact: true })).toHaveCount(
+      0,
+    );
+  }
+}
+
+export async function expectDeviceSignedIn(page: Page): Promise<void> {
+  await expect(page.getByTestId("pair-or-invite-joined")).toContainText(/signed in$/, {
+    timeout: 30_000,
+  });
+  await expectSpentLinkGone(page, false);
 }
 
 export async function expectInviteJoined(page: Page, name: string): Promise<void> {
   await expect(page.getByTestId("pair-or-invite-joined")).toContainText(`${name} joined`, {
     timeout: 30_000,
   });
-  await expectSpentLinkGone(page);
+  await expectSpentLinkGone(page, false);
 }
 
 export async function expectInviteNoLongerActive(page: Page): Promise<void> {
@@ -115,7 +166,7 @@ export async function expectInviteNoLongerActive(page: Page): Promise<void> {
     "Invite no longer active",
     { timeout: 30_000 },
   );
-  await expectSpentLinkGone(page);
+  await expectSpentLinkGone(page, true);
 }
 
 /** Opens the invite link in a browser that has never seen this host, and connects with it. */

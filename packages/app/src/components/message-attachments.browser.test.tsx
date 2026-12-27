@@ -4,6 +4,8 @@ import { Dimensions, View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -199,4 +201,133 @@ it("names a sent workspace file without an extension by its name, not its path",
   await expect.poll(() => container?.textContent ?? "").toContain("Dockerfile");
   expect(container?.textContent).not.toContain("src/config");
   expect(bounds("attachment-line").height).toBe(28);
+});
+
+const REWIND_CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: true,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: true,
+  supportsRewindConversation: true,
+  supportsRewindFiles: true,
+  supportsRewindBoth: true,
+};
+
+function RewindablePlainMessage({
+  queryClient: localQueryClient,
+  client,
+}: {
+  queryClient: QueryClient;
+  client: DaemonClient;
+}) {
+  return (
+    <ViewportProvider>
+      <QueryClientProvider client={localQueryClient}>
+        <ToastApiProvider api={toast}>
+          <CoreRegistriesProvider>
+            <UserMessageExpansionContext.Provider value={expansion}>
+              <UserMessage
+                itemId="message-plain"
+                serverId="server-1"
+                agentId="agent-1"
+                messageId="msg-1"
+                message="Plain text prompt without attachments"
+                capabilities={REWIND_CAPABILITIES}
+                client={client}
+                timestamp={0}
+              />
+            </UserMessageExpansionContext.Provider>
+          </CoreRegistriesProvider>
+        </ToastApiProvider>
+      </QueryClientProvider>
+    </ViewportProvider>
+  );
+}
+
+function createRewindClient(rewindAgent: DaemonClient["rewindAgent"]): DaemonClient {
+  return { rewindAgent } as unknown as DaemonClient;
+}
+
+it("skips attachment ruler measurement and rewind mutation subscriptions on plain rows, and lazy-mounts the rewind menu on press", async () => {
+  // Positive control: a message with attachments mounts the width-measuring ruler.
+  await mountSent(files.slice(0, 1), { viewportWidth: 393, columnWidth: 361 });
+  expect(container?.querySelector('[data-testid="user-message-attachment-ruler"]')).not.toBeNull();
+  act(() => root?.unmount());
+  container?.remove();
+
+  const localQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mutationSubscribeSpy = vi.spyOn(localQueryClient.getMutationCache(), "subscribe");
+  let resolveRewind: (() => void) | null = null;
+  const rewindAgent = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveRewind = resolve;
+      }),
+  );
+  const client = createRewindClient(rewindAgent as unknown as DaemonClient["rewindAgent"]);
+
+  try {
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    act(() => {
+      root?.render(<RewindablePlainMessage queryClient={localQueryClient} client={client} />);
+    });
+
+    // No attachment width ruler and no rewind mutation observer while the menu is closed.
+    expect(container.querySelector('[data-testid="user-message-attachment-ruler"]')).toBeNull();
+    expect(mutationSubscribeSpy).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="rewind-menu-content"]')).toBeNull();
+
+    // Opening the rewind menu mounts the popover; clicking its backdrop dismisses an idle menu.
+    const trigger = document.querySelector<HTMLElement>('[data-testid="rewind-menu-trigger"]');
+    expect(trigger).not.toBeNull();
+    act(() => trigger!.click());
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .not.toBeNull();
+    expect(mutationSubscribeSpy).toHaveBeenCalled();
+
+    const idleBackdrop = document.querySelector<HTMLElement>(
+      '[data-testid="rewind-menu-content-backdrop"]',
+    );
+    expect(idleBackdrop).not.toBeNull();
+    act(() => idleBackdrop!.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .toBeNull();
+
+    // Reopen and start rewind: locks open while pending until resolved.
+    act(() => trigger!.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .not.toBeNull();
+
+    const conversationItem = document.querySelector<HTMLElement>(
+      '[data-testid="rewind-menu-conversation"]',
+    );
+    expect(conversationItem).not.toBeNull();
+    act(() => conversationItem!.click());
+    await expect.poll(() => rewindAgent.mock.calls).toEqual([["agent-1", "msg-1", "conversation"]]);
+
+    const pendingBackdrop = document.querySelector<HTMLElement>(
+      '[data-testid="rewind-menu-content-backdrop"]',
+    );
+    expect(pendingBackdrop).not.toBeNull();
+    act(() => pendingBackdrop!.click());
+    expect(document.querySelector('[data-testid="rewind-menu-content"]')).not.toBeNull();
+
+    await act(async () => {
+      resolveRewind?.();
+      await Promise.resolve();
+    });
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .toBeNull();
+  } finally {
+    mutationSubscribeSpy.mockRestore();
+  }
 });

@@ -11,9 +11,11 @@ import type { TFunction } from "i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { createNameId } from "mnemonic-id";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
 import { Composer } from "@/composer";
 import { ComposerDock } from "@/composer/dock";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { useComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import {
@@ -33,8 +35,15 @@ import { ensureCheckoutStatus } from "@/git/checkout-status-cache";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { resolveTerminalProfiles } from "@getpaseo/protocol/terminal-profiles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import { resolveLaunchTarget, type LaunchTarget } from "@/new-workspace-launch/target";
-import { useTerminalComposerState } from "@/new-workspace-launch/composer-state";
+import {
+  parseLaunchTarget,
+  resolveLaunchTarget,
+  type LaunchTarget,
+} from "@/new-workspace-launch/target";
+import {
+  useTerminalComposerState,
+  useTerminalComposerText,
+} from "@/new-workspace-launch/composer-state";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import { runCreateTerminalWorkspace } from "./new-workspace-terminal";
 import {
@@ -56,7 +65,11 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
-import { buildNewWorkspaceDraftKey, generateDraftId } from "@/stores/draft-keys";
+import {
+  buildNewWorkspaceDraftKey,
+  buildNewWorkspaceTerminalDraftKey,
+  generateDraftId,
+} from "@/stores/draft-keys";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { isActiveCreateFlowForDraft, useCreateFlowStore } from "@/stores/create-flow-store";
 import {
@@ -110,6 +123,7 @@ import {
 import {
   BranchInWorktreeError,
   createNewWorkspaceSetup,
+  placementKeyOf,
   refActionOf,
   useNewWorkspaceSetupState,
   type NewWorkspaceSetup,
@@ -122,6 +136,7 @@ import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
 } from "./new-workspace-initial-context";
+import { useNewWorkspaceDictationTarget } from "./new-workspace/dictation-target";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
 import {
   type NewWorkspaceProjectChoice,
@@ -191,10 +206,12 @@ interface NewWorkspaceScreenProps {
   draftId?: string;
   /** Start with no project, when the host supports it. */
   noProject?: boolean;
+  /** The launch target to start on, as written by `formatLaunchTarget`. */
+  launch?: string;
 }
 
-// A terminal launch sends argv, not a message: there is nothing to attach and
-// no draft to persist, so the composer's attachment and draft seams are inert.
+// A terminal launch sends argv, not a message: there is nothing to attach. The composer's draft
+// seams are inert because the prompt stays until the launch succeeds.
 const NO_TERMINAL_ATTACHMENTS: UserComposerAttachment[] = [];
 function noopChangeAttachments() {}
 function noopClearDraft() {}
@@ -855,6 +872,7 @@ export function NewWorkspaceScreen({
   displayName: displayNameProp,
   draftId,
   noProject: routeNoProject = false,
+  launch,
 }: NewWorkspaceScreenProps) {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -942,37 +960,30 @@ export function NewWorkspaceScreen({
   // reads live from preferences so the async load can't race a frozen
   // initializer. Both go through `resolveLaunchTarget`, so a profile deleted
   // daemon-side falls back to chat rather than leaving a dead selection.
-  const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(null);
+  const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(() =>
+    parseLaunchTarget(launch),
+  );
   const launchTarget = useMemo(
     () => resolveLaunchTarget(manualLaunchTarget ?? formPreferences.launchTarget, terminalProfiles),
     [manualLaunchTarget, formPreferences.launchTarget, terminalProfiles],
   );
-  const [terminalPromptText, setTerminalPromptText] = useState("");
+  const terminalDraft = useAgentInputDraft({
+    draftKey: buildNewWorkspaceTerminalDraftKey(draftId),
+  });
   const {
     isTerminalLaunch,
     selectedTerminalProfile,
     terminalTakesPrompt,
-    terminalComposerValue,
+    terminalCommand,
     terminalPlaceholder,
     terminalSubmitLabel,
     launchFocusKey,
-  } = useTerminalComposerState({ launchTarget, terminalProfiles, terminalPromptText });
-  const terminalTextSource = useMemo(
-    () => ({
-      getSnapshot: () => terminalComposerValue,
-      subscribe: (_listener: () => void) => () => {},
-    }),
-    [terminalComposerValue],
-  );
-  const terminalTextReplacement = useMemo(
-    () => ({
-      kind: "replace" as const,
-      key: launchFocusKey,
-      documentKey: "terminal-prompt",
-      text: terminalComposerValue,
-    }),
-    [launchFocusKey, terminalComposerValue],
-  );
+  } = useTerminalComposerState({ launchTarget, terminalProfiles });
+  const terminalText = useTerminalComposerText({
+    draft: terminalDraft,
+    command: terminalCommand,
+    launchFocusKey,
+  });
 
   useEffect(() => {
     const trimmed = pickerSearchQuery.trim();
@@ -1036,10 +1047,9 @@ export function NewWorkspaceScreen({
   const composerState = chatDraft.composerState;
   const supportsWorktreeList = useHostFeature(selectedServerId, "checkoutWorktreeList");
   const projectWorktrees = useProjectWorktrees({
-    client,
     serverId: selectedServerId,
     cwd: selectedSourceDirectory,
-    enabled: supportsWorktreeList && isConnected,
+    enabled: supportsWorktreeList,
   });
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
     serverId: selectedServerId,
@@ -1128,7 +1138,6 @@ export function NewWorkspaceScreen({
     debouncedSearchQuery: debouncedPickerSearchQuery,
     supportsForgeSearch,
     selectedItem,
-    withConnectedClient,
   });
 
   const workspaceStart = forkDraftSetup ? "fork" : "fresh";
@@ -1138,6 +1147,34 @@ export function NewWorkspaceScreen({
       (checkoutStatus ? defaultBasePickerItem(checkoutStatus, workspaceStart) : null),
     [checkoutStatus, selectedItem, workspaceStart],
   );
+  const dictationTarget = useNewWorkspaceDictationTarget({
+    draftKeys: { chat: draftKey, terminal: buildNewWorkspaceTerminalDraftKey(draftId) },
+    launchTarget,
+    selectLaunchTarget: setManualLaunchTarget,
+    currentRoute: {
+      serverId,
+      sourceDirectory: sourceDirectoryProp,
+      projectId,
+      displayName: displayNameProp,
+      draftId,
+      noProject: routeNoProject,
+      launch,
+    },
+    selection: {
+      serverId: selectedServerId,
+      sourceDirectory: selectedSourceDirectory ?? undefined,
+      projectId:
+        (selectedProject && getHostProjectId(selectedProject, selectedServerId)) ?? undefined,
+      displayName: selectedProject?.projectName,
+      noProject: projectChoice.kind === "no-project",
+    },
+    placementKey: placementKeyOf(setupState, {
+      createsWorktree: showRefPicker,
+      workingDirectory,
+      baseItem,
+      supportsRefActions,
+    }),
+  });
   const { options, itemById, selectedOptionId }: PickerOptionData = useMemo(
     () =>
       buildPickerOptionData({
@@ -1434,88 +1471,99 @@ export function NewWorkspaceScreen({
     ],
   );
 
-  const handleSubmitTerminalLaunch = useCallback(async () => {
-    try {
-      setErrorMessage(null);
-      await updateFormPreferences({ launchTarget });
-      setPendingAction("terminal");
-      let outcome: SubmitOutcome = "background";
-      await runCreateTerminalWorkspace({
-        cwd: workingDirectory ?? "",
-        prompt: terminalPromptText,
-        profile: selectedTerminalProfile,
-        profileName: selectedTerminalProfile?.name,
-        ensureWorkspace: async (request) => (await ensureWorkspace(request)).workspace,
-        createTerminal: async (input) => {
-          const connectedClient = withConnectedClient();
-          const createdTerminal = await connectedClient.createTerminal(
-            input.workspaceDirectory,
-            input.name,
-            undefined,
-            {
-              command: input.command,
-              args: input.args,
-              workspaceId: input.workspaceId,
-              defaultColors: getActiveTerminalDefaultColors(),
-            },
-          );
-          const terminal = createdTerminal.terminal;
-          if (!terminal) {
-            throw new Error(createdTerminal.error ?? t("newWorkspace.errors.createWorktreeFailed"));
-          }
-          queryClient.setQueryData<ListTerminalsPayload>(
-            buildTerminalsQueryKey(selectedServerId, input.workspaceDirectory, input.workspaceId),
-            (current) =>
-              upsertCreatedTerminalPayload({
-                current,
-                terminal,
-                workspaceDirectory: input.workspaceDirectory,
-              }),
-          );
-          return { terminalId: terminal.id };
-        },
-        sendTerminalInput: (terminalId, data) => {
-          withConnectedClient().sendTerminalInput(terminalId, { type: "input", data });
-        },
-        serverId: selectedServerId,
-        // The terminal is spawned and fed its command before this runs, so skipping the
-        // navigation costs nothing: it is standalone, and `reconcileTabs` auto-opens standalone
-        // terminals when the workspace is next visited.
-        navigate: (targetServerId, workspaceId, target) => {
-          if (!isStillOnCreateScreen()) {
-            return;
-          }
-          outcome = "navigated";
-          leaveFullscreen();
-          navigateToWorkspace({ serverId: targetServerId, workspaceId, target });
-        },
-      });
-      if (outcome === "background") {
+  const { replaceText: setTerminalPrompt } = terminalDraft;
+  const handleSubmitTerminalLaunch = useCallback(
+    async (payload: MessagePayload) => {
+      try {
+        setErrorMessage(null);
+        await updateFormPreferences({ launchTarget });
+        setPendingAction("terminal");
+        let outcome: SubmitOutcome = "background";
+        await runCreateTerminalWorkspace({
+          cwd: workingDirectory ?? "",
+          prompt: payload.text,
+          profile: selectedTerminalProfile,
+          profileName: selectedTerminalProfile?.name,
+          ensureWorkspace: async (request) => (await ensureWorkspace(request)).workspace,
+          createTerminal: async (input) => {
+            const connectedClient = withConnectedClient();
+            const createdTerminal = await connectedClient.createTerminal(
+              input.workspaceDirectory,
+              input.name,
+              undefined,
+              {
+                command: input.command,
+                args: input.args,
+                workspaceId: input.workspaceId,
+                defaultColors: getActiveTerminalDefaultColors(),
+              },
+            );
+            const terminal = createdTerminal.terminal;
+            if (!terminal) {
+              throw new Error(
+                createdTerminal.error ?? t("newWorkspace.errors.createWorktreeFailed"),
+              );
+            }
+            queryClient.setQueryData<ListTerminalsPayload>(
+              buildTerminalsQueryKey(selectedServerId, input.workspaceDirectory, input.workspaceId),
+              (current) =>
+                upsertCreatedTerminalPayload({
+                  current,
+                  terminal,
+                  workspaceDirectory: input.workspaceDirectory,
+                }),
+            );
+            return { terminalId: terminal.id };
+          },
+          sendTerminalInput: (terminalId, data) => {
+            withConnectedClient().sendTerminalInput(terminalId, { type: "input", data });
+          },
+          serverId: selectedServerId,
+          // The terminal is spawned and fed its command before this runs, so skipping the
+          // navigation costs nothing: it is standalone, and `reconcileTabs` auto-opens standalone
+          // terminals when the workspace is next visited.
+          navigate: (targetServerId, workspaceId, target) => {
+            if (!isStillOnCreateScreen()) {
+              return;
+            }
+            outcome = "navigated";
+            leaveFullscreen();
+            navigateToWorkspace({ serverId: targetServerId, workspaceId, target });
+          },
+        });
+        // A profile that takes no prompt did not use what is typed for the others.
+        if (terminalTakesPrompt) {
+          setTerminalPrompt("");
+        }
+        if (outcome === "background") {
+          setPendingAction(null);
+        }
+      } catch (error) {
+        const message = toErrorMessage(error);
         setPendingAction(null);
+        setErrorMessage(message);
+        if (!isStillOnCreateScreen()) {
+          toast.error(message);
+        }
       }
-    } catch (error) {
-      const message = toErrorMessage(error);
-      setPendingAction(null);
-      setErrorMessage(message);
-      if (!isStillOnCreateScreen()) {
-        toast.error(message);
-      }
-    }
-  }, [
-    ensureWorkspace,
-    isStillOnCreateScreen,
-    launchTarget,
-    queryClient,
-    selectedServerId,
-    selectedTerminalProfile,
-    t,
-    terminalPromptText,
-    toast,
-    leaveFullscreen,
-    updateFormPreferences,
-    withConnectedClient,
-    workingDirectory,
-  ]);
+    },
+    [
+      ensureWorkspace,
+      isStillOnCreateScreen,
+      launchTarget,
+      queryClient,
+      selectedServerId,
+      selectedTerminalProfile,
+      setTerminalPrompt,
+      t,
+      terminalTakesPrompt,
+      toast,
+      leaveFullscreen,
+      updateFormPreferences,
+      withConnectedClient,
+      workingDirectory,
+    ],
+  );
 
   const agentControlsWithDisabled = useMemo(
     () =>
@@ -1625,6 +1673,7 @@ export function NewWorkspaceScreen({
       submitLabel={terminalSubmitLabel}
       agentId={draftKey}
       serverId={selectedServerId}
+      dictationTarget={dictationTarget}
       isPaneFocused={isScreenFocused}
       onSubmitMessage={handleSubmitTerminalLaunch}
       allowEmptySubmit={true}
@@ -1633,9 +1682,9 @@ export function NewWorkspaceScreen({
       isSubmitLoading={isPending}
       submitBehavior="preserve-and-lock"
       blurOnSubmit={true}
-      textSource={terminalTextSource}
-      onChangeText={setTerminalPromptText}
-      textReplacement={terminalTextReplacement}
+      textSource={terminalText.source}
+      onChangeText={terminalDraft.editText}
+      textReplacement={terminalText.replacement}
       attachments={NO_TERMINAL_ATTACHMENTS}
       onChangeAttachments={noopChangeAttachments}
       cwd={workingDirectory ?? ""}
@@ -1652,6 +1701,7 @@ export function NewWorkspaceScreen({
       editingSession={composerEditing.chat}
       agentId={draftKey}
       serverId={selectedServerId}
+      dictationTarget={dictationTarget}
       isPaneFocused={isScreenFocused}
       onSubmitMessage={handleSubmitNewWorkspace}
       allowEmptySubmit={true}
@@ -1807,20 +1857,18 @@ function NewWorkspaceLayout({
 }) {
   // In the header on compact layouts, under the composer otherwise.
   const importSessionButton = <ImportSessionButton compact={isCompact} onPress={onImportSession} />;
-  // Compact has no title: the fields name themselves. The free space above pushes them down onto
-  // the composer, where the thumb is.
-  const setupFields = isCompact ? (
-    <>
-      <View style={styles.compactSetupSpace} pointerEvents="none" />
+  // Compact has no title: the fields name themselves. Keeping one ScrollView here
+  // preserves formStack identity across compact/wide flips and lets overflowing setup
+  // fields scroll without expanding over the empty background above them.
+  const setupFields = (
+    <ScrollView style={styles.setupScroll} keyboardShouldPersistTaps="handled">
+      {isCompact ? null : (
+        <View style={styles.composerTitleContainer} pointerEvents="none">
+          <Text style={styles.composerTitle}>{title}</Text>
+        </View>
+      )}
       {formStack}
-    </>
-  ) : (
-    <>
-      <View style={styles.composerTitleContainer} pointerEvents="none">
-        <Text style={styles.composerTitle}>{title}</Text>
-      </View>
-      {formStack}
-    </>
+    </ScrollView>
   );
   return (
     <>
@@ -1855,8 +1903,10 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     flex: 1,
   },
-  compactSetupSpace: {
-    flex: 1,
+  setupScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minHeight: 0,
   },
   composerTitleContainer: {
     marginBottom: theme.spacing[8],
@@ -1886,7 +1936,6 @@ function useRefPickerQueries(input: {
   debouncedSearchQuery: string;
   supportsForgeSearch: boolean;
   selectedItem: PickerItem | null;
-  withConnectedClient: () => DaemonClient;
 }) {
   const {
     client,
@@ -1899,7 +1948,6 @@ function useRefPickerQueries(input: {
     debouncedSearchQuery,
     supportsForgeSearch,
     selectedItem,
-    withConnectedClient,
   } = input;
   const hasDirectory = sourceDirectory !== null;
   const pickerQueryEnabled = pickerOpen && clientReady && hasDirectory;
@@ -1907,14 +1955,14 @@ function useRefPickerQueries(input: {
   const branchSuggestionsEnabled =
     (pickerOpen || (warmEnabled && debouncedSearchQuery === "")) && clientReady && hasDirectory;
 
-  const branchSuggestionsQuery = useQuery({
+  const branchSuggestionsQuery = useHostQuery({
+    serverId,
     queryKey: ["branch-suggestions", serverId, sourceDirectory, debouncedSearchQuery],
-    queryFn: async () => {
+    read: async (hostClient) => {
       if (!sourceDirectory) {
         throw new Error("Choose a project");
       }
-      const connectedClient = withConnectedClient();
-      return connectedClient.getBranchSuggestions({
+      return hostClient.getBranchSuggestions({
         cwd: sourceDirectory,
         query: debouncedSearchQuery || undefined,
         limit: 20,
@@ -1930,7 +1978,9 @@ function useRefPickerQueries(input: {
       return undefined;
     },
     enabled: branchSuggestionsEnabled,
-    staleTime: 15_000,
+    dataShape: "value",
+    staleTimeMs: 15_000,
+    refetchOnMount: false,
   });
 
   const changeRequestContext = useChangeRequestContext({

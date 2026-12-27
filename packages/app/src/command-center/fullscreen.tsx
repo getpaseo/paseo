@@ -1,4 +1,4 @@
-import { useEffect, type ReactElement, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactElement, type ReactNode } from "react";
 import {
   BackHandler,
   Keyboard,
@@ -7,14 +7,16 @@ import {
   type NativeSyntheticEvent,
   type ScrollViewProps,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingBar, floatingBarClearance } from "@/components/ui/floating-bar";
 import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
+import { ToolbarChrome } from "@/components/ui/toolbar-chrome";
 import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
 import { KeyboardLiftReservation, KeyboardTranslateView } from "@/keyboard/shift";
+import { useContentAreaFrameInsets } from "@/shell-layout";
 
 /** What the results list takes from the frame. The list is inverted: its near end sits under the bar. */
 export interface CommandCenterResultsFrame {
@@ -65,7 +67,12 @@ export function CommandCenterFullscreen({
   onListScrollBeginDrag: (event: ScrollEvent) => void;
   children: (results: CommandCenterResultsFrame) => ReactNode;
 }) {
-  const insets = useSafeAreaInsets();
+  const { paddingStyle, contentInsets } = useContentAreaFrameInsets();
+  const insets = contentInsets;
+  const frameStyle = useMemo(
+    () => [styles.frame(insets.top), paddingStyle],
+    [insets.top, paddingStyle],
+  );
   // The list is inverted, so its far end is the content end.
   const keyboardDismiss = useFlickKeyboardDismiss({ farEnd: "end" });
   const onScroll = useStableEvent((event: ScrollEvent) => {
@@ -87,37 +94,41 @@ export function CommandCenterFullscreen({
   // unmounts, so it would stay over the sidebar.
   useEffect(() => () => Keyboard.dismiss(), []);
   return (
-    <View ref={panelRef} testID="command-center-panel" style={styles.frame(insets.top)}>
-      <View style={styles.scopeBar} testID="command-center-scope-bar">
-        {scopeBar}
-      </View>
-      <View style={styles.results}>
-        <KeyboardTranslateView style={LIFTED_STYLE}>
-          {children({
-            nearEndClearance: floatingBarClearance(
-              insets.bottom,
-              FLOATING_CONTROL_SIZE,
-              CLEARANCE_ABOVE_BAR,
-            ),
-            list: {
-              ListFooterComponent: FAR_END,
-              keyboardDismissMode: keyboardDismiss.keyboardDismissMode,
-              onScroll,
-              onScrollBeginDrag,
-              onScrollEndDrag: keyboardDismiss.onScrollEndDrag,
-            },
-          })}
-          <FloatingBar
-            bottomInset={insets.bottom}
-            contentHeight={FLOATING_CONTROL_SIZE}
-            scrimOverhang={CLEARANCE_ABOVE_BAR}
-            backdrop="surface0"
-            testID="command-center-bar"
-          >
-            {fieldRow}
-          </FloatingBar>
-        </KeyboardTranslateView>
-      </View>
+    <View ref={panelRef} testID="command-center-panel" style={frameStyle}>
+      <SafeAreaInsetsContext.Provider value={contentInsets}>
+        <ToolbarChrome bareChromeScope="header-island">
+          <View style={styles.scopeBar} testID="command-center-scope-bar">
+            {scopeBar}
+          </View>
+        </ToolbarChrome>
+        <View style={styles.results}>
+          <KeyboardTranslateView style={LIFTED_STYLE}>
+            {children({
+              nearEndClearance: floatingBarClearance(
+                insets.bottom,
+                FLOATING_CONTROL_SIZE,
+                CLEARANCE_ABOVE_BAR,
+              ),
+              list: {
+                ListFooterComponent: FAR_END,
+                keyboardDismissMode: keyboardDismiss.keyboardDismissMode,
+                onScroll,
+                onScrollBeginDrag,
+                onScrollEndDrag: keyboardDismiss.onScrollEndDrag,
+              },
+            })}
+            <FloatingBar
+              bottomInset={insets.bottom}
+              contentHeight={FLOATING_CONTROL_SIZE}
+              scrimOverhang={CLEARANCE_ABOVE_BAR}
+              backdrop="surface0"
+              testID="command-center-bar"
+            >
+              {fieldRow}
+            </FloatingBar>
+          </KeyboardTranslateView>
+        </View>
+      </SafeAreaInsetsContext.Provider>
     </View>
   );
 }

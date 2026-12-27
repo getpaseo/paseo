@@ -11,6 +11,8 @@ import type {
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { fakeHostRuntime } from "@/test/fake-host-runtime";
 
 const { theme } = vi.hoisted(() => ({
   theme: {
@@ -206,9 +208,35 @@ vi.mock("@/runtime/host-features", () => ({
     mockHostFeatures.current[feature] === true,
 }));
 
+const SheetRuntimeContext = React.createContext<HostRuntimeStore | null>(null);
+
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "server-1", label: "workbench" }],
+  HostRuntimeStoreProvider: ({
+    store,
+    children,
+  }: {
+    store: HostRuntimeStore;
+    children: ReactNode;
+  }) => React.createElement(SheetRuntimeContext.Provider, { value: store }, children),
+  useHostRuntimeStore: () => {
+    const store = React.useContext(SheetRuntimeContext);
+    if (!store) throw new Error("Missing SheetRuntimeContext");
+    return store;
+  },
+  useHostRuntimeConnectionStatuses: (serverIds: readonly string[]) => {
+    const store = React.useContext(SheetRuntimeContext);
+    return new Map(
+      serverIds.map((id) => [id, store?.getSnapshot(id)?.connectionStatus ?? "offline"]),
+    );
+  },
 }));
+
+function runtimeForClient(
+  client: Pick<DaemonClient, "fetchRecentProviderSessions" | "importAgent">,
+): HostRuntimeStore {
+  return fakeHostRuntime({ "server-1": { client } });
+}
 
 const mockHostProjects = vi.hoisted(() => ({
   current: [] as Array<{ iconWorkingDir: string; projectName: string }>,
@@ -261,18 +289,20 @@ function renderSheet(
   const cwd = options && "cwd" in options ? (options.cwd ?? undefined) : "/repo/paseo";
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <ImportSessionSheet
-        visible={options?.visible ?? true}
-        client={client}
-        serverId="server-1"
-        cwd={cwd}
-        workspaceId={options?.workspaceId}
-        onClose={options?.onClose ?? vi.fn()}
-        onImportedAgent={options?.onImportedAgent ?? vi.fn()}
-        onImported={options?.onImported}
-      />
-    </QueryClientProvider>,
+    <HostRuntimeStoreProvider store={runtimeForClient(client)}>
+      <QueryClientProvider client={queryClient}>
+        <ImportSessionSheet
+          visible={options?.visible ?? true}
+          client={client}
+          serverId="server-1"
+          cwd={cwd}
+          workspaceId={options?.workspaceId}
+          onClose={options?.onClose ?? vi.fn()}
+          onImportedAgent={options?.onImportedAgent ?? vi.fn()}
+          onImported={options?.onImported}
+        />
+      </QueryClientProvider>
+    </HostRuntimeStoreProvider>,
   );
 }
 
@@ -517,7 +547,7 @@ describe("ImportSessionSheet", () => {
     screen.getByText("Make the rows readable and provider opaque");
   });
 
-  it("keeps cached rows visible and revalidates when reopened", async () => {
+  it("keeps cached rows visible when reopened and revalidates after invalidation", async () => {
     const fetchRecentProviderSessions = vi.fn(async () => ({
       requestId: "recent-provider-sessions",
       entries: [
@@ -530,6 +560,7 @@ describe("ImportSessionSheet", () => {
     }));
     const importAgent = vi.fn();
     const client = createRecentSessionsClient(fetchRecentProviderSessions, importAgent);
+    const runtime = runtimeForClient(client);
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -543,16 +574,18 @@ describe("ImportSessionSheet", () => {
 
     function TestSheet({ visible }: { visible: boolean }) {
       return (
-        <QueryClientProvider client={queryClient}>
-          <ImportSessionSheet
-            visible={visible}
-            client={client}
-            serverId="server-1"
-            cwd="/repo/paseo"
-            onClose={vi.fn()}
-            onImportedAgent={vi.fn()}
-          />
-        </QueryClientProvider>
+        <HostRuntimeStoreProvider store={runtime}>
+          <QueryClientProvider client={queryClient}>
+            <ImportSessionSheet
+              visible={visible}
+              client={client}
+              serverId="server-1"
+              cwd="/repo/paseo"
+              onClose={vi.fn()}
+              onImportedAgent={vi.fn()}
+            />
+          </QueryClientProvider>
+        </HostRuntimeStoreProvider>
       );
     }
 
@@ -563,6 +596,16 @@ describe("ImportSessionSheet", () => {
 
     rerender(<TestSheet visible={false} />);
     fetchRecentProviderSessions.mockClear();
+    rerender(<TestSheet visible />);
+
+    await screen.findByText("Cached importable session");
+    expect(fetchRecentProviderSessions).not.toHaveBeenCalled();
+
+    rerender(<TestSheet visible={false} />);
+    await queryClient.invalidateQueries({
+      queryKey: ["recent-provider-sessions", "server-1", "/repo/paseo"],
+      refetchType: "none",
+    });
     rerender(<TestSheet visible />);
 
     await screen.findByText("Cached importable session");
