@@ -28,15 +28,14 @@ describe("formatTabCount", () => {
   });
 });
 
-describe("TabCountIcon SVG geometry", () => {
-  it("matches Lucide PanelRight's real <svg> and <rect> geometry across sizes and strokes", async () => {
+describe("TabCountIcon and sidebar SVG geometry", () => {
+  it("shares one rounded-frame <svg> and <rect> geometry across TabCountIcon, sidebar-left, and sidebar-right", async () => {
     const result = await renderWebProbe(`
       import React from "react";
       import { renderToStaticMarkup } from "react-dom/server";
       import "@/styles/unistyles";
       import { LucideProvider } from "lucide-react-native/context";
       import { Icon, TabCountIcon } from "@/components/ui/icon";
-
 
       const cases = [
         { label: "touch-pill", size: 24, strokeWidth: 1.75, count: 1 },
@@ -46,12 +45,19 @@ describe("TabCountIcon SVG geometry", () => {
 
       const output = cases.map((c) => ({
         label: c.label,
+        size: c.size,
+        strokeWidth: c.strokeWidth,
         tabCountMarkup: renderToStaticMarkup(
           <LucideProvider strokeWidth={c.strokeWidth}>
             <TabCountIcon count={c.count} size={c.size} />
           </LucideProvider>,
         ),
-        panelRightMarkup: renderToStaticMarkup(
+        sidebarLeftMarkup: renderToStaticMarkup(
+          <LucideProvider strokeWidth={c.strokeWidth}>
+            <Icon name="sidebar-left" size={c.size} />
+          </LucideProvider>,
+        ),
+        sidebarRightMarkup: renderToStaticMarkup(
           <LucideProvider strokeWidth={c.strokeWidth}>
             <Icon name="sidebar-right" size={c.size} />
           </LucideProvider>,
@@ -64,13 +70,17 @@ describe("TabCountIcon SVG geometry", () => {
     expect(result.status, result.stderr).toBe(0);
     const rendered = JSON.parse(result.stdout) as Array<{
       label: string;
+      size: number;
+      strokeWidth: number;
       tabCountMarkup: string;
-      panelRightMarkup: string;
+      sidebarLeftMarkup: string;
+      sidebarRightMarkup: string;
     }>;
 
     for (const entry of rendered) {
       const tabSvg = readTagAttributes(entry.tabCountMarkup, "svg");
-      const panelSvg = readTagAttributes(entry.panelRightMarkup, "svg");
+      const leftSvg = readTagAttributes(entry.sidebarLeftMarkup, "svg");
+      const rightSvg = readTagAttributes(entry.sidebarRightMarkup, "svg");
       for (const attr of [
         "width",
         "height",
@@ -81,11 +91,13 @@ describe("TabCountIcon SVG geometry", () => {
         "stroke-linecap",
         "stroke-linejoin",
       ]) {
-        expect(tabSvg[attr], `${entry.label} svg.${attr}`).toBe(panelSvg[attr]);
+        expect(tabSvg[attr], `${entry.label} left svg.${attr}`).toBe(leftSvg[attr]);
+        expect(tabSvg[attr], `${entry.label} right svg.${attr}`).toBe(rightSvg[attr]);
       }
 
       const tabRect = readTagAttributes(entry.tabCountMarkup, "rect");
-      const panelRect = readTagAttributes(entry.panelRightMarkup, "rect");
+      const leftRect = readTagAttributes(entry.sidebarLeftMarkup, "rect");
+      const rightRect = readTagAttributes(entry.sidebarRightMarkup, "rect");
       for (const attr of [
         "x",
         "y",
@@ -98,8 +110,38 @@ describe("TabCountIcon SVG geometry", () => {
         "stroke-linecap",
         "stroke-linejoin",
       ]) {
-        expect(tabRect[attr], `${entry.label} rect.${attr}`).toBe(panelRect[attr]);
+        expect(tabRect[attr], `${entry.label} left rect.${attr}`).toBe(leftRect[attr]);
+        expect(tabRect[attr], `${entry.label} right rect.${attr}`).toBe(rightRect[attr]);
       }
+
+      expect(tabRect.x, `${entry.label} rect.x`).toBe("3.5");
+      expect(tabRect.y, `${entry.label} rect.y`).toBe("3.5");
+      expect(tabRect.width, `${entry.label} rect.width`).toBe("17");
+      expect(tabRect.height, `${entry.label} rect.height`).toBe("17");
+      expect(Number(tabRect.rx), `${entry.label} rect.rx`).toBeGreaterThanOrEqual(3);
+      expect(tabRect.rx, `${entry.label} rect.rx exact`).toBe("3.75");
+
+      const leftLine = readTagAttributes(entry.sidebarLeftMarkup, "line");
+      const rightLine = readTagAttributes(entry.sidebarRightMarkup, "line");
+      const rectX = Number(tabRect.x);
+      const rectY = Number(tabRect.y);
+      const rectW = Number(tabRect.width);
+      const rectH = Number(tabRect.height);
+      const rectRx = Number(tabRect.rx);
+
+      expect(leftLine.x1).toBe("9.25");
+      expect(leftLine.x2).toBe("9.25");
+      expect(leftLine.y1).toBe(String(rectY));
+      expect(leftLine.y2).toBe(String(rectY + rectH));
+      expect(Number(leftLine.x1)).toBeGreaterThan(rectX + rectRx);
+
+      expect(rightLine.x1).toBe("14.75");
+      expect(rightLine.x2).toBe("14.75");
+      expect(rightLine.y1).toBe(String(rectY));
+      expect(rightLine.y2).toBe(String(rectY + rectH));
+      expect(Number(rightLine.x1)).toBeLessThan(rectX + rectW - rectRx);
+      expect(Number(leftLine.x1) + Number(rightLine.x1)).toBe(24);
+      expect(entry.tabCountMarkup).not.toContain("<line");
     }
 
     expect(rendered[0].tabCountMarkup).toContain(">1<");

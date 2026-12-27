@@ -81,7 +81,7 @@ describe("MobileWorkspaceTabSwitcherTrigger", () => {
       expectedChromeSize: "large" as IconButtonChromeSize,
     },
   ])(
-    "matches the production Explorer PanelRight glyph size and color in $label",
+    "matches the production Explorer sidebar-right glyph size, color, and rounded frame geometry in $label",
     async ({ toolbarStyle, expectedChromeSize }) => {
       const expectedSize = iconButtonChromeGlyphSize(
         expectedChromeSize,
@@ -89,20 +89,33 @@ describe("MobileWorkspaceTabSwitcherTrigger", () => {
       );
       await renderPair({ toolbarStyle, tabCount: 1 });
 
-      const switcherIcon = container.querySelector(
-        '[data-testid="workspace-tab-switcher-trigger"] [data-icon="Square"]',
+      const switcherSvg = container.querySelector(
+        '[data-testid="workspace-tab-switcher-trigger"] svg',
       );
-      const explorerIcon = container.querySelector(
-        '[data-testid="workspace-explorer-toggle"] [data-icon="PanelRight"]',
-      );
-      expect(switcherIcon).not.toBeNull();
-      expect(explorerIcon).not.toBeNull();
+      const explorerSvg = container.querySelector('[data-testid="workspace-explorer-toggle"] svg');
+      expect(switcherSvg).not.toBeNull();
+      expect(explorerSvg).not.toBeNull();
 
-      expect(switcherIcon!.getAttribute("size")).toBe(String(expectedSize));
-      expect(explorerIcon!.getAttribute("size")).toBe(String(expectedSize));
-      expect(switcherIcon!.getAttribute("color")).toBe(explorerIcon!.getAttribute("color"));
+      expect(switcherSvg!.getAttribute("width")).toBe(String(expectedSize));
+      expect(switcherSvg!.getAttribute("height")).toBe(String(expectedSize));
+      expect(explorerSvg!.getAttribute("width")).toBe(String(expectedSize));
+      expect(explorerSvg!.getAttribute("height")).toBe(String(expectedSize));
+      expect(switcherSvg!.getAttribute("stroke")).toBe(explorerSvg!.getAttribute("stroke"));
 
-      const iconContainer = switcherIcon!.parentElement!.getBoundingClientRect();
+      const switcherRect = switcherSvg!.querySelector("rect")!;
+      const explorerRect = explorerSvg!.querySelector("rect")!;
+      expect(Number(switcherRect.getAttribute("rx"))).toBeGreaterThanOrEqual(3);
+      for (const attr of ["x", "y", "width", "height", "rx"]) {
+        expect(switcherRect.getAttribute(attr)).toBe(explorerRect.getAttribute(attr));
+      }
+
+      const switcherRectBox = switcherRect.getBoundingClientRect();
+      const explorerRectBox = explorerRect.getBoundingClientRect();
+      expect(Math.abs(switcherRectBox.width - explorerRectBox.width)).toBeLessThan(0.01);
+      expect(Math.abs(switcherRectBox.height - explorerRectBox.height)).toBeLessThan(0.01);
+      expect(Math.abs(switcherRectBox.top - explorerRectBox.top)).toBeLessThan(0.01);
+
+      const iconContainer = switcherSvg!.parentElement!.getBoundingClientRect();
       expect(Math.abs(iconContainer.width - expectedSize)).toBeLessThanOrEqual(0.5);
       expect(Math.abs(iconContainer.height - expectedSize)).toBeLessThanOrEqual(0.5);
     },
@@ -136,7 +149,7 @@ describe("MobileWorkspaceTabSwitcherTrigger", () => {
     expect(openBg).not.toBe("rgba(0, 0, 0, 0)");
   });
 
-  it("matches Explorer PanelRight color across Default Dark, Light, and Pure Black", async () => {
+  it("matches Explorer sidebar-right color across Default Dark, Light, and Pure Black", async () => {
     const themes = [
       { name: "darkTeal", expected: darkTheme.colors.foreground },
       { name: "light", expected: lightTheme.colors.foreground },
@@ -144,16 +157,16 @@ describe("MobileWorkspaceTabSwitcherTrigger", () => {
     ] as const;
 
     for (const { name, expected } of themes) {
-      UnistylesRuntime.setTheme(name);
+      await act(async () => {
+        UnistylesRuntime.setTheme(name);
+      });
       await renderPair({ toolbarStyle: "pill", tabCount: 1 });
-      const switcherIcon = container.querySelector(
-        '[data-testid="workspace-tab-switcher-trigger"] [data-icon="Square"]',
+      const switcherSvg = container.querySelector(
+        '[data-testid="workspace-tab-switcher-trigger"] svg',
       );
-      const explorerIcon = container.querySelector(
-        '[data-testid="workspace-explorer-toggle"] [data-icon="PanelRight"]',
-      );
-      expect(switcherIcon?.getAttribute("color")).toBe(expected);
-      expect(explorerIcon?.getAttribute("color")).toBe(expected);
+      const explorerSvg = container.querySelector('[data-testid="workspace-explorer-toggle"] svg');
+      expect(switcherSvg?.getAttribute("stroke")).toBe(expected);
+      expect(explorerSvg?.getAttribute("stroke")).toBe(expected);
     }
   });
 });
