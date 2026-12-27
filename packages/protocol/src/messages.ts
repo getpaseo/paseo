@@ -933,7 +933,7 @@ const ToolCallCanceledPayloadSchema = ToolCallBasePayloadSchema.extend({
   error: z.null(),
 });
 
-const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown> =
+export const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown> =
   z.discriminatedUnion("status", [
     ToolCallRunningPayloadSchema,
     ToolCallCompletedPayloadSchema,
