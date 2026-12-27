@@ -1114,6 +1114,18 @@ function menuItem(page: Page, name: string): Locator {
   return page.getByRole("menuitem", { name, exact: true });
 }
 
+/**
+ * The menu focuses its first item twice: while it measures off-screen, and a frame after it is
+ * placed. A key pressed between the two is undone by the second.
+ */
+async function waitForMenuFocus(page: Page, firstItem: string): Promise<void> {
+  await expect(menuItem(page, firstItem)).toBeInViewport();
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  await expect(menuItem(page, firstItem)).toBeFocused();
+}
+
 async function expectPageTitle(page: Page, title: string): Promise<void> {
   await expect.poll(() => page.title()).toBe(title);
 }
@@ -2401,7 +2413,7 @@ test("workspace row menu items act on the row's workspace from every menu surfac
         });
 
         await test.step("the keyboard runs an item on its own workspace without opening it", async () => {
-          await expect(menuItem(page, "Copy path")).toBeFocused();
+          await waitForMenuFocus(page, "Copy path");
           await page.keyboard.press("ArrowUp");
           await expect(menuItem(page, "Flag for follow-up")).toBeFocused();
           await page.keyboard.press("Enter");

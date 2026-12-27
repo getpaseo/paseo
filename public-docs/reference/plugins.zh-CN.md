@@ -11,7 +11,7 @@ nav: 插件 API
 本地插件是安装到某个 Paseo daemon 中的目录来源。插件可以贡献：
 
 - 为 Paseo 客户端添加 React Native 界面，以及侧边栏顶部和底部项；
-- 替换侧边栏列表的[侧边栏视图](/docs/plugins/sidebar-views)，以及工作区行上的[徽标](#workspace-row-badge-items)；
+- 替换侧边栏列表的[侧边栏视图](/docs/plugins/sidebar-views)，以及工作区行上的[徽标](#workspace-row-badge-items)和[菜单项](#workspace-row-menu-items)；
 - 作为工作区标签页打开的工作区面板和 Agent 面板，以及这些标签页的[布局](#workspace-layout)；
 - 用于查看或编辑匹配文件的[文件面板](#file-panels)；
 - Command Center 中的全局、工作区和 Agent 操作，以及它们的[键盘快捷键](#actions)；
@@ -2350,13 +2350,18 @@ import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
 
 function FollowUp({ workspaceId }: PluginWorkspaceRowMenuItemProps) {
   const paseo = usePaseo();
-  const flagged = useWorkspace(workspaceId, (workspace) => workspace.metadata.followUp === true);
+  const flagged = useWorkspace(
+    workspaceId,
+    (workspace) => workspace.metadata["follow-up.flagged"] === true,
+  );
   return (
     <WorkspaceRowMenuItem
       icon={flagged ? "FlagOff" : "Flag"}
       label={flagged ? "Clear follow-up flag" : "Flag for follow-up"}
       onSelect={() =>
-        paseo.workspaces.ref(workspaceId).setMetadata({ followUp: flagged ? null : true })
+        paseo.workspaces
+          .ref(workspaceId)
+          .setMetadata({ "follow-up.flagged": flagged ? null : true })
       }
     />
   );
