@@ -2827,7 +2827,7 @@ sidebar, after Paseo's own items. The same item appears from the row's `⋮` but
 and in the menu's bottom sheet on phones.
 
 `Component` mounts while a menu is open and receives `PluginWorkspaceRowMenuItemProps`: `theme`, `host`,
-`layout`, and the `workspaceId` of the row, which need not be the open workspace. Render
+`layout`, `presentation`, and the `workspaceId` of the row, which need not be the open workspace. Render
 `WorkspaceRowMenuItem` from `@getpaseo/plugin/client/ui`, or `null` when the item does not apply to the
 workspace. Render several when there is more than one thing to act on, such as each agent in the workspace:
 
@@ -2851,10 +2851,10 @@ phones and touch screens.
 
 - A row shows at most two plugin buttons. Users choose which in the sidebar's **Show** menu, where
   `title` and the `button` icon label the toggle. A button starts on if there is room.
-- An item with a button may render at most one `WorkspaceRowMenuItem`; with more, the row shows no button.
-  If a workspace can have several things to act on, return `null` for those workspaces and register a
-  second item, without `button`, for them.
-- The button ignores presses until a promise from `onSelect` settles.
+- `presentation` is `"button"` there and `"menu"` in the menu. As a button, render at most one
+  `WorkspaceRowMenuItem`; with more, the row shows no button. If a workspace can have several things to act
+  on, render one per thing in the menu, and as a button render the main one or `null`.
+- The button ignores presses until a promise from `onSelect` settles, even if the pointer leaves the row.
 
 ```tsx
 import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";

@@ -244,7 +244,8 @@ export interface WorkspaceRowMenuItemProps {
   disabled?: boolean;
   /**
    * Runs after the menu closes, or when the button is pressed. Paseo shows what it throws or
-   * rejects with in a toast. The button ignores presses until a returned promise settles.
+   * rejects with in a toast. The button ignores presses until a returned promise settles, even if the
+   * pointer leaves the row in between.
    */
   onSelect(): void | Promise<void>;
 }

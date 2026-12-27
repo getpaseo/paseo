@@ -1,14 +1,6 @@
 import type { WorkspaceRowMenuItemProps } from "@getpaseo/plugin/client/ui";
 import type { PluginIcon } from "@getpaseo/plugin/client";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo } from "react";
 import { Text } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -31,6 +23,10 @@ export interface WorkspaceRowMenuItemSlot {
   testID: string;
   /** A button calls this as it draws. Throws when the item has already drawn one. */
   claimButton: () => () => void;
+  /** An earlier press of the button has yet to settle. */
+  pending: boolean;
+  /** Runs a press of the button, unless one is pending. */
+  runButton: (action: () => Promise<void>) => Promise<void>;
 }
 
 /** What the host knows about the item a kit row renders in. */
@@ -119,18 +115,11 @@ function useRowButtonKeyProps(onPress: () => Promise<void>) {
 }
 
 function RowButton({ icon, label, disabled = false, slot, onSelect }: ItemViewProps) {
-  const { claimButton } = slot;
+  const { claimButton, pending, runButton } = slot;
   useLayoutEffect(() => claimButton(), [claimButton]);
-  const pendingRef = useRef(false);
-  const [pending, setPending] = useState(false);
   const handlePress = useCallback(async () => {
-    if (disabled || pendingRef.current) return;
-    pendingRef.current = true;
-    setPending(true);
-    await onSelect();
-    pendingRef.current = false;
-    setPending(false);
-  }, [disabled, onSelect]);
+    if (!disabled) await runButton(onSelect);
+  }, [disabled, onSelect, runButton]);
   const keyProps = useRowButtonKeyProps(handlePress);
   const renderIcon = useCallback(
     (uniProps: SidebarWorkspaceRowButtonIconProps) =>

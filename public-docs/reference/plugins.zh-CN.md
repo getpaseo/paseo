@@ -2324,7 +2324,7 @@ client.addWorkspaceRowBadgeItem({
 
 `addWorkspaceRowMenuItem({ id, title, Component, button })` 在侧边栏每个工作区的菜单中添加一项，位于 Paseo 自带的各项之后。无论是点击该行的 `⋮` 按钮、右键点击，还是手机上的底部面板，都会显示同一项。
 
-`Component` 在菜单打开期间挂载，并接收 `PluginWorkspaceRowMenuItemProps`：`theme`、`host`、`layout`，以及该行的 `workspaceId`，它不一定是当前打开的工作区。渲染 `@getpaseo/plugin/client/ui` 中的 `WorkspaceRowMenuItem`；该项不适用于此工作区时返回 `null`。有多个操作对象时（例如工作区中的每个 Agent），可以渲染多项：
+`Component` 在菜单打开期间挂载，并接收 `PluginWorkspaceRowMenuItemProps`：`theme`、`host`、`layout`、`presentation`，以及该行的 `workspaceId`，它不一定是当前打开的工作区。渲染 `@getpaseo/plugin/client/ui` 中的 `WorkspaceRowMenuItem`；该项不适用于此工作区时返回 `null`。有多个操作对象时（例如工作区中的每个 Agent），可以渲染多项：
 
 | 属性       | 含义                                                                                   |
 | ---------- | -------------------------------------------------------------------------------------- |
@@ -2340,8 +2340,8 @@ client.addWorkspaceRowBadgeItem({
 要让该项同时成为一键按钮，请在注册时传入 `button: { icon }`。指针悬停在某一行上时，Paseo 也会在该行挂载 `Component`，并把它的 `WorkspaceRowMenuItem` 绘制为归档按钮旁的图标，以 `label` 作为提示文字。该项仍保留在菜单中，手机和触摸屏用户通过菜单使用它。
 
 - 每行最多显示两个插件按钮。用户在侧边栏的 **Show** 菜单中选择显示哪些，开关以 `title` 和 `button` 的图标标示。只要还有位置，按钮默认开启。
-- 带按钮的项最多只能渲染一个 `WorkspaceRowMenuItem`；超过一个时，该行不显示按钮。如果某些工作区有多个操作对象，请对这些工作区返回 `null`，并为它们另外注册一个不带 `button` 的项。
-- 在 `onSelect` 返回的 promise 完成之前，按钮会忽略点击。
+- 此时 `presentation` 为 `"button"`，在菜单中则为 `"menu"`。作为按钮时，最多只能渲染一个 `WorkspaceRowMenuItem`；超过一个时，该行不显示按钮。如果工作区可能有多个操作对象，请在菜单中为每个对象渲染一项，作为按钮时只渲染最主要的一项，或返回 `null`。
+- 在 `onSelect` 返回的 promise 完成之前，按钮会忽略点击，即使指针中途离开该行。
 
 ```tsx
 import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";

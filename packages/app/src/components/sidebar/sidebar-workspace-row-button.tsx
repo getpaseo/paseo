@@ -43,7 +43,7 @@ export const SidebarWorkspaceRowButton = forwardRef<View, SidebarWorkspaceRowBut
     const style = useCallback(
       ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
         styles.button,
-        hovered && styles.hovered,
+        hovered && !dimmed && styles.hovered,
         dimmed && styles.dimmed,
       ],
       [dimmed],
@@ -57,7 +57,7 @@ export const SidebarWorkspaceRowButton = forwardRef<View, SidebarWorkspaceRowBut
         accessibilityRole={isWeb ? undefined : "button"}
       >
         {({ hovered }: PressableStateCallbackType & { hovered?: boolean }) =>
-          icon(hovered ? iconHoveredProps : iconProps)
+          icon(hovered && !dimmed ? iconHoveredProps : iconProps)
         }
       </PressHighlight>
     );

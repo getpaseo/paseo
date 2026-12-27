@@ -191,6 +191,8 @@ export interface PluginWorkspaceRowBadgeItemContribution<Text extends PluginText
 export interface PluginWorkspaceRowMenuItemProps extends PluginHostProps {
   /** The row the menu belongs to, which need not be the workspace on screen. */
   workspaceId: string;
+  /** Where `WorkspaceRowMenuItem` draws: `button` is the row itself, for an item with `button`. */
+  presentation: "menu" | "button";
 }
 
 /**
@@ -206,8 +208,8 @@ export interface PluginWorkspaceRowMenuItemContribution<Text extends PluginText 
   title: Text;
   /**
    * Offers the item as a button on the row too. Users choose which buttons show in the sidebar's
-   * Show menu, where `icon` and `title` label the toggle. The component may then render at most one
-   * `WorkspaceRowMenuItem`.
+   * Show menu, where `icon` and `title` label the toggle. When `presentation` is `button`, the
+   * component may render at most one `WorkspaceRowMenuItem`.
    */
   button?: { icon: PluginIcon };
   Component: ComponentType<PluginWorkspaceRowMenuItemProps>;

@@ -10,6 +10,7 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginWorkspaceRowMenuItemContribution } from "../types";
 import { WorkspaceRowMenuItemSlotContext, type WorkspaceRowMenuItemSlot } from "./kit";
 import { resolveWorkspaceRowButtons, workspaceRowButtonKey } from "./model";
+import { runRowButtonAction, useRowButtonPending } from "./pending";
 
 export {
   MAX_WORKSPACE_ROW_BUTTONS,
@@ -106,16 +107,17 @@ function RowMenuItemHost({
   theme: PluginTheme;
 }) {
   const { environment, props: hostProps } = usePluginItemHost(plugin, theme);
+  const presentation = onButtonDrawn ? "button" : "menu";
   const props = useMemo<PluginWorkspaceRowMenuItemProps>(
-    () => ({ ...hostProps, workspaceId }),
-    [hostProps, workspaceId],
+    () => ({ ...hostProps, workspaceId, presentation }),
+    [hostProps, workspaceId, presentation],
   );
   const title = plugin.i18n.resolve(item.title, plugin.locale);
   const drawnRef = useRef(false);
   const claimButton = useCallback(() => {
     if (drawnRef.current) {
       throw new Error(
-        "A workspace row menu item with a button may render at most one WorkspaceRowMenuItem",
+        'A workspace row menu item may render at most one WorkspaceRowMenuItem when its presentation is "button"',
       );
     }
     drawnRef.current = true;
@@ -125,15 +127,21 @@ function RowMenuItemHost({
       release?.();
     };
   }, [onButtonDrawn]);
-  const presentation = onButtonDrawn ? "button" : "menu";
+  const pending = useRowButtonPending(item, workspaceId);
+  const runButton = useCallback(
+    (action: () => Promise<void>) => runRowButtonAction(item, workspaceId, action),
+    [item, workspaceId],
+  );
   const slot = useMemo<WorkspaceRowMenuItemSlot>(
     () => ({
       presentation,
       title,
       testID: `workspace-row-${presentation}-plugin-item-${plugin.id}-${item.id}`,
       claimButton,
+      pending,
+      runButton,
     }),
-    [presentation, title, plugin.id, item.id, claimButton],
+    [presentation, title, plugin.id, item.id, claimButton, pending, runButton],
   );
   const Item = item.Component;
   return (

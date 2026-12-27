@@ -883,7 +883,10 @@ still have the menu item.
 - The scrim widens per button drawn, not per button registered. Otherwise an item that renders `null`
   would blank out part of the title.
 - `sidebarPluginRowButtons` stores the user's choices by `<pluginId>/<itemId>`. The limit applies across
-  hosts, so a check in the Show menu always means the button is on.
+  hosts, and a checked button keeps its place on rows where it draws nothing: an item that renders `null`,
+  or a plugin the row's host does not have.
+- A pending press is kept outside the button (`pending.ts`), because the button unmounts when the pointer
+  leaves the row. It is keyed by the registered item, so reloading the plugin clears it.
 - On web the row is a `<button>`, so a press the row button does not take reaches the row and opens the
   workspace. That includes a press on a `disabled` button, and Enter or Space on a focused one.
 
