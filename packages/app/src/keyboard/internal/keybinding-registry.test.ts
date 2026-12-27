@@ -876,4 +876,28 @@ describe("KeybindingRegistry silent aliases", () => {
     expect(press({ key: "y", code: "KeyY" }, nonMacTerminal).handled).toBe(false);
     registry.dispose();
   });
+
+  it("matches findConflictsForBinding previews with registered getConflicts for a defaultWhen binding", () => {
+    const { registry, runnable } = createHarness();
+    runnable("paseo/terminal.only");
+    runnable("paseo/workspace.terminal.new");
+    registry.registerBinding({
+      id: "terminal-only-ctrl-j",
+      actionId: "paseo/terminal.only",
+      combo: "Ctrl+J",
+      when: { mac: false, focusScope: "terminal" },
+    });
+
+    const candidate = {
+      id: "terminal-non-mac",
+      actionId: "paseo/workspace.terminal.new",
+      combo: "Ctrl+J",
+      when: { mac: false, commandCenter: false },
+      defaultWhen: { mac: false, commandCenter: false, terminal: false },
+    };
+    expect(registry.findConflictsForBinding(candidate, { mac: false })).toEqual([]);
+    registry.registerBinding(candidate);
+    expect(registry.getConflicts({ mac: false })).toEqual([]);
+    registry.dispose();
+  });
 });

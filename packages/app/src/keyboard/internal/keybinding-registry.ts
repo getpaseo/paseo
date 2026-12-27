@@ -308,6 +308,16 @@ function buildEffective(
   };
 }
 
+function effectiveWhen(
+  input: { when?: When; defaultWhen?: When },
+  chord: readonly KeyCombo[],
+  isOverride: boolean,
+): When | undefined {
+  return isOverride
+    ? whenForOverride(input.when, chord)
+    : guardPrintable(input.defaultWhen ?? input.when, chord);
+}
+
 function resolveEffective(
   stored: StoredKeybinding,
   overrides: ShortcutOverrides,
@@ -328,7 +338,7 @@ function resolveEffective(
       return buildEffective(stored, {
         combo: override,
         parsedChord,
-        when: whenForOverride(input.when, parsedChord),
+        when: effectiveWhen(input, parsedChord, true),
         isOverridden: true,
       });
     } catch {
@@ -338,7 +348,7 @@ function resolveEffective(
   return buildEffective(stored, {
     combo: input.combo,
     parsedChord: defaultChord,
-    when: guardPrintable(input.defaultWhen ?? input.when, defaultChord),
+    when: effectiveWhen(input, defaultChord, false),
     isOverridden: false,
   });
 }
@@ -673,14 +683,14 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     isOverride: boolean,
   ): When | undefined {
     const registered = target.id !== undefined ? registrationsById.get(target.id)?.[0] : undefined;
-    const baseWhen =
-      target.when ??
-      (isOverride
-        ? registered?.input.when
-        : (registered?.input.defaultWhen ?? registered?.input.when));
-    return isOverride
-      ? whenForOverride(baseWhen, parsedChord)
-      : guardPrintable(baseWhen, parsedChord);
+    return effectiveWhen(
+      {
+        when: target.when ?? registered?.input.when,
+        defaultWhen: target.defaultWhen ?? registered?.input.defaultWhen,
+      },
+      parsedChord,
+      isOverride,
+    );
   }
 
   /** The binding a conflict query asks about, or `null` when there is nothing to compare. */
