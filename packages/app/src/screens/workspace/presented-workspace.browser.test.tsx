@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -36,20 +36,29 @@ import { useWorkspaceExplorerGestureEnabled } from "@/mobile-panels/explorer-ope
 import {
   createMemoryRouteLocationStore,
   RouteLocationProvider,
+  useActiveWorkspaceRef,
   useDeferredActiveWorkspaceSelection,
-  type RouteLocationStore,
+  useIsWorkspaceRoute,
+  type MemoryRouteLocationStore,
 } from "@/navigation/route-location";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
-import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
+import { makeShellIntent } from "@/screens/workspace/explorer-sidebar/testing";
+import {
+  PresentedWorkspaceProvider,
+  useDeckWorkspace,
+} from "@/screens/workspace/presented-workspace";
+import { ShellLayoutProvider, useTrailingRegionLayout } from "@/shell-layout/provider";
+import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
-  markCommitTaskEnd,
+  useWorkspaceCommitEvents,
 } from "@/test/scheduler-split";
 import { seedSessionWorkspaces } from "@/test/seed-session";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import {
@@ -64,6 +73,7 @@ beforeEach(async () => {
 
 let root: Root;
 let host: HTMLDivElement;
+let routeStore: MemoryRouteLocationStore;
 let latestContainerLayout: ((event: LayoutChangeEvent) => void) | null = null;
 
 beforeEach(() => {
@@ -71,6 +81,7 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   latestContainerLayout = null;
+  routeStore = createMemoryRouteLocationStore("/");
 });
 
 afterEach(() => {
@@ -88,29 +99,24 @@ function layoutEvent(width: number): LayoutChangeEvent {
 }
 
 const WS_A = workspaceRef("srv", "ws-a");
-const WS_A_CLONE: WorkspaceRef = { ...WS_A };
 const WS_B = workspaceRef("srv", "ws-b");
 const WS_C = workspaceRef("srv", "ws-c");
 
-function createOptimisticRouteStore(initialPathname: string) {
-  let pendingWorkspace: WorkspaceRef | null = null;
-  const baseStore = createMemoryRouteLocationStore(initialPathname);
-  const store: RouteLocationStore = {
-    getSnapshot: () => baseStore.getSnapshot(),
-    getCurrentLocation: () => baseStore.getCurrentLocation(),
-    getCommittedActiveWorkspace: () => baseStore.getCommittedActiveWorkspace(),
-    getPendingSameHostWorkspace: () => pendingWorkspace,
-    subscribe: (listener) => baseStore.subscribe(listener),
-    subscribeCommitted: (listener) => baseStore.subscribeCommitted(listener),
-  };
-  return {
-    store,
-    setPending: (next: WorkspaceRef | null) => {
-      pendingWorkspace = next;
-    },
-    setPathname: (pathname: string) => baseStore.setPathname(pathname),
-  };
+/** Commits a navigation: the route store and the route's own screen take it together. */
+function renderOnRoute(screen: React.ReactElement<{ routeWorkspace: WorkspaceRef | null }>) {
+  const { routeWorkspace } = screen.props;
+  routeStore.setPathname(
+    routeWorkspace
+      ? buildHostWorkspaceRoute(routeWorkspace.serverId, routeWorkspace.workspaceId)
+      : "/settings/general",
+  );
+  root.render(
+    <RouteLocationProvider store={routeStore}>
+      <PresentedWorkspaceProvider>{screen}</PresentedWorkspaceProvider>
+    </RouteLocationProvider>,
+  );
 }
+
 const LABEL_ROW_STYLE = { width: 90, flexDirection: "row" as const };
 const LABEL_TEXT_STYLE = { fontSize: 16, fontFamily: "monospace" };
 const FRAME_STYLE = { width: 120 };
@@ -185,20 +191,12 @@ function LeakProbe({
 }) {
   const [leakedFor, setLeakedFor] = useState<string | null>(null);
 
+  useWorkspaceCommitEvents(events, workspace.workspaceId);
   useLayoutEffect(() => {
-    events.push(`layout:${workspace.workspaceId}`);
-    markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
     if (forceSyncLeak && workspace.workspaceId === "ws-b" && leakedFor !== workspace.workspaceId) {
       setLeakedFor(workspace.workspaceId);
     }
   }, [events, forceSyncLeak, leakedFor, workspace.workspaceId]);
-
-  useEffect(() => {
-    events.push(`passive-mount:${workspace.workspaceId}`);
-    return () => {
-      events.push(`passive-unmount:${workspace.workspaceId}`);
-    };
-  }, [events, workspace.workspaceId]);
 
   return <Text>{`${workspace.workspaceId}:${leakedFor ?? ""}`}</Text>;
 }
@@ -217,17 +215,7 @@ function DestinationWidgets({ workspace, events }: { workspace: WorkspaceRef; ev
     frameWidth === null || pillWidth === null ? true : pillWidth <= frameWidth,
   );
 
-  useLayoutEffect(() => {
-    events.push(`layout:${workspace.workspaceId}`);
-    markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
-  }, [events, workspace.workspaceId]);
-
-  useEffect(() => {
-    events.push(`passive-mount:${workspace.workspaceId}`);
-    return () => {
-      events.push(`passive-unmount:${workspace.workspaceId}`);
-    };
-  }, [events, workspace.workspaceId]);
+  useWorkspaceCommitEvents(events, workspace.workspaceId);
 
   return (
     <View>
@@ -269,13 +257,13 @@ describe("useDeckWorkspace", () => {
 
     // 1. Clean switch: passive effects run AFTER the destination commit task yields.
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} forceSyncLeak={false} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} forceSyncLeak={false} />);
     });
     await flushScheduler();
     events.length = 0;
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} forceSyncLeak={false} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} forceSyncLeak={false} />);
     });
     // Route commit left the deck on WS_A until the split task runs.
     expect(events).toEqual([]);
@@ -293,13 +281,13 @@ describe("useDeckWorkspace", () => {
     // 2. Negative control: a synchronous useLayoutEffect setState pulls passive effects into
     // the destination commit task (before the next scheduler turn).
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} forceSyncLeak={false} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} forceSyncLeak={false} />);
     });
     await flushScheduler();
     events.length = 0;
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} forceSyncLeak={true} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} forceSyncLeak={true} />);
     });
     await flushScheduler();
 
@@ -323,7 +311,7 @@ describe("useDeckWorkspace", () => {
     }
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     // Simulate cold-boot onLayout reporting an unchanged threshold bucket before first switch.
     latestContainerLayout?.(layoutEvent(412));
@@ -331,7 +319,7 @@ describe("useDeckWorkspace", () => {
     events.length = 0;
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
     });
     await flushScheduler();
 
@@ -376,9 +364,8 @@ describe("useDeckWorkspace", () => {
       const isB = workspace.workspaceId === "ws-b";
       const expansion = isB ? expansionB : expansionA;
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
         if (isB) {
           const longBox = host.querySelector<HTMLElement>('[data-testid="long-msg-box"]');
           const shortBox = host.querySelector<HTMLElement>('[data-testid="short-msg-box"]');
@@ -396,13 +383,6 @@ describe("useDeckWorkspace", () => {
             attBox !== null && attBox.querySelector('[data-testid="attachment-summary"]') !== null;
         }
       }, [isB, workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
-      }, [workspace.workspaceId]);
 
       return (
         <UserMessageExpansionContext.Provider value={expansion}>
@@ -466,13 +446,13 @@ describe("useDeckWorkspace", () => {
     }
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     await flushScheduler();
     events.length = 0;
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
     });
     await flushScheduler();
 
@@ -529,9 +509,8 @@ describe("useDeckWorkspace", () => {
       const isB = workspace.workspaceId === "ws-b";
       const providers = isB ? longProviders : shortProviders;
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
         const thinkingEl = host.querySelector<HTMLElement>(
           '[data-testid="combined-model-selector-thinking-label"]',
         );
@@ -543,13 +522,6 @@ describe("useDeckWorkspace", () => {
           thinkingShown: thinkingEl !== null,
           modelText: modelEl?.textContent ?? "",
         });
-      }, [workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
       }, [workspace.workspaceId]);
 
       return (
@@ -588,7 +560,7 @@ describe("useDeckWorkspace", () => {
 
     // 1. Mount WS_A ("Fits" + "Extra high" -> fits)
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     await flushScheduler();
     events.length = 0;
@@ -596,7 +568,7 @@ describe("useDeckWorkspace", () => {
 
     // 2. Switch WS_A -> WS_B (long model + "Extra high" -> thinking must be hidden on first commit!)
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
     });
     await flushScheduler();
 
@@ -608,7 +580,7 @@ describe("useDeckWorkspace", () => {
     events.length = 0;
     firstCommitObservations.length = 0;
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     await flushScheduler();
 
@@ -620,7 +592,7 @@ describe("useDeckWorkspace", () => {
     events.length = 0;
     firstCommitObservations.length = 0;
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
     });
     await flushScheduler();
 
@@ -668,9 +640,8 @@ describe("useDeckWorkspace", () => {
     function TerminalOrChatProbe({ workspace }: { workspace: WorkspaceRef }) {
       const isChat = workspace.workspaceId === "ws-b";
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
         if (isChat) {
           const thinkingEl = host.querySelector<HTMLElement>(
             '[data-testid="combined-model-selector-thinking-label"]',
@@ -685,13 +656,6 @@ describe("useDeckWorkspace", () => {
           });
         }
       }, [isChat, workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
-      }, [workspace.workspaceId]);
 
       if (!isChat) {
         return <Text testID="terminal-view">Terminal workspace</Text>;
@@ -733,7 +697,7 @@ describe("useDeckWorkspace", () => {
     try {
       // 1. Start on terminal workspace (no CompactModelSheet mounted)
       flushSync(() => {
-        root.render(<Harness routeWorkspace={WS_A} />);
+        renderOnRoute(<Harness routeWorkspace={WS_A} />);
       });
       await flushScheduler();
       events.length = 0;
@@ -741,7 +705,7 @@ describe("useDeckWorkspace", () => {
       // 2. Switch terminal (WS_A) -> chat (WS_B): CompactModelSheet mounts fresh and must fold
       // thinking label on the very first commit using the cold phone frame estimate (no cache).
       flushSync(() => {
-        root.render(<Harness routeWorkspace={WS_B} />);
+        renderOnRoute(<Harness routeWorkspace={WS_B} />);
       });
       await flushScheduler();
 
@@ -752,14 +716,14 @@ describe("useDeckWorkspace", () => {
       // 3. Switch back to terminal (unmounts CompactModelSheet), then return to WS_B:
       // fresh mount must reuse remembered frame width and word-boundary ellipsis on Frame 1.
       flushSync(() => {
-        root.render(<Harness routeWorkspace={WS_A} />);
+        renderOnRoute(<Harness routeWorkspace={WS_A} />);
       });
       await flushScheduler();
       events.length = 0;
       firstCommitObservations.length = 0;
 
       flushSync(() => {
-        root.render(<Harness routeWorkspace={WS_B} />);
+        renderOnRoute(<Harness routeWorkspace={WS_B} />);
       });
       await flushScheduler();
 
@@ -783,17 +747,17 @@ describe("useDeckWorkspace", () => {
     }
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     await flushScheduler();
     renderedDeckIds.length = 0;
 
     // Rapid double-tap: WS_A -> WS_B, then WS_B -> WS_C before WS_B's task runs.
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
     });
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_C} />);
+      renderOnRoute(<Harness routeWorkspace={WS_C} />);
     });
     await flushScheduler();
 
@@ -811,16 +775,16 @@ describe("useDeckWorkspace", () => {
     }
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     await flushScheduler();
     renderedDeckIds.length = 0;
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
     });
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     await flushScheduler();
 
@@ -837,31 +801,31 @@ describe("useDeckWorkspace", () => {
     }
 
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
+      renderOnRoute(<Harness routeWorkspace={WS_A} />);
     });
     await flushScheduler();
     renderedDeckIds.length = 0;
 
     // Leave route immediately (no stale WS_A after route commit).
     flushSync(() => {
-      root.render(<Harness routeWorkspace={null} />);
+      renderOnRoute(<Harness routeWorkspace={null} />);
     });
     expect(renderedDeckIds.at(-1)).toBeNull();
 
     // Return to route immediately (no empty deck frame on return).
     renderedDeckIds.length = 0;
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_B} />);
+      renderOnRoute(<Harness routeWorkspace={WS_B} />);
     });
     expect(renderedDeckIds.at(-1)).toBe("ws-b");
 
     // Start switching WS_B -> WS_C, then leave the route before WS_C's split task fires.
     renderedDeckIds.length = 0;
     flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_C} />);
+      renderOnRoute(<Harness routeWorkspace={WS_C} />);
     });
     flushSync(() => {
-      root.render(<Harness routeWorkspace={null} />);
+      renderOnRoute(<Harness routeWorkspace={null} />);
     });
     await flushScheduler();
 
@@ -869,30 +833,8 @@ describe("useDeckWorkspace", () => {
     expect(renderedDeckIds.at(-1)).toBeNull();
   });
 
-  it("updates immediately when given a fresh WorkspaceRef object for the same workspace", async () => {
-    const observedRefs: (WorkspaceRef | null)[] = [];
-
-    function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
-      const deckWorkspace = useDeckWorkspace(routeWorkspace);
-      observedRefs.push(deckWorkspace);
-      return null;
-    }
-
-    expect(WS_A_CLONE).not.toBe(WS_A);
-
-    flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A} />);
-    });
-    flushSync(() => {
-      root.render(<Harness routeWorkspace={WS_A_CLONE} />);
-    });
-
-    expect(observedRefs.at(-1)).toBe(WS_A_CLONE);
-  });
-
-  it("holds an optimistic same-host switch without flipping back when routeWorkspace prop stays stale before deferred REPLACE_PARAMS commits", async () => {
+  it("holds an optimistic same-host switch while the route's own screen still names the last workspace", async () => {
     const renderedDeckIds: (string | null)[] = [];
-    const optimistic = createOptimisticRouteStore("/h/srv/workspace/ws-a");
 
     function Harness({ routeWorkspace }: { routeWorkspace: WorkspaceRef | null }) {
       const deckWorkspace = useDeckWorkspace(routeWorkspace);
@@ -900,41 +842,195 @@ describe("useDeckWorkspace", () => {
       return null;
     }
 
-    flushSync(() => {
-      root.render(
-        <RouteLocationProvider store={optimistic.store}>
-          <Harness routeWorkspace={WS_A} />
-        </RouteLocationProvider>,
-      );
-    });
+    flushSync(() => renderOnRoute(<Harness routeWorkspace={WS_A} />));
     expect(renderedDeckIds).toEqual(["ws-a"]);
 
-    // Case-1 optimistic switch advances routeStore to ws-b while the prop passed to
-    // useDeckWorkspace remains ws-a until deferred REPLACE_PARAMS commits (including when
-    // React Compiler memoizes useHostWorkspaceRoute on unchanged params).
-    optimistic.setPending(WS_B);
-    optimistic.setPathname("/h/srv/workspace/ws-b");
-
+    // The route store takes a same-host switch at the press. React Navigation's params, which the
+    // screen reads, follow in a later task.
+    routeStore.setPathname("/h/srv/workspace/ws-b");
     await flushScheduler();
-    await flushScheduler();
-
-    // Must land on ws-b once and never bounce back to ws-a.
     expect(renderedDeckIds).toEqual(["ws-a", "ws-b"]);
 
-    // When deferred REPLACE_PARAMS commits and clears the pending override, passing the
-    // matching ws-b ref keeps the deck stable with no revert.
-    optimistic.setPending(null);
+    flushSync(() => renderOnRoute(<Harness routeWorkspace={WS_B} />));
+    await flushScheduler();
+    expect(renderedDeckIds).toEqual(["ws-a", "ws-b", "ws-b"]);
+  });
+});
+
+/** The workspace screen's cost: long enough that the browser can paint before it commits. */
+function SlowScreen({ workspaceId }: { workspaceId: string }) {
+  useMemo(() => {
+    const deadline = performance.now() + 30;
+    while (performance.now() < deadline) {
+      // Stand in for rendering the destination chat.
+    }
+    return workspaceId;
+  }, [workspaceId]);
+  return null;
+}
+
+function AppShellFixture({
+  isCompact,
+  renders,
+  children,
+}: {
+  isCompact: boolean;
+  renders: string[];
+  children: React.ReactNode;
+}) {
+  renders.push("shell");
+  const isWorkspaceRoute = useIsWorkspaceRoute();
+  const explorer = useActiveWorkspaceExplorerIntent({ enabled: isWorkspaceRoute && !isCompact });
+  const intent = useMemo(
+    () =>
+      makeShellIntent({
+        trailingWantedOpen: explorer.open,
+        trailingPreferredWidth: explorer.preferredWidth,
+        trailingMinWidth: explorer.minWidth,
+      }),
+    [explorer.minWidth, explorer.open, explorer.preferredWidth],
+  );
+  return (
+    <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+      {children}
+    </ShellLayoutProvider>
+  );
+}
+
+function RouteLeafFixture({ screens, events }: { screens: string[]; events: string[] }) {
+  const workspaceId = useDeckWorkspace(useActiveWorkspaceRef())?.workspaceId ?? null;
+  const trailing = useTrailingRegionLayout();
+  const dock = trailing.placement === "dock" ? trailing.width : "closed";
+  useLayoutEffect(() => {
+    screens.push(`${workspaceId} ${dock}`);
+  }, [dock, screens, workspaceId]);
+  useWorkspaceCommitEvents(events, workspaceId);
+  return workspaceId ? <SlowScreen workspaceId={workspaceId} /> : null;
+}
+
+describe("the right sidebar on a workspace switch", () => {
+  const CLOSED = "/h/srv/workspace/ws-closed";
+  const NARROW = "/h/srv/workspace/ws-narrow";
+  const WIDE = "/h/srv/workspace/ws-wide";
+  const OTHER_HOST = "/h/other/workspace/ws-narrow";
+  const queryClient = new QueryClient();
+  let initialViewport: { width: number; height: number };
+  let initialLayout: ReturnType<typeof useWorkspaceLayoutStore.getState>;
+
+  beforeEach(() => {
+    initialViewport = { width: window.innerWidth, height: window.innerHeight };
+    initialLayout = useWorkspaceLayoutStore.getState();
+  });
+
+  afterEach(async () => {
+    useWorkspaceLayoutStore.setState(initialLayout, true);
+    await page.viewport(initialViewport.width, initialViewport.height);
+  });
+
+  /** Mounts the app's own wiring; `screens` is every chat and dock pair committed since. */
+  async function mountShell(initialPathname: string, { isCompact = false } = {}) {
+    await page.viewport(1400, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1400);
+    const layout = useWorkspaceLayoutStore.getState();
+    layout.hideExplorerSidebar("srv:ws-closed");
+    layout.showExplorerSidebar("srv:ws-narrow");
+    layout.showExplorerSidebar("srv:ws-wide");
+    layout.resizeExplorerSidebar("srv:ws-wide", 480);
+    layout.showExplorerSidebar("other:ws-narrow");
+    layout.resizeExplorerSidebar("other:ws-narrow", 400);
+
+    const store = createMemoryRouteLocationStore(initialPathname);
+    const screens: string[] = [];
+    const events: string[] = [];
+    const shellRenders: string[] = [];
     flushSync(() => {
       root.render(
-        <RouteLocationProvider store={optimistic.store}>
-          <Harness routeWorkspace={optimistic.store.getSnapshot().activeWorkspaceRef} />
-        </RouteLocationProvider>,
+        <QueryClientProvider client={queryClient}>
+          <ViewportProvider>
+            <RouteLocationProvider store={store}>
+              <PresentedWorkspaceProvider>
+                <AppShellFixture isCompact={isCompact} renders={shellRenders}>
+                  <RouteLeafFixture screens={screens} events={events} />
+                </AppShellFixture>
+              </PresentedWorkspaceProvider>
+            </RouteLocationProvider>
+          </ViewportProvider>
+        </QueryClientProvider>,
       );
     });
     await flushScheduler();
+    const clear = () => {
+      screens.length = 0;
+      events.length = 0;
+      shellRenders.length = 0;
+    };
+    clear();
+    return {
+      screens,
+      events,
+      clear,
+      shellRenders,
+      press: (pathname: string) => flushSync(() => store.setPathname(pathname)),
+    };
+  }
 
-    expect(renderedDeckIds.at(-1)).toBe("ws-b");
-    expect(renderedDeckIds.filter((id) => id === "ws-a")).toHaveLength(1);
+  it.each([
+    { name: "open to closed", from: NARROW, to: CLOSED, shown: "ws-closed closed" },
+    { name: "closed to open", from: CLOSED, to: NARROW, shown: "ws-narrow 320" },
+    { name: "one width to another", from: NARROW, to: WIDE, shown: "ws-wide 480" },
+    { name: "one host to another", from: NARROW, to: OTHER_HOST, shown: "ws-narrow 400" },
+  ])("commits with the destination chat, $name", async ({ from, to, shown }) => {
+    const shell = await mountShell(from);
+    shell.press(to);
+    // The press leaves the outgoing chat and its own sidebar as they were.
+    expect(shell.screens).toEqual([]);
+    await flushScheduler();
+    expect(shell.screens).toEqual([shown]);
+  });
+
+  it("keeps passive effects out of the commit that also moves the sidebar", async () => {
+    const shell = await mountShell(NARROW);
+    shell.press(CLOSED);
+    await flushScheduler();
+    expectPassiveEffectsAfterTaskEnd(shell.events, { fromId: "ws-narrow", toId: "ws-closed" });
+  });
+
+  it("never lays out a workspace that a second press skipped", async () => {
+    const shell = await mountShell(NARROW);
+    shell.press(CLOSED);
+    shell.press(NARROW);
+    await flushScheduler();
+    expect(shell.screens).toEqual([]);
+
+    shell.press(CLOSED);
+    shell.press(WIDE);
+    await flushScheduler();
+    expect(shell.screens).toEqual(["ws-wide 480"]);
+  });
+
+  it("leaves and returns with the chat and sidebar in one commit", async () => {
+    const shell = await mountShell(NARROW);
+    shell.press("/settings/general");
+    expect(shell.screens).toEqual(["null closed"]);
+    shell.clear();
+    shell.press(WIDE);
+    expect(shell.screens).toEqual(["ws-wide 480"]);
+    await flushScheduler();
+    expect(shell.screens).toEqual(["ws-wide 480"]);
+
+    shell.press("/new");
+    shell.clear();
+    shell.press(CLOSED);
+    expect(shell.screens).toEqual(["ws-closed closed"]);
+  });
+
+  it("does not render the shell for a switch on a compact layout", async () => {
+    const shell = await mountShell(NARROW, { isCompact: true });
+    shell.press(CLOSED);
+    await flushScheduler();
+    expect(shell.screens).toEqual(["ws-closed closed"]);
+    expect(shell.shellRenders).toEqual([]);
+    expectPassiveEffectsAfterTaskEnd(shell.events, { fromId: "ws-narrow", toId: "ws-closed" });
   });
 });
 

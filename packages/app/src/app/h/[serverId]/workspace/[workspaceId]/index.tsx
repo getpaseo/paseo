@@ -7,7 +7,7 @@ import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-s
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import { WorkspaceScreen } from "@/screens/workspace/workspace-screen";
 import { useHostWorkspaceRoute } from "@/screens/workspace/use-host-workspace-route";
-import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
+import { useDeckWorkspace } from "@/screens/workspace/presented-workspace";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import {
   areWorkspaceSelectionsEqual,
