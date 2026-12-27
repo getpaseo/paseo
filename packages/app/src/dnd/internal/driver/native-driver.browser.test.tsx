@@ -196,6 +196,7 @@ function WorkspaceGroupProbe({
       <View>
         <PointerDriverHost
           source={source}
+          isDragging={false}
           session={session}
           overlayX={overlayX}
           overlayY={overlayY}
