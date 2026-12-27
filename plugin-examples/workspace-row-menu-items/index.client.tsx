@@ -37,6 +37,7 @@ export default function contribute(client: PluginClientContext) {
   client.addWorkspaceRowMenuItem({
     id: "follow-up",
     title: "Flag for follow-up",
+    button: { icon: "Flag" },
     Component: FollowUpMenuItem,
   });
   client.addWorkspaceRowBadgeItem({

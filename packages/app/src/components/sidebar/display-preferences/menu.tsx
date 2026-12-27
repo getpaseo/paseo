@@ -38,6 +38,7 @@ import {
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import {
   MenuItem,
+  MenuLabel,
   MenuRoot,
   MenuSeparator,
   MenuSubTrigger,
@@ -77,6 +78,11 @@ import { WorkspaceLabelDot } from "@/workspace-labels/swatch";
 import { WorkspaceLabelManagerModal } from "@/workspace-labels/manager-modal";
 import { PluginIconView } from "@/plugins/icons";
 import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-badge-items";
+import {
+  MAX_WORKSPACE_ROW_BUTTONS,
+  type PluginWorkspaceRowButton,
+} from "@/plugins/workspace-row-menu-items";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -745,6 +751,7 @@ function ShowPage({ preferences }: { preferences: Preferences }): ReactElement {
       {preferences.pluginRowBadgeItems.map((item) => (
         <PluginRowBadgeItemOption key={item.key} item={item} preferences={preferences} />
       ))}
+      <PluginRowButtonOptions preferences={preferences} />
       <MenuSeparator />
       {TRAILING_CHOICES.map((choice) => (
         <OptionItem
@@ -789,6 +796,68 @@ function PluginRowBadgeItemOption({
       testID={`sidebar-row-badge-item-plugin-${item.pluginId}-${item.itemId}`}
     >
       {item.title}
+    </MenuItem>
+  );
+}
+
+/**
+ * The buttons plugins offer beside a row's Archive button. Absent where rows have no hover buttons.
+ * At the limit the rest are disabled, so a check always means the button is on the row.
+ */
+function PluginRowButtonOptions({ preferences }: { preferences: Preferences }): ReactNode {
+  const { t } = useTranslation();
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const buttons = preferences.pluginRowButtons;
+  if (revealsWithoutHover || buttons.length === 0) return null;
+  const full = buttons.filter((button) => button.shown).length >= MAX_WORKSPACE_ROW_BUTTONS;
+  return (
+    <>
+      <MenuSeparator />
+      <MenuLabel testID="sidebar-plugin-row-buttons-label">
+        {t("sidebar.display.show.rowButtons", { max: MAX_WORKSPACE_ROW_BUTTONS })}
+      </MenuLabel>
+      {buttons.map((button) => (
+        <PluginRowButtonOption
+          key={button.key}
+          button={button}
+          disabled={full && !button.shown}
+          onToggle={preferences.togglePluginRowButton}
+        />
+      ))}
+    </>
+  );
+}
+
+function PluginRowButtonOption({
+  button,
+  disabled,
+  onToggle,
+}: {
+  button: PluginWorkspaceRowButton;
+  disabled: boolean;
+  onToggle: (key: string) => void;
+}): ReactElement {
+  const handleSelect = useCallback(() => onToggle(button.key), [button.key, onToggle]);
+  const leading = useMemo(
+    () => (
+      <ThemedPluginIconView
+        icon={button.icon}
+        size={OPTION_ICON_SIZE}
+        uniProps={mutedIconMapping}
+      />
+    ),
+    [button.icon],
+  );
+  return (
+    <MenuItem
+      selected={button.shown}
+      disabled={disabled}
+      leading={leading}
+      closeOnSelect={false}
+      onSelect={handleSelect}
+      testID={`sidebar-row-button-plugin-${button.pluginId}-${button.itemId}`}
+    >
+      {button.title}
     </MenuItem>
   );
 }

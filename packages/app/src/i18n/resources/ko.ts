@@ -1463,6 +1463,7 @@ export const ko: TranslationResources = {
         labels: "레이블",
         waitingCount: "대기 수",
         heartbeats: "하트비트",
+        rowButtons: "행 버튼(최대 {{max}}개)",
         diff: "Diff 통계",
         timestamp: "마지막 활동",
       },

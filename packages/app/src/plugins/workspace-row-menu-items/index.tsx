@@ -1,13 +1,22 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { withUnistyles } from "react-native-unistyles";
+import { useAppSettings } from "@/hooks/use-settings";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
 import { PluginEnvironmentProvider } from "../popover";
 import { useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginWorkspaceRowMenuItemContribution } from "../types";
-import { WorkspaceRowMenuItemSlotContext } from "./kit";
+import { WorkspaceRowMenuItemSlotContext, type WorkspaceRowMenuItemSlot } from "./kit";
+import { resolveWorkspaceRowButtons, workspaceRowButtonKey } from "./model";
+
+export {
+  MAX_WORKSPACE_ROW_BUTTONS,
+  resolveWorkspaceRowButtons,
+  toggleWorkspaceRowButton,
+  type PluginWorkspaceRowButton,
+} from "./model";
 
 /**
  * Plugin items in a workspace row's menu. Only an open menu mounts them, so the sidebar's rows
@@ -37,15 +46,63 @@ export function PluginWorkspaceRowMenuItems({
     );
 }
 
+/**
+ * The same items as buttons, for those that offer one and that the user shows. Mount this only on a
+ * row that is revealing its actions: it subscribes to the registry and mounts plugin components.
+ */
+export function PluginWorkspaceRowButtons({
+  serverId,
+  workspaceId,
+  onDrawn,
+}: {
+  serverId: string;
+  workspaceId: string;
+  /** Called before paint for each button that draws. Returns what to call when it goes. */
+  onDrawn: () => () => void;
+}) {
+  const installed = useInstalledPlugins();
+  const {
+    settings: { sidebarPluginRowButtons },
+  } = useAppSettings();
+  const shown = useMemo(
+    () =>
+      new Set(
+        resolveWorkspaceRowButtons(installed, sidebarPluginRowButtons)
+          .filter((button) => button.shown)
+          .map((button) => button.key),
+      ),
+    [installed, sidebarPluginRowButtons],
+  );
+  return installed
+    .filter((plugin) => plugin.serverId === serverId)
+    .flatMap((plugin) =>
+      plugin.workspaceRowMenuItems
+        .filter((item) => shown.has(workspaceRowButtonKey(plugin.id, item.id)))
+        .map((item) => (
+          <ThemedRowMenuItemHost
+            key={`${plugin.id}/${item.id}`}
+            plugin={plugin}
+            item={item}
+            workspaceId={workspaceId}
+            onButtonDrawn={onDrawn}
+            uniProps={pluginThemeMapping}
+          />
+        )),
+    );
+}
+
 function RowMenuItemHost({
   plugin,
   item,
   workspaceId,
+  onButtonDrawn,
   theme,
 }: {
   plugin: InstalledPlugin;
   item: PluginWorkspaceRowMenuItemContribution;
   workspaceId: string;
+  /** Draws the item as a row button instead of a menu row. */
+  onButtonDrawn?: () => () => void;
   theme: PluginTheme;
 }) {
   const { environment, props: hostProps } = usePluginItemHost(plugin, theme);
@@ -54,9 +111,29 @@ function RowMenuItemHost({
     [hostProps, workspaceId],
   );
   const title = plugin.i18n.resolve(item.title, plugin.locale);
-  const slot = useMemo(
-    () => ({ title, testID: `workspace-row-menu-plugin-item-${plugin.id}-${item.id}` }),
-    [title, plugin.id, item.id],
+  const drawnRef = useRef(false);
+  const claimButton = useCallback(() => {
+    if (drawnRef.current) {
+      throw new Error(
+        "A workspace row menu item with a button may render at most one WorkspaceRowMenuItem",
+      );
+    }
+    drawnRef.current = true;
+    const release = onButtonDrawn?.();
+    return () => {
+      drawnRef.current = false;
+      release?.();
+    };
+  }, [onButtonDrawn]);
+  const presentation = onButtonDrawn ? "button" : "menu";
+  const slot = useMemo<WorkspaceRowMenuItemSlot>(
+    () => ({
+      presentation,
+      title,
+      testID: `workspace-row-${presentation}-plugin-item-${plugin.id}-${item.id}`,
+      claimButton,
+    }),
+    [presentation, title, plugin.id, item.id, claimButton],
   );
   const Item = item.Component;
   return (

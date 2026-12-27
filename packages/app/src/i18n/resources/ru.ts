@@ -1480,6 +1480,7 @@ export const ru: TranslationResources = {
         labels: "Метки",
         waitingCount: "Число ожидаемых",
         heartbeats: "Периодические сигналы",
+        rowButtons: "Кнопки в строке (до {{max}})",
         diff: "Статистика изменений",
         timestamp: "Последняя активность",
       },

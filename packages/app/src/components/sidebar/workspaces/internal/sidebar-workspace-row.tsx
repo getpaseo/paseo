@@ -549,7 +549,7 @@ function SidebarWorkspaceActionSlot({
       <SidebarWorkspaceTrailingActionOverlay
         visible={kebab.showKebab}
         scrimBackdrop={showScrim ? backdrop : undefined}
-        workspaceKey={workspace.workspaceKey}
+        workspace={workspace}
         onArchiveButtonPress={showArchiveButton ? onArchive : undefined}
         showArchiveIndicator={showArchivingSpinner}
       >

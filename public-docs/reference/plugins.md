@@ -2822,7 +2822,7 @@ See the [workspace row badges example](https://github.com/getpaseo/paseo/tree/ma
 
 ### Workspace row menu items
 
-`addWorkspaceRowMenuItem({ id, title, Component })` adds an item to every workspace's menu in the
+`addWorkspaceRowMenuItem({ id, title, Component, button })` adds an item to every workspace's menu in the
 sidebar, after Paseo's own items. The same item appears from the row's `⋮` button, from a right click,
 and in the menu's bottom sheet on phones.
 
@@ -2843,6 +2843,18 @@ there. Read state that is already loaded, such as `useWorkspace`, `useAgents`, o
 that waits for data appears in the menu after it opens.
 
 To continue in your own UI, call `client.openScreen({ screenId, params: { workspaceId } })` from `onSelect`.
+
+To offer the item as a one-click button too, register it with `button: { icon }`. When the pointer is over
+a row, Paseo also mounts `Component` there and draws its `WorkspaceRowMenuItem` as an icon beside the
+Archive button, with `label` as the tooltip. The item stays in the menu, which is how people reach it on
+phones and touch screens.
+
+- A row shows at most two plugin buttons. Users choose which in the sidebar's **Show** menu, where
+  `title` and the `button` icon label the toggle. A button starts on if there is room.
+- An item with a button may render at most one `WorkspaceRowMenuItem`; with more, the row shows no button.
+  If a workspace can have several things to act on, return `null` for those workspaces and register a
+  second item, without `button`, for them.
+- The button ignores presses until a promise from `onSelect` settles.
 
 ```tsx
 import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";
@@ -2866,6 +2878,7 @@ function FollowUp({ workspaceId }: PluginWorkspaceRowMenuItemProps) {
 client.addWorkspaceRowMenuItem({
   id: "follow-up",
   title: "Flag for follow-up",
+  button: { icon: "Flag" },
   Component: FollowUp,
 });
 ```

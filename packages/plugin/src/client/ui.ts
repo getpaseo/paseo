@@ -239,10 +239,13 @@ export declare const WorkspaceRowBadge: ComponentType<WorkspaceRowBadgeProps>;
 export interface WorkspaceRowMenuItemProps {
   /** A Lucide icon name, inline SVG, or a component. */
   icon: PluginIcon;
-  /** Defaults to the item's `title`. */
+  /** Defaults to the item's `title`. The tooltip and accessible name when drawn as a button. */
   label?: string;
   disabled?: boolean;
-  /** Runs after the menu closes. Paseo shows what it throws or rejects with in a toast. */
+  /**
+   * Runs after the menu closes, or when the button is pressed. Paseo shows what it throws or
+   * rejects with in a toast. The button ignores presses until a returned promise settles.
+   */
   onSelect(): void | Promise<void>;
 }
 /** One item in a sidebar workspace row's menu. Render it from a workspace row menu item's `Component`. */

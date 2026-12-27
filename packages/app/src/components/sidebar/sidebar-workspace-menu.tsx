@@ -12,7 +12,6 @@ import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
 import Tag from "lucide-react-native/icons/tag";
-import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
@@ -37,6 +36,10 @@ import {
 import { Shortcut } from "@/components/ui/shortcut";
 import { PluginWorkspaceRowMenuItems } from "@/plugins/workspace-row-menu-items";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
+import {
+  SidebarWorkspaceRowButton,
+  type SidebarWorkspaceRowButtonIconProps,
+} from "@/components/sidebar/sidebar-workspace-row-button";
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { bySizing } from "@/components/ui/control-geometry";
 import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
@@ -81,13 +84,6 @@ const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedCol
 const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
 
-/** Pointer-only, so it is always the kebab's pointer size. */
-const ARCHIVE_BUTTON_SIZE = 18;
-/** Keeps a press aimed at the kebab from landing on the one-click archive. */
-const ARCHIVE_BUTTON_KEBAB_GAP = 8;
-/** The width the archive button and its gap take up left of the kebab. */
-export const ARCHIVE_BUTTON_FOOTPRINT = ARCHIVE_BUTTON_SIZE + ARCHIVE_BUTTON_KEBAB_GAP;
-
 const triggerIconProps = densityIconProps("sm", foregroundMutedColorMapping);
 const triggerIconHoveredProps = densityIconProps("sm", foregroundColorMapping);
 
@@ -95,8 +91,8 @@ function renderTriggerIcon({ hovered }: { hovered?: boolean }) {
   return <ThemedMoreVertical uniProps={hovered ? triggerIconHoveredProps : triggerIconProps} />;
 }
 
-function renderArchiveIcon({ hovered }: PressableStateCallbackType & { hovered?: boolean }) {
-  return <ThemedArchive uniProps={hovered ? triggerIconHoveredProps : triggerIconProps} />;
+function renderArchiveIcon(uniProps: SidebarWorkspaceRowButtonIconProps) {
+  return <ThemedArchive uniProps={uniProps} />;
 }
 
 /** One-click archive beside the kebab, for pointer rows that reveal it on hover. */
@@ -109,16 +105,12 @@ export function SidebarWorkspaceArchiveButton({
 }) {
   const { t } = useTranslation();
   return (
-    <PressHighlight
-      hitSlop={4}
-      style={archiveButtonStyle}
+    <SidebarWorkspaceRowButton
+      icon={renderArchiveIcon}
       onPress={onArchive}
-      accessibilityRole={isWeb ? undefined : "button"}
       accessibilityLabel={t("sidebar.workspace.actions.archiveWorkspace")}
       testID={`sidebar-workspace-archive-button-${workspaceKey}`}
-    >
-      {renderArchiveIcon}
-    </PressHighlight>
+    />
   );
 }
 
@@ -537,12 +529,6 @@ function triggerStyle({ hovered = false }: PressableStateCallbackType & { hovere
   return [styles.trigger, hovered && styles.triggerHovered];
 }
 
-function archiveButtonStyle({
-  hovered = false,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.archiveButton, hovered && styles.triggerHovered];
-}
-
 const styles = StyleSheet.create((theme) => ({
   trigger: {
     width: bySizing(KEBAB_BOX),
@@ -555,15 +541,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   triggerHovered: {
     backgroundColor: theme.colors.interactionHighlight,
-  },
-  // The kebab's box without its offsets: the archive glyph fills its view box, so it needs
-  // none of the nudging the three dots do.
-  archiveButton: {
-    width: ARCHIVE_BUTTON_SIZE,
-    height: ARCHIVE_BUTTON_SIZE,
-    marginRight: ARCHIVE_BUTTON_KEBAB_GAP,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 4,
   },
 }));

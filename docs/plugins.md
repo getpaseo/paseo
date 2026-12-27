@@ -872,6 +872,21 @@ host's items last, so the kebab, the context menu, and the compact sheet share t
 - A row unmounts when the menu closes, before an async `onSelect` settles. Failures go to the app's
   toast.
 
+An item registered with `button` is also drawn beside Archive on a hovered row. It is one contribution
+with two presentations, like footer icons, so a phone, a hidden button and a button over the limit all
+still have the menu item.
+
+- `PluginWorkspaceRowButtons` mounts with the Archive button, under the same condition. A row at rest
+  mounts nothing and does not subscribe to the registry.
+- Buttons sit left of Archive. The overlay is anchored right, so one that draws late moves neither
+  Archive nor the kebab.
+- The scrim widens per button drawn, not per button registered. Otherwise an item that renders `null`
+  would blank out part of the title.
+- `sidebarPluginRowButtons` stores the user's choices by `<pluginId>/<itemId>`. The limit applies across
+  hosts, so a check in the Show menu always means the button is on.
+- On web the row is a `<button>`, so a press the row button does not take reaches the row and opens the
+  workspace. That includes a press on a `disabled` button, and Enter or Space on a focused one.
+
 ## Contribute file panels
 
 Client `addFilePanel` registrations become the body of a file tab. The tab stats the file, picks a

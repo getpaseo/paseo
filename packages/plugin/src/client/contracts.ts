@@ -196,11 +196,20 @@ export interface PluginWorkspaceRowMenuItemProps extends PluginHostProps {
 /**
  * An item in the menu of every sidebar workspace row on the plugin's host, mounted while the menu
  * is open. Render `WorkspaceRowMenuItem`, or nothing when the item does not apply to this workspace.
+ *
+ * With `button`, the same component also mounts while the pointer is over a row, and its
+ * `WorkspaceRowMenuItem` draws there as an icon button beside Archive.
  */
 export interface PluginWorkspaceRowMenuItemContribution<Text extends PluginText = string> {
   id: string;
   /** The item's label, unless `WorkspaceRowMenuItem` passes its own. */
   title: Text;
+  /**
+   * Offers the item as a button on the row too. Users choose which buttons show in the sidebar's
+   * Show menu, where `icon` and `title` label the toggle. The component may then render at most one
+   * `WorkspaceRowMenuItem`.
+   */
+  button?: { icon: PluginIcon };
   Component: ComponentType<PluginWorkspaceRowMenuItemProps>;
 }
 

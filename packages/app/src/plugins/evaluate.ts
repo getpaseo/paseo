@@ -560,10 +560,13 @@ export function runPluginClientBundle(
       if (!isComponentType(contribution.Component)) {
         throw new Error(`Workspace row menu item ${itemId} is not a component`);
       }
+      const button = contribution.button && {
+        icon: parsePluginIcon(`Workspace row menu item ${itemId} button`, contribution.button.icon),
+      };
       workspaceRowMenuItemIds.add(itemId);
       return register(
         collector.workspaceRowMenuItems,
-        { id: itemId, title, Component: contribution.Component },
+        { id: itemId, title, button, Component: contribution.Component },
         () => workspaceRowMenuItemIds.delete(itemId),
       );
     },
