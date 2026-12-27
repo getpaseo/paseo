@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { getDesktopLaunchArgs } from "../../desktop-launch-args.js";
+import { getDesktopCliArgs } from "../../desktop-launch-args.js";
 import { resolvePassthroughCliEntrypoint } from "./entrypoints.js";
 
 const DESKTOP_CLI_ENV = "PASEO_DESKTOP_CLI";
@@ -11,7 +11,7 @@ export function parsePassthroughCliArgs(input: {
   isDefaultApp: boolean;
   forceCli: boolean;
 }): string[] | null {
-  const effective = getDesktopLaunchArgs(input);
+  const effective = getDesktopCliArgs(input);
 
   if (input.forceCli) {
     return effective;

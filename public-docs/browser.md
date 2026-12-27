@@ -74,6 +74,19 @@ For visual details that the accessibility tree does not capture, agents use `bro
 - **Workspace-scoped uploads:** file uploads can reference only files inside the agent's workspace.
 - **Shared Paseo browser profile:** tabs share the browser profile you use in Paseo, including cookies and logins. This enables testing behind authentication and is why browser tools are opt-in per host.
 
+## Native Desktop DevTools API {#native-desktop-devtools-api}
+
+Browser plugins can detect `paseoDesktop.browser.nativeBridgeVersion` (currently `1`)
+and use `sendNativeCommand`, `readNativeEvents`, and `captureNativeFrame`.
+Requests name the browser tab and workspace. Desktop checks that the tab belongs
+to the calling window and workspace. Use the regular browser tab API for creating,
+closing, and moving tabs.
+
+Enable a CDP domain before reading its events, and drain the event buffer regularly.
+It reports how many events it dropped. You can inspect or resume paused execution
+while another command waits for JavaScript. Still captures refresh quiet tabs
+when the screencast has no fresh frame.
+
 ## When to use the Paseo browser {#when-to-use-the-paseo-browser}
 
 Use Paseo's built-in browser when:
