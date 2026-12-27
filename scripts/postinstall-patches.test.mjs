@@ -5,12 +5,12 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 
 const script = path.resolve("scripts", "postinstall-patches.mjs");
 const bin = path.resolve("node_modules", ".bin");
-const packageName = "synthetic-patched-package";
+// Registered package name used only for an isolated synthetic package/patch checkout in tmpdir.
+const packageName = "expo-router";
 const packageVersion = "1.0.0";
 const patchFile = `${packageName}+${packageVersion}.patch`;
 
@@ -228,20 +228,11 @@ function writePatch(root, from, to) {
 }
 
 function install(root, PATH = `${bin}${path.delimiter}${process.env.PATH}`) {
-  return spawnSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      `import { runPostinstallPatches } from ${JSON.stringify(pathToFileURL(script).href)};
-process.exit(runPostinstallPatches([{ nodeModulesPath: ${JSON.stringify(`node_modules/${packageName}`)}, patchPrefix: ${JSON.stringify(`${packageName}+`)} }]));`,
-    ],
-    {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, PATH },
-    },
-  );
+  return spawnSync(process.execPath, [script], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, PATH },
+  });
 }
 
 test("a patch that changed since it was applied removes the package for a clean reinstall", () => {
