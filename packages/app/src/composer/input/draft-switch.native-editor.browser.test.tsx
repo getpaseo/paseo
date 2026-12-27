@@ -27,6 +27,8 @@ import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { MessageInput } from "./input";
 
+const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
+
 vi.stubGlobal("React", React);
 
 type NativeProps = Pick<
@@ -134,6 +136,7 @@ function renderComposer(first: TextReplacement) {
               client={null}
               defaultSendBehavior="interrupt"
               sendShortcut="enter"
+              dictationTarget={DICTATION_TARGET}
               muteAudioWhileDictating={false}
             />
           </ComposerKeyboardScopeProvider>
@@ -306,6 +309,7 @@ describe("workspace switch split leaks", () => {
           client={null}
           defaultSendBehavior="interrupt"
           sendShortcut="enter"
+          dictationTarget={DICTATION_TARGET}
           muteAudioWhileDictating={false}
         />
       );

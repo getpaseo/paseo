@@ -15,6 +15,7 @@ import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import {
+  activeDraftText,
   applyClearDraftRecord,
   editDraftRecordText,
   collectReferencedAttachmentIdsFromState,
@@ -67,6 +68,8 @@ interface DraftStoreActions {
    * `editDraftText` for the input's own edits.
    */
   replaceDraftText: (input: { draftKey: string; text: string }) => void;
+  /** `replaceDraftText` with what `update` makes of the current text, empty when it was sent. */
+  updateDraftText: (input: { draftKey: string; update: (current: string) => string }) => void;
   markDraftLifecycle: (input: { draftKey: string; lifecycle: DraftLifecycleState }) => void;
   clearDraftInput: (input: {
     draftKey: string;
@@ -414,6 +417,14 @@ export const useDraftStore = create<DraftStore>()(
         }));
       },
 
+      updateDraftText: ({ draftKey, update }) => {
+        get().flushDraftText(draftKey);
+        get().replaceDraftText({
+          draftKey,
+          text: update(activeDraftText(get().drafts[draftKey])),
+        });
+      },
+
       markDraftLifecycle: ({ draftKey, lifecycle }) => {
         set((state) => {
           const existing = state.drafts[draftKey];
@@ -642,8 +653,8 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
     if (previousRecord === nextRecord) {
       continue;
     }
-    const previousText = previousRecord?.lifecycle === "active" ? previousRecord.input.text : "";
-    const nextText = nextRecord.lifecycle === "active" ? nextRecord.input.text : "";
+    const previousText = activeDraftText(previousRecord);
+    const nextText = activeDraftText(nextRecord);
     if (previousText !== nextText) {
       cancelStagedDraftText(draftKey);
       if (!textReplacementChanged) {

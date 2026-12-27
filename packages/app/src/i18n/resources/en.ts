@@ -139,7 +139,6 @@ export const en = {
       daemonClientDisconnected: "Daemon client is disconnected",
       noFileFound: "No file found for {{token}}",
       folderOutsideWorkspace: "{{path}} is outside this workspace",
-      unexpectedDictationError: "An unexpected error occurred while handling dictation.",
     },
     connectionStatus: {
       online: "Online",
@@ -494,6 +493,9 @@ export const en = {
       transcriptionFailedReason: "Transcription failed: {{reason}}",
       recordingInterrupted: "Recording interrupted",
       recordingPaused: "Recording paused",
+      microphoneBusy: "Already recording in another chat",
+      savedToDraft: "Transcription saved to draft",
+      returnToChat: "Return to chat",
       empty: {
         noTranscript: "No speech detected",
         noAudio: "No audio captured",

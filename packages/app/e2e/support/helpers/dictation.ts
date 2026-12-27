@@ -125,6 +125,10 @@ export async function expectDictationToast(
   await expect(dictationToast(page)).toHaveText(message, options);
 }
 
+export async function expectNoDictationToast(page: Page) {
+  await expect(dictationToast(page)).toHaveCount(0);
+}
+
 /**
  * Records every dictation toast from now on, so one that comes and goes between two checks still
  * counts.

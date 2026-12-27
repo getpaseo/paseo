@@ -143,6 +143,37 @@ export function refActionOf(input: {
   return chosen ?? DEFAULT_REF_ACTION[input.kind];
 }
 
+/**
+ * Where the workspace would be created, as a value that changes whenever a choice moves it. What a
+ * new worktree starts from counts only when one is created.
+ */
+export function placementKeyOf(
+  { refActions, branch }: Pick<SetupState, "refActions" | "branch">,
+  screen: {
+    createsWorktree: boolean;
+    workingDirectory: string | null;
+    /** What a new worktree starts from: the user's pick, else the default. */
+    baseItem: PickerItem | null;
+    supportsRefActions: boolean;
+  },
+): string {
+  if (!screen.createsWorktree) {
+    return JSON.stringify({ directory: screen.workingDirectory });
+  }
+  const { baseItem } = screen;
+  const base =
+    baseItem &&
+    pickerItemToCheckoutRequest(
+      baseItem,
+      refActionOf({
+        refActions,
+        supportsRefActions: screen.supportsRefActions,
+        kind: baseItem.kind,
+      }),
+    );
+  return JSON.stringify({ newWorktreeOf: screen.workingDirectory, base, branch });
+}
+
 /** The worktree that has `branchName` checked out. Git keeps a branch in one worktree at a time. */
 export function worktreeHoldingBranch(
   worktrees: readonly CheckoutWorktree[],

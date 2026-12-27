@@ -141,7 +141,6 @@ export const zhCN: TranslationResources = {
       daemonClientDisconnected: "守护进程客户端已断开连接",
       noFileFound: "未找到 {{token}} 对应的文件",
       folderOutsideWorkspace: "{{path}} 不在此工作区内",
-      unexpectedDictationError: "处理听写时发生意外错误。",
     },
     connectionStatus: {
       online: "在线",
@@ -495,6 +494,9 @@ export const zhCN: TranslationResources = {
       transcriptionFailedReason: "转写失败：{{reason}}",
       recordingInterrupted: "录音已中断",
       recordingPaused: "录音已暂停",
+      microphoneBusy: "正在另一个聊天中录音",
+      savedToDraft: "转写已保存到草稿",
+      returnToChat: "返回聊天",
       empty: {
         noTranscript: "未检测到语音",
         noAudio: "未录到音频",

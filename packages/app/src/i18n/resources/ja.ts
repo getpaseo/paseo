@@ -142,7 +142,6 @@ export const ja: TranslationResources = {
       daemonClientDisconnected: "デーモンクライアントが切断されています",
       noFileFound: "{{token}}のファイルが見つかりません",
       folderOutsideWorkspace: "{{path}} はこのワークスペースの外にあります",
-      unexpectedDictationError: "音声入力処理中に予期しないエラーが発生しました。",
     },
     connectionStatus: {
       online: "オンライン",
@@ -501,6 +500,9 @@ export const ja: TranslationResources = {
       transcriptionFailedReason: "文字起こしに失敗しました: {{reason}}",
       recordingInterrupted: "録音が中断されました",
       recordingPaused: "録音を一時停止中",
+      microphoneBusy: "別のチャットで録音中です",
+      savedToDraft: "文字起こしを下書きに保存しました",
+      returnToChat: "チャットに戻る",
       empty: {
         noTranscript: "音声が検出されませんでした",
         noAudio: "音声を録音できませんでした",

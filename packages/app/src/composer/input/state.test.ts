@@ -51,13 +51,12 @@ function createDictationKeyboard({
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
         isDictationProcessing: () => processing,
-        markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
           actions.push("start");
           isRecording = startsRecording;
         },
-        confirmDictation: () => {
-          actions.push("confirm");
+        confirmDictationAndSend: () => {
+          actions.push("confirm and send");
           isRecording = false;
         },
         cancelDictation: () => {
@@ -171,7 +170,7 @@ describe("dictation keyboard behavior", () => {
     keyboard.press("dictation-toggle");
     keyboard.press("dictation-toggle");
 
-    expect(keyboard.actions).toEqual(["start", "send transcript", "confirm", "start"]);
+    expect(keyboard.actions).toEqual(["start", "confirm and send", "start"]);
   });
 
   it("can retry when starting dictation does not enter the recording state", () => {

@@ -142,7 +142,6 @@ export const es: TranslationResources = {
       daemonClientDisconnected: "El clienteDaemonestá desconectado",
       noFileFound: "No se encontró ningún archivo para{{token}}",
       folderOutsideWorkspace: "{{path}} está fuera de este espacio de trabajo",
-      unexpectedDictationError: "Se produjo un error inesperado al manejar el dictado.",
     },
     connectionStatus: {
       online: "En línea",
@@ -501,6 +500,9 @@ export const es: TranslationResources = {
       transcriptionFailedReason: "Falló la transcripción: {{reason}}",
       recordingInterrupted: "Grabación interrumpida",
       recordingPaused: "Grabación en pausa",
+      microphoneBusy: "Ya hay una grabación en otro chat",
+      savedToDraft: "Transcripción guardada en el borrador",
+      returnToChat: "Volver al chat",
       empty: {
         noTranscript: "No se detectó voz",
         noAudio: "No se captó audio",

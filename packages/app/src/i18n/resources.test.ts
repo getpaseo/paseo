@@ -875,9 +875,6 @@ describe("translation resources", () => {
     expect(en.common.errors.daemonClientUnavailable).toBe("Daemon client unavailable");
     expect(en.common.errors.daemonClientDisconnected).toBe("Daemon client is disconnected");
     expect(en.common.errors.noFileFound).toBe("No file found for {{token}}");
-    expect(en.common.errors.unexpectedDictationError).toBe(
-      "An unexpected error occurred while handling dictation.",
-    );
     expect(en.common.connectionStatus.online).toBe("Online");
     expect(en.common.connectionStatus.connecting).toBe("Connecting");
     expect(en.common.connectionStatus.offline).toBe("Offline");

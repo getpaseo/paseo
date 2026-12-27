@@ -477,9 +477,10 @@ test.describe("New workspace launch targets", () => {
         await expectTerminalOutputContains(page, "captured: fix the flaky test");
       });
 
-      await test.step("the next New workspace preselects that profile", async () => {
+      await test.step("the next New workspace preselects that profile, without the launched prompt", async () => {
         await openNewWorkspace();
         await expectTerminalLaunchSelected(page, PROMPT_PROFILE.name);
+        await expectComposerText(terminalPromptInput(page), "");
       });
 
       await test.step("a profile without the sentinel shows its command and launches bare", async () => {

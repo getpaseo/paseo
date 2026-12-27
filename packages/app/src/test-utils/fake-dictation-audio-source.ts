@@ -11,7 +11,7 @@ export interface FakeDictationAudioSource {
   stopCalls: Array<{ discard?: boolean } | undefined>;
 }
 
-/** A microphone the test drives by hand, passed to `useDictation` as `createAudioSource`. */
+/** A microphone the test drives by hand, passed to `createDictationStore` as `createAudioSource`. */
 export function createFakeDictationAudioSource(): FakeDictationAudioSource {
   let activeConfig: DictationAudioSourceConfig | null = null;
   let nextStart: (() => Promise<void>) | null = null;

@@ -142,7 +142,6 @@ export const ru: TranslationResources = {
       daemonClientDisconnected: "Daemon клиента отключен",
       noFileFound: "Файл для {{token}} не найден",
       folderOutsideWorkspace: "{{path}} находится вне этого рабочего пространства",
-      unexpectedDictationError: "При обработке диктовки произошла непредвиденная ошибка.",
     },
     connectionStatus: {
       online: "Онлайн",
@@ -503,6 +502,9 @@ export const ru: TranslationResources = {
       transcriptionFailedReason: "Ошибка транскрипции: {{reason}}",
       recordingInterrupted: "Запись прервана",
       recordingPaused: "Запись приостановлена",
+      microphoneBusy: "Запись уже идёт в другом чате",
+      savedToDraft: "Транскрипция сохранена в черновике",
+      returnToChat: "Вернуться в чат",
       empty: {
         noTranscript: "Речь не распознана",
         noAudio: "Звук не записан",

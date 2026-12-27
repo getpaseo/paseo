@@ -142,7 +142,6 @@ export const ptBR: TranslationResources = {
       daemonClientDisconnected: "O cliente do daemon está desconectado",
       noFileFound: "Nenhum arquivo encontrado para {{token}}",
       folderOutsideWorkspace: "{{path}} está fora deste workspace",
-      unexpectedDictationError: "Ocorreu um erro inesperado ao processar o ditado.",
     },
     connectionStatus: {
       online: "Online",
@@ -500,6 +499,9 @@ export const ptBR: TranslationResources = {
       transcriptionFailedReason: "Falha na transcrição: {{reason}}",
       recordingInterrupted: "Gravação interrompida",
       recordingPaused: "Gravação pausada",
+      microphoneBusy: "Já há uma gravação em outro chat",
+      savedToDraft: "Transcrição salva no rascunho",
+      returnToChat: "Voltar ao chat",
       empty: {
         noTranscript: "Nenhuma fala detectada",
         noAudio: "Nenhum áudio captado",
