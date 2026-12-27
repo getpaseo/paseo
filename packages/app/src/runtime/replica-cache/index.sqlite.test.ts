@@ -645,6 +645,30 @@ describe("ReplicaCache readTimelineSync over SQLite", () => {
       expect(getReadSyncCalls()).toBe(4);
     });
 
+    it("clears A's held copy when readTimelineSync reads a pending update for B", async () => {
+      const { cache, getReadSyncCalls, resetReadSyncCalls } = createCountingSqliteCache();
+      cache.setHosts([SERVER_ID]);
+      cache.commitTimeline(SERVER_ID, "agent-a", timeline("agent-a", "alpha"));
+      cache.commitTimeline(SERVER_ID, "agent-b", timeline("agent-b", "beta-old"));
+      await cache.flush();
+      resetReadSyncCalls();
+
+      expect(cache.warmTimeline(SERVER_ID, "agent-a")).toBe("warmed");
+      expect(getReadSyncCalls()).toBe(1);
+
+      // Queue a pending write for B, then read B (pending fast-path).
+      cache.commitTimeline(SERVER_ID, "agent-b", timeline("agent-b", "beta-new"));
+      const readB = readWithSource(cache, SERVER_ID, "agent-b");
+      expect(readB.source).toBe("pending");
+      expect(readB.value?.items[0]).toMatchObject({ text: "beta-new" });
+
+      // A's held copy was cleared by B's read, so reading A now hits SQLite.
+      const readA = readWithSource(cache, SERVER_ID, "agent-a");
+      expect(readA.source).toBe("sqlite");
+      expect(readA.value?.items[0]).toMatchObject({ text: "alpha" });
+      expect(getReadSyncCalls()).toBe(2);
+    });
+
     it("never holds rows still waiting in pending writes", async () => {
       const { cache, getReadSyncCalls, resetReadSyncCalls } = createCountingSqliteCache();
       cache.setHosts([SERVER_ID]);

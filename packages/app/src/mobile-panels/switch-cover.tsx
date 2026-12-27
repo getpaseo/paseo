@@ -103,16 +103,17 @@ function prepareHistory(destination: ActiveWorkspaceSelection) {
   // writes inside the destination commit or drops visibility to zero during handoff.
   const owner = `mobile-switch:${++nextPrepareLeaseId}:${key}`;
   const diagnostics = watchdog?.workspaceSwitch;
-  const stopObservingRead = diagnostics
-    ? sync?.observeSyncTimelineRead?.((info) => {
-        diagnostics.timelineRead(info);
-      })
-    : undefined;
-  try {
-    sync?.replaceVisibleAgentIds(owner, ids);
-  } finally {
-    stopObservingRead?.();
-  }
+  sync?.replaceVisibleAgentIds(
+    owner,
+    ids,
+    diagnostics
+      ? {
+          onSyncTimelineRead: (info) => {
+            diagnostics.timelineRead(info);
+          },
+        }
+      : undefined,
+  );
   return () => {
     if (!sync) return;
     scheduleTask(LowPriority, () => {

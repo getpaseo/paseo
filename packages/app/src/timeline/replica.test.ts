@@ -9,6 +9,7 @@ import {
 } from "@/hooks/use-agent-initialization";
 import { createDeferred } from "@/test-utils/deferred";
 import { ReplicaCache } from "@/runtime/replica-cache";
+import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import {
   createSqliteReplicaRowStore,
   type ReplicaSqliteConnection,
@@ -2684,7 +2685,7 @@ describe("overflow catch-up replacement", () => {
   });
 });
 
-function createSqliteCache() {
+function createSqliteCache(options?: { syncReads?: boolean }) {
   const database = new DatabaseSync(":memory:");
   let beforeRead = async () => {};
   const connection: ReplicaSqliteConnection = {
@@ -2699,6 +2700,13 @@ function createSqliteCache() {
       if (sql.includes("FROM rows") && sql.includes("WHERE")) await beforeRead();
       return rows;
     },
+    ...(options?.syncReads
+      ? {
+          allSync<Row>(sql: string, params: readonly SqliteValue[] = []) {
+            return database.prepare(sql).all(...params) as Row[];
+          },
+        }
+      : {}),
     async transaction(operation) {
       database.exec("BEGIN IMMEDIATE");
       try {
@@ -2710,11 +2718,41 @@ function createSqliteCache() {
       }
     },
   };
-  const storage = createSqliteReplicaRowStore({ open: async () => connection }, 1);
+  let syncReadCount = 0;
+  let asyncReadCount = 0;
+  let applyCount = 0;
+  const baseStorage = createSqliteReplicaRowStore({ open: async () => connection }, 1);
+  const storage: ReplicaRowStore = {
+    ...baseStorage,
+    async read(serverId, kinds, ids) {
+      asyncReadCount += 1;
+      return baseStorage.read(serverId, kinds, ids);
+    },
+    ...(baseStorage.readSync
+      ? {
+          readSync(serverId, kinds, ids) {
+            syncReadCount += 1;
+            return baseStorage.readSync!(serverId, kinds, ids);
+          },
+        }
+      : {}),
+    async apply(changes, applyOptions) {
+      applyCount += 1;
+      return baseStorage.apply(changes, applyOptions);
+    },
+  };
   const cache = new ReplicaCache(storage, { clearLegacyCache: async () => {} });
   return {
     cache,
     database,
+    getSyncReadCount: () => syncReadCount,
+    getAsyncReadCount: () => asyncReadCount,
+    getApplyCount: () => applyCount,
+    resetCounts: () => {
+      syncReadCount = 0;
+      asyncReadCount = 0;
+      applyCount = 0;
+    },
     holdRead: (operation: () => Promise<void>) => {
       beforeRead = operation;
     },
@@ -3871,50 +3909,6 @@ describe("restart after a tail page larger than the cache item target", () => {
 });
 
 describe("touch-down timeline warming", () => {
-  function createSyncSqliteCache() {
-    const database = new DatabaseSync(":memory:");
-    let syncReadCount = 0;
-    let asyncReadCount = 0;
-    const connection: ReplicaSqliteConnection = {
-      async exec(sql) {
-        database.exec(sql);
-      },
-      async run(sql, params = []) {
-        database.prepare(sql).run(...params);
-      },
-      async all<Row>(sql: string, params: readonly SqliteValue[] = []) {
-        if (sql.includes("FROM rows") && sql.includes("WHERE")) asyncReadCount += 1;
-        return database.prepare(sql).all(...params) as Row[];
-      },
-      allSync<Row>(sql: string, params: readonly SqliteValue[] = []) {
-        if (sql.includes("FROM rows") && sql.includes("WHERE")) syncReadCount += 1;
-        return database.prepare(sql).all(...params) as Row[];
-      },
-      async transaction(operation) {
-        database.exec("BEGIN IMMEDIATE");
-        try {
-          await operation(connection);
-          database.exec("COMMIT");
-        } catch (error) {
-          database.exec("ROLLBACK");
-          throw error;
-        }
-      },
-    };
-    const storage = createSqliteReplicaRowStore({ open: async () => connection }, 1);
-    const cache = new ReplicaCache(storage, { clearLegacyCache: async () => {} });
-    return {
-      cache,
-      database,
-      getSyncReadCount: () => syncReadCount,
-      getAsyncReadCount: () => asyncReadCount,
-      resetCounts: () => {
-        syncReadCount = 0;
-        asyncReadCount = 0;
-      },
-    };
-  }
-
   function make200ItemCachedTimeline(agentId: string): CachedTimeline {
     const items = Array.from({ length: 200 }, (_, index) => ({
       ...item(`${agentId}-m-${index + 1}`, `message ${index + 1}`, index + 1),
@@ -3942,8 +3936,9 @@ describe("touch-down timeline warming", () => {
       );
     useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
 
-    const { cache, database, getSyncReadCount, getAsyncReadCount, resetCounts } =
-      createSyncSqliteCache();
+    const { cache, database, getSyncReadCount, getAsyncReadCount, resetCounts } = createSqliteCache(
+      { syncReads: true },
+    );
     cache.setHosts([SERVER_ID]);
     const saved = make200ItemCachedTimeline(AGENT_ID);
     cache.commitTimeline(SERVER_ID, AGENT_ID, saved);
@@ -3957,9 +3952,13 @@ describe("touch-down timeline warming", () => {
       expect(getAsyncReadCount()).toBe(0);
 
       // Tap opens the chat synchronously via the held copy without a second SQLite read.
-      owner.replaceVisibleAgentIds("pane", [AGENT_ID]);
+      const observedReads: Array<{ agentId: string; source: string }> = [];
+      owner.replaceVisibleAgentIds("pane", [AGENT_ID], {
+        onSyncTimelineRead: ({ agentId, source }) => observedReads.push({ agentId, source }),
+      });
       expect(getSyncReadCount()).toBe(1);
       expect(getAsyncReadCount()).toBe(0);
+      expect(observedReads).toEqual([{ agentId: AGENT_ID, source: "held" }]);
 
       const session = useSessionStore.getState().sessions[SERVER_ID];
       const restored = selectAgentTimelineState(session, AGENT_ID);
@@ -3975,21 +3974,28 @@ describe("touch-down timeline warming", () => {
     }
   });
 
-  it("touch-down without a tap has zero side effects on subscriptions, visibility, eviction order, store, or SQLite", async () => {
+  it("touch-down without a tap has zero side effects on subscriptions, visibility, eviction order, store, or SQLite writes", async () => {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
-    const agents = ["agent-hot", "agent-cold"];
+    const hiddenLimitAgents = Array.from(
+      { length: hiddenTimelineRetentionLimit + 2 },
+      (_, index) => `agent-${index + 1}`,
+    );
+    const allAgents = [...hiddenLimitAgents, "agent-cold"];
     useSessionStore
       .getState()
       .setAgents(
         SERVER_ID,
-        new Map(agents.map((id) => [id, normalizeAgentSnapshot(agentPayload(id), SERVER_ID)])),
+        new Map(allAgents.map((id) => [id, normalizeAgentSnapshot(agentPayload(id), SERVER_ID)])),
       );
     useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
 
-    const { cache, database, getSyncReadCount, resetCounts } = createSyncSqliteCache();
+    const { cache, database, getSyncReadCount, getApplyCount, resetCounts } = createSqliteCache({
+      syncReads: true,
+    });
     cache.setHosts([SERVER_ID]);
-    cache.commitTimeline(SERVER_ID, "agent-hot", make200ItemCachedTimeline("agent-hot"));
-    cache.commitTimeline(SERVER_ID, "agent-cold", make200ItemCachedTimeline("agent-cold"));
+    for (const id of allAgents) {
+      cache.commitTimeline(SERVER_ID, id, make200ItemCachedTimeline(id));
+    }
     await cache.flush();
 
     const observed: string[][] = [];
@@ -4018,28 +4024,39 @@ describe("touch-down timeline warming", () => {
     });
     try {
       owner.setConnected(true);
-      owner.replaceVisibleAgentIds("pane", ["agent-hot"]);
+      // Fill the hidden retention budget so agent-1 is the next eviction victim.
+      for (let i = 0; i <= hiddenTimelineRetentionLimit; i += 1) {
+        owner.replaceVisibleAgentIds("pane", [hiddenLimitAgents[i]!]);
+      }
       const observedBefore = observed.length;
       const demandedBefore = demanded.length;
-      const shownBefore = [...useSessionStore.getState().sessions[SERVER_ID]!.shownAgentTimelines];
       resetCounts();
 
       // Warm cold chat without ever tapping it.
       expect(owner.warmTimeline?.("agent-cold")).toBe("warmed");
       expect(getSyncReadCount()).toBe(1);
 
-      // Zero side effects: no subscribe, no demanded change, no store paint, no cursor/visibility change.
+      // Zero side effects: no subscribe, no demanded change, no store paint, no SQLite writes.
+      await cache.flush();
+      expect(getApplyCount()).toBe(0);
       expect(observed).toHaveLength(observedBefore);
       expect(demanded).toHaveLength(demandedBefore);
       const session = useSessionStore.getState().sessions[SERVER_ID];
       expect(selectAgentTimelineState(session, "agent-cold").status).toBe("cold");
       expect(hasRestoredCachedTimeline(session, "agent-cold")).toBe(false);
       expect(replica.readCursor("agent-cold")).toBeUndefined();
-      expect(session?.shownAgentTimelines).toEqual(shownBefore);
+
+      // Eviction order is unchanged: opening one more chat still evicts agent-1 (not agent-2).
+      expect(selectAgentTimelineState(session, "agent-1").status).toBe("painted");
+      owner.replaceVisibleAgentIds("pane", [hiddenLimitAgents[hiddenTimelineRetentionLimit + 1]!]);
+      const afterEviction = useSessionStore.getState().sessions[SERVER_ID];
+      expect(selectAgentTimelineState(afterEviction, "agent-1").status).toBe("cold");
+      expect(selectAgentTimelineState(afterEviction, "agent-2").status).toBe("painted");
 
       // Warming an already-in-memory chat skips SQLite completely.
-      expect(owner.warmTimeline?.("agent-hot")).toBe("skipped");
-      expect(getSyncReadCount()).toBe(1);
+      const readsBeforeHotWarm = getSyncReadCount();
+      expect(owner.warmTimeline?.("agent-2")).toBe("skipped");
+      expect(getSyncReadCount()).toBe(readsBeforeHotWarm);
     } finally {
       owner.dispose();
       await cache.flush();
@@ -4052,7 +4069,9 @@ describe("touch-down timeline warming", () => {
     useSessionStore.getState().setAgents(SERVER_ID, new Map());
     useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
 
-    const { cache, database, getSyncReadCount, resetCounts } = createSyncSqliteCache();
+    const { cache, database, getSyncReadCount, resetCounts } = createSqliteCache({
+      syncReads: true,
+    });
     cache.setHosts([SERVER_ID]);
     cache.commitTimeline(SERVER_ID, "agent-archived", make200ItemCachedTimeline("agent-archived"));
     await cache.flush();
@@ -4080,7 +4099,9 @@ describe("touch-down timeline warming", () => {
     );
     useSessionStore.getState().setHasHydratedAgents(SERVER_ID, true);
 
-    const { cache, database, getSyncReadCount, resetCounts } = createSyncSqliteCache();
+    const { cache, database, getSyncReadCount, resetCounts } = createSqliteCache({
+      syncReads: true,
+    });
     cache.setHosts([SERVER_ID]);
     cache.commitTimeline(SERVER_ID, "agent-a", make200ItemCachedTimeline("agent-a"));
     cache.commitTimeline(SERVER_ID, "agent-b", make200ItemCachedTimeline("agent-b"));
