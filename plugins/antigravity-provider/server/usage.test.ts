@@ -335,14 +335,16 @@ it("stops before running quota commands when the version probe exhausts the fetc
   const fake = await createFakeAgy({ timeoutMs: 150, usage: usagePayload(weeklyPayload(0.5)) });
   const releaseFile = path.join(fake.directory, "release-version");
   await fake.replace({
-    version: { exitCode: 1, stderr: "slow probe", waitForFile: releaseFile },
+    version: { exitCode: 0, stdout: "1.6.4\n", waitForFile: releaseFile },
     usage: usagePayload(weeklyPayload(0.5)),
   });
   await expect(fake.fetch()).rejects.toMatchObject({ message: commandFailure });
-  // Release and await the shared version probe so the child records startup and exits before
-  // reading the invocation log or removing the temp directory.
+  // Release and await the shared version probe so the child records startup, caches its version,
+  // and exits before reading the invocation log or removing the temp directory. Returning a valid
+  // version prevents the second inspectAgyLaunch from spawning a fresh probe if the first exits
+  // while the second is still stating the binary.
   await writeFile(releaseFile, "go");
-  expect((await inspectAgyLaunch(fake.launch)).version).toBeUndefined();
+  expect((await inspectAgyLaunch(fake.launch)).version).toBe("1.6.4");
   const invocations = await fake.readInvocations();
   expect(invocations.map((entry) => entry.argv)).toEqual([["--version"]]);
 });
