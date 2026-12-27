@@ -40,9 +40,9 @@ describe("sortable-math", () => {
   it("computes target index, insertion index, and displacements for variable-height gapped vertical items", () => {
     // A: 0..40 (mid 20), gap 10, B: 50..130 (mid 90), gap 10, C: 140..180 (mid 160)
     const slots: SortableItemSlot[] = [
-      { key: "a", start: 0, size: 40 },
-      { key: "b", start: 50, size: 80 },
-      { key: "c", start: 140, size: 40 },
+      { key: "a", index: 0, start: 0, size: 40 },
+      { key: "b", index: 1, start: 50, size: 80 },
+      { key: "c", index: 2, start: 140, size: 40 },
     ];
 
     expect(computeInsertionIndex(15, slots)).toBe(0);
@@ -91,9 +91,9 @@ describe("sortable-math", () => {
   it("computes horizontal variable-width slots and insertion indicator offsets with gaps", () => {
     // Tab 0: 0..80 (mid 40), gap 8, Tab 1: 88..208 (mid 148), gap 8, Tab 2: 216..276 (mid 246)
     const slots: SortableItemSlot[] = [
-      { key: "t1", start: 0, size: 80 },
-      { key: "t2", start: 88, size: 120 },
-      { key: "t3", start: 216, size: 60 },
+      { key: "t1", index: 0, start: 0, size: 80 },
+      { key: "t2", index: 1, start: 88, size: 120 },
+      { key: "t3", index: 2, start: 216, size: 60 },
     ];
 
     expect(computeTargetIndex(150, slots, 0)).toBe(1);
@@ -114,8 +114,8 @@ describe("sortable-math", () => {
     // Two 61px rows (e.g. 1px top border + 60px inner row): grabbing row 1 at +31px (0.5px below
     // midpoint) and dragging up 61px places its top edge at 0 (past row 0 midpoint 30.5).
     const borderedRows: SortableItemSlot[] = [
-      { key: "r0", start: 0, size: 61 },
-      { key: "r1", start: 61, size: 61 },
+      { key: "r0", index: 0, start: 0, size: 61 },
+      { key: "r1", index: 1, start: 61, size: 61 },
     ];
     expect(computeTargetIndex(31, borderedRows, 1, { start: 0, end: 61 })).toBe(0);
     expect(computeTargetIndex(82, borderedRows, 1, { start: 51, end: 112 })).toBe(1);
@@ -123,8 +123,8 @@ describe("sortable-math", () => {
     // Tall 150px card grabbed near its top header (+20px) dragged down halfway (+75px) over a
     // 150px sibling swaps cleanly even though the pointer (95) has not reached the sibling midpoint (225).
     const tallCards: SortableItemSlot[] = [
-      { key: "c0", start: 0, size: 150 },
-      { key: "c1", start: 150, size: 150 },
+      { key: "c0", index: 0, start: 0, size: 150 },
+      { key: "c1", index: 1, start: 150, size: 150 },
     ];
     expect(computeTargetIndex(95, tallCards, 0, { start: 75, end: 225 })).toBe(1);
     expect(computeTargetIndex(94, tallCards, 0, { start: 74, end: 224 })).toBe(0);

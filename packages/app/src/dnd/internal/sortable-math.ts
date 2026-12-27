@@ -1,19 +1,15 @@
 export interface SortableItemSlot {
   key: string;
-  /** Original index in the list's full `data` array; defaults to the slot's array position. */
-  index?: number;
+  /** Original index in the list's full `data` array. */
+  index: number;
   start: number;
   size: number;
-}
-
-function slotFullIndex(slot: SortableItemSlot, slotPos: number): number {
-  return slot.index ?? slotPos;
 }
 
 function findSlotPosition(slots: readonly SortableItemSlot[], fullIndex: number): number {
   for (let i = 0; i < slots.length; i += 1) {
     const slot = slots[i];
-    if (slot && slotFullIndex(slot, i) === fullIndex) {
+    if (slot && slot.index === fullIndex) {
       return i;
     }
   }
@@ -62,24 +58,22 @@ export function computeInsertionIndex(
   }
   if (pos === 0) {
     const first = slots[0];
-    return first ? slotFullIndex(first, 0) : 0;
+    return first ? first.index : 0;
   }
   if (pos >= slots.length) {
     const last = slots[slots.length - 1];
-    return last ? slotFullIndex(last, slots.length - 1) + 1 : slots.length;
+    return last ? last.index + 1 : slots.length;
   }
   const prev = slots[pos - 1];
   const next = slots[pos];
   if (!prev || !next) {
-    return next ? slotFullIndex(next, pos) : pos;
+    return next ? next.index : pos;
   }
-  const prevFull = slotFullIndex(prev, pos - 1);
-  const nextFull = slotFullIndex(next, pos);
-  if (nextFull > prevFull + 1) {
+  if (next.index > prev.index + 1) {
     const gapMid = (prev.start + prev.size + next.start) / 2;
-    return localPointer <= gapMid ? prevFull + 1 : nextFull;
+    return localPointer <= gapMid ? prev.index + 1 : next.index;
   }
-  return nextFull;
+  return next.index;
 }
 
 /**
@@ -137,7 +131,7 @@ export function computeTargetIndex(
     const slot = slots[i];
     if (!slot) continue;
     if (forwardProbe >= slot.start + slot.size / 2) {
-      target = slotFullIndex(slot, i);
+      target = slot.index;
     } else {
       break;
     }
@@ -146,7 +140,7 @@ export function computeTargetIndex(
     const slot = slots[i];
     if (!slot) continue;
     if (backwardProbe <= slot.start + slot.size / 2) {
-      target = slotFullIndex(slot, i);
+      target = slot.index;
     } else {
       break;
     }
@@ -195,7 +189,7 @@ export function computeSiblingDisplacements(
   if (toPos > fromPos) {
     const nextSlot = slots[fromPos + 1];
     const stride =
-      nextSlot && slotFullIndex(nextSlot, fromPos + 1) === fromIndex + 1
+      nextSlot && nextSlot.index === fromIndex + 1
         ? nextSlot.start - activeSlot.start
         : activeSlot.size;
     shiftRange(result, slots, fromPos + 1, toPos, -stride);
@@ -210,7 +204,7 @@ export function computeSiblingDisplacements(
 
   const prevSlot = slots[fromPos - 1];
   const stride =
-    prevSlot && slotFullIndex(prevSlot, fromPos - 1) === fromIndex - 1
+    prevSlot && prevSlot.index === fromIndex - 1
       ? activeSlot.start + activeSlot.size - (prevSlot.start + prevSlot.size)
       : activeSlot.size;
   shiftRange(result, slots, toPos, fromPos - 1, stride);
@@ -230,17 +224,17 @@ export function computeIndicatorOffset(
 ): number {
   if (slots.length === 0) return 0;
   const first = slots[0];
-  if (first && insertionIndex <= slotFullIndex(first, 0)) {
+  if (first && insertionIndex <= first.index) {
     return first.start;
   }
   const last = slots[slots.length - 1];
-  if (last && insertionIndex > slotFullIndex(last, slots.length - 1)) {
+  if (last && insertionIndex > last.index) {
     return last.start + last.size;
   }
   let pos = slots.length;
   for (let i = 0; i < slots.length; i += 1) {
     const slot = slots[i];
-    if (slot && slotFullIndex(slot, i) >= insertionIndex) {
+    if (slot && slot.index >= insertionIndex) {
       pos = i;
       break;
     }
@@ -251,10 +245,8 @@ export function computeIndicatorOffset(
   const next = slots[pos];
   if (!prev || !next) return 0;
   const prevEnd = prev.start + prev.size;
-  const prevFull = slotFullIndex(prev, pos - 1);
-  const nextFull = slotFullIndex(next, pos);
-  if (nextFull > prevFull + 1) {
-    return insertionIndex <= prevFull + 1 ? prevEnd : next.start;
+  if (next.index > prev.index + 1) {
+    return insertionIndex <= prev.index + 1 ? prevEnd : next.start;
   }
   return (prevEnd + next.start) / 2;
 }

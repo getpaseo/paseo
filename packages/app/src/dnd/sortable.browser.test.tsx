@@ -288,6 +288,27 @@ function parseTranslateY(el: HTMLElement): number {
   return Math.round(matrix.m42);
 }
 
+async function scrollElementUntil(
+  el: HTMLElement,
+  targetTop: number,
+  isReady: () => boolean,
+): Promise<void> {
+  await expect
+    .poll(
+      () => {
+        const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        const nextTop = Math.min(targetTop, maxScrollTop);
+        act(() => {
+          el.scrollTop = nextTop;
+          el.dispatchEvent(new Event("scroll"));
+        });
+        return el.scrollTop >= targetTop && isReady();
+      },
+      { timeout: 4000, interval: 40 },
+    )
+    .toBe(true);
+}
+
 interface NestedProjectBlock {
   id: string;
   rows: RowItem[];
@@ -1258,27 +1279,24 @@ describe("SortableList browser behavior", () => {
     expect(document.querySelector('[data-testid="vrow-v0"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="vrow-v35"]')).toBeNull();
 
-    // Let ResizeObserver report outerList layout so VirtualizedList computes non-zero window limits.
+    // Wait for ResizeObserver to report initial layout, then advance scrollTop only as the
+    // virtualized list grows its measured scroll range instead of relying on fixed delays.
     const outerList = byId("virtualized-outer-list");
-    const scrollOuterTo = async (targetTop: number) => {
-      await act(async () => {
-        outerList.scrollTop = targetTop;
-        outerList.dispatchEvent(new Event("scroll"));
-        await new Promise((resolve) => setTimeout(resolve, 140));
-      });
-    };
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
-    // Scroll down so a mid-list window mounts past initialNumToRender (10) and offscreen cells virtualize out.
-    await scrollOuterTo(300);
-    await scrollOuterTo(480);
+    const sortableEl = byId("virtualized-sortable");
     await expect
-      .poll(() => document.querySelector('[data-testid="vrow-v20"]'), { timeout: 3000 })
-      .not.toBeNull();
+      .poll(() => outerList.clientHeight > 0 && outerList.scrollHeight >= 400, { timeout: 4000 })
+      .toBe(true);
+
+    // Scroll down until a mid-list window mounts past initialNumToRender (10).
+    await scrollElementUntil(
+      outerList,
+      480,
+      () => sortableEl.querySelector('[data-testid="vrow-v20"]') !== null,
+    );
 
     // Start dragging v20 downward (v20 is outside initialNumToRender=10 so VirtualizedList unmounts it when scrolled past).
-    const v20Handle = byId("vhandle-v20");
+    const v20Handle = sortableEl.querySelector<HTMLElement>('[data-testid="vhandle-v20"]');
+    if (!v20Handle) throw new Error("Missing vhandle-v20");
     const startPt = centerOf(v20Handle);
     act(() => {
       firePointer(v20Handle, "pointerdown", startPt.x, startPt.y, 201);
@@ -1287,16 +1305,13 @@ describe("SortableList browser behavior", () => {
     expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
 
     // Scroll far enough down that v20's source row unmounts from the virtualized list while v43 is visible inside the viewport.
-    for (const y of [1000, 1400, 1680]) {
-      await scrollOuterTo(y);
-    }
-    const sortableEl = byId("virtualized-sortable");
-    await expect
-      .poll(() => sortableEl.querySelector('[data-testid="vrow-v20"]'), { timeout: 3000 })
-      .toBeNull();
-    await expect
-      .poll(() => sortableEl.querySelector('[data-testid="vrow-v43"]'), { timeout: 3000 })
-      .not.toBeNull();
+    await scrollElementUntil(
+      outerList,
+      1680,
+      () =>
+        sortableEl.querySelector('[data-testid="vrow-v20"]') === null &&
+        sortableEl.querySelector('[data-testid="vrow-v43"]') !== null,
+    );
 
     // Active drag stayed alive across v20's unmount; releasing over visible v43 commits exactly one reorder moving v20 to index 43.
     expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
