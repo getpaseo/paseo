@@ -1,4 +1,4 @@
-import type { AgentProvider, AgentTimelineItem } from "../agent-sdk-types.js";
+import type { AgentProvider, AgentTimelineItem, HeldProviderSubagent } from "../agent-sdk-types.js";
 import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
@@ -61,6 +61,10 @@ export type ProviderSubagentStoreEvent =
       epoch: string;
     }
   | { type: "remove"; parentAgentId: string; subagentId: string };
+
+// Rows read from a held child's tail to find its newest message. Tool rows can follow the last
+// message; without one in this window the provider reads that child's history in full.
+const HELD_TAIL_ROWS = 200;
 
 function childScope(parentAgentId: string, subagentId: string): TimelineScope {
   return { agentId: parentAgentId, subagentId };
@@ -226,6 +230,34 @@ export class ProviderSubagentStore {
         return [child.descriptor];
       })
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
+  /**
+   * The children the parent holds, retired ones included, with the newest provider message each
+   * one recorded, so a resuming provider continues after it instead of replaying the history.
+   * A child with no recorded message is left out.
+   */
+  async held(parentAgentId: string): Promise<HeldProviderSubagent[]> {
+    const held: HeldProviderSubagent[] = [];
+    for (const child of await this.timeline.listChildren(parentAgentId)) {
+      const lastMessageId = await this.lastMessageId(parentAgentId, child.subagentId);
+      if (lastMessageId) held.push({ id: child.subagentId, lastMessageId });
+    }
+    return held;
+  }
+
+  private async lastMessageId(parentAgentId: string, subagentId: string): Promise<string | null> {
+    const { rows } = await this.timeline.fetch(childScope(parentAgentId, subagentId), {
+      direction: "tail",
+      limit: HELD_TAIL_ROWS,
+    });
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const { item } = rows[index];
+      if ((item.type === "assistant_message" || item.type === "user_message") && item.messageId) {
+        return item.messageId;
+      }
+    }
+    return null;
   }
 
   async get(parentAgentId: string, subagentId: string): Promise<ProviderSubagentDescriptor | null> {

@@ -1314,3 +1314,135 @@ describe("OpenCode v2 child presentation", () => {
     }
   });
 });
+
+describe("OpenCode v2 children after a restart", () => {
+  function workerReply(id: string, created: number, text: string): SessionMessageInfo {
+    return {
+      id,
+      type: "assistant",
+      agent: "worker",
+      model: { providerID: "test", id: "model" },
+      time: { created, completed: created },
+      content: [{ type: "text", text }],
+    };
+  }
+
+  /** One settled child, a store that outlives the session, and a record of message reads. */
+  function restartFixture() {
+    const harness = new V2Harness();
+    const child: SessionInfo = {
+      ...harness.info,
+      id: "child",
+      parentID: "session",
+      outcome: "succeeded",
+      time: { created: 1, updated: 300, idle: 300 },
+    };
+    const messages: SessionMessageInfo[] = [
+      { id: "u1", type: "user", text: "Read the image", time: { created: 1 } },
+      workerReply("a1", 2, "first answer"),
+      { id: "u2", type: "user", text: "And the next one", time: { created: 3 } },
+      workerReply("a2", 4, "second answer"),
+    ];
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? [child] : [],
+      cursor: {},
+    });
+    harness.api.session.get = async () => child;
+    const reads: Array<{ order?: string; limit?: number; returned: number }> = [];
+    harness.api.message.list = async (input) => {
+      const offset = input.cursor ? Number(input.cursor) : 0;
+      const ordered = input.order === "desc" ? messages.toReversed() : messages;
+      const page = ordered.slice(offset, offset + (input.limit ?? 100));
+      reads.push({ order: input.order, limit: input.limit, returned: page.length });
+      const next = offset + page.length < ordered.length ? String(offset + page.length) : undefined;
+      return { data: page, cursor: next ? { next } : {} };
+    };
+    const store = new ProviderSubagentStore(new AgentTimeline());
+    const writes: Promise<unknown>[] = [];
+    const open = (held?: Awaited<ReturnType<ProviderSubagentStore["held"]>>) =>
+      new SessionChildren({
+        client: () => harness.api,
+        id: "session",
+        held,
+        emit: (event) => {
+          if (event.type === "provider_subagent")
+            writes.push(store.apply("parent", "opencode", event.event));
+        },
+        reconcilePermissions: async () => {},
+      });
+    const rows = async () => {
+      await Promise.all(writes);
+      return (await store.fetchTimeline("parent", "child")).rows;
+    };
+    /** Syncs the child once, as the daemon did before it stopped. */
+    const recordBeforeRestart = async () => {
+      const first = open();
+      await first.reconcile("session");
+      first.close();
+      const recorded = await rows();
+      reads.length = 0;
+      return recorded;
+    };
+    return { child, messages, reads, store, open, rows, recordBeforeRestart };
+  }
+
+  test("continues a held child after a restart instead of replaying its history", async () => {
+    const { reads, store, open, rows, recordBeforeRestart } = restartFixture();
+    const recorded = await recordBeforeRestart();
+    expect(recorded.map((row) => row.item.type)).toEqual([
+      "user_message",
+      "assistant_message",
+      "user_message",
+      "assistant_message",
+    ]);
+
+    const restarted = open(await store.held("parent"));
+    try {
+      await restarted.reconcile("session");
+      expect(await rows()).toEqual(recorded);
+      // One short page from the newest message back to the recorded one.
+      expect(reads).toEqual([{ order: "desc", limit: 4, returned: 4 }]);
+    } finally {
+      restarted.close();
+    }
+  });
+
+  test("appends only what a held child added while the daemon was stopped", async () => {
+    const { child, messages, store, open, rows, recordBeforeRestart } = restartFixture();
+    const recorded = await recordBeforeRestart();
+    messages.push(
+      { id: "u3", type: "user", text: "One more", time: { created: 5 } },
+      workerReply("a3", 6, "third answer"),
+    );
+    child.time = { created: 1, updated: 400, idle: 400 };
+
+    const restarted = open(await store.held("parent"));
+    try {
+      await restarted.reconcile("session");
+      const after = await rows();
+      expect(after.slice(0, recorded.length)).toEqual(recorded);
+      expect(after.slice(recorded.length).map((row) => row.item)).toEqual([
+        expect.objectContaining({ type: "user_message", messageId: "u3", text: "One more" }),
+        expect.objectContaining({
+          type: "assistant_message",
+          messageId: "a3",
+          text: "third answer",
+        }),
+      ]);
+    } finally {
+      restarted.close();
+    }
+  });
+
+  test("still reads in full a child Paseo does not hold", async () => {
+    const { reads, open, rows } = restartFixture();
+    const children = open([]);
+    try {
+      await children.reconcile("session");
+      expect(await rows()).toHaveLength(4);
+      expect(reads).toEqual([{ order: "asc", limit: 100, returned: 4 }]);
+    } finally {
+      children.close();
+    }
+  });
+});
