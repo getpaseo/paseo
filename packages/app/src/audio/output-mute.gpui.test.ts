@@ -88,11 +88,25 @@ describe("createGpuiOutputMute", () => {
     outputMute.acquire();
     await call;
     expect(system.calls).toEqual(["muteOutput", "muteOutput"]);
+  });
 
-    const missing = createGpuiOutputMute(() => {
+  it("survives a module that cannot load, and mutes once it can", async () => {
+    const system = createSystem();
+    const failedLoad = createDeferred<void>();
+    let isLinked = false;
+    const outputMute = createGpuiOutputMute(() => {
+      if (isLinked) return system.load();
+      failedLoad.resolve();
       throw new Error("@react-native-gpui/system not linked");
     });
-    expect(missing.isSupported).toBe(true);
-    missing.acquire().release();
+    expect(outputMute.isSupported).toBe(true);
+    outputMute.acquire();
+    await failedLoad.promise;
+
+    isLinked = true;
+    const call = system.nextCall();
+    outputMute.acquire();
+    await call;
+    expect(system.calls).toEqual(["muteOutput"]);
   });
 });

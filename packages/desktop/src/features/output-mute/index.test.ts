@@ -16,9 +16,12 @@ class FakeWebContents extends EventEmitter {
 function createHost() {
   const calls: boolean[] = [];
   const warnings: string[] = [];
+  // Backend completions, in the order they happened.
+  const events: string[] = [];
   const host = {
     calls,
     warnings,
+    events,
     fails: false,
     // Set to hold the next backend call open.
     gate: null as Promise<void> | null,
@@ -31,6 +34,7 @@ function createHost() {
         if (host.fails) {
           throw new Error("audio service unavailable");
         }
+        events.push(desiredMuted ? "muted" : "unmuted");
       },
     },
     log: { info: () => {}, warn: (message) => warnings.push(message) },
@@ -100,15 +104,11 @@ describe("createOutputMuteReconciler", () => {
     ];
     await expect.poll(() => host.calls).toEqual([true]);
 
-    let settled = false;
-    const restored = host.reconciler.restoreAll().then(() => {
-      settled = true;
-      return undefined;
-    });
-    expect(settled).toBe(false);
+    const restored = host.reconciler.restoreAll().then(() => host.events.push("restored"));
     gate.open();
-    await Promise.all([restored, ...synced]);
-    expect(host.calls).toEqual([true, false]);
+    await restored;
+    expect(host.events).toEqual(["muted", "unmuted", "restored"]);
+    await Promise.all(synced);
   });
 
   it("leaves nothing behind when the output cannot be muted", async () => {

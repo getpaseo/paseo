@@ -12,11 +12,15 @@ export function isElectronOutputMuteSupported(platform: string | undefined): boo
 
 export function createElectronOutputMute(deps: {
   getPlatform: () => string | undefined;
-  /** Replaces the leases the main process holds for this window. */
+  /**
+   * Replaces the leases the main process holds for this window. The main process orders, retries
+   * and logs the muting itself.
+   */
   syncLeases: (leaseIds: string[]) => Promise<unknown>;
 }): OutputMute {
-  const acquire = createOutputMuteLeases(async (leaseIds) => {
-    await deps.syncLeases(leaseIds);
+  const acquire = createOutputMuteLeases((leaseIds) => {
+    // Every sync carries the whole set, so the next one makes up for one that was lost.
+    deps.syncLeases(leaseIds).catch(() => {});
   });
 
   return {

@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { logTransition, type OutputMuteBackend, type OutputMuteLog } from "./backend.js";
 
 const COMMAND_TIMEOUT_MS = 2_000;
 const RECHECK_INTERVAL_MS = 1_000;
 // WirePlumber leaves the headset profile a few seconds after the microphone closes.
 const MAX_RESTORE_RECHECKS = 10;
+const UNMUTE_ATTEMPTS = 3;
+const UNMUTE_RETRY_DELAY_MS = 200;
 
 export interface CommandResult {
   ok: boolean;
@@ -37,6 +40,8 @@ interface Sink {
 interface SinkTool {
   readDefault(): Promise<Sink | null>;
   read(id: string): Promise<Sink | null>;
+  /** Looks through every sink that is present, default or not. */
+  find(key: string): Promise<Sink | null>;
   setMuted(id: string, muted: boolean): Promise<CommandResult>;
 }
 
@@ -55,10 +60,12 @@ export function createLinuxOutputMuteBackend({
   log,
   runCommand = runOsCommand,
   scheduleRecheck = scheduleRecheckWithTimer,
+  pauseBeforeRetry = () => sleep(UNMUTE_RETRY_DELAY_MS),
 }: {
   log: OutputMuteLog;
   runCommand?: CommandRunner;
   scheduleRecheck?: RecheckScheduler;
+  pauseBeforeRetry?: () => Promise<void>;
 }): OutputMuteBackend {
   const run = (command: string, ...args: string[]) =>
     runCommand(command, args, {
@@ -135,9 +142,16 @@ export function createLinuxOutputMuteBackend({
   /** Finds a sink muted earlier, which may have come back under another number. */
   async function findOwned(key: string, { tool, id }: Ownership): Promise<Sink | null> {
     const sameId = await tool.read(id);
-    if (sameId?.key === key) return sameId;
-    const current = await tool.readDefault();
-    return current?.key === key ? current : null;
+    return sameId?.key === key ? sameId : tool.find(key);
+  }
+
+  async function unmute(tool: SinkTool, id: string): Promise<CommandResult> {
+    let result = await tool.setMuted(id, false);
+    for (let attempt = 2; !result.ok && attempt <= UNMUTE_ATTEMPTS; attempt += 1) {
+      await pauseBeforeRetry();
+      result = await tool.setMuted(id, false);
+    }
+    return result;
   }
 
   async function unmuteOwned(): Promise<void> {
@@ -151,7 +165,7 @@ export function createLinuxOutputMuteBackend({
         }
         continue;
       }
-      const result = await ownership.tool.setMuted(sink.id, false);
+      const result = await unmute(ownership.tool, sink.id);
       if (!result.ok) {
         log.warn("[output-mute] could not unmute the output", result.stderr);
         report("unmute-failed", sink);
@@ -226,6 +240,14 @@ function createWpctl(run: Run): SinkTool {
   return {
     read,
     readDefault: () => read("@DEFAULT_AUDIO_SINK@"),
+    async find(key) {
+      const status = await run("wpctl", "status");
+      for (const id of parseWpctlSinkIds(status.stdout)) {
+        const sink = await read(id);
+        if (sink?.key === key) return sink;
+      }
+      return null;
+    },
     setMuted: (id, muted) => run("wpctl", "set-mute", id, muted ? "1" : "0"),
   };
 }
@@ -238,6 +260,12 @@ function parseWpctlProperty(stdout: string, property: string): string | null {
   return /=\s*"([^"]+)"/.exec(line ?? "")?.[1] ?? null;
 }
 
+/** The audio sinks in `wpctl status`, whose first "Sinks" list is the audio one. */
+function parseWpctlSinkIds(stdout: string): string[] {
+  const sinks = /Sinks:\n(.*?)\n[^\n]*Sources:/s.exec(stdout)?.[1] ?? "";
+  return [...sinks.matchAll(/^\D*(\d+)\. /gm)].map(([, id]) => id);
+}
+
 function createPactl(run: Run): SinkTool {
   async function read(name: string): Promise<Sink | null> {
     const mute = await run("pactl", "get-sink-mute", name);
@@ -247,6 +275,8 @@ function createPactl(run: Run): SinkTool {
   }
   return {
     read,
+    // A sink's name is both its address and its key here.
+    find: read,
     async readDefault() {
       const defaultSink = await run("pactl", "get-default-sink");
       const name = defaultSink.stdout.trim();

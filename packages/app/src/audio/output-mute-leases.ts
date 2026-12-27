@@ -3,49 +3,32 @@ import type { OutputMuteLease } from "./output-mute.types";
 let nextLeaseNumber = 0;
 
 /**
- * Holds the leases of one JS runtime and hands each settled set to `apply`, one call at a time.
- * A lease taken and released before its turn never reaches `apply`.
+ * Holds the leases of one JS runtime and reports the set whenever it has changed by the end of a
+ * turn, so a lease released at once is never reported. Applying the set is up to the receiver.
  */
 export function createOutputMuteLeases(
-  apply: (leaseIds: string[]) => Promise<void>,
+  onChange: (leaseIds: string[]) => void,
 ): () => OutputMuteLease {
   const held = new Set<string>();
-  // Null once an `apply` fails: whether it took effect is unknown, so the next change resends.
-  let applied: string | null = "";
-  let applying = false;
+  let reported = "";
 
-  async function applyLatest(): Promise<void> {
-    if (applying) return;
-    applying = true;
-    // Let the caller's turn finish so an immediate release cancels out.
-    await Promise.resolve();
-    let failed = false;
-    let leaseIds = [...held];
-    while (leaseIds.join() !== applied) {
-      const attempted = leaseIds;
-      try {
-        await apply(attempted);
-        applied = attempted.join();
-        failed = false;
-      } catch {
-        applied = null;
-        failed = true;
-      }
-      leaseIds = [...held];
-      // Retry only for a changed set; a dead backend must not spin.
-      if (failed && leaseIds.join() === attempted.join()) break;
-    }
-    applying = false;
+  function reportAfterTurn(): void {
+    queueMicrotask(() => {
+      const leaseIds = [...held];
+      if (leaseIds.join() === reported) return;
+      reported = leaseIds.join();
+      onChange(leaseIds);
+    });
   }
 
   return () => {
     nextLeaseNumber += 1;
     const leaseId = `lease-${nextLeaseNumber}`;
     held.add(leaseId);
-    void applyLatest();
+    reportAfterTurn();
     return {
       release() {
-        if (held.delete(leaseId)) void applyLatest();
+        if (held.delete(leaseId)) reportAfterTurn();
       },
     };
   };

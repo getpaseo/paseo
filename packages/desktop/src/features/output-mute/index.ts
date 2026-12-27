@@ -13,7 +13,11 @@ export type { OutputMuteLog } from "./backend.js";
 export interface OutputMuteReconciler {
   /** Replaces everything a window holds. */
   syncWindowLeases(windowId: number, leaseIds: readonly string[]): Promise<void>;
-  /** Drops every lease and settles once the output has been given back. */
+  /**
+   * Drops every lease. Settles once every output that is present has been unmuted or has refused
+   * repeatedly, which is what quitting waits for. It does not wait for a headset profile that is
+   * not active: the macOS helper outlives the app to unmute it, and Linux leaves it muted.
+   */
   restoreAll(): Promise<void>;
 }
 

@@ -69,35 +69,31 @@ describe("createElectronOutputMute", () => {
     expect(host.synced[0]).toHaveLength(1);
   });
 
-  it("sends the latest set once an in-flight sync settles", async () => {
+  it("reports a release while the host is still muting", async () => {
     const host = createLeaseHost();
-    const inFlight = createDeferred<void>();
-    host.respondWith(() => inFlight.promise);
+    host.respondWith(() => createDeferred<void>().promise);
 
     let sync = host.nextSync();
     const lease = host.outputMute.acquire();
     await sync;
+    sync = host.nextSync();
     lease.release();
     host.outputMute.acquire().release();
-    expect(host.synced).toHaveLength(1);
-
-    sync = host.nextSync();
-    inFlight.resolve();
     await sync;
-    expect(host.synced[1]).toEqual([]);
+    expect(host.synced.slice(1)).toEqual([[]]);
   });
 
   it("clears the host after a failed sync, so a mute that landed anyway is undone", async () => {
     const host = createLeaseHost("linux");
-    const failure = createDeferred<void>();
-    host.respondWith(() => failure.promise);
+    host.respondWith(async () => {
+      throw new Error("IPC channel closed");
+    });
 
     let sync = host.nextSync();
     const lease = host.outputMute.acquire();
     await sync;
     sync = host.nextSync();
     lease.release();
-    failure.reject(new Error("IPC channel closed"));
     await sync;
     expect(host.synced[1]).toEqual([]);
   });

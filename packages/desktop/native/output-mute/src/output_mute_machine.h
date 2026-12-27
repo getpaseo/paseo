@@ -70,21 +70,9 @@ class OutputMuteMachine {
   bool isIdle() const { return !desiredMuted_ && owned_.empty(); }
 
  private:
-  struct Ownership {
-    DeviceId device;
-    // Already unmuted here, and kept only until that reading is confirmed.
-    bool unmuted = false;
-  };
   struct Doubt {
     bool muted;
     bool held = false;
-    Scheduler::Token timer;
-  };
-
-  // A write lands on whichever profile is active, which may already be the incoming one. A muted
-  // profile that shows up on this device right after the write is therefore this machine's doing.
-  struct RecentMute {
-    DeviceId device;
     Scheduler::Token timer;
   };
 
@@ -104,12 +92,12 @@ class OutputMuteMachine {
   Scheduler& scheduler_;
   std::function<void(const Transition&)> onTransition_;
   bool desiredMuted_ = false;
-  std::map<std::string, Ownership> owned_;
+  // Profiles this machine muted, and the device each one is reached through.
+  std::map<std::string, DeviceId> owned_;
   // Profiles already dealt with under the current request. Each is muted at most once, so a user
   // who unmutes stays unmuted.
   std::set<std::string> handled_;
   std::map<std::string, Doubt> doubts_;
-  std::optional<RecentMute> recentMute_;
   std::optional<Scheduler::Token> restoreDeadline_;
   std::optional<Scheduler::Token> retry_;
 };

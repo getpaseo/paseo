@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,10 +11,24 @@ const helperSources = path.resolve(__dirname, "../../../native/output-mute");
 // Windows has no backend, and cannot run the stand-in helper's shebang.
 describe.skipIf(process.platform === "win32")("createMacOsOutputMuteBackend", () => {
   let directory: string;
+  const helpers: ChildProcessWithoutNullStreams[] = [];
+  const startHelper = (helperPath: string) => {
+    const helper = spawn(helperPath, [], { stdio: "pipe" });
+    helpers.push(helper);
+    return helper;
+  };
   beforeEach(() => {
     directory = mkdtempSync(path.join(tmpdir(), "paseo-output-mute-"));
   });
-  afterEach(() => {
+  afterEach(async () => {
+    for (const helper of helpers.splice(0)) {
+      const isRunning =
+        helper.pid !== undefined && helper.exitCode === null && helper.signalCode === null;
+      if (!isRunning) continue;
+      const exited = once(helper, "exit");
+      helper.stdin.end();
+      await exited;
+    }
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -41,6 +56,7 @@ lines.on("line", (line) => {
     const logged: string[] = [];
     const backend = createMacOsOutputMuteBackend({
       helperPath,
+      startHelper,
       timeoutMs,
       log: { info: (message) => logged.push(message), warn: (message) => logged.push(message) },
     });
@@ -92,6 +108,7 @@ lines.on("line", (line) => {
   it("fails without crashing when there is no helper", async () => {
     const backend = createMacOsOutputMuteBackend({
       helperPath: path.join(directory, "missing"),
+      startHelper,
       log: { info: () => {}, warn: () => {} },
     });
     await expect(backend.setDesiredMuted(true)).rejects.toThrow("ENOENT");
@@ -126,6 +143,7 @@ lines.on("line", (line) => {
       const warnings: string[] = [];
       const backend = createMacOsOutputMuteBackend({
         helperPath,
+        startHelper,
         log: { info: () => {}, warn: (message) => warnings.push(message) },
       });
       // Settles whether or not this machine has an output that can be muted.

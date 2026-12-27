@@ -48,6 +48,8 @@ class VirtualClock final : public Scheduler {
 
 constexpr DeviceId kHeadset = 73;
 constexpr DeviceId kSpeakers = 70;
+// Stands for the default output setting, which is watched apart from the devices.
+constexpr DeviceId kSystem = 1;
 const std::string kMusic = "73@48000/2";
 const std::string kCall = "73@16000/1";
 
@@ -74,22 +76,24 @@ class FakeMac final : public AudioOutputs {
   void closeMicrophone() { switchTo(false, 2000); }
   bool inCall() const { return call_; }
   bool audible() const { return !(call_ ? callMuted : musicMuted); }
-  bool observing() const { return observing_; }
+  bool observing() const { return !observed_.empty(); }
 
   void userSetsMute(bool muted) {
     write(defaultDevice, muted);
-    changed();
+    changed(defaultDevice);
   }
   void selectOutput(DeviceId device) {
     defaultDevice = device;
-    changed();
+    changed(kSystem);
   }
   void switchNow(bool call) {
     call_ = call;
-    changed();
+    if (staleFormatMilliseconds == 0) reportedCall_ = call;
+    changed(kHeadset);
+    if (staleFormatMilliseconds == 0) return;
     clock_.after(staleFormatMilliseconds, [this, call] {
       reportedCall_ = call;
-      changed();
+      changed(kHeadset);
     });
   }
 
@@ -106,11 +110,14 @@ class FakeMac final : public AudioOutputs {
     if (beforeWrite) std::exchange(beforeWrite, nullptr)();
     if (writesFail) return false;
     write(device, muted);
-    changed();
+    changed(device);
     return true;
   }
-  void observe(const std::set<DeviceId>&) override { observing_ = true; }
-  void stopObserving() override { observing_ = false; }
+  void observe(const std::set<DeviceId>& devices) override {
+    observed_ = devices;
+    observed_.insert(kSystem);
+  }
+  void stopObserving() override { observed_.clear(); }
 
  private:
   void switchTo(bool call, int milliseconds) {
@@ -129,16 +136,16 @@ class FakeMac final : public AudioOutputs {
       musicWrites += 1;
     }
   }
-  void changed() {
-    clock_.after(0, [this] {
-      if (observing_ && onChange) onChange();
+  void changed(DeviceId object) {
+    clock_.after(0, [this, object] {
+      if (observed_.count(object) != 0 && onChange) onChange();
     });
   }
 
   VirtualClock& clock_;
   bool call_ = false;
   bool reportedCall_ = false;
-  bool observing_ = false;
+  std::set<DeviceId> observed_;
   std::optional<Scheduler::Token> pendingSwitch_;
 };
 
@@ -274,6 +281,33 @@ void leavesAnOutputTheUserHadMuted() {
   EXPECT(f.actions == std::vector<std::string>{"respect-existing-mute"});
 }
 
+void leavesACallProfileTheUserHadMuted() {
+  Fixture f;
+  f.mac.callMuted = true;
+  f.machine.setDesiredMuted(true);
+  f.mac.openMicrophone();
+  f.clock.advance(1200);
+  f.machine.setDesiredMuted(false);
+  f.mac.closeMicrophone();
+  f.clock.advance(12'000);
+  EXPECT(f.mac.callMuted && !f.mac.musicMuted && f.machine.isIdle());
+}
+
+void leavesAMuteTheUserSetsRightAfterRelease() {
+  for (const DeviceId device : {kSpeakers, kHeadset}) {
+    Fixture f;
+    f.mac.defaultDevice = device;
+    f.machine.setDesiredMuted(true);
+    f.clock.advance(2000);
+    f.machine.setDesiredMuted(false);
+    EXPECT(f.machine.isIdle());
+    f.clock.advance(250);
+    f.mac.userSetsMute(true);
+    f.clock.advance(12'000);
+    EXPECT(*f.mac.readDefault()->muted);
+  }
+}
+
 void keepsOwnershipWhenDictationRestartsBeforeTheHeadsetSettles() {
   Fixture f;
   f.machine.setDesiredMuted(true);
@@ -371,6 +405,8 @@ int main() {
       TEST(healsASwitchThatLandsDuringAWrite),
       TEST(neverMutesAgainAfterTheUserUnmutes),
       TEST(leavesAnOutputTheUserHadMuted),
+      TEST(leavesACallProfileTheUserHadMuted),
+      TEST(leavesAMuteTheUserSetsRightAfterRelease),
       TEST(keepsOwnershipWhenDictationRestartsBeforeTheHeadsetSettles),
       TEST(stopsWaitingForAProfileThatNeverReturns),
       TEST(followsTheDefaultOutputToAnotherDevice),

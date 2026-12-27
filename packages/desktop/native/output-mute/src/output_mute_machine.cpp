@@ -53,12 +53,7 @@ void OutputMuteMachine::muteDefault() {
   if (*current->muted) {
     if (isOwned) {
       clearDoubt(profile);
-      owned->second.unmuted = false;
       if (handled_.insert(profile).second) report("keep-muted", *current);
-    } else if (recentMute_ && recentMute_->device == current->device) {
-      handled_.insert(profile);
-      owned_[profile] = Ownership{current->device};
-      report("keep-muted", *current);
     } else if (handled_.count(profile) == 0 && hasHeld(profile, true)) {
       handled_.insert(profile);
       report("respect-existing-mute", *current);
@@ -85,11 +80,11 @@ void OutputMuteMachine::mute(const OutputState& current) {
     return;
   }
   handled_.insert(current.profile);
-  owned_[current.profile] = Ownership{current.device};
-  if (recentMute_) scheduler_.cancel(recentMute_->timer);
-  recentMute_ = RecentMute{current.device, scheduler_.after(kConfirmMilliseconds, [this] {
-                             recentMute_.reset();
-                           })};
+  owned_[current.profile] = current.device;
+  if (isMuted && after->profile != current.profile) {
+    // The device switched during the write, which may have landed on either profile.
+    owned_[after->profile] = current.device;
+  }
   report("mute", current);
 }
 
@@ -97,8 +92,8 @@ void OutputMuteMachine::unmuteOwned() {
   bool failed = false;
   for (auto it = owned_.begin(); it != owned_.end();) {
     const std::string profile = it->first;
-    Ownership& ownership = it->second;
-    const auto current = outputs_.read(ownership.device);
+    const DeviceId device = it->second;
+    const auto current = outputs_.read(device);
 
     if (!current || current->profile != profile || !current->muted) {
       // Another profile is active, so this one's mute is out of reach until it returns.
@@ -113,24 +108,23 @@ void OutputMuteMachine::unmuteOwned() {
         continue;
       }
       clearDoubt(profile);
-      const bool unmutedHere = ownership.unmuted;
       it = owned_.erase(it);
-      if (!unmutedHere) report("respect-external-unmute", *current);
+      report("respect-external-unmute", *current);
       continue;
     }
 
     clearDoubt(profile);
-    outputs_.setMuted(ownership.device, false);
-    const auto after = outputs_.read(ownership.device);
+    outputs_.setMuted(device, false);
+    const auto after = outputs_.read(device);
+    if (after && after->profile == profile && !after->muted.value_or(false)) {
+      it = owned_.erase(it);
+      report("unmute", *current);
+      continue;
+    }
+    // Otherwise the device switched during the write, so this profile is still muted.
     if (after && after->profile == profile) {
-      if (after->muted.value_or(false)) {
-        failed = true;
-        report("unmute-failed", *current);
-      } else {
-        ownership.unmuted = true;
-        report("unmute", *current);
-        hasHeld(profile, false);
-      }
+      failed = true;
+      report("unmute-failed", *current);
     }
     ++it;
   }
@@ -147,8 +141,8 @@ void OutputMuteMachine::unmuteOwned() {
 void OutputMuteMachine::abandonOwned() {
   const auto abandoned = std::exchange(owned_, {});
   clearDoubtsExcept("");
-  for (const auto& [profile, ownership] : abandoned) {
-    if (!ownership.unmuted) report("abandon", OutputState{ownership.device, profile, std::nullopt});
+  for (const auto& [profile, device] : abandoned) {
+    report("abandon", OutputState{device, profile, std::nullopt});
   }
   updateObservation();
 }
@@ -192,16 +186,14 @@ void OutputMuteMachine::updateObservation() {
     return;
   }
   std::set<DeviceId> devices;
-  for (const auto& [profile, ownership] : owned_) devices.insert(ownership.device);
+  for (const auto& [profile, device] : owned_) devices.insert(device);
   if (const auto current = outputs_.readDefault()) devices.insert(current->device);
   outputs_.observe(devices);
 }
 
 void OutputMuteMachine::report(const char* action, const OutputState& state) {
   Transition transition{action, desiredMuted_, state.device, state.profile, state.muted, {}};
-  for (const auto& [profile, ownership] : owned_) {
-    if (!ownership.unmuted) transition.ownedProfiles.push_back(profile);
-  }
+  for (const auto& [profile, device] : owned_) transition.ownedProfiles.push_back(profile);
   onTransition_(transition);
 }
 

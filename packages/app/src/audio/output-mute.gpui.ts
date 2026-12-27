@@ -28,17 +28,35 @@ export function createGpuiOutputMute(
   let system: GpuiSystemOutputMuteModule | null = null;
   // The native module counts its claims, so this holds at most one however many leases exist.
   let holdsNativeMute = false;
+  let shouldMute = false;
+  let leaseChanges = 0;
+  let isApplying = false;
 
-  const acquire = createOutputMuteLeases(async (leaseIds) => {
-    const shouldMute = leaseIds.length > 0;
-    if (shouldMute === holdsNativeMute) return;
+  async function setNativeMute(muted: boolean): Promise<void> {
     system ??= loadSystem();
-    if (shouldMute) {
-      await system.muteOutput();
-    } else {
-      await system.restoreOutput();
+    await (muted ? system.muteOutput() : system.restoreOutput());
+    holdsNativeMute = muted;
+  }
+
+  /** Makes one native call at a time. After a failure, waits for the leases to change. */
+  async function applyLatest(): Promise<void> {
+    if (isApplying) return;
+    isApplying = true;
+    while (holdsNativeMute !== shouldMute) {
+      const changesBefore = leaseChanges;
+      const succeeded = await setNativeMute(shouldMute).then(
+        () => true,
+        () => false,
+      );
+      if (!succeeded && leaseChanges === changesBefore) break;
     }
-    holdsNativeMute = shouldMute;
+    isApplying = false;
+  }
+
+  const acquire = createOutputMuteLeases((leaseIds) => {
+    shouldMute = leaseIds.length > 0;
+    leaseChanges += 1;
+    void applyLatest();
   });
 
   return { isSupported: true, acquire };

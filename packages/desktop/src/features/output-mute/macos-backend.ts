@@ -31,16 +31,18 @@ interface Helper {
 export function createMacOsOutputMuteBackend({
   helperPath,
   log,
+  startHelper = (path) => spawn(path, [], { stdio: "pipe" }),
   timeoutMs = RESPONSE_TIMEOUT_MS,
 }: {
   helperPath: string;
   log: OutputMuteLog;
+  startHelper?: (helperPath: string) => ChildProcessWithoutNullStreams;
   timeoutMs?: number;
 }): OutputMuteBackend {
   let helper: Helper | null = null;
 
-  function startHelper(): Helper {
-    const child = spawn(helperPath, [], { stdio: "pipe" });
+  function connectHelper(): Helper {
+    const child = startHelper(helperPath);
     letProcessExitWithout(child);
 
     const pending = new Map<number, PendingRequest>();
@@ -105,7 +107,7 @@ export function createMacOsOutputMuteBackend({
       if (!helper) {
         // Only a running helper can have muted anything.
         if (!desiredMuted) return;
-        helper = startHelper();
+        helper = connectHelper();
       }
       await helper.request(desiredMuted);
     },
