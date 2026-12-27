@@ -66,6 +66,7 @@ describe("dictation with the browser's microphone", () => {
 
   it("awaits async Electron unmute IPC before track.stop() and bounds stalls so teardown never hangs", async () => {
     const events: string[] = [];
+    let muteDispatched = createDeferred<void>();
     const unmuteStarted = createDeferred<void>();
     const finishUnmute = createDeferred<void>();
     let stallUnmute = false;
@@ -75,36 +76,32 @@ describe("dictation with the browser's microphone", () => {
       releaseTimeoutMs: 50,
       invoke: async (_command, args) => {
         events.push(`ipc:${args.muted}`);
-        if (!args.muted) {
-          unmuteStarted.resolve();
-          if (stallUnmute) {
-            await new Promise<void>(() => {});
-          }
-          await finishUnmute.promise;
-          events.push("ipc:unmuted");
+        if (args.muted) {
+          muteDispatched.resolve();
+          return;
         }
+        unmuteStarted.resolve();
+        if (stallUnmute) {
+          await new Promise<void>(() => {});
+        }
+        await finishUnmute.promise;
+        events.push("ipc:unmuted");
       },
     });
 
     const mic = installSyntheticMicrophone();
+    mic.onTrackStop(() => events.push("track:stop"));
     const { store, input } = createDictationStoreHarness(createFakeDictationDaemon(), {
       createAudioSource: createDictationAudioSource,
       outputMute: electronOutputMute,
     });
 
     await store.start(input("A", { muteOutput: true }));
-    await Promise.resolve();
     expect(events).toEqual([]);
 
     const track = mic.openedStreams[0].getAudioTracks()[0];
-    const origStop = track.stop.bind(track);
-    track.stop = () => {
-      events.push("track:stop");
-      origStop();
-    };
-
     mic.deliverPcmFrame();
-    await Promise.resolve();
+    await muteDispatched.promise;
     expect(events).toEqual(["ipc:true"]);
 
     const confirmPromise = store.confirm("A", { autoSend: false });
@@ -121,10 +118,11 @@ describe("dictation with the browser's microphone", () => {
     vi.useFakeTimers();
     try {
       stallUnmute = true;
+      muteDispatched = createDeferred<void>();
       await store.start(input("B", { muteOutput: true }));
       const stalledTrack = mic.openedStreams[1].getAudioTracks()[0];
       mic.deliverPcmFrame();
-      await Promise.resolve();
+      await muteDispatched.promise;
 
       const cancelPromise = store.cancel("B");
       await vi.advanceTimersByTimeAsync(50);

@@ -156,15 +156,18 @@ describe("CaptureLifecycle", () => {
     expect(events).toEqual(["live"]);
 
     const stopHandle = lifecycle.beginStop({ discard: false });
-    expect(stopHandle.hasLiveCleanup).toBe(true);
+    expect(stopHandle.releaseLive).not.toBeNull();
     // Live report during stopping is ignored.
     lifecycle.reportCaptureLive(attempt1);
     expect(events).toEqual(["live"]);
 
-    const cleanupPromise = stopHandle.releaseLive();
+    stopHandle.detachIntake();
+    expect([stopHandle.canDrain(), lifecycle.canDrain()]).toEqual([false, false]);
+
+    const cleanupPromise = stopHandle.releaseLive!();
     expect(events).toEqual(["live", "cleanup:start"]);
     // Idempotent second call reuses the same settlement promise.
-    expect(stopHandle.releaseLive()).toBe(cleanupPromise);
+    expect(stopHandle.releaseLive!()).toBe(cleanupPromise);
     releaseDeferred();
     await cleanupPromise;
     expect(events).toEqual(["live", "cleanup:start", "cleanup:done"]);
@@ -175,7 +178,8 @@ describe("CaptureLifecycle", () => {
     lifecycle.commitStart(attempt2);
     lifecycle.reportCaptureLive(attempt2);
     const attempt3 = lifecycle.beginStart();
-    const priorRelease = attempt3.releasePriorLive();
+    expect(attempt3.releasePriorLive).not.toBeNull();
+    const priorRelease = attempt3.releasePriorLive!();
     expect(events).toEqual(["live", "cleanup:start", "cleanup:done", "live", "cleanup:start"]);
     releaseDeferred();
     await priorRelease;

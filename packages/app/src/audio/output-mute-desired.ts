@@ -24,10 +24,13 @@ async function settleWithTimeout(promise: Promise<void>, timeoutMs: number): Pro
 }
 
 /**
- * Shared desired-state output mute reconciler for desktop clients (Electron & GPUI).
+ * Shared lease-tracking adapter for desktop clients (Electron & GPUI).
  *
- * Tracks active leases locally, coalesces same-turn acquire->release into zero host calls,
- * serializes host transitions without spin-looping on failure, and bounds release settlement.
+ * Tracks active leases per renderer so overlapping acquisitions notify the host
+ * only on `0 -> 1` and `1 -> 0` transitions, swallows host errors so dictation is
+ * never interrupted, and bounds `release()` settlement. Serial scheduling and OS
+ * reconciliation live solely in the host (`packages/desktop` main process on
+ * Electron; the dedicated worker thread in `@react-native-gpui/system` on GPUI).
  */
 export function createDesiredOutputMute(options: {
   isSupported: () => boolean;
@@ -36,38 +39,13 @@ export function createDesiredOutputMute(options: {
 }): OutputMute {
   const releaseTimeoutMs = options.releaseTimeoutMs ?? DEFAULT_RELEASE_SETTLE_TIMEOUT_MS;
   const activeLeases = new Set<symbol>();
-  let appliedMuted = false;
-  let pendingConverge: Promise<void> | null = null;
 
-  async function converge(): Promise<void> {
+  async function notifyHost(desiredMuted: boolean): Promise<void> {
     try {
-      // Wait one microtask so rapid same-turn acquire->release coalesces to zero host calls.
-      await Promise.resolve();
-
-      while (activeLeases.size > 0 !== appliedMuted) {
-        const target = activeLeases.size > 0;
-        try {
-          await options.apply(target);
-          appliedMuted = target;
-        } catch {
-          // Output mute is best-effort; never interrupt dictation or spin-loop on host errors.
-          if (!target) {
-            appliedMuted = false;
-          }
-          if (activeLeases.size > 0 === target) {
-            break;
-          }
-        }
-      }
-    } finally {
-      // Clear synchronously before resolving so a caller waking on this promise starts a fresh loop.
-      pendingConverge = null;
+      await options.apply(desiredMuted);
+    } catch {
+      // Output mute is best-effort; never interrupt dictation when the host fails.
     }
-  }
-
-  function scheduleConverge(): Promise<void> {
-    pendingConverge ??= converge();
-    return pendingConverge;
   }
 
   return {
@@ -79,8 +57,11 @@ export function createDesiredOutputMute(options: {
         return NOOP_OUTPUT_MUTE_LEASE;
       }
       const token = Symbol("output-mute-lease");
+      const wasEmpty = activeLeases.size === 0;
       activeLeases.add(token);
-      void scheduleConverge();
+      if (wasEmpty) {
+        void notifyHost(true);
+      }
 
       let released = false;
       let releasePromise: Promise<void> | null = null;
@@ -89,11 +70,10 @@ export function createDesiredOutputMute(options: {
           if (!released) {
             released = true;
             activeLeases.delete(token);
-            if (activeLeases.size > 0) {
-              releasePromise = Promise.resolve();
-            } else {
-              releasePromise = settleWithTimeout(scheduleConverge(), releaseTimeoutMs);
-            }
+            releasePromise =
+              activeLeases.size > 0
+                ? Promise.resolve()
+                : settleWithTimeout(notifyHost(false), releaseTimeoutMs);
           }
           return releasePromise ?? Promise.resolve();
         },

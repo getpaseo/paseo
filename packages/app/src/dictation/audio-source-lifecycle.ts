@@ -12,13 +12,11 @@ export interface CaptureLifecycleCallbacks {
 export interface CaptureAttempt {
   readonly activeGeneration: number;
   readonly drainGeneration: number;
-  readonly hasPriorLiveCleanup: boolean;
-  releasePriorLive(): Promise<void>;
+  readonly releasePriorLive: (() => Promise<void>) | null;
 }
 
 export interface CaptureInterruptionHandle {
-  readonly hasLiveCleanup: boolean;
-  releaseLive(): Promise<void>;
+  readonly releaseLive: (() => Promise<void>) | null;
 }
 
 export interface CaptureStopHandle {
@@ -26,13 +24,12 @@ export interface CaptureStopHandle {
   readonly cancelledPendingStart: boolean;
   readonly wasActive: boolean;
   readonly shouldCancelDrain: boolean;
-  readonly hasLiveCleanup: boolean;
+  readonly releaseLive: (() => Promise<void>) | null;
   canDrain(): boolean;
-  releaseLive(): Promise<void>;
+  /** Permanently closes PCM drain for this capture (e.g. before unmuting speakers). */
+  detachIntake(): void;
   finish(): void;
 }
-
-const noopAsync = (): Promise<void> => Promise.resolve();
 
 /**
  * Shared dictation capture lifecycle across Web/Electron and Native/GPUI.
@@ -61,7 +58,7 @@ export class CaptureLifecycle {
   isPaused = (): boolean => this.paused;
 
   beginStart(): CaptureAttempt {
-    const priorLive = this.takeLiveCleanup();
+    const releasePriorLive = this.takeLiveCleanup();
     const activeGeneration = this.activeGuard.next();
     const drainGeneration = this.drainGuard.next();
     this.currentActiveGeneration = activeGeneration;
@@ -71,8 +68,7 @@ export class CaptureLifecycle {
     return {
       activeGeneration,
       drainGeneration,
-      hasPriorLiveCleanup: priorLive !== null,
-      releasePriorLive: priorLive ?? noopAsync,
+      releasePriorLive,
     };
   }
 
@@ -140,12 +136,9 @@ export class CaptureLifecycle {
 
   beginInterruption(attempt?: CaptureAttempt): CaptureInterruptionHandle | null {
     if (!this.isActive(attempt)) return null;
-    const live = this.takeLiveCleanup();
+    const releaseLive = this.takeLiveCleanup();
     this.invalidateAll();
-    return {
-      hasLiveCleanup: live !== null,
-      releaseLive: live ?? noopAsync,
-    };
+    return { releaseLive };
   }
 
   beginStop(options?: { discard?: boolean }): CaptureStopHandle {
@@ -154,7 +147,7 @@ export class CaptureLifecycle {
     const cancelledPendingStart = previousPhase === "starting";
     const wasActive = previousPhase === "active";
     const shouldCancelDrain = discard && (previousPhase === "stopping" || this.pendingStops > 0);
-    const live = this.takeLiveCleanup();
+    const releaseLive = this.takeLiveCleanup();
 
     this.activeGuard.cancel();
     this.resetTelemetry();
@@ -170,22 +163,25 @@ export class CaptureLifecycle {
     if (wasActive) this.pendingStops += 1;
 
     let finished = false;
+    const detachIntake = () => {
+      if (drainGeneration > 0 && this.drainGuard.isCurrent(drainGeneration)) {
+        this.drainGuard.cancel();
+        this.currentDrainGeneration = 0;
+      }
+    };
     return {
       discard,
       cancelledPendingStart,
       wasActive,
       shouldCancelDrain,
-      hasLiveCleanup: live !== null,
+      releaseLive,
       canDrain: () => !discard && drainGeneration > 0 && this.drainGuard.isCurrent(drainGeneration),
-      releaseLive: live ?? noopAsync,
+      detachIntake,
       finish: () => {
         if (finished) return;
         finished = true;
         if (wasActive) this.pendingStops = Math.max(0, this.pendingStops - 1);
-        if (drainGeneration > 0 && this.drainGuard.isCurrent(drainGeneration)) {
-          this.drainGuard.cancel();
-          this.currentDrainGeneration = 0;
-        }
+        detachIntake();
         if (this.phase === "stopping" && this.pendingStops === 0) this.phase = "idle";
       },
     };

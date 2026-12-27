@@ -305,6 +305,31 @@ describe("createDictationAudioSource (GPUI)", () => {
       "stopCapture:end",
     ]);
 
+    // A chunk delivered during a held native stopCapture() AFTER unmute resolves must also be
+    // dropped so resumed playback never bleeds into the transcript.
+    const heldFake = fakeAudioCapture({ holdStop: true });
+    const heldSegments: Uint8Array[] = [];
+    const heldUnmute = createDeferred<void>();
+    const heldSource = createGpuiSource(heldFake.module, {
+      onPcmSegment: (pcm16) => heldSegments.push(pcm16),
+      onCaptureLive: () => async () => {
+        await heldUnmute.promise;
+      },
+    });
+    await heldSource.start();
+    heldFake.emitChunk(new Uint8Array([0x11, 0x22]));
+    expect(heldSegments).toHaveLength(1);
+
+    const stopBegins = heldFake.nextStopBegins();
+    const heldStopPromise = heldSource.stop();
+    heldUnmute.resolve();
+    await stopBegins;
+    heldFake.emitChunk(new Uint8Array([0x7f, 0x7f]));
+    heldFake.finishStop();
+    await heldStopPromise;
+    expect(heldSegments).toHaveLength(1);
+    await heldSource.destroy();
+
     // Cancel (discard stop) also awaits unmute strictly before stopCapture.
     events.length = 0;
     unmuteGate = createDeferred<void>();

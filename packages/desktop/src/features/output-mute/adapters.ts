@@ -125,6 +125,7 @@ function parseWpctlNodeName(stdout: string): string | null {
 
 type WpctlOutcome =
   | { kind: "unavailable" }
+  | { kind: "failed"; error: Error }
   | { kind: "handled"; restore: OutputMuteRestore | null };
 
 function createLinuxOutputMutePlatform(
@@ -147,7 +148,15 @@ function createLinuxOutputMutePlatform(
     }
 
     const volume = await runCommand("wpctl", ["get-volume", sinkId], buildCommandOptions());
-    if (!volume.ok || !/^Volume:/i.test(volume.stdout.trim())) {
+    if (!volume.ok) {
+      return {
+        kind: "failed",
+        error: new Error(
+          `wpctl get-volume ${sinkId} failed: ${volume.stderr || "command exited non-zero"}`,
+        ),
+      };
+    }
+    if (!/^Volume:/i.test(volume.stdout.trim())) {
       return { kind: "unavailable" };
     }
     if (/\[MUTED\]/i.test(volume.stdout)) {
@@ -203,7 +212,9 @@ function createLinuxOutputMutePlatform(
 
     const state = await runCommand("pactl", ["get-sink-mute", sinkName], buildCommandOptions());
     if (!state.ok) {
-      return null;
+      throw new Error(
+        `pactl get-sink-mute ${sinkName} failed: ${state.stderr || "command exited non-zero"}`,
+      );
     }
     const match = /^Mute:\s*(yes|no)\b/im.exec(state.stdout);
     if (!match || match[1].toLowerCase() !== "no") {
@@ -240,7 +251,14 @@ function createLinuxOutputMutePlatform(
       if (wpctl.kind === "handled") {
         return wpctl.restore;
       }
-      return tryMuteWithPactl();
+      const pactl = await tryMuteWithPactl();
+      if (pactl !== null) {
+        return pactl;
+      }
+      if (wpctl.kind === "failed") {
+        throw wpctl.error;
+      }
+      return null;
     },
   };
 }

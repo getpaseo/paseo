@@ -5,6 +5,27 @@ import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 import { AttemptCancelledError } from "@/utils/attempt-guard";
 import { createDictationAudioSource } from "./audio-source.web";
 
+function installMediaRecorderFallback(MediaRecorderCtor: typeof MediaRecorder) {
+  const proto = Object.getPrototypeOf(
+    window.AudioContext.prototype,
+  ) as typeof AudioContext.prototype;
+  const origCreateScriptProcessor = proto.createScriptProcessor;
+  const OriginalMediaRecorder = window.MediaRecorder;
+  proto.createScriptProcessor = () => {
+    throw new Error("ScriptProcessor unavailable");
+  };
+  window.MediaRecorder = MediaRecorderCtor;
+  onTestFinished(() => {
+    proto.createScriptProcessor = origCreateScriptProcessor;
+    window.MediaRecorder = OriginalMediaRecorder;
+  });
+  return {
+    restoreScriptProcessor: () => {
+      proto.createScriptProcessor = origCreateScriptProcessor;
+    },
+  };
+}
+
 describe("createDictationAudioSource (web)", () => {
   it("emits raw Uint8Array PCM16 segments and isolates generations, discard-during-stop, and track.ended", async () => {
     const mic = installSyntheticMicrophone();
@@ -99,9 +120,7 @@ describe("createDictationAudioSource (web)", () => {
     const proto = Object.getPrototypeOf(
       window.AudioContext.prototype,
     ) as typeof AudioContext.prototype;
-    const origCreateScriptProcessor = proto.createScriptProcessor;
     const origCreateMediaStreamSource = proto.createMediaStreamSource;
-    const OriginalMediaRecorder = window.MediaRecorder;
     let disconnectedPartialSource = false;
 
     proto.createMediaStreamSource = function (stream) {
@@ -113,30 +132,28 @@ describe("createDictationAudioSource (web)", () => {
       }) as AudioNode["disconnect"];
       return node;
     };
-    proto.createScriptProcessor = () => {
-      throw new Error("ScriptProcessor unavailable");
-    };
+    onTestFinished(() => {
+      proto.createMediaStreamSource = origCreateMediaStreamSource;
+    });
 
     const wavBytes = buildPcm16Wav({ sampleRate: 16000, samples: [1000, -1000, 2000, -2000] });
-    window.MediaRecorder = class FakeMediaRecorder extends EventTarget {
-      mimeType = "audio/wav";
-      state: RecordingState = "inactive";
-      ondataavailable: ((event: BlobEvent) => void) | null = null;
-      start() {
-        this.state = "recording";
-      }
-      stop() {
-        this.state = "inactive";
-        this.ondataavailable?.({ data: new Blob([wavBytes], { type: "audio/wav" }) } as BlobEvent);
-        this.dispatchEvent(new Event("stop"));
-      }
-    } as unknown as typeof MediaRecorder;
-
-    onTestFinished(() => {
-      proto.createScriptProcessor = origCreateScriptProcessor;
-      proto.createMediaStreamSource = origCreateMediaStreamSource;
-      window.MediaRecorder = OriginalMediaRecorder;
-    });
+    const fallback = installMediaRecorderFallback(
+      class FakeMediaRecorder extends EventTarget {
+        mimeType = "audio/wav";
+        state: RecordingState = "inactive";
+        ondataavailable: ((event: BlobEvent) => void) | null = null;
+        start() {
+          this.state = "recording";
+        }
+        stop() {
+          this.state = "inactive";
+          this.ondataavailable?.({
+            data: new Blob([wavBytes], { type: "audio/wav" }),
+          } as BlobEvent);
+          this.dispatchEvent(new Event("stop"));
+        }
+      } as unknown as typeof MediaRecorder,
+    );
 
     const segments: Uint8Array[] = [];
     const source = createDictationAudioSource({ onPcmSegment: (pcm16) => segments.push(pcm16) });
@@ -159,7 +176,7 @@ describe("createDictationAudioSource (web)", () => {
     expect(mic.openedStreams.at(-1)!.getAudioTracks()[0].readyState).toBe("ended");
     expect(mic.openedContexts.at(-1)!.state).toBe("closed");
 
-    proto.createScriptProcessor = origCreateScriptProcessor;
+    fallback.restoreScriptProcessor();
     await source.start();
     await source.stop();
     await source.destroy();
@@ -243,6 +260,9 @@ describe("createDictationAudioSource (web)", () => {
     const segments: Uint8Array[] = [];
     let nextUnmute = createDeferred<void>();
     let liveCount = 0;
+    mic.onTrackStop((trackIndex) => {
+      if (trackIndex > 0) events.push(`track:stop:${trackIndex}`);
+    });
 
     const source = createDictationAudioSource({
       onPcmSegment: (pcm16) => segments.push(pcm16),
@@ -270,11 +290,6 @@ describe("createDictationAudioSource (web)", () => {
     nextUnmute = createDeferred<void>();
     await source.start();
     const confirmTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
-    const origConfirmStop = confirmTrack.stop.bind(confirmTrack);
-    confirmTrack.stop = () => {
-      events.push("track:stop:1");
-      origConfirmStop();
-    };
     mic.deliverPcmFrame({ fill: 0 });
     expect(liveCount).toBe(1);
     expect(events).toEqual(["live:1"]);
@@ -296,11 +311,6 @@ describe("createDictationAudioSource (web)", () => {
     nextUnmute = createDeferred<void>();
     await source.start();
     const cancelTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
-    const origCancelStop = cancelTrack.stop.bind(cancelTrack);
-    cancelTrack.stop = () => {
-      events.push("track:stop:2");
-      origCancelStop();
-    };
     mic.deliverPcmFrame({ fill: 0.25 });
     const cancelPromise = source.stop({ discard: true });
     expect(mic.hasAudioProcessHandler()).toBe(false);
@@ -316,11 +326,6 @@ describe("createDictationAudioSource (web)", () => {
     nextUnmute = createDeferred<void>();
     await source.start();
     const reentrantTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
-    const origReentrantStop = reentrantTrack.stop.bind(reentrantTrack);
-    reentrantTrack.stop = () => {
-      events.push("track:stop:3");
-      origReentrantStop();
-    };
     mic.deliverPcmFrame({ fill: 0.25 });
     const restartPromise = source.start();
     expect(reentrantTrack.readyState).toBe("live");
@@ -334,11 +339,6 @@ describe("createDictationAudioSource (web)", () => {
     events.length = 0;
     nextUnmute = createDeferred<void>();
     const destroyTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
-    const origDestroyStop = destroyTrack.stop.bind(destroyTrack);
-    destroyTrack.stop = () => {
-      events.push("track:stop:4");
-      origDestroyStop();
-    };
     mic.deliverPcmFrame({ fill: 0.25 });
     const destroyPromise = source.destroy();
     expect(destroyTrack.readyState).toBe("live");
@@ -350,45 +350,36 @@ describe("createDictationAudioSource (web)", () => {
 
   it("registers MediaRecorder start listener before recorder.start() and awaits unmute before track.stop()", async () => {
     const mic = installSyntheticMicrophone();
-    const proto = Object.getPrototypeOf(
-      window.AudioContext.prototype,
-    ) as typeof AudioContext.prototype;
-    const origCreateScriptProcessor = proto.createScriptProcessor;
-    const OriginalMediaRecorder = window.MediaRecorder;
-    proto.createScriptProcessor = () => {
-      throw new Error("ScriptProcessor unavailable");
-    };
-
     const events: string[] = [];
+    mic.onTrackStop(() => events.push("track:stop"));
     let dispatchStartMode: "sync" | "async" = "sync";
     const pendingAsyncStarts: Array<() => void> = [];
     const wavBytes = buildPcm16Wav({ sampleRate: 16000, samples: [500, -500] });
 
-    window.MediaRecorder = class OrderedMediaRecorder extends EventTarget {
-      mimeType = "audio/wav";
-      state: RecordingState = "inactive";
-      ondataavailable: ((event: BlobEvent) => void) | null = null;
-      start() {
-        this.state = "recording";
-        events.push("recorder:start");
-        if (dispatchStartMode === "sync") {
-          this.dispatchEvent(new Event("start"));
-        } else {
-          pendingAsyncStarts.push(() => this.dispatchEvent(new Event("start")));
+    installMediaRecorderFallback(
+      class OrderedMediaRecorder extends EventTarget {
+        mimeType = "audio/wav";
+        state: RecordingState = "inactive";
+        ondataavailable: ((event: BlobEvent) => void) | null = null;
+        start() {
+          this.state = "recording";
+          events.push("recorder:start");
+          if (dispatchStartMode === "sync") {
+            this.dispatchEvent(new Event("start"));
+          } else {
+            pendingAsyncStarts.push(() => this.dispatchEvent(new Event("start")));
+          }
         }
-      }
-      stop() {
-        events.push("recorder:stop");
-        this.state = "inactive";
-        this.ondataavailable?.({ data: new Blob([wavBytes], { type: "audio/wav" }) } as BlobEvent);
-        this.dispatchEvent(new Event("stop"));
-      }
-    } as unknown as typeof MediaRecorder;
-
-    onTestFinished(() => {
-      proto.createScriptProcessor = origCreateScriptProcessor;
-      window.MediaRecorder = OriginalMediaRecorder;
-    });
+        stop() {
+          events.push("recorder:stop");
+          this.state = "inactive";
+          this.ondataavailable?.({
+            data: new Blob([wavBytes], { type: "audio/wav" }),
+          } as BlobEvent);
+          this.dispatchEvent(new Event("stop"));
+        }
+      } as unknown as typeof MediaRecorder,
+    );
 
     let unmuteGate = createDeferred<void>();
     const source = createDictationAudioSource({
@@ -408,11 +399,6 @@ describe("createDictationAudioSource (web)", () => {
     dispatchStartMode = "sync";
     await source.start();
     const syncTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
-    const origSyncStop = syncTrack.stop.bind(syncTrack);
-    syncTrack.stop = () => {
-      events.push("track:stop");
-      origSyncStop();
-    };
     expect(events).toEqual(["recorder:start", "live"]);
 
     const stopSync = source.stop();
@@ -437,7 +423,7 @@ describe("createDictationAudioSource (web)", () => {
     expect(events).toEqual(["recorder:start"]);
     await source.stop({ discard: true });
     pendingAsyncStarts.at(-1)?.();
-    expect(events).toEqual(["recorder:start", "recorder:stop"]);
+    expect(events).toEqual(["recorder:start", "recorder:stop", "track:stop"]);
     await source.destroy();
   });
 });

@@ -12,32 +12,21 @@ describe("isElectronOutputMuteSupported", () => {
 });
 
 describe("createElectronOutputMute", () => {
-  it("coalesces rapid acquire->release in the same turn into zero IPC calls", async () => {
-    const calls: Array<{ command: string; args: { muted: boolean } }> = [];
-    const outputMute = createElectronOutputMute({
-      getPlatform: () => "darwin",
-      invoke: async (command, args) => {
-        calls.push({ command, args });
-      },
-    });
-
-    const lease = outputMute.acquire();
-    await lease.release();
-    expect(calls).toEqual([]);
-  });
-
   it("tracks overlapping leases idempotently and awaits unmute settlement on last release", async () => {
     const calls: Array<{ command: string; args: { muted: boolean } }> = [];
+    const muteDispatched = createDeferred<void>();
     const unmuteStarted = createDeferred<void>();
     const finishUnmute = createDeferred<void>();
     const outputMute = createElectronOutputMute({
       getPlatform: () => "darwin",
       invoke: async (command, args) => {
         calls.push({ command, args });
-        if (!args.muted) {
-          unmuteStarted.resolve();
-          await finishUnmute.promise;
+        if (args.muted) {
+          muteDispatched.resolve();
+          return;
         }
+        unmuteStarted.resolve();
+        await finishUnmute.promise;
       },
     });
 
@@ -45,7 +34,7 @@ describe("createElectronOutputMute", () => {
 
     const leaseA = outputMute.acquire();
     const leaseB = outputMute.acquire();
-    await Promise.resolve();
+    await muteDispatched.promise;
     expect(calls).toEqual([{ command: "set_output_mute_desired", args: { muted: true } }]);
 
     // Releasing leaseA twice is idempotent and does not unmute while leaseB is active.
@@ -74,20 +63,23 @@ describe("createElectronOutputMute", () => {
   it("bounds lease.release() settlement when IPC hangs", async () => {
     vi.useFakeTimers();
     try {
+      const muteDispatched = createDeferred<void>();
       const unmuteStarted = createDeferred<void>();
       const outputMute = createElectronOutputMute({
         getPlatform: () => "darwin",
         releaseTimeoutMs: 250,
         invoke: async (_command, args) => {
-          if (!args.muted) {
-            unmuteStarted.resolve();
-            await new Promise<void>(() => {});
+          if (args.muted) {
+            muteDispatched.resolve();
+            return;
           }
+          unmuteStarted.resolve();
+          await new Promise<void>(() => {});
         },
       });
 
       const lease = outputMute.acquire();
-      await Promise.resolve();
+      await muteDispatched.promise;
 
       let settled = false;
       const releasePromise = (async () => {
@@ -123,13 +115,17 @@ describe("createElectronOutputMute", () => {
     expect(calls).toEqual([]);
   });
 
-  it("swallows invoke failures without spin-looping and allows subsequent leases to work", async () => {
+  it("swallows invoke failures and allows subsequent leases to work", async () => {
     let shouldFail = true;
     const calls: boolean[] = [];
+    let nextMuteDispatched = createDeferred<void>();
     const outputMute = createElectronOutputMute({
       getPlatform: () => "linux",
       invoke: async (_command, args) => {
         calls.push(args.muted);
+        if (args.muted) {
+          nextMuteDispatched.resolve();
+        }
         if (shouldFail) {
           throw new Error("IPC channel closed");
         }
@@ -137,16 +133,15 @@ describe("createElectronOutputMute", () => {
     });
 
     const first = outputMute.acquire();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(calls).toEqual([true]);
+    await nextMuteDispatched.promise;
     await expect(first.release()).resolves.toBeUndefined();
-    expect(calls).toEqual([true]);
+    expect(calls).toEqual([true, false]);
 
     shouldFail = false;
+    nextMuteDispatched = createDeferred<void>();
     const second = outputMute.acquire();
-    await Promise.resolve();
-    await second.release();
-    expect(calls).toEqual([true, true, false]);
+    await nextMuteDispatched.promise;
+    await expect(second.release()).resolves.toBeUndefined();
+    expect(calls).toEqual([true, false, true, false]);
   });
 });

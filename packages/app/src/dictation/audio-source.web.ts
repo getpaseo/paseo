@@ -192,7 +192,7 @@ function createMediaRecorderSession(
 async function disposeCapture(
   capture: ActiveWebCapture,
   options: {
-    releaseLive: () => Promise<void>;
+    releaseLive: (() => Promise<void>) | null;
     drain?: {
       canDrain: () => boolean;
       emitPcmSegments: (pcm: Int16Array) => void;
@@ -221,7 +221,7 @@ async function disposeCapture(
 
   // Step 2: Release output mute and await bounded settlement while mic tracks are still live
   // (keeping Bluetooth HFP / PipeWire headset-head-unit active during unmute).
-  await options.releaseLive();
+  await options.releaseLive?.();
 
   // Step 3: Close microphone tracks, finish any recorder decode, and close AudioContext.
   stopStreamTracks(capture.stream);
@@ -285,14 +285,14 @@ export function createDictationAudioSource(
 
     try {
       if (!snapshot) {
-        await stopHandle.releaseLive();
+        await stopHandle.releaseLive?.();
         return;
       }
       if (!discard) {
         snapshot.drainStopHandle = stopHandle;
       }
       await disposeCapture(snapshot, {
-        releaseLive: () => stopHandle.releaseLive(),
+        releaseLive: stopHandle.releaseLive,
         drain: discard
           ? undefined
           : { canDrain: () => stopHandle.canDrain(), emitPcmSegments, onError: config.onError },
@@ -324,9 +324,9 @@ export function createDictationAudioSource(
     const prior = activeCapture;
     activeCapture = null;
     if (prior) {
-      await disposeCapture(prior, { releaseLive: () => attempt.releasePriorLive() });
+      await disposeCapture(prior, { releaseLive: attempt.releasePriorLive });
       lifecycle.assertStartCurrent(attempt);
-    } else if (attempt.hasPriorLiveCleanup) {
+    } else if (attempt.releasePriorLive) {
       await attempt.releasePriorLive();
       lifecycle.assertStartCurrent(attempt);
     }

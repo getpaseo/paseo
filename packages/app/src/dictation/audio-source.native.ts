@@ -26,26 +26,20 @@ export function createDictationAudioSource(
   let destroyed = false;
   let pendingEngineOp: Promise<void> = Promise.resolve();
   let pendingLiveRelease: Promise<void> | null = null;
-  let intakeSuppressCount = 0;
 
   function trackEngineOp(operation: Promise<void>): void {
     const settled = operation.catch(() => undefined);
     pendingEngineOp = pendingEngineOp.then(() => settled);
   }
 
-  function startLiveRelease(
-    releaseLive: () => Promise<void>,
-    hasLiveCleanup: boolean,
-  ): Promise<void> | null {
-    if (!hasLiveCleanup) {
+  function startLiveRelease(releaseLive: (() => Promise<void>) | null): Promise<void> | null {
+    if (!releaseLive) {
       return pendingLiveRelease;
     }
-    intakeSuppressCount += 1;
     // Invoke releaseLive() synchronously before any await so unmute begins immediately.
     const releasePromise = releaseLive();
     let op!: Promise<void>;
     op = releasePromise.finally(() => {
-      intakeSuppressCount = Math.max(0, intakeSuppressCount - 1);
       if (pendingLiveRelease === op) {
         pendingLiveRelease = null;
       }
@@ -58,7 +52,7 @@ export function createDictationAudioSource(
     engine ??= createEngine(
       {
         onCaptureData: (pcm) => {
-          if (pcm.byteLength === 0 || intakeSuppressCount > 0) return;
+          if (pcm.byteLength === 0) return;
           if (lifecycle.isActive()) {
             lifecycle.reportCaptureLive();
           }
@@ -70,10 +64,7 @@ export function createDictationAudioSource(
         onInterruption: () => {
           const interruption = lifecycle.beginInterruption();
           if (!interruption) return;
-          const releaseOp = startLiveRelease(
-            () => interruption.releaseLive(),
-            interruption.hasLiveCleanup,
-          );
+          const releaseOp = startLiveRelease(interruption.releaseLive);
           if (releaseOp) trackEngineOp(releaseOp);
           config.onInterruption?.();
         },
@@ -92,18 +83,15 @@ export function createDictationAudioSource(
       const attempt = lifecycle.beginStart();
       if (wasActive && engine) {
         const activeEngine = engine;
-        const releaseOp = startLiveRelease(
-          () => attempt.releasePriorLive(),
-          attempt.hasPriorLiveCleanup,
-        );
+        const releaseOp = startLiveRelease(attempt.releasePriorLive);
         trackEngineOp(
           (async () => {
             if (releaseOp) await releaseOp;
             await activeEngine.stopCapture({ discard: true });
           })(),
         );
-      } else if (attempt.hasPriorLiveCleanup) {
-        const releaseOp = startLiveRelease(() => attempt.releasePriorLive(), true);
+      } else if (attempt.releasePriorLive) {
+        const releaseOp = startLiveRelease(attempt.releasePriorLive);
         if (releaseOp) trackEngineOp(releaseOp);
       }
 
@@ -138,8 +126,13 @@ export function createDictationAudioSource(
       const stopHandle = lifecycle.beginStop(options);
       const shouldStopEngine = (stopHandle.wasActive || stopHandle.shouldCancelDrain) && engine;
       const activeEngine = engine;
-      // Step 1 & 2: Suppress live PCM intake and release output mute before closing capture.
-      const releaseOp = startLiveRelease(() => stopHandle.releaseLive(), stopHandle.hasLiveCleanup);
+      // Step 1: Close PCM intake permanently for this capture before unmuting so resumed
+      // playback cannot bleed into the recording during unmute or native stopCapture().
+      if (stopHandle.releaseLive || pendingLiveRelease) {
+        stopHandle.detachIntake();
+      }
+      // Step 2: Release output mute and await bounded settlement before closing capture.
+      const releaseOp = startLiveRelease(stopHandle.releaseLive);
       const stopOp = (async () => {
         if (releaseOp) await releaseOp;
         // Step 3: Close native microphone capture after unmute settlement.
@@ -163,7 +156,7 @@ export function createDictationAudioSource(
       const stopHandle = lifecycle.beginStop({ discard: true });
       const activeEngine = engine;
       engine = null;
-      const releaseOp = startLiveRelease(() => stopHandle.releaseLive(), stopHandle.hasLiveCleanup);
+      const releaseOp = startLiveRelease(stopHandle.releaseLive);
       const destroyOp = (async () => {
         if (releaseOp) await releaseOp;
         if (activeEngine) {

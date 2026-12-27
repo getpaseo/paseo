@@ -3,12 +3,14 @@ import { createDeferred } from "@/test-utils/deferred";
 import { createGpuiOutputMute, type GpuiSystemOutputMuteModule } from "./output-mute.gpui";
 
 describe("createGpuiOutputMute", () => {
-  it("reports isSupported without eagerly loading the native module and coalesces rapid acquire->release", async () => {
+  it("reports isSupported without eagerly loading the native module and pairs mute/restore across overlapping leases", async () => {
     const calls: string[] = [];
     let loadCount = 0;
+    let muteDispatched = createDeferred<void>();
     const systemModule: GpuiSystemOutputMuteModule = {
       async muteOutput() {
         calls.push("muteOutput");
+        muteDispatched.resolve();
       },
       async restoreOutput() {
         calls.push("restoreOutput");
@@ -23,18 +25,17 @@ describe("createGpuiOutputMute", () => {
     expect(outputMute.isSupported).toBe(true);
     expect(loadCount).toBe(0);
 
-    // Rapid acquire + release in the same turn coalesces to zero native calls.
-    const rapid = outputMute.acquire();
-    await rapid.release();
-    expect(loadCount).toBe(0);
-    expect(calls).toEqual([]);
-
     const lease1 = outputMute.acquire();
-    await Promise.resolve();
+    const overlapping = outputMute.acquire();
+    await muteDispatched.promise;
     await lease1.release();
+    expect(calls).toEqual(["muteOutput"]);
+    await overlapping.release();
+    expect(calls).toEqual(["muteOutput", "restoreOutput"]);
 
+    muteDispatched = createDeferred<void>();
     const lease2 = outputMute.acquire();
-    await Promise.resolve();
+    await muteDispatched.promise;
     await lease2.release();
 
     expect(loadCount).toBe(1);
@@ -44,25 +45,25 @@ describe("createGpuiOutputMute", () => {
   it("awaits native restoreOutput settlement and bounds stalls on lease.release()", async () => {
     vi.useFakeTimers();
     try {
+      const muteDispatched = createDeferred<void>();
       const restoreStarted = createDeferred<void>();
       const finishRestore = createDeferred<void>();
-      let blockRestore = true;
 
       const outputMute = createGpuiOutputMute(
         () => ({
-          async muteOutput() {},
+          async muteOutput() {
+            muteDispatched.resolve();
+          },
           async restoreOutput() {
             restoreStarted.resolve();
-            if (blockRestore) {
-              await finishRestore.promise;
-            }
+            await finishRestore.promise;
           },
         }),
         { releaseTimeoutMs: 250 },
       );
 
       const lease = outputMute.acquire();
-      await Promise.resolve();
+      await muteDispatched.promise;
 
       let settled = false;
       const releasePromise = (async () => {
@@ -76,7 +77,6 @@ describe("createGpuiOutputMute", () => {
       await releasePromise;
       expect(settled).toBe(true);
 
-      blockRestore = false;
       finishRestore.resolve();
     } finally {
       vi.useRealTimers();
@@ -86,9 +86,11 @@ describe("createGpuiOutputMute", () => {
   it("swallows native rejections and loader errors without stranding future leases", async () => {
     let fail = true;
     const calls: string[] = [];
+    let muteDispatched = createDeferred<void>();
     const failingCalls = createGpuiOutputMute(() => ({
       async muteOutput() {
         calls.push("muteOutput");
+        muteDispatched.resolve();
         if (fail) throw new Error("CoreAudio unavailable");
       },
       async restoreOutput() {
@@ -98,15 +100,16 @@ describe("createGpuiOutputMute", () => {
     }));
 
     const first = failingCalls.acquire();
-    await Promise.resolve();
+    await muteDispatched.promise;
     await expect(first.release()).resolves.toBeUndefined();
-    expect(calls).toEqual(["muteOutput"]);
+    expect(calls).toEqual(["muteOutput", "restoreOutput"]);
 
     fail = false;
+    muteDispatched = createDeferred<void>();
     const second = failingCalls.acquire();
-    await Promise.resolve();
+    await muteDispatched.promise;
     await expect(second.release()).resolves.toBeUndefined();
-    expect(calls).toEqual(["muteOutput", "muteOutput", "restoreOutput"]);
+    expect(calls).toEqual(["muteOutput", "restoreOutput", "muteOutput", "restoreOutput"]);
 
     const failingLoader = createGpuiOutputMute(() => {
       throw new Error("@react-native-gpui/system not linked");
@@ -114,7 +117,6 @@ describe("createGpuiOutputMute", () => {
 
     expect(failingLoader.isSupported).toBe(true);
     const lease = failingLoader.acquire();
-    await Promise.resolve();
     await expect(lease.release()).resolves.toBeUndefined();
   });
 });
