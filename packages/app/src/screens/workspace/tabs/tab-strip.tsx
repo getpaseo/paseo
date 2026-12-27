@@ -601,7 +601,7 @@ function TabChip({
             {reserveCloseButtonSpace ? null : (
               <TrailingActionScrim
                 backdrop={chipBackdrop}
-                testID={`workspace-tab-close-scrim-${testIdentity}`}
+                testID={`tab-trailing-scrim-${testIdentity}`}
               />
             )}
             <Pressable

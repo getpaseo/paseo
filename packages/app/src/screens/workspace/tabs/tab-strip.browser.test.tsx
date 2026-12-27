@@ -135,7 +135,7 @@ function isCloseShown(id: string): boolean {
 }
 
 const closeScrim = (id: string) =>
-  document.querySelector(`[data-testid="workspace-tab-close-scrim-${id}"]`);
+  document.querySelector(`[data-testid="tab-trailing-scrim-${id}"]`);
 
 function labelRect(id: string): { element: HTMLElement; rect: DOMRect } {
   const chipElement = chip(id).element() as HTMLElement;
