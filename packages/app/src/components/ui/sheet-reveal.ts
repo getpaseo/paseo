@@ -7,7 +7,7 @@ export interface SheetReveal {
   reveal: (target: View) => Promise<boolean>;
 }
 
-/** What stays above a revealed target, so it does not touch the edge. */
+/** What stays above a revealed target, so it does not touch the edge. Less where it would not fit. */
 const MARGIN = 12;
 
 function measureVertical(view: View): Promise<{ top: number; height: number }> {
@@ -40,7 +40,8 @@ export function useSheetReveal(
           viewportEnd: Math.round(viewport.top + viewport.height),
         });
         if (delta === null) return true;
-        const y = Math.max(0, item.top - content.top - MARGIN);
+        const margin = Math.min(MARGIN, Math.max(0, viewport.height - item.height));
+        const y = Math.max(0, item.top - content.top - margin);
         scrollRef.current?.scrollTo({ y, animated: true });
         return false;
       },

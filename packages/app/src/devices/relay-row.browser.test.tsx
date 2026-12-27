@@ -394,7 +394,7 @@ describe("RelayRow", () => {
       serverId: "relay-row-server-unread",
       statusFails: true,
     });
-    await expect.poll(() => document.querySelector('[aria-label="Relay server"]')).not.toBeNull();
+    await expect.element(page.getByTestId("devices-relay-error")).toBeVisible();
     expect(isDisabled(serverButton())).toBe(true);
     await act(async () => serverButton().click());
     expect(opened.count).toBe(0);

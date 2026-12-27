@@ -88,6 +88,15 @@ function RelayServerHarness({
   );
 }
 
+/** Leaves the sheet's body a few pixels high, between its header and its buttons. */
+const SHORTER_THAN_WARNING = 220;
+
+/** Settles once a scroll that starts after this call has come to rest. */
+const nextScrollEnd = () =>
+  new Promise((resolve) => {
+    document.addEventListener("scrollend", resolve, { capture: true, once: true });
+  });
+
 /** Opens the sheet on a host that applies endpoint changes, unless `answer` stands in for it. */
 async function openRelayServer(input: {
   serverId: string;
@@ -338,6 +347,27 @@ describe("RelayServerSheet", () => {
     await expect.element(warning).not.toBeInViewport();
     await act(async () => userEvent.keyboard("{Enter}"));
     await expect.element(warning).toBeInViewport({ ratio: 1 });
+    expect(changes).toEqual([]);
+
+    await tap("relay-server-confirm");
+    await expect.poll(isOpen).toBe(false);
+    expect(changes).toMatchObject([{ confirmed: true }]);
+  });
+
+  it("saves on the second try when the warning is taller than the space for it", async () => {
+    const { changes } = await openRelayServer({
+      serverId: "relay-server-short-window",
+      windowHeight: SHORTER_THAN_WARNING,
+      relay: SPLIT,
+      connections: TABLET,
+    });
+    await type("relay-server-endpoint", "ws://10.0.0.6:8080");
+    const warning = page.getByTestId("relay-server-warning");
+    const revealed = nextScrollEnd();
+    await tap("relay-server-confirm");
+    await revealed;
+    await expect.element(warning).toBeInViewport();
+    await expect.element(warning).not.toBeInViewport({ ratio: 1 });
     expect(changes).toEqual([]);
 
     await tap("relay-server-confirm");
