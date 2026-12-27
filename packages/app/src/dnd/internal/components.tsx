@@ -195,7 +195,7 @@ function useRegistrySlot<Spec>(id: string, spec: Spec, ops: RegistryOps<Spec> | 
   return slot;
 }
 
-export function Draggable<P extends DragPayload>({
+export function DraggableHost<P extends DragPayload>({
   id,
   payload,
   disabled = false,
@@ -205,10 +205,11 @@ export function Draggable<P extends DragPayload>({
   onDragStart,
   onDragEnd,
   simultaneousGestureRef,
+  preserveActiveOnUnmount = false,
   style,
   testID,
   children,
-}: DraggableProps<P>): ReactElement {
+}: DraggableProps<P> & { preserveActiveOnUnmount?: boolean }): ReactElement {
   const { session, overlayX, overlayY } = useDragRuntime();
   const keyboard = useContext(DragHandleKeyboardContext);
   const getDragging = useCallback(() => session.isDraggingSource(id), [id, session]);
@@ -232,6 +233,7 @@ export function Draggable<P extends DragPayload>({
       keyboard={handleOnly ? null : keyboard}
       isDragging={isDragging}
       simultaneousGestureRef={simultaneousGestureRef}
+      preserveActiveOnUnmount={preserveActiveOnUnmount}
       style={style}
       testID={testID}
       session={session}
@@ -241,6 +243,10 @@ export function Draggable<P extends DragPayload>({
       {typeof children === "function" ? children({ isDragging }) : children}
     </PointerDriverHost>
   );
+}
+
+export function Draggable<P extends DragPayload>(props: DraggableProps<P>): ReactElement {
+  return <DraggableHost {...props} />;
 }
 
 export const DragHandle = (props: DragHandleProps): ReactElement => {

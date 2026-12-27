@@ -748,4 +748,29 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
     expect(ctrl.handleKeyDown("a", press("Enter"))).toBe(true);
     expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
   });
+
+  it("cancels an active drag and prunes cached layouts when the dragged key is removed from data", () => {
+    const { session, ctrl, offsets, reorders } = setupController("vertical");
+    const payload: DragPayload = { kind: "sortable-item", groupId: "L1", itemId: "a", index: 0 };
+    session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([session.getStatus(), offsets.b.value]).toEqual(["active", -40]);
+
+    // Removing the dragged item cancels the active session and clears displacements.
+    ctrl.syncProps({
+      axis: "vertical",
+      feedback: "displace",
+      keys: ["b", "c"],
+      disabled: false,
+    });
+    expect(session.getStatus()).toBe("idle");
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    expect(reorders).toEqual([]);
+  });
 });

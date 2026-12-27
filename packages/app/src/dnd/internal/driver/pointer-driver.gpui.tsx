@@ -184,17 +184,35 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 
 export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const ctrl = useContext(GpuiHandleContext);
+  const isContainer = props.variant === "container";
+  const disabled = Boolean(props.disabled);
 
   const onPointerDown = useCallback(
     (event: PointerEvent) => {
-      if (!ctrl) return;
+      if (!ctrl || disabled) return;
       event.stopPropagation();
       ctrl.onPointerDown(toSample(event), true);
     },
-    [ctrl],
+    [ctrl, disabled],
   );
 
-  const gpuiKeyProps = useGpuiKeyboardProps(props.keyboard, { includeFocusable: true });
+  const gpuiKeyProps = useGpuiKeyboardProps(disabled ? null : props.keyboard, {
+    includeFocusable: !isContainer,
+  });
+
+  if (isContainer) {
+    return (
+      <View
+        collapsable={false}
+        onPointerDown={disabled ? undefined : onPointerDown}
+        {...gpuiKeyProps}
+        style={props.style}
+        testID={props.testID}
+      >
+        {props.children}
+      </View>
+    );
+  }
 
   return (
     <View
@@ -202,7 +220,7 @@ export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       collapsable={false}
-      onPointerDown={onPointerDown}
+      onPointerDown={disabled ? undefined : onPointerDown}
       {...gpuiKeyProps}
       style={props.style}
       testID={props.testID}

@@ -478,8 +478,20 @@ export function createSortableController(initial: SortableControllerConfig) {
       if (next.onCommitReorder) onCommitReorder = next.onCommitReorder;
       onExternalDrop = next.onExternalDrop;
       keyboard.syncList({ keys, axis, disabled });
-      if (keysChanged && externalHover) {
-        externalHover.slotsDirty = true;
+      if (keysChanged) {
+        const keySet = new Set(next.keys);
+        for (const existingKey of rowLayouts.keys()) {
+          if (!keySet.has(existingKey)) {
+            rowLayouts.delete(existingKey);
+          }
+        }
+        if (activeDrag && !keySet.has(activeDrag.key)) {
+          cancelActiveDrag();
+          return;
+        }
+        if (externalHover) {
+          externalHover.slotsDirty = true;
+        }
       }
       if (disabled && (activeDrag || externalHover)) {
         cancelActiveDrag();

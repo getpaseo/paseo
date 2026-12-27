@@ -1,6 +1,7 @@
 import React, {
   act,
   createRef,
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -11,19 +12,21 @@ import React, {
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
-import type { GestureType } from "react-native-gesture-handler";
+import { Gesture, GestureHandlerRootView, type GestureType } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import {
   unstable_UserBlockingPriority as UserBlockingPriority,
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import {
   BottomSheetScope,
   useAttachSheetContentDrag,
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
-import { withContentDrag } from "@/components/ui/content-drag";
+import { useContentDrag, withContentDrag } from "@/components/ui/content-drag";
+import { nextFrames } from "@/test/resize";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
@@ -52,6 +55,7 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
+  vi.restoreAllMocks();
 });
 
 function FakeSheetScroll({
@@ -196,6 +200,7 @@ function WorkspaceGroupProbe({
       <View>
         <PointerDriverHost
           source={source}
+          isDragging={false}
           session={session}
           overlayX={overlayX}
           overlayY={overlayY}
@@ -231,6 +236,104 @@ function SwitchGroupHarness({
     />
   );
 }
+
+const RetainedProbeRow = memo(function RetainedProbeRow({
+  id,
+  session,
+  drawn,
+}: {
+  id: string;
+  session: DragSession;
+  drawn: string[];
+}) {
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  drawn.push(id);
+  const source = useMemo(
+    () => ({
+      id,
+      payload: ITEM_1,
+      disabled: false,
+      handleOnly: true,
+      axis: "vertical" as const,
+    }),
+    [id],
+  );
+  return (
+    <PointerDriverHost
+      source={source}
+      isDragging={false}
+      session={session}
+      overlayX={overlayX}
+      overlayY={overlayY}
+      testID={`retained-${id}`}
+    >
+      <PointerDragHandle variant="container" testID={`retained-handle-${id}`}>
+        <View testID={`retained-inner-${id}`} />
+      </PointerDragHandle>
+    </PointerDriverHost>
+  );
+});
+
+function RetainedListHarness({ session, drawn }: { session: DragSession; drawn: string[] }) {
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  return (
+    <PointerDragGroup axis="vertical" retainedGestureHost overlayX={overlayX} overlayY={overlayY}>
+      <View>
+        <RetainedProbeRow id="first" session={session} drawn={drawn} />
+        <RetainedProbeRow id="second" session={session} drawn={drawn} />
+      </View>
+    </PointerDragGroup>
+  );
+}
+
+const NestedContentDragList = memo(function NestedContentDragList({
+  id,
+  session,
+  listRenders,
+  setActiveRef,
+}: {
+  id: string;
+  session: DragSession;
+  listRenders: string[];
+  setActiveRef?: { current: ((active: boolean) => void) | null };
+}) {
+  listRenders.push(id);
+  const overlayX = useSharedValue(0);
+  const overlayY = useSharedValue(0);
+  const { setActive } = useContentDrag();
+  if (setActiveRef) setActiveRef.current = setActive;
+  const source = useMemo(
+    () => ({
+      id: `${id}:row`,
+      payload: ITEM_1,
+      disabled: false,
+      handleOnly: true,
+      axis: "vertical" as const,
+    }),
+    [id],
+  );
+  return (
+    <PointerDragGroup axis="vertical" overlayX={overlayX} overlayY={overlayY}>
+      <View>
+        <PointerDriverHost
+          source={source}
+          isDragging={false}
+          session={session}
+          overlayX={overlayX}
+          overlayY={overlayY}
+        >
+          <PointerDragHandle variant="container">
+            <View />
+          </PointerDragHandle>
+        </PointerDriverHost>
+      </View>
+    </PointerDragGroup>
+  );
+});
+
+const OuterContentDragScroll = withContentDrag(FakeSheetScroll);
 
 describe("PointerDragGroup native driver mount", () => {
   it("attaches one sheet pan gesture across multiple rows, avoids an extra layout box, and rebinds with live handlerTag on recreation", () => {
@@ -330,5 +433,98 @@ describe("PointerDragGroup native driver mount", () => {
     } finally {
       (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
     }
+  });
+
+  it("reattaches native handlers across retained host hide/show/hide without re-rendering rows (H6)", async () => {
+    const session = createDragSession();
+    const drawn: string[] = [];
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const list = (
+      <GestureHandlerRootView>
+        <RetainedListHarness session={session} drawn={drawn} />
+      </GestureHandlerRootView>
+    );
+    const renderActive = async (active: boolean) => {
+      await act(() =>
+        root?.render(<RetainedPanelActivity active={active}>{list}</RetainedPanelActivity>),
+      );
+      await act(() => nextFrames());
+    };
+
+    await renderActive(true);
+    expect(drawn).toEqual(["first", "second"]);
+    // Container handle omits button semantics so nested buttons stay accessible.
+    const handleEl = document.querySelector('[data-testid="retained-handle-first"]');
+    expect(handleEl?.getAttribute("role")).toBeNull();
+    expect(handleEl?.getAttribute("aria-label")).toBeNull();
+
+    drawn.length = 0;
+    const disabledGesture = vi.spyOn(Gesture, "Manual");
+    const lastHandlerTag = () => disabledGesture.mock.results.at(-1)?.value.handlerTag;
+
+    await renderActive(false);
+    expect(disabledGesture).toHaveBeenCalledTimes(1);
+    expect(lastHandlerTag()).toBeGreaterThan(0);
+
+    await renderActive(true);
+    expect(disabledGesture).toHaveBeenCalledTimes(1);
+
+    await renderActive(false);
+    expect(disabledGesture).toHaveBeenCalledTimes(2);
+    expect(lastHandlerTag()).toBeGreaterThan(0);
+
+    expect(drawn).toEqual([]);
+  });
+
+  it("pauses outer scroll via withContentDrag without re-rendering sibling nested lists (#629)", () => {
+    const session = createDragSession();
+    const listRenders: string[] = [];
+    const setActiveRef = createRef<((active: boolean) => void) | null>();
+
+    const children = (
+      <View>
+        <NestedContentDragList
+          id="project-a"
+          session={session}
+          listRenders={listRenders}
+          setActiveRef={setActiveRef}
+        />
+        <NestedContentDragList id="project-b" session={session} listRenders={listRenders} />
+        <NestedContentDragList id="project-c" session={session} listRenders={listRenders} />
+      </View>
+    );
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root?.render(
+        <GestureHandlerRootView>
+          <OuterContentDragScroll>{children}</OuterContentDragScroll>
+        </GestureHandlerRootView>,
+      );
+    });
+
+    const scrollEl = document.querySelector('[data-testid="sheet-scroll"]');
+    expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("true");
+    expect(listRenders).toEqual(["project-a", "project-b", "project-c"]);
+
+    listRenders.length = 0;
+    act(() => {
+      setActiveRef.current?.(true);
+    });
+    expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("false");
+    expect(listRenders).toEqual([]);
+
+    act(() => {
+      setActiveRef.current?.(false);
+    });
+    expect(scrollEl?.getAttribute("data-scroll-enabled")).toBe("true");
+    expect(listRenders).toEqual([]);
   });
 });

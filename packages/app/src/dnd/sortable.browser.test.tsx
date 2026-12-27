@@ -52,6 +52,7 @@ const styles = RNStyleSheet.create({
     backgroundColor: "#e4e4e7",
   },
   scroller: { width: 280, height: 120 },
+  nestedScroller: { width: 280, height: 160 },
   spacer: { height: 60 },
   customIndicator: { width: 3, height: 36, backgroundColor: "#2563eb" },
   crossPaneRow: { flexDirection: "row", gap: 40 },
@@ -253,6 +254,153 @@ function parseTranslateY(el: HTMLElement): number {
   if (!transform || transform === "none") return 0;
   const matrix = new DOMMatrixReadOnly(transform);
   return Math.round(matrix.m42);
+}
+
+interface NestedProjectBlock {
+  id: string;
+  rows: RowItem[];
+}
+
+const nestedProjectKey = (p: NestedProjectBlock) => p.id;
+const NESTED_HEADER_STYLE = [styles.rowContent, { height: 32 }];
+const NESTED_ROW_STYLE = [styles.rowContent, { height: 36 }];
+
+function NestedProjectBlockView({
+  project,
+  editingRowId,
+  onReorderRows,
+}: {
+  project: NestedProjectBlock;
+  editingRowId?: string;
+  onReorderRows: (projectId: string, nextRows: RowItem[]) => void;
+}) {
+  const handleRowReorder = useCallback(
+    (nextRows: RowItem[]) => onReorderRows(project.id, nextRows),
+    [onReorderRows, project.id],
+  );
+  const renderRow = useCallback(
+    ({ item: row }: SortableListRenderItemInfo<RowItem>) => (
+      <DragHandle
+        variant="container"
+        disabled={row.id === editingRowId}
+        testID={`ws-handle-${row.id}`}
+      >
+        <View testID={`ws-row-${row.id}`} style={NESTED_ROW_STYLE}>
+          <Text>{row.label}</Text>
+        </View>
+      </DragHandle>
+    ),
+    [editingRowId],
+  );
+  return (
+    <View testID={`project-${project.id}`}>
+      <DragHandle variant="container" testID={`project-handle-${project.id}`}>
+        <View
+          accessibilityRole="button"
+          testID={`project-header-${project.id}`}
+          style={NESTED_HEADER_STYLE}
+        >
+          <Text>{project.id}</Text>
+        </View>
+      </DragHandle>
+      <SortableList
+        data={project.rows}
+        keyExtractor={keyOf}
+        onReorder={handleRowReorder}
+        handleOnly
+        testID={`project-rows-${project.id}`}
+        renderItem={renderRow}
+      />
+    </View>
+  );
+}
+
+const INITIAL_NESTED_PROJECTS: NestedProjectBlock[] = [
+  {
+    id: "p1",
+    rows: [
+      { id: "w1", label: "W1", size: 36 },
+      { id: "w2", label: "W2", size: 36 },
+      { id: "w3", label: "W3", size: 36 },
+    ],
+  },
+  {
+    id: "p2",
+    rows: [
+      { id: "w4", label: "W4", size: 36 },
+      { id: "w5", label: "W5", size: 36 },
+    ],
+  },
+];
+
+function NestedSidebarScene({
+  editingRowId,
+  projectReorders,
+  workspaceReorders,
+}: {
+  editingRowId?: string;
+  projectReorders: string[][];
+  workspaceReorders: Array<{ projectId: string; order: string[] }>;
+}) {
+  const scrollRef = useRef<ScrollView>(null);
+  const { scrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+    edgePx: 28,
+    maxSpeedPx: 12,
+  });
+  const [projects, setProjects] = useState<NestedProjectBlock[]>(INITIAL_NESTED_PROJECTS);
+
+  const handleProjectReorder = useCallback(
+    (next: NestedProjectBlock[]) => {
+      projectReorders.push(next.map(nestedProjectKey));
+      setProjects(next);
+    },
+    [projectReorders],
+  );
+
+  const handleReorderRows = useCallback(
+    (projectId: string, nextRows: RowItem[]) => {
+      workspaceReorders.push({ projectId, order: nextRows.map(keyOf) });
+      setProjects((prev) =>
+        prev.map((project) =>
+          project.id === projectId ? { ...project, rows: nextRows } : project,
+        ),
+      );
+    },
+    [workspaceReorders],
+  );
+
+  const renderProject = useCallback(
+    ({ item }: SortableListRenderItemInfo<NestedProjectBlock>) => (
+      <NestedProjectBlockView
+        project={item}
+        editingRowId={editingRowId}
+        onReorderRows={handleReorderRows}
+      />
+    ),
+    [editingRowId, handleReorderRows],
+  );
+
+  return (
+    <ScrollView
+      ref={scrollRef}
+      style={styles.nestedScroller}
+      {...scrollProps}
+      testID="nested-sidebar-scroll"
+    >
+      <ScrollScope>
+        <SortableList
+          data={projects}
+          keyExtractor={nestedProjectKey}
+          renderItem={renderProject}
+          onReorder={handleProjectReorder}
+          handleOnly
+          testID="nested-projects"
+        />
+      </ScrollScope>
+    </ScrollView>
+  );
 }
 
 describe("SortableList browser behavior", () => {
@@ -921,5 +1069,77 @@ describe("SortableList browser behavior", () => {
     } finally {
       window.removeEventListener("keydown", onWindowCaptureKeyDown, true);
     }
+  });
+
+  it("supports nested SortableLists with container handles, disabled handles, Escape cancel, and outer ScrollScope auto-scroll", async () => {
+    const projectReorders: string[][] = [];
+    const workspaceReorders: Array<{ projectId: string; order: string[] }> = [];
+
+    mount(
+      <NestedSidebarScene
+        editingRowId="w1"
+        projectReorders={projectReorders}
+        workspaceReorders={workspaceReorders}
+      />,
+    );
+
+    // Container handle must not add button role, tabIndex, grab cursor, or touch-action: none.
+    const projectHandle1 = byId("project-handle-p1");
+    expect(projectHandle1.getAttribute("role")).toBeNull();
+    expect(projectHandle1.getAttribute("tabindex")).toBeNull();
+    expect(getComputedStyle(projectHandle1).cursor).not.toBe("grab");
+    expect(getComputedStyle(projectHandle1).touchAction).not.toBe("none");
+
+    // Disabled handle (inline rename) must not activate drag.
+    const w1Pt = centerOf(byId("ws-handle-w1"));
+    act(() => {
+      firePointer(byId("ws-handle-w1"), "pointerdown", w1Pt.x, w1Pt.y, 101);
+      firePointer(window, "pointermove", w1Pt.x, w1Pt.y + 40, 101);
+      firePointer(window, "pointerup", w1Pt.x, w1Pt.y + 40, 101);
+    });
+    expect(workspaceReorders).toEqual([]);
+    expect(projectReorders).toEqual([]);
+
+    // Dragging an inner workspace row reorders ONLY the inner project rows, never outer projects.
+    const w2Pt = centerOf(byId("ws-handle-w2"));
+    const w3Pt = centerOf(byId("ws-handle-w3"));
+    act(() => {
+      firePointer(byId("ws-handle-w2"), "pointerdown", w2Pt.x, w2Pt.y, 102);
+      firePointer(window, "pointermove", w2Pt.x, w2Pt.y + 8, 102);
+      firePointer(window, "pointermove", w3Pt.x, w3Pt.y + 4, 102);
+      firePointer(window, "pointerup", w3Pt.x, w3Pt.y + 4, 102);
+    });
+    expect(workspaceReorders).toEqual([{ projectId: "p1", order: ["w1", "w3", "w2"] }]);
+    expect(projectReorders).toEqual([]);
+
+    // Escape mid-drag in nested sidebar cancels cleanly and leaves order unchanged.
+    const p1Pt = centerOf(byId("project-header-p1"));
+    const p2Pt = centerOf(byId("project-header-p2"));
+    act(() => {
+      firePointer(byId("project-header-p1"), "pointerdown", p1Pt.x, p1Pt.y, 103);
+      firePointer(window, "pointermove", p1Pt.x, p1Pt.y + 10, 103);
+      firePointer(window, "pointermove", p2Pt.x, p2Pt.y, 103);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      firePointer(window, "pointerup", p2Pt.x, p2Pt.y, 103);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).toBeNull();
+    expect(projectReorders).toEqual([]);
+
+    // Dragging near the bottom edge of the enclosing ScrollScope auto-scrolls from the current offset.
+    const scrollerEl = byId("nested-sidebar-scroll");
+    const scrollerRect = scrollerEl.getBoundingClientRect();
+    act(() => {
+      firePointer(byId("ws-handle-w3"), "pointerdown", w2Pt.x, w2Pt.y, 104);
+      firePointer(window, "pointermove", w2Pt.x, w2Pt.y + 8, 104);
+      firePointer(window, "pointermove", scrollerRect.left + 40, scrollerRect.bottom - 4, 104);
+    });
+    await expect.poll(() => scrollerEl.scrollTop).toBeGreaterThan(0);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      firePointer(window, "pointerup", scrollerRect.left + 40, scrollerRect.bottom - 4, 104);
+    });
   });
 });

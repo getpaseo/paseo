@@ -370,20 +370,22 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const handleCtx = useContext(WebHandleContext);
   const ctrl = handleCtx?.ctrl ?? null;
+  const isContainer = props.variant === "container";
+  const disabled = Boolean(props.disabled);
   const isPressed = Boolean(handleCtx?.isDragging || props.keyboard?.isActive);
   const ref = useRef<View>(null);
 
-  useWebKeyboardBinding(ref, props.keyboard, {
-    ignoreTarget: isInteractiveHandleDescendant,
-    liftButtonOnEnter: true,
-    blurMode: "blur",
+  useWebKeyboardBinding(ref, disabled ? null : props.keyboard, {
+    ignoreTarget: isContainer ? isHostKeyboardIgnoredDescendant : isInteractiveHandleDescendant,
+    liftButtonOnEnter: !isContainer,
+    blurMode: isContainer ? "focusout" : "blur",
   });
 
   useEffect(() => {
     const el = ref.current;
-    if (!isEl(el)) return undefined;
+    if (!isEl(el) || disabled) return undefined;
     const onDown = (e: PointerEvent) => {
-      if (!ctrl) return;
+      if (!ctrl || isDragIgnoredDescendant(el, e.target)) return;
       e.stopPropagation();
       ctrl.onPointerDown(toSample(e), true);
     };
@@ -391,10 +393,21 @@ export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
     return () => {
       el.removeEventListener("pointerdown", onDown);
     };
-  }, [ctrl]);
+  }, [ctrl, disabled]);
 
-  const tabIndex = props.keyboard?.focusable ? 0 : undefined;
-  const handleStyle = useMemo(() => [WEB_HANDLE_STYLE, props.style], [props.style]);
+  const handleStyle = useMemo(
+    () => (isContainer ? props.style : [WEB_HANDLE_STYLE, props.style]),
+    [isContainer, props.style],
+  );
+  if (isContainer) {
+    return (
+      <View ref={ref} collapsable={false} style={handleStyle} testID={props.testID}>
+        {props.children}
+      </View>
+    );
+  }
+
+  const tabIndex = !disabled && props.keyboard?.focusable ? 0 : undefined;
   return (
     <View
       ref={ref}
