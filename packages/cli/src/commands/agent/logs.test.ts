@@ -977,6 +977,19 @@ describe("one-shot logs history", () => {
     expect(history.requests).toHaveLength(2);
   });
 
+  it.each([
+    { filter: "notification", item: { type: "notification", level: "error", message: "boom" } },
+    { filter: "errors", item: { type: "error", message: "boom" } },
+  ] as const)(
+    "stops at the first --filter $filter match, which older pages cannot change",
+    async ({ filter, item }) => {
+      const history = createTimelineHistory([...userRows(600), item]);
+
+      expect(await printOneShot(history, { tail: "1", filter })).toBe("[Error] boom");
+      expect(history.requests).toHaveLength(1);
+    },
+  );
+
   it("prints an entry that filtering joins across pages in full", async () => {
     // Without the tool calls between them, the thoughts read as one entry.
     const items = Array.from({ length: 300 }, (_, index): AgentTimelineItem[] => [

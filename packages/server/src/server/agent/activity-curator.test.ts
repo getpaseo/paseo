@@ -96,7 +96,15 @@ describe("createSettledActivityCounter", () => {
       ]),
     ).toBe(1);
     expect(countSettled([{ type: "assistant_message", text: "Hel", messageId: "msg_1" }])).toBe(2);
-    expect(countSettled([{ type: "user_message", text: "hi" }])).toBe(3);
+    // Nothing older can join a prompt, so everything read so far is settled.
+    expect(countSettled([{ type: "user_message", text: "hi" }])).toBe(4);
+  });
+
+  it("settles entries at once when no older row can join them", () => {
+    const countSettled = createSettledActivityCounter();
+
+    expect(countSettled([{ type: "notification", level: "error", message: "boom" }])).toBe(1);
+    expect(countSettled([{ type: "error", message: "failed" }])).toBe(2);
   });
 });
 

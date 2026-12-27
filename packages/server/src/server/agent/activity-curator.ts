@@ -105,8 +105,8 @@ export function projectAgentActivityItems(
 
 /**
  * For a reader walking history newest page first: give it each older page, and it returns how many
- * projected entries no older row can change. Only the oldest entry read so far, and the notices
- * before it, can still join older rows, so only those are projected again.
+ * projected entries no older row can change. Only text joins older rows: while the oldest entry
+ * read so far is text, it and the notices before it stay open and are projected again.
  */
 export function createSettledActivityCounter(): (olderItems: AgentTimelineItem[]) => number {
   let open: AgentTimelineItem[] = [];
@@ -114,12 +114,10 @@ export function createSettledActivityCounter(): (olderItems: AgentTimelineItem[]
   return (olderItems) => {
     const projected = projectAgentActivityItems(olderItems.concat(open));
     const oldest = projected.findIndex((item) => !isAssistantStreamInterruption(item));
-    if (oldest < 0) {
-      open = projected;
-    } else {
-      open = projected.slice(0, oldest + 1);
-      settled += projected.length - open.length;
-    }
+    const type = projected[oldest]?.type;
+    const canJoin = type === "assistant_message" || type === "reasoning";
+    open = canJoin ? projected.slice(0, oldest + 1) : [];
+    settled += projected.length - open.length;
     return settled;
   };
 }
