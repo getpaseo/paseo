@@ -92,7 +92,6 @@ import {
 } from "@/composer/agent-controls";
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
-import { isFdroidBuild } from "@/constants/build-profile";
 import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
@@ -1524,7 +1523,7 @@ function ComposerContentImpl({
     [pluginClientSlashCommands, runClientSlashCommand, runPluginClientSlashCommand],
   );
 
-  const { pickImages, takePhoto } = useImageAttachmentPicker();
+  const { canTakePhoto, pickImages, takePhoto } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
   const agentIdRef = useRef(agentId);
   const sendAgentMessageRef = useRef<
@@ -2226,9 +2225,7 @@ function ComposerContentImpl({
         },
       },
     ];
-    // F-Droid builds keep the CAMERA permission and expo-image-picker, so the system
-    // camera should work there, but nobody has tested this flow on an F-Droid build yet.
-    if (isNative && !isFdroidBuild) {
+    if (canTakePhoto) {
       items.push({
         id: "take-photo",
         label: t("composer.attachments.takePhoto"),

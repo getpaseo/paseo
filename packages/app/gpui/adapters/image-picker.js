@@ -9,6 +9,18 @@ export const PermissionStatus = {
 const permission = { status: "granted", granted: true, canAskAgain: true, expires: "never" };
 export const requestMediaLibraryPermissionsAsync = async () => permission;
 export const useMediaLibraryPermissions = () => [permission, requestMediaLibraryPermissionsAsync];
+// There is no camera to open. Report it as denied, as the F-Droid expo-camera stand-in does.
+const cameraPermission = {
+  status: "denied",
+  granted: false,
+  canAskAgain: false,
+  expires: "never",
+};
+export const requestCameraPermissionsAsync = async () => cameraPermission;
+export const useCameraPermissions = () => [cameraPermission, requestCameraPermissionsAsync];
+export const launchCameraAsync = async () => {
+  throw new Error("The camera is not available in the GPUI build.");
+};
 export const getPendingResultAsync = async () => null;
 export async function launchImageLibraryAsync(options = {}) {
   const paths = await dialog.open({

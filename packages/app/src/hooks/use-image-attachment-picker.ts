@@ -1,5 +1,5 @@
 import { useCallback, useRef } from "react";
-import { Alert } from "react-native";
+import { Alert, Platform } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { useTranslation } from "react-i18next";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
@@ -8,13 +8,21 @@ import {
   pickImagesWithDesktopDialog,
   type PickedImageAttachmentInput,
 } from "@/hooks/image-attachment-picker";
+import { isFdroidBuild } from "@/constants/build-profile";
 import { isWeb } from "@/constants/platform";
-import { captureImageWithCamera, type CameraCaptureResult } from "@/hooks/camera-image-capture";
+import {
+  captureImageWithCamera,
+  supportsCameraCapture,
+  type CameraCaptureResult,
+} from "@/hooks/camera-image-capture";
 
 interface UseImageAttachmentPickerResult {
+  canTakePhoto: boolean;
   pickImages: () => Promise<PickedImageAttachmentInput[] | null>;
   takePhoto: () => Promise<PickedImageAttachmentInput[] | null>;
 }
+
+const canTakePhoto = supportsCameraCapture({ os: Platform.OS, isFdroidBuild });
 
 function toCameraCaptureResult(
   result: ImagePicker.ImagePickerResult | ImagePicker.ImagePickerErrorResult | null,
@@ -149,5 +157,5 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
     }
   }, [ensureCameraPermission, t]);
 
-  return { pickImages, takePhoto };
+  return { canTakePhoto, pickImages, takePhoto };
 }

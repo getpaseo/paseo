@@ -198,6 +198,79 @@ describe("native image attachment picker", () => {
     expect(calls).toEqual([]);
   });
 
+  it("downscales oversized JPEG and PNG images when asked, keeping their format", async () => {
+    const { render, calls } = fakeRenderer();
+
+    const result = await normalizePickedImageAssetsWith(
+      [
+        {
+          uri: "file:///camera/photo.jpg",
+          mimeType: "image/jpeg",
+          fileName: "photo.jpg",
+          width: 6144,
+          height: 8160,
+        },
+        {
+          uri: "file:///photos/screenshot.png",
+          mimeType: "image/png",
+          fileName: "screenshot.png",
+          width: 2796,
+          height: 1290,
+        },
+      ],
+      render,
+      { downscaleOversized: true },
+    );
+
+    expect(result).toEqual([
+      {
+        source: { kind: "file_uri", uri: "file:///cache/ImageManipulator/rendered.jpg" },
+        mimeType: "image/jpeg",
+        fileName: "photo.jpg",
+      },
+      {
+        source: { kind: "file_uri", uri: "file:///cache/ImageManipulator/rendered.png" },
+        mimeType: "image/png",
+        fileName: "screenshot.png",
+      },
+    ]);
+    expect(calls).toEqual([
+      {
+        uri: "file:///camera/photo.jpg",
+        options: { format: "jpeg", compress: 0.85, resize: { height: MAX_PICKED_IMAGE_EDGE } },
+      },
+      {
+        uri: "file:///photos/screenshot.png",
+        options: { format: "png", compress: 0.85, resize: { width: MAX_PICKED_IMAGE_EDGE } },
+      },
+    ]);
+  });
+
+  it("does not re-encode a JPEG that already fits, or whose size is unknown, when downscaling", async () => {
+    const { render, calls } = fakeRenderer();
+
+    const result = await normalizePickedImageAssetsWith(
+      [
+        {
+          uri: "file:///camera/fits.jpg",
+          mimeType: "image/jpeg",
+          fileName: "fits.jpg",
+          width: MAX_PICKED_IMAGE_EDGE,
+          height: 1500,
+        },
+        { uri: "file:///camera/unknown.jpg", mimeType: "image/jpeg", fileName: "unknown.jpg" },
+      ],
+      render,
+      { downscaleOversized: true },
+    );
+
+    expect(result.map((image) => image.source)).toEqual([
+      { kind: "file_uri", uri: "file:///camera/fits.jpg" },
+      { kind: "file_uri", uri: "file:///camera/unknown.jpg" },
+    ]);
+    expect(calls).toEqual([]);
+  });
+
   it("converts other unsupported formats to full-resolution PNG so transparency survives", async () => {
     const { render, calls } = fakeRenderer();
 
@@ -280,7 +353,7 @@ describe("native image attachment picker", () => {
         { uri: "file:///cache/photo.png", mimeType: "image/png", fileName: "photo.png" },
       ],
       render,
-      readHeader,
+      { readHeader },
     );
 
     expect(result).toEqual([

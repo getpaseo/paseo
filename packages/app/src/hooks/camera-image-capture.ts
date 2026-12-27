@@ -1,7 +1,8 @@
+import type { PickedImageAttachmentInput } from "./image-attachment-picker";
 import type {
   ExpoImagePickerAssetLike,
-  PickedImageAttachmentInput,
-} from "./image-attachment-picker";
+  NormalizePickedImageOptions,
+} from "./picked-image-normalizer";
 
 export type CameraCaptureResult =
   | { canceled: true }
@@ -17,7 +18,29 @@ export interface CameraCaptureAdapter {
   launchCamera: () => Promise<CameraCaptureResult>;
   normalizeAssets: (
     assets: readonly ExpoImagePickerAssetLike[],
+    options: NormalizePickedImageOptions,
   ) => Promise<PickedImageAttachmentInput[]>;
+}
+
+/**
+ * The daemon shrinks larger images before the agent sees them, and rejects any over 50 megapixels.
+ * Shrinking on the phone saves the upload and lets those photos through.
+ */
+const CAMERA_PHOTO_OPTIONS: NormalizePickedImageOptions = { downscaleOversized: true };
+
+export interface CameraCaptureBuild {
+  os: string;
+  isFdroidBuild: boolean;
+}
+
+/**
+ * Only phones and tablets have a system camera. `isNative` is not enough, because the GPUI desktop
+ * app is native too. F-Droid builds keep the CAMERA permission and expo-image-picker, but are left
+ * out until this flow has been tested on one.
+ */
+export function supportsCameraCapture({ os, isFdroidBuild }: CameraCaptureBuild): boolean {
+  const hasSystemCamera = os === "ios" || os === "android";
+  return hasSystemCamera && !isFdroidBuild;
 }
 
 export async function captureImageWithCamera(
@@ -29,7 +52,7 @@ export async function captureImageWithCamera(
 
   const pendingResult = await adapter.getPendingResult();
   if (pendingResult && !pendingResult.canceled) {
-    return await adapter.normalizeAssets(pendingResult.assets);
+    return await adapter.normalizeAssets(pendingResult.assets, CAMERA_PHOTO_OPTIONS);
   }
 
   const result = await adapter.launchCamera();
@@ -37,5 +60,5 @@ export async function captureImageWithCamera(
     return null;
   }
 
-  return await adapter.normalizeAssets(result.assets);
+  return await adapter.normalizeAssets(result.assets, CAMERA_PHOTO_OPTIONS);
 }

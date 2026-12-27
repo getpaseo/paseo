@@ -3,6 +3,7 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import {
   normalizePickedImageAssetsWith,
   type ExpoImagePickerAssetLike,
+  type NormalizePickedImageOptions,
   type PickedImageAttachmentInput,
   type RenderPickedImageOptions,
 } from "./picked-image-normalizer";
@@ -53,8 +54,12 @@ async function renderPickedImage(uri: string, options: RenderPickedImageOptions)
 
 export async function normalizePickedImageAssets(
   assets: readonly ExpoImagePickerAssetLike[],
+  options: NormalizePickedImageOptions = {},
 ): Promise<PickedImageAttachmentInput[]> {
-  return normalizePickedImageAssetsWith(assets, renderPickedImage, readPickedImageHeader);
+  return normalizePickedImageAssetsWith(assets, renderPickedImage, {
+    ...options,
+    readHeader: readPickedImageHeader,
+  });
 }
 
 export async function pickImagesWithDesktopDialog(
