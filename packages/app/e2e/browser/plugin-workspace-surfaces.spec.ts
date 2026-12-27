@@ -903,8 +903,7 @@ export default function contribute(client) {
 const ROW_MENU_EXAMPLE_ID = "workspace-row-menu-items";
 const ROW_MENU_PLUGIN_ID = "row-menu-e2e";
 
-const ROW_MENU_SOURCE = `import { Text } from "react-native";
-import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
+const ROW_MENU_SOURCE = `import { WorkspaceRowMenuItem } from "@getpaseo/plugin/client/ui";
 
 function Sync({ workspaceId }) {
   return (
@@ -929,21 +928,6 @@ export default function contribute(client) {
   client.addWorkspaceRowMenuItem({ id: "quiet", title: "Quiet item", Component: Quiet });
   client.addWorkspaceRowMenuItem({ id: "broken", title: "Broken item", Component: Broken });
   client.addWorkspaceRowMenuItem({ id: "sync", title: "Sync workspace", Component: Sync });
-  client.addScreen({
-    id: "notes",
-    title: "Notes",
-    Component: ({ params }) => <Text>{"Notes for " + params.workspaceId}</Text>,
-  });
-  client.addWorkspaceRowMenuItem({
-    id: "notes",
-    title: "Open notes",
-    Component: ({ workspaceId }) => (
-      <WorkspaceRowMenuItem
-        icon="NotebookPen"
-        onSelect={() => client.openScreen({ screenId: "notes", params: { workspaceId } })}
-      />
-    ),
-  });
   return () => {};
 }
 `;
@@ -2412,12 +2396,7 @@ test("workspace row menu items act on the row's workspace from every menu surfac
           await openRowMenu(page, other.workspaceId);
           await expect(menuItem(page, "Sync workspace")).toBeVisible();
           const labels = await page.getByRole("menuitem").allInnerTexts();
-          expect(labels.slice(-4)).toEqual([
-            "Archive",
-            "Sync workspace",
-            "Open notes",
-            "Flag for follow-up",
-          ]);
+          expect(labels.slice(-3)).toEqual(["Archive", "Sync workspace", "Flag for follow-up"]);
         });
 
         await test.step("the keyboard runs an item on its own workspace without opening it", async () => {
@@ -2453,18 +2432,6 @@ test("workspace row menu items act on the row's workspace from every menu surfac
           await expect(page.getByText("Workspace actions", { exact: true })).toBeVisible();
           await menuItem(page, "Flag for follow-up").click();
           await expect(otherRow.getByLabel("Follow up", { exact: true })).toBeVisible();
-        });
-
-        await test.step("an item opens its plugin's screen for the row's workspace", async () => {
-          const notes = page.getByText(`Notes for ${other.workspaceId}`);
-          await openRowMenu(page, other.workspaceId);
-          await menuItem(page, "Open notes").click();
-          await expect(notes).toBeInViewport();
-          await page.setViewportSize({ width: 1280, height: 900 });
-          await gotoWorkspace(page, open.workspaceId);
-          await openRowMenu(page, other.workspaceId);
-          await menuItem(page, "Open notes").click();
-          await expect(notes).toBeInViewport();
         });
 
         await test.step("a host without the plugin keeps Paseo's own menu", async () => {

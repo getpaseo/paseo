@@ -2335,8 +2335,6 @@ client.addWorkspaceRowBadgeItem({
 
 `onSelect` 返回的 promise 完成时，该组件已经卸载，所以不要在那里设置它的状态。请读取已经加载的状态，例如 `useWorkspace`、`useAgents` 或已缓存的查询：需要等待数据的项会在菜单打开之后才出现。
 
-要在你自己的 UI 中继续操作，请在 `onSelect` 中调用 `client.openScreen({ screenId, params: { workspaceId } })`。
-
 要让该项同时成为一键按钮，请在注册时传入 `button: { icon }`。指针悬停在某一行上时，Paseo 也会在该行挂载 `Component`，并把它的 `WorkspaceRowMenuItem` 绘制为归档按钮旁的图标，以 `label` 作为提示文字。该项仍保留在菜单中，手机和触摸屏用户通过菜单使用它。
 
 - 每行最多显示两个插件按钮。用户在侧边栏的 **显示** 菜单中选择显示哪些，开关以 `title` 和 `button` 的图标标示。只要还有位置，按钮默认开启。

@@ -2842,8 +2842,6 @@ The component has unmounted by the time a promise from `onSelect` settles, so do
 there. Read state that is already loaded, such as `useWorkspace`, `useAgents`, or a cached query: an item
 that waits for data appears in the menu after it opens.
 
-To continue in your own UI, call `client.openScreen({ screenId, params: { workspaceId } })` from `onSelect`.
-
 To offer the item as a one-click button too, register it with `button: { icon }`. When the pointer is over
 a row, Paseo also mounts `Component` there and draws its `WorkspaceRowMenuItem` as an icon beside the
 Archive button, with `label` as the tooltip. The item stays in the menu, which is how people reach it on
