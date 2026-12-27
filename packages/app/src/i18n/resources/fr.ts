@@ -794,6 +794,7 @@ export const fr: TranslationResources = {
         notFound: "Ce profil n'existe plus.",
         saveFailed: "Impossible d'enregistrer le profil. Réessayez.",
         attachFailed: "Impossible d'ouvrir cet onglet dans son profil de navigateur.",
+        loadFailed: "Impossible de charger les profils du navigateur",
       },
       controls: {
         back: "Retour",

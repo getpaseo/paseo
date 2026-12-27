@@ -790,6 +790,7 @@ export const ptBR: TranslationResources = {
         notFound: "Este perfil não existe mais.",
         saveFailed: "Não foi possível salvar o perfil. Tente novamente.",
         attachFailed: "Não foi possível abrir esta aba no seu perfil do navegador.",
+        loadFailed: "Não foi possível carregar os perfis do navegador",
       },
       controls: {
         back: "Voltar",

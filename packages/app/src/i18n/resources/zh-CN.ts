@@ -788,6 +788,7 @@ export const zhCN: TranslationResources = {
         notFound: "该配置文件已不存在。",
         saveFailed: "无法保存配置文件，请重试。",
         attachFailed: "无法在其浏览器配置文件中打开此标签页。",
+        loadFailed: "无法加载浏览器配置文件",
       },
       controls: {
         back: "后退",

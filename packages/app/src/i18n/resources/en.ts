@@ -787,6 +787,7 @@ export const en = {
         notFound: "Profile not found",
         saveFailed: "Unable to save profile",
         attachFailed: "Unable to open browser profile",
+        loadFailed: "Unable to load browser profiles",
       },
       controls: {
         back: "Back",

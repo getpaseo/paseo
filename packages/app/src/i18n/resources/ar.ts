@@ -796,6 +796,7 @@ export const ar: TranslationResources = {
         notFound: "لم يعد هذا الملف موجودًا.",
         saveFailed: "تعذر حفظ الملف. حاول مرة أخرى.",
         attachFailed: "تعذر فتح علامة التبويب هذه في ملف المتصفح الخاص بها.",
+        loadFailed: "تعذر تحميل ملفات المتصفح",
       },
       controls: {
         back: "خلف",

@@ -789,6 +789,7 @@ export const ko: TranslationResources = {
         notFound: "이 프로필은 더 이상 존재하지 않습니다.",
         saveFailed: "프로필을 저장하지 못했습니다. 다시 시도하세요.",
         attachFailed: "이 탭을 해당 브라우저 프로필로 열지 못했습니다.",
+        loadFailed: "브라우저 프로필을 불러올 수 없습니다",
       },
       controls: {
         back: "뒤로",

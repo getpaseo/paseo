@@ -792,6 +792,7 @@ export const es: TranslationResources = {
         notFound: "Este perfil ya no existe.",
         saveFailed: "No se pudo guardar el perfil. Inténtalo de nuevo.",
         attachFailed: "No se pudo abrir esta pestaña en su perfil del navegador.",
+        loadFailed: "No se pudieron cargar los perfiles del navegador",
       },
       controls: {
         back: "Atrás",

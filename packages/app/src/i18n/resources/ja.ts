@@ -791,6 +791,7 @@ export const ja: TranslationResources = {
         notFound: "このプロファイルはもう存在しません。",
         saveFailed: "プロファイルを保存できませんでした。もう一度お試しください。",
         attachFailed: "このタブを該当のブラウザープロファイルで開けませんでした。",
+        loadFailed: "ブラウザープロファイルを読み込めませんでした",
       },
       controls: {
         back: "戻る",
