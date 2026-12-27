@@ -4162,19 +4162,19 @@ function createToolCatalog(
     {
       title: "Get agent activity",
       description:
-        "Return recent agent timeline entries as a curated summary. On the local host, defaults to the newest 200 entries when limit is omitted.",
+        "Return recent agent timeline entries as a curated summary. Defaults to the newest 200 entries when limit is omitted.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         limit: z
           .number()
           .optional()
           .describe(
-            "Maximum number of most recent activities to include. Defaults to 200 on the local host when omitted; pass a larger positive number to include more.",
+            "Maximum number of most recent activities to include. Defaults to 200 when omitted; pass a larger positive number to include more.",
           ),
       },
       outputSchema: {
         agentId: z.string(),
-        updateCount: z.number(),
+        updateCount: z.number().optional(),
         currentModeId: z.string().nullable(),
         content: z.string(),
       },

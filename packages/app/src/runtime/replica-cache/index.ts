@@ -7,9 +7,9 @@ import {
   AgentOptionControlSchema,
   AgentRuntimeInfoSchema,
   AgentStatusSchema,
-  AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
   ProviderOptionsSchema,
+  ToolCallTimelineItemPayloadSchema,
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
@@ -224,7 +224,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("tool_call"),
     provider: AgentProviderSchema,
-    item: AgentTimelineItemPayloadSchema.refine((item) => item.type === "tool_call"),
+    item: ToolCallTimelineItemPayloadSchema,
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -782,9 +782,6 @@ function deserializeAgentToolCall(
   stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
 ): AgentToolCallData {
   const tool = stored.item;
-  if (tool.type !== "tool_call") {
-    throw new Error("Stored tool call contains a non-tool timeline item");
-  }
   return {
     provider: stored.provider,
     callId: tool.callId,

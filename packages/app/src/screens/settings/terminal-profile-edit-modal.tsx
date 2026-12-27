@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -22,6 +23,7 @@ interface TerminalProfileEditModalProps {
   visible: boolean;
   title: string;
   initialDraft: ProfileDraft;
+  isOffline?: boolean;
   onClose: () => void;
   onSave: (draft: ProfileDraft) => Promise<void>;
   testID?: string;
@@ -31,6 +33,7 @@ export function TerminalProfileEditModal({
   visible,
   title,
   initialDraft,
+  isOffline = false,
   onClose,
   onSave,
   testID,
@@ -93,7 +96,7 @@ export function TerminalProfileEditModal({
   }, [command, name, t]);
 
   const handleSave = useCallback(async () => {
-    if (isPending) return;
+    if (isPending || isOffline) return;
     setSubmitError(null);
 
     if (!validate()) {
@@ -109,7 +112,7 @@ export function TerminalProfileEditModal({
     } finally {
       setIsPending(false);
     }
-  }, [args, command, isPending, name, onClose, onSave, t, validate]);
+  }, [args, command, isOffline, isPending, name, onClose, onSave, t, validate]);
 
   const handleCancel = useCallback(() => {
     if (isPending) return;
@@ -206,6 +209,15 @@ export function TerminalProfileEditModal({
           />
         </Field>
 
+        {isOffline ? (
+          <Alert
+            size="sm"
+            variant="warning"
+            title={t("workspace.terminal.hostDisconnected")}
+            testID="terminal-profile-offline-alert"
+          />
+        ) : null}
+
         {submitError ? (
           <Text style={styles.submitError} testID="terminal-profile-submit-error">
             {submitError}
@@ -226,7 +238,7 @@ export function TerminalProfileEditModal({
             variant="default"
             style={styles.actionButton}
             onPress={handleSave}
-            disabled={isPending}
+            disabled={isPending || isOffline}
             testID="terminal-profile-save-button"
           >
             {isPending

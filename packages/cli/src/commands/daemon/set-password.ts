@@ -103,7 +103,7 @@ function validatePasswordBytes(password: string): void {
 }
 
 async function promptForPassword(promptPassword: PromptPassword): Promise<string> {
-  const first = await promptPassword("New daemon password");
+  const first = await promptPassword("New host password");
   if (isCancel(first)) {
     throw createCommandError("PASSWORD_CANCELLED", "Password update cancelled");
   }
@@ -112,7 +112,7 @@ async function promptForPassword(promptPassword: PromptPassword): Promise<string
   }
   validatePasswordBytes(first);
 
-  const second = await promptPassword("Confirm daemon password");
+  const second = await promptPassword("Confirm host password");
   if (isCancel(second)) {
     throw createCommandError("PASSWORD_CANCELLED", "Password update cancelled");
   }
@@ -179,7 +179,7 @@ export async function setDaemonPasswordInConfig(
 }
 
 function formatLiveMessage(isRemove: boolean, disconnectedSessionCount: number): string {
-  const headline = isRemove ? "Daemon password removed." : "Daemon password updated.";
+  const headline = isRemove ? "Host password removed." : "Host password updated.";
   if (disconnectedSessionCount === 0) {
     return headline;
   }
@@ -267,8 +267,8 @@ function toPasswordRpcCommandError(error: DaemonRpcError): CommandError {
   if (error.code === "managed_by_env") {
     return createCommandError(
       "PASSWORD_MANAGED_BY_ENV",
-      "Daemon password is controlled by PASEO_PASSWORD",
-      "Update or unset PASEO_PASSWORD in the daemon's environment and restart.",
+      "Host password is controlled by PASEO_PASSWORD",
+      "Update or unset PASEO_PASSWORD in the host's environment and restart.",
     );
   }
   return createCommandError(

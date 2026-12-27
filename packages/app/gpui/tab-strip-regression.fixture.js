@@ -11,6 +11,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
 import { CoreActionsProvider } from "../src/core-actions";
+import { DragProvider } from "../src/dnd";
 import { i18n } from "../src/i18n/i18next";
 import { TabStrip } from "../src/screens/workspace/tabs/tab-strip";
 import {
@@ -114,7 +115,9 @@ function TabStripRegressionRoot() {
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <PortalProvider>
-              <TabStripRegression />
+              <DragProvider>
+                <TabStripRegression />
+              </DragProvider>
             </PortalProvider>
           </CoreActionsProvider>
         </I18nextProvider>

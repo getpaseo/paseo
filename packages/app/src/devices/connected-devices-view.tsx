@@ -21,6 +21,7 @@ import {
   type HostRuntimeConnectionStatus,
 } from "@/runtime/host-runtime";
 import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
+import { ICON_SIZE } from "@/styles/theme";
 import {
   formatAppDetail,
   formatAuthMethodLabel,
@@ -33,7 +34,7 @@ import {
 } from "./device-display";
 import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
-import { StatusDot, type StatusDotTone } from "./status-dot";
+import { StatusDot, type StatusDotTone } from "@/components/ui/status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
 import { useEveryConnection, useLiveClients } from "./use-live-clients";
 import type { DaemonPasswordMode } from "./daemon-password-form-model";
@@ -42,10 +43,10 @@ const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
 
 const STATUS_DOTS: Record<StatusDotTone, React.ReactNode> = {
-  online: <StatusDot tone="online" />,
-  warning: <StatusDot tone="warning" />,
-  error: <StatusDot tone="error" />,
-  offline: <StatusDot tone="offline" />,
+  online: <StatusDot tone="online" slotWidth={ICON_SIZE.lg} />,
+  warning: <StatusDot tone="warning" slotWidth={ICON_SIZE.lg} />,
+  error: <StatusDot tone="error" slotWidth={ICON_SIZE.lg} />,
+  offline: <StatusDot tone="offline" slotWidth={ICON_SIZE.lg} />,
 };
 
 function useMinuteTick(): number {
@@ -594,7 +595,13 @@ export function useDevicesData(serverId: string): DevicesData {
   };
 }
 
-export function ConnectedClientsSection({ data }: { data: DevicesData }) {
+export function ConnectedClientsSection({
+  data,
+  children,
+}: {
+  data: DevicesData;
+  children?: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <SettingsSection title={t("devices.connected.title")}>
@@ -606,6 +613,7 @@ export function ConnectedClientsSection({ data }: { data: DevicesData }) {
           hostNameBySessionId={data.hostNameBySessionId}
           nowMs={data.nowMs}
         />
+        {children}
       </SettingsCard>
     </SettingsSection>
   );

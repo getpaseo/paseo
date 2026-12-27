@@ -32,6 +32,7 @@ import {
   ToolbarPillGroup,
   useToolbarStyle,
 } from "@/components/ui/toolbar-chrome";
+import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import {
   BAR_HEIGHT,
   compactHeaderInnerHeight,
@@ -42,6 +43,7 @@ import { usesCompactHeaderTitlebarHeight } from "@/shell-layout/solver";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import {
+  useHasOwnedWindowChromeObstruction,
   useOwnedTopBandTrailingObstructionWidth,
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
@@ -215,6 +217,8 @@ export function CompactHeader({
   const isCompactFormFactor = useIsCompactFormFactor();
   const inTopBand = useTopBand() !== null;
   const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
+  const hasTopLeftObstruction = useHasOwnedWindowChromeObstruction("top-left");
+  const hasTopRightObstruction = useHasOwnedWindowChromeObstruction("top-right");
   const barUse = useVerticalBarUse("center");
   const toolbarStyle = useToolbarStyle();
   const navigationInBar = barUse === "everything";
@@ -245,10 +249,10 @@ export function CompactHeader({
     usesTitlebarHeight,
     usesWideTouchClearance,
   ]);
-  const navigationNode = useMemo(
-    () => (navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />),
-    [navigation, onBack],
-  );
+  const navigationNode = useMemo(() => {
+    if (!navigationInBar && navigation === "menu") return null;
+    return navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />;
+  }, [navigation, navigationInBar, onBack]);
   const inlineNavigationNode = useMemo(() => {
     if (navigationInBar) return null;
     if (navigation === "menu") {
@@ -274,31 +278,44 @@ export function CompactHeader({
     [fontScale, inDesktopTitlebar, titlebarHeight, usesTitlebarHeight],
   );
 
-  return (
-    <>
-      <CompactHeaderChrome>
-        <View style={rootStyle} testID={testID}>
-          <View style={rowStyle}>
-            {inlineNavigationNode}
-            <View style={styles.titleGroup}>
-              <CompactHeaderTitle
-                loading={loading}
-                title={title}
-                titleTestID={titleTestID}
-                subtitle={subtitle}
-              />
-            </View>
-            {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
-              <View style={styles.actionsIsland}>
-                {actions}
-                {!actionsInBar && resolvedBarGroups.length > 0 ? (
-                  <InlineBarGroups groups={resolvedBarGroups} />
-                ) : null}
-              </View>
+  let headerBody: ReactNode = (
+    <View style={rootStyle} testID={testID}>
+      <View style={rowStyle}>
+        {inlineNavigationNode}
+        <View style={styles.titleGroup}>
+          <CompactHeaderTitle
+            loading={loading}
+            title={title}
+            titleTestID={titleTestID}
+            subtitle={subtitle}
+          />
+        </View>
+        {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
+          <View style={styles.actionsIsland}>
+            {actions}
+            {!actionsInBar && resolvedBarGroups.length > 0 ? (
+              <InlineBarGroups groups={resolvedBarGroups} />
             ) : null}
           </View>
-        </View>
-      </CompactHeaderChrome>
+        ) : null}
+      </View>
+    </View>
+  );
+
+  if (hasTopLeftObstruction || hasTopRightObstruction) {
+    headerBody = <WindowChromeSafeArea placement="inline">{headerBody}</WindowChromeSafeArea>;
+  }
+  if (inDesktopTitlebar || desktopWindowChromeHost.getSnapshot().mode !== null) {
+    headerBody = (
+      <TitlebarDragSurface style={styles.chromeContainer}>{headerBody}</TitlebarDragSurface>
+    );
+  }
+
+  return (
+    <>
+      <ToolbarChrome toolbarStyle={toolbarStyle} bareChromeScope="header-island">
+        {headerBody}
+      </ToolbarChrome>
       {actionsInBar ? (
         <CenterVerticalBarSlot
           activeOverride={verticalBarActive}
@@ -307,16 +324,6 @@ export function CompactHeader({
         />
       ) : null}
     </>
-  );
-}
-
-function CompactHeaderChrome({ children }: { children: ReactNode }) {
-  return (
-    <ToolbarChrome bareChromeScope="header-island">
-      <TitlebarDragSurface style={styles.chromeContainer}>
-        <WindowChromeSafeArea placement="inline">{children}</WindowChromeSafeArea>
-      </TitlebarDragSurface>
-    </ToolbarChrome>
   );
 }
 

@@ -13,11 +13,14 @@ import { AddHostProvider, AddHostFlowHost, useOpenAddHost } from "@/hosts/add-ho
 import { onLinkOpened } from "@/hosts/opened-links";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
+import { PresentedWorkspaceProvider } from "@/screens/workspace/presented-workspace";
 import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { syncWorkspaceLayoutMode } from "@/stores/workspace-layout-store";
 import { useUsageInSidebar } from "@/usage";
 import { ComposerEditingSessionsProvider } from "@/composer/editing-session";
 import { AppSurfaceStack } from "@/components/app-surface-stack";
+import { DictationFloatingPill } from "@/components/dictation-floating-pill";
+import { DictationToasts } from "@/components/dictation-toasts";
 import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
@@ -192,6 +195,7 @@ const HostRuntimeBootstrapContext = createContext<HostRuntimeBootstrapState>({
 function ManagedDaemonSession({ daemon }: { daemon: HostProfile }) {
   const client = useHostRuntimeClient(daemon.serverId);
 
+  // oxlint-disable-next-line paseo/no-connection-gated-render -- Headless session provider requires a live DaemonClient and renders no UI.
   if (!client) {
     return null;
   }
@@ -556,6 +560,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       </AppearanceStyleBoundary>
       <AppearanceStyleBoundary>
         <DownloadToast />
+        <DictationFloatingPill />
         <RosettaCalloutSource />
         <UpdateCalloutSource />
         <LegacyAgentSkillsMigration />
@@ -913,6 +918,7 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
           <BottomSheetModalProvider>
             {children}
             <WorkspaceTabCloseErrorToasts />
+            <DictationToasts />
           </BottomSheetModalProvider>
           <PortalHost name="root" />
         </DragProvider>
@@ -983,7 +989,9 @@ export default function RootLayout() {
 
   return (
     <RouteLocationProvider onCommitActiveWorkspace={recordCommittedWorkspaceSelection}>
-      <RootAppTree />
+      <PresentedWorkspaceProvider>
+        <RootAppTree />
+      </PresentedWorkspaceProvider>
     </RouteLocationProvider>
   );
 }

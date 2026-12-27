@@ -5,7 +5,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
-import { useUsageHostReports } from "./queries";
+import { useAgentUsage, useHostReportsUsage, useHostUsage, useUsageHostReports } from "./queries";
 
 type UsageList = Awaited<ReturnType<DaemonClient["listUsageReports"]>>;
 
@@ -64,5 +64,38 @@ describe("useUsageHostReports", () => {
     await waitFor(() => expect(result.current.settled).toBe(true));
     expect(result.current.reports).toEqual([]);
     expect(host.reads).toBe(0);
+  });
+});
+
+describe("useHostUsage", () => {
+  it("keeps cached usage reports visible across disconnect and reconnect", async () => {
+    const { connection } = await connectUsageHost("usage-view-kept");
+    const { result } = connection.render(() => useHostUsage("usage-view-kept"));
+    await waitFor(() => expect(result.current.view.kind).toBe("ready"));
+
+    await connection.disconnect();
+    expect(result.current.view).toMatchObject({ kind: "ready", reports: [REPORT] });
+
+    await connection.reconnect();
+    expect(result.current.view).toMatchObject({ kind: "ready", reports: [REPORT] });
+  });
+});
+
+describe("useAgentUsage", () => {
+  it("keeps cached agent usage reports visible across disconnect and reconnect", async () => {
+    const { connection } = await connectUsageHost("agent-usage-kept");
+    const { result } = connection.render(() => ({
+      view: useAgentUsage("agent-usage-kept", "agent-1"),
+      reportsUsage: useHostReportsUsage("agent-usage-kept"),
+    }));
+    await waitFor(() => expect(result.current.view).toEqual({ kind: "ready", reports: [REPORT] }));
+    expect(result.current.reportsUsage).toBe(true);
+
+    await connection.disconnect();
+    expect(result.current.view).toEqual({ kind: "ready", reports: [REPORT] });
+    expect(result.current.reportsUsage).toBe(true);
+
+    await connection.reconnect();
+    expect(result.current.view).toEqual({ kind: "ready", reports: [REPORT] });
   });
 });

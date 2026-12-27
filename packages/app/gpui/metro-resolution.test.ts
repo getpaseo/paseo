@@ -175,6 +175,14 @@ const CASES = [
     web: path.join(APP_DIR, "modules/paseo-press-feedback/src/ui/feedback.tsx"),
   },
   {
+    label: "switch cover surface",
+    origin: path.join(APP_DIR, "src/mobile-panels/switch-cover.tsx"),
+    specifier: "./switch-cover-surface",
+    gpui: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.native.tsx"),
+    web: path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.tsx"),
+  },
+  {
     label: "pointer capabilities",
     origin: path.join(APP_DIR, "src/components/ui/control-sizing.ts"),
     specifier: "@/hooks/pointer-capabilities",
@@ -213,30 +221,6 @@ const CASES = [
     gpui: path.join(APP_DIR, "src/utils/shortcut-platform.gpui.ts"),
     native: path.join(APP_DIR, "src/utils/shortcut-platform.ts"),
     web: path.join(APP_DIR, "src/utils/shortcut-platform.ts"),
-  },
-  {
-    label: "tab drag scope",
-    origin: path.join(APP_DIR, "src/screens/workspace/shell/workspace-shell.tsx"),
-    specifier: "@/components/workspace-tab-drag-scope",
-    gpui: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.gpui.tsx"),
-    native: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.tsx"),
-    web: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.web.tsx"),
-  },
-  {
-    label: "sortable tab list",
-    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
-    specifier: "@/components/sortable-inline-list",
-    gpui: path.join(APP_DIR, "src/components/sortable-inline-list.gpui.tsx"),
-    native: path.join(APP_DIR, "src/components/sortable-inline-list.native.tsx"),
-    web: path.join(APP_DIR, "src/components/sortable-inline-list.web.tsx"),
-  },
-  {
-    label: "split drop zone",
-    origin: path.join(APP_DIR, "src/screens/workspace/pane-host/split-pane-host.tsx"),
-    specifier: "@/components/split-drop-zone",
-    gpui: path.join(APP_DIR, "src/components/split-drop-zone.gpui.tsx"),
-    native: path.join(APP_DIR, "src/components/split-drop-zone.tsx"),
-    web: path.join(APP_DIR, "src/components/split-drop-zone.tsx"),
   },
   {
     label: "resource budget",
@@ -586,6 +570,17 @@ describe("GPUI Metro platform rule", () => {
           name.includes("content-drag"),
       ),
     ).toEqual([]);
+  });
+
+  test("the GPUI switch cover surface resolves to the Reanimated implementation without self-cycling or pulling native", () => {
+    const { visited } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/mobile-panels/switch-cover-surface.gpui.tsx"),
+    );
+
+    expect(visited).toContain(path.join(APP_DIR, "src/mobile-panels/switch-cover-reanimated.tsx"));
+    expect([...visited].filter((file) => file.endsWith("switch-cover-surface.native.tsx"))).toEqual(
+      [],
+    );
   });
 
   // Only a bundle runs this plugin, and it rejects some export shapes that typecheck.

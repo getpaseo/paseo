@@ -60,6 +60,7 @@ export class TerminalE2EHarness {
   readonly projectId: string;
   readonly workspaceId: string;
   private readonly otherWorkspaces: TerminalE2EHarness[] = [];
+  private activeTerminalId: string | null = null;
 
   private constructor(input: {
     client: SeedDaemonClient;
@@ -182,6 +183,7 @@ export class TerminalE2EHarness {
   }
 
   async openTerminal(page: Page, input: { terminalId: string }): Promise<void> {
+    this.activeTerminalId = input.terminalId;
     await navigateToTerminal(page, {
       workspaceId: this.workspaceId,
       terminalId: input.terminalId,
@@ -222,6 +224,7 @@ export class TerminalE2EHarness {
       window.history.pushState(window.history.state, "", window.location.href),
     );
     await other.switchToWorkspaceByShortcut(page);
+    await other.expectTerminalFocused(page);
     await page.getByTestId("sidebar-search").press("Enter");
     const overlay = page.getByTestId("command-center-panel");
     await expect(overlay.getByTestId("command-center-input")).toBeFocused();
@@ -241,7 +244,12 @@ export class TerminalE2EHarness {
     await page.clock.resume();
   }
 
-  async expectTerminalFocused(page: Page): Promise<void> {
+  async expectTerminalFocused(page: Page, terminalId = this.activeTerminalId): Promise<void> {
+    if (terminalId) {
+      // Wait for this workspace's terminal tab to be visible so an unscoped focus check cannot
+      // match the outgoing workspace's terminal before the deferred deck switch commits.
+      await expect(terminalTab(page, terminalId)).toBeVisible();
+    }
     await expect(
       this.terminalSurface(page).filter({ visible: true }).locator(":focus"),
     ).toHaveCount(1);

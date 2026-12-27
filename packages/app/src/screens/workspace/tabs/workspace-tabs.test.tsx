@@ -9,9 +9,10 @@ import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
+import { DragProvider } from "@/dnd";
 import { i18n } from "@/i18n/i18next";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
-import { resolveTabItemKey, tabKeyExtractor, TabStrip } from "@/screens/workspace/tabs/tab-strip";
+import { TabStrip } from "@/screens/workspace/tabs/tab-strip";
 import {
   createTestTabPresentationResolver,
   createTestTabStripItem,
@@ -142,7 +143,9 @@ function StripTestProviders({
       <I18nextProvider i18n={i18n}>
         <CoreActionsProvider>
           <ToastProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </ToastProvider>
         </CoreActionsProvider>
       </I18nextProvider>
@@ -275,19 +278,5 @@ describe("Workspace tab bar Commit 1 rendering (zero blank frames)", () => {
 
     await assertCommit1TitlesAtWidth(600);
     await assertCommit1TitlesAtWidth(180);
-  });
-
-  it("names the dragged tab by the key its list item uses", () => {
-    const first = createTestTabStripItem("a", true);
-    const second = createTestTabStripItem("b", false);
-    // The fixture names a tab and its key alike; tell them apart.
-    first.tab.tabId = "tab-a";
-    second.tab.tabId = "tab-b";
-    const tabs = [first, second];
-
-    expect(resolveTabItemKey(tabs, "tab-b")).toBe(tabKeyExtractor(second));
-    expect(resolveTabItemKey(tabs, "b")).toBeNull();
-    expect(resolveTabItemKey(tabs, "closed")).toBeNull();
-    expect(resolveTabItemKey(tabs, null)).toBeNull();
   });
 });

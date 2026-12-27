@@ -10,6 +10,7 @@ import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
+import { DragProvider } from "@/dnd";
 import { AddHostProvider } from "@/hosts/add-host";
 import { i18n } from "@/i18n/i18next";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
@@ -36,7 +37,9 @@ export function ShellBaseProviders({
       <I18nextProvider i18n={i18n}>
         <CoreActionsProvider>
           <ToastProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </ToastProvider>
         </CoreActionsProvider>
       </I18nextProvider>

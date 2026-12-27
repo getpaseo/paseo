@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import {
   ACCESS_PERMISSION_PRESETS,
+  classifyHumanAccountRole,
   type AccessAccountEntry,
   type AccessInvitationSummary,
   type AccessPermissionPreset,
@@ -59,11 +60,11 @@ export interface AccessPolicyView {
 
 function describePolicy(view: AccessPolicyView): string {
   if (view.mode === "protected") {
-    return "on (clients must be paired devices or hold an invitation)";
+    return "on (devices must be signed in or hold an invite)";
   }
   return view.relayRequiresAuth
-    ? "off for direct connections, the relay requires an invitation"
-    : "off (no pairing required)";
+    ? "off for direct connections, the relay requires an invite"
+    : "off (no sign-in required)";
 }
 
 function describeAccessControl(view: AccessPolicyView, hostPasswordConfigured: boolean): string {
@@ -72,7 +73,7 @@ function describeAccessControl(view: AccessPolicyView, hostPasswordConfigured: b
 }
 
 const PASSWORD_NOTE =
-  "A daemon password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
+  "A host password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
 
 /** The host's answer words the output without being part of it: `--json` is the same on every host. */
 function policySchema(
@@ -194,7 +195,7 @@ export interface AccessInviteView {
 const inviteSchema: OutputSchema<AccessInviteView> = {
   idField: "token",
   columns: [
-    { header: "INVITATION", field: "invitationId" },
+    { header: "INVITE", field: "invitationId" },
     { header: "EXPIRES", field: "expiresAt" },
   ],
   renderHuman: (result) => {
@@ -204,7 +205,7 @@ const inviteSchema: OutputSchema<AccessInviteView> = {
         ? `${view.target.label} (${view.target.role})`
         : `a new device for ${view.target.accountId}`;
     const lines = [
-      `Invitation for ${who}`,
+      `Invite for ${who}`,
       `  Single use, expires ${view.expiresAt}`,
       "",
       `Token:  ${view.token}`,
@@ -308,9 +309,12 @@ export interface AccessListDevice {
   lastUsedAt: string;
 }
 
+export type AccessListRole = "owner" | "collaborator" | "service";
+
 export interface AccessListAccount {
   id: string;
   label: string;
+  role: AccessListRole;
   service: boolean;
   devices: AccessListDevice[];
 }
@@ -327,6 +331,15 @@ export interface AccessListView {
   invitations: AccessListInvitation[];
 }
 
+function resolveAccountRole(
+  account: Pick<AccessAccountEntry, "id" | "service" | "permissions">,
+): AccessListRole {
+  if (account.service) {
+    return "service";
+  }
+  return classifyHumanAccountRole(account);
+}
+
 function toListView(snapshot: {
   accounts: AccessAccountEntry[];
   invitations: AccessInvitationSummary[];
@@ -335,6 +348,7 @@ function toListView(snapshot: {
     accounts: snapshot.accounts.map((account) => ({
       id: account.id,
       label: account.label,
+      role: resolveAccountRole(account),
       service: account.service,
       devices: (account.credentials ?? []).map((device) => ({
         id: device.id,
@@ -352,13 +366,6 @@ function toListView(snapshot: {
   };
 }
 
-function describeAccountType(account: AccessListAccount): "owner" | "user" | "service" {
-  if (account.id === "owner") {
-    return "owner";
-  }
-  return account.service ? "service" : "user";
-}
-
 const listSchema: OutputSchema<AccessListView> = {
   idField: (view) => view.accounts.map((account) => account.id).join("\n"),
   columns: [{ header: "ACCOUNTS", field: (view) => view.accounts.length }],
@@ -374,7 +381,7 @@ const listSchema: OutputSchema<AccessListView> = {
             columns: [
               { header: "ACCOUNT", field: "id" },
               { header: "NAME", field: "label" },
-              { header: "TYPE", field: describeAccountType },
+              { header: "ROLE", field: "role" },
               { header: "DEVICES", field: (account) => account.devices.length },
             ],
           },
@@ -397,7 +404,7 @@ const listSchema: OutputSchema<AccessListView> = {
                 { header: "DEVICE", field: "id" },
                 { header: "ACCOUNT", field: "account" },
                 { header: "NAME", field: "label" },
-                { header: "CLIENT", field: "clientType" },
+                { header: "TYPE", field: "clientType" },
                 { header: "LAST USED", field: "lastUsedAt" },
               ],
             },
@@ -415,7 +422,7 @@ const listSchema: OutputSchema<AccessListView> = {
             schema: {
               idField: "id",
               columns: [
-                { header: "INVITATION", field: "id" },
+                { header: "INVITE", field: "id" },
                 { header: "FOR", field: "target" },
                 { header: "EXPIRES", field: "expiresAt" },
               ],
@@ -444,15 +451,21 @@ export interface AccessRevokeView {
   revoked: boolean;
 }
 
+function revokeKindLabel(kind: RevokeTarget["kind"]): string {
+  if (kind === "credential") return "device";
+  if (kind === "invitation") return "invite";
+  return "account";
+}
+
 const revokeSchema: OutputSchema<AccessRevokeView> = {
   idField: "id",
   columns: [
     { header: "ID", field: "id" },
-    { header: "KIND", field: "kind" },
+    { header: "KIND", field: (view) => revokeKindLabel(view.kind) },
   ],
   renderHuman: (result) => {
     const view = result.data as AccessRevokeView;
-    return `Revoked ${view.kind} ${view.id}.`;
+    return `Revoked ${revokeKindLabel(view.kind)} ${view.id}.`;
   },
 };
 
@@ -466,7 +479,7 @@ export async function runRevokeCommand(
     if (!(await control.revoke(target))) {
       throw accessCommandError(
         "NOT_FOUND",
-        `No active ${target.kind} ${target.id}`,
+        `No active ${revokeKindLabel(target.kind)} ${target.id}`,
         "List what exists with: paseo access ls",
       );
     }

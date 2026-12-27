@@ -943,3 +943,136 @@ test("connection state outside a query key is allowed", () => {
   const result = lint(source, QUERY_KEY_RULE, undefined, "probe.ts");
   assert.equal(result.failed, false, result.output);
 });
+
+const CONNECTION_RENDER_RULE = "paseo/no-connection-gated-render";
+
+for (const [name, source] of [
+  [
+    "early return null on !isConnected",
+    "export function Card({ isConnected }) { if (!isConnected) return null; return <View />; }\n",
+  ],
+  [
+    "early return null on !isConnected || !config (OR short-circuit)",
+    "export function Card({ isConnected, config }) { if (!isConnected || !config) return null; return <View />; }\n",
+  ],
+  [
+    "early return placeholder on !connected || !supported",
+    "export function Section({ connected, supported }) { if (!connected || !supported) return <View><Text>Offline</Text></View>; return <SettingsCard />; }\n",
+  ],
+  [
+    "early return placeholder on state.host === 'offline' || state.host === 'unsupported'",
+    'export function Page({ state }) { if (state.host === "offline" || state.host === "unsupported") return <SettingsCard />; return <View><ServerSection /></View>; }\n',
+  ],
+  [
+    "early return on !client bound to useHostRuntimeClient",
+    'export function Auth({ serverId }) { const client = useHostRuntimeClient(serverId); if (!client) return <Alert description="Offline" />; return <Account client={client} />; }\n',
+  ],
+  [
+    "De Morgan negated conjunction !(isConnected && config)",
+    "export function Card({ isConnected, config }) { if (!(isConnected && config)) return null; return <View />; }\n",
+  ],
+  [
+    "positive online guard falling through to offline placeholder",
+    'export function Tailscale({ serverId, serverInfo }) { const client = useHostRuntimeClient(serverId); const connection = useHostRuntimeConnectionStatus(serverId); if (client && connection === "online" && serverInfo) return <TailscaleControl />; return <SettingsSwitch value={null} />; }\n',
+  ],
+  [
+    "JSX ternary hiding content on isConnected",
+    "export function Page({ isConnected }) { return <View>{isConnected ? <SettingsSection /> : <Text>Offline</Text>}</View>; }\n",
+  ],
+  [
+    "JSX ternary returning null when offline",
+    "export function Page({ isConnected }) { return <View>{!isConnected ? null : <SettingsSection />}</View>; }\n",
+  ],
+  [
+    "JSX logical AND hiding content on isConnected",
+    "export function Page({ isConnected }) { return <View>{isConnected && <SettingsSection />}</View>; }\n",
+  ],
+  [
+    "JSX conditional inside a positive non-absence if block",
+    "export function Sheet({ visible, isConnected }) { if (visible) { return isConnected ? <Body /> : null; } return null; }\n",
+  ],
+  [
+    "same-file local helper component prop derived from isConnected",
+    "function RosterBody({ isAvailable, children }) { if (!isAvailable) return <Notice />; return <View>{children}</View>; }\n" +
+      "export function Roster({ serverId, isSupported }) { const isConnected = useHostRuntimeIsConnected(serverId); const isAvailable = isConnected && isSupported; return <RosterBody isAvailable={isAvailable}><Row /></RosterBody>; }\n",
+  ],
+  [
+    "top-level local helper component not diluted by a shadowed inner component with the same name",
+    "function Body({ available }) { if (!available) return <Notice />; return <View />; }\n" +
+      "export function Outer({ serverId }) { const isConnected = useHostRuntimeIsConnected(serverId); return <Body available={isConnected} />; }\n" +
+      "export function Unrelated({ hasData }) { function Body({ available }) { return available ? <View /> : null; } return <Body available={hasData} />; }\n",
+  ],
+  [
+    "JSX key referencing clientGeneration",
+    "export function Auth({ serverId, runtime }) { return <Account key={`${serverId}:${runtime?.clientGeneration}`} />; }\n",
+  ],
+  [
+    "JSX key referencing aliased connectionEpoch",
+    "export function Panel({ runtime }) { const { connectionEpoch: epoch } = runtime; return <Body key={epoch} />; }\n",
+  ],
+]) {
+  test(`connection-gated render is reported: ${name}`, () => {
+    const result = lint(source, CONNECTION_RENDER_RULE, undefined, "probe.tsx");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-connection-gated-render/);
+  });
+}
+
+test("legitimate offline banners, data-absence guards, action disablement, badges, and non-render logic are allowed", () => {
+  const source =
+    "export function SafePage({ serverId, config, supported, profiles, state, isActive, readError, model, plugin, webview, device, onSave }) {\n" +
+    "  const isConnected = useHostRuntimeIsConnected(serverId);\n" +
+    "  const isOffline = !isConnected;\n" +
+    "  const hasConfig = Boolean(config);\n" +
+    "  useEffect(() => { if (!isConnected) return; void onSave(); }, [isConnected, onSave]);\n" +
+    "  const handlePress = useCallback(() => { if (!isConnected) return; onSave(); }, [isConnected, onSave]);\n" +
+    "  if (!isConnected && !config) return <OfflineFallback />;\n" +
+    "  if ((!isConnected && profiles === null) || (isConnected && !supported)) return <Unavailable />;\n" +
+    '  if (state.host === "unsupported" || (state.host === "offline" && !state.retained)) return <Unavailable />;\n' +
+    "  if (!isOffline && readError) return <ErrorCallout />;\n" +
+    "  if (model === null) { return <View>{isConnected ? <Loading /> : <OfflineNotice />}</View>; }\n" +
+    "  if (!plugin) { if (!isConnected) return <Text>Offline</Text>; return <Text>Missing</Text>; }\n" +
+    "  if (!webview.isConnected) { console.log('detached'); }\n" +
+    "  return (\n" +
+    "    <View>\n" +
+    "      {!isConnected && <HostConnectionError serverId={serverId} />}\n" +
+    '      {isOffline ? <Alert title="Offline" /> : null}\n' +
+    '      {isConnected ? null : <Alert title="Offline" />}\n' +
+    '      {isConnected && readError ? <Alert variant="error" /> : null}\n' +
+    '      {isActive ? <StatusBadge label="Active" /> : null}\n' +
+    "      {isConnected ? <HostStatusDot /> : null}\n" +
+    "      {device.isOnline ? <OnlineDot /> : <OfflineDot />}\n" +
+    "      {isConnected || hasConfig ? <SettingsSection /> : <OfflineFallback />}\n" +
+    '      <DropdownMenu key={isOffline ? "offline" : "online"} />\n' +
+    '      <Button disabled={!isConnected} hint={isConnected ? "Save" : "Offline"} onPress={handlePress} />\n' +
+    "    </View>\n" +
+    "  );\n" +
+    "}\n" +
+    "export function OfflineOnlyBanner({ serverId }) {\n" +
+    "  const isConnected = useHostRuntimeIsConnected(serverId);\n" +
+    "  if (isConnected) return null;\n" +
+    '  return <Alert title="Host offline" />;\n' +
+    "}\n" +
+    "export function AlertSwitcher({ host }) {\n" +
+    '  if (host.state === "offline") return <HostOfflineAlert />;\n' +
+    '  return <Alert title="Missing" />;\n' +
+    "}\n";
+  const result = lint(source, CONNECTION_RENDER_RULE, undefined, "probe.tsx");
+  assert.equal(result.failed, false, result.output);
+});
+
+test("repository config enforces no-connection-gated-render on app source and disables it on tests", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const bad =
+    'import { View } from "react-native";\n' +
+    "export function Card({ isConnected }: { isConnected: boolean }) { if (!isConnected) return null; return <View />; }\n";
+  const rejected = lintWithConfig(bad, config, "packages/app/src/screens/probe.tsx");
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /no-connection-gated-render/);
+
+  const testAllowed = lintWithConfig(bad, config, "packages/app/src/screens/probe.test.tsx");
+  assert.equal(testAllowed.failed, false, testAllowed.output);
+});

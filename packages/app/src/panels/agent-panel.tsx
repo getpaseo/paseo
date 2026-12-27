@@ -1,6 +1,7 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
+  AfterWorkspaceSwitch,
   loadingSwitchContent,
   SWITCH_ERROR_CONTENT,
   useSwitchDestination,
@@ -93,6 +94,8 @@ import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel
 import { resolveHistoryPresentation } from "@/panels/history-presentation";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
 import { usePaneContext, usePaneFocus, usePaneTarget } from "@/panels/pane-context";
+import { useReturnToPaneTab } from "@/panels/use-return-to-pane-tab";
+import type { DictationTarget } from "@/dictation";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
@@ -1510,13 +1513,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       onRewindComplete={handleRewindComplete}
     >
       {hasAgentComposer ? (
-        <RewindCommandCenterRegistration
-          serverId={serverId}
-          agentId={agentId}
-          capabilities={agentState.capabilities}
-          timelineSync={historyPresentation.timelineSync}
-          enabled={isPaneFocused}
-        />
+        <AfterWorkspaceSwitch key={`${serverId}:${agentId}`}>
+          <RewindCommandCenterRegistration
+            serverId={serverId}
+            agentId={agentId}
+            capabilities={agentState.capabilities}
+            timelineSync={historyPresentation.timelineSync}
+            enabled={isPaneFocused}
+          />
+        </AfterWorkspaceSwitch>
       ) : null}
       <View style={styles.root}>
         {dock}
@@ -2151,10 +2156,16 @@ function AgentComposer({
     COMPACT_CONTENT_WIDTH,
     { initialIsBelow: isCompactFormFactor },
   );
+  const returnToTab = useReturnToPaneTab();
+  const dictationTarget = useMemo<DictationTarget>(() => {
+    const draftKey = buildDraftStoreKey({ serverId, agentId });
+    return { key: draftKey, sendsTo: draftKey, open: returnToTab };
+  }, [agentId, returnToTab, serverId]);
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       <Composer
         agentId={agentId}
+        dictationTarget={dictationTarget}
         serverId={serverId}
         workspaceId={workspaceId}
         blurOnSubmit={hasSoftwareKeyboard}

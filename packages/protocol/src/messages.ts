@@ -933,7 +933,7 @@ const ToolCallCanceledPayloadSchema = ToolCallBasePayloadSchema.extend({
   error: z.null(),
 });
 
-const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown> =
+export const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown> =
   z.discriminatedUnion("status", [
     ToolCallRunningPayloadSchema,
     ToolCallCompletedPayloadSchema,
@@ -6083,6 +6083,8 @@ export const FetchAgentTimelineResponseMessageSchema = z.object({
     retirements: z.array(AgentTimelineRetirementSchema).optional(),
     /** Seq of the latest active provider_switch marker, or 0 if never switched. */
     activeSegmentStartSeq: z.number().int().nonnegative().optional(),
+    /** Total active projected entries in the timeline, read in O(1) from stored metadata. */
+    totalCount: z.number().int().nonnegative().optional(),
     error: z.string().nullable(),
   }),
 });

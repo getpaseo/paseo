@@ -203,6 +203,60 @@ function useAppShellToastChrome(): AppShellToastChrome {
     () => ZERO_APP_SHELL_CHROME,
   );
 }
+
+/** Where app-wide messages start: under the header and tabs, centered over the active pane. */
+function useAppShellPlacement(): { top: number; left: number; right: number } {
+  const insets = useSafeAreaInsets();
+  const isCompact = useIsCompactFormFactor();
+  const { fontScale } = useViewportSnapshot();
+  const chrome = useAppShellToastChrome();
+  const header = isCompact
+    ? HEADER_TOP_PADDING_MOBILE + compactHeaderInnerHeight(fontScale)
+    : HEADER_INNER_HEIGHT;
+  const gap = chrome.topExtra > 0 ? SPACING[3] : SPACING[2];
+  return {
+    top: insets.top + header + chrome.topExtra + gap,
+    left: SPACING[4] + chrome.left,
+    right: SPACING[4] + chrome.right,
+  };
+}
+
+let appShellSlotHeight = 0;
+
+function setAppShellSlotHeight(height: number): void {
+  appShellSlotHeight = height;
+  notifyAppShellChromeListeners();
+}
+
+/**
+ * Holds one control where app-shell toasts start. Toasts move below it for as long as it is
+ * mounted, so a message never covers the control.
+ */
+export function AppShellTopSlot({ height, children }: { height: number; children: ReactNode }) {
+  const { top, left, right } = useAppShellPlacement();
+  useLayoutEffect(() => {
+    setAppShellSlotHeight(height);
+    return () => setAppShellSlotHeight(0);
+  }, [height]);
+  const style = useMemo(
+    () => [animatedStyles.topSlot, { top, left, right, height }],
+    [height, left, right, top],
+  );
+  return (
+    <View style={style} pointerEvents="box-none">
+      {children}
+    </View>
+  );
+}
+
+function useAppShellSlotClearance(): number {
+  const height = useSyncExternalStore(
+    subscribeAppShellChrome,
+    () => appShellSlotHeight,
+    () => 0,
+  );
+  return height > 0 ? height + SPACING[2] : 0;
+}
 const ACTION_TOAST_RADIUS = mapLayout(
   CONTROL_HEIGHTS.sm,
   (height) => height / 2 + ACTION_TOAST_INSET,
@@ -367,9 +421,6 @@ export function ToastViewport({
   /** Sidebar placement: reports the distance from the region's bottom edge to the toast's top. */
   onBottomCoverageChange?: (coverage: number) => void;
 }) {
-  const insets = useSafeAreaInsets();
-  const isMobile = useIsCompactFormFactor();
-  const { fontScale } = useViewportSnapshot();
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dismissDeadlineRef = useRef<number | null>(null);
   const remainingDurationRef = useRef(0);
@@ -435,27 +486,17 @@ export function ToastViewport({
   );
 
   const panelClearance = useFloatingHeaderOverlayClearance();
-  const appShellChrome = useAppShellToastChrome();
-  const activeChrome = placement === "app-shell" ? appShellChrome : ZERO_APP_SHELL_CHROME;
-  const headerHeight = isMobile ? compactHeaderInnerHeight(fontScale) : HEADER_INNER_HEIGHT;
-  const headerTopPadding = isMobile ? HEADER_TOP_PADDING_MOBILE : 0;
-  const topOffset =
-    placement === "app-shell"
-      ? insets.top + headerTopPadding + headerHeight + activeChrome.topExtra
-      : panelClearance;
+  const appShell = useAppShellPlacement();
+  const slotClearance = useAppShellSlotClearance();
 
   const containerStyle = useMemo(
     () => [
       animatedStyles.container,
       placement === "app-shell"
-        ? {
-            top: topOffset + (activeChrome.topExtra > 0 ? SPACING[3] : SPACING[2]),
-            left: SPACING[4] + activeChrome.left,
-            right: SPACING[4] + activeChrome.right,
-          }
-        : { top: topOffset + SPACING[3] },
+        ? { top: appShell.top + slotClearance, left: appShell.left, right: appShell.right }
+        : { top: panelClearance + SPACING[3] },
     ],
-    [activeChrome.left, activeChrome.right, activeChrome.topExtra, placement, topOffset],
+    [appShell.left, appShell.right, appShell.top, panelClearance, placement, slotClearance],
   );
 
   if (placement === "sidebar") {
@@ -689,6 +730,11 @@ const animatedStyles = NativeStyleSheet.create({
     left: SPACING[4],
     right: SPACING[4],
     zIndex: OVERLAY_Z.toast,
+    alignItems: "center",
+  },
+  topSlot: {
+    position: "absolute",
+    zIndex: OVERLAY_Z.floating,
     alignItems: "center",
   },
   sidebarContainer: {

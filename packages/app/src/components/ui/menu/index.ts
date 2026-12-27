@@ -11,8 +11,10 @@
 export {
   MenuRoot,
   MenuTrigger,
+  MenuTriggerButton,
   useMenuTrigger,
   type MenuTriggerBinding,
+  type MenuTriggerButtonProps,
   type MenuTriggerProps,
   type MenuTriggerState,
 } from "./menu-root";

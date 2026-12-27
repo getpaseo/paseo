@@ -6,17 +6,19 @@ import {
 } from "@getpaseo/client";
 import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { failDictationCapture } from "./capture-recovery";
+import {
+  createDaemonDictationTransportClient,
+  type DaemonDictationClientSource,
+} from "./daemon-transport-client";
+import { LocalAudioRecording } from "./local-audio-recording";
 import {
   DEFAULT_START_TIMEOUT_MS,
   DictationTranscriptionTransport,
-  LocalAudioRecording,
-  createDaemonDictationTransportClient,
-  failDictationCapture,
-  type DaemonDictationClientSource,
   type DictationTransportClient,
   type DictationTransportStreamEvent,
   type TransportState,
-} from "./index";
+} from "./transcription-transport";
 
 // Compile-time guard: real DaemonClient must be accepted directly by createDaemonDictationTransportClient.
 const _assertDaemonClientAdaptable: (client: DaemonClient) => DictationTransportClient = (client) =>
@@ -510,21 +512,27 @@ describe("DictationTranscriptionTransport", () => {
   });
 
   it.each([
-    ["non-retryable while recording", false, false, "paused_after_retries", []],
-    ["non-retryable after confirm", true, false, "failed", []],
+    ["non-retryable while recording", false, false, { kind: "paused_after_retries" }, []],
+    ["non-retryable after confirm", true, false, { kind: "failed", cause: "transcription" }, []],
     [
       "retryable while recording (ack -1, no loop)",
       false,
       true,
-      "paused_after_retries",
+      { kind: "paused_after_retries" },
       [1000, 2000, 4000],
     ],
-    ["retryable after confirm", true, true, "failed", [1000, 2000, 4000]],
-  ] as const)("handles %s", async (_label, sealed, retryable, expectedKind, expectedDelays) => {
+    [
+      "retryable after confirm",
+      true,
+      true,
+      { kind: "failed", cause: "transcription" },
+      [1000, 2000, 4000],
+    ],
+  ] as const)("handles %s", async (_label, sealed, retryable, expected, expectedDelays) => {
     const harness = createHarness();
     const { client, clock, recording, transport } = harness;
     const errorMessage = retryable ? "STT worker crashed" : "Local speech model missing";
-    const expectedState = { kind: expectedKind, reason: errorMessage, retryable };
+    const expectedState = { ...expected, reason: errorMessage, retryable };
 
     if (sealed) {
       client.finishHandler = () =>
@@ -553,7 +561,7 @@ describe("DictationTranscriptionTransport", () => {
       }
     }
 
-    await harness.waitForState((s) => s.kind === expectedKind);
+    await harness.waitForState((s) => s.kind === expected.kind);
     expect(clock.scheduledDelays).toEqual(expectedDelays);
     expect(transport.getState()).toEqual(expectedState);
     expect(recording.getChunkCount()).toBe(1);
@@ -567,53 +575,178 @@ describe("DictationTranscriptionTransport", () => {
     }
   });
 
-  it("exhausts retries when replays repeatedly ack the same prefix, and resets budget only past the high-water mark", async () => {
-    const harness = createHarness();
-    const { client, clock, recording, transport } = harness;
+  it.each([
+    ["fixed prefix acks", () => 0],
+    ["advancing acks past prior seqs", (attempt: number) => attempt - 1],
+  ] as const)(
+    "exhausts retries cleanly with %s while STT commits fail, and resets on reconnect",
+    async (_label, ackSeqForAttempt) => {
+      const harness = createHarness();
+      const { client, clock, recording, transport } = harness;
 
-    harness.startAndAttach([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
-    await client.waitFor(() => client.chunks.length === 2);
+      harness.startAndAttach([new Uint8Array([1, 2])]);
+      await client.waitFor(() => client.chunksFor("d1").length === 1);
 
-    // Every attempt acknowledges seq 0 (the same prefix) then fails before advancing past it.
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const currentId = client.starts[client.starts.length - 1].id;
-      client.emitAck(currentId, 0);
-      client.emitStreamError(currentId, "Stuck after chunk 0", true);
-      await harness.waitForState((s) => s.kind === "retrying" && s.attempt === attempt);
-      clock.advanceBy([1000, 2000, 4000][attempt - 1]);
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        const currentId = client.starts[client.starts.length - 1].id;
+        client.emitAck(currentId, ackSeqForAttempt(attempt));
+        client.emitStreamError(currentId, "STT commit failed", true);
+        const retrying = await harness.waitForState((s) => s.kind === "retrying");
+        expect(retrying).toEqual({
+          kind: "retrying",
+          attempt,
+          maxAttempts: 3,
+          reason: "STT commit failed",
+        });
+        recording.append(new Uint8Array([attempt + 1, attempt + 2]));
+        clock.advanceBy([1000, 2000, 4000][attempt - 1]);
+        await harness.waitForState((s) => s.kind === "streaming");
+        await client.waitFor(() => client.chunksFor(`d${attempt + 1}`).length === attempt + 1);
+      }
+
+      const finalId = client.starts[client.starts.length - 1].id;
+      client.emitAck(finalId, ackSeqForAttempt(4));
+      client.emitStreamError(finalId, "STT commit failed", true);
+      await harness.waitForState((s) => s.kind === "paused_after_retries");
+      expect(clock.scheduledDelays).toEqual([1000, 2000, 4000]);
+      expect(transport.getState()).toEqual({
+        kind: "paused_after_retries",
+        reason: "STT commit failed",
+        retryable: true,
+      });
+      expect(recording.getChunkCount()).toBe(4);
+
+      // Host reconnect grants a fresh retry budget.
+      client.setConnectionState({ status: "connected" });
       await harness.waitForState((s) => s.kind === "streaming");
-    }
+      const recoveredId = client.starts[client.starts.length - 1].id;
+      client.emitStreamError(recoveredId, "Later transient blip", true);
+      expect(transport.getState()).toEqual({
+        kind: "retrying",
+        attempt: 1,
+        maxAttempts: 3,
+        reason: "Later transient blip",
+      });
+    },
+  );
 
-    const finalId = client.starts[client.starts.length - 1].id;
-    client.emitAck(finalId, 0);
-    client.emitStreamError(finalId, "Stuck after chunk 0", true);
-    await harness.waitForState((s) => s.kind === "paused_after_retries");
-    expect(clock.scheduledDelays).toEqual([1000, 2000, 4000]);
+  it.each([
+    ["while recording", false, { kind: "paused_after_retries" }],
+    ["after confirm", true, { kind: "failed", cause: "transcription" }],
+  ] as const)(
+    "exhausts retries when successive restarts replay the same partial %s",
+    async (_label, sealed, expected) => {
+      const harness = createHarness();
+      const { client, clock, transport } = harness;
+      const finishDeferreds: Array<Deferred<{ dictationId: string; text: string }>> = [];
+      if (sealed) {
+        client.finishHandler = () => {
+          const deferred = createDeferred<{ dictationId: string; text: string }>();
+          finishDeferreds.push(deferred);
+          return deferred.promise;
+        };
+      }
 
-    // Reconnect recovers; two failures burn retries 1..2, then advancing past seq 0 to seq 1 resets budget to attempt 1.
-    client.setConnectionState({ status: "connected" });
+      harness.startAndAttach([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
+      await harness.waitForState((s) => s.kind === "streaming");
+      if (sealed) {
+        harness.confirm();
+        await client.waitFor(() => client.finishes.length === 1);
+      }
+
+      const failCurrent = (attemptIndex: number) => {
+        const currentId = client.starts[client.starts.length - 1].id;
+        client.emitPartial(currentId, "first segment");
+        if (sealed) {
+          finishDeferreds[attemptIndex].reject(
+            new DictationStreamError("Later segment failed", { retryable: true }),
+          );
+          return;
+        }
+        client.emitStreamError(currentId, "Later segment failed", true);
+      };
+
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        failCurrent(attempt - 1);
+        const retrying = await harness.waitForState((s) => s.kind === "retrying");
+        expect(retrying).toEqual({
+          kind: "retrying",
+          attempt,
+          maxAttempts: 3,
+          reason: "Later segment failed",
+        });
+        clock.advanceBy([1000, 2000, 4000][attempt - 1]);
+        await harness.waitForState((s) => s.kind === (sealed ? "finalizing" : "streaming"));
+        if (sealed) {
+          await client.waitFor(() => client.finishes.length === attempt + 1);
+        }
+      }
+
+      failCurrent(3);
+      await harness.waitForState((s) => s.kind === expected.kind);
+      expect(clock.scheduledDelays).toEqual([1000, 2000, 4000]);
+      expect(transport.getState()).toEqual({
+        ...expected,
+        reason: "Later segment failed",
+        retryable: true,
+      });
+    },
+  );
+
+  it("resets retry budget only on strictly longer active partials, not empty, whitespace, stale, or replayed partials", async () => {
+    const harness = createHarness();
+    const { client, clock, transport } = harness;
+
+    harness.startAndAttach([new Uint8Array([1, 2])]);
     await harness.waitForState((s) => s.kind === "streaming");
-    client.emitStreamError(client.starts[client.starts.length - 1].id, "Blip 1", true);
+
+    // Seed an initial partial and burn retry 1.
+    client.emitPartial("d1", "hello");
+    client.emitStreamError("d1", "Failure 1", true);
     await harness.waitForState((s) => s.kind === "retrying" && s.attempt === 1);
     clock.advanceBy(1000);
     await harness.waitForState((s) => s.kind === "streaming");
 
-    client.emitStreamError(client.starts[client.starts.length - 1].id, "Blip 2", true);
-    await harness.waitForState((s) => s.kind === "retrying" && s.attempt === 2);
+    // Stale, empty, whitespace, and equal-length replayed partials must not reset retryAttempt.
+    client.emitPartial("d1", "stale longer words from d1");
+    client.emitPartial("d2", "");
+    client.emitPartial("d2", "   \n\t  ");
+    client.emitPartial("d2", "hello");
+
+    client.emitStreamError("d2", "Failure 2", true);
+    expect(transport.getState()).toEqual({
+      kind: "retrying",
+      attempt: 2,
+      maxAttempts: 3,
+      reason: "Failure 2",
+    });
     clock.advanceBy(2000);
     await harness.waitForState((s) => s.kind === "streaming");
 
-    const recoveredId = client.starts[client.starts.length - 1].id;
-    client.emitAck(recoveredId, 1);
-    client.emitStreamError(recoveredId, "Later transient blip", true);
-    await harness.waitForState((s) => s.kind === "retrying" && s.attempt === 1);
+    // Strictly longer partial for active d3 resets retryAttempt back to 0.
+    client.emitPartial("d3", " hello world ");
+    client.emitStreamError("d3", "Later transient blip", true);
     expect(transport.getState()).toEqual({
       kind: "retrying",
       attempt: 1,
       maxAttempts: 3,
       reason: "Later transient blip",
     });
-    expect(recording.getChunkCount()).toBe(2);
+  });
+
+  it("finishes the open stream when confirm lands during a retry", async () => {
+    const harness = createHarness();
+    const { client, clock } = harness;
+    harness.startAndAttach();
+    await harness.waitForState((s) => s.kind === "streaming");
+    client.emitStreamError("d1", "Speech model crashed", true);
+    clock.advanceBy(1000);
+    await client.waitFor(() => client.chunksFor("d2").length === 1);
+
+    harness.confirm();
+    await harness.waitForState((s) => s.kind === "completed");
+    expect(client.starts.map((s) => s.id)).toEqual(["d1", "d2"]);
+    expect(client.finishes).toEqual([{ id: "d2", finalSeq: 0 }]);
   });
 
   it("handles offline start and confirm without burning retries, then auto-finalizes on reconnect", async () => {
@@ -892,17 +1025,17 @@ describe("DictationTranscriptionTransport", () => {
     withAudio.startAndAttach([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
     await withAudio.waitForState((s) => s.kind === "streaming");
 
-    const outcomeWithAudio = failDictationCapture(
+    failDictationCapture(
       withAudio.recording,
       withAudio.transport,
       "Dictation was interrupted by another audio source.",
     );
 
-    expect(outcomeWithAudio).toBe("failed");
     expect(withAudio.recording.getPhase()).toBe("stopped");
     expect(withAudio.client.cancels).toEqual(["d1"]);
     expect(withAudio.transport.getState()).toEqual({
       kind: "failed",
+      cause: "capture",
       reason: "Dictation was interrupted by another audio source.",
       retryable: true,
     });
@@ -926,12 +1059,11 @@ describe("DictationTranscriptionTransport", () => {
     const withoutAudio = createHarness();
     withoutAudio.startAndAttach([]);
     await withoutAudio.waitForState((s) => s.kind === "streaming");
-    const outcomeWithoutAudio = failDictationCapture(
+    failDictationCapture(
       withoutAudio.recording,
       withoutAudio.transport,
       "Dictation was interrupted by another audio source.",
     );
-    expect(outcomeWithoutAudio).toBe("discarded");
     expect(withoutAudio.recording.getPhase()).toBe("idle");
     expect(withoutAudio.client.cancels).toEqual(["d1"]);
     expect(withoutAudio.transport.getState()).toEqual({ kind: "idle" });

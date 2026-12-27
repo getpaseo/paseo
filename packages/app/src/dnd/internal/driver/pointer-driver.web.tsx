@@ -7,11 +7,13 @@ import {
   useState,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { View } from "react-native";
 import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
 import {
   createWebPointerController,
+  type DragHandleKeyboardBinding,
   type PointerDragGroupProps,
   type PointerDragHandleProps,
   type PointerDriverHostProps,
@@ -110,8 +112,112 @@ const toSample = (e: PointerEvent): WebPointerSample => ({
 const isEl = (v: unknown): v is HTMLElement =>
   typeof HTMLElement !== "undefined" && v instanceof HTMLElement;
 
+const TEXT_INPUT_DESCENDANT_SELECTOR =
+  "input, textarea, select, [contenteditable='true'], [contenteditable='']";
+
+const INTERACTIVE_DESCENDANT_SELECTOR = `${TEXT_INPUT_DESCENDANT_SELECTOR}, button`;
+const DRAG_IGNORED_DESCENDANT_SELECTOR = "[data-dnd-ignore='true']";
+
+function matchesDescendantSelector(
+  hostEl: Element,
+  target: EventTarget | null,
+  selector: string,
+): boolean {
+  if (!(target instanceof HTMLElement) || target === hostEl) return false;
+  const match = target.closest(selector);
+  return Boolean(match && match !== hostEl);
+}
+
+function isDragIgnoredDescendant(hostEl: Element, target: EventTarget | null): boolean {
+  return matchesDescendantSelector(hostEl, target, DRAG_IGNORED_DESCENDANT_SELECTOR);
+}
+
+function isHostKeyboardIgnoredDescendant(hostEl: Element, target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement) || target === hostEl) return false;
+  if (target.isContentEditable) return true;
+  return (
+    matchesDescendantSelector(hostEl, target, TEXT_INPUT_DESCENDANT_SELECTOR) ||
+    isDragIgnoredDescendant(hostEl, target)
+  );
+}
+
+export function isInteractiveHandleDescendant(
+  handleEl: Element,
+  target: EventTarget | null,
+): boolean {
+  if (!(target instanceof HTMLElement) || target === handleEl) return false;
+  if (target.isContentEditable) return true;
+  return (
+    matchesDescendantSelector(handleEl, target, INTERACTIVE_DESCENDANT_SELECTOR) ||
+    isDragIgnoredDescendant(handleEl, target)
+  );
+}
+
+function isButtonDescendant(hostEl: Element, target: EventTarget | null): boolean {
+  return matchesDescendantSelector(hostEl, target, "button");
+}
+
+function useWebKeyboardBinding(
+  ref: RefObject<View | null>,
+  keyboard: DragHandleKeyboardBinding | null | undefined,
+  options: {
+    ignoreTarget: (hostEl: Element, target: EventTarget | null) => boolean;
+    liftButtonOnEnter: boolean;
+    blurMode: "blur" | "focusout";
+  },
+): void {
+  const { ignoreTarget, liftButtonOnEnter, blurMode } = options;
+  const keyboardRef = useRef(keyboard ?? null);
+  useLayoutEffect(() => {
+    keyboardRef.current = keyboard ?? null;
+  }, [keyboard]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!isEl(el)) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const kb = keyboardRef.current;
+      if (!kb || ignoreTarget(el, e.target)) return;
+      // On non-handle rows (such as a tab chip button), Enter activates the button until lifted;
+      // Space lifts the item, and once lifted Enter or Space commits the drop.
+      if (
+        !liftButtonOnEnter &&
+        e.key === "Enter" &&
+        !kb.isLifted?.() &&
+        isButtonDescendant(el, e.target)
+      ) {
+        return;
+      }
+      const handled = kb.onKeyDown({
+        key: e.key,
+        preventDefault: () => e.preventDefault(),
+      });
+      if (handled) {
+        e.stopPropagation();
+      }
+    };
+    const onBlur = (e: Event) => {
+      if (
+        blurMode === "focusout" &&
+        e instanceof FocusEvent &&
+        e.relatedTarget instanceof Node &&
+        el.contains(e.relatedTarget)
+      ) {
+        return;
+      }
+      keyboardRef.current?.onBlur?.();
+    };
+    el.addEventListener("keydown", onKeyDown);
+    el.addEventListener(blurMode, onBlur);
+    return () => {
+      el.removeEventListener("keydown", onKeyDown);
+      el.removeEventListener(blurMode, onBlur);
+    };
+  }, [blurMode, ignoreTarget, liftButtonOnEnter, ref]);
+}
+
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, style, testID, session, children } = props;
+  const { source, keyboard, style, testID, session, children } = props;
   const ref = useRef<View>(null);
   const detachRef = useRef<(() => void) | null>(null);
   const [ctrl] = useState(() => {
@@ -172,7 +278,18 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
             ],
             [window, "blur", c.onBlur],
           ];
-          if (isEl(el)) pairs.push([el, "lostpointercapture", onCancel]);
+          if (isEl(el)) {
+            pairs.push([
+              el,
+              "lostpointercapture",
+              (e) => {
+                // lostpointercapture bubbles: taking capture from a child (e.g. an ancestor
+                // GestureDetector's PointerEventManager capturing event.target on pointerdown)
+                // fires lostpointercapture on that child, which must not cancel our capture.
+                if (e.target === el) onCancel(e);
+              },
+            ]);
+          }
           for (const [t, k, fn] of pairs) t.addEventListener(k, fn);
           detachRef.current = () => pairs.forEach(([t, k, fn]) => t.removeEventListener(k, fn));
         },
@@ -183,12 +300,24 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   });
 
   useLayoutEffect(() => ctrl.updateConfig(source), [ctrl, source]);
+  useWebKeyboardBinding(ref, keyboard, {
+    ignoreTarget: isHostKeyboardIgnoredDescendant,
+    liftButtonOnEnter: false,
+    blurMode: "focusout",
+  });
   useEffect(() => {
     const el = ref.current;
-    const onDown = (e: PointerEvent) => ctrl.onPointerDown(toSample(e), false);
-    if (isEl(el)) el.addEventListener("pointerdown", onDown);
+    const onDown = (e: PointerEvent) => {
+      if (isEl(el) && isDragIgnoredDescendant(el, e.target)) return;
+      ctrl.onPointerDown(toSample(e), false);
+    };
+    if (isEl(el)) {
+      el.addEventListener("pointerdown", onDown);
+    }
     return () => {
-      if (isEl(el)) el.removeEventListener("pointerdown", onDown);
+      if (isEl(el)) {
+        el.removeEventListener("pointerdown", onDown);
+      }
       ctrl.dispose();
     };
   }, [ctrl]);
@@ -202,26 +331,15 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   );
 }
 
-const INTERACTIVE_DESCENDANT_SELECTOR =
-  "input, textarea, select, button, [contenteditable='true'], [contenteditable='']";
-
-export function isInteractiveHandleDescendant(
-  handleEl: Element,
-  target: EventTarget | null,
-): boolean {
-  if (!(target instanceof HTMLElement) || target === handleEl) return false;
-  if (target.isContentEditable) return true;
-  const interactive = target.closest(INTERACTIVE_DESCENDANT_SELECTOR);
-  return Boolean(interactive && interactive !== handleEl);
-}
-
 export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const ctrl = useContext(WebHandleContext);
   const ref = useRef<View>(null);
-  const keyboardRef = useRef(props.keyboard ?? null);
-  useLayoutEffect(() => {
-    keyboardRef.current = props.keyboard ?? null;
-  }, [props.keyboard]);
+
+  useWebKeyboardBinding(ref, props.keyboard, {
+    ignoreTarget: isInteractiveHandleDescendant,
+    liftButtonOnEnter: true,
+    blurMode: "blur",
+  });
 
   useEffect(() => {
     const el = ref.current;
@@ -231,27 +349,9 @@ export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
       e.stopPropagation();
       ctrl.onPointerDown(toSample(e), true);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      const keyboard = keyboardRef.current;
-      if (!keyboard || isInteractiveHandleDescendant(el, e.target)) return;
-      const handled = keyboard.onKeyDown({
-        key: e.key,
-        preventDefault: () => e.preventDefault(),
-      });
-      if (handled) {
-        e.stopPropagation();
-      }
-    };
-    const onBlur = () => {
-      keyboardRef.current?.onBlur?.();
-    };
     el.addEventListener("pointerdown", onDown);
-    el.addEventListener("keydown", onKeyDown);
-    el.addEventListener("blur", onBlur);
     return () => {
       el.removeEventListener("pointerdown", onDown);
-      el.removeEventListener("keydown", onKeyDown);
-      el.removeEventListener("blur", onBlur);
     };
   }, [ctrl]);
 

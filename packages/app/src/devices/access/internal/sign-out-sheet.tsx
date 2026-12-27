@@ -3,7 +3,7 @@ import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Field } from "@/components/ui/form-field";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { formatDurationLabel, formatTransportLabel } from "@/devices/device-display";
-import { StatusDot } from "@/devices/status-dot";
+import { StatusDot } from "@/components/ui/status-dot";
 import type { SheetOutcome } from "./change-lock";
 import { ConfirmChangeSheet, SheetIntro } from "./confirm-change-sheet";
 import type { DevicePresence } from "./model";
@@ -13,12 +13,16 @@ const COPY = {
   device: {
     title: "devices.access.signOutTitle",
     confirm: "devices.access.signOut",
+    saving: "devices.access.signingOut",
+    error: "devices.access.signOutError",
     refused: "devices.access.revokeDeviceMessage",
     testID: "sign-out-device",
   },
   person: {
     title: "devices.access.removeTitle",
     confirm: "devices.access.remove",
+    saving: "devices.access.removing",
+    error: "devices.access.removeError",
     refused: "devices.access.revokeAccountMessage",
     testID: "remove-person",
   },
@@ -49,15 +53,16 @@ export function SignOutSheet({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const { title, confirm, refused, testID } = COPY[target];
+  const { title, confirm, saving, error, refused, testID } = COPY[target];
   return (
     <ConfirmChangeSheet
       title={t(title, { name })}
       hostName={hostName}
       effects={currentEffects}
       confirmLabel={t(confirm)}
+      savingLabel={t(saving)}
+      errorPrefix={t(error)}
       confirmVariant="destructive"
-      busyMessage={t("devices.access.changeBusy")}
       testID={testID}
       onConfirm={onConfirm}
       onClose={onClose}

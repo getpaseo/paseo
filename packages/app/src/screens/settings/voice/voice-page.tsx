@@ -19,6 +19,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { HostOfflineConnectionBanner } from "@/screens/settings/host-page";
 import { MuteAudioWhileDictatingRow } from "./mute-audio-row";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
@@ -58,10 +59,13 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   // Selecting a model changes which models are in use, so the catalog is re-read after a save.
   const save = useCallback<SavePatch>(
     async (patch) => {
-      await patchConfig({ features: patch });
+      const updated = await patchConfig({ features: patch });
+      if (!updated) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
       refreshModels();
     },
-    [patchConfig, refreshModels],
+    [patchConfig, refreshModels, t],
   );
   const saveSwitch = useCallback(
     (patch: SpeechSettingsPatch) => {
@@ -100,11 +104,17 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const dismissSheet = useCallback(() => setSheet(null), []);
 
   const features = config?.features;
-  if (!isConnected || !supported || !features) {
+  if (!features || (isConnected && !supported)) {
     let unavailableContent: React.ReactNode;
     if (!isConnected) {
       unavailableContent = (
-        <Alert size="md" variant="warning" title={t("settings.voice.offline")} />
+        <HostOfflineConnectionBanner
+          serverId={serverId}
+          showFallback
+          size="md"
+          title={t("settings.voice.offline")}
+          testID="voice-offline-alert"
+        />
       );
     } else if (!supported) {
       unavailableContent = (
@@ -127,6 +137,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
       </HostVoiceUnavailableView>
     );
   }
+  const isOffline = !isConnected;
   const envOverrides = config?.envOverrides ?? EMPTY_ENV_OVERRIDES;
   const siteRow = (siteId: SpeechSiteId, label: string) => (
     <SpeechSiteRow
@@ -138,6 +149,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
         envOverrides,
         localModels: localModels.models,
       })}
+      disabled={isOffline}
       onOpen={openSheet}
     />
   );
@@ -153,11 +165,18 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
 
   return (
     <View testID="voice-settings">
+      <HostOfflineConnectionBanner
+        serverId={serverId}
+        showFallback={isOffline}
+        title={t("settings.voice.offline")}
+        testID="voice-offline-alert"
+      />
       <SettingsSection title={t("settings.voice.dictation.title")} testID="voice-dictation">
         <VoiceDictationCard
           dictationEnabled={features.dictation.enabled}
           dictationEnvVar={envOverrides["features.dictation.enabled"]}
           onChangeDictation={setDictationEnabled}
+          disabled={isOffline}
           isMuteAudioSupported={outputMute.isSupported}
           muteAudioWhileDictating={appSettings.muteAudioWhileDictating}
           onChangeMuteAudio={setMuteAudioWhileDictating}
@@ -176,6 +195,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
             hint={t("settings.voice.voiceMode.enabledHint")}
             envVar={envOverrides["features.voiceMode.enabled"]}
             value={features.voiceMode.enabled}
+            disabled={isOffline}
             onChange={setVoiceModeEnabled}
           />
           {siteRow("voiceMode.stt", t("settings.voice.sites.voiceModeStt"))}
@@ -200,6 +220,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           site={sheetSite}
           envOverrides={envOverrides}
           localModels={localModels}
+          isOffline={isOffline}
           visible={sheet.visible}
           onClose={closeSheet}
           onDismiss={dismissSheet}
@@ -214,6 +235,7 @@ export function VoiceDictationCard({
   dictationEnabled,
   dictationEnvVar,
   onChangeDictation,
+  disabled = false,
   isMuteAudioSupported,
   muteAudioWhileDictating,
   onChangeMuteAudio,
@@ -222,6 +244,7 @@ export function VoiceDictationCard({
   dictationEnabled: boolean;
   dictationEnvVar: string | undefined;
   onChangeDictation: (value: boolean) => void;
+  disabled?: boolean;
   isMuteAudioSupported: boolean;
   muteAudioWhileDictating: boolean;
   onChangeMuteAudio: (value: boolean) => void;
@@ -235,6 +258,7 @@ export function VoiceDictationCard({
         hint={t("settings.voice.dictation.enabledHint")}
         envVar={dictationEnvVar}
         value={dictationEnabled}
+        disabled={disabled}
         onChange={onChangeDictation}
       />
       {isMuteAudioSupported ? (
@@ -290,12 +314,14 @@ function FeatureSwitchRow({
   hint,
   envVar,
   value,
+  disabled = false,
   onChange,
 }: {
   label: string;
   hint: string;
   envVar: string | undefined;
   value: boolean;
+  disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -304,7 +330,7 @@ function FeatureSwitchRow({
       <Switch
         value={value}
         onValueChange={onChange}
-        disabled={Boolean(envVar)}
+        disabled={disabled || Boolean(envVar)}
         accessibilityLabel={label}
       />
     </SettingsRow>
@@ -315,11 +341,13 @@ function SpeechSiteRow({
   siteId,
   label,
   summary,
+  disabled = false,
   onOpen,
 }: {
   siteId: SpeechSiteId;
   label: string;
   summary: SpeechSiteSummary;
+  disabled?: boolean;
   onOpen: (siteId: SpeechSiteId) => void;
 }) {
   const { t } = useTranslation();
@@ -331,6 +359,7 @@ function SpeechSiteRow({
       hint={isDiscontinuedTts ? t("settings.voice.openai.ttsDiscontinuedShort") : undefined}
       hintStatus={isDiscontinuedTts ? "error" : undefined}
       summary={summaryLabel(t, siteId, summary)}
+      disabled={disabled}
       onPress={open}
       testID={`voice-site-${siteId}`}
     />

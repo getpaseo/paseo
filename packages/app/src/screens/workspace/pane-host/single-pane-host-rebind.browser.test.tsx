@@ -31,6 +31,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createDeferred } from "@/test-utils/deferred";
+import { dictationStore } from "@/dictation";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import { createTestIdleAgent } from "@/test/agent";
 import {
@@ -364,6 +365,9 @@ function fakeMicrophone(opened: Promise<void> = Promise.resolve()) {
     },
   });
   onTestFinished(async () => {
+    // Dictations outlive their composer, so they would outlive the test too.
+    const targetKeys = Object.keys(dictationStore.getState().sessionsByTargetKey);
+    await Promise.all(targetKeys.map((targetKey) => dictationStore.cancel(targetKey)));
     Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
     await context.close();
   });
@@ -802,7 +806,7 @@ describe("a pane host that takes the next workspace in place", () => {
     await expect(firstFrameOfSwitch(B, () => onScreen("agent-not-found"))).resolves.toBe(false);
   });
 
-  it("cancels the dictation of the agent it leaves", async () => {
+  it("keeps recording for the agent it leaves, and shows it only there", async () => {
     fakeMicrophone();
     const recorder = fakeRecorder();
     const daemon = createFakeDictationDaemon();
@@ -811,9 +815,13 @@ describe("a pane host that takes the next workspace in place", () => {
     await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
     await expect.poll(() => daemon.started).toHaveLength(1);
 
-    // The reset runs before the first paint, so look once the switch has flushed.
+    // The composer changes agents before the first paint, so look once the switch has flushed.
     await showAgent(B);
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
+
+    await switchTo(A);
+    expect(daemon.cancelled).toEqual([]);
+    await userEvent.click(page.getByRole("button", { name: "Cancel dictation" }));
 
     await expect.poll(() => daemon.cancelled).toEqual(daemon.started);
     // The stream is cancelled, and the recorder's last audio must be discarded without decoding or opening another stream.
@@ -822,7 +830,7 @@ describe("a pane host that takes the next workspace in place", () => {
     expect(daemon.started).toHaveLength(1);
   });
 
-  it("drops a recording still opening for the agent it leaves", async () => {
+  it("opens the microphone for the agent that asked, even after leaving it", async () => {
     const opened = createDeferred();
     const microphone = fakeMicrophone(opened.promise);
     const daemon = createFakeDictationDaemon();
@@ -834,11 +842,12 @@ describe("a pane host that takes the next workspace in place", () => {
     await showAgent(B);
     await act(async () => opened.resolve());
 
-    // Startup has run through once it has let go of the microphone it was given.
-    await expect.poll(microphone.trackStates).toEqual(["ended"]);
-
+    await expect.poll(() => daemon.started).toHaveLength(1);
+    expect(microphone.trackStates()).toEqual(["live"]);
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
-    expect(daemon.started).toEqual([]);
+
+    await switchTo(A);
+    await expect.element(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
   });
 
   it("dictates to the next agent while the last one's transcript is still on its way", async () => {

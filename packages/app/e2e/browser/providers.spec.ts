@@ -72,6 +72,8 @@ import {
 import {
   cancelRename,
   chooseProviderAction,
+  expectProviderActionDisabled,
+  expectProviderActionEnabled,
   expectProviderActions,
   expectProviderStatus,
   expectRenameFields,
@@ -118,6 +120,7 @@ import {
   readConfiguredProvider,
   readHomeFile,
   removeVariable,
+  saveProviderSettings,
   saveProviderText,
   submitDuplicate,
 } from "../support/helpers/provider-instances";
@@ -127,7 +130,6 @@ import {
   expectRowMenuShown,
   openRowMenu,
   providerListRow,
-  providerPageSwitch,
   providerRowSwitch,
   providerRowText,
   readHeaderMenuItems,
@@ -531,7 +533,7 @@ test.describe("Provider settings, catalog, and removal", () => {
         await expectInstallOpensGuide(page, CUSTOM_PROVIDER.installGuide);
         await expectProviderActions(page, {
           offers: ["Remove"],
-          withholds: ["Duplicate", "Docs", "Rename", "Edit command"],
+          withholds: ["Duplicate", "Docs", "Rename", "Edit command", "Enable", "Disable"],
         });
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
@@ -673,45 +675,51 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await expect(page.getByTestId("provider-settings-form")).toBeVisible();
     });
 
-    await test.step("copies the terminal sign-in command", async () => {
+    await test.step("copies the terminal sign-in command across Default, Custom and Managed", async () => {
       const mode = (name: string) => page.getByRole("button", { name, exact: true });
       await expect(mode("Default")).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveText("claude auth login");
       await mode("Custom").click();
       await saveProviderText(page, { field: "Config folder", value: "/tmp/paseo-custom-login" });
       await expect(page.getByTestId("provider-sign-in-command")).toContainText(
         "/tmp/paseo-custom-login",
       );
       await mode("Managed").click();
+      await saveProviderSettings(page);
       await expect(page.getByTestId("provider-sign-in-command")).toContainText(INSTANCE_ID);
       await expect(page.getByTestId("provider-sign-in-command")).toContainText("claude auth login");
       expect(await copySignInCommand(page)).toContain("claude auth login");
       await mode("Default").click();
-      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      await saveProviderSettings(page);
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveText("claude auth login");
     });
 
     const installation = page.getByTestId("provider-installation");
 
-    await test.step("drops and restores Installation with the source, before the host has it", async () => {
+    await test.step("keeps live host untouched while editing and drops/restores Installation on Save", async () => {
       await expect(installation).toBeVisible();
-      const toKey = holdHostConfigWrites(gate);
       await chooseProviderSetting(page, {
         field: "Credential source",
         current: "CLI login",
         next: "API key",
       });
+      // Picking without Save keeps live host sections untouched.
+      await expect(installation).toBeVisible();
+      const toKey = holdHostConfigWrites(gate);
+      await page.getByTestId("provider-settings-save").click();
       await expect(installation).toHaveCount(0);
       await toKey.waitForHeldRequest();
       toKey.release();
       toKey.remove();
       await expectProviderStatus(page, "Needs API key");
 
-      const toLogin = holdHostConfigWrites(gate);
       await chooseProviderSetting(page, {
         field: "Credential source",
         current: "API key",
         next: "CLI login",
       });
+      const toLogin = holdHostConfigWrites(gate);
+      await page.getByTestId("provider-settings-save").click();
       await expect(installation).toBeVisible();
       await toLogin.waitForHeldRequest();
       toLogin.release();
@@ -719,27 +727,22 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await expect(page.getByTestId("provider-status")).not.toContainText("Needs API key");
     });
 
-    await test.step("saves a Base URL and a name without losing the key typed beside them", async () => {
+    await test.step("preserves staged secret and Base URL across Rename before explicit Save", async () => {
       await expect(installation).toBeVisible();
       await chooseProviderSetting(page, {
         field: "Credential source",
         current: "CLI login",
         next: "API key",
       });
-      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
-      // The key is setup left to do, said once and by its field's name.
-      await expectProviderStatus(page, "Needs API key");
-      await expect(page.getByText(/is missing its API key/)).toHaveCount(0);
-      // The host refuses to inspect until the key is set, so there is nothing to show.
-      await expect(installation).toHaveCount(0);
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);
-      await saveProviderText(page, { field: "Base URL", value: "https://api.z.ai/api/anthropic" });
+      await page
+        .getByRole("textbox", { name: "Base URL", exact: true })
+        .fill("https://api.z.ai/api/anthropic");
       await openRenameByPencil(page, "Work");
       await expectRenameFields(page, { name: "Work", description: "" });
       await fillRenameFields(page, { name: "Work account", description: "" });
       await saveRename(page);
-      // The new name shows only after everything the Base URL save published has arrived.
       await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
       await expect(apiKey).toHaveValue(INSTANCE_SECRET);
       expect(await readConfiguredProvider(INSTANCE_ID)).not.toHaveProperty("description");
@@ -781,11 +784,12 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         .toMatchObject({ label: "Client account", description: "Use for client repositories" });
     });
 
-    await test.step("saves the key, keeping it out of config.json", async () => {
-      await page.getByRole("button", { name: "Save API key", exact: true }).click();
+    await test.step("saves key, source, and Base URL together, keeping the key out of config.json", async () => {
+      await saveProviderSettings(page);
 
       await expect(page.getByRole("button", { name: "Clear API key", exact: true })).toBeEnabled();
       await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("");
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
       await expect(installation).toBeVisible();
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
@@ -799,6 +803,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
       expect(await readHomeFile("provider-secrets.json")).toBe("");
       await page.getByRole("button", { name: "Managed", exact: true }).click();
+      await saveProviderSettings(page);
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
         .toMatchObject({
@@ -809,6 +814,34 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
           },
         });
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
+    });
+
+    await test.step("guards unsaved edits on leave and ignores clicking the open provider row", async () => {
+      const baseUrl = page.getByRole("textbox", { name: "Base URL", exact: true });
+      await baseUrl.fill("https://unsaved.test");
+      await expect(page.getByTestId("provider-settings-save")).toBeEnabled();
+
+      const dialogs: string[] = [];
+      const dismiss = (d: Dialog) => void (dialogs.push(d.message()), d.dismiss());
+      page.on("dialog", dismiss);
+      try {
+        await providerListRow(page, "Client account").click();
+        await expect(baseUrl).toHaveValue("https://unsaved.test");
+        expect(dialogs).toEqual([]);
+
+        await page.getByTestId("provider-detail-back").click();
+        await expect.poll(() => dialogs.length).toBe(1);
+        expect(dialogs[0]).toContain("Discard changes?");
+        await expect(baseUrl).toHaveValue("https://unsaved.test");
+      } finally {
+        page.off("dialog", dismiss);
+      }
+
+      page.once("dialog", (d) => void d.accept());
+      await page.getByTestId("provider-detail-back").click();
+      await expectProvidersListAlone(page);
+      await openProviderDetail(page, "Client account");
+      await expect(baseUrl).toHaveValue("https://api.z.ai/api/anthropic");
     });
 
     await test.step("adds, edits and removes environment variables", async () => {
@@ -1169,15 +1202,16 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       await expect(page.getByTestId("provider-refresh")).toHaveAccessibleName("Refresh");
     });
 
-    await test.step("holds the page's switch while the row's switch is being saved", async () => {
+    await test.step("holds the page's Enable while the row's switch is being saved", async () => {
       gate.holdNextServerMessage(CONFIG_RESPONSE);
       await providerRowSwitch(page, MOCK.name).click();
       await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
-      await expect(providerPageSwitch(page, MOCK.name)).toBeDisabled();
+      await expectProviderActionDisabled(page, "Enable");
       gate.releaseHeldServerMessage(CONFIG_RESPONSE);
-      await expect(providerPageSwitch(page, MOCK.name)).toBeEnabled();
-      await providerRowSwitch(page, MOCK.name).click();
-      await expect(providerPageSwitch(page, MOCK.name)).toBeChecked();
+      await expect(providerRowSwitch(page, MOCK.name)).toBeEnabled();
+      await chooseProviderAction(page, "Enable");
+      await expect(providerRowSwitch(page, MOCK.name)).toBeChecked();
+      await expectProviderActionEnabled(page, "Disable");
     });
 
     await test.step("duplicates from a row and opens the copy beside the list", async () => {
@@ -1252,7 +1286,7 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
   }
 });
 
-test.describe("the Enabled switch and Remove, when the host is slow or says no", () => {
+test.describe("enabling and Remove, when the host is slow or says no", () => {
   const PROVIDER = { id: "polish-custom", name: "Polish custom" };
   const REFUSAL = "The config file is read-only";
   const WRITE = "set_daemon_config_request";
@@ -1267,29 +1301,29 @@ test.describe("the Enabled switch and Remove, when the host is slow or says no",
     await seeded.restore();
   });
 
-  test("turns under the press, on the row and on the page", async ({ page }) => {
+  test("turns under the press, from the row's switch and from the page's menu", async ({
+    page,
+  }) => {
     const gate = await installDaemonWebSocketGate(page);
     await page.setViewportSize(SPLIT_WINDOW);
     await openProviders(page);
     await openProviderDetail(page, PROVIDER.name);
     const row = providerRowSwitch(page, PROVIDER.name);
-    const header = providerPageSwitch(page, PROVIDER.name);
 
-    for (const [pressed, enabled] of [
-      [row, false],
-      [header, true],
-    ] as const) {
+    for (const { press, enabled, next } of [
+      { press: () => row.click(), enabled: false, next: "Enable" },
+      { press: () => chooseProviderAction(page, "Enable"), enabled: true, next: "Disable" },
+    ]) {
       gate.holdNextClientRequest(WRITE);
-      await pressed.click();
+      await press();
       await gate.waitForHeldClientRequest();
-      for (const shown of [row, header]) {
-        await expect(shown).toBeChecked({ checked: enabled });
-        await expect(shown).toBeDisabled();
-      }
+      await expect(row).toBeChecked({ checked: enabled });
+      await expect(row).toBeDisabled();
+      await expectProviderActionDisabled(page, next);
       const drawn = await watchSwitch(row);
       gate.releaseHeldClientRequest();
       await expect(row).toBeEnabled();
-      await expect(header).toBeEnabled();
+      await expectProviderActionEnabled(page, next);
       // The answer keeps the value the press drew, with no frame of the old one.
       expect(await drawn()).toEqual([String(enabled)]);
     }
@@ -1301,19 +1335,17 @@ test.describe("the Enabled switch and Remove, when the host is slow or says no",
     await openProviders(page);
     await openProviderDetail(page, PROVIDER.name);
     const row = providerRowSwitch(page, PROVIDER.name);
-    const header = providerPageSwitch(page, PROVIDER.name);
 
     gate.holdNextClientRequest(WRITE);
-    await header.click();
+    await chooseProviderAction(page, "Disable");
     await gate.waitForHeldClientRequest();
     await expect(row).not.toBeChecked();
     gate.refuseHeldClientRequest(REFUSAL);
 
     await expect(page.getByTestId("app-toast-message")).toContainText(REFUSAL);
-    for (const shown of [row, header]) {
-      await expect(shown).toBeChecked();
-      await expect(shown).toBeEnabled();
-    }
+    await expect(row).toBeChecked();
+    await expect(row).toBeEnabled();
+    await expectProviderActionEnabled(page, "Disable");
   });
 
   test("says why a Remove was refused and keeps the provider", async ({ page }) => {

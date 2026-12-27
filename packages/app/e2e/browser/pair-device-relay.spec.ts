@@ -29,10 +29,11 @@ import {
   expectCompletePairingQr,
   expectConnectedClientRow,
   expandConnectedClientRow,
-  cancelPairOrInviteSheet,
-  chooseSomeoneElseAsCollaborator,
-  expectOpenRouteWarning,
-  expectNoOpenRouteWarning,
+  expectCollaboratorRoleDetails,
+  expectOwnerRoleDetails,
+  expectInviteSomeoneHidden,
+  expectInviteSomeoneVisible,
+  fillInviteSomeone,
   expectInviteFormReady,
   expectPendingInviteFor,
   expectOwnPendingInvite,
@@ -47,7 +48,8 @@ import {
   openRelayPairing,
   goBackInSheet,
   expectPairingSaysPasswordProtected,
-  openPairOrInviteSheet,
+  openConnectAnotherDevice,
+  openInviteSomeone,
   preparePairingHost,
 } from "../support/helpers/pair-device";
 import {
@@ -81,6 +83,7 @@ import {
   expectNoAccessControlSheet,
   expectNoDevices,
   expectNoSharedAccess,
+  expectNoSharedAccessPeople,
   expectPersonListed,
   expectSheetLostConnection,
   expectNoRelayInvitesOffer,
@@ -156,15 +159,13 @@ test("lists connected clients with scopes and creates a relay invite from Pair o
     await expect(card.getByText("daemon.read", { exact: true })).toBeVisible();
     await expect(card.getByText("workspace.read", { exact: true })).toBeVisible();
 
-    await openPairOrInviteSheet(page);
-    await submitInvite(page);
+    await openConnectAnotherDevice(page);
     await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
 
     await test.step("keeps the pairing QR code inside its compact tile", async () => {
       await page.setViewportSize({ width: 320, height: 568 });
-      await openPairOrInviteSheet(page);
-      await submitInvite(page);
+      await openConnectAnotherDevice(page);
       await expectPairingOffer(page, daemon);
       await expectCompletePairingQr(page);
     });
@@ -174,7 +175,7 @@ test("lists connected clients with scopes and creates a relay invite from Pair o
   }
 });
 
-test("warns before inviting a collaborator while access control is off, then lists the invite", async ({
+test("hides Invite someone while access control is off, and shows honest role capabilities once on", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-open-invite", {
@@ -182,18 +183,41 @@ test("warns before inviting a collaborator while access control is off, then lis
   });
   try {
     await preparePairingHost(page, daemon);
-    await openPairOrInviteSheet(page);
-    await chooseSomeoneElseAsCollaborator(page, "Alex");
-    await expectOpenRouteWarning(page);
+    await expectInviteSomeoneHidden(page);
+    await expectNoSharedAccess(page);
+
+    await enableAccessControl(page);
+    await expectInviteSomeoneVisible(page);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openInviteSomeone(page);
+    const hostUserStatement = await expectCollaboratorRoleDetails(page);
+    // On a phone the Collaborator host-user statement fits in view without scrolling.
+    await expect(hostUserStatement).toBeInViewport({ ratio: 1 });
+
+    await fillInviteSomeone(page, "Alex", "owner");
+    await expectOwnerRoleDetails(page);
+    await fillInviteSomeone(page, "Alex", "collaborator");
+    await expectCollaboratorRoleDetails(page);
     await submitInvite(page);
+    await expect(page.getByTestId("pair-or-invite-sheet")).toContainText("Invite Alex");
+    await expect(page.getByTestId("pair-or-invite-share-hint")).toHaveText(
+      "Alex can scan this with Paseo or open the link",
+    );
+    await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
+    await expectPendingInviteFor(page, "Alex", "Collaborator");
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await disableAccessControl(page);
+    await expectInviteSomeoneHidden(page);
     await expectPendingInviteFor(page, "Alex", "Collaborator");
   } finally {
     await daemon.close();
   }
 });
 
-test("lists a My device invite under Your account on an open host, and revokes it there", async ({
+test("lists a Connect another device invite under Your account on an open host, and revokes it there", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-own-invite", {
@@ -201,8 +225,8 @@ test("lists a My device invite under Your account on an open host, and revokes i
   });
   try {
     await preparePairingHost(page, daemon);
-    await openPairOrInviteSheet(page);
-    await submitInvite(page);
+    await openConnectAnotherDevice(page);
+    await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
     await expectOwnPendingInvite(page);
     await revokeOwnPendingInvite(page);
@@ -377,7 +401,7 @@ test("signs out a device, then removes its person, saying what each needs to com
       await expectDisconnectedBySignOut(page, "remove-person", []);
       await confirmSignOut(page, "remove-person");
       await expectSignOutSheetClosed(page, "remove-person");
-      await expectNoSharedAccess(page);
+      await expectNoSharedAccessPeople(page);
     });
   } finally {
     await phone?.close();
@@ -499,32 +523,34 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectHostPassword(page, "Off");
     });
 
-    await test.step("Add device and Edit profile survive a connection drop on a phone", async () => {
+    await test.step("Connect a device for Alex and Edit profile survive a connection drop on a phone", async () => {
       await page.setViewportSize({ width: 390, height: 844 });
-      await openAddDeviceForPerson(page, "Alex");
       const heldCreate = holdInviteCreate(gate);
       try {
-        await page.getByTestId("pair-or-invite-create").click();
+        await openAddDeviceForPerson(page, "Alex");
         await heldCreate.waitForHeldRequest();
         await gate.drop();
         await expectSheetLostConnection(page, "pair-or-invite");
       } finally {
         heldCreate.remove();
       }
-      // Hold the reconnect status refresh: the open sheet keeps its draft and error visible,
-      // but blocks issuing an invite until the new connection answers.
+      // Hold the reconnect status refresh: the open sheet keeps its error visible,
+      // and blocks issuing a fresh invite until the new connection answers.
       const heldRefresh = holdInviteRefresh(gate);
       try {
         gate.restore();
         await expectDevicesPageOnline(page);
         await heldRefresh.waitForHeldRequest();
-        await expect(page.getByTestId("pair-or-invite-sheet")).toContainText("Add device for Alex");
-        await expect(page.getByTestId("pair-or-invite-create")).toBeDisabled();
+        await expect(page.getByTestId("pair-or-invite-sheet")).toContainText(
+          "Connect a device for Alex",
+        );
+        await expect(page.getByTestId("pair-or-invite-create-new")).toBeDisabled();
         heldRefresh.release();
       } finally {
         heldRefresh.remove();
       }
-      await submitInvite(page);
+      await expect(page.getByTestId("pair-or-invite-create-new")).toBeEnabled();
+      await page.getByTestId("pair-or-invite-create-new").click();
       await expectPairingOffer(page, daemon);
       await closePairOrInviteSheet(page);
 
@@ -600,7 +626,7 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectDevicesPageOnline(page);
       await pressAgainInPlace(page);
       await expectSignOutSheetClosed(page, "remove-person");
-      await expectNoSharedAccess(page);
+      await expectNoSharedAccessPeople(page);
     });
   } finally {
     await phone?.close();
@@ -847,20 +873,19 @@ test("an open invite form follows an access change without going back to loading
   try {
     const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
     await preparePairingHost(page, daemon);
-    await openPairOrInviteSheet(page);
-    await chooseSomeoneElseAsCollaborator(page, "Alex");
-    await expectOpenRouteWarning(page);
+    await enableAccessControl(page);
+    await openInviteSomeone(page);
+    await fillInviteSomeone(page, "Alex", "collaborator");
 
     const accessRead = gate.routeClientRequests(
       (request) => (request.type === "access.status.get.request" ? "hold" : null),
       "The access status read is held",
     );
-    await changeAccessFromHostCli(daemon, "require-relay-invites");
+    await changeAccessFromHostCli(daemon, "disable");
     await accessRead.waitForHeldRequest();
     await expectInviteFormReady(page, "Alex");
 
     accessRead.release();
-    await expectNoOpenRouteWarning(page);
     await expectInviteFormReady(page, "Alex");
   } finally {
     await daemon.close();
@@ -915,19 +940,18 @@ test("leaves access control to the owner on a host with a password", async ({ pa
   }
 });
 
-test("turns relay on from Pair or invite and creates an invite", async ({ page }) => {
+test("turns relay on from Connect another device and creates an invite", async ({ page }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-relay-off", {
     mutableRelay: { enabled: false },
   });
   try {
     await preparePairingHost(page, daemon);
-    await openPairOrInviteSheet(page);
+    await openConnectAnotherDevice(page);
     await expectRelayOffInPairOrInvite(page);
-    await cancelPairOrInviteSheet(page);
+    await closePairOrInviteSheet(page);
 
-    await openPairOrInviteSheet(page);
+    await openConnectAnotherDevice(page);
     await enableRelayInPairOrInvite(page);
-    await submitInvite(page);
     await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
   } finally {

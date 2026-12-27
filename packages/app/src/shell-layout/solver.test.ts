@@ -521,6 +521,7 @@ describe("solveShellLayout", () => {
     expect(foldedPortrait.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
     expect(foldedPortrait.trailing.placement).toBe("overlay");
     expect(foldedPortrait.trailing.width).toBe(382);
+    expect(foldedPortrait.trailing.touchesVerticalBar).toBe(true);
     expect(foldedPortrait.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
     expect(foldedPortrait.center.width).toBe(382);
     expect(foldedPortrait.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
@@ -544,6 +545,7 @@ describe("solveShellLayout", () => {
     expect(foldedLandscape.leading.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
     expect(foldedLandscape.trailing.placement).toBe("overlay");
     expect(foldedLandscape.trailing.width).toBe(594);
+    expect(foldedLandscape.trailing.touchesVerticalBar).toBe(false);
     expect(foldedLandscape.trailing.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
     expect(foldedLandscape.center.width).toBe(594);
     expect(foldedLandscape.center.insets).toEqual({ top: 26, right: 0, bottom: 26, left: 0 });
@@ -564,8 +566,27 @@ describe("solveShellLayout", () => {
     expect(unfoldedLandscape.canDockSidebars).toBe(true);
     expect(unfoldedLandscape.leading.placement).toBe("dock");
     expect(unfoldedLandscape.leading.width).toBe(320);
+    expect(unfoldedLandscape.trailing.placement).toBe("hidden");
+    expect(unfoldedLandscape.trailing.touchesVerticalBar).toBe(false);
     expect(unfoldedLandscape.center.width).toBe(547);
     expect(unfoldedLandscape.center.chrome.headerHeight).toBe(26 + 58);
+
+    // 3a. Unfolded landscape with docked Explorer: trailing dock touches the trailing vertical bar.
+    const unfoldedLandscapeWithExplorer = solveShellLayout(
+      makeViewport({
+        width: 951,
+        height: 669,
+        safeArea: { top: 26, right: 84, bottom: 26, left: 0 },
+        verticalBarEdge: "trailing",
+        verticalBar: { x: 881, y: 124, width: 44, height: 511 },
+      }),
+      makeIntent({
+        leadingWantedDocked: true,
+        trailingWantedOpen: true,
+      }),
+    );
+    expect(unfoldedLandscapeWithExplorer.trailing.placement).toBe("dock");
+    expect(unfoldedLandscapeWithExplorer.trailing.touchesVerticalBar).toBe(true);
 
     // 3b. A dockable shell whose center narrows below 500pt (headerVariant: "compact",
     // barUse: "actions") reserves wide touch pill clearance (26 + 58) to match wide CompactHeader.
@@ -626,6 +647,7 @@ describe("solveShellLayout", () => {
     expect(unfoldedPortrait.canDockSidebars).toBe(true);
     expect(unfoldedPortrait.leading.placement).toBe("dock");
     expect(unfoldedPortrait.leading.width).toBe(269);
+    expect(unfoldedPortrait.trailing.touchesVerticalBar).toBe(false);
     expect(unfoldedPortrait.center.width).toBe(400);
   });
 });

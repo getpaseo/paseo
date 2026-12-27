@@ -503,11 +503,11 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
       isReady: () => true,
       getRootState: () => rootState,
       getState: () => rootState,
+      addListener: () => () => {},
     };
     const unregisterNavRef = registerWorkspaceRouteNavigationRef({
       ...nav,
       current: nav,
-      addListener: () => () => {},
     } as never);
 
     const runtime = getHostRuntimeStore() as unknown as {

@@ -1,4 +1,4 @@
-import React, { act, useCallback, useRef, useState, type ReactElement } from "react";
+import React, { act, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
@@ -6,8 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DragHandle,
   DragProvider,
+  DropZone,
   SortableList,
   useDragScrollContainer,
+  type DragPayload,
+  type DropContext,
+  type SortableExternalDrop,
+  type SortableItemLayout,
   type SortableListRenderItemInfo,
 } from "./index";
 
@@ -47,7 +52,148 @@ const styles = RNStyleSheet.create({
   scroller: { width: 280, height: 120 },
   spacer: { height: 60 },
   customIndicator: { width: 3, height: 36, backgroundColor: "#2563eb" },
+  crossPaneRow: { flexDirection: "row", gap: 40 },
+  splitBodyZone: { marginTop: 24, width: 320, height: 140 },
 });
+
+type TabPayload = Extract<DragPayload, { kind: "workspace-tab" }>;
+const getPaneAPayload = (item: RowItem): TabPayload => ({
+  kind: "workspace-tab",
+  paneId: "pane-a",
+  tabId: item.id,
+});
+const getPaneBPayload = (item: RowItem): TabPayload => ({
+  kind: "workspace-tab",
+  paneId: "pane-b",
+  tabId: item.id,
+});
+const acceptsForPaneB = (payload: DragPayload): payload is TabPayload =>
+  payload.kind === "workspace-tab" && payload.paneId !== "pane-b";
+const removeItemById = (items: RowItem[], id: string) => items.filter((item) => item.id !== id);
+const insertTabAt = (items: RowItem[], index: number, id: string): RowItem[] => {
+  const next = items.slice();
+  next.splice(index, 0, { id, label: id.toUpperCase(), size: 80 });
+  return next;
+};
+
+interface CrossPaneDropRecord {
+  target: string;
+  tabId: string;
+  paneId: string;
+  index?: number;
+}
+
+function CrossPaneScene({
+  drops,
+  layouts,
+}: {
+  drops: CrossPaneDropRecord[];
+  layouts: Map<string, SortableItemLayout>;
+}) {
+  const [paneA, setPaneA] = useState<RowItem[]>([
+    { id: "a1", label: "A1", size: 80 },
+    { id: "a2", label: "A2", size: 80 },
+  ]);
+  const [paneB, setPaneB] = useState<RowItem[]>([{ id: "b1", label: "B1", size: 80 }]);
+
+  const handleExternalDropB = useCallback(
+    (payload: TabPayload, insertionIndex: number) => {
+      drops.push({
+        target: "pane-b-strip",
+        tabId: payload.tabId,
+        paneId: payload.paneId,
+        index: insertionIndex,
+      });
+      setPaneA((prev) => removeItemById(prev, payload.tabId));
+      setPaneB((prev) => insertTabAt(prev, insertionIndex, payload.tabId));
+    },
+    [drops],
+  );
+
+  const externalDropB = useMemo<SortableExternalDrop<"workspace-tab">>(
+    () => ({
+      accepts: acceptsForPaneB,
+      onDrop: handleExternalDropB,
+    }),
+    [handleExternalDropB],
+  );
+
+  const handleReorderA = useCallback((next: RowItem[]) => setPaneA(next), []);
+  const handleReorderB = useCallback((next: RowItem[]) => setPaneB(next), []);
+
+  const renderTab = useCallback(
+    ({ item }: SortableListRenderItemInfo<RowItem>) => (
+      <View
+        accessible
+        accessibilityRole="button"
+        tabIndex={0}
+        testID={`xtab-${item.id}`}
+        style={[styles.tabContent, { width: item.size }]}
+      >
+        <Text>{item.label}</Text>
+      </View>
+    ),
+    [],
+  );
+
+  const handleSplitDrop = useCallback(
+    (ctx: DropContext<TabPayload>) => {
+      drops.push({
+        target: "split-body",
+        tabId: ctx.payload.tabId,
+        paneId: ctx.payload.paneId,
+      });
+    },
+    [drops],
+  );
+
+  const handleItemLayout = useCallback(
+    (key: string, layout: SortableItemLayout) => {
+      layouts.set(key, layout);
+    },
+    [layouts],
+  );
+
+  return (
+    <View style={styles.stage}>
+      <View style={styles.crossPaneRow}>
+        <SortableList
+          data={paneA}
+          keyExtractor={keyOf}
+          renderItem={renderTab}
+          onReorder={handleReorderA}
+          axis="horizontal"
+          dragAxis="both"
+          feedback="indicator"
+          getItemPayload={getPaneAPayload}
+          onItemLayout={handleItemLayout}
+          testID="pane-a-list"
+        />
+        <SortableList
+          data={paneB}
+          keyExtractor={keyOf}
+          renderItem={renderTab}
+          onReorder={handleReorderB}
+          axis="horizontal"
+          dragAxis="both"
+          feedback="indicator"
+          getItemPayload={getPaneBPayload}
+          externalDrop={externalDropB}
+          testID="pane-b-list"
+        />
+      </View>
+      <DropZone
+        id="split-body"
+        accepts={["workspace-tab"]}
+        onDrop={handleSplitDrop}
+        style={styles.splitBodyZone}
+        testID="split-body-zone"
+      >
+        <Text>Pane body</Text>
+      </DropZone>
+    </View>
+  );
+}
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -538,5 +684,69 @@ describe("SortableList browser behavior", () => {
     });
     expect(liveRegion.textContent.toLowerCase()).toContain("cancel");
     expect(reorderLog).toHaveLength(1);
+  });
+
+  it("supports cross-container horizontal transfer with custom workspace-tab payload, DropZone drop, Escape cancel, and non-handleOnly keyboard reorder", () => {
+    const drops: CrossPaneDropRecord[] = [];
+    const layouts = new Map<string, SortableItemLayout>();
+
+    mount(<CrossPaneScene drops={drops} layouts={layouts} />);
+
+    // 1. Drag a1 from pane-a into pane-b before b1 (index 0), verify indicator appears and drop transfers it
+    const a1 = centerOf(byId("xtab-a1"));
+    const b1Rect = byId("xtab-b1").getBoundingClientRect();
+    act(() => {
+      firePointer(byId("xtab-a1"), "pointerdown", a1.x, a1.y, 40);
+      firePointer(window, "pointermove", a1.x + 10, a1.y, 40);
+      firePointer(window, "pointermove", b1Rect.left + 10, b1Rect.top + 10, 40);
+    });
+    expect(
+      document.querySelector('[data-testid="pane-b-list-insertion-indicator"]'),
+    ).not.toBeNull();
+
+    // Escape mid-drag cancels and hides pane-b indicator without dropping
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector('[data-testid="pane-b-list-insertion-indicator"]')).toBeNull();
+    expect(drops).toEqual([]);
+
+    // Now actually drop a1 into pane-b at index 0
+    act(() => {
+      firePointer(byId("xtab-a1"), "pointerdown", a1.x, a1.y, 41);
+      firePointer(window, "pointermove", a1.x + 10, a1.y, 41);
+      firePointer(window, "pointermove", b1Rect.left + 10, b1Rect.top + 10, 41);
+      firePointer(window, "pointerup", b1Rect.left + 10, b1Rect.top + 10, 41);
+    });
+    expect(drops).toEqual([{ target: "pane-b-strip", tabId: "a1", paneId: "pane-a", index: 0 }]);
+
+    // 2. Drag a2 downward onto split-body DropZone (proves dragAxis="both" allows vertical movement!)
+    const a2 = centerOf(byId("xtab-a2"));
+    const splitCenter = centerOf(byId("split-body-zone"));
+    act(() => {
+      firePointer(byId("xtab-a2"), "pointerdown", a2.x, a2.y, 42);
+      firePointer(window, "pointermove", a2.x, a2.y + 10, 42);
+      firePointer(window, "pointermove", splitCenter.x, splitCenter.y, 42);
+      firePointer(window, "pointerup", splitCenter.x, splitCenter.y, 42);
+    });
+    expect(drops.at(-1)).toEqual({ target: "split-body", tabId: "a2", paneId: "pane-a" });
+
+    // 3. Keyboard reorder on non-handleOnly pane-b (now [a1, b1]): focus a1, Space -> ArrowRight -> Enter -> [b1, a1]
+    const bTabA1 = byId("xtab-a1");
+    act(() => {
+      bTabA1.focus();
+      bTabA1.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      bTabA1.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(
+      document.querySelector('[data-testid="pane-b-list-insertion-indicator"]'),
+    ).not.toBeNull();
+    act(() => {
+      bTabA1.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const bOrder = Array.from(
+      byId("pane-b-list").querySelectorAll<HTMLElement>('[data-testid^="xtab-"]'),
+    ).map((el) => el.getAttribute("data-testid"));
+    expect(bOrder).toEqual(["xtab-b1", "xtab-a1"]);
   });
 });
