@@ -4,6 +4,7 @@ import { expect, isolatedHostTest, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
   expectAgentIdle,
+  expectInlineWorkingIndicator,
   expectVisibleAgentSurfacesIdle,
 } from "../support/helpers/agent-stream";
 import {
@@ -1374,6 +1375,29 @@ test.describe("Composer attachments", () => {
     await chooser.setFiles([TEST_IMAGE]);
     await expectAttachmentPill(page, "composer-image-attachment-pill");
     await expect(send).toBeEnabled();
+  });
+
+  test("Send cannot stop a running agent while an image is still being added", async ({ page }) => {
+    const agent = await startRunningMockAgent(page, {
+      prefix: "attach-image-running-",
+      model: "one-minute-stream",
+      prompt: "Stay running while an image is added.",
+    });
+    try {
+      await fillComposerDraft(page, "What is in this photo?");
+      const send = page.getByRole("button", { name: /^(send|queue|interrupt)\b/i });
+      await expect(send).toBeEnabled();
+
+      const chooser = await openImageChooserFromMenu(page);
+      await expect(send).toBeDisabled();
+
+      await chooser.setFiles([TEST_IMAGE]);
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      await expect(send).toBeEnabled();
+      await expectInlineWorkingIndicator(page);
+    } finally {
+      await agent.cleanup();
+    }
   });
 
   test("an image that cannot be saved shows an error and keeps the draft", async ({

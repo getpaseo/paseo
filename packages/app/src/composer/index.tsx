@@ -2404,8 +2404,8 @@ function ComposerContentImpl({
     ],
   );
 
-  const isSubmitLoadingVisible =
-    isProcessing || isSubmitLoading || isUploadingFile || isAttachingImages;
+  const isSubmitting = isProcessing || isSubmitLoading;
+  const isSubmitLoadingVisible = isSubmitting || isUploadingFile || isAttachingImages;
   const isSubmitDisabled =
     isSubmitBlocked ||
     isSubmitLoadingVisible ||
@@ -2432,7 +2432,9 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? stableHandleCancelAgent : undefined;
+  // Send also shows loading while a file or image is being added. A tap then must not stop the agent.
+  const submitLoadingPressHandler =
+    isAgentRunning && isSubmitting ? stableHandleCancelAgent : undefined;
   // The message and its buttons come from one source. A command error is shown first; dismissing
   // it reveals any failed startup settings with their Retry and Dismiss.
   const commandError = useMemo<ComposerError | null>(() => {
