@@ -89,6 +89,29 @@ async function startTabDrag(from: Point): Promise<void> {
   await expect.poll(() => hasView("dnd-tab-preview"), { timeout: 5_000 }).toBe(true);
 }
 
+async function dragSortablePointer(
+  from: Point,
+  thresholdY: number,
+  targetY: number,
+): Promise<void> {
+  await driver.request("mouseMove", { ...from });
+  await driver.request("mouseDown", { ...from });
+  await driver.request("mouseMove", { x: from.x, y: thresholdY, button: "left" });
+  // Wait for JS to arm the drag and attach native PointerDrag capture before moving/releasing.
+  await expect.poll(() => hasView("dnd-overlay-preview"), { timeout: 5_000 }).toBe(true);
+  await driver.request("mouseMove", { x: from.x, y: targetY, button: "left" });
+  await expect
+    .poll(
+      async () => {
+        const preview = await boxOf("dnd-overlay-preview");
+        return Math.abs(preview.y - targetY) <= 4;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(true);
+  await driver.request("mouseUp", { x: from.x, y: targetY });
+}
+
 test.skipIf(!endpoint || !dndScene)(
   "handleOnly drag activates at 6px, suppresses Pressable onPress, falls through nested DropZone with exact localPoint, and causes 0 preview/sibling re-renders on move",
   async () => {
@@ -290,11 +313,7 @@ test.skipIf(!endpoint || !dndScene)(
     const handle3 = await boxOf("sortable-handle-s3");
     const topTarget = center(await boxOf("sortable-handle-s2"));
     const from3 = center(handle3);
-    await driver.request("mouseMove", { ...from3 });
-    await driver.request("mouseDown", { ...from3 });
-    await driver.request("mouseMove", { x: from3.x, y: from3.y - 10, button: "left" });
-    await driver.request("mouseMove", { x: from3.x, y: topTarget.y - 4, button: "left" });
-    await driver.request("mouseUp", { x: from3.x, y: topTarget.y - 4 });
+    await dragSortablePointer(from3, from3.y - 10, topTarget.y - 4);
     await expect
       .poll(async () => (await readTelemetry()).sortableOrder, { timeout: 5_000 })
       .toEqual(["s3", "s2", "s1"]);
@@ -318,11 +337,7 @@ test.skipIf(!endpoint || !dndScene)(
     // 2. Dragging the nested Pressable past row 3 reorders [sb2, sb3, sb1] without firing a second press.
     const from = center(row1);
     const to = center(row3);
-    await driver.request("mouseMove", { ...from });
-    await driver.request("mouseDown", { ...from });
-    await driver.request("mouseMove", { x: from.x, y: from.y + 10, button: "left" });
-    await driver.request("mouseMove", { x: from.x, y: to.y + 4, button: "left" });
-    await driver.request("mouseUp", { x: from.x, y: to.y + 4 });
+    await dragSortablePointer(from, from.y + 10, to.y + 4);
 
     await expect
       .poll(async () => (await readTelemetry()).sidebarOrder, { timeout: 5_000 })
