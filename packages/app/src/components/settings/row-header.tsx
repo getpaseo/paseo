@@ -130,10 +130,7 @@ export function SettingsRowHeader({
     () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
   );
-  // A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
-  // room to the label column and cap the summary. A label alone otherwise keeps its one-line width
-  // and the summary truncates in what is left.
-  const labelTakesRoom = Boolean(hint || hintStatus) || oneLine;
+  const labelTakesRoom = labelNeedsRoom({ hint, hintStatus, oneLine, summary, trailing });
   const showsChevron = !external && !disabled;
   const contentStyle = labelTakesRoom ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
@@ -215,6 +212,25 @@ export function SettingsRowHeader({
       </View>
     </PressRow>
   );
+}
+
+/**
+ * A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
+ * room to the label column and cap the summary. So does a row with nothing beside the label. A label
+ * beside a summary keeps its one-line width and the summary truncates in what is left.
+ */
+function labelNeedsRoom({
+  hint,
+  hintStatus,
+  oneLine,
+  summary,
+  trailing,
+}: Pick<
+  SettingsRowHeaderProps,
+  "hint" | "hintStatus" | "oneLine" | "summary" | "trailing"
+>): boolean {
+  if (hint || hintStatus || oneLine) return true;
+  return !summary && !trailing;
 }
 
 /** Whether the row is pointed at or dragged, and the handlers that track the pointer. */

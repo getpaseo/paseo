@@ -24,17 +24,30 @@ export interface ConfirmChangeSheetProps<Effects> {
   /** Prefixes a failed response from the host, e.g. "Unable to sign out". */
   errorPrefix: string;
   confirmVariant?: "default" | "destructive";
+  /** There is nothing to confirm yet, such as a form that is unchanged or invalid. */
+  confirmDisabled?: boolean;
+  /** Splits the footer in half on a phone too, for a confirm label as short as Cancel. */
+  evenActions?: boolean;
+  desktopAnchor?: "center" | "top";
   snapPoints?: string[];
   testID: string;
   /** Anything but `done` keeps the sheet open and shows why. */
   onConfirm: () => Promise<SheetOutcome>;
   onClose: () => void;
   /** Says what the change does on this host. */
-  children: (effects: Effects) => ReactNode;
+  children: (effects: Effects, form: SheetForm) => ReactNode;
+}
+
+/** For a sheet whose content is a form. */
+export interface SheetForm {
+  /** The change is being made. */
+  busy: boolean;
+  /** Does what the confirm button does, for Enter in a field. */
+  submit: () => void;
 }
 
 /**
- * Confirms a change to who may connect by saying what it does on this host before it is made. It
+ * Makes a change to who may connect after saying what it does on this host. It
  * cannot be dismissed while the change is in flight, because its answer is what the sheet shows.
  */
 export function ConfirmChangeSheet<Effects>({
@@ -45,6 +58,9 @@ export function ConfirmChangeSheet<Effects>({
   savingLabel,
   errorPrefix,
   confirmVariant = "default",
+  confirmDisabled = false,
+  evenActions = false,
+  desktopAnchor,
   snapPoints = SNAP_POINTS,
   testID,
   onConfirm,
@@ -68,6 +84,11 @@ export function ConfirmChangeSheet<Effects>({
       onClose();
       return;
     }
+    // The sheet stays open on what the change now does, for a second confirm.
+    if (outcome.status === "confirmation_required") {
+      setSubmitted(null);
+      return;
+    }
     if (outcome.status === "busy") {
       setError(t("devices.access.changeBusy"));
     } else if (outcome.status === "connection_lost") {
@@ -77,6 +98,10 @@ export function ConfirmChangeSheet<Effects>({
     }
     setSubmitted(null);
   }, [currentEffects, errorPrefix, onClose, onConfirm, t]);
+
+  const submit = useCallback(() => {
+    if (!busy && !confirmDisabled) void handleConfirm();
+  }, [busy, confirmDisabled, handleConfirm]);
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -105,9 +130,9 @@ export function ConfirmChangeSheet<Effects>({
           </Button>
           <Button
             variant={confirmVariant}
-            style={isCompact ? styles.confirmActionCompact : styles.action}
+            style={isCompact && !evenActions ? styles.confirmActionCompact : styles.action}
             onPress={handleConfirm}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             loading={busy}
             testID={`${testID}-confirm`}
           >
@@ -118,9 +143,11 @@ export function ConfirmChangeSheet<Effects>({
     ),
     [
       busy,
+      confirmDisabled,
       confirmLabel,
       confirmVariant,
       error,
+      evenActions,
       handleConfirm,
       isCompact,
       onClose,
@@ -139,9 +166,10 @@ export function ConfirmChangeSheet<Effects>({
       footer={footer}
       snapPoints={snapPoints}
       desktopMaxWidth={440}
+      desktopAnchor={desktopAnchor}
       testID={`${testID}-sheet`}
     >
-      {children(effects)}
+      {children(effects, { busy, submit })}
     </AdaptiveModalSheet>
   );
 }

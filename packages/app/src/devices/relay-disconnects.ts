@@ -2,8 +2,8 @@ import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 import type { LiveClients } from "./live-clients";
 
-/** Who loses their connection when Relay is turned off. */
-export interface RelayTurnOffEffects {
+/** Who loses their connection when Relay is turned off or moved to another server. */
+export interface RelayDisconnects {
   disconnectsThisDevice: boolean;
   /** How many devices are cut off, this one included. */
   deviceCount: number;
@@ -15,10 +15,10 @@ export interface RelayTurnOffEffects {
  * The host's count and its session list arrive separately, and listing sessions needs
  * `access.manage` on top of `daemon.manage`, so either one alone is enough to say a device is cut off.
  */
-export function relayTurnOffEffects(
+export function relayDisconnects(
   status: DaemonRelayStatus,
   connections: LiveClients,
-): RelayTurnOffEffects {
+): RelayDisconnects {
   const live = connections.status === "ready" ? connections.sessions : [];
   // The host keeps a dropped session for a while. It is already disconnected.
   const onRelay = live.filter(
@@ -33,6 +33,6 @@ export function relayTurnOffEffects(
   };
 }
 
-export function disconnectsAnyone(effects: RelayTurnOffEffects): boolean {
+export function disconnectsAnyone(effects: RelayDisconnects): boolean {
   return effects.disconnectsThisDevice || effects.deviceCount > 0;
 }

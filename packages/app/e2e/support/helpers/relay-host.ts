@@ -39,6 +39,31 @@ export async function startRelayHost(serverId: string, options: { password?: str
   };
 }
 
+/** A daemon with Relay off and on Paseo's relay, beside two relays of its own to move it to. */
+export async function startHostWithSpareRelays(serverId: string) {
+  const relays = [await startLocalRelayBridge(), await startLocalRelayBridge()];
+  const closeRelays = () => Promise.all(relays.map((relay) => relay.close()));
+  const daemon = await startIsolatedHostDaemon(serverId, {
+    mutableRelay: { enabled: false, endpoint: null },
+  }).catch(async (error: unknown) => {
+    await closeRelays();
+    throw error;
+  });
+  const [relayA, relayB] = relays.map((relay) => `127.0.0.1:${relay.port}`);
+  return {
+    daemon,
+    relayA,
+    relayB,
+    async close(): Promise<void> {
+      try {
+        await daemon.close();
+      } finally {
+        await closeRelays();
+      }
+    },
+  };
+}
+
 /** The daemon's pairing link, which carries no invite or password, as the app receives it. */
 export async function pairingLinkFor(daemon: IsolatedHostDaemon): Promise<string> {
   const stdout = await runBuiltCli(["daemon", "pair", "--home", daemon.paseoHome, "--json"]);

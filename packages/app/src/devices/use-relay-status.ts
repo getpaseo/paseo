@@ -1,3 +1,4 @@
+import type { SetRelayConfigInput } from "@getpaseo/client";
 import type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 import { useCallback } from "react";
 import {
@@ -22,14 +23,13 @@ export function useLiveRelayStatus(serverId: string) {
   return useLiveHostStatus({ serverId, select: selectRelay });
 }
 
-export interface RelayChange {
-  enabled: boolean;
+export interface RelayChange extends SetRelayConfigInput {
   /** The user has seen who the change disconnects. */
   confirmed: boolean;
 }
 
-/** Turns Relay on or off. Every reader of the status sees the host's answer at once. */
-export function useSetRelayEnabled(serverId: string) {
+/** Turns Relay on or off, or moves it to another server. Every reader of the status sees the host's answer at once. */
+export function useSetRelayConfig(serverId: string) {
   const changeHostStatus = useChangeHostStatus(serverId);
   return useCallback(
     (change: RelayChange) =>

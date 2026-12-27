@@ -126,6 +126,17 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     padding: theme.spacing[6],
   },
+  desktopLayerTop: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    padding: theme.spacing[6],
+  },
+  // With the card's `maxHeight` this leaves room below it.
+  desktopTopSpace: {
+    height: "10%",
+    flexShrink: 0,
+    pointerEvents: "none" as const,
+  },
   desktopCard: {
     overflow: "hidden",
     width: "100%",
@@ -623,6 +634,8 @@ export function SheetFooter({
   return <View style={[styles.footer, style]}>{children}</View>;
 }
 
+type DesktopAnchor = "center" | "top";
+
 interface AdaptiveModalSheetBaseProps {
   /**
    * The title row with the close button. Leave it out when the body draws its own chrome, such as
@@ -653,6 +666,11 @@ interface AdaptiveModalSheetBaseProps {
   testID?: string;
   /** Override the max width of the desktop card. */
   desktopMaxWidth?: number;
+  /**
+   * `top` holds the desktop card's top edge while its content grows and shrinks, for a sheet whose
+   * choices reveal more under them. The default keeps the card centered.
+   */
+  desktopAnchor?: DesktopAnchor;
   presentation?: "push" | "replace";
   /** Full body viewport below the header, including space beyond the content. */
   bodyStyle?: StyleProp<ViewStyle>;
@@ -919,6 +937,14 @@ function resolveDismissal({
   };
 }
 
+function desktopLayerStyle(anchor: DesktopAnchor | undefined) {
+  return anchor === "top" ? styles.desktopLayerTop : styles.desktopLayer;
+}
+
+function DesktopTopSpace({ anchor }: { anchor: DesktopAnchor | undefined }) {
+  return anchor === "top" ? <View style={styles.desktopTopSpace} /> : null;
+}
+
 function AdaptiveModalSheetPresentation({
   header,
   showCloseButton: requestedShowCloseButton,
@@ -935,6 +961,7 @@ function AdaptiveModalSheetPresentation({
   snapPoints,
   testID,
   desktopMaxWidth,
+  desktopAnchor,
   desktopHeight,
   scrollable = true,
   presentation,
@@ -1144,10 +1171,11 @@ function AdaptiveModalSheetPresentation({
       dim={dialog.dim}
       backdropColor={DESKTOP_BACKDROP_COLOR}
       style={desktopOverlayStyle}
-      layerStyle={styles.desktopLayer}
+      layerStyle={desktopLayerStyle(desktopAnchor)}
       testID={testID}
     >
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
+      <DesktopTopSpace anchor={desktopAnchor} />
       <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
         <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>
       </View>

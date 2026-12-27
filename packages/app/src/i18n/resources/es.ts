@@ -2224,6 +2224,42 @@ export const es: TranslationResources = {
         deviceCount_other:
           "{{count}} dispositivos conectados se desconectarán hasta que vuelvas a activar el relé.",
       },
+      server: {
+        title: "Servidor de relé",
+        default: "Predeterminado",
+        defaultHint: "relay.paseo.sh (alojado por Paseo)",
+        custom: "Personalizado",
+        customHint: "Tu propio servidor de relé",
+        encryption: "El tráfico está cifrado de extremo a extremo. El relé no puede leerlo.",
+        encryptionDocs: "Cómo funciona el cifrado del relé",
+        endpoint: "Dirección",
+        endpointEmpty: "Introduce la dirección de un relé",
+        endpointTls: "Usa wss://{{endpoint}} (TLS)",
+        endpointNoTls: "Usa ws://{{endpoint}} (sin TLS)",
+        publicDisclosure: "Otra dirección para los demás dispositivos",
+        publicEndpoint: "Dirección para los demás dispositivos",
+        publicTls: "Los enlaces de invitación usarán wss://{{endpoint}} (TLS)",
+        publicNoTls: "Los enlaces de invitación usarán ws://{{endpoint}} (sin TLS)",
+        saving: "Guardando...",
+        saveError: "No se pudo guardar el servidor de relé",
+        needsNewInvite: {
+          onlyThisDevice:
+            "Este dispositivo se desconectará y necesitará un nuevo enlace de invitación para volver a conectarse.",
+          thisDevice:
+            "Este dispositivo y los de abajo se desconectarán y necesitarán un nuevo enlace de invitación para volver a conectarse.",
+          devices:
+            "Estos dispositivos se desconectarán y necesitarán un nuevo enlace de invitación para volver a conectarse.",
+        },
+        reconnects: {
+          onlyThisDevice:
+            "Este dispositivo se desconectará brevemente mientras el host se reconecta.",
+          thisDevice:
+            "Este dispositivo y los de abajo se desconectarán brevemente mientras el host se reconecta.",
+          devices: "Estos dispositivos se desconectarán brevemente mientras el host se reconecta.",
+        },
+        deviceCount_one: "{{count}} dispositivo está conectado por el relé.",
+        deviceCount_other: "{{count}} dispositivos están conectados por el relé.",
+      },
     },
     tailscale: {
       hint: "Conexión directa por tu tailnet, introduce una dirección",
