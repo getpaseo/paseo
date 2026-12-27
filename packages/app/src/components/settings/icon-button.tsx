@@ -24,6 +24,20 @@ export const SETTINGS_ICON_BUTTON_INSET = { touch: 0, pointer: SPACING[2] };
  */
 export type SettingsIconButtonPlacement = "heading" | "beforeControl";
 
+type SettingsIconButtonProps = {
+  icon: SettingsIcon;
+  /** Names the button for assistive tech and the tooltip. */
+  label: string;
+  /** The action is running. A spinner takes the icon's place and the button cannot be pressed. */
+  busy?: boolean;
+  placement?: SettingsIconButtonPlacement;
+  testID?: string;
+} & (
+  | { onPress: () => void; disabled?: boolean }
+  /** Holds its place where there is nothing to act on. */
+  | { onPress?: undefined; disabled: true }
+);
+
 /**
  * An icon-only action in Settings: closing a page, adding to a list, refreshing a section, opening
  * what is behind a row's switch.
@@ -36,17 +50,7 @@ export function SettingsIconButton({
   busy = false,
   placement = "heading",
   testID,
-}: {
-  icon: SettingsIcon;
-  /** Names the button for assistive tech and the tooltip. */
-  label: string;
-  onPress?: () => void;
-  disabled?: boolean;
-  /** The action is running. A spinner takes the icon's place and the button cannot be pressed. */
-  busy?: boolean;
-  placement?: SettingsIconButtonPlacement;
-  testID?: string;
-}) {
+}: SettingsIconButtonProps) {
   const isCompact = useIsCompactFormFactor();
   const size = placement === "beforeControl" ? "small" : "large";
   return (

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type RefObject } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -13,6 +13,8 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { LiveClients } from "@/devices/live-clients";
 import {
   disconnectsAnyone,
+  disconnectsOnlyThisDevice,
+  hasUnlistedDevices,
   relayDisconnects,
   type RelayDisconnects,
 } from "@/devices/relay-disconnects";
@@ -157,7 +159,11 @@ function RelayServerFields({
         <CustomRelayFields form={form} sheet={sheet} onEdit={onEdit} />
       )}
       {disconnects && form.impact !== "none" ? (
-        <DisconnectWarning impact={form.impact} disconnects={disconnects} />
+        <DisconnectWarning
+          impact={form.impact}
+          disconnects={disconnects}
+          alertRef={sheet.consequenceRef}
+        />
       ) : null}
     </>
   );
@@ -181,7 +187,7 @@ function HostedRelayNote() {
 }
 
 function CustomRelayFields({
-  form: { endpoint, publicEndpoint },
+  form: { endpoint, publicEndpoint, hasSeparatePublicAddress },
   sheet,
   onEdit,
 }: {
@@ -196,7 +202,7 @@ function CustomRelayFields({
     [onEdit],
   );
   // Opened on a host that already has a second address, the fields show it.
-  const [hasPublicAddress] = useState(() => publicEndpoint.text !== "");
+  const [hasPublicAddress] = useState(hasSeparatePublicAddress);
   return (
     <>
       <RelayAddressInput
@@ -310,25 +316,29 @@ function RelayAddressInput({
 
 function DisconnectWarning({
   impact,
-  disconnects: { disconnectsThisDevice, deviceCount, sessions },
+  disconnects,
+  alertRef,
 }: {
   impact: Exclude<RelayServerImpact, "none">;
   disconnects: RelayDisconnects;
+  alertRef: RefObject<View | null>;
 }) {
   const { t } = useTranslation();
-  const isOnlyThisDevice = disconnectsThisDevice && deviceCount <= 1;
+  const { disconnectsThisDevice, deviceCount, sessions } = disconnects;
+  const isOnlyThisDevice = disconnectsOnlyThisDevice(disconnects);
   let who = "devices";
   if (disconnectsThisDevice) who = isOnlyThisDevice ? "onlyThisDevice" : "thisDevice";
   return (
     <>
-      <Alert
-        size="sm"
-        variant="warning"
-        description={t(`${WARNING_KEYS[impact]}.${who}`)}
-        testID={`${TEST_ID}-warning`}
-      />
-      {/* The host may count devices it has not listed yet, or that this user may not see. */}
-      {!isOnlyThisDevice && deviceCount > sessions.length ? (
+      <View ref={alertRef} collapsable={false}>
+        <Alert
+          size="sm"
+          variant="warning"
+          description={t(`${WARNING_KEYS[impact]}.${who}`)}
+          testID={`${TEST_ID}-warning`}
+        />
+      </View>
+      {!isOnlyThisDevice && hasUnlistedDevices(disconnects) ? (
         <SheetIntro testID={`${TEST_ID}-device-count`}>
           {t("devices.relay.server.deviceCount", { count: deviceCount })}
         </SheetIntro>

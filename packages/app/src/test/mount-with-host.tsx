@@ -78,9 +78,10 @@ export async function mountWithHost(input: {
   features?: ServerInfoStatusPayload["features"];
   answers?: Partial<DaemonClient>;
   initialConfig?: MutableDaemonConfig;
+  windowHeight?: number;
   element: ReactNode;
 }) {
-  await page.viewport(1280, 800);
+  await page.viewport(1280, input.windowHeight ?? 800);
   const connection = createHostConnection();
   const client = createConnectedHostClient({
     serverId: input.serverId,

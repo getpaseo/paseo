@@ -62,6 +62,7 @@ async function mountRelayRow(input: {
   features?: ServerInfoStatusPayload["features"];
   connections?: LiveClients;
   arrivesBeforeChange?: number;
+  statusFails?: boolean;
 }) {
   const host = { relay: input.relay ?? CONNECTED };
   const changes: RelayChange[] = [];
@@ -71,7 +72,10 @@ async function mountRelayRow(input: {
     serverId: input.serverId,
     features: input.features ?? RELAY_CONTROLS,
     answers: {
-      getDaemonStatus: async () => ({ requestId: "status", relay: host.relay }) as DaemonStatus,
+      getDaemonStatus: async () => {
+        if (input.statusFails) throw new Error("The host cannot read its status");
+        return { requestId: "status", relay: host.relay } as DaemonStatus;
+      },
       setRelayConfig: async (change) => {
         changes.push(change);
         const connectedClientCount = input.arrivesBeforeChange ?? 0;
@@ -383,5 +387,16 @@ describe("RelayRow", () => {
     await mountRelayRow({ serverId: "relay-row-server-old", features: {} });
     await expect.poll(relayState).toEqual({ on: true, disabled: true });
     expect(isDisabled(serverButton())).toBe(true);
+  });
+
+  it("disables the relay server button while there is no relay status to show", async () => {
+    const { opened } = await mountRelayRow({
+      serverId: "relay-row-server-unread",
+      statusFails: true,
+    });
+    await expect.poll(() => document.querySelector('[aria-label="Relay server"]')).not.toBeNull();
+    expect(isDisabled(serverButton())).toBe(true);
+    await act(async () => serverButton().click());
+    expect(opened.count).toBe(0);
   });
 });

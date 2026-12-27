@@ -1,7 +1,7 @@
 import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, ReactNode, Ref } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Keyboard, Platform, type ScrollView as RNScrollView, Text, View } from "react-native";
@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { useSheetReveal, type SheetReveal } from "@/components/ui/sheet-reveal";
 import { useDragScrollContainer } from "@/dnd";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -375,8 +376,20 @@ export function SheetBottomInset(props: ViewProps) {
  * the compact sheet ended up rendering its cards flush to the screen edges. See
  * docs/unistyles.md "Main Gotcha: contentContainerStyle".
  */
-function SheetContent({ style, children }: { style: StyleProp<ViewStyle>; children: ReactNode }) {
-  return <View style={[styles.sheetContent, style]}>{children}</View>;
+function SheetContent({
+  ref,
+  style,
+  children,
+}: {
+  ref?: Ref<View>;
+  style: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  return (
+    <View ref={ref} collapsable={false} style={[styles.sheetContent, style]}>
+      {children}
+    </View>
+  );
 }
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -671,6 +684,8 @@ interface AdaptiveModalSheetBaseProps {
    * choices reveal more under them. The default keeps the card centered.
    */
   desktopAnchor?: DesktopAnchor;
+  /** Scrolls the body to something in it the user has to see. */
+  bodyRef?: Ref<SheetReveal>;
   presentation?: "push" | "replace";
   /** Full body viewport below the header, including space beyond the content. */
   bodyStyle?: StyleProp<ViewStyle>;
@@ -733,6 +748,7 @@ function CompactSheetBody({
   testID,
   footer,
   scrollable,
+  bodyRef,
   bodyStyle,
   contentStyle,
   children,
@@ -743,6 +759,7 @@ function CompactSheetBody({
   testID?: string;
   footer: ReactNode;
   scrollable: boolean;
+  bodyRef?: Ref<SheetReveal>;
   bodyStyle?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
   children: ReactNode;
@@ -753,6 +770,7 @@ function CompactSheetBody({
   // system bar and still clear it at rest.
   const bodyClearanceStyle = useBottomSheetSafeAreaPaddingStyle(scrollable && !footer);
   const scrollRef = useRef<RNScrollView>(null);
+  const { viewportRef, contentRef } = useSheetReveal(bodyRef, scrollRef);
   const { scrollProps: dragScrollProps, ScrollScope } = useDragScrollContainer({
     scrollRef,
     axis: "vertical",
@@ -768,7 +786,7 @@ function CompactSheetBody({
           testID={testID}
         />
       ) : null}
-      <View style={[styles.compactStaticContent, bodyStyle]}>
+      <View ref={viewportRef} collapsable={false} style={[styles.compactStaticContent, bodyStyle]}>
         {scrollable ? (
           <ScrollView
             ref={scrollRef}
@@ -780,7 +798,9 @@ function CompactSheetBody({
           >
             <ScrollScope>
               <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
-                <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+                <SheetContent ref={contentRef} style={[styles.contentGrow, contentStyle]}>
+                  {children}
+                </SheetContent>
               </Animated.View>
             </ScrollScope>
           </ScrollView>
@@ -964,6 +984,7 @@ function AdaptiveModalSheetPresentation({
   desktopAnchor,
   desktopHeight,
   scrollable = true,
+  bodyRef,
   presentation,
   contentStyle,
   bodyStyle,
@@ -1073,6 +1094,10 @@ function AdaptiveModalSheetPresentation({
     initialFocus,
   });
   const desktopScrollRef = useRef<RNScrollView>(null);
+  const desktopReveal = useSheetReveal(
+    surface === "dialog" ? bodyRef : undefined,
+    desktopScrollRef,
+  );
   const { scrollProps: desktopDragScrollProps, ScrollScope: DesktopScrollScope } =
     useDragScrollContainer({
       scrollRef: desktopScrollRef,
@@ -1110,6 +1135,7 @@ function AdaptiveModalSheetPresentation({
               testID={testID}
               footer={footerView}
               scrollable={scrollable}
+              bodyRef={bodyRef}
               bodyStyle={bodyStyle}
               contentStyle={contentStyle}
             >
@@ -1129,7 +1155,11 @@ function AdaptiveModalSheetPresentation({
       {header ? (
         <SheetHeaderView header={header} onClose={onClose} showCloseButton={showCloseButton} />
       ) : null}
-      <View style={[scrollable ? styles.desktopScrollContainer : desktopStaticStyle, bodyStyle]}>
+      <View
+        ref={desktopReveal.viewportRef}
+        collapsable={false}
+        style={[scrollable ? styles.desktopScrollContainer : desktopStaticStyle, bodyStyle]}
+      >
         {scrollable ? (
           <ScrollView
             ref={desktopScrollRef}
@@ -1140,7 +1170,12 @@ function AdaptiveModalSheetPresentation({
             showsVerticalScrollIndicator
           >
             <DesktopScrollScope>
-              <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+              <SheetContent
+                ref={desktopReveal.contentRef}
+                style={[styles.contentGrow, contentStyle]}
+              >
+                {children}
+              </SheetContent>
             </DesktopScrollScope>
           </ScrollView>
         ) : (

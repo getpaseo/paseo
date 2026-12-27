@@ -69,21 +69,21 @@ function UnavailableRelayControls({ value }: { value: boolean | null }) {
   const { t } = useTranslation();
   return (
     <View style={styles.controls}>
-      <RelayServerButton disabled />
+      <RelayServerButton onPress={null} />
       <Switch value={value} disabled accessibilityLabel={t("devices.relay.title")} />
     </View>
   );
 }
 
-function RelayServerButton({ disabled, onPress }: { disabled: boolean; onPress?: () => void }) {
+/** `onPress` is null while there is no relay to show. */
+function RelayServerButton({ onPress }: { onPress: (() => void) | null }) {
   const { t } = useTranslation();
   return (
     <SettingsIconButton
       icon={Settings}
       label={t("devices.relay.server.title")}
       placement="beforeControl"
-      onPress={onPress}
-      disabled={disabled}
+      {...(onPress ? { onPress } : { disabled: true })}
       testID="devices-relay-server"
     />
   );
@@ -127,7 +127,7 @@ function RelayControl({
             testID="devices-relay-refresh"
           />
         ) : null}
-        <RelayServerButton disabled={!isOnline} onPress={onOpenServer} />
+        <RelayServerButton onPress={isOnline && shown ? onOpenServer : null} />
         {control.showSwitch ? (
           <Switch
             value={control.value}

@@ -4,6 +4,8 @@ import { Alert } from "@/components/ui/alert";
 import type { LiveClients } from "@/devices/live-clients";
 import {
   disconnectsAnyone,
+  disconnectsOnlyThisDevice,
+  hasUnlistedDevices,
   relayDisconnects,
   type RelayDisconnects,
 } from "@/devices/relay-disconnects";
@@ -49,16 +51,12 @@ export function RelayTurnOffSheet({
   );
 }
 
-function DisconnectedDevices({
-  effects: { disconnectsThisDevice, deviceCount, sessions },
-}: {
-  effects: RelayDisconnects;
-}) {
+function DisconnectedDevices({ effects }: { effects: RelayDisconnects }) {
   const { t } = useTranslation();
-  const isOnlyThisDevice = disconnectsThisDevice && deviceCount <= 1;
+  const { disconnectsThisDevice, deviceCount, sessions } = effects;
+  const isOnlyThisDevice = disconnectsOnlyThisDevice(effects);
   let intro: string;
-  // The host may count devices it has not listed yet, or that this user may not see.
-  if (deviceCount > sessions.length) {
+  if (hasUnlistedDevices(effects)) {
     intro = t("devices.relay.turnOff.deviceCount", { count: deviceCount });
   } else {
     intro = t(

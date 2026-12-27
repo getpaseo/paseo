@@ -33,6 +33,16 @@ export function relayDisconnects(
   };
 }
 
+/** Whether nobody but this device is cut off. */
+export function disconnectsOnlyThisDevice(effects: RelayDisconnects): boolean {
+  return effects.disconnectsThisDevice && effects.deviceCount <= 1;
+}
+
+/** The host may count devices it has not listed yet, or that this user may not see. */
+export function hasUnlistedDevices(effects: RelayDisconnects): boolean {
+  return effects.deviceCount > effects.sessions.length;
+}
+
 export function disconnectsAnyone(effects: RelayDisconnects): boolean {
   return effects.disconnectsThisDevice || effects.deviceCount > 0;
 }

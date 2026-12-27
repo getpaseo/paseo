@@ -1042,8 +1042,11 @@ test("turns Relay off and on from Devices, asking first when a device is connect
       await expectConnection(page, "Pixel 10");
     });
   } finally {
-    await Promise.all(phones.map((phone) => phone.close()));
-    await host.close();
+    try {
+      await Promise.all(phones.map((phone) => phone.close()));
+    } finally {
+      await host.close();
+    }
   }
 });
 
@@ -1105,8 +1108,11 @@ test("moves a host between relays from Devices, warning before it cuts a phone o
       await expectDefaultRelayPicked(page);
     });
   } finally {
-    await Promise.all(phones.map((phone) => phone.close()));
-    await host.close();
+    try {
+      await Promise.all(phones.map((phone) => phone.close()));
+    } finally {
+      await host.close();
+    }
   }
 });
 

@@ -1,5 +1,13 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Keyboard, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -9,6 +17,7 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import type { SheetReveal } from "@/components/ui/sheet-reveal";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { SheetOutcome } from "./change-lock";
 
@@ -44,6 +53,11 @@ export interface SheetForm {
   busy: boolean;
   /** Does what the confirm button does, for Enter in a field. */
   submit: () => void;
+  /**
+   * For what the user has to see before the change is made. While it is scrolled out of view,
+   * confirming brings it into view instead.
+   */
+  consequenceRef: RefObject<View | null>;
 }
 
 /**
@@ -75,8 +89,32 @@ export function ConfirmChangeSheet<Effects>({
   const [error, setError] = useState<string | null>(null);
   const { effects } = submitted ?? { effects: currentEffects };
   const busy = submitted !== null;
+  const bodyRef = useRef<SheetReveal>(null);
+  const consequenceRef = useRef<View>(null);
+  // Looking for the consequence takes a moment, in which a second press must not count.
+  const looking = useRef(false);
+  const [showsConsequence, setShowsConsequence] = useState(false);
+
+  const seesConsequence = useCallback(async () => {
+    if (!consequenceRef.current || !bodyRef.current) return true;
+    const inView = await bodyRef.current.reveal(consequenceRef.current);
+    if (!inView) Keyboard.dismiss();
+    return inView;
+  }, []);
+
+  // The host asked for a second confirm, so the reason comes into view once it is on the sheet.
+  useEffect(() => {
+    if (!showsConsequence || !consequenceRef.current) return;
+    setShowsConsequence(false);
+    void seesConsequence();
+  }, [currentEffects, seesConsequence, showsConsequence]);
 
   const handleConfirm = useCallback(async () => {
+    if (looking.current) return;
+    looking.current = true;
+    const inView = await seesConsequence();
+    looking.current = false;
+    if (!inView) return;
     setSubmitted({ effects: currentEffects });
     setError(null);
     const outcome = await onConfirm();
@@ -87,6 +125,7 @@ export function ConfirmChangeSheet<Effects>({
     // The sheet stays open on what the change now does, for a second confirm.
     if (outcome.status === "confirmation_required") {
       setSubmitted(null);
+      setShowsConsequence(true);
       return;
     }
     if (outcome.status === "busy") {
@@ -97,7 +136,7 @@ export function ConfirmChangeSheet<Effects>({
       setError(outcome.message ? `${errorPrefix}: ${outcome.message}` : errorPrefix);
     }
     setSubmitted(null);
-  }, [currentEffects, errorPrefix, onClose, onConfirm, t]);
+  }, [currentEffects, errorPrefix, onClose, onConfirm, seesConsequence, t]);
 
   const submit = useCallback(() => {
     if (!busy && !confirmDisabled) void handleConfirm();
@@ -167,9 +206,10 @@ export function ConfirmChangeSheet<Effects>({
       snapPoints={snapPoints}
       desktopMaxWidth={440}
       desktopAnchor={desktopAnchor}
+      bodyRef={bodyRef}
       testID={`${testID}-sheet`}
     >
-      {children(effects, { busy, submit })}
+      {children(effects, { busy, submit, consequenceRef })}
     </AdaptiveModalSheet>
   );
 }

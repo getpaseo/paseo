@@ -167,6 +167,35 @@ describe("addresses fixed at startup", () => {
     expect(form.change).toEqual({ publicEndpoint: "relay.outside.com:443", publicUseTls: true });
   });
 
+  describe("with a lock that may cover only the TLS of the public address", () => {
+    const TLS_LOCK = {
+      publicEndpointLockedBy: "launch",
+      publicEndpointLockedBySource: "PASEO_RELAY_PUBLIC_USE_TLS",
+    } as const;
+
+    it("warns of a new invite when the shared address moves, and promises no invite address", () => {
+      const form = edit({ ...OWN, ...TLS_LOCK }, { endpoint: "relay.mycorp.com" });
+      expect(form.impact).toBe("needs_new_invite");
+      expect(form.publicEndpoint).toEqual({
+        text: "",
+        address: null,
+        lock: { source: "PASEO_RELAY_PUBLIC_USE_TLS" },
+      });
+      expect(form.change).toEqual({ endpoint: "relay.mycorp.com:443", useTls: true });
+    });
+
+    it("warns of a new invite when TLS changes behind a port that does not decide it", () => {
+      const host = {
+        ...SPLIT,
+        ...TLS_LOCK,
+        publicEndpoint: "relay.example.com:8443",
+        publicUseTls: false,
+      };
+      expect(edit(host, { endpoint: "wss://10.0.0.5:8080" }).impact).toBe("needs_new_invite");
+      expect(edit(host, { endpoint: "ws://10.0.0.6:8080" }).impact).toBe("reconnects");
+    });
+  });
+
   it("keeps a locked public address, and saves only the endpoint", () => {
     const form = edit(
       { ...SPLIT, ...PUBLIC_LOCK },

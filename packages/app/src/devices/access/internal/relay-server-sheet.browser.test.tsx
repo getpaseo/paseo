@@ -96,11 +96,14 @@ async function openRelayServer(input: {
   /** Devices that connected after the status the app has. */
   arrivesBeforeChange?: number;
   failure?: Error;
+  /** The default shows the whole sheet, with a warning under both addresses. */
+  windowHeight?: number;
 }) {
   const host = { relay: input.relay };
   const changes: RelayChange[] = [];
   const { connection } = await mountWithHost({
     serverId: input.serverId,
+    windowHeight: input.windowHeight ?? 1000,
     features: { relayControls: true },
     answers: {
       getDaemonStatus: async () => ({ requestId: "status", relay: host.relay }) as DaemonStatus,
@@ -322,6 +325,37 @@ describe("RelayServerSheet", () => {
       expect(changes).toMatchObject([{ confirmed: true }]);
     },
   );
+
+  it("brings the warning into view before Save or Enter can confirm it", async () => {
+    const { changes } = await openRelayServer({
+      serverId: "relay-server-offscreen",
+      windowHeight: 500,
+      relay: SPLIT,
+      connections: TABLET,
+    });
+    await type("relay-server-endpoint", "ws://10.0.0.6:8080");
+    const warning = page.getByTestId("relay-server-warning");
+    await expect.element(warning).not.toBeInViewport();
+    await act(async () => userEvent.keyboard("{Enter}"));
+    await expect.element(warning).toBeInViewport({ ratio: 1 });
+    expect(changes).toEqual([]);
+
+    await tap("relay-server-confirm");
+    await expect.poll(isOpen).toBe(false);
+    expect(changes).toMatchObject([{ confirmed: true }]);
+  });
+
+  it("brings the warning into view when the host asks for a second Save", async () => {
+    await openRelayServer({
+      serverId: "relay-server-offscreen-stale",
+      windowHeight: 500,
+      relay: SPLIT,
+      arrivesBeforeChange: 1,
+    });
+    await type("relay-server-endpoint", "ws://10.0.0.6:8080");
+    await tap("relay-server-confirm");
+    await expect.element(page.getByTestId("relay-server-warning")).toBeInViewport({ ratio: 1 });
+  });
 
   it("counts the devices it may not list", async () => {
     await openRelayServer({

@@ -39,6 +39,8 @@ export interface RelayServerForm {
   choice: RelayServerChoice;
   endpoint: RelayAddressField;
   publicEndpoint: RelayAddressField;
+  /** Whether other devices reach the host at an address of their own today. */
+  hasSeparatePublicAddress: boolean;
   /** What saving sends. Null while the draft is invalid or matches what the host has. */
   change: Omit<RelayChange, "confirmed"> | null;
   impact: RelayServerImpact;
@@ -66,6 +68,21 @@ function publicSide(addresses: RelayAddresses): RelayEndpoint {
   return { endpoint: addresses.publicEndpoint, useTls: addresses.publicUseTls };
 }
 
+/**
+ * Whether a public address fixed at startup may change when the host moves to `next`. The host
+ * says that it is fixed, but the setting may cover only its TLS and leave the rest to follow the
+ * host's own address. Where the two agree today, they may keep agreeing.
+ */
+function lockedPublicSideMayFollow(status: DaemonRelayStatus, next: RelayEndpoint): boolean {
+  const addressFollows =
+    status.publicEndpoint === status.endpoint && next.endpoint !== status.endpoint;
+  const parsed = parseRelayAddress(status.publicEndpoint);
+  const portDecidesTls = parsed.ok && parsed.impliedUseTls !== null;
+  const tlsFollows =
+    !portDecidesTls && status.publicUseTls === status.useTls && next.useTls !== status.useTls;
+  return addressFollows || tlsFollows;
+}
+
 /** What the host has now, which is how the sheet opens. */
 export function savedRelayServerDraft(status: DaemonRelayStatus): RelayServerDraft {
   const sharesAddress = isSameRelay(publicSide(status), status);
@@ -80,21 +97,44 @@ export function savedRelayServerDraft(status: DaemonRelayStatus): RelayServerDra
   };
 }
 
+function startupLocks(status: DaemonRelayStatus): {
+  endpointLock: RelayAddressField["lock"];
+  publicLock: RelayAddressField["lock"];
+} {
+  return {
+    endpointLock:
+      status.endpointLockedBy === "launch"
+        ? { source: status.endpointLockedBySource ?? "PASEO_RELAY_ENDPOINT" }
+        : null,
+    publicLock:
+      status.publicEndpointLockedBy === "launch"
+        ? { source: status.publicEndpointLockedBySource ?? "PASEO_RELAY_PUBLIC_ENDPOINT" }
+        : null,
+  };
+}
+
+/** The host keeps its connection when only the address in new invite links changes. */
+function relayServerImpact(moves: {
+  enabled: boolean;
+  relay: boolean;
+  publicAddress: boolean;
+}): RelayServerImpact {
+  if (!moves.enabled || !moves.relay) return "none";
+  return moves.publicAddress ? "needs_new_invite" : "reconnects";
+}
+
 /** Works out from a draft what the form shows, what saving sends, and what that does. */
 export function describeRelayServerForm(
   status: DaemonRelayStatus,
   draft: RelayServerDraft,
 ): RelayServerForm {
-  const endpointLock =
-    status.endpointLockedBy === "launch"
-      ? { source: status.endpointLockedBySource ?? "PASEO_RELAY_ENDPOINT" }
-      : null;
-  const publicLock =
-    status.publicEndpointLockedBy === "launch"
-      ? { source: status.publicEndpointLockedBySource ?? "PASEO_RELAY_PUBLIC_ENDPOINT" }
-      : null;
+  const { endpointLock, publicLock } = startupLocks(status);
   const { choice, endpoint: endpointText } = endpointLock ? savedRelayServerDraft(status) : draft;
-  const publicText = publicLock ? addressText(publicSide(status)) : draft.publicEndpoint;
+  const hasSeparatePublicAddress = !isSameRelay(publicSide(status), status);
+  // A locked address that may follow the endpoint is left blank, like any other that does.
+  const lockedPublicText =
+    status.publicEndpoint === status.endpoint ? "" : addressText(publicSide(status));
+  const publicText = publicLock ? lockedPublicText : draft.publicEndpoint;
 
   const custom = parseRelayEndpointInput(endpointText);
   const target = choice === "default" ? { ok: true as const, ...HOSTED_RELAY } : custom;
@@ -106,6 +146,8 @@ export function describeRelayServerForm(
   const publicAddress = resolved.ok
     ? { ok: true as const, ...publicSide(resolved) }
     : { ok: false as const, error: resolved.error };
+  const publicMayFollow =
+    publicLock !== null && resolved.ok && lockedPublicSideMayFollow(status, resolved);
 
   const form = {
     choice,
@@ -117,21 +159,25 @@ export function describeRelayServerForm(
     publicEndpoint: {
       text: publicText,
       // Without an override this is the endpoint above, once that is one.
-      address: publicOverride.publicEndpoint || custom.ok ? publicAddress : null,
+      address:
+        !publicMayFollow && (publicOverride.publicEndpoint || custom.ok) ? publicAddress : null,
       lock: publicLock,
     },
+    hasSeparatePublicAddress,
   };
   if (!target.ok || !resolved.ok) return { ...form, change: null, impact: "none" };
 
   const movesRelay = !isSameRelay(resolved, status);
-  const movesPublicAddress = !isSameRelay(publicSide(resolved), publicSide(status));
+  // Not knowing, the form warns of the worse outcome.
+  const movesPublicAddress =
+    publicMayFollow || !isSameRelay(publicSide(resolved), publicSide(status));
   if (!movesRelay && !movesPublicAddress) return { ...form, change: null, impact: "none" };
 
-  let impact: RelayServerImpact = "none";
-  // The host keeps its connection when only the address in new invite links changes.
-  if (status.enabled && movesRelay) {
-    impact = movesPublicAddress ? "needs_new_invite" : "reconnects";
-  }
+  const impact = relayServerImpact({
+    enabled: status.enabled,
+    relay: movesRelay,
+    publicAddress: movesPublicAddress,
+  });
   const change = relayServerChange({
     choice,
     addresses: resolved,
