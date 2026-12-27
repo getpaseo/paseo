@@ -376,6 +376,9 @@ export interface BeginStepAttemptInput {
   readonly now: Date;
 }
 
+/** The `pending` reasons of an attempt that a step limit holds back. */
+export type StepLimitWaitReason = "step_concurrency_limit" | "step_pace_limit";
+
 export interface ResumeStepAttemptOptions {
   /** Checked again before the attempt is admitted. */
   readonly limits?: StepLimitsIR;
@@ -435,6 +438,11 @@ export interface ListOpenGatesFilter {
 
 /** Persistence seam implemented by host storage backends (remote, embedded, or in-memory). */
 export interface WorkflowStore {
+  /**
+   * Set once `beginStepAttempt` and `resumeStepAttempt` apply `limits`. Without it the engine
+   * refuses to register a workflow that has a limit.
+   */
+  readonly enforcesStepLimits?: true;
   acceptRun(input: AcceptWorkflowRunInput): Promise<AcceptWorkflowRunResult>;
   loadRun(runId: string): Promise<WorkflowRunSnapshot | undefined>;
   listRuns(filter?: ListRunsFilter): Promise<readonly WorkflowRunSnapshot[]>;
@@ -457,7 +465,8 @@ export interface WorkflowStore {
    *
    * A start is an admitted attempt. A `skipped` attempt is not one, nor is an attempt parked on a
    * `pending` wait, even if it is cancelled there. A waiting or running run takes the attempt's
-   * status. A paused or ended run keeps its own.
+   * status. A paused or ended run keeps its own, and its attempt is recorded `cancelled`, so it
+   * holds no place.
    */
   beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
@@ -485,12 +494,13 @@ export interface WorkflowStore {
     options?: ResumeStepAttemptOptions,
   ): Promise<StepAttemptRecord | undefined>;
   /**
-   * The wait of the oldest attempt held by `step_concurrency_limit` whose run is `waiting`. A store
-   * without this leaves held runs to their `wakeAt`.
+   * The wait of the oldest attempt of the step that is held for one of `reasons` and whose run is
+   * `waiting`. A store without this leaves held runs to their `wakeAt`.
    */
-  findNextStepConcurrencyWait?(
+  findNextStepLimitWait?(
     workflowId: string,
     stepId: string,
+    reasons: readonly StepLimitWaitReason[],
   ): Promise<SuspendedWaitRecord | undefined>;
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
   transitionRun(input: TransitionRunInput): Promise<WorkflowRunSnapshot>;
@@ -624,7 +634,7 @@ export interface WorkflowEngineOptions {
   readonly fetch?: typeof globalThis.fetch;
   readonly log?: IntegrationLogger;
   /**
-   * Called when a `concurrency` place frees, with the run next in line: queue an `advance(runId)`
+   * Called when a step limit has room again, with the run next in line: queue an `advance(runId)`
    * for it. Without this the engine advances that run itself, inside the current call, so a host
    * that serializes runs must provide it.
    */

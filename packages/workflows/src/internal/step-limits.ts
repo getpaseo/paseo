@@ -1,4 +1,10 @@
-import type { StepIR, StepLimitsIR, StepPaceIR } from "../ir.js";
+import {
+  WorkflowValidationError,
+  type StepIR,
+  type StepLimitsIR,
+  type StepPaceIR,
+  type WorkflowIR,
+} from "../ir.js";
 import { parseDurationMs } from "./duration.js";
 
 export const UNLIMITED_STEP_REFUSAL =
@@ -32,4 +38,17 @@ export function stepLimitsOf(step: StepIR): StepLimitsIR | undefined {
     return undefined;
   }
   return { concurrency, pace };
+}
+
+/** Throws when the workflow has a limit, for a store that cannot apply one. */
+export function refuseUnenforcedLimits(workflow: WorkflowIR): void {
+  const issues = Object.entries(workflow.states)
+    .filter(([, step]) => stepLimitsOf(step) !== undefined)
+    .map(([id]) => ({
+      path: `states.${id}`,
+      message: "the workflow store does not enforce concurrency or pace",
+    }));
+  if (issues.length > 0) {
+    throw new WorkflowValidationError(issues);
+  }
 }

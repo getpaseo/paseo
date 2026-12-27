@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { defineTrigger, defineWorkflow, step, terminal, type StepBlueprint } from "../src/dsl.js";
+import {
+  defineTrigger,
+  defineWorkflow,
+  ref,
+  step,
+  terminal,
+  type StepBlueprint,
+} from "../src/dsl.js";
 import {
   createWorkflowEngine,
   validateWorkflowIR,
@@ -56,6 +63,10 @@ function createDeferredIntegration() {
 
 interface HostOptions {
   readonly scheduleRunWakeup?: (runId: string, at: Date) => Promise<void>;
+  /** Runs as a claim arrives at the store, ahead of the write. */
+  readonly beforeClaim?: (runId: string) => Promise<unknown>;
+  /** Replaces the probe that reads `target.online`. */
+  readonly canStart?: () => Promise<boolean>;
 }
 
 function createHost(workflows: readonly WorkflowIR[], options: HostOptions = {}) {
@@ -66,8 +77,14 @@ function createHost(workflows: readonly WorkflowIR[], options: HostOptions = {})
   const deferred = createDeferredIntegration();
   const target = { online: true };
   const engine = createWorkflowEngine({
-    store,
-    runner: { ...runner, canStart: async () => target.online },
+    store: {
+      ...store,
+      async beginStepAttempt(input) {
+        await options.beforeClaim?.(input.runId);
+        return store.beginStepAttempt(input);
+      },
+    },
+    runner: { ...runner, canStart: options.canStart ?? (async () => target.online) },
     gates: createFakeGateSink(),
     integrations: [deferred.integration, { id: "vault", auth: leases.auth("vault") }],
     clock,
@@ -193,6 +210,23 @@ function defineUnlimitable(work: StepBlueprint): WorkflowIR {
 }
 
 describe("declaring step limits", () => {
+  it("refuses a limited workflow on a store that does not enforce limits", () => {
+    const { enforcesStepLimits: _enforced, ...store } = createMemoryWorkflowStore();
+    const host = {
+      store,
+      runner: createFakeAgentRunner(),
+      gates: createFakeGateSink(),
+      integrations: [{ id: "vault", auth: createLeaseRecorder().auth("vault") }],
+      clock: createFakeClock(),
+    };
+    const unlimited = limitedAgent("unlimited", {});
+
+    expect(() => createWorkflowEngine({ ...host, workflows: [unlimited] })).not.toThrow();
+    expect(issuesOf(() => createWorkflowEngine({ ...host, workflows: [both] }))).toBe(
+      "states.work: the workflow store does not enforce concurrency or pace",
+    );
+  });
+
   it("compiles the same limits from a workflow file and from TypeScript", () => {
     const fromYaml = compileWorkflowYaml(yamlAgent("concurrency: 2", 'pace: "3/1h"'));
     const fromDsl = defineWorkflow({
@@ -424,13 +458,54 @@ describe("step concurrency", () => {
     expect(runs.map((run) => run.status)).toEqual(["running", "running", "waiting"]);
   });
 
-  it("keeps each workflow and step to its own cap", async () => {
+  it("keeps each workflow to its own cap", async () => {
     const other = limitedAgent("other", { concurrency: 1 });
     const host = createHost([serial, other]);
 
     const runs = [await host.start(serial), await host.start(other)];
 
     expect(runs.map((run) => run.status)).toEqual(["running", "running"]);
+  });
+
+  it("keeps each step of a workflow to its own cap", async () => {
+    const chain = defineWorkflow({
+      id: "chain",
+      on: { "manual.run": {} },
+      initial: "first",
+      steps: {
+        first: step.agent({ prompt: "first", concurrency: 1, on: { ok: "second" } }),
+        second: step.agent({ prompt: "second", concurrency: 1, on: { ok: terminal.done() } }),
+      },
+    });
+    const host = createHost([chain]);
+    const ahead = await host.start(chain);
+    await host.finish(ahead);
+
+    const behind = await host.start(chain);
+    const held = await host.start(chain);
+
+    expect(behind.status).toBe("running");
+    expect(held.status).toBe("waiting");
+    expect((await host.load(ahead)).status).toBe("running");
+  });
+
+  it("does not give the slot to a run cancelled just before its claim", async () => {
+    let cancelled = false;
+    const host = createHost([serial], {
+      async beforeClaim(runId) {
+        if (!cancelled) {
+          cancelled = true;
+          await host.engine.cancel(runId);
+        }
+      },
+    });
+    const first = await host.start(serial);
+
+    const second = await host.start(serial);
+
+    expect((await host.load(first)).status).toBe("cancelled");
+    expect(second.status).toBe("running");
+    expect(host.started()).toEqual([second.id]);
   });
 
   it.each([
@@ -636,6 +711,28 @@ describe("step concurrency", () => {
     expect(host.leases.issued).toHaveLength(2);
   });
 
+  it("publishes a finished run's result before the next run publishes its own", async () => {
+    const publishing = defineWorkflow({
+      id: "publishing",
+      on: { "manual.run": {} },
+      inputs: { name: { type: "string" } },
+      initial: "work",
+      steps: {
+        work: step.agent({ prompt: "work", concurrency: 1, on: { ok: terminal.done() } }),
+      },
+      publish: { key: "latest", payload: { name: ref("inputs.name") } },
+    });
+    const host = createHost([publishing]);
+    const older = await host.engine.start({ workflowId: "publishing", inputs: { name: "older" } });
+    await host.engine.start({ workflowId: "publishing", inputs: { name: "newer" } });
+    host.runner.setHandler(() => ({ status: "completed", outcome: "ok", output: {} }));
+
+    await host.finish(older);
+
+    const latest = await host.store.findWorkflowOutput("publishing", "latest");
+    expect(latest?.payload).toEqual({ name: "newer" });
+  });
+
   it("asks the host to wake the next run when the host schedules runs itself", async () => {
     const wakeups: { runId: string; at: Date }[] = [];
     const host = createHost([serial], {
@@ -733,6 +830,38 @@ describe("step pace", () => {
     const runs = [await host.start(paced), await host.start(paced)];
 
     expect(runs.map((run) => run.status)).toEqual(["running", "running"]);
+  });
+
+  it("wakes a held run when the start that blocked it never happens", async () => {
+    const single = limitedAgent("single", { pace: "1 / 1h" });
+    let answer = (_online: boolean): void => {};
+    let probing = (): void => {};
+    const probed = new Promise<void>((resolve) => {
+      probing = resolve;
+    });
+    let probes = 0;
+    const host = createHost([single], {
+      canStart() {
+        probes += 1;
+        if (probes > 1) {
+          return Promise.resolve(true);
+        }
+        probing();
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    const starting = host.start(single);
+    await probed;
+    const held = await host.start(single);
+    expect(lastAttempt(held).wait).toMatchObject({ reason: "step_pace_limit" });
+
+    answer(false);
+    const offline = await starting;
+
+    expect(lastAttempt(offline).wait).toMatchObject({ reason: "target_unavailable" });
+    expect(host.started()).toEqual([held.id]);
   });
 
   it("does not count a run cancelled while it waited for its turn", async () => {
@@ -870,10 +999,7 @@ describe("memory store step admission", () => {
     expect(claims.map((claim) => claim?.status).sort()).toEqual(["running", "waiting"]);
   });
 
-  it.each([
-    ["full", "waiting"],
-    ["free", "running"],
-  ] as const)("leaves a cancelled run cancelled when the slot is %s", async (slot, status) => {
+  it.each(["full", "free"])("admits nothing for a cancelled run, slot %s", async (slot) => {
     const { clock, store, running } = await createParked();
     if (slot === "free") {
       await store.completeStepAttempt({
@@ -894,7 +1020,7 @@ describe("memory store step admission", () => {
       now: clock.now(),
     });
 
-    expect(attempt.status).toBe(status);
+    expect(attempt.status).toBe("cancelled");
     expect((await store.loadRun(runId))?.status).toBe("cancelled");
   });
 });

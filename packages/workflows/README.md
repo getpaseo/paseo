@@ -84,15 +84,15 @@ step.agent({
 });
 ```
 
-- `concurrency` is how many runs can be running the step at once. A run that stops to wait, for example for an integration event, gives up its place.
+- `concurrency` is how many runs can be running the step at once. A run that stops to wait, for example for an integration event, gives up its place. Pausing or cancelling a run frees its place too, even if an integration call it made has not returned.
 - `pace` is how many attempts can start in any window of that length. With `5 / 1h`, the sixth start comes no sooner than an hour after the first. TypeScript also takes the string form.
 
-A held run is `waiting`, with a `pending` wait whose reason is `step_concurrency_limit` or `step_pace_limit`. Nothing is started and no credential is minted for it, and it counts once against `max_loops` however often it is retried. When a place frees under `concurrency`, the engine wakes the run whose attempt is oldest. `tick()` wakes the rest when their `wakeAt` passes, so call it on a timer.
+A held run is `waiting`, with a `pending` wait whose reason is `step_concurrency_limit` or `step_pace_limit`. Nothing is started and no credential is minted for it, and it counts once against `max_loops` however often it is retried. When a place frees under `concurrency`, or a start is withdrawn because the agent could not start, the engine wakes the held run whose attempt is oldest. `tick()` wakes the rest when their `wakeAt` passes, so call it on a timer.
 
-Your store enforces the limits, so a store of your own has work to do:
+Your store enforces the limits. `createWorkflowEngine` refuses a workflow with a limit unless the store sets `enforcesStepLimits: true`. Before you set it:
 
-- Check `limits` in `beginStepAttempt` and `resumeStepAttempt`, in the same transaction that marks the attempt running. A store that ignores `limits` runs the step unlimited.
-- Implement `findNextStepConcurrencyWait`. Without it a held run waits for its next `tick()` retry, up to a minute later.
+- Check `limits` in `beginStepAttempt` and `resumeStepAttempt`, in the same transaction that marks the attempt running, and admit nothing for a run that has paused or ended.
+- Implement `findNextStepLimitWait`. Without it a held run waits until its `wakeAt`.
 - If your host lets only one process advance a run at a time, pass `scheduleRunWakeup` to `createWorkflowEngine`. Without it the engine advances the woken run inside the current call.
 
 ## Deploy checks

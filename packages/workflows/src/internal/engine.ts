@@ -19,6 +19,7 @@ import {
   type PublishOutputResult,
   type StartWorkflowInput,
   type StepAttemptRecord,
+  type StepLimitWaitReason,
   type TickResult,
   type WorkflowEngine,
   type WorkflowEngineOptions,
@@ -49,10 +50,19 @@ import { buildExpressionContext } from "./expression-context.js";
 import { validateAgainstSchema } from "./json-schema.js";
 import { resolveTransition, type StepEnding } from "./machine.js";
 import { checkAgentOutcome, checkOutcome, integrationOutcomes } from "./outcomes.js";
-import { stepLimitsOf } from "./step-limits.js";
+import { refuseUnenforcedLimits, stepLimitsOf } from "./step-limits.js";
 
 /** Retry delay when the engine itself parks an agent step. Hosts can `advance()` sooner. */
 const PARKED_RETRY_MS = 60_000;
+
+/** A step that stopped to wait, or ended, gave up its `concurrency` place. */
+const PLACE_FREED: readonly StepLimitWaitReason[] = ["step_concurrency_limit"];
+
+/** A start that never happened also gives back its `pace` start. */
+const START_WITHDRAWN: readonly StepLimitWaitReason[] = [
+  "step_concurrency_limit",
+  "step_pace_limit",
+];
 
 interface AgentLaunch {
   /** `taken`: the attempt was cancelled or paused before `start`, so no agent was launched. */
@@ -183,6 +193,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     const validated = validateWorkflowIR(JSON.parse(JSON.stringify(workflow)), {
       integrations: registry,
     });
+    // A limit the store would ignore is refused here rather than run without it.
+    if (store.enforcesStepLimits !== true) {
+      refuseUnenforcedLimits(validated);
+    }
     workflows.set(validated.id, validated);
   };
 
@@ -309,17 +323,21 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
   };
 
   /**
-   * Nudges the run next in line for a step's `concurrency`. Call it once a run's move off the step
-   * is stored. The store decides who gets in, so an extra nudge is harmless, and `tick()` retries
-   * a lost one at the wait's `wakeAt`.
+   * Nudges the run next in line behind a step limit. Call it once the change that made room is
+   * stored. The store decides who gets in, so an extra nudge is harmless, and `tick()` retries a
+   * lost one at the wait's `wakeAt`.
    */
-  const wakeNextInLine = async (workflowId: string, stepId: string): Promise<void> => {
+  const wakeNextInLine = async (
+    workflowId: string,
+    stepId: string,
+    reasons: readonly StepLimitWaitReason[] = PLACE_FREED,
+  ): Promise<void> => {
     const step = workflows.get(workflowId)?.states[stepId];
-    if (step === undefined || stepLimitsOf(step)?.concurrency === undefined) {
+    if (step === undefined || stepLimitsOf(step) === undefined) {
       return;
     }
     try {
-      const next = await store.findNextStepConcurrencyWait?.(workflowId, stepId);
+      const next = await store.findNextStepLimitWait?.(workflowId, stepId, reasons);
       if (next === undefined) {
         return;
       }
@@ -330,7 +348,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       }
     } catch (error) {
       // The caller's own step is settled: another run's trouble must not fail it.
-      log.warn("step concurrency wakeup failed", {
+      log.warn("step limit wakeup failed", {
         workflowId,
         stepId,
         error: errorMessage(error),
@@ -364,8 +382,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       terminalOutputs,
       now: clock.now(),
     });
-    // Before the queued run for this subject starts, so it cannot jump the line.
-    await wakeNextInLine(workflow.id, terminalRun.currentState);
 
     if (terminalStatus === "done" && workflow.publish !== undefined) {
       const pubCtx = buildExpressionContext(workflow, terminalRun);
@@ -395,6 +411,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         payload: rawPayload,
       });
     }
+
+    // After publishing, so the next run cannot publish ahead of this one. Before the queued run
+    // for this subject starts, so that one cannot jump the line.
+    await wakeNextInLine(workflow.id, terminalRun.currentState);
 
     if (terminalRun.subjectKey !== undefined) {
       const nextQueued = await store.dequeueNextRun(
@@ -1003,22 +1023,22 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
             now: clock.now(),
           })
         : await store.resumeStepAttempt(parked.id, { limits, now: clock.now() });
-    if (attempt?.status !== "waiting") {
+    if (attempt === undefined || attempt.status === "running") {
       return attempt;
     }
-    // Held by a limit: nothing is minted or started. A credential left from an earlier launch is
-    // still revoked, so a held step keeps none.
+    // Held by a limit, or refused because the run had ended: nothing is minted or started. A
+    // credential left from an earlier launch is still revoked, so a held step keeps none.
     await revokeLeases(attempt.id, attempt.activeLeases);
     return undefined;
   };
 
   /**
-   * Takes the run as far as it can go now. Reports a step that started and then stopped to wait,
-   * which gave up its place under `concurrency`.
+   * Takes the run as far as it can go now. Reports a step that stopped to wait after claiming its
+   * place, with the held waits that can now be admitted.
    */
   const driveRun = async (
     runId: string,
-    onSuspended: (stepId: string) => void,
+    onSuspended: (stepId: string, reasons: readonly StepLimitWaitReason[]) => void,
   ): Promise<WorkflowRunSnapshot> => {
     while (true) {
       const run = await store.loadRun(runId);
@@ -1067,8 +1087,10 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         if (finalSnap === undefined) {
           throw new Error(`run "${run.id}" not found`);
         }
-        if (finalSnap.attempts.some((a) => a.id === attempt.id && a.status === "waiting")) {
-          onSuspended(step.id);
+        const settled = finalSnap.attempts.find((item) => item.id === attempt.id);
+        if (settled?.status === "waiting") {
+          // Parked as `pending`, it never started.
+          onSuspended(step.id, settled.wait?.kind === "pending" ? START_WITHDRAWN : PLACE_FREED);
         }
         return finalSnap;
       }
@@ -1084,19 +1106,19 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return existing;
     }
     advancingRuns.add(runId);
-    let suspendedStepId: string | undefined;
+    let suspended: { stepId: string; reasons: readonly StepLimitWaitReason[] } | undefined;
     let run: WorkflowRunSnapshot;
     try {
-      run = await driveRun(runId, (stepId) => {
-        suspendedStepId = stepId;
+      run = await driveRun(runId, (stepId, reasons) => {
+        suspended = { stepId, reasons };
       });
     } finally {
       advancingRuns.delete(runId);
     }
     // Nudge only now: an event for this run's wait can arrive while the next run starts, and it
     // has to be able to advance this one.
-    if (suspendedStepId !== undefined) {
-      await wakeNextInLine(run.workflowId, suspendedStepId);
+    if (suspended !== undefined) {
+      await wakeNextInLine(run.workflowId, suspended.stepId, suspended.reasons);
     }
     return run;
   };

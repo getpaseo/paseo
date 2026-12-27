@@ -28,6 +28,7 @@ import type {
   WorkflowRunSnapshot,
   WorkflowStore,
   StepLimitsIR,
+  StepLimitWaitReason,
 } from "./index.js";
 
 export interface FakeClock extends Clock {
@@ -265,8 +266,8 @@ function isTerminalStatus(status: WorkflowRunSnapshot["status"]): boolean {
   return status === "done" || status === "failed" || status === "cancelled";
 }
 
-function cloneRun(run: MutableRun): WorkflowRunSnapshot {
-  return { ...structuredClone(run), attempts: run.attempts.map(cloneAttempt) };
+function cloneRun({ attempts, ...run }: MutableRun): WorkflowRunSnapshot {
+  return { ...structuredClone(run), attempts: attempts.map(cloneAttempt) };
 }
 
 function cloneAttempt(attempt: MutableAttempt): StepAttemptRecord {
@@ -352,14 +353,24 @@ export function createMemoryWorkflowStore(): WorkflowStore {
     return { kind: "pending", reason: "step_pace_limit", wakeAt };
   };
 
-  /** Starts the attempt, or parks it when a limit holds it back. */
+  /**
+   * The one way an attempt starts, new or resumed. With `limits`, one that is over a limit is
+   * parked, and one whose run has paused or ended is refused.
+   */
   const admit = (
     run: MutableRun,
     attempt: MutableAttempt,
-    limits: StepLimitsIR,
+    limits: StepLimitsIR | undefined,
     now: Date,
   ): void => {
-    const wait = limitWait(run.workflowId, attempt, limits, now);
+    const live = run.status === "running" || run.status === "waiting";
+    if (limits !== undefined && !live) {
+      attempt.status = "cancelled";
+      attempt.error = run.terminalReason ?? run.status;
+      attempt.finishedAt = new Date(now.getTime());
+      return;
+    }
+    const wait = limits === undefined ? undefined : limitWait(run.workflowId, attempt, limits, now);
     if (wait === undefined) {
       attempt.status = "running";
       attempt.wait = undefined;
@@ -371,14 +382,15 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       attempt.admittedAt = undefined;
     }
     // A cancelled or paused run stays that way.
-    if (run.status === "running" || run.status === "waiting") {
+    if (live) {
       run.status = wait === undefined ? "running" : "waiting";
       run.currentState = attempt.stepId;
     }
-    run.updatedAt = new Date(now.getTime());
   };
 
   return {
+    enforcesStepLimits: true,
+
     async acceptRun(input: AcceptWorkflowRunInput): Promise<AcceptWorkflowRunResult> {
       const existing =
         input.subjectKey === undefined
@@ -529,17 +541,14 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         stepId: input.stepId,
         attempt: nextCount,
         executionId: `exec_${attemptSeq}`,
-        status: "running",
+        status: "waiting",
         activeLeases: [],
         startedAt: new Date(input.now.getTime()),
-        admittedAt: new Date(input.now.getTime()),
       };
       run.attempts.push(attempt);
       run.updatedAt = new Date(input.now.getTime());
       attemptsById.set(attemptId, attempt);
-      if (input.limits !== undefined) {
-        admit(run, attempt, input.limits, input.now);
-      }
+      admit(run, attempt, input.limits, input.now);
       return cloneAttempt(attempt);
     },
 
@@ -595,18 +604,13 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       ) {
         return undefined;
       }
-      if (options.limits !== undefined) {
-        admit(run, attempt, options.limits, options.now ?? new Date());
-        return cloneAttempt(attempt);
-      }
-      run.status = "running";
-      attempt.status = "running";
-      attempt.wait = undefined;
+      // Without limits or a time, the attempt keeps the start it had.
+      const unstated = options.limits === undefined ? attempt.startedAt : new Date();
+      const now = options.now ?? unstated;
+      admit(run, attempt, options.limits, now);
       if (options.now !== undefined) {
-        attempt.startedAt = new Date(options.now.getTime());
         run.updatedAt = new Date(options.now.getTime());
       }
-      attempt.admittedAt = attempt.startedAt;
       return cloneAttempt(attempt);
     },
 
@@ -713,9 +717,10 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       return result;
     },
 
-    async findNextStepConcurrencyWait(
+    async findNextStepLimitWait(
       workflowId: string,
       stepId: string,
+      reasons: readonly StepLimitWaitReason[],
     ): Promise<SuspendedWaitRecord | undefined> {
       // Attempts are kept in creation order, so the first match has waited longest.
       for (const attempt of attemptsOfStep(workflowId, stepId)) {
@@ -723,7 +728,7 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         if (
           attempt.status === "waiting" &&
           wait?.kind === "pending" &&
-          wait.reason === "step_concurrency_limit" &&
+          reasons.some((reason) => reason === wait.reason) &&
           runs.get(attempt.runId)?.status === "waiting"
         ) {
           return {
