@@ -105,6 +105,11 @@ plugin before compiling and starting from disk. A failed reload stays failed; Pa
 the old code. Use `enable`, `disable`, and `remove` to manage one plugin. Removing a directory source
 never deletes it. The global `pluginsEnabled` switch remains available.
 
+Compilation is cached per plugin directory under `$PASEO_HOME/cache/plugin-bundles`. An entry
+serves compiled bundles while the plugin's own files, the dependency files its last build read, and
+the daemon version stay the same. Editing a source or dependency file, changing the daemon version,
+or a missing or corrupt entry compiles again; a compile that fails writes nothing.
+
 ## Client translations
 
 Plugin runtime translations follow the connected app, so never send a daemon locale through RPCs or add plugin resources to the app catalog. The installation owns the translation engine; native portal bridges must carry it alongside RPC and client-state contexts. Keep host label resolution at presentation time so language changes preserve the installation lifetime.

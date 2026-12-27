@@ -124,6 +124,7 @@ interface PluginServiceDependencies {
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
   dataDirectory: string;
+  bundleCacheDirectory?: string;
   runtime?: PluginRuntimePort;
   managedSources?: ManagedPluginSources;
   builtinPlugins?: BuiltinPluginLoader;
@@ -197,6 +198,7 @@ export class PluginService {
         authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
         dataDirectory: dependencies.dataDirectory,
+        bundleCacheDirectory: dependencies.bundleCacheDirectory,
         isPluginRequired: (pluginId) => this.isEnabledRequired(pluginId),
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();

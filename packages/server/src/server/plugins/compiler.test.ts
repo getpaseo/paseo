@@ -1,7 +1,7 @@
 import { type ChildProcess, execFile, fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1193,6 +1193,132 @@ it("preserves manifest validation errors across the compiler boundary", async ()
   });
   await writeFile(path.join(directory, "paseo-plugin.json"), "{");
   await expect(compileDirectoryPlugin(directory, "0.13.2")).rejects.toBeInstanceOf(SyntaxError);
+});
+
+const CACHED_CLIENT = "cached-client-bundle";
+const CACHED_SERVER = "cached-server-bundle";
+
+async function createCacheablePlugin(): Promise<{
+  directory: string;
+  server: string;
+  cacheDirectory: string;
+}> {
+  const entries = await createSplitPlugin();
+  await writeFile(
+    path.join(entries.directory, "paseo-plugin.json"),
+    JSON.stringify({ id: "cached-plugin" }),
+  );
+  const cacheDirectory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-cache-"));
+  temporaryDirectories.push(cacheDirectory);
+  return { directory: entries.directory, server: entries.server, cacheDirectory };
+}
+
+function compileCached(directory: string, cacheDirectory: string, version = "0.22.4") {
+  return compileDirectoryPlugin(directory, version, undefined, { cacheDirectory });
+}
+
+async function cachedEntryFile(cacheDirectory: string): Promise<string> {
+  const [identity] = await readdir(cacheDirectory);
+  return path.join(cacheDirectory, identity, "bundle.json");
+}
+
+// Replaces the bundles an entry serves while leaving the fingerprints it checks untouched, so a
+// compile that does not read the cache overwrites them with a real bundle.
+async function serveCachedMarkers(cacheDirectory: string): Promise<void> {
+  const file = await cachedEntryFile(cacheDirectory);
+  const entry = JSON.parse(await readFile(file, "utf8"));
+  await writeFile(
+    file,
+    JSON.stringify({ ...entry, clientBundle: CACHED_CLIENT, serverBundle: CACHED_SERVER }),
+  );
+}
+
+describe("plugin bundle cache", () => {
+  it("serves an unchanged plugin from its cached bundles", async () => {
+    const plugin = await createCacheablePlugin();
+    const compiled = await compileCached(plugin.directory, plugin.cacheDirectory);
+    expect(compiled.serverBundle).toContain("Server contribution");
+
+    await serveCachedMarkers(plugin.cacheDirectory);
+    const cached = await compileCached(plugin.directory, plugin.cacheDirectory);
+
+    expect(cached.serverBundle).toBe(CACHED_SERVER);
+    expect(cached.clientBundle).toBe(CACHED_CLIENT);
+    expect(cached.manifest).toMatchObject({ id: "cached-plugin" });
+  });
+
+  it("compiles again after a plugin source changes", async () => {
+    const plugin = await createCacheablePlugin();
+    await compileCached(plugin.directory, plugin.cacheDirectory);
+    await serveCachedMarkers(plugin.cacheDirectory);
+
+    await writeFile(plugin.server, 'export default () => "edited server contribution";');
+    const compiled = await compileCached(plugin.directory, plugin.cacheDirectory);
+
+    expect(compiled.serverBundle).toContain("edited server contribution");
+    expect(compiled.serverBundle).not.toBe(CACHED_SERVER);
+  });
+
+  it("compiles again after a bundled dependency changes", async () => {
+    const plugin = await createCacheablePlugin();
+    const dependency = path.join(plugin.directory, "node_modules", "cached-dependency");
+    await mkdir(dependency, { recursive: true });
+    await writeFile(
+      path.join(dependency, "package.json"),
+      JSON.stringify({ name: "cached-dependency", version: "1.0.0", main: "index.js" }),
+    );
+    await writeFile(
+      path.join(dependency, "index.js"),
+      'module.exports = { label: "first dependency label" };',
+    );
+    await writeFile(
+      plugin.server,
+      'import { label } from "cached-dependency";\nexport default () => label;',
+    );
+    const compiled = await compileCached(plugin.directory, plugin.cacheDirectory);
+    expect(compiled.serverBundle).toContain("first dependency label");
+
+    await serveCachedMarkers(plugin.cacheDirectory);
+    await writeFile(
+      path.join(dependency, "index.js"),
+      'module.exports = { label: "second dependency label" };',
+    );
+    const rebuilt = await compileCached(plugin.directory, plugin.cacheDirectory);
+
+    expect(rebuilt.serverBundle).toContain("second dependency label");
+    expect(rebuilt.serverBundle).not.toBe(CACHED_SERVER);
+  });
+
+  it("compiles again for another daemon version", async () => {
+    const plugin = await createCacheablePlugin();
+    await compileCached(plugin.directory, plugin.cacheDirectory, "0.22.4");
+    await serveCachedMarkers(plugin.cacheDirectory);
+
+    const compiled = await compileCached(plugin.directory, plugin.cacheDirectory, "9.9.9");
+
+    expect(compiled.serverBundle).toContain("Server contribution");
+    expect(compiled.serverBundle).not.toBe(CACHED_SERVER);
+  });
+
+  it("ignores a corrupt cache entry", async () => {
+    const plugin = await createCacheablePlugin();
+    await compileCached(plugin.directory, plugin.cacheDirectory);
+    await writeFile(await cachedEntryFile(plugin.cacheDirectory), "{not json");
+
+    const compiled = await compileCached(plugin.directory, plugin.cacheDirectory);
+
+    expect(compiled.serverBundle).toContain("Server contribution");
+  });
+
+  it("does not cache a compile that fails", async () => {
+    const plugin = await createCacheablePlugin();
+    await writeFile(plugin.server, "export default function contribute( {");
+
+    await expect(compileCached(plugin.directory, plugin.cacheDirectory)).rejects.toBeInstanceOf(
+      Error,
+    );
+    await expect(readdir(plugin.cacheDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
 
 it("preserves filesystem error metadata for a missing entry", async () => {

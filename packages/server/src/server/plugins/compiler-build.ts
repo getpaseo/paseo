@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { readCachedPluginBundles, writeCachedPluginBundles } from "./compiler-cache.js";
 import { readDaemonPluginManifest } from "./manifest.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
@@ -360,7 +361,16 @@ function checkSharedDependencies(inputs: Metafile["inputs"], pluginDirectory: st
   }
 }
 
-async function compileTarget(entryPath: string, target: PluginBuildTarget): Promise<string> {
+interface CompiledTarget {
+  bundle: string;
+  /** Files the build read, as the esbuild metafile lists them. */
+  inputs: string[];
+}
+
+async function compileTarget(
+  entryPath: string,
+  target: PluginBuildTarget,
+): Promise<CompiledTarget> {
   const { build } = loadEsbuild();
   // Use native canonical paths throughout: TypeScript expands Windows short names
   // when resolving type references, while the JS realpath implementation retains them.
@@ -406,16 +416,20 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   const hermesSafe = fixHermesInteropLoopBinding(output);
   let prepared = hermesSafe;
   if (target === "client") prepared = await minifyClientBundle(hermesSafe);
-  return wrapCommonJsBundle(prepared);
+  return { bundle: wrapCommonJsBundle(prepared), inputs: Object.keys(result.metafile.inputs) };
 }
 
-export async function compilePlugin(entryPaths: {
+interface PluginEntryPaths {
   client: string | null;
   server: string | null;
-}): Promise<{
-  clientBundle: string | null;
-  serverBundle: string | null;
-}> {
+}
+
+interface CompiledEntries {
+  client: CompiledTarget | null;
+  server: CompiledTarget | null;
+}
+
+async function compileEntries(entryPaths: PluginEntryPaths): Promise<CompiledEntries> {
   // Settle both targets before rethrowing so the compiler worker has no build
   // left in flight when it replies with an error and can stay warm for reuse.
   const [clientResult, serverResult] = await Promise.allSettled([
@@ -424,7 +438,15 @@ export async function compilePlugin(entryPaths: {
   ]);
   if (clientResult.status === "rejected") throw clientResult.reason;
   if (serverResult.status === "rejected") throw serverResult.reason;
-  return { clientBundle: clientResult.value, serverBundle: serverResult.value };
+  return { client: clientResult.value, server: serverResult.value };
+}
+
+export async function compilePlugin(entryPaths: PluginEntryPaths): Promise<{
+  clientBundle: string | null;
+  serverBundle: string | null;
+}> {
+  const { client, server } = await compileEntries(entryPaths);
+  return { clientBundle: client?.bundle ?? null, serverBundle: server?.bundle ?? null };
 }
 
 const CLIENT_ENTRY_FILENAMES = ["index.client.ts", "index.client.tsx"] as const;
@@ -458,12 +480,28 @@ async function resolveEntryPaths(directory: string): Promise<{
   );
 }
 
+export interface CompileDirectoryPluginOptions {
+  /** Compiled bundles of unchanged sources are read from here instead of compiled again. */
+  cacheDirectory?: string;
+}
+
 export async function compileDirectoryPlugin(
   directory: string,
   version: string,
   builtinId?: string,
+  options: CompileDirectoryPluginOptions = {},
 ) {
   const manifest = await readDaemonPluginManifest({ directory, version, builtinId });
-  const bundles = await compilePlugin(await resolveEntryPaths(directory));
+  const entries = await resolveEntryPaths(directory);
+  const cacheDirectory = options.cacheDirectory;
+  const cache = cacheDirectory ? { directory, cacheDirectory, version, builtinId } : null;
+  const cached = cache ? await readCachedPluginBundles(cache) : null;
+  if (cached) return { ...cached, manifest };
+  const { client, server } = await compileEntries(entries);
+  const bundles = { clientBundle: client?.bundle ?? null, serverBundle: server?.bundle ?? null };
+  if (cache) {
+    const inputs = [...(client?.inputs ?? []), ...(server?.inputs ?? [])];
+    await writeCachedPluginBundles(cache, { bundles, inputs });
+  }
   return { ...bundles, manifest };
 }
