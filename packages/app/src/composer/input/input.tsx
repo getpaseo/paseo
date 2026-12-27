@@ -84,11 +84,12 @@ import {
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
-import { getIsElectron, isNative, isWeb } from "@/constants/platform";
+import { getIsElectron, isWeb } from "@/constants/platform";
 import { composerMinInputHeight } from "@/constants/presentation";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import { RenderProfile } from "@/utils/render-profiler";
 import { ComposerInputPresentation } from "./presentation";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
@@ -120,7 +121,6 @@ import {
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolvePromptResetKey,
-  shouldResetPromptInput,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -1351,7 +1351,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const voiceMuteToggleKeys = useShortcutKeys("paseo/message-input.voice-mute-toggle");
     const dictationToggleKeys = useShortcutKeys("paseo/message-input.dictation-toggle");
     const focusInputKeys = useShortcutKeys("paseo/message-input.focus");
-    const [isInputFocused, setIsInputFocused] = useState(false);
+    const layoutDeferral = useLayoutCommitDeferral();
+    const [isInputFocused, setSessionInputFocused] = useKeyedState(editingSession, false);
     useKeyboardFocusSurface("message-input", isInputFocused && isPaneFocused);
     // Web text is DOM-owned between deferred draft publications. The action button only needs
     // this boundary, so publish empty/non-empty transitions without rerendering for every key.
@@ -1414,12 +1415,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // caret is placed now against the text on screen and again when the owner's
     // hydrated text arrives.
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
-    // A blurred or replaced input may never report the blur.
+    // A blurred or replaced input may never report the blur. Deferring focus observer sync during
+    // a split workspace transition keeps Commit 1 free of SyncLane updates while local focus state
+    // already reset for the incoming editingSession during render above.
+    const cancelDeferredFocusSyncRef = useRef<(() => void) | null>(null);
+    const scheduleFocusSync = useStableEvent((focused: boolean) => {
+      cancelDeferredFocusSyncRef.current?.();
+      cancelDeferredFocusSyncRef.current =
+        applyOrDeferLayoutUpdate(layoutDeferral, () => {
+          cancelDeferredFocusSyncRef.current = null;
+          if (isInputFocusedRef.current !== focused) return;
+          setSessionInputFocused(focused);
+          onFocusChange?.(focused);
+        }) ?? null;
+    });
+
     const forgetInputFocus = useStableEvent(() => {
       if (!isInputFocusedRef.current) return;
       isInputFocusedRef.current = false;
-      setIsInputFocused(false);
-      onFocusChange?.(false);
+      scheduleFocusSync(false);
     });
     const boundSessionRef = useRef(editingSession);
     useLayoutEffect(() => {
@@ -1550,7 +1564,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     useLayoutEffect(() => {
       if (appliedTextReplacementKeyRef.current === textReplacement.key) return;
       appliedTextReplacementKeyRef.current = textReplacement.key;
-      const resetInput = shouldResetPromptInput(valueRef.current, textReplacement, isNative);
       valueRef.current = textReplacement.text;
       // `hasLiveText` was already synchronized for `textReplacement.key` during render above, so
       // this layout effect does not schedule a SyncLane state update when switching drafts.
@@ -1558,13 +1571,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         textReplacement.kind === "replace" ? null : retainedSelectionRef.current;
       // Another draft's initial text is followed by its hydrated text, which needs the caret too.
       if (textReplacement.kind !== "initial") retainedSelectionRef.current = null;
-      if (resetInput) {
-        textInputRef.current?.reset();
-      } else if (textReplacement.kind === "replace") {
-        textInputRef.current?.replaceText(textReplacement.text);
-      }
-      if (textReplacement.kind !== "replace") {
-        // The editor holds this text with a fresh history, from its keys or the reset above.
+      if (textReplacement.kind === "replace") {
+        // Explicit rewrites keep `resetKey` stable for undo history, so the composer applies them
+        // imperatively; draft loads (`initial`/`hydrated`) flow through PromptEditor's keys.
+        if (textReplacement.text === "") {
+          textInputRef.current?.reset();
+        } else {
+          textInputRef.current?.replaceText(textReplacement.text);
+        }
+      } else {
+        // The editor holds this text with a fresh history, from its keys.
         const selection = retainedSelection
           ? resolveRetainedSelection(retainedSelection, textReplacement.text.length)
           : { start: textReplacement.text.length, end: textReplacement.text.length };
@@ -1573,13 +1589,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           textInputRef.current?.setSelection(selection);
         }
       }
-    }, [textReplacement, updateLiveTextPresence]);
+    }, [textReplacement]);
 
-    useEffect(() => {
-      return () => {
-        onFocusChange?.(false);
-      };
-    }, [onFocusChange]);
+    const reportUnmountFocusLoss = useStableEvent(() => {
+      cancelDeferredFocusSyncRef.current?.();
+      cancelDeferredFocusSyncRef.current = null;
+      onFocusChange?.(false);
+    });
+    useEffect(() => () => reportUnmountFocusLoss(), [reportUnmountFocusLoss]);
 
     const handleDictationTranscript = useCallback(
       (text: string, _meta: { requestId: string }) => {
@@ -2013,17 +2030,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const handleInputFocus = useCallback(() => {
       focusIntentRef.current = true;
       isInputFocusedRef.current = true;
-      setIsInputFocused(true);
-      onFocusChange?.(true);
-    }, [onFocusChange]);
+      scheduleFocusSync(true);
+    }, [scheduleFocusSync]);
 
     const handleInputBlur = useCallback(() => {
       // Hiding the editor for dictation or pane navigation preserves focus intent.
       if (paneFocusedRef.current && !showDictationOverlay) focusIntentRef.current = false;
       isInputFocusedRef.current = false;
-      setIsInputFocused(false);
-      onFocusChange?.(false);
-    }, [onFocusChange, showDictationOverlay]);
+      scheduleFocusSync(false);
+    }, [scheduleFocusSync, showDictationOverlay]);
 
     const handlePasteError = useCallback(
       (message: string) => {
