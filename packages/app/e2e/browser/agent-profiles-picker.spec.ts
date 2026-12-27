@@ -438,7 +438,7 @@ test.describe("Agent profiles in the model picker", () => {
         await openCommandCenter(page);
         await expectCommandCenterAgentControlSelected({
           page,
-          sublist: "Apply profile",
+          sublist: "Apply agent profile",
           query: "ui work",
           choice: PROFILE.name,
         });

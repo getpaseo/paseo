@@ -3123,11 +3123,7 @@ export class AgentManager {
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
-    const resolvedProfile =
-      options.profile ??
-      (storedConfig.profileId
-        ? this.resolveAgentProfileRef(storedConfig.profileId, storedConfig.systemPrompt)
-        : undefined);
+    const resolvedProfile = this.resolveCreatedAgentProfile(options.profile, storedConfig);
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       labels: options.labels,
@@ -3151,6 +3147,15 @@ export class AgentManager {
       );
     }
     return agent;
+  }
+
+  private resolveCreatedAgentProfile(
+    explicit: AgentProfileRef | undefined,
+    storedConfig: Pick<AgentSessionConfig, "profileId" | "systemPrompt">,
+  ): AgentProfileRef | undefined {
+    if (explicit) return explicit;
+    if (!storedConfig.profileId) return undefined;
+    return this.resolveAgentProfileRef(storedConfig.profileId, storedConfig.systemPrompt);
   }
 
   private buildCreateSessionOptions(options?: {

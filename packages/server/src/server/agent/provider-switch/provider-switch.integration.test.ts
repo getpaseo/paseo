@@ -891,21 +891,21 @@ describe("AgentManager provider switching", () => {
       toProvider: "codex",
       profileId: "developer",
     });
-    expect(manualSwitched.agent.profile?.id).toBe("lead-codex");
+    expect(manualSwitched.profile?.id).toBe("lead-codex");
 
     // Provider switch with matching-prompt profile adopts it and persists to disk.
     const adoptedSwitched = await manager.switchAgentProvider(created.id, {
       toProvider: "claude",
       profileId: "team-lead",
     });
-    expect(adoptedSwitched.agent.profile).toEqual({
+    expect(adoptedSwitched.profile).toEqual({
       id: "team-lead",
       name: "Team Lead",
       icon: "compass",
       color: "blue",
     });
     const stored = await storage.get(created.id);
-    expect(stored?.profile).toEqual(adoptedSwitched.agent.profile);
+    expect(stored?.profile).toEqual(adoptedSwitched.profile);
   });
 
   it("preserves all 80 pre-switch rows without wholeTurns or full prompt scans", async () => {

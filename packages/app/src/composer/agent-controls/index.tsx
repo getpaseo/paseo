@@ -480,9 +480,9 @@ function resolveFeatureControlPresence(optionControls: ComposerOptionControls | 
 function resolveStagedProfileId(
   resolved: MaterializedAgentProfile,
   adoptProfile: boolean,
-): string | null {
-  if (!adoptProfile) return null;
-  return resolved.profileId || null;
+): string | undefined {
+  if (!adoptProfile) return undefined;
+  return resolved.profileId || undefined;
 }
 
 function useControlsActiveProfile(input: {
