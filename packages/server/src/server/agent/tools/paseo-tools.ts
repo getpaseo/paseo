@@ -66,7 +66,7 @@ import {
   WorkspaceDiscoveryItemSchema,
   WorkspaceInspectPayloadSchema,
 } from "../discovery-projections.js";
-import { summarizeAgentActivity } from "../activity-curator.js";
+import { summarizeRecentAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
 import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
 import {
@@ -104,6 +104,8 @@ import {
   AgentModelSchema,
   AgentProviderEnum,
   AgentStatusEnum,
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
   ProviderModeSchema,
   ProviderSummarySchema,
   parseDurationString,
@@ -1125,7 +1127,7 @@ function createToolCatalog(
     rawSystemPrompt?: string,
   ): Partial<AgentSessionConfig> | undefined => {
     const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
-    const systemPrompt = rawSystemPrompt?.trim();
+    const systemPrompt = normalizeSystemPrompt(rawSystemPrompt);
     if (!inheritedConfig && !systemPrompt) {
       return undefined;
     }
@@ -1366,20 +1368,6 @@ function createToolCatalog(
       },
       { message: "provider must be a provider ID or use the <provider>/<model> format" },
     );
-  const CreateAgentSettingsInputSchema = z
-    .object({
-      modeId: z.string().optional().describe("Session mode to configure before the first run."),
-      thinkingOptionId: z.string().optional().describe("Thinking option ID."),
-      features: z
-        .record(z.string(), z.unknown())
-        .optional()
-        .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
-      systemPrompt: z
-        .string()
-        .optional()
-        .describe("Optional system prompt applied to the new agent."),
-    })
-    .strict();
   const UpdateAgentSettingsInputSchema = z
     .object({
       modeId: z.string().optional().describe("Session mode ID."),
@@ -4173,17 +4161,20 @@ function createToolCatalog(
     "get_agent_activity",
     {
       title: "Get agent activity",
-      description: "Return recent agent timeline entries as a curated summary.",
+      description:
+        "Return recent agent timeline entries as a curated summary. Defaults to the newest 200 entries when limit is omitted.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         limit: z
           .number()
           .optional()
-          .describe("Optional limit for number of activities to include (most recent first)."),
+          .describe(
+            "Maximum number of most recent activities to include. Defaults to 200 when omitted; pass a larger positive number to include more.",
+          ),
       },
       outputSchema: {
         agentId: z.string(),
-        updateCount: z.number(),
+        updateCount: z.number().optional(),
         currentModeId: z.string().nullable(),
         activity: z.string(),
       },
@@ -4200,7 +4191,12 @@ function createToolCatalog(
         }
         throw error;
       });
-      const timeline = await agentManager.getTimeline(agentId);
+      const head = await agentManager.describeTimeline(agentId);
+      const activity = await summarizeRecentAgentActivity({
+        head,
+        limit,
+        walkBack: (walkOptions) => agentManager.walkTimelineBack(agentId, walkOptions),
+      });
       const currentModeId =
         source.kind === "live"
           ? (agentManager.getAgent(agentId) ?? source.agent).currentModeId
@@ -4210,7 +4206,7 @@ function createToolCatalog(
         content: [],
         structuredContent: ensureValidJson({
           agentId,
-          ...summarizeAgentActivity(timeline, limit),
+          ...activity,
           currentModeId: currentModeId ?? null,
         }),
       };

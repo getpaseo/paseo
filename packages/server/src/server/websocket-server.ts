@@ -5,6 +5,7 @@ import {
   type FrameCodec,
 } from "@getpaseo/protocol/frame-transport";
 import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
+import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   createAgentMessageDelivery,
@@ -14,6 +15,10 @@ import {
 } from "./agent/agent-messages/index.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
 import { createArchiveHeads, type ArchiveHeads } from "./archive/index.js";
+import {
+  createLiveHeartbeatsBackend,
+  type LiveHeartbeatsBackend,
+} from "./schedule/live-heartbeats.js";
 import {
   agentTakeoverHooks,
   sendPreparedPromptToAgent,
@@ -29,7 +34,6 @@ import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
   buildConnectedClientsSnapshot,
   createConnectedClientsNotifier,
-  sanitizeClientDisplayText,
   type ConnectedClientIdentity,
   type ConnectedClientRecord,
 } from "./connected-clients.js";
@@ -212,25 +216,28 @@ import {
 import { createGitHubService } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
-  extractHttpBearerToken,
-  extractWsBearerProtocol,
   extractWsBearerToken,
-  type DaemonAuthConfig,
+  passwordSourceKeyForIp,
+  separateUpgradePassword,
+  type ResolvedDaemonAuthConfig,
 } from "./auth.js";
-import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import type {
+  DaemonPasswordChangeEvent,
+  DaemonPasswordStore,
+} from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
   AccessError,
-  isValidEd25519PublicKeyB64,
   type AccessCallerContext,
   type AccessCallerIdentity,
   type AccessChallenge,
+  type AccessDeviceProof,
+  type AccessHelloAnswer,
   type AccessService,
   type AccessSessionEvictTarget,
   type AccessTransport,
   type ProvenDeviceIdentity,
 } from "./access/index.js";
-import { resolveSessionAdmission } from "./session-admission-auth.js";
 import {
   WebSocketRuntimeMetricsWindow,
   type WebSocketRuntimeCounters,
@@ -245,7 +252,10 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 import type { SecurityMode } from "@getpaseo/relay/e2ee";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
-import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
+import type {
+  DaemonPasswordChangeOutcome,
+  DaemonRuntimeConfig,
+} from "./session/daemon/daemon-session.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
 import {
   intersectPermissions,
@@ -291,7 +301,7 @@ export type SessionAuthMethod =
 
 export type WebSocketServerPluginRuntime = NonNullable<SessionOptions["pluginRuntime"]> & {
   needsAdmissionCheck?: () => boolean;
-  authenticateAccess?: import("./plugins/index.js").PluginService["authenticateAccess"];
+  accessAuthenticators?: import("./plugins/index.js").PluginService["accessAuthenticators"];
   checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
   checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
   checkAccessInvitationBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessInvitationBefore"];
@@ -315,9 +325,10 @@ export interface SessionAdmission {
 interface PendingChallengeState {
   hello: WSHelloMessage;
   challenge: AccessChallenge;
-  device: ProvenDeviceIdentity;
-  passwordVersionBefore: number;
+  proof: AccessDeviceProof;
 }
+
+type HelloAnswer = AccessHelloAnswer<SessionAdmission>;
 
 interface SocketDetachDetails {
   code?: number;
@@ -325,11 +336,19 @@ interface SocketDetachDetails {
   error?: Error;
 }
 
+/** How a socket starts out: admitted, or with what it sent to be judged at its hello. */
+interface SocketOpening {
+  admission: SessionAdmission | null;
+  passwordOnOpen?: string;
+}
+
 interface PendingConnection {
   connectionLogger: pino.Logger;
   helloTimeout: ReturnType<typeof setTimeout> | null;
   identity: WebSocketConnectionIdentity;
   admission: SessionAdmission | null;
+  /** The host password sent as the socket opened, judged with the hello. */
+  passwordOnOpen?: string;
   authenticating: boolean;
   challengeState?: PendingChallengeState;
 }
@@ -600,6 +619,38 @@ function loginSurvivesPasswordChange(login: {
   );
 }
 
+function restsOnMoreThanPassword(connection: SessionConnection): boolean {
+  return connection.authMethod === "plugin" || loginSurvivesPasswordChange(connection);
+}
+
+function tunnelAdmissionOf(connection: SessionConnection, viaRelay: boolean): TunnelAdmission {
+  if (restsOnMoreThanPassword(connection)) {
+    return {
+      standing: "protected",
+      credentialId: connection.credentialId ?? null,
+      viaRelay,
+    };
+  }
+  if (connection.authMethod === "unprotected") {
+    return { standing: "unprotected", viaRelay };
+  }
+  return { standing: "password", viaRelay };
+}
+
+type PasswordChangeCloseReason =
+  | "Password required"
+  | "Incorrect password"
+  | "Authentication required";
+
+const CLOSE_REASON_AFTER_PASSWORD_CHANGE: Record<
+  DaemonPasswordChangeEvent["action"],
+  PasswordChangeCloseReason
+> = {
+  set: "Password required",
+  changed: "Incorrect password",
+  removed: "Authentication required",
+};
+
 function toServerCapabilityState(params: {
   state: SpeechReadinessSnapshot["dictation"];
   reason: string;
@@ -801,12 +852,6 @@ const WS_CLOSE_INCOMPATIBLE_PROTOCOL = 4003;
 const WS_CLOSE_SERVER_SHUTDOWN = 1001;
 const WS_PROTOCOL_VERSION = 1;
 const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
-const OWNER_SESSION_ADMISSION: SessionAdmission = {
-  principalId: "owner",
-  accountId: "owner",
-  credentialId: null,
-  permissions: OWNER_PERMISSIONS,
-};
 
 export class MissingDaemonVersionError extends Error {
   constructor() {
@@ -974,6 +1019,7 @@ export class VoiceAssistantWebSocketServer {
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
   private readonly archiveHeads: ArchiveHeads;
+  private readonly liveHeartbeats: LiveHeartbeatsBackend;
   private readonly workspaceFileObserver: FileObserver;
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly creationService: CreationService;
@@ -996,7 +1042,7 @@ export class VoiceAssistantWebSocketServer {
     return createToolHosts(this.connectedHosts, permissions);
   }
   private readonly passwordStore: DaemonPasswordStore;
-  private readonly accessService: AccessService | undefined;
+  private readonly accessService: AccessService;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
@@ -1091,7 +1137,7 @@ export class VoiceAssistantWebSocketServer {
     wsConfig: WebSocketServerConfig,
     workspaceAutoName: WorkspaceAutoName,
     private readonly workspaceRuntimeStore: WorkspaceRuntimeStore,
-    auth?: DaemonAuthConfig,
+    auth: ResolvedDaemonAuthConfig,
     speech?: SpeechService | null,
     terminalManager?: TerminalManager | null,
     dictation?: {
@@ -1169,7 +1215,7 @@ export class VoiceAssistantWebSocketServer {
       },
       onClearedMessageIdsPurged: (agentId, purgedIds) =>
         agentManager.removeArchivedQueueIds(agentId, purgedIds),
-      readHistory: async (agentId) => {
+      readDeliveryEvidence: async (agentId, keys) => {
         // Saved history is read without opening the provider, so it also reads when the
         // provider cannot be opened.
         await loadAgentHistory(agentId, {
@@ -1178,7 +1224,7 @@ export class VoiceAssistantWebSocketServer {
           logger: this.logger,
           purpose: "history",
         });
-        return agentManager.getTimeline(agentId);
+        return agentManager.findDeliveryEvidence(agentId, keys);
       },
       onDelivered: async ({ recipientId, id, fingerprint }) => {
         if (fingerprint)
@@ -1220,7 +1266,7 @@ export class VoiceAssistantWebSocketServer {
       ...agentTakeoverHooks(agentManager),
       onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       resolveSenderAccount: (sender) => {
-        const resolved = this.accessService?.resolveAccount(
+        const resolved = this.accessService.resolveAccount(
           sender.accountId,
           sender.permissionCeiling,
         );
@@ -1308,6 +1354,10 @@ export class VoiceAssistantWebSocketServer {
       checkoutDiffManager,
     });
     this.scheduleService = requiredServices.scheduleService;
+    this.liveHeartbeats = createLiveHeartbeatsBackend({
+      scheduleService: this.scheduleService,
+      onError: (err) => this.logger.error({ err }, "Failed to emit live heartbeats update"),
+    });
     this.checkoutDiffManager = requiredServices.checkoutDiffManager;
     this.github = github ?? createGitHubService();
     this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
@@ -1332,8 +1382,8 @@ export class VoiceAssistantWebSocketServer {
       self: { serverId, label: this.hostLabel, version: this.daemonVersion },
       logger: logger.child({ module: "connected-hosts" }),
     });
-    this.passwordStore = this.resolvePasswordStore(auth, daemonConfigStore);
-    this.accessService = auth?.accessService;
+    this.accessService = auth.accessService;
+    this.passwordStore = auth.accessService.passwordStore;
     this.daemonConfigStore = daemonConfigStore;
     this.bindAuthAndConfigListeners(providerSnapshotManager, speech);
     this.mcpBaseUrl = mcpBaseUrl;
@@ -1371,7 +1421,7 @@ export class VoiceAssistantWebSocketServer {
       });
     });
 
-    this.wss = this.createWebSocketServer(server, wsConfig, auth);
+    this.wss = this.createWebSocketServer(server, wsConfig);
     this.startRuntimeMetricsInterval();
     this.startApplicationSocketLeaseInterval();
 
@@ -1431,7 +1481,6 @@ export class VoiceAssistantWebSocketServer {
   private createWebSocketServer(
     server: HTTPServer,
     wsConfig: WebSocketServerConfig,
-    _auth: DaemonAuthConfig | undefined,
   ): WebSocketServer {
     const wss = new WebSocketServer({
       server,
@@ -1440,7 +1489,10 @@ export class VoiceAssistantWebSocketServer {
       handleProtocols: (protocols) =>
         selectWebSocketProtocol(
           protocols,
-          Boolean(this.passwordStore.getPasswordHash() || this.accessService?.isProtected()),
+          Boolean(
+            this.passwordStore.getPasswordHash() ||
+            this.accessService.isInviteMandatoryOn("direct"),
+          ),
         ),
       verifyClient: ({ req }, callback) => {
         this.verifyWsUpgrade(
@@ -1559,90 +1611,23 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private async attachAuthenticatedSocket(ws: WebSocket, request: IncomingMessage): Promise<void> {
-    // Header validation is asynchronous. Buffer frames until the socket has a
-    // pending hello handler so an eager client cannot lose its first message.
+    // Buffer frames until the socket has a pending hello handler so an eager
+    // client cannot lose its first message.
     ws.pause();
     try {
       // COMPAT(headerAuth): added in v0.9.1, remove after 2027-03-24.
-      const protocol = extractWsBearerProtocol(request.headers["sec-websocket-protocol"]);
-      const token =
-        extractHttpBearerToken(request.headers.authorization) ?? extractWsBearerToken(protocol);
-      const upgradeResult = await this.resolveWsUpgradeAdmission(ws, request, token);
-      if (upgradeResult === "rejected") {
-        return;
-      }
-      if (isOwnerSocket(request.socket)) this.ownerIpcSockets.add(ws);
-      await this.attachSocket(ws, request, undefined, false, upgradeResult);
+      const { password } = separateUpgradePassword(request.headers);
+      const localIpc = isOwnerSocket(request.socket);
+      const admission = this.accessService.admitOnOpen({ localIpc });
+      const opened: SocketOpening = {
+        admission,
+        ...(password !== null ? { passwordOnOpen: password } : {}),
+      };
+      if (localIpc) this.ownerIpcSockets.add(ws);
+      await this.attachSocket(ws, request, undefined, false, opened);
     } finally {
       ws.resume();
     }
-  }
-
-  private async resolveWsUpgradeAdmission(
-    ws: WebSocket,
-    request: IncomingMessage,
-    token: string | null,
-  ): Promise<SessionAdmission | null | "rejected"> {
-    if (this.accessService) {
-      const upgrade = await this.accessService.admitWsUpgrade({
-        localIpc: isOwnerSocket(request.socket),
-        bearerToken: token,
-      });
-      if (upgrade.kind === "rejected") {
-        const requestMetadata = extractSocketRequestMetadata(request);
-        this.logger.warn(
-          { ...requestMetadata, hasToken: token !== null },
-          upgrade.throttled
-            ? "Throttled WebSocket connection due to password verification load"
-            : "Rejected WebSocket upgrade with invalid credentials",
-        );
-        ws.close(
-          upgrade.throttled ? WS_CLOSE_TRY_AGAIN_LATER : WS_CLOSE_DAEMON_AUTH_FAILED,
-          upgrade.reason,
-        );
-        return "rejected";
-      }
-      return upgrade.kind === "admitted" ? upgrade.admission : null;
-    }
-
-    if (isOwnerSocket(request.socket)) {
-      return { ...OWNER_SESSION_ADMISSION, authMethod: "local_credential" };
-    }
-    const password = this.passwordStore.getPasswordHash();
-    if (!password || token === null) {
-      return null;
-    }
-    const versionBefore = this.passwordStore.getVersion();
-    const requestMetadata = extractSocketRequestMetadata(request);
-    const verification = await this.passwordStore.verify(token);
-    if (!verification.ok) {
-      if (verification.throttled) {
-        this.logger.warn(
-          { ...requestMetadata, hasToken: true },
-          "Throttled WebSocket connection due to password verification load",
-        );
-        ws.close(WS_CLOSE_TRY_AGAIN_LATER, "Too many password attempts");
-        return "rejected";
-      }
-      this.logger.warn(
-        { ...requestMetadata, hasToken: true },
-        "Rejected WebSocket connection with invalid daemon password",
-      );
-      ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Incorrect password");
-      return "rejected";
-    }
-    if (this.passwordStore.getVersion() !== versionBefore && this.passwordStore.getPasswordHash()) {
-      this.logger.warn(
-        { ...requestMetadata, hasToken: true },
-        "Rejected WebSocket connection after daemon password rotated during authentication",
-      );
-      ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Incorrect password");
-      return "rejected";
-    }
-    return {
-      ...OWNER_SESSION_ADMISSION,
-      authMethod: "header_bearer",
-    };
   }
 
   public broadcast(message: WSOutboundMessage): void {
@@ -1715,7 +1700,7 @@ export class VoiceAssistantWebSocketServer {
     if (metadata?.transport === "relay") {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
     }
-    await this.attachSocket(ws, undefined, metadata, false, admission, initialHello);
+    await this.attachSocket(ws, undefined, metadata, false, { admission }, initialHello);
   }
 
   public describeHost(): PluginServerHost {
@@ -1727,16 +1712,16 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocketLike,
   ): Promise<{ closed: Promise<void> }> {
     const accountId = createPluginClientId(pluginId);
-    const storedAccount = this.accessService?.ensureServiceAccount({
+    const storedAccount = this.accessService.ensureServiceAccount({
       id: accountId,
       label: pluginId,
       permissions: OWNER_PERMISSIONS,
       metadata: { pluginId },
     });
-    if (storedAccount?.revokedAt !== undefined && storedAccount.revokedAt !== null) {
+    if (storedAccount.revokedAt !== null) {
       throw new Error(`Plugin service account is revoked: ${accountId}`);
     }
-    const permissions = storedAccount ? storedAccount.permissions : OWNER_PERMISSIONS;
+    const permissions = storedAccount.permissions;
     return this.attachRegisteredPluginSocket(
       ws,
       { kind: "service", pluginId },
@@ -1796,7 +1781,7 @@ export class VoiceAssistantWebSocketServer {
     this.pluginSockets.set(ws, registration);
     this.pluginSocketCleanup.set(ws, resolve);
     try {
-      await this.attachSocket(ws, undefined, undefined, true, admission);
+      await this.attachSocket(ws, undefined, undefined, true, { admission });
     } catch (error) {
       this.pluginSockets.delete(ws);
       this.finishPluginSocketCleanup(ws);
@@ -1871,6 +1856,7 @@ export class VoiceAssistantWebSocketServer {
     this.networkTunnel.close();
     this.agentQueue.close();
     this.archiveHeads.close();
+    this.liveHeartbeats.close();
     this.connectedClientsNotifier.close();
     await this.agentMessages.close();
     await this.connectedHosts.close();
@@ -1973,8 +1959,17 @@ export class VoiceAssistantWebSocketServer {
   ): void {
     const prepared = this.prepareJsonDelivery(sockets, message, reportRejection);
     if (!prepared) return;
-    for (const ws of prepared.sockets) {
-      this.sendFrameToClient(ws, prepared.payload, prepared.bytes, () => {
+    this.sendJsonFrames(prepared.sockets, message, prepared.payload, prepared.bytes);
+  }
+
+  private sendJsonFrames(
+    sockets: WebSocketLike[],
+    message: WSOutboundMessage,
+    payload: string,
+    bytes: number,
+  ): void {
+    for (const ws of sockets) {
+      this.sendFrameToClient(ws, payload, bytes, () => {
         this.runtimeMetrics.recordOutboundMessage(message, ws.bufferedAmount);
       });
     }
@@ -2014,10 +2009,35 @@ export class VoiceAssistantWebSocketServer {
       payload = JSON.stringify(message);
     } catch (err) {
       this.logger.warn({ err }, "ws_serialize_failed");
+      this.answerUnserializableReply(writableSockets, message, err);
       return null;
     }
 
     return { sockets: writableSockets, payload, bytes: outboundFrameByteLength(payload) };
+  }
+
+  // Dropping a reply leaves its caller waiting for the RPC timeout. These sockets were already
+  // admitted for the reply, so the error that replaces it needs no delivery check of its own.
+  private answerUnserializableReply(
+    sockets: WebSocketLike[],
+    message: WSOutboundMessage,
+    cause: unknown,
+  ): void {
+    if (message.type !== "session") return;
+    for (const ws of sockets) {
+      const request = this.sessions.get(ws)?.session.delivery.repliedRequest(message.message);
+      if (!request) continue;
+      const reply = wrapSessionMessage({
+        type: "rpc_error",
+        payload: {
+          ...request,
+          error: `Response could not be serialized: ${getErrorMessage(cause)}`,
+          code: "response_serialization_failed",
+        },
+      });
+      const frame = JSON.stringify(reply);
+      this.sendJsonFrames([ws], reply, frame, outboundFrameByteLength(frame));
+    }
   }
 
   private sendHelloResponse(
@@ -2225,7 +2245,7 @@ export class VoiceAssistantWebSocketServer {
     request?: unknown,
     metadata?: ExternalSocketMetadata,
     allowDuringStartup = false,
-    admission: SessionAdmission | null = null,
+    opening: SocketOpening = { admission: null },
     initialHello?: WSHelloMessage,
   ): Promise<void> {
     if (
@@ -2251,7 +2271,7 @@ export class VoiceAssistantWebSocketServer {
       connectionLogger,
       helloTimeout: null,
       identity,
-      admission,
+      ...opening,
       authenticating: false,
     };
     const timeout = setTimeout(() => {
@@ -2334,11 +2354,7 @@ export class VoiceAssistantWebSocketServer {
       getSessionIdForTunnel: () => connection?.session.getSessionId(),
       getTunnelAdmission: () =>
         connection
-          ? {
-              credentialId: connection.credentialId ?? null,
-              unprotected: connection.authMethod === "unprotected",
-              viaRelay: this.connectionUsesRelayTransport(connection),
-            }
+          ? tunnelAdmissionOf(connection, this.connectionUsesRelayTransport(connection))
           : undefined,
       getPasswordStatus: () => this.passwordStore.getStatus(),
       setDaemonPassword: (input) => {
@@ -2524,6 +2540,7 @@ export class VoiceAssistantWebSocketServer {
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
       archiveHeads: this.archiveHeads,
+      liveHeartbeats: this.liveHeartbeats,
       workspaceFileObserver: this.workspaceFileObserver,
       projectConfigStore: this.projectConfigStore,
       creationService: this.creationService,
@@ -2649,10 +2666,9 @@ export class VoiceAssistantWebSocketServer {
         if (current) identity = current;
       }
       const viaSessionId = connection.sockets.size > 0 ? liveViaSessionId : connection.viaSessionId;
-      const liveAccountSummary =
-        connection.accountId && this.accessService
-          ? this.accessService.getAccountSummary(connection.accountId)
-          : null;
+      const liveAccountSummary = connection.accountId
+        ? this.accessService.getAccountSummary(connection.accountId)
+        : null;
       records.push({
         sessionId: connection.session.getSessionId(),
         clientId: connection.clientId,
@@ -2729,18 +2745,31 @@ export class VoiceAssistantWebSocketServer {
     }
 
     pending.authenticating = true;
-    if (
-      pending.admission &&
-      this.accessService?.helloSupersedesUpgrade(pending.admission, message)
-    ) {
-      pending.admission = null;
-    }
-    if (!pending.admission) {
-      const admissionStatus = await this.admitPendingHello(ws, message, pending);
-      if (admissionStatus !== "admitted") {
+    let answer: HelloAnswer;
+    try {
+      const answering = this.answerHello(message, pending);
+      // Waiting only when there is something to wait for: a client admitted as it connected may
+      // send requests right behind its hello.
+      answer = answering instanceof Promise ? await answering : answering;
+      if (answer.kind !== "admitted") {
+        await this.deliverUnadmitted(ws, message, pending, answer);
         return;
       }
+    } catch (error) {
+      // An internal failure says nothing about the credential, so it is not a rejection reason.
+      pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
+      if (this.pendingConnections.get(ws) === pending) {
+        this.clearPendingConnection(ws);
+        try {
+          ws.close(WS_CLOSE_INTERNAL_ERROR, "Internal error");
+        } catch {
+          // The transport may already be closed.
+        }
+      }
+      return;
     }
+    if (this.pendingConnections.get(ws) !== pending) return;
+    pending.admission = answer.admission;
 
     const finalizing = this.finalizeHello({ ws, message, pending });
     if (finalizing) await finalizing;
@@ -2788,6 +2817,30 @@ export class VoiceAssistantWebSocketServer {
     sessionKey: string,
   ): ReconnectableSessionConnection | undefined {
     return pluginRegistration ? undefined : this.externalSessionsByKey.get(sessionKey);
+  }
+
+  /**
+   * A client can come back under another session key: after a typed password it reconnects with
+   * the key it saved. A disconnected session with only the password behind it ends then, instead of
+   * being listed, and counted by a password change, until its grace period runs out.
+   */
+  private endPasswordSessionsLeftBehind(
+    clientId: string,
+    resuming: ReconnectableSessionConnection | undefined,
+  ): void {
+    for (const connection of this.externalSessionsByKey.values()) {
+      const usedPassword =
+        connection.authMethod === "password" || connection.authMethod === "header_bearer";
+      if (
+        connection !== resuming &&
+        connection.clientId === clientId &&
+        connection.sockets.size === 0 &&
+        usedPassword &&
+        !connection.credentialId
+      ) {
+        void this.cleanupConnection(connection, "Client came back as another", "disconnect");
+      }
+    }
   }
 
   private finalizeHello(params: {
@@ -2894,6 +2947,7 @@ export class VoiceAssistantWebSocketServer {
     pending.admission = finalAdmitted;
     this.clearPendingConnection(ws);
     const existing = this.findReconnectableSession(pluginRegistration, sessionKey);
+    this.endPasswordSessionsLeftBehind(clientId, existing);
     if (existing) {
       this.resumeSession({ ws, message, pending, existing });
       return;
@@ -2997,10 +3051,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private acceptsForHelloRejection(reason: string): string[] {
-    if (this.accessService) {
-      return this.accessService.acceptedAuthMethods(reason);
-    }
-    return reason === "password_required" || reason === "incorrect_password" ? ["password"] : [];
+    return this.accessService.acceptedAuthMethods(reason);
   }
 
   private async handleHelloResolutionRejection(
@@ -3040,7 +3091,12 @@ export class VoiceAssistantWebSocketServer {
   private buildPluginAccessConnection(
     message: WSHelloMessage,
     identity: WebSocketConnectionIdentity,
+    withholdPasswordOnOpen: boolean,
   ): PluginAccessConnection {
+    const headers =
+      identity.headers && withholdPasswordOnOpen
+        ? separateUpgradePassword(identity.headers).otherHeaders
+        : identity.headers;
     return {
       transport: this.classifyAccessTransport(identity),
       peer: identity.peer,
@@ -3048,7 +3104,7 @@ export class VoiceAssistantWebSocketServer {
       ...(identity.host ? { host: identity.host } : {}),
       ...(identity.origin ? { origin: identity.origin } : {}),
       ...(identity.userAgent ? { userAgent: identity.userAgent } : {}),
-      ...(identity.headers ? { headers: identity.headers } : {}),
+      ...(headers ? { headers } : {}),
       ...(message.auth?.kind === "plugin"
         ? {
             auth: {
@@ -3063,39 +3119,56 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
-  private canTryPluginAccessAuthenticator(ws: WebSocketLike, message: WSHelloMessage): boolean {
-    if (
-      !this.pluginRuntime?.authenticateAccess ||
-      !this.accessService ||
-      this.pluginSockets.has(ws)
-    ) {
-      return false;
-    }
-    if (message.auth?.kind === "plugin") return true;
-    return message.auth?.kind !== "password" && message.invite === undefined;
+  /** Everything the connection knows about who is calling, for the access module to judge. */
+  private answerHello(
+    message: WSHelloMessage,
+    pending: PendingConnection,
+    proof?: AccessDeviceProof,
+  ): HelloAnswer | Promise<HelloAnswer> {
+    const sourceKey =
+      pending.identity.transport === "relay"
+        ? "relay"
+        : passwordSourceKeyForIp(pending.identity.remoteAddress, "direct");
+    const authenticators = this.pluginRuntime?.accessAuthenticators;
+    return this.accessService.resolveHello<SessionAdmission>({
+      hello: message,
+      transport: pending.identity.transport === "relay" ? "relay" : "direct",
+      sourceKey,
+      admittedOnOpen: pending.admission,
+      passwordOnOpen: pending.passwordOnOpen,
+      signInPlugins: authenticators && {
+        areInstalled: authenticators.areInstalled,
+        authenticate: ({ requireMatch, withholdPasswordOnOpen }) =>
+          authenticateAndResolve({
+            connection: this.buildPluginAccessConnection(
+              message,
+              pending.identity,
+              withholdPasswordOnOpen,
+            ),
+            authenticate: authenticators.authenticate,
+            resolveIdentity: (identity) =>
+              this.accessService.resolvePluginAuthenticatedAccount(identity),
+            requireMatch,
+          }),
+      },
+      proof,
+      beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
+    });
   }
 
-  private async tryPluginAccessAuthenticator(
+  /** Sends the refusal or the challenge, unless the connection ended while the answer was found. */
+  private async deliverUnadmitted(
     ws: WebSocketLike,
     message: WSHelloMessage,
     pending: PendingConnection,
-  ): Promise<"admitted" | "rejected" | "abstain"> {
-    if (!this.canTryPluginAccessAuthenticator(ws, message)) return "abstain";
-    const outcome = await authenticateAndResolve({
-      connection: this.buildPluginAccessConnection(message, pending.identity),
-      authenticate: (conn) => this.pluginRuntime!.authenticateAccess!(conn),
-      resolveIdentity: (identity) =>
-        this.accessService!.resolvePluginAuthenticatedAccount(identity),
-      requireMatch: message.auth?.kind === "plugin",
-    });
-    if (this.pendingConnections.get(ws) !== pending) return "rejected";
-    if (outcome.kind === "abstain") return "abstain";
-    if (outcome.kind === "rejected") {
-      await this.rejectPendingHello(ws, message, outcome);
-      return "rejected";
+    answer: Exclude<HelloAnswer, { kind: "admitted" }>,
+  ): Promise<void> {
+    if (this.pendingConnections.get(ws) !== pending) return;
+    if (answer.kind === "rejected") {
+      await this.rejectPendingHello(ws, message, answer);
+      return;
     }
-    pending.admission = outcome.admission;
-    return "admitted";
+    await this.sendDeviceChallenge(ws, message, pending, answer);
   }
 
   private async rejectPendingHello(
@@ -3103,7 +3176,10 @@ export class VoiceAssistantWebSocketServer {
     message: WSHelloMessage,
     rejection: Parameters<VoiceAssistantWebSocketServer["handleHelloResolutionRejection"]>[2],
   ): Promise<void> {
-    this.clearPendingConnection(ws);
+    const pending = this.clearPendingConnection(ws);
+    if (rejection.reason === "incorrect_password" || rejection.reason === "throttled") {
+      pending?.connectionLogger.warn({ reason: rejection.reason }, "Refused a daemon password");
+    }
     await this.handleHelloResolutionRejection(ws, message, rejection);
   }
 
@@ -3116,7 +3192,6 @@ export class VoiceAssistantWebSocketServer {
     sessionId?: string,
   ): Promise<SessionAdmission | null> {
     const authMethod = admitted.authMethod ?? "unprotected";
-    const accessService = this.accessService;
     const finalized = await runAccessAdmission({
       authMethod,
       transport: this.classifyAccessTransport(pending.identity),
@@ -3133,8 +3208,8 @@ export class VoiceAssistantWebSocketServer {
       checkAccessAdmitBefore: this.pluginRuntime?.checkAccessAdmitBefore
         ? (request, context) => this.pluginRuntime!.checkAccessAdmitBefore!(request, context)
         : undefined,
-      resolveActorAccount: (id) => resolvePluginActorAccount(accessService, id),
-      refresh: accessService ? (params) => accessService.refreshAdmission(params) : undefined,
+      resolveActorAccount: (id) => resolvePluginActorAccount(this.accessService, id),
+      refresh: (params) => this.accessService.refreshAdmission(params),
       isCancelled: () => this.pendingConnections.get(ws) !== pending,
     });
     if (!finalized) return null;
@@ -3232,79 +3307,14 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
-  private async admitPendingHello(
+  private async sendDeviceChallenge(
     ws: WebSocketLike,
     message: WSHelloMessage,
     pending: PendingConnection,
-  ): Promise<"admitted" | "challenged" | "rejected"> {
-    if (pending.admission) return "admitted";
-    try {
-      const passwordVersionBefore = this.passwordStore.getVersion();
-      const pluginAuthResult = await this.tryPluginAccessAuthenticator(ws, message, pending);
-      if (pluginAuthResult !== "abstain") {
-        return pluginAuthResult;
-      }
-      if (message.device !== undefined && this.accessService) {
-        return await this.issuePendingDeviceChallenge(ws, message, pending, passwordVersionBefore);
-      }
-      if (this.accessService) {
-        return await this.resolveAccessHello(ws, message, pending);
-      }
-      return await this.resolveLegacySessionHello(ws, message, pending, passwordVersionBefore);
-    } catch (error) {
-      // An internal failure says nothing about the credential, so it is not a rejection reason.
-      pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
-      if (this.pendingConnections.get(ws) === pending) {
-        this.clearPendingConnection(ws);
-        try {
-          ws.close(WS_CLOSE_INTERNAL_ERROR, "Internal error");
-        } catch {
-          // The transport may already be closed.
-        }
-      }
-      return "rejected";
-    }
-  }
-
-  private async issuePendingDeviceChallenge(
-    ws: WebSocketLike,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-    passwordVersionBefore: number,
-  ): Promise<"challenged" | "rejected"> {
-    if (!this.accessService || !message.device) {
-      return "rejected";
-    }
-    if (message.capabilities?.[CLIENT_CAPS.deviceAuth] !== true) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, message, {
-        reason: "invalid_credential",
-        accepts: this.acceptsForHelloRejection("invalid_credential"),
-        message: "device_auth capability is required when sending device credentials",
-      });
-      return "rejected";
-    }
-    if (!isValidEd25519PublicKeyB64(message.device.publicKeyB64)) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, message, {
-        reason: "invalid_credential",
-        accepts: this.acceptsForHelloRejection("invalid_credential"),
-        message: "Invalid device public key",
-      });
-      return "rejected";
-    }
-    const challenge = this.accessService.createChallenge();
-    pending.challengeState = {
-      hello: message,
-      challenge,
-      device: {
-        alg: "ed25519",
-        publicKeyB64: message.device.publicKeyB64,
-        label: sanitizeClientDisplayText(message.device.label, 128) ?? message.clientType,
-        clientType: message.clientType,
-      },
-      passwordVersionBefore,
-    };
+    { challenge, proof }: Extract<HelloAnswer, { kind: "challenge" }>,
+  ): Promise<void> {
+    pending.admission = null;
+    pending.challengeState = { hello: message, challenge, proof };
     pending.authenticating = false;
     const challengeFrame: WSHelloChallengeMessage = {
       type: "hello.challenge",
@@ -3313,65 +3323,6 @@ export class VoiceAssistantWebSocketServer {
       serverId: this.serverId,
     };
     await ws.send(JSON.stringify(challengeFrame));
-    return "challenged";
-  }
-
-  private async resolveAccessHello(
-    ws: WebSocketLike,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-  ): Promise<"admitted" | "rejected"> {
-    const accessService = this.accessService;
-    if (!accessService) {
-      return "rejected";
-    }
-    const resolution = await accessService.resolveHello({
-      hello: message,
-      transport: pending.identity.transport === "relay" ? "relay" : "direct",
-      beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
-    });
-    if (this.pendingConnections.get(ws) !== pending) return "rejected";
-    if (resolution.kind === "rejected") {
-      this.clearPendingConnection(ws);
-      await this.handleHelloResolutionRejection(ws, message, resolution);
-      return "rejected";
-    }
-    pending.admission = resolution.admission;
-    return "admitted";
-  }
-
-  private async resolveLegacySessionHello(
-    ws: WebSocketLike,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-    passwordVersionBefore: number,
-  ): Promise<"admitted" | "rejected"> {
-    const resolved = await resolveSessionAdmission({
-      credential: message.auth,
-      passwordHash: this.passwordStore.getPasswordHash(),
-      verifyPassword: (candidate) => this.passwordStore.verify(candidate),
-    });
-    if (this.pendingConnections.get(ws) !== pending) return "rejected";
-    if ("rejection" in resolved) {
-      this.clearPendingConnection(ws);
-      await this.handleHelloResolutionRejection(ws, message, { reason: resolved.rejection });
-      return "rejected";
-    }
-    if (
-      resolved.admission.authMethod !== "local_credential" &&
-      resolved.admission.authMethod !== "hub" &&
-      this.passwordStore.getVersion() !== passwordVersionBefore &&
-      this.passwordStore.getPasswordHash()
-    ) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, message, {
-        reason: message.auth ? "incorrect_password" : "password_required",
-        accepts: ["password"],
-      });
-      return "rejected";
-    }
-    pending.admission = resolved.admission;
-    return "admitted";
   }
 
   private handleHelloProofSafely(params: {
@@ -3407,16 +3358,9 @@ export class VoiceAssistantWebSocketServer {
     pending: PendingConnection;
   }): Promise<void> {
     const { ws, proof, challengeState, pending } = params;
-    const accessService = this.accessService;
-    if (!accessService) {
-      this.clearPendingConnection(ws);
-      ws.close(WS_CLOSE_INVALID_HELLO, "Device authentication is not configured");
-      return;
-    }
-
-    const verified = accessService.verifyChallengeProof({
+    const verified = this.accessService.verifyChallengeProof({
       challenge: challengeState.challenge,
-      publicKeyB64: challengeState.device.publicKeyB64,
+      publicKeyB64: challengeState.proof.device.publicKeyB64,
       signatureB64: proof.signatureB64,
     });
     if (this.pendingConnections.get(ws) !== pending) {
@@ -3433,35 +3377,15 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    const resolution = await accessService.resolveHello({
-      hello: challengeState.hello,
-      transport: pending.identity.transport === "relay" ? "relay" : "direct",
-      provenDevice: challengeState.device,
-      beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
-    });
-    if (this.pendingConnections.get(ws) !== pending) {
+    const { hello } = challengeState;
+    const answer = await this.answerHello(hello, pending, challengeState.proof);
+    if (answer.kind !== "admitted") {
+      await this.deliverUnadmitted(ws, hello, pending, answer);
       return;
     }
-    if (resolution.kind === "rejected") {
-      this.clearPendingConnection(ws);
-      await this.handleHelloResolutionRejection(ws, challengeState.hello, resolution);
-      return;
-    }
-    if (
-      this.passwordStore.getVersion() !== challengeState.passwordVersionBefore &&
-      this.passwordStore.getPasswordHash() &&
-      challengeState.hello.auth !== undefined
-    ) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, challengeState.hello, {
-        reason: "incorrect_password",
-        accepts: ["password"],
-        authMethod: "password",
-      });
-      return;
-    }
-    pending.admission = resolution.admission;
-    await this.finalizeHello({ ws, message: challengeState.hello, pending });
+    if (this.pendingConnections.get(ws) !== pending) return;
+    pending.admission = answer.admission;
+    await this.finalizeHello({ ws, message: hello, pending });
   }
 
   private closeThrottledHello(ws: WebSocketLike): void {
@@ -3568,9 +3492,11 @@ export class VoiceAssistantWebSocketServer {
     if (connection.lifecycle !== "reconnectable") {
       return;
     }
-    if (this.externalSessionsByKey.get(connection.sessionKey) === connection) {
-      this.externalSessionsByKey.delete(connection.sessionKey);
+    // A session that has ended is no longer listed, and must not come back.
+    if (this.externalSessionsByKey.get(connection.sessionKey) !== connection) {
+      return;
     }
+    this.externalSessionsByKey.delete(connection.sessionKey);
     connection.sessionKey = sessionConnectionKey(
       connection.principalId,
       connection.clientId,
@@ -3658,7 +3584,7 @@ export class VoiceAssistantWebSocketServer {
   private resolveCurrentAccountPayload(
     connection: SessionConnection,
   ): ServerInfoStatusPayload["currentAccount"] | undefined {
-    if (!connection.accountId || !this.accessService) {
+    if (!connection.accountId) {
       return undefined;
     }
     const summary = this.accessService.getAccountSummary(connection.accountId);
@@ -3713,6 +3639,10 @@ export class VoiceAssistantWebSocketServer {
         pluginAuthentication: true,
         // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
         providerInstances: true,
+        // COMPAT(providerOrder): added in v0.23.0, remove gate after 2027-06-25.
+        providerOrder: true,
+        // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+        independentHostPassword: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
@@ -3724,6 +3654,8 @@ export class VoiceAssistantWebSocketServer {
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
         creationLifecycle: true,
+        // COMPAT(terminalCreateWithId): added in v0.23.0, remove gate after 2027-06-26.
+        terminalCreateWithId: true,
         hubAgentRpc: true,
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.
         toolPolicyEvaluation: true,
@@ -3984,9 +3916,13 @@ export class VoiceAssistantWebSocketServer {
         workspaceArchiveWarnings: true,
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: true,
+        // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26.
+        syncErrorCodes: true,
+        // COMPAT(liveHeartbeats): added in v0.23.0, remove gate after 2027-06-26.
+        liveHeartbeats: true,
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: true,
-        ...(this.accessService ? { daemonAccounts: true } : {}),
+        daemonAccounts: true,
       },
     };
   }
@@ -4033,42 +3969,71 @@ export class VoiceAssistantWebSocketServer {
   private async handleSessionSetDaemonPassword(
     connection: SessionConnection,
     input: { password: string | null; currentPassword?: string },
-  ): Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }> {
+  ): Promise<DaemonPasswordChangeOutcome> {
     await this.enforceAccessPolicyBefore(
       { kind: "password", action: input.password ? "set" : "clear" },
       connection,
     );
+    let enrolledCredentialId: string | null = null;
     const result = await this.passwordStore.setPassword({
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
+      sourceKey: `session:${connection.session.getSessionId()}`,
+      // Where an invitation is mandatory, a caller the password alone admitted has to be signed
+      // in first.
+      ensureSignInWithoutPassword: () => {
+        if (restsOnMoreThanPassword(connection)) return true;
+        // Ended while its current password was being checked: there is nobody left to sign in.
+        if (!this.snapshotSessionConnections().includes(connection)) return false;
+        const removal = this.accessService.prepareForPasswordRemoval(
+          this.accessCallerOf(connection),
+        );
+        if (removal.kind === "locked_out") return false;
+        if (removal.kind === "signed_in") {
+          // Bound before the write is awaited, so removing the sign-in meanwhile, or after a
+          // failed write, still ends this session.
+          const credential = { id: removal.credentialId };
+          this.adoptEnrolledCredential(connection, credential);
+          if (removal.stored) enrolledCredentialId = credential.id;
+        }
+        return true;
+      },
     });
     if (!result.changed) {
       return {
         passwordConfigured: result.passwordConfigured,
         disconnectedSessionCount: 0,
+        enrolledCredentialId: null,
       };
     }
-    if (result.passwordConfigured) {
-      const eviction = this.evictSessionsAfterPasswordChange({
-        exceptSessionId: connection.session.getSessionId(),
-        closeReason: result.previousConfigured ? "Incorrect password" : "Password required",
-      });
-      const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
-      if (change) {
-        this.adoptEnrolledCredential(connection, change.enrolledCredential);
-      }
-      const disconnectedSessionCount = await eviction;
-      return {
-        passwordConfigured: true,
-        disconnectedSessionCount,
-      };
+    if (result.action === "set") {
+      this.adoptHostPasswordStanding(connection);
     }
-    this.broadcastServerInfoUpdate();
+    const eviction = this.evictSessionsAfterPasswordChange({
+      exceptSessionId: connection.session.getSessionId(),
+      closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[result.action],
+    });
     return {
-      passwordConfigured: false,
-      disconnectedSessionCount: 0,
+      passwordConfigured: result.passwordConfigured,
+      disconnectedSessionCount: await eviction,
+      enrolledCredentialId,
     };
+  }
+
+  // Setting the first host password from an open connection gives a client that keeps the password
+  // the same standing as one that got in with it. Clients without keeps_host_password stay
+  // unprotected because they do not keep the password and cannot get back in on their own.
+  private adoptHostPasswordStanding(connection: SessionConnection): void {
+    if (
+      connection.authMethod !== "unprotected" ||
+      connection.credentialId ||
+      !connection.session.supports(CLIENT_CAPS.keepsHostPassword)
+    ) {
+      return;
+    }
+    connection.authMethod = "password";
+    this.networkTunnel.markSessionProtectedByPassword(connection.session.getSessionId());
   }
 
   // A change the caller made may have enrolled its device; its live session now stands on that.
@@ -4087,40 +4052,18 @@ export class VoiceAssistantWebSocketServer {
     this.rekeyReconnectableSession(connection);
   }
 
-  private resolvePasswordStore(
-    auth: DaemonAuthConfig | undefined,
-    daemonConfigStore: DaemonConfigStore,
-  ): DaemonPasswordStore {
-    return (
-      auth?.passwordStore ??
-      new DaemonPasswordStore({
-        initialHash: auth?.password,
-        managedByEnv: auth?.managedByEnv === true,
-        persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
-      })
-    );
-  }
-
   private bindPasswordReloadListener(): () => void {
     return this.passwordStore.onChange((event) => {
       if (event.source !== "reload") return;
-      if (event.configured) {
-        this.evictInBackground(
-          this.evictSessionsAfterPasswordChange({
-            closeReason: event.previousConfigured ? "Incorrect password" : "Password required",
-          }),
-        );
-        this.accessService?.recordPasswordLogin();
-      } else {
-        this.broadcastServerInfoUpdate();
-      }
+      this.evictInBackground(
+        this.evictSessionsAfterPasswordChange({
+          closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[event.action],
+        }),
+      );
     });
   }
 
-  private bindAccessChangeListener(): (() => void) | null {
-    if (!this.accessService) {
-      return null;
-    }
+  private bindAccessChangeListener(): () => void {
     const accessService = this.accessService;
     return accessService.subscribe((event) => {
       const audit = mapAccessChangeToAuditHook(event);
@@ -4191,13 +4134,15 @@ export class VoiceAssistantWebSocketServer {
     policy: { mode: "open" | "protected"; relayRequiresAuth: boolean },
     exceptSessionId?: string,
   ): Promise<number> {
+    const directNeedsInvite = this.accessService.isInviteMandatoryOn("direct", policy);
+    const relayNeedsInvite = this.accessService.isInviteMandatoryOn("relay", policy);
     // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
-    if (policy.mode === "protected") {
+    if (directNeedsInvite) {
       this.networkTunnel.revokeUnprotected({ relayOnly: false, exceptSessionId });
-    } else if (policy.relayRequiresAuth) {
+    } else if (relayNeedsInvite) {
       this.networkTunnel.revokeUnprotected({ relayOnly: true, exceptSessionId });
     }
-    if (policy.mode === "protected") {
+    if (directNeedsInvite) {
       return this.evictSessionsMatching({
         shouldEvict: (connection) =>
           !this.shouldPreserveSessionOnPasswordChange(connection, exceptSessionId) &&
@@ -4211,7 +4156,7 @@ export class VoiceAssistantWebSocketServer {
         broadcastServerInfo: true,
       });
     }
-    if (policy.relayRequiresAuth) {
+    if (relayNeedsInvite) {
       return this.evictSessionsMatching({
         shouldEvict: (connection) =>
           !this.shouldPreserveSessionOnPasswordChange(connection, exceptSessionId) &&
@@ -4370,11 +4315,10 @@ export class VoiceAssistantWebSocketServer {
 
   public async evictSessionsAfterPasswordChange(options: {
     exceptSessionId?: string;
-    closeReason: "Password required" | "Incorrect password";
+    closeReason: PasswordChangeCloseReason;
   }): Promise<number> {
-    // A password means access control, and tunnels outlive the session that issued them.
-    this.networkTunnel.revokeUnprotected({
-      relayOnly: false,
+    // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
+    this.networkTunnel.revokePasswordAndUnprotected({
       exceptSessionId: options.exceptSessionId,
     });
     return this.evictSessionsMatching({
@@ -4423,7 +4367,7 @@ export class VoiceAssistantWebSocketServer {
     target: AccessSessionEvictTarget,
   ): Promise<number> {
     if (target.kind === "account") {
-      this.accessService?.authorizeSessionEvict(caller, [target.accountId]);
+      this.accessService.authorizeSessionEvict(caller, [target.accountId]);
       return this.evictAccountSessions(target.accountId, {
         closeReason: "Session evicted",
         logReason: "Session evicted by access manager",
@@ -4435,7 +4379,7 @@ export class VoiceAssistantWebSocketServer {
         connection.session.getSessionId() === target.sessionId ||
         isScopedPluginConnectionOf(connection, target.sessionId),
     );
-    this.accessService?.authorizeSessionEvict(
+    this.accessService.authorizeSessionEvict(
       caller,
       matched.map((connection) => connection.accountId ?? connection.principalId),
     );
@@ -4457,7 +4401,7 @@ export class VoiceAssistantWebSocketServer {
         connection.session.getSessionId() === sessionId ||
         isScopedPluginConnectionOf(connection, sessionId),
     );
-    this.accessService?.authorizeSessionEvict(
+    this.accessService.authorizeSessionEvict(
       caller,
       matched.map((connection) => connection.accountId ?? connection.principalId),
     );
@@ -4536,9 +4480,7 @@ export class VoiceAssistantWebSocketServer {
     exceptSessionId: string | undefined,
   ): boolean {
     return (
-      connection.session.getSessionId() === exceptSessionId ||
-      connection.authMethod === "plugin" ||
-      loginSurvivesPasswordChange(connection)
+      connection.session.getSessionId() === exceptSessionId || restsOnMoreThanPassword(connection)
     );
   }
 
@@ -4987,8 +4929,8 @@ export class VoiceAssistantWebSocketServer {
     const viaRelay = pending.identity.transport === "relay";
     if (
       viaRelay &&
-      redeemed.admission?.unprotected === true &&
-      this.accessService?.getPolicy().relayRequiresAuth === true
+      redeemed.admission?.standing === "unprotected" &&
+      this.accessService.isInviteMandatoryOn("relay")
     ) {
       pending.connectionLogger.warn(
         { principalId: redeemed.principalId },
@@ -5066,7 +5008,7 @@ export class VoiceAssistantWebSocketServer {
     resolved: ReturnType<AccessService["resolveAccount"]>;
     permissions: DaemonPermission[];
   } {
-    if (identity.accountId && this.accessService) {
+    if (identity.accountId) {
       const resolved = this.accessService.resolveAccount(
         identity.accountId,
         identity.permissionCeiling,
@@ -5215,9 +5157,11 @@ export class VoiceAssistantWebSocketServer {
         admit: (socket, permissions) => {
           this.socketViaSessionIds.set(socket, connection.session.getSessionId());
           return this.attachSocket(socket, undefined, undefined, false, {
-            principalId: connection.principalId,
-            permissions,
-            authMethod: connection.authMethod,
+            admission: {
+              principalId: connection.principalId,
+              permissions,
+              authMethod: connection.authMethod,
+            },
           });
         },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),

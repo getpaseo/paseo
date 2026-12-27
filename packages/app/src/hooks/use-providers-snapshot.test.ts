@@ -10,6 +10,7 @@ import {
 import type { CachedProviderSnapshot, ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { draftAgentCommandsQueryKey, sessionAgentCommandsQueryKey } from "@/agent-commands/cache";
 import { providerSnapshotIcons } from "@/data/provider-icons";
+import { dropProvidersSnapshotEntry } from "@/data/providers-snapshot";
 import { applyProvidersSnapshotUpdate, type ProvidersSnapshotUpdate } from "@/data/push-router";
 import {
   fetchProvidersSnapshot,
@@ -380,6 +381,35 @@ describe("applyProvidersSnapshotUpdate", () => {
       },
     };
   }
+
+  it("forgets a removed provider whole when the answer beats the announcement", async () => {
+    showSnapshot("/repo-a");
+    const queryKey = providersSnapshotQueryKey(serverId, "/repo-a");
+    const entries = [codexEntry("ready", [readyCodexModel])];
+    queryClient.setQueryData(queryKey, {
+      ...providersSnapshot(entries),
+      snapshotHash: "with-codex",
+      compactSnapshot: compactProviderSnapshot(entries),
+    });
+    const commandsKey = draftAgentCommandsQueryKey({
+      serverId,
+      draftConfig: { provider: "codex", cwd: "/repo-a" },
+    });
+    queryClient.setQueryData(commandsKey, []);
+
+    dropProvidersSnapshotEntry({ queryClient, serverId, providerId: "codex" });
+    // Nothing left in the cached snapshot can bring the provider back.
+    expect(queryClient.getQueryData(queryKey)).toEqual(providersSnapshot([]));
+    await applyProvidersSnapshotUpdate({
+      client: createClient(),
+      serverId,
+      queryClient,
+      message: updateMessage([], "/repo-a"),
+    });
+
+    expect(queryClient.getQueryState(commandsKey)?.isInvalidated).toBe(true);
+    queryClient.clear();
+  });
 
   it("refreshes active commands only when their provider changes after discovery", async () => {
     showSnapshot("/repo-a");

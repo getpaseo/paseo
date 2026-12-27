@@ -6,9 +6,16 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
+import {
+  unstable_cancelCallback as cancelTask,
+  unstable_NormalPriority as NormalPriority,
+  unstable_scheduleCallback as scheduleTask,
+  type CallbackNode,
+} from "scheduler";
 import { NavigationContainerRefContext } from "expo-router/react-navigation";
 import { useNavigationContainerRef } from "expo-router";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/shim/with-selector";
@@ -25,6 +32,22 @@ import {
   type RouteLocation,
 } from "./internal/derive-route-location";
 import {
+  applyPendingSameHostWorkspace,
+  buildPendingReplaceParamsAction,
+  cancelPendingSameHostWorkspace,
+  consumePendingSameHostWorkspace,
+  findFocusedHostStack,
+  findFocusedHostWorkspaceRoute,
+  getPendingSameHostWorkspace,
+  HOST_WORKSPACE_ROUTE_NAME,
+  notifyCommittedSameHostWorkspace,
+  readLiveRouteLocation,
+  ROOT_HOST_ROUTE_NAME,
+  setPendingSameHostWorkspace,
+  type PendingSameHostDestination,
+  type PendingSameHostWorkspace,
+} from "./internal/pending-same-host";
+import {
   createMemoryRouteLocationStore,
   createNavigationRouteLocationStore,
   EMPTY_ROUTE_LOCATION_STORE,
@@ -34,17 +57,31 @@ import {
 } from "./internal/store";
 
 export {
+  applyPendingSameHostWorkspace,
+  buildPendingReplaceParamsAction,
+  cancelPendingSameHostWorkspace,
+  consumePendingSameHostWorkspace,
   createMemoryRouteLocationStore,
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
+  findFocusedHostStack,
+  findFocusedHostWorkspaceRoute,
   getFocusedRouteFromNavigationState,
+  getPendingSameHostWorkspace,
+  HOST_WORKSPACE_ROUTE_NAME,
   isNavigationStateLike,
+  notifyCommittedSameHostWorkspace,
+  readLiveRouteLocation,
+  ROOT_HOST_ROUTE_NAME,
+  setPendingSameHostWorkspace,
 };
 export type {
   MemoryRouteLocationStore,
   NavigationRouteLike,
   NavigationStateLike,
+  PendingSameHostDestination,
+  PendingSameHostWorkspace,
   RouteLocation,
   RouteLocationStore,
 };
@@ -115,16 +152,28 @@ function ActiveWorkspaceCommitObserver({
 }: {
   onCommitActiveWorkspace: (selection: ActiveWorkspaceSelection) => void;
 }): null {
-  const activeWorkspace = useActiveWorkspaceSelection();
+  const store = useContext(RouteLocationContext);
   const callbackRef = useRef(onCommitActiveWorkspace);
   callbackRef.current = onCommitActiveWorkspace;
-  const serverId = activeWorkspace?.serverId ?? null;
-  const workspaceId = activeWorkspace?.workspaceId ?? null;
+  const lastCommittedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!serverId || !workspaceId) return;
-    callbackRef.current({ serverId, workspaceId });
-  }, [serverId, workspaceId]);
+    const report = () => {
+      const activeWorkspace = store.getCommittedActiveWorkspace();
+      const serverId = activeWorkspace?.serverId ?? null;
+      const workspaceId = activeWorkspace?.workspaceId ?? null;
+      if (!serverId || !workspaceId) {
+        lastCommittedKeyRef.current = null;
+        return;
+      }
+      const nextKey = `${serverId}\0${workspaceId}`;
+      if (lastCommittedKeyRef.current === nextKey) return;
+      lastCommittedKeyRef.current = nextKey;
+      callbackRef.current({ serverId, workspaceId });
+    };
+    report();
+    return store.subscribeCommitted(report);
+  }, [store]);
 
   return null;
 }
@@ -269,6 +318,62 @@ export function useAppChromeRouteSlice(): AppChromeRouteSlice {
 
 export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
   return useRouteLocationSelector(selectActiveWorkspaceSelection);
+}
+
+function areActiveSelectionsEqual(
+  a: ActiveWorkspaceSelection | null,
+  b: ActiveWorkspaceSelection | null,
+): boolean {
+  return (
+    a === b ||
+    (a !== null && b !== null && a.serverId === b.serverId && a.workspaceId === b.workspaceId)
+  );
+}
+
+/**
+ * Follows the active workspace selection in a `NormalPriority` task rather than synchronously
+ * inside React Navigation's route-commit passive effects. Use for background chrome hosts
+ * (Command Center registrations, sidebar callouts, archive holds) that must not force a second
+ * synchronous commit ahead of the destination workspace render.
+ */
+export function useDeferredActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
+  const store = useContext(RouteLocationContext);
+  const [selection, setSelection] = useState<ActiveWorkspaceSelection | null>(
+    () => store.getSnapshot().activeWorkspace,
+  );
+  // Tracks the latest selection either rendered or already handed to `setSelection`, so a bounce
+  // back (A -> B -> A) after `setSelection(B)` was queued but before React renders B still
+  // schedules the corrective update back to A.
+  const latestTargetRef = useRef(selection);
+
+  useEffect(() => {
+    let pendingTask: CallbackNode | null = null;
+    const sync = () => {
+      const next = store.getSnapshot().activeWorkspace;
+      if (pendingTask) {
+        cancelTask(pendingTask);
+        pendingTask = null;
+      }
+      if (areActiveSelectionsEqual(latestTargetRef.current, next)) {
+        return;
+      }
+      pendingTask = scheduleTask(NormalPriority, () => {
+        pendingTask = null;
+        latestTargetRef.current = next;
+        setSelection(next);
+      });
+    };
+    sync();
+    const unsubscribe = store.subscribe(sync);
+    return () => {
+      unsubscribe();
+      if (pendingTask) {
+        cancelTask(pendingTask);
+      }
+    };
+  }, [store]);
+
+  return selection;
 }
 
 export function useActiveWorkspaceRef(): WorkspaceRef | null {

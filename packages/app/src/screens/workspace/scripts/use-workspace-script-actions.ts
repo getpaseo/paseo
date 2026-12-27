@@ -3,7 +3,7 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-api-context";
@@ -77,17 +77,12 @@ export function useWorkspaceScriptActions({
   const [requestedServerId, setRequestedServerId] = useState<string | null>(null);
   const tunnelProvidersRequested = requestedServerId === serverId;
 
-  const tunnelProvidersQuery = useFetchQuery({
+  const tunnelProvidersQuery = useHostQuery({
+    serverId,
     // The key differs only by host, so a "list" shape would show another host's providers.
     queryKey: ["tunnel-providers", serverId],
     dataShape: "value",
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      const response = await client.listTunnelProviders();
-      return response.providers;
-    },
+    read: async (hostClient) => (await hostClient.listTunnelProviders()).providers,
     enabled: supportsTunnels && client !== null && tunnelProvidersRequested,
     staleTimeMs: TUNNEL_PROVIDERS_STALE_MS,
   });

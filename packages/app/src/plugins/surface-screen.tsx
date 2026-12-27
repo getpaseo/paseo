@@ -13,6 +13,7 @@ import { CompactHeader } from "@/components/headers/compact-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
+import { ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { HostFilter } from "@/components/hosts/host-filter";
 import type { HostPickerHost } from "@/components/hosts/host-picker";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -233,7 +234,7 @@ export function PluginSurfaceScreenView({
   const headerLeft = useMemo(
     () => (
       <>
-        <SidebarMenuToggle />
+        <SidebarMenuToggle pill />
         {icon ? (
           <HeaderIconBadge>
             <ThemedPluginHeaderIcon icon={icon} uniProps={mutedColorMapping} />
@@ -261,16 +262,18 @@ export function PluginSurfaceScreenView({
     () => (
       <>
         {hostFilter}
-        <HeaderToggleButton
-          accessibilityLabel="Close plugin"
-          onPress={onClose}
-          testID="plugin-surface-close"
-          tooltipKeys={EMPTY_SHORTCUT_KEYS}
-          tooltipLabel="Close"
-          tooltipSide="bottom"
-        >
-          <ThemedX size={18} uniProps={mutedColorMapping} />
-        </HeaderToggleButton>
+        <ToolbarPill floating={false}>
+          <HeaderToggleButton
+            accessibilityLabel="Close plugin"
+            onPress={onClose}
+            testID="plugin-surface-close"
+            tooltipKeys={EMPTY_SHORTCUT_KEYS}
+            tooltipLabel="Close"
+            tooltipSide="bottom"
+          >
+            <ThemedX size={18} uniProps={mutedColorMapping} />
+          </HeaderToggleButton>
+        </ToolbarPill>
       </>
     ),
     [hostFilter, onClose],

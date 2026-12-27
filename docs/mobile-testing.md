@@ -64,6 +64,16 @@ Use `APP_ID=sh.paseo.debug` for a development build. If the image has different
 alt text, pass it with `-e IMAGE_LABEL="..."`. The test pinches the image, closes
 it, types in the composer, and checks that a single Attach tap opens Upload file.
 
+To check that a long press on a link mixing an image and text opens the link menu on
+iOS, connect the app to a chat whose latest reply contains
+`[![](https://github.com/favicon.ico) GitHub docs](https://github.com)`. A mock agent
+created with `providerOptions.mockAssistantResponse` can supply it. Then run:
+
+```bash
+agent-device test packages/app/e2e/mobile/link-menu/linked-image.ios.ad \
+  --platform ios --udid <udid> -e "CHAT_URL=$CHAT_URL"
+```
+
 For Android keyboard continuity, run the current checkout in the app, open an idle terminal
 with an empty prompt, hide its keyboard, and run:
 

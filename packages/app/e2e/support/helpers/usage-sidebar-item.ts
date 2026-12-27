@@ -593,26 +593,3 @@ export async function openUsageFromEntryRow(page: Page): Promise<void> {
   await usageItem(page).click();
   await expect(usageModal(page)).toBeVisible();
 }
-
-/**
- * Presses the last pixel inside the sidebar handle, next to the workspace. A drag from the handle
- * center cannot catch a handle that is clipped at the sidebar edge, because the center already
- * sits inside the sidebar. Returns the pointer position to move from, and releases with
- * `page.mouse.up()`.
- */
-async function pressSidebarOuterEdge(page: Page): Promise<{ x: number; y: number }> {
-  const handle = page.getByTestId("left-sidebar-resize-handle");
-  await expect(handle).toBeVisible();
-  const box = await handle.boundingBox();
-  if (!box) throw new Error("Sidebar resize handle is not laid out");
-  const start = { x: Math.ceil(box.x + box.width) - 1, y: box.y + box.height / 2 };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  return start;
-}
-
-export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
-  const start = await pressSidebarOuterEdge(page);
-  await page.mouse.move(targetX, start.y, { steps: 10 });
-  await page.mouse.up();
-}

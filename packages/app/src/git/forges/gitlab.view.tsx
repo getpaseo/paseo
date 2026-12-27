@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import React, { useCallback, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -84,14 +85,6 @@ function GitlabApprovalsBadge({ approvals }: { approvals: GitlabApprovals }) {
   );
 }
 
-function rowPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [sectionKitStyles.checkRow, Boolean(hovered) && styles.hoverable];
-}
-
-function jobRowPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.pipelineJobRow, Boolean(hovered) && styles.hoverable];
-}
-
 function formatPipelineDuration(seconds: number | null): string {
   if (seconds === null || seconds <= 0) {
     return "";
@@ -135,6 +128,14 @@ function GitLabPipelineSection({
   const showBreakdown = !isPlaceholderData && totalCounted > 0;
   const displayCounts = showBreakdown ? counts : countGitlabPipelineJobs([]);
 
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const rowPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      sectionKitStyles.checkRow,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const handleOpenPipeline = useCallback(() => {
     if (summary.url) {
       void openForgeUrl(summary.url);
@@ -221,6 +222,14 @@ function PipelineStageGroup({ stage }: { stage: CheckoutPipelineStage }) {
 
 function PipelineJobRow({ job }: { job: CheckoutPipelineJob }) {
   const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const jobRowPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.pipelineJobRow,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const handlePress = useCallback(() => {
     if (job.url) {
       void openForgeUrl(job.url);
@@ -280,9 +289,6 @@ const styles = StyleSheet.create((theme) => ({
   approvalsText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-  },
-  hoverable: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   pipelineStageHeader: {
     flexDirection: "row",

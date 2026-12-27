@@ -730,7 +730,7 @@ describe("translation resources", () => {
     expect(en.modelSelector.profiles).toBe("Profiles");
     expect(en.providerCatalog.title).toBe("Add provider");
     expect(en.providerCatalog.actions.installInstructions).toBe("Install instructions");
-    expect(en.pairing.link.title).toBe("Paste pairing link");
+    expect(en.pairing.link.title).toBe("Paste invite link");
     expect(en.pairing.connectionMethods.direct.title).toBe("Direct connection");
   });
 
@@ -1111,6 +1111,16 @@ describe("translation resources", () => {
     for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
       expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
+    }
+  });
+
+  it("localizes Load earlier and partial turn summary keys across all 9 locales without + suffixes", () => {
+    expect(en.loadOlderHistory.action).toBe("Load earlier");
+    expect(en.turnSummary.partial).toBe("Partial");
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.loadOlderHistory.action).not.toBe(en.loadOlderHistory.action);
+      expect(resource.turnSummary.partial).not.toBe(en.turnSummary.partial);
+      expect(resource.turnSummary.partial).not.toContain("+");
     }
   });
 });

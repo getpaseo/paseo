@@ -27,7 +27,10 @@ Paseo 连接到 `agy acp`，并显示 CLI 提供的权限模式。**Full access*
 | Full access  | 如果工具请求只提供一个 **Allow once** 操作，Paseo 会自动批准。Antigravity 仍会执行自己的工具策略。 |
 | Default      | 如果 Antigravity 的策略要求批准编辑或命令，Paseo 会显示审批请求。                                  |
 | Accept edits | Antigravity 会自动批准工作区内的编辑，仍会询问需要审批的命令。                                     |
+| Auto         | Antigravity 可以在工作区外写入文件，无需请求审批。                                                 |
 | Plan         | Antigravity 先规划，再执行。                                                                       |
+
+使用 `agy` 1.6.4 时，**Auto** 模式仍可能在运行 MCP 工具前请求审批。
 
 切换到 **Full access** 或从该模式切换到其他模式前，请先完成或停止当前轮次。
 
@@ -56,7 +59,7 @@ API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity �
 
 ## 故障排查 {#troubleshooting}
 
-在 Paseo 中打开 **设置 → Providers → Antigravity** 并选择 **诊断报告**。报告会显示 Paseo 运行的命令、daemon 找到 `agy` 的位置、`agy` 的版本、模型数量，以及 `agy` 是否在 SSH 会话中运行。
+在 Paseo 中打开 **设置 → Providers → Antigravity**，然后在 ⋮ 菜单中选择 **诊断报告**。报告会显示 Paseo 运行的命令、daemon 找到 `agy` 的位置、`agy` 的版本、模型数量，以及 `agy` 是否在 SSH 会话中运行。
 
 ### 缺少新模型 {#new-models-are-missing}
 

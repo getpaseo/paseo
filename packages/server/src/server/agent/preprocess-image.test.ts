@@ -404,6 +404,19 @@ describe("resource ceilings", () => {
     expect(decode(result.data).width).toBe(MAX_IMAGE_DIMENSION);
   });
 
+  test("decodes and clamps an oversized JPEG missing its trailing EOI marker", async () => {
+    const jpeg = makeJpeg(2500, 1200);
+    expect(jpeg.at(-2)).toBe(0xff);
+    expect(jpeg.at(-1)).toBe(0xd9);
+    const withoutEoi = Buffer.from(jpeg.subarray(0, -2));
+
+    const result = await preprocessImage({
+      image: { data: withoutEoi.toString("base64"), mimeType: "image/jpeg" },
+    });
+
+    expect(decode(result.data).width).toBe(MAX_IMAGE_DIMENSION);
+  });
+
   test("exposes a byte ceiling below the 5MB provider limit", () => {
     expect(MAX_IMAGE_BYTES).toBeLessThan(5 * 1024 * 1024);
   });

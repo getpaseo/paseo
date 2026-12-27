@@ -90,7 +90,6 @@ function WorkspaceScreenContent({ slotKey, isFocused }: { slotKey: string; isFoc
         layoutTabs={layoutTabs}
         focusedPane={focusedPane}
         terminals={screen.terminals}
-        isTerminalCreateActive={screen.isTerminalCreateActive}
         agentVisibility={screen.agentVisibility}
         agentsHydrated={screen.agentsHydrated}
         branchName={headerFields.currentBranchName}
