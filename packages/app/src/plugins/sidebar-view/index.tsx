@@ -56,6 +56,8 @@ function useHasLoadingPluginCatalog(active: boolean): boolean {
       hostRegistryLoaded,
       getConnectionStatus: (serverId) =>
         store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
+      hasEverSettledConnection: (serverId) =>
+        store.getSnapshot(serverId)?.hasEverSettledConnection ?? false,
       getCatalogStatus: (serverId) => pluginRegistry.getCatalogStatus(serverId),
     });
   }, [active, hostRegistryLoaded, hosts]);
