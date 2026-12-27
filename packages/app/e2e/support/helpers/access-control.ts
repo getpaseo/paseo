@@ -35,6 +35,10 @@ export async function confirmRequireRelayInvites(page: Page): Promise<void> {
   await expectNoRelayInvitesOffer(page);
 }
 
+export async function expectRelayInvitesOffer(page: Page): Promise<void> {
+  await expect(relayInvitesButton(page)).toBeVisible();
+}
+
 export async function expectNoRelayInvitesOffer(page: Page): Promise<void> {
   await expect(relayInvitesButton(page)).toHaveCount(0);
 }
@@ -51,6 +55,12 @@ export async function expectThisDeviceListedOnce(page: Page): Promise<void> {
 export async function expectConnection(page: Page, name: string): Promise<void> {
   const card = page.getByTestId("devices-connected-clients-card");
   await expect(card.getByText(name, { exact: true })).toBeVisible();
+}
+
+export async function expectNoConnection(page: Page, name: string): Promise<void> {
+  const card = page.getByTestId("devices-connected-clients-card");
+  await expect(card).toBeVisible();
+  await expect(card.getByText(name, { exact: true })).toHaveCount(0);
 }
 
 /** The page lists this one, and leaves out command line and MCP connections. */

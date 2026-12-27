@@ -184,7 +184,7 @@ function RowHint({
   hintStyle: SettingsRowLayout["hint"];
 }) {
   if (status && (typeof hint === "string" || hint === undefined)) {
-    return <RowHintLine hint={hint} status={status} hintStyle={hintStyle} />;
+    return <RowHintLine hint={hint} status={status} hintStyle={hintStyle} wraps />;
   }
   return typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint;
 }

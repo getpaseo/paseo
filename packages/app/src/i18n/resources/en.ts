@@ -2178,20 +2178,45 @@ export const en = {
     waysToConnect: "Ways to connect",
     docs: "Docs",
     docsAccessibility: "Open connectivity documentation",
-    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
+    refresh: "Refresh",
+    refreshing: "Refreshing...",
+    updateDocs: "How to update",
+    launchSource: "Set by {{source}}",
+    relay: {
+      title: "Relay",
+      hint: "No setup, end-to-end encrypted, scan a QR code",
+      connected: "Connected",
+      connecting: "Connecting...",
+      reconnecting: "Reconnecting...",
+      unreachable: "Can't connect",
+      off: "Off",
+      launch: "Set by PASEO_RELAY_ENABLED or --relay",
+      update: "Update this host to control Relay",
+      statusError: "Couldn't check Relay",
+      turnOnError: "Couldn't turn on Relay",
+      turnOffError: "Couldn't turn off Relay",
+      turnOff: {
+        title: "Turn off Relay?",
+        confirm: "Turn off Relay",
+        confirming: "Turning off...",
+        thisDevice:
+          "This device uses Relay and will disconnect right away. You'll need local or direct access to turn Relay back on.",
+        allDevices: "All listed devices will disconnect until you turn Relay back on.",
+        devices: "These devices will disconnect until you turn Relay back on.",
+        deviceCount_one: "{{count}} connected device will disconnect until you turn Relay back on.",
+        deviceCount_other:
+          "{{count}} connected devices will disconnect until you turn Relay back on.",
+      },
+    },
     tailscale: {
       hint: "Direct over your tailnet, enter an address",
       unavailable: "Tailscale is not running on this host",
       install: "Get Tailscale",
-      refresh: "Refresh",
-      refreshing: "Refreshing...",
       waiting: "Waiting for Tailscale to start on this host",
       alwaysOn: "Always on. This host already listens on Tailscale.",
       socket: "Unavailable on a local socket",
       launch: "Set by PASEO_LISTEN or --listen",
-      launchSource: "Set by {{source}}",
       update: "Update this host to use Tailscale",
-      updateDocs: "How to update",
       address: "On a phone with Tailscale, add a host at this address",
       statusError: "Could not check Tailscale",
       turnOnError: "Could not turn on Tailscale",
@@ -4553,6 +4578,9 @@ export type TranslationResources = TranslationResourcesBase & {
       };
     };
   devices: TranslationResourcesBase["devices"] & {
+    relay: {
+      turnOff: Partial<Record<DeviceCountPluralKey, string>>;
+    };
     access: TranslationResourcesBase["devices"]["access"] &
       Partial<Record<DeviceCountPluralKey, string>>;
   };
