@@ -209,6 +209,7 @@ describe("useAgentInputDraft live contract", () => {
     const hydratedTextReplacement = getLatest().textReplacement;
     // The editor applies a retained caret to the hydrated text, so hydration announces itself.
     expect(hydratedTextReplacement.kind).toBe("hydrated");
+    expect(hydratedTextReplacement.documentKey).toBe("draft:setup");
 
     await act(async () => {
       getLatest().editText("hello world");
@@ -516,6 +517,37 @@ describe("useAgentInputDraft live contract", () => {
     expect(getLatest().textReplacement).toMatchObject({ kind: "replace", text: "from away" });
     expect(getLatest().textReplacement.key).not.toBe(before);
     expect(getLatest().textSource.getSnapshot()).toBe("from away");
+  });
+
+  it("names the draft its text belongs to from the first render with a new key", async () => {
+    const published: string[] = [];
+    function Probe({ draftKey }: { draftKey: string }) {
+      const { textReplacement } = useAgentInputDraft({ draftKey });
+      published.push(`${textReplacement.kind}:${textReplacement.documentKey}`);
+      return null;
+    }
+
+    const container = document.getElementById("root");
+    if (!container) {
+      throw new Error("Missing root container");
+    }
+    const queryClient = new QueryClient();
+    const root = createTestRoot(container);
+    const show = (draftKey: string) =>
+      act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <Probe draftKey={draftKey} />
+          </QueryClientProvider>,
+        );
+      });
+
+    await show("draft:first");
+    published.length = 0;
+    await show("draft:second");
+
+    expect(published[0]).toBe("initial:draft:second");
+    expect(published.at(-1)).toBe("hydrated:draft:second");
   });
 
   it("clear resets text and attachments", async () => {

@@ -8,6 +8,7 @@ import {
   parseConfigText,
 } from "./daemon-config-layout.js";
 
+import { BUNDLED_FORMER_ACP_PROVIDERS } from "./agent/former-acp-providers.js";
 import {
   AgentProviderRuntimeSettingsMapSchema,
   migrateProviderSettings,
@@ -143,11 +144,19 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
   z
     .object({
       provider: z.literal("openai"),
-      ...OpenAiConnectionFields,
+      apiKey: OpenAiConnectionFields.apiKey.describe(
+        "Optional API key for custom OpenAI-compatible servers.",
+      ),
+      baseUrl: OpenAiConnectionFields.baseUrl.describe(
+        "Base URL of your OpenAI-compatible text-to-speech server (for example, https://your-server/v1). Must not be api.openai.com.",
+      ),
       model: SpeechModelSchema,
       voice: z.string().trim().min(1).optional(),
     })
-    .strict(),
+    .strict()
+    .describe(
+      "OpenAI-compatible text-to-speech server. OpenAI discontinued hosted /v1/audio/speech on api.openai.com (Jan 6, 2027), so a custom non-OpenAI baseUrl is required here or via OPENAI_TTS_BASE_URL / OPENAI_BASE_URL. Existing configs without baseUrl remain readable but TTS is marked unavailable until updated.",
+    ),
 ]);
 
 const FeatureDictationSchema = z
@@ -215,27 +224,18 @@ function isLegacyProviderEntry(value: unknown): boolean {
   return typeof (command as Record<string, unknown>).mode === "string";
 }
 
-// Catalog providers that moved from `extends: "acp"` to a bundled plugin with the same ID.
-const BUNDLED_FORMER_ACP_PROVIDERS = [
-  // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once legacy configs have migrated.
-  "goose",
-  // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once legacy configs have migrated.
-  "hermes",
-] as const;
-
 function normalizeAgentProviders(value: unknown): unknown {
   if (!isConfigRecord(value)) return value;
 
   const rawProviders: Record<string, unknown> = { ...value };
-  for (const providerId of BUNDLED_FORMER_ACP_PROVIDERS) {
+  for (const { id: providerId, defaultCommand } of BUNDLED_FORMER_ACP_PROVIDERS) {
     const entry = configRecord(rawProviders[providerId]);
     if (entry?.extends !== "acp") continue;
     const { extends: _base, description: _description, command, ...overrides } = entry;
     const usesDefaultCommand =
       Array.isArray(command) &&
-      command.length === 2 &&
-      command[0] === providerId &&
-      command[1] === "acp";
+      command.length === defaultCommand.length &&
+      command.every((arg, index) => arg === defaultCommand[index]);
     rawProviders[providerId] = {
       ...overrides,
       ...(command !== undefined && !usesDefaultCommand ? { command } : {}),

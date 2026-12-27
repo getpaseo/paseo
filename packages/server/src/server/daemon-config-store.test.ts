@@ -10,7 +10,7 @@ import {
 } from "./daemon-config-store.js";
 import { loadConfig } from "./config.js";
 import { loadPersistedConfig } from "./persisted-config.js";
-import { readSpeechSettings } from "./speech/speech-settings.js";
+import { mergeSpeechSettingsPatch, readSpeechSettings } from "./speech/speech-settings.js";
 import type { PersistedConfig } from "./persisted-config.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 
@@ -2026,6 +2026,8 @@ describe("DaemonConfigStore speech settings", () => {
     const applied: PersistedConfig[] = [];
     const speech = {
       read: (next: PersistedConfig) => readSpeechSettings(next, env),
+      merge: (next: PersistedConfig, patch: Parameters<typeof mergeSpeechSettingsPatch>[1]) =>
+        mergeSpeechSettingsPatch(next, patch, env),
       apply: (next: PersistedConfig) => applied.push(next),
     };
     const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted), undefined, {
@@ -2085,7 +2087,11 @@ describe("DaemonConfigStore speech settings", () => {
       features: { dictation: { stt: { provider: "openai", apiKey: " sk-test " } } },
     });
 
-    expect(result.features?.dictation.stt).toEqual({ provider: "openai", hasApiKey: true });
+    expect(result.features?.dictation.stt).toEqual({
+      provider: "openai",
+      hasApiKey: true,
+      hasCustomBaseUrl: false,
+    });
     expect(JSON.stringify(result)).not.toContain("sk-test");
     expect(loadPersistedConfig(paseoHome).features?.dictation?.stt).toMatchObject({
       apiKey: "sk-test",
@@ -2114,7 +2120,11 @@ describe("DaemonConfigStore speech settings", () => {
 
     const result = await store.patch({ features: { dictation: { stt: { provider: "openai" } } } });
 
-    expect(result.features?.dictation.stt).toEqual({ provider: "openai", hasApiKey: false });
+    expect(result.features?.dictation.stt).toEqual({
+      provider: "openai",
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
+    });
     expect(loadPersistedConfig(paseoHome).features?.dictation?.stt).toEqual({
       provider: "openai",
     });
@@ -2156,19 +2166,23 @@ describe("DaemonConfigStore speech settings", () => {
     await store.patch({ features: { voiceMode: { stt: { model: "second", baseUrl: null } } } });
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.stt).toEqual({
       provider: "openai",
-      apiKey: "secret",
       model: "second",
     });
     await store.patch({ features: { voiceMode: { stt: { provider: "openai", model: "third" } } } });
     expect(store.get().features?.voiceMode.stt).toEqual({
       provider: "openai",
       model: "third",
-      hasApiKey: true,
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
     });
     await store.patch({ features: { voiceMode: { stt: { apiKey: "new-secret" } } } });
     await store.patch({ features: { voiceMode: { stt: { provider: "local" } } } });
     await store.patch({ features: { voiceMode: { stt: { provider: "openai" } } } });
-    expect(store.get().features?.voiceMode.stt).toEqual({ provider: "openai", hasApiKey: false });
+    expect(store.get().features?.voiceMode.stt).toEqual({
+      provider: "openai",
+      hasApiKey: false,
+      hasCustomBaseUrl: false,
+    });
   });
 
   test("keeps a saved OpenAI key when a full variant patch omits the write-only key", async () => {
@@ -2182,6 +2196,7 @@ describe("DaemonConfigStore speech settings", () => {
       provider: "openai",
       model: "whisper-1",
       hasApiKey: true,
+      hasCustomBaseUrl: false,
     });
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.stt).toEqual({
       provider: "openai",
@@ -2200,6 +2215,7 @@ describe("DaemonConfigStore speech settings", () => {
       provider: "openai",
       baseUrl: "https://old/v1",
       hasApiKey: true,
+      hasCustomBaseUrl: true,
     });
     expect(JSON.stringify(store.get())).not.toContain("legacy-secret");
     await store.patch({ autoArchiveAfterMerge: true });
@@ -2315,6 +2331,155 @@ test("rejects disabling plugins while an enabled required plugin is configured",
     });
     await expect(store.patch({ pluginsEnabled: false })).resolves.toMatchObject({
       pluginsEnabled: false,
+    });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("removing an env key via DaemonConfigStore.patch takes effect immediately in memory and on disk", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-env-delete-"));
+  try {
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: {
+            "my-claude": {
+              extends: "claude",
+              label: "My Claude",
+              env: { KEEP_KEY: "keep", DROP_KEY: "drop" },
+            },
+          },
+        },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+
+    const updated = await store.patch({
+      providers: {
+        "my-claude": {
+          extends: "claude",
+          label: "My Claude",
+          env: { KEEP_KEY: "keep" },
+        },
+      },
+    });
+
+    expect(updated.providers["my-claude"]?.env).toEqual({ KEEP_KEY: "keep" });
+    expect(store.get().providers["my-claude"]?.env).toEqual({ KEEP_KEY: "keep" });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["my-claude"]?.env).toEqual({
+      KEEP_KEY: "keep",
+    });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("DaemonConfigStore.patch validates merged provider entries with the config.json rules", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-merged-provider-patch-"));
+  try {
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: {
+            work: { extends: "claude", label: "Claude (Work)" },
+            claude: { extends: "codex" },
+          },
+        },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+
+    // A partial patch reuses the saved label.
+    await store.patch({ providers: { work: { extends: "opencode" } } });
+    expect(store.get().providers.work).toMatchObject({
+      extends: "opencode",
+      label: "Claude (Work)",
+    });
+
+    // A built-in override that loads from config.json also stays editable.
+    await store.patch({ providers: { claude: { enabled: false } } });
+    expect(store.get().providers.claude).toMatchObject({ extends: "codex", enabled: false });
+
+    // A new custom entry still needs a label.
+    await expect(
+      store.patch({ providers: { "fresh-profile": { extends: "claude" } } }),
+    ).rejects.toThrow(/must declare label/);
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("DaemonConfigStore.patch rejects invalid provider ID, missing label on extends, and unknown fields without writing", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-invalid-provider-patch-"));
+  try {
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: {
+            claude: { enabled: true },
+          },
+        },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+    const initialProviders = structuredClone(store.get().providers);
+
+    await expect(store.patch({ providers: { Invalid_Id: { enabled: false } } })).rejects.toThrow();
+    await expect(
+      store.patch({ providers: { "no-label": { extends: "claude" } } }),
+    ).rejects.toThrow();
+    await expect(
+      store.patch({ providers: { "acp-no-cmd": { extends: "acp", label: "Missing Cmd" } } }),
+    ).rejects.toThrow(/command/i);
+
+    expect(store.get().providers).toEqual(initialProviders);
+    expect(loadPersistedConfig(paseoHome).agents?.providers).toEqual({ claude: { enabled: true } });
+
+    // Unknown wire fields are stripped rather than failing valid sibling fields,
+    // and partial patches on an existing ACP provider preserve its command.
+    await expect(
+      store.patch({
+        providers: {
+          "my-acp": {
+            extends: "acp",
+            label: "My ACP",
+            command: ["my-acp", "--acp"],
+            unknownFutureField: true,
+          } as Record<string, unknown>,
+        },
+      }),
+    ).resolves.toBeDefined();
+    expect(store.get().providers["my-acp"]).toEqual({
+      extends: "acp",
+      label: "My ACP",
+      command: ["my-acp", "--acp"],
+    });
+    expect(
+      (loadPersistedConfig(paseoHome).agents?.providers?.["my-acp"] as Record<string, unknown>)
+        ?.unknownFutureField,
+    ).toBeUndefined();
+
+    await expect(
+      store.patch({ providers: { "my-acp": { enabled: false } } }),
+    ).resolves.toMatchObject({
+      providers: {
+        "my-acp": {
+          extends: "acp",
+          label: "My ACP",
+          command: ["my-acp", "--acp"],
+          enabled: false,
+        },
+      },
     });
   } finally {
     rmSync(paseoHome, { recursive: true, force: true });

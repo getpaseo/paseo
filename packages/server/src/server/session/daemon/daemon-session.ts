@@ -59,6 +59,13 @@ export interface DaemonSessionHost {
   }): void;
 }
 
+export interface DaemonPasswordChangeOutcome {
+  passwordConfigured: boolean;
+  disconnectedSessionCount: number;
+  /** The saved sign-in stored for the calling device during the change. */
+  enrolledCredentialId: string | null;
+}
+
 export interface DaemonSessionOptions {
   host: DaemonSessionHost;
   clientId: string;
@@ -68,7 +75,8 @@ export interface DaemonSessionOptions {
   daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   listAgents: () => ManagedAgent[];
   listProjects: () => Promise<PersistedProjectRecord[]>;
-  listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
+  countWorkspaces: () => Promise<number>;
+  listActiveWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
   listProviderAvailability: (options?: {
     forceRefresh?: boolean;
   }) => Promise<ProviderAvailability[]>;
@@ -82,7 +90,7 @@ export interface DaemonSessionOptions {
   setDaemonPassword?: (input: {
     password: string | null;
     currentPassword?: string;
-  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  }) => Promise<DaemonPasswordChangeOutcome>;
   logger: pino.Logger;
   getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
@@ -105,7 +113,8 @@ export class DaemonSession {
   private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly listAgents: () => ManagedAgent[];
   private readonly listProjects: () => Promise<PersistedProjectRecord[]>;
-  private readonly listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
+  private readonly countWorkspaces: () => Promise<number>;
+  private readonly listActiveWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
   private readonly listProviderAvailability: (options?: {
     forceRefresh?: boolean;
   }) => Promise<ProviderAvailability[]>;
@@ -131,7 +140,8 @@ export class DaemonSession {
     this.daemonRuntimeConfig = options.daemonRuntimeConfig;
     this.listAgents = options.listAgents;
     this.listProjects = options.listProjects;
-    this.listWorkspaces = options.listWorkspaces;
+    this.countWorkspaces = options.countWorkspaces;
+    this.listActiveWorkspaces = options.listActiveWorkspaces;
     this.listProviderAvailability = options.listProviderAvailability;
     this.getTerminalsUnavailable = options.getTerminalsUnavailable ?? (() => null);
     this.getWebSocketRuntimeMetrics = options.getWebSocketRuntimeMetrics ?? (() => null);
@@ -429,6 +439,7 @@ export class DaemonSession {
           requestId: msg.requestId,
           passwordConfigured: result.passwordConfigured,
           disconnectedSessionCount: result.disconnectedSessionCount,
+          enrolledCredentialId: result.enrolledCredentialId,
         },
       });
     } catch (error) {
@@ -472,7 +483,8 @@ export class DaemonSession {
         daemonRuntimeConfig: this.daemonRuntimeConfig,
         listAgents: this.listAgents,
         listProjects: this.listProjects,
-        listWorkspaces: this.listWorkspaces,
+        countWorkspaces: this.countWorkspaces,
+        listActiveWorkspaces: this.listActiveWorkspaces,
         listProviderAvailability: this.listProviderAvailability,
         getWebSocketRuntimeMetrics: this.getWebSocketRuntimeMetrics,
         getObservationMetrics: this.getObservationMetrics,

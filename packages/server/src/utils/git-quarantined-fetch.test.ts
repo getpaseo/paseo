@@ -2,22 +2,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Socket } from "node:net";
-import {
-  chmod,
-  cp,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, unlink, utimes, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createGunzip } from "node:zlib";
 import { afterAll, afterEach, describe, expect, test } from "vitest";
+import { batchUpdateRefs } from "../test-utils/git-fixture.js";
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { runQuarantinedGitFetch } from "./git-quarantined-fetch.js";
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { isGitVersionAtLeast, readGitVersion } from "./git-version.js";
@@ -39,7 +30,7 @@ afterEach(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
   for (const root of roots.splice(0)) {
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await removeTempDir(root);
   }
 });
 
@@ -65,7 +56,7 @@ let defaultTemplatePromise: Promise<string> | null = null;
 
 afterAll(async () => {
   if (defaultTemplateRoot) {
-    await rm(defaultTemplateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await removeTempDir(defaultTemplateRoot);
     defaultTemplateRoot = null;
     defaultTemplatePromise = null;
   }
@@ -74,7 +65,7 @@ afterAll(async () => {
 async function getDefaultFixtureTemplate(gitconfigContent: string): Promise<string> {
   if (!defaultTemplatePromise) {
     defaultTemplatePromise = (async () => {
-      const templateRoot = await mkdtemp(join(tmpdir(), "paseo-qfetch-template-"));
+      const templateRoot = await createTempDir("paseo-qfetch-template-", { cleanup: "manual" });
       defaultTemplateRoot = templateRoot;
       const gitconfig = join(templateRoot, "gitconfig");
       await writeFile(gitconfig, gitconfigContent);
@@ -107,7 +98,7 @@ async function getDefaultFixtureTemplate(gitconfigContent: string): Promise<stri
 async function createFixture(
   options: { objectFormat?: "sha256"; refFormat?: "reftable"; cloneArgs?: string[] } = {},
 ): Promise<Fixture> {
-  const root = await mkdtemp(join(tmpdir(), "paseo-qfetch-"));
+  const root = await createTempDir("paseo-qfetch-", { cleanup: "manual" });
   roots.push(root);
   const gitconfigContent = [
     "[user]\n\tname = Fixture\n\temail = fixture@example.invalid",
@@ -684,7 +675,7 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
       await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "main"]),
     );
     expect(during).toHaveProperty(["refs/remotes/origin/gone"]);
-    await rm(lock);
+    await unlink(lock);
     await runQuarantinedGitFetch(fetchOptions(fx));
     expect(await remoteTrackingRefs(fx)).not.toHaveProperty(["refs/remotes/origin/gone"]);
   });
@@ -709,7 +700,7 @@ describe("runQuarantinedGitFetch: concurrency with other Git users", () => {
     expect(during["refs/remotes/origin/other"]).toBe(
       await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "other"]),
     );
-    await rm(lock);
+    await unlink(lock);
     await runQuarantinedGitFetch(fetchOptions(fx));
     expect((await remoteTrackingRefs(fx))["refs/remotes/origin/main"]).toBe(
       await fx.git(fx.root, ["--git-dir", fx.remote, "rev-parse", "main"]),
@@ -1028,12 +1019,26 @@ describe("runQuarantinedGitFetch: Git older than 2.41 with a rejected ref", () =
     await fx.git(fx.clone, ["config", "remote.origin.fetch", "refs/heads/*:refs/remotes/origin/*"]);
     // 80 prune rows print before the rejection and exceed the runner's default stderr preview.
     const stale = Array.from({ length: pruned }, (_, index) => `stale-branch-${index}`);
-    for (const name of stale) await fx.git(fx.work, ["branch", name, "main"]);
+    if (stale.length > 0) {
+      const mainOid = await fx.git(fx.work, ["rev-parse", "refs/heads/main"]);
+      await batchUpdateRefs(
+        fx.work,
+        stale.map((name) => ({
+          action: "create",
+          ref: `refs/heads/${name}`,
+          target: mainOid,
+        })),
+      );
+    }
     await fx.pushWork("feat", ...stale);
     await runQuarantinedGitFetch(fetchOptions(fx));
-    for (const name of stale) {
-      await fx.git(fx.root, ["--git-dir", fx.remote, "branch", "-D", name]);
-    }
+    await batchUpdateRefs(
+      fx.remote,
+      stale.map((name) => ({
+        action: "delete",
+        ref: `refs/heads/${name}`,
+      })),
+    );
     const featBefore = (await remoteTrackingRefs(fx))["refs/remotes/origin/feat"];
     await fx.commit(fx.work, "b.txt", "two\n");
     await fx.git(fx.work, ["checkout", "-q", "feat"]);

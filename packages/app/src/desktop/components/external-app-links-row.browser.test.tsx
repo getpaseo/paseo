@@ -10,6 +10,7 @@ import {
   type ExternalProtocolApprovalsHandle,
   getMobileExternalProtocolApprovalsHandle,
 } from "@/external-protocol";
+import { nextFrames } from "@/test/resize";
 import { ExternalAppLinksRow } from "./external-app-links-row";
 
 function createTestNavigation() {
@@ -110,6 +111,8 @@ describe("ExternalAppLinksRow", () => {
     expect(resetButton).not.toBeNull();
     expect(resetButton?.getAttribute("aria-disabled")).not.toBe("true");
 
+    // The button takes its enabled state into its press handler in an effect, after the DOM shows it.
+    await nextFrames();
     await act(async () => {
       resetButton?.click();
     });

@@ -1,5 +1,5 @@
 import { ActionScope } from "@/actions";
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { hasSoftwareKeyboard, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
@@ -63,6 +63,7 @@ import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
   useIsolatedBottomSheetVisibility,
+  useSheetPresence,
 } from "./isolated-bottom-sheet-modal";
 import {
   InlineHeaderView,
@@ -232,15 +233,16 @@ export function SearchInput({
   ariaActiveDescendant,
 }: SearchInputProps): ReactElement {
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const shouldAutoFocus = autoFocus && !hasSoftwareKeyboard;
 
   useEffect(() => {
-    if (autoFocus && IS_WEB && inputRef.current) {
+    if (shouldAutoFocus && inputRef.current) {
       const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
       return () => clearTimeout(timer);
     }
-  }, [autoFocus]);
+  }, [shouldAutoFocus]);
 
   return (
     <View style={styles.searchInputContainer}>
@@ -257,6 +259,7 @@ export function SearchInput({
         onChangeText={onChangeText}
         autoCapitalize="none"
         autoCorrect={false}
+        autoFocus={shouldAutoFocus}
         onSubmitEditing={onSubmitEditing}
       />
     </View>
@@ -1167,13 +1170,12 @@ interface MobileBodyProps {
 }
 
 function MobileComboboxBody(props: MobileBodyProps): ReactElement | null {
-  const active = useRetainedPanelActive();
-  if (!active) return null;
+  const { mounted, release } = useSheetPresence(props.isOpen);
   // The visibility tracker must leave the tree with its sheet.
-  return <MobileComboboxSheet {...props} />;
+  return mounted ? <MobileComboboxSheet {...props} onDismissed={release} /> : null;
 }
 
-function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
+function MobileComboboxSheet(props: MobileBodyProps & { onDismissed: () => void }): ReactElement {
   const {
     sheetRef: bottomSheetRef,
     handleSheetChange,
@@ -1181,6 +1183,7 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
   } = useIsolatedBottomSheetVisibility({
     visible: props.isOpen,
     onClose: props.onClose,
+    onDismissed: props.onDismissed,
   });
   const comboboxTitleStyle = useMemo(
     () => [styles.comboboxTitle, { color: props.titleColor }],

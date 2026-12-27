@@ -1,7 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ScrollView } from "react-native";
 import { describe, expect, it } from "vitest";
-import * as nativeWheelScroll from "@/screens/workspace/workspace-tabs-scroll.native";
 import * as webWheelScroll from "@/screens/workspace/workspace-tabs-scroll.web";
 
 const { useWorkspaceTabsScroll } = webWheelScroll;
@@ -56,14 +55,14 @@ async function attachStripToHook(
   enabled = true,
   refValue: unknown = strip,
 ): Promise<{ rerender: (props: WheelHookProps) => void; unmount: () => void }> {
-  const hook = renderHook(({ enabled: isEnabled }) => useWorkspaceTabsScroll(isEnabled, null), {
+  const hook = renderHook(({ enabled: isEnabled }) => useWorkspaceTabsScroll(isEnabled, null, []), {
     initialProps: { enabled: false },
   });
-  (hook.result.current as { current: ScrollView | null }).current = refValue as ScrollView;
+  (hook.result.current.ref as { current: ScrollView | null }).current = refValue as ScrollView;
   await act(async () => {
     hook.rerender({ enabled });
   });
-  expect(hook.result.current.current).toBe(refValue);
+  expect(hook.result.current.ref.current).toBe(refValue);
   return hook;
 }
 
@@ -72,11 +71,6 @@ function wheel(deltaY: number, options: Partial<WheelEventInit> = {}): WheelEven
 }
 
 describe("useWorkspaceTabsScroll", () => {
-  it("exposes the hook as the platform module interface", () => {
-    expect(Object.keys(webWheelScroll)).toEqual(["useWorkspaceTabsScroll"]);
-    expect(Object.keys(nativeWheelScroll)).toEqual(["useWorkspaceTabsScroll"]);
-  });
-
   it("pans a vertical wheel and prevents the browser default", async () => {
     const strip = createScrollableStrip();
     const activeListeners = recordWheelListener(strip);

@@ -9,6 +9,7 @@ import type {
   JsonObject,
   JsonSchema,
   JsonValue,
+  OutcomeIR,
   TerminalStatus,
   WorkflowIR,
 } from "./ir.js";
@@ -22,10 +23,24 @@ export type {
   JsonObject,
   JsonSchema,
   JsonValue,
+  OutcomeIR,
   TerminalStatus,
   WorkflowIR,
 };
-export { validateWorkflowIR, WorkflowValidationError } from "./ir.js";
+export {
+  evaluateExpression,
+  evaluateStringExpression,
+  validateWorkflowIR,
+  WorkflowValidationError,
+} from "./ir.js";
+export type {
+  ExpressionContext,
+  GateEvalState,
+  StepEvalState,
+  ValidateWorkflowOptions,
+} from "./ir.js";
+export { buildExpressionContext } from "./internal/expression-context.js";
+export { createIntegrationRegistry } from "./internal/integration-registry.js";
 
 export interface Clock {
   now(): Date;
@@ -141,7 +156,16 @@ export interface IntegrationAuthLease {
 }
 
 export interface IntegrationAuthSlot {
+  /**
+   * Shape of `step.auth.<integrationId>`. Hosts validate against it at deploy time; the engine
+   * validates again before minting. It only validates: `mint` receives the authored grant.
+   */
+  readonly grantSchema?: z.ZodType;
   mint(scope: AuthGrantIR, ctx: IntegrationContext): Promise<IntegrationAuthLease>;
+  /**
+   * Throw if the lease may still be live: its id then stays on the attempt, and a retried agent
+   * step revokes it again before minting. Make this idempotent, because it can be repeated.
+   */
   revoke(leaseId: string, ctx: IntegrationContext): Promise<void>;
 }
 
@@ -176,26 +200,6 @@ export interface IntegrationRegistry {
   list(): readonly WorkflowIntegration[];
 }
 
-export function createIntegrationRegistry(
-  integrations: readonly WorkflowIntegration[],
-): IntegrationRegistry {
-  const byId = new Map<string, WorkflowIntegration>();
-  for (const integration of integrations) {
-    if (byId.has(integration.id)) {
-      throw new Error(`duplicate workflow integration id "${integration.id}"`);
-    }
-    byId.set(integration.id, integration);
-  }
-  return {
-    get(id: string): WorkflowIntegration | undefined {
-      return byId.get(id);
-    },
-    list(): readonly WorkflowIntegration[] {
-      return [...byId.values()];
-    },
-  };
-}
-
 export interface ActiveAuthLease {
   readonly integrationId: string;
   readonly leaseId: string;
@@ -216,7 +220,8 @@ export type StepAttemptStatus =
   | "completed"
   | "failed"
   | "cancelled"
-  | "skipped";
+  | "skipped"
+  | "timed_out";
 
 export type StepWaitSpec =
   | {
@@ -241,6 +246,13 @@ export type StepWaitSpec =
   | {
       readonly kind: "sleep";
       readonly wakeAt: Date;
+    }
+  | {
+      /** An agent step that has not started. Leases still on its attempt failed to revoke. */
+      readonly kind: "pending";
+      readonly reason: string;
+      /** When `tick()` retries. Absent means only `advance()` or `resume()` retries. */
+      readonly wakeAt?: Date;
     };
 
 export interface StepAttemptRecord {
@@ -355,15 +367,20 @@ export interface BeginStepAttemptInput {
   readonly now: Date;
 }
 
-export interface CompleteStepAttemptInput {
+/** Only a completed attempt has an outcome. */
+export type CompleteStepAttemptInput = {
   readonly runId: string;
   readonly attemptId: string;
-  readonly status: "completed" | "failed" | "cancelled" | "skipped";
-  readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
   readonly now: Date;
-}
+} & (
+  | { readonly status: "completed"; readonly outcome: string }
+  | {
+      readonly status: "failed" | "cancelled" | "skipped" | "timed_out";
+      readonly outcome?: never;
+    }
+);
 
 export interface TransitionRunInput {
   readonly runId: string;
@@ -414,7 +431,24 @@ export interface WorkflowStore {
   beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
-  suspendStepAttempt(attemptId: string, wait: StepWaitSpec): Promise<void>;
+  /**
+   * Parks a running attempt in one atomic write: the attempt moves to `waiting` with its wait, and
+   * its run moves to `waiting` on the attempt's step, updated at `now`. Resolves to `undefined`,
+   * changing nothing, unless the attempt is running and its run is waiting or running. So a
+   * waiting run always has its timer, and a cancelled or paused run stays that way.
+   */
+  suspendStepAttempt(
+    attemptId: string,
+    wait: StepWaitSpec,
+    now: Date,
+  ): Promise<StepAttemptRecord | undefined>;
+  /**
+   * Claims a waiting attempt in one atomic write: the attempt and its run both move to `running`
+   * and the wait is dropped, keeping the attempt number and execution id. Resolves to
+   * `undefined`, changing nothing, unless the attempt is waiting and its run is waiting or
+   * running. So only one caller can claim it, and a cancelled or paused run stays that way.
+   */
+  resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined>;
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
   transitionRun(input: TransitionRunInput): Promise<WorkflowRunSnapshot>;
 
@@ -435,6 +469,8 @@ export interface WorkflowStore {
   listOpenGates(filter?: ListOpenGatesFilter): Promise<readonly WorkflowGateRecord[]>;
   resolveGate(gateId: string, resolution: GateResolution): Promise<WorkflowGateRecord | undefined>;
   expireGate(gateId: string): Promise<WorkflowGateRecord | undefined>;
+  /** Cancels one gate. Resolves to `undefined`, changing nothing, unless it is open. */
+  cancelGate(gateId: string): Promise<WorkflowGateRecord | undefined>;
   cancelRunGates(runId: string): Promise<readonly WorkflowGateRecord[]>;
 }
 
@@ -449,7 +485,15 @@ export interface AgentStepRequest {
   readonly target?: AgentTargetIR;
   readonly agent?: AgentSpecIR;
   readonly continuation?: { readonly mode: string };
+  /** The step's authored `env`. Safe to persist. */
   readonly env: Readonly<Record<string, string>>;
+  /**
+   * Credentials minted from the step's `auth`, as environment variables. Merge them over `env`
+   * when launching the agent. Keep them in memory: runners must never persist them.
+   */
+  readonly secrets: Readonly<Record<string, string>>;
+  /** The step's declared outcomes. Absent means the agent is not asked for one. */
+  readonly outcomes?: readonly OutcomeIR[];
   readonly outputSchema?: JsonSchema;
   readonly tools?: Readonly<Record<string, JsonValue>>;
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
@@ -463,10 +507,21 @@ export interface AgentStepRequest {
 export type AgentStepStartResult =
   | { readonly status: "completed"; readonly outcome?: string; readonly output?: JsonObject }
   | { readonly status: "running"; readonly executionId?: string }
-  | { readonly status: "failed"; readonly error: string };
+  | { readonly status: "failed"; readonly error: string }
+  /**
+   * The agent did not start and can be retried. The engine revokes the step's credentials and
+   * calls `start` again later with fresh ones, for the same attempt and execution id.
+   */
+  | { readonly status: "pending"; readonly reason: string; readonly retryAfterMs?: number };
 
 export interface AgentRunner {
+  /** Checked before credentials are minted. `false` parks the step without calling `start`. */
+  canStart?(target: AgentTargetIR | undefined): Promise<boolean>;
   start(request: AgentStepRequest): Promise<AgentStepStartResult>;
+  /**
+   * Stops an execution. A `start` that was in flight during a cancel or pause and then reports
+   * `running` is cancelled again, so accept repeated and unknown ids.
+   */
   cancel(executionId: string, reason: string): Promise<void>;
   inspect?(executionId: string): Promise<AgentStepStartResult>;
 }
@@ -532,11 +587,32 @@ export interface WorkflowEngine {
   registerWorkflow(workflow: WorkflowIR): void;
   ingest(event: NormalizedIntegrationEvent): Promise<IngestResult>;
   start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot>;
+  /**
+   * Continues a run that was accepted durably but not yet executed (for example by an ingress
+   * that hands execution to a worker), or retries one waiting on a `pending` agent start (for
+   * example when its target reconnects). Safe to call on any run: a terminal, paused or queued
+   * run, one waiting on anything else, or one with a step already in flight, is returned
+   * unchanged. Resolves to `undefined` when the run does not exist.
+   *
+   * Hosts must not advance the same run from two workers at once: the in-flight guard is local
+   * to one engine, so concurrent advancers over a shared store can both start the current step.
+   * Serialize per run (a lease, queue partition or advisory lock) before calling.
+   */
+  advance(runId: string): Promise<WorkflowRunSnapshot | undefined>;
+  /**
+   * Throws, changing nothing, when `outcome` is not one the step declares, so the agent can call
+   * again. A step that declares none takes no outcome.
+   */
   completeAgentStep(input: CompleteAgentStepInput): Promise<WorkflowRunSnapshot>;
   resolveGate(gateId: string, resolution: GateResolutionInput): Promise<WorkflowRunSnapshot>;
   publishOutput(input: PublishOutputInput): Promise<PublishOutputResult>;
   pause(runId: string): Promise<WorkflowRunSnapshot>;
   resume(runId: string): Promise<WorkflowRunSnapshot>;
+  /**
+   * Ends the run and releases its agents, leases and gates. Repeat it on a cancelled run to release
+   * what is still held: the run keeps its end time and no queued run starts. A run that is done or
+   * failed is returned unchanged.
+   */
   cancel(runId: string, reason?: string): Promise<WorkflowRunSnapshot>;
   tick(): Promise<TickResult>;
   getRun(runId: string): Promise<WorkflowRunSnapshot | undefined>;

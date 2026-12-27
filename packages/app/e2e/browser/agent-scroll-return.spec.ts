@@ -5,7 +5,11 @@ import {
   scrollChatAwayFromBottom,
 } from "../support/helpers/agent-bottom-anchor";
 import { getServerId } from "../support/helpers/server-id";
-import { seedMockAgentWorkspace, type MockAgentWorkspace } from "../support/helpers/mock-agent";
+import {
+  openAgentChat,
+  seedMockAgentWorkspace,
+  type MockAgentWorkspace,
+} from "../support/helpers/mock-agent";
 import {
   continueToNextQuestion,
   fillQuestionAnswer,
@@ -15,17 +19,16 @@ import {
 import { openMobileAgentSidebar } from "../support/helpers/sidebar";
 import {
   expectTimelinePromptVisible,
-  openAgentTimeline,
   seedLongMockAgentTimeline,
 } from "../support/helpers/timeline-pagination";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 
-async function expectChatAtBottom(page: Page): Promise<void> {
+async function expectChatAtBottom(page: Page, tolerancePx = 72): Promise<void> {
   await expect
     .poll(async () => (await readScrollMetrics(page)).distanceFromBottom, {
       timeout: 10_000,
     })
-    .toBeLessThanOrEqual(72);
+    .toBeLessThanOrEqual(tolerancePx);
 }
 
 async function openCompactWorkspace(
@@ -65,7 +68,7 @@ test("pointer jitter cannot turn geometry changes into scroll intent", async ({ 
 
   try {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openAgentTimeline(page, longChat);
+    await openAgentChat(page, longChat);
     await expectTimelinePromptVisible(page, longChat.newestPrompt);
     await expectChatAtBottom(page);
 
@@ -101,7 +104,7 @@ test("a retained chat ignores delayed scroll delivery while hidden", async ({ pa
 
   try {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openAgentTimeline(page, longChat);
+    await openAgentChat(page, longChat);
     await expectTimelinePromptVisible(page, longChat.newestPrompt);
     await expectChatAtBottom(page);
 
@@ -133,7 +136,7 @@ test("a retained streaming chat returns to the bottom and continues following", 
 
   try {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openAgentTimeline(page, longChat);
+    await openAgentChat(page, longChat);
     await expectTimelinePromptVisible(page, longChat.newestPrompt);
     await expectChatAtBottom(page);
 
@@ -155,6 +158,40 @@ test("a retained streaming chat returns to the bottom and continues following", 
   }
 });
 
+test("a retained chat that was following output returns exactly to the bottom on desktop", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const followingChat = await seedLongMockAgentTimeline({ turns: 30 });
+  // One turn shorter, so only the returning chat contains the newest prompt of the followed chat.
+  const otherChat = await seedLongMockAgentTimeline({ turns: 29 });
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openAgentChat(page, followingChat);
+    await expectTimelinePromptVisible(page, followingChat.newestPrompt);
+    await expectChatAtBottom(page, 1);
+
+    await switchWorkspaceViaSidebar({
+      page,
+      serverId: getServerId(),
+      workspaceId: otherChat.workspaceId,
+    });
+    await expectTimelinePromptVisible(page, otherChat.newestPrompt);
+    await expectChatAtBottom(page, 1);
+
+    await switchWorkspaceViaSidebar({
+      page,
+      serverId: getServerId(),
+      workspaceId: followingChat.workspaceId,
+    });
+    await expectTimelinePromptVisible(page, followingChat.newestPrompt);
+    await expectChatAtBottom(page, 1);
+  } finally {
+    await Promise.allSettled([followingChat.cleanup(), otherChat.cleanup()]);
+  }
+});
+
 test("a retained chat preserves an intentional reading position", async ({ page }) => {
   test.setTimeout(240_000);
   const longChat = await seedLongMockAgentTimeline({ turns: 30 });
@@ -166,7 +203,7 @@ test("a retained chat preserves an intentional reading position", async ({ page 
 
   try {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openAgentTimeline(page, longChat);
+    await openAgentChat(page, longChat);
     await expectTimelinePromptVisible(page, longChat.newestPrompt);
     const readingPosition = await scrollChatAwayFromBottom(page, {
       deltaY: -900,
@@ -193,7 +230,7 @@ test("editing keys in an embedded question keep output following", async ({ page
 
   try {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openAgentTimeline(page, longChat);
+    await openAgentChat(page, longChat);
     await expectTimelinePromptVisible(page, longChat.newestPrompt);
     await expectChatAtBottom(page);
 

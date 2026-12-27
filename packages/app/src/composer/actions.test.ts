@@ -5,6 +5,7 @@ import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
 import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
+import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import type {
   AgentAttachment,
   ForgeSearchItem,
@@ -207,6 +208,7 @@ function createFakeSendClient(
   return {
     calls,
     uploadCalls,
+    isRelayed: false,
     getLastServerInfoMessage: () => ({
       features: { uploadedImageAttachments: options.uploadedImageAttachments ?? true },
     }),
@@ -1437,6 +1439,7 @@ describe("file upload preparation", () => {
     const sent: string[] = [];
     const upload = uploadFileAttachments({
       client: {
+        isRelayed: false,
         uploadFile: async (file) => {
           sent.push(file.fileName);
           expect(file.bytes).toEqual(new Uint8Array([1, 2]));
@@ -1476,6 +1479,7 @@ describe("file upload preparation", () => {
       await expect(
         uploadFileAttachments({
           client: {
+            isRelayed: true,
             uploadFile: async () => {
               sends++;
               throw new Error("unexpected send");
@@ -1491,14 +1495,42 @@ describe("file upload preparation", () => {
               fileName: "missing.bin",
               mimeType: "application/octet-stream",
               readBytes: async () => {
-                if (failure === "oversized") return new Uint8Array(50 * 1024 * 1024 + 1);
+                if (failure === "oversized") return new Uint8Array(RELAY_UPLOAD_MAX_BYTES + 1);
                 throw new Error("read failed");
               },
             },
           ],
         }),
-      ).rejects.toThrow(failure === "unreadable" ? "read failed" : "too large");
+      ).rejects.toThrow(failure === "unreadable" ? "read failed" : FileUploadTooLargeError);
       expect(sends).toBe(0);
     },
   );
+
+  it("uploads a file over the relay limit when the client is not relayed", async () => {
+    const client = createFakeSendClient();
+
+    const uploaded = await uploadFileAttachments({
+      client,
+      files: [
+        {
+          fileName: "large.bin",
+          mimeType: "application/octet-stream",
+          readBytes: async () => new Uint8Array(RELAY_UPLOAD_MAX_BYTES + 1),
+        },
+      ],
+    });
+
+    expect(uploaded).toEqual([
+      {
+        kind: "file",
+        attachment: expect.objectContaining({
+          fileName: "large.bin",
+          size: RELAY_UPLOAD_MAX_BYTES + 1,
+        }),
+      },
+    ]);
+    expect(client.uploadCalls.map((call) => call.bytes.byteLength)).toEqual([
+      RELAY_UPLOAD_MAX_BYTES + 1,
+    ]);
+  });
 });

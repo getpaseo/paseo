@@ -51,7 +51,7 @@ Tests that drive real keys through the real table use `createRecordingCoreRegist
 
 ## Plugin actions
 
-Plugins register actions and bindings through the same two registries; the author contract is in [Actions and keyboard shortcuts](../public-docs/plugins/reference.md#actions). [`plugins/shortcuts/`](../packages/app/src/plugins/shortcuts/index.ts) connects each installation's contributions.
+Plugins register actions and bindings through the same two registries; the author contract is in [Actions and keyboard shortcuts](../public-docs/reference/plugins.md#actions). [`plugins/shortcuts/`](../packages/app/src/plugins/shortcuts/index.ts) connects each installation's contributions.
 
 - Ids are namespaced: the plugin's `open` is the action `plugin-<pluginId>/open`, its binding ids are `plugin-<pluginId>/<id>`, and its scopes are `plugin-<pluginId>/<name>`. Overrides key off these ids, so the user's rebinding survives reinstalls and reloads.
 - A plugin installed on several hosts adds the same action once per host. The registry keeps one action whose owners are the host ids; core actions have owner `null`. `pluginActionOwnerOrder`, passed to `CoreActionsProvider`, picks the host that runs it: a global action runs on the host of the screen the user is on, else the host the user last picked for the plugin's screens, else the first online host. A workspace or agent action runs only on the active host. Offline hosts never run.
@@ -90,7 +90,7 @@ change. A first key is checked without the action scope stack, so a binding whos
 next key of each pending candidate is claimed, and a scoped candidate keeps its claim
 while its scope stays visible. A covering overlay drops the claim, so the key reaches
 the overlay's text field. Gate a key
-that a text control would type with `focusScope`, as mode cycle does. Cmd and Ctrl combos are never claimed, because
+that a text control would type with `focusScope`, as mode cycle does. iOS never claims Cmd or Ctrl combos, because
 text controls do not type them. Android takes no claims: a focused `EditText`
 types nothing for these combos. Keep the stream as the sole shortcut emitter: a command-owned
 press is still observed by the window.
@@ -132,6 +132,14 @@ SharedPreferences.
 Never register Backspace: it would take deletion away from text fields. Changes
 to the native module require a native rebuild; an over-the-air JavaScript update
 cannot deliver them.
+
+GPUI needs no claims for its text controls: presses bubble through React to the
+root view, which forwards them to the pipeline. A native view that reads every key
+itself, such as a terminal, keeps the presses it claims away from React. So the
+GPUI source declares the `every-shortcut` claim policy and hands over every
+shortcut bound in the current focus context, Cmd and Ctrl combos included. Such a
+view subscribes with `subscribeHardwareKeyboardClaimedShortcuts` and leaves those
+keys unclaimed. Overlay keys are not in the list.
 
 ## Overlay ownership
 

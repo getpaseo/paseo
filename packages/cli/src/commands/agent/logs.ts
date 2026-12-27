@@ -1,3 +1,4 @@
+import { parseSafeInteger } from "../../utils/integer.js";
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
 import {
@@ -12,10 +13,9 @@ import {
   fetchProjectedTimelineItems,
   LIVE_HISTORY_FETCH_TIMEOUT_MS,
 } from "../../utils/timeline.js";
-import type {
-  DaemonClient,
-  FetchAgentTimelineCursor,
-  FetchAgentTimelinePayload,
+import {
+  DEFAULT_TIMELINE_PAGE_LIMIT,
+  type DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import {
@@ -47,6 +47,7 @@ export type AgentLogsResult = void;
 export const NO_ACTIVITY_MESSAGE = "No activity to display.";
 
 interface FetchAgentTimelineItemsOptions {
+  limit?: number;
   timeoutMs?: number;
   sinceTimestampMs?: number;
 }
@@ -65,84 +66,43 @@ export interface FollowModeInput {
 }
 
 export async function fetchAgentTimelineItems(
-  client: DaemonClient,
+  client: Pick<DaemonClient, "fetchAgentTimeline">,
   agentId: string,
   options?: FetchAgentTimelineItemsOptions,
 ): Promise<AgentTimelineItem[]> {
   return fetchProjectedTimelineItems({
     client,
     agentId,
+    limit: options?.limit,
     timeoutMs: options?.timeoutMs,
     sinceTimestampMs: options?.sinceTimestampMs,
   });
 }
 
-function validateTimelinePage(
-  page: FetchAgentTimelinePayload,
-  cursor?: FetchAgentTimelineCursor,
-): void {
-  const start = page.startCursor;
-  if (
-    (page.hasOlder && !start) ||
-    (start &&
-      (start.epoch !== page.epoch ||
-        !Number.isSafeInteger(start.seq) ||
-        start.seq <= 0 ||
-        (page.entries[0] !== undefined && start.seq > page.entries[0].seqStart) ||
-        (cursor && start.seq >= cursor.seq)))
-  ) {
-    throw new Error("Invalid timeline cursor while reading history.");
-  }
-}
-
 export async function fetchOneShotTimelineItems(
-  client: Pick<DaemonClient, "fetchAgentTimeline">,
+  client: Pick<DaemonClient, "fetchAgentTimelinePages">,
   agentId: string,
   sinceTimestampMs: number | undefined,
   tailCount: number | undefined,
 ): Promise<AgentTimelineItem[]> {
   if (tailCount === 0) return [];
+  const pageLimit =
+    tailCount === undefined
+      ? DEFAULT_TIMELINE_PAGE_LIMIT
+      : Math.min(DEFAULT_TIMELINE_PAGE_LIMIT, tailCount);
   const pages: AgentTimelineItem[][] = [];
-  let cursor: FetchAgentTimelineCursor | undefined;
-  let epoch: string | undefined;
   let count = 0;
-  let pageLimit = 200;
-  for (;;) {
-    const limit = Math.min(pageLimit, tailCount === undefined ? pageLimit : tailCount - count);
-    let page: FetchAgentTimelinePayload;
-    try {
-      page = await client.fetchAgentTimeline(agentId, {
-        direction: cursor ? "before" : "tail",
-        ...(cursor ? { cursor } : {}),
-        limit,
-        projection: "projected",
-      });
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== "Logical message too large") throw error;
-      if (limit === 1)
-        throw new Error("A timeline page exceeds the transport size limit even at limit 1.", {
-          cause: error,
-        });
-      pageLimit = Math.max(1, Math.floor(limit / 2));
-      continue;
-    }
-    if (
-      page.reset ||
-      page.staleCursor ||
-      page.gap ||
-      (epoch !== undefined && page.epoch !== epoch)
-    ) {
-      throw new Error("Timeline changed while reading history; retry the command.");
-    }
-    epoch = page.epoch;
-    validateTimelinePage(page, cursor);
+  for await (const page of client.fetchAgentTimelinePages(agentId, {
+    direction: "tail",
+    limit: pageLimit,
+    projection: "projected",
+  })) {
     const entries = page.entries.filter(
       (entry) => sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs,
     );
     pages.push(entries.map((entry) => entry.item));
     count += entries.length;
-    if (!page.hasOlder || (tailCount !== undefined && count >= tailCount)) break;
-    cursor = page.startCursor ?? undefined;
+    if (tailCount !== undefined && count >= tailCount) break;
   }
   return pages.toReversed().flat();
 }
@@ -154,10 +114,10 @@ export function formatAgentActivityTranscript(
   if (tailCount === 0) {
     return "";
   }
-  return curateAgentActivity(
-    timelineItems,
-    tailCount !== undefined ? { maxItems: tailCount } : undefined,
-  );
+  return curateAgentActivity(timelineItems, {
+    maxItems: tailCount,
+    includeErrorNotifications: true,
+  });
 }
 
 /**
@@ -236,7 +196,9 @@ export function createFollowTranscriptWriter(
     const projected = projectAgentActivityItems(history.items);
     historyItems = selectTailItems(projected, history.tailCount);
   }
-  const historyTranscript = curateProjectedActivityEntries(historyItems)
+  const historyTranscript = curateProjectedActivityEntries(historyItems, {
+    includeErrorNotifications: true,
+  })
     .map((entry) => entry.text)
     .join("\n");
   if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
@@ -359,11 +321,7 @@ export function createFollowJsonWriter(
 
 function parseTailCount(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  if (Number.isNaN(parsed) || parsed < 0) {
-    return undefined;
-  }
-  return parsed;
+  return parseSafeInteger(raw);
 }
 
 function parseSinceTimestamp(raw: string | undefined): number | undefined {

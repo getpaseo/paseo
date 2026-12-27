@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Dimensions, View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { UserMessage } from "./message";
 import { createUserMessageExpansion } from "./user-message/expansion";
 import { UserMessageExpansionContext } from "./user-message/expansion-context";
+import { mouse, resizeTo } from "@/test/resize";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(async () => {
@@ -145,6 +146,45 @@ it("shows a short pair as chips in a roomy chat and as a summary in a narrow one
   expectInsideColumn("user-message");
   expectInsideColumn("attachment-summary");
 });
+
+it.each([
+  { name: "one attachment", attachments: files.slice(0, 1), summary: false },
+  { name: "chips that fit", attachments: files.slice(0, 2), summary: false },
+  { name: "a summary", attachments: [...issues, ...files], summary: true },
+])(
+  "does not commit React while a column resize leaves $name unchanged",
+  async ({ attachments, summary }) => {
+    const onCommit = vi.fn();
+    await page.viewport(1200, 852);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1200);
+    // The pointer outlives a test file. Left where the narrowing bubble arrives, it hovers the
+    // message and commits, so park it outside the column.
+    await mouse("mouseMoved", 1190, 840, 0);
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    await act(async () =>
+      root?.render(
+        <Profiler id="message" onRender={onCommit}>
+          <SentMessage message="Use these" attachments={attachments} columnWidth={720} />
+        </Profiler>,
+      ),
+    );
+    await expect.poll(summary ? hasSummary : hasChips).toBe(true);
+    const column = container.querySelector<HTMLElement>('[data-testid="column"]');
+    if (!column) throw new Error("Nothing rendered as column");
+    await act(() => resizeTo(column, 720));
+    onCommit.mockClear();
+
+    // A sidebar drag narrows the chat a few pixels at a time.
+    for (const width of [712, 704, 696, 688, 680]) {
+      await act(() => resizeTo(column, width));
+    }
+
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(hasSummary()).toBe(summary);
+    expectInsideColumn("user-message");
+  },
+);
 
 it("names a sent workspace file without an extension by its name, not its path", async () => {
   const path = "src/config/nested/deployment/Dockerfile";

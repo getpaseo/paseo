@@ -64,6 +64,10 @@ Overview. Do not send callers to Settings with an `addHost` query parameter: a
 retained route replays that request when appearance changes remount its content.
 The flow provider and sheet host stay outside appearance keys so open drafts survive.
 
+A connection link opened on native names no route. `+native-intent` keeps the router away
+from it: routing it would replace the app, and the pairing in progress, with the
+unmatched-route screen.
+
 When app-wide routes such as `/new`, `/settings`, or `/schedules` navigate back
 into a host workspace, use `navigateToWorkspace()`. Do not make the caller
 branch on its current route.
@@ -98,9 +102,12 @@ only use local param fallback during cold mount (`/` or empty pathname), or a
 hidden workspace can overwrite the remembered workspace before Settings or
 Schedules returns.
 
-Plugin settings use the distinct `settings/hosts/[serverId]/plugins/[pluginId]/[screenId]` leaf;
-Back returns to that host's Plugins page. Its screen tabs change `screenId` with `router.setParams`,
-so switching tabs adds no stack entries.
+Plugins is an app-wide route like Schedules. A plugin installed on a host has its page at
+`plugins/hosts/[serverId]/[pluginId]`, with its settings screens at the `[screenId]` leaf below it;
+a directory listing's page at `plugins/directory/[owner]/[slug]` names no host. Screen tabs change
+`screenId` with `router.setParams`, so switching tabs adds no stack entries. The older
+`settings/hosts/[serverId]/plugins/...` and `plugin-directory/...` routes stay as redirects, because
+saved links and deep links still point at them.
 
 Settings detail routes are separate siblings on purpose. Keep
 `settings/[section]`, the host routes, the projects index, and project detail as
@@ -124,9 +131,14 @@ constraints.
 
 When a workspace target cannot open yet, `navigateToWorkspace()` records a
 pending open in the layout model under that host and workspace key. The owning
-workspace screen consumes it once after hydration. Archived-workspace recovery
-reads the same pending target, so startup redirects cannot discard it and a
-retained screen cannot consume another workspace's request.
+workspace screen opens it once, as soon as the workspace exists and the layout is
+hydrated. A workspace restored from the replica cache counts: its tabs are
+already clickable, and waiting for the host's list would let the pending open
+override a tab the user picked in the meantime. The record stays until the host
+confirms the workspace, because archived-workspace recovery reads the same
+target when the cached workspace turns out to be archived. Startup redirects
+cannot discard it, and a retained screen cannot consume another workspace's
+request.
 
 Legacy `?open=` links seed this model state at the matched route boundary and
 then lose the query parameter. Internal navigation does not use the query as a

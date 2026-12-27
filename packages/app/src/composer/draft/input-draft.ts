@@ -10,6 +10,7 @@ import {
   type UseAgentFormStateResult,
 } from "@/hooks/use-agent-form-state";
 import { useDraftProviderOptions } from "@/hooks/use-draft-provider-options";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import {
   buildDraftAgentControls,
   resolveDraftKey,
@@ -65,6 +66,7 @@ export interface AgentInputDraft {
   textSource: ComposerTextSource;
   editText: (text: string) => void;
   replaceText: (text: string) => void;
+  restoreIfEmpty: (draft: DraftInput) => boolean;
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
   setAttachments: (updater: AttachmentUpdater) => void;
@@ -123,11 +125,21 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
   const isHydrated = hydratedDraftKey === draftKey;
   const textReplacementRevisionRef = useRef(0);
-  const [textReplacement, setTextReplacement] = useState<TextReplacement>(() => ({
-    kind: "initial",
-    key: `${draftKey}:0`,
-    text: textSource.getSnapshot(),
-  }));
+  // The input shows another draft from the first render with its key: a composer that stays
+  // mounted never draws the text of the draft it left.
+  const initialTextReplacement = useMemo<TextReplacement>(
+    () => ({
+      kind: "initial",
+      key: `${draftKey}:0`,
+      documentKey: draftKey,
+      text: textSource.getSnapshot(),
+    }),
+    [draftKey, textSource],
+  );
+  const [textReplacement, setTextReplacement] = useKeyedState<TextReplacement>(
+    draftKey,
+    initialTextReplacement,
+  );
 
   const publishTextReplacement = useCallback(
     (kind: "hydrated" | "replace", nextText: string) => {
@@ -135,10 +147,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       setTextReplacement({
         kind,
         key: `${draftKey}:${textReplacementRevisionRef.current}`,
+        documentKey: draftKey,
         text: nextText,
       });
     },
-    [draftKey],
+    [draftKey, setTextReplacement],
   );
 
   const saveDraft = useCallback(
@@ -157,6 +170,8 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     const shown = shownReplacementRequestRef.current;
     if (shown.draftKey === draftKey && shown.request === replacementRequest) return;
     shownReplacementRequestRef.current = { draftKey, request: replacementRequest };
+    // Another draft's text is already on screen, as that draft's initial text.
+    if (shown.draftKey !== draftKey) return;
     publishTextReplacement("replace", textSource.getSnapshot());
   }, [draftKey, publishTextReplacement, replacementRequest, textSource]);
 
@@ -175,6 +190,15 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     (nextText: string) => {
       useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       publishTextReplacement("replace", nextText);
+    },
+    [draftKey, publishTextReplacement],
+  );
+
+  const restoreIfEmpty = useCallback(
+    (draft: DraftInput) => {
+      if (!useDraftStore.getState().restoreDraftInputIfEmpty({ draftKey, draft })) return false;
+      if (draft.text.length > 0) publishTextReplacement("replace", draft.text);
+      return true;
     },
     [draftKey, publishTextReplacement],
   );
@@ -384,6 +408,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     textSource,
     editText,
     replaceText,
+    restoreIfEmpty,
     textReplacement,
     attachments,
     setAttachments,

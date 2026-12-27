@@ -53,6 +53,7 @@ interface DraftStoreActions {
   getDraftInput: (draftKey: string) => DraftInput | undefined;
   hydrateDraftInput: (input: { draftKey: string }) => Promise<DraftInput | undefined>;
   saveDraftInput: (input: { draftKey: string; draft: DraftInput }) => void;
+  restoreDraftInputIfEmpty: (input: { draftKey: string; draft: DraftInput }) => boolean;
   /** Saves what `update` makes of the current input; an emptied input abandons the draft. */
   updateDraftInput: (input: {
     draftKey: string;
@@ -358,6 +359,19 @@ export const useDraftStore = create<DraftStore>()(
           };
         });
         scheduleAttachmentGc();
+      },
+
+      restoreDraftInputIfEmpty: ({ draftKey, draft }) => {
+        get().flushDraftText(draftKey);
+        const store = get();
+        const record = store.drafts[draftKey];
+        if (record?.lifecycle === "active") {
+          const current = toDraftInputIfReady(record);
+          if (!current || hasDraftContent(current)) return false;
+        }
+        if (!hasDraftContent(draft)) return false;
+        store.saveDraftInput({ draftKey, draft });
+        return true;
       },
 
       updateDraftInput: ({ draftKey, update }) => {

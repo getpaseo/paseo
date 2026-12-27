@@ -133,17 +133,22 @@ export const AgentTracks = memo(function AgentTracks({
     });
   }, [isCompact, openInSidePane, workspace.key]);
 
+  const trackTargetKey = `${serverId}:${workspaceId}:${agentId}`;
+
   return (
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
+      {/* Track instances stay mounted across agent switches; each pill resets its own panel on targetKey. */}
       <BackgroundWorkTrack
+        targetKey={trackTargetKey}
         model={backgroundModel}
         summary={backgroundWorkSummary}
         bucket={backgroundWorkBucket}
       />
       <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
-      <AgentTaskList tasks={tasks} />
+      <AgentTaskList targetKey={trackTargetKey} tasks={tasks} />
       <SubagentsTrack
+        targetKey={trackTargetKey}
         serverId={serverId}
         workspaceId={workspaceId}
         rows={subagentRows}

@@ -22,7 +22,8 @@ export interface DaemonDiagnosticsOptions {
   daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   listAgents: () => ManagedAgent[];
   listProjects: () => Promise<PersistedProjectRecord[]>;
-  listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
+  countWorkspaces: () => Promise<number>;
+  listActiveWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
   listProviderAvailability: () => Promise<ProviderAvailability[]>;
   getWebSocketRuntimeMetrics: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   getObservationMetrics?: () => Record<string, number>;
@@ -194,17 +195,17 @@ function collectAgentEntries(options: DaemonDiagnosticsOptions): DiagnosticEntry
 async function collectWorkspaceEntries(
   options: DaemonDiagnosticsOptions,
 ): Promise<DiagnosticEntry[]> {
-  const [projects, workspaces] = await Promise.all([
+  const [projects, activeWorkspaces, workspaceCount] = await Promise.all([
     options.listProjects(),
-    options.listWorkspaces(),
+    options.listActiveWorkspaces(),
+    options.countWorkspaces(),
   ]);
   const activeProjects = projects.filter((project) => !project.archivedAt);
-  const activeWorkspaces = workspaces.filter((workspace) => !workspace.archivedAt);
   return [
     { label: "Projects", value: `${activeProjects.length} active / ${projects.length} total` },
     {
       label: "Workspaces",
-      value: `${activeWorkspaces.length} active / ${workspaces.length} total`,
+      value: `${activeWorkspaces.length} active / ${workspaceCount} total`,
     },
     {
       label: "Workspaces by kind",

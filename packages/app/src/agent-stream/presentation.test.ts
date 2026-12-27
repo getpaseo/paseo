@@ -653,13 +653,25 @@ it.each([
       display: "collapseTurns" as const,
       isTurnActive: false,
     };
+    const firstHostIdByMode = {
+      distinct: "turn:first",
+      shared: "turn:first:first-reply",
+      absent: "first-reply",
+    } as const;
+    const secondHostIdByMode = {
+      distinct: "turn:second",
+      shared: "turn:first",
+      absent: "second-reply",
+    } as const;
+    const firstHostId = firstHostIdByMode[ids];
+    const secondHostId = secondHostIdByMode[ids];
     const original = present({ ...input, transform: undefined });
     expect(original.tail).toMatchObject([
       { id: "first-prompt" },
-      { kind: "turn_summary", hostId: "first-prompt" },
+      { kind: "turn_summary", hostId: firstHostId },
       { id: "first-reply" },
       { id: secondPrompt.id },
-      { kind: "turn_summary", hostId: secondPrompt.id },
+      { kind: "turn_summary", hostId: secondHostId },
       { id: "second-reply" },
     ]);
 
@@ -679,10 +691,10 @@ it.each([
     expect(promptCards).toHaveLength(cards);
     expect(transformed.tail).toMatchObject([
       { id: "first-prompt" },
-      { kind: "turn_summary", hostId: "first-prompt" },
+      { kind: "turn_summary", hostId: firstHostId },
       { id: "first-reply" },
       ...promptCards.map(() => ({ kind: "plugin", source: { id: secondPrompt.id } })),
-      { kind: "turn_summary", hostId: promptCards.at(-1)!.id },
+      { kind: "turn_summary", hostId: secondHostId },
       { id: "second-reply" },
     ]);
     const starts = promptCards.filter(
@@ -709,7 +721,7 @@ it("folds work before a plugin-rendered reply and leaves the reply visible", () 
   });
   expect(result.tail.map((item) => item.id)).toEqual([
     "prompt",
-    "turn-summary:prompt",
+    "turn-summary:reply",
     JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
   expect(pluginData(result.tail)).toEqual([{ text: "$$x^2$$", phase: "complete" }]);
@@ -736,19 +748,19 @@ it("keeps streaming replies native, then folds work without losing manual expans
   const live = present({ ...input, tail: work, head: [reply], isTurnActive: true });
   expect(rows(live).map((item) => item.id)).toEqual(["prompt", "tool-one", "reply"]);
   expect(live.turns.nestedItemIds.size).toBe(0);
-  expect(live.turns.liveTurn).toEqual({ hostId: "prompt", callIds: ["tool-one"] });
+  expect(live.turns.liveTurn).toEqual({ segmentKey: "prompt", callIds: ["tool-one"] });
 
   const completed = { ...input, tail: [...work, reply], head: [], isTurnActive: false };
   expect(present(completed).tail.map((item) => item.id)).toEqual([
     "prompt",
-    "turn-summary:prompt",
+    "turn-summary:reply",
     JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
-  const expandedTurnHostIds = new Set(["prompt"]);
+  const expandedTurnHostIds = new Set(["reply"]);
   const opened = present({ ...completed, expandedTurnHostIds });
   expect(opened.tail.map((item) => item.id)).toEqual([
     "prompt",
-    "turn-summary:prompt",
+    "turn-summary:reply",
     "tool-one",
     JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
@@ -758,7 +770,7 @@ it("keeps streaming replies native, then folds work without losing manual expans
   expect(present({ ...completed, expandedTurnHostIds }).tail).toEqual(opened.tail);
   expect(present(completed).tail.map((item) => item.id)).toEqual([
     "prompt",
-    "turn-summary:prompt",
+    "turn-summary:reply",
     JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
 });
@@ -805,11 +817,11 @@ it("opening a turn reveals individual calls rather than another tool group", () 
     head: [],
     display: "collapseTurns",
     isTurnActive: false,
-    expandedTurnHostIds: new Set(["prompt"]),
+    expandedTurnHostIds: new Set(["reply"]),
   });
   expect(result.tail.map((item) => item.id)).toEqual([
     "prompt",
-    "turn-summary:prompt",
+    "turn-summary:reply",
     "tool-one",
     "tool-two",
     "reply",
@@ -954,7 +966,11 @@ it("does not reopen the previous turn while a new run waits for its first row", 
     isTurnActive: true,
     activeTurnId: "new",
   });
-  expect(result.tail.map((item) => item.id)).toEqual(["prompt", "turn-summary:prompt", "reply"]);
+  expect(result.tail.map((item) => item.id)).toEqual([
+    "prompt",
+    "turn-summary:turn:completed",
+    "reply",
+  ]);
 });
 
 // A sent prompt counts as activity before the daemon opens its turn, so the only known turn is
@@ -976,7 +992,116 @@ it("keeps the previous turn folded while a sent prompt waits for its turn to ope
     isTurnActive: true,
     activeTurnId: null,
   });
-  expect(result.tail.map((item) => item.id)).toEqual(["prompt", "turn-summary:prompt", "reply"]);
+  expect(result.tail.map((item) => item.id)).toEqual([
+    "prompt",
+    "turn-summary:turn:completed",
+    "reply",
+  ]);
+});
+
+it.each([
+  { name: "idle", isTurnActive: false, activeTurnId: null },
+  { name: "another turn", isTurnActive: true, activeTurnId: "new" },
+])("seals a grouped thought on a directory update to $name", ({ isTurnActive, activeTurnId }) => {
+  const metrics = [{ label: "Steps", value: "1" }];
+  const call = {
+    ...toolCall("read", "read"),
+    turnId: "old",
+    timelineCursor: { epoch: "e", anchorSeq: 1, seq: 1 },
+  };
+  const thought: StreamItem = {
+    kind: "thought",
+    id: "after",
+    turnId: "old",
+    text: "done",
+    status: "loading",
+    timestamp: new Date(9000),
+    timelineCursor: { epoch: "e", anchorSeq: 2, seq: 2 },
+    turnMetrics: metrics,
+  };
+  const present = createStreamPresentation();
+  const open = {
+    ...presentationOptions,
+    tail: [call],
+    head: [thought],
+    transform: undefined,
+    activeTurnId: "old",
+  };
+  present(open);
+  const closed = present({ ...open, isTurnActive, activeTurnId });
+  expect(closed.tail).toMatchObject([
+    {
+      id: call.id,
+      status: "ready",
+      timestamp: thought.timestamp,
+      timelineCursor: { anchorSeq: 1, seq: 2 },
+      turnMetrics: metrics,
+    },
+  ]);
+  expect(closed.head).toEqual([]);
+});
+
+it("settles a recovered thought on approval or idle without a new timeline row", () => {
+  const present = createStreamPresentation();
+  const head: StreamItem[] = [
+    {
+      kind: "thought",
+      id: "thought",
+      text: "Thinking",
+      status: "loading",
+      timestamp: new Date(1),
+      turnId: "active",
+      timelineCursor: { epoch: "e", anchorSeq: 1, seq: 2 },
+    },
+  ];
+  const open = {
+    ...presentationOptions,
+    display: "full" as const,
+    transform: undefined,
+    tail: [],
+    head,
+    activeTurnId: "active",
+  };
+  expect(present(open).head).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, hasPendingPermission: true }).head).toMatchObject([
+    { status: "ready" },
+  ]);
+  expect(present(open).head).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, isTurnActive: false, activeTurnId: null }).head).toMatchObject([
+    { status: "ready" },
+  ]);
+  const transform = installedTransform(installProbe("reasoning"));
+  expect(pluginData(present({ ...open, transform }).head)).toEqual([
+    { text: "Thinking", phase: "streaming" },
+  ]);
+  expect(pluginData(present({ ...open, transform, isTurnActive: false }).head)).toEqual([
+    { text: "Thinking", phase: "complete" },
+  ]);
+  const cached = { ...open, transform, tail: head, head: [] };
+  expect(pluginData(present(cached).tail)).toEqual([{ text: "Thinking", phase: "streaming" }]);
+  expect(pluginData(present({ ...cached, isTurnActive: false }).tail)).toEqual([
+    { text: "Thinking", phase: "complete" },
+  ]);
+  const followUp: StreamItem = {
+    kind: "user_message",
+    id: "next",
+    text: "next",
+    timestamp: new Date(2),
+  };
+  const submitted = present({ ...cached, activeTurnId: null, tail: [...head, followUp] });
+  expect(pluginData(submitted.tail)).toEqual([{ text: "Thinking", phase: "complete" }]);
+  expect(head).toMatchObject([{ status: "loading" }]);
+  const settled: StreamItem[] = [
+    {
+      kind: "thought",
+      id: "past",
+      text: "done",
+      timestamp: new Date(1),
+      status: "ready",
+      turnId: "active",
+    },
+  ];
+  expect(present({ ...open, tail: settled, head: [] }).tail).toMatchObject([{ status: "ready" }]);
 });
 
 it("groups reasoning with tools unless Expand thinking is enabled, including setting changes", () => {
@@ -1032,10 +1157,10 @@ it.each([false, true])(
     const present = createStreamPresentation();
     const closed = present(input);
     expect(closed.tail.some((item) => item.id === "thought")).toBe(false);
-    const opened = present({ ...input, expandedTurnHostIds: new Set(["prompt"]) });
+    const opened = present({ ...input, expandedTurnHostIds: new Set(["reply"]) });
     expect(opened.tail.map((item) => item.id)).toEqual([
       "prompt",
-      "turn-summary:prompt",
+      "turn-summary:reply",
       "thought",
       "tool-one",
       "reply",
@@ -1074,10 +1199,10 @@ it("folds a completed turn whose plugin replaces every tool and reasoning row", 
   ]);
   const closed = present({ ...input, transform });
   expect(closed.tail.map((item) => item.kind)).toEqual(control.tail.map((item) => item.kind));
-  expect(closed.turns.summaryRowsByHostId.get("prompt")?.tools).toEqual(
-    control.turns.summaryRowsByHostId.get("prompt")?.tools,
+  expect(closed.turns.summaryRowsByHostId.get("reply")?.tools).toEqual(
+    control.turns.summaryRowsByHostId.get("reply")?.tools,
   );
-  const opened = present({ ...input, transform, expandedTurnHostIds: new Set(["prompt"]) });
+  const opened = present({ ...input, transform, expandedTurnHostIds: new Set(["reply"]) });
   expect(opened.tail.map((item) => item.kind)).toEqual([
     "user_message",
     "turn_summary",

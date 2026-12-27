@@ -89,6 +89,10 @@ export const CLIENT_CAPS = {
   // Clients without it keep the previous behavior: built-in checks are skipped and non-forced disposal refuses
   // to destroy dirty state (reporting directoryLeftBehind).
   workspaceArchiveWarnings: "workspace_archive_warnings",
+  deviceAuth: "device_auth",
+  // The device saves the host password and sends it on every connection, so it needs no saved
+  // sign-in from a password.
+  keepsHostPassword: "keeps_host_password",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

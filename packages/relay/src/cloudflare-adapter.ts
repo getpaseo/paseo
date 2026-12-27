@@ -260,16 +260,28 @@ export class RelayDurableObject {
     this.pendingFrames.set(connectionId, existing);
   }
 
+  // Server close triggers the existing client reconnect and handshake path.
+  private restartSession(server: WebSocket): void {
+    try {
+      server.close(1011, "Send failed");
+    } catch {
+      // The socket may already be closed.
+    }
+  }
+
   private flushFrames(connectionId: string, serverWs: WebSocket): void {
     const frames = this.pendingFrames.get(connectionId);
     if (!frames || frames.length === 0) return;
     this.pendingFrames.delete(connectionId);
-    for (const frame of frames) {
+    for (const [index, frame] of frames.entries()) {
       try {
         serverWs.send(frame);
       } catch {
-        // If we can't flush, re-buffer and let the daemon re-establish.
-        this.bufferFrame(connectionId, frame);
+        // If we can't flush, re-buffer the failed frame and everything behind it, in order.
+        for (const remaining of frames.slice(index)) {
+          this.bufferFrame(connectionId, remaining);
+        }
+        this.restartSession(serverWs);
         break;
       }
     }
@@ -481,16 +493,24 @@ export class RelayDurableObject {
 
     if (role === "client") {
       const servers = this.state.getWebSockets(`server:${connectionId}`);
-      if (servers.length === 0) {
+      const buffered = this.pendingFrames.get(connectionId);
+      if (servers.length === 0 || (buffered && buffered.length > 0)) {
+        // Buffer behind any unsent frames so a direct send cannot overtake them.
         this.bufferFrame(connectionId, message);
         return;
       }
+      let delivered = false;
       for (const target of servers) {
         try {
           target.send(message);
+          delivered = true;
         } catch (error) {
           console.error(`[Relay DO] Failed to forward client->server(${connectionId}):`, error);
         }
+      }
+      if (!delivered) {
+        this.bufferFrame(connectionId, message);
+        for (const server of servers) this.restartSession(server);
       }
       return;
     }
