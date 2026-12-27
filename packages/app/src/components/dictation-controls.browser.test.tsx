@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it } from "vitest";
 import { FOOTER_HEIGHT } from "@/constants/layout";
-import type { DictationStatus } from "@/hooks/use-dictation";
+import type { DictationStatus } from "@/dictation";
 import { i18n } from "@/i18n/i18next";
 import { DictationOverlay } from "./dictation-controls";
 

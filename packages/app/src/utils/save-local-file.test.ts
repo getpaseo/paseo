@@ -3,8 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { buildDictationRecordingWavParts } from "@/dictation";
-import { parsePcm16Wav } from "@/utils/pcm16-wav";
 import {
   resolveLocalTargetFile,
   saveLocalFile,
@@ -154,7 +152,7 @@ describe("saveLocalFile", () => {
     expect(resolved.uri).toBe("file:///cache/bad_name (2).wav");
   });
 
-  it("writes a valid WAV through the GPUI file-system adapter and hands its cache URI to sharing", async () => {
+  it("writes a multi-part file through the GPUI file-system adapter and hands its cache URI to sharing", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-local-save-gpui-"));
     tempDirs.push(root);
     const { Directory, File, Paths } = createFileSystem({
@@ -163,8 +161,7 @@ describe("saveLocalFile", () => {
       paths: { appCache: path.join(root, "cache"), appData: path.join(root, "data") },
     });
 
-    const pcm = new Uint8Array(new Int16Array([120, -240, 360]).buffer);
-    const parts = buildDictationRecordingWavParts([pcm], "audio/pcm;rate=16000;bits=16");
+    const parts = [new Uint8Array([1, 2, 3]), new Uint8Array([4]), new Uint8Array([5, 6])];
     const fileName = "dictation-2026-01-05-090407.wav";
     const sharedCalls: Array<{ uri: string; mimeType?: string; dialogTitle: string }> = [];
 
@@ -190,14 +187,6 @@ describe("saveLocalFile", () => {
 
     const writtenPath = fileUriToPath(sharedCalls[0].uri);
     expect(path.basename(writtenPath)).toBe(fileName);
-    const writtenBytes = fs.readFileSync(writtenPath);
-    const parsed = parsePcm16Wav(
-      writtenBytes.buffer.slice(
-        writtenBytes.byteOffset,
-        writtenBytes.byteOffset + writtenBytes.byteLength,
-      ),
-    );
-    expect(parsed?.sampleRate).toBe(16000);
-    expect(Array.from(parsed?.samples ?? [])).toEqual([120, -240, 360]);
+    expect([...fs.readFileSync(writtenPath)]).toEqual([1, 2, 3, 4, 5, 6]);
   });
 });

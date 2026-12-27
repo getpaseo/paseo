@@ -58,8 +58,8 @@ import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
 import Plus from "lucide-react-native/icons/plus";
 import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
-import { awaitsDictationDecision } from "@/hooks/use-dictation";
-import { useDictationWithToasts } from "@/hooks/use-dictation-with-toasts";
+import { awaitsDictationDecision, type DictationHome, type DictationStatus } from "@/dictation";
+import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
@@ -203,6 +203,7 @@ export interface MessageInputProps {
   activeActionContent?: React.ReactNode;
   voiceServerId?: string;
   voiceAgentId?: string;
+  dictationHome: DictationHome;
   /** When true and there's sendable content, calls onQueue instead of onSubmit */
   isAgentRunning?: boolean;
   /** Controls what the default send action (Enter, send button, dictation) does when the agent is
@@ -1108,12 +1109,8 @@ function computeIsRealtimeVoiceForAgent(
   return voice.isVoiceModeForAgent(voiceServerId, voiceAgentId);
 }
 
-function computeShouldShowDictationOverlay(
-  isDictating: boolean,
-  isDictationProcessing: boolean,
-  dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"],
-): boolean {
-  return isDictating || isDictationProcessing || awaitsDictationDecision(dictationStatus);
+function isDictationCapturing(status: DictationStatus): boolean {
+  return status.kind === "recording" || status.kind === "paused";
 }
 
 function computeIsDictationStartEnabled(
@@ -1184,6 +1181,7 @@ interface ResolvedMessageInputProps {
   activeActionContent: React.ReactNode;
   voiceServerId: string | undefined;
   voiceAgentId: string | undefined;
+  dictationHome: DictationHome;
   isAgentRunning: boolean;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
@@ -1235,6 +1233,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     activeActionContent: props.activeActionContent,
     voiceServerId: props.voiceServerId,
     voiceAgentId: props.voiceAgentId,
+    dictationHome: props.dictationHome,
     isAgentRunning: props.isAgentRunning ?? false,
     defaultSendBehavior: props.defaultSendBehavior,
     sendShortcut: props.sendShortcut,
@@ -1320,6 +1319,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       activeActionContent,
       voiceServerId,
       voiceAgentId,
+      dictationHome,
       isAgentRunning,
       defaultSendBehavior,
       sendShortcut,
@@ -1529,20 +1529,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
           dictationDecision: awaitsDecision
-            ? {
-                retry: () => {
-                  sendAfterTranscriptRef.current = false;
-                  return retryFailedDictation();
-                },
-                discard: discardFailedDictation,
-              }
+            ? { retry: retryDictation, discard: cancelDictation }
             : null,
-          isDictationRecording: isDictationActive,
-          isDictationProcessing: isDictationProcessingActive,
-          markTranscriptForSend: () => {
-            sendAfterTranscriptRef.current = true;
-          },
-          confirmDictation,
+          isDictationRecording: () => isDictating,
+          isDictationProcessing: () => dictationStatus.kind === "uploading",
+          confirmDictationAndSend,
           cancelDictation,
           startDictation: startDictationIfAvailable,
           toggleRealtimeVoice: handleToggleRealtimeVoiceShortcut,
@@ -1550,7 +1541,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           toggleRealtimeVoiceMute: () => voice?.toggleMute(),
         }),
     }));
-    const sendAfterTranscriptRef = useRef(false);
     const serverInfo = useSessionStore(
       useCallback(
         (state) => {
@@ -1602,9 +1592,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     useEffect(() => () => reportUnmountFocusLoss(), [reportUnmountFocusLoss]);
 
     const handleDictationTranscript = useCallback(
-      (text: string, _meta: { requestId: string }) => {
-        const autoSend = sendAfterTranscriptRef.current;
-        sendAfterTranscriptRef.current = false;
+      (text: string, { autoSend }: { autoSend: boolean }) => {
         applyDictationTranscript(text, {
           isSubmitDisabled,
           value: valueRef.current,
@@ -1649,36 +1637,27 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const isDictationStartEnabled = computeIsDictationStartEnabled(isReadyForDictation, disabled);
 
     const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
-    useLayoutEffect(() => {
-      sendAfterTranscriptRef.current = false;
-    }, [voiceTargetKey]);
-
     const {
-      isRecording: isDictating,
-      isRecordingActive: isDictationActive,
-      isProcessing: isDictationProcessing,
-      isProcessingActive: isDictationProcessingActive,
-      partialTranscript: _dictationPartialTranscript,
+      status: dictationStatus,
       volume: dictationVolume,
       duration: dictationDuration,
+      canSaveRecording: canSaveDictationRecording,
       startError: dictationStartError,
       clearStartError: clearDictationStartError,
-      status: dictationStatus,
-      canSaveRecording: canSaveDictationRecording,
       startDictation,
       cancelDictation,
       confirmDictation,
-      retryFailedDictation,
+      confirmDictationAndSend,
+      retryDictation,
       saveDictationRecording,
-      discardFailedDictation,
-    } = useDictationWithToasts({
+    } = useDictation({
       targetKey: voiceTargetKey,
-      client,
+      serverId: voiceServerId ?? "",
+      home: dictationHome,
       onTranscript: handleDictationTranscript,
-      canStart: canStartDictation,
-      enableDuration: true,
       muteAudioWhileDictating,
     });
+    const isDictating = isDictationCapturing(dictationStatus);
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(
       voice,
@@ -1687,11 +1666,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
     const hasEmptyResult = dictationStatus.kind === "empty";
     const awaitsDecision = awaitsDictationDecision(dictationStatus);
-    const showDictationOverlay = computeShouldShowDictationOverlay(
-      isDictating,
-      isDictationProcessing,
-      dictationStatus,
-    );
+    const showDictationOverlay = dictationStatus.kind !== "idle";
     // Restore prior editing focus after navigation only for fine pointers.
     // Restoring touch focus would reopen the software keyboard.
     // Read pointer capability when restoring, without making a pointer change itself
@@ -1720,13 +1695,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
     const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
-
-    useEffect(() => {
-      if (isDictating || isDictationProcessing) {
-        return;
-      }
-      sendAfterTranscriptRef.current = false;
-    }, [dictationStatus, isDictating, isDictationProcessing]);
 
     useEffect(() => {
       if (showRealtimeOverlay) {
@@ -1761,32 +1729,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         startDictationIfAvailable,
       }),
     );
-
-    const handleCancelRecording = useCallback(async () => {
-      await cancelDictation();
-    }, [cancelDictation]);
-
-    const handleAcceptRecording = useCallback(async () => {
-      sendAfterTranscriptRef.current = false;
-      await confirmDictation();
-    }, [confirmDictation]);
-
-    const handleAcceptAndSendRecording = useCallback(async () => {
-      sendAfterTranscriptRef.current = true;
-      await confirmDictation();
-    }, [confirmDictation]);
-
-    const handleRetryFailedRecording = useCallback(() => {
-      void retryFailedDictation();
-    }, [retryFailedDictation]);
-
-    const handleSaveDictationRecording = useCallback(() => {
-      void saveDictationRecording();
-    }, [saveDictationRecording]);
-
-    const handleDiscardFailedRecording = useCallback(() => {
-      discardFailedDictation();
-    }, [discardFailedDictation]);
 
     const handleStopRealtimeVoice = useCallback(async () => {
       try {
@@ -2391,12 +2333,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               dictationVolume={dictationVolume}
               dictationDuration={dictationDuration}
               dictationStatus={dictationStatus}
-              onCancelRecording={handleCancelRecording}
-              onAcceptRecording={handleAcceptRecording}
-              onAcceptAndSendRecording={handleAcceptAndSendRecording}
-              onRetryFailedRecording={handleRetryFailedRecording}
-              onSaveRecording={canSaveDictationRecording ? handleSaveDictationRecording : undefined}
-              onDiscardFailedRecording={handleDiscardFailedRecording}
+              onCancelRecording={cancelDictation}
+              onAcceptRecording={confirmDictation}
+              onAcceptAndSendRecording={confirmDictationAndSend}
+              onRetryFailedRecording={retryDictation}
+              onSaveRecording={canSaveDictationRecording ? saveDictationRecording : undefined}
+              onDiscardFailedRecording={cancelDictation}
               onRealtimeVoiceStop={handleRealtimeVoiceStop}
             />
           </View>
@@ -2411,12 +2353,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationDuration,
         dictationStatus,
         canSaveDictationRecording,
-        handleCancelRecording,
-        handleAcceptRecording,
-        handleAcceptAndSendRecording,
-        handleRetryFailedRecording,
-        handleSaveDictationRecording,
-        handleDiscardFailedRecording,
+        cancelDictation,
+        confirmDictation,
+        confirmDictationAndSend,
+        retryDictation,
+        saveDictationRecording,
         handleRealtimeVoiceStop,
       ],
     );

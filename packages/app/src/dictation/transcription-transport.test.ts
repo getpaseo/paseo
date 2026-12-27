@@ -6,17 +6,19 @@ import {
 } from "@getpaseo/client";
 import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { failDictationCapture } from "./capture-recovery";
+import {
+  createDaemonDictationTransportClient,
+  type DaemonDictationClientSource,
+} from "./daemon-transport-client";
+import { LocalAudioRecording } from "./local-audio-recording";
 import {
   DEFAULT_START_TIMEOUT_MS,
   DictationTranscriptionTransport,
-  LocalAudioRecording,
-  createDaemonDictationTransportClient,
-  failDictationCapture,
-  type DaemonDictationClientSource,
   type DictationTransportClient,
   type DictationTransportStreamEvent,
   type TransportState,
-} from "./index";
+} from "./transcription-transport";
 
 // Compile-time guard: real DaemonClient must be accepted directly by createDaemonDictationTransportClient.
 const _assertDaemonClientAdaptable: (client: DaemonClient) => DictationTransportClient = (client) =>

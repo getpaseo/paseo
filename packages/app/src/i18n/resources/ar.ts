@@ -141,7 +141,6 @@ export const ar: TranslationResources = {
       daemonClientDisconnected: "تم قطع اتصال عميل Daemon",
       noFileFound: "لم يتم العثور على ملف لـ{{token}}",
       folderOutsideWorkspace: "{{path}} خارج مساحة العمل هذه",
-      unexpectedDictationError: "حدث خطأ غير متوقع أثناء معالجة الإملاء.",
     },
     connectionStatus: {
       online: "متصل",
@@ -503,6 +502,9 @@ export const ar: TranslationResources = {
       transcriptionFailedReason: "فشل النسخ: {{reason}}",
       recordingInterrupted: "انقطع التسجيل",
       recordingPaused: "توقف التسجيل مؤقتًا",
+      microphoneBusy: "التسجيل جارٍ في دردشة أخرى",
+      savedToDraft: "حُفظ النسخ في المسودة",
+      returnToChat: "العودة إلى الدردشة",
       empty: {
         noTranscript: "لم يُرصد أي كلام",
         noAudio: "لم يُلتقط أي صوت",

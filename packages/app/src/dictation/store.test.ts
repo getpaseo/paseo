@@ -1,0 +1,350 @@
+import { DictationStreamError } from "@getpaseo/client";
+import { beforeEach, describe, expect, it } from "vitest";
+import { AudioCaptureStartError } from "@/audio";
+import { useDraftStore } from "@/stores/draft-store";
+import { useSessionStore } from "@/stores/session-store";
+import { createDeferred } from "@/test-utils/deferred";
+import {
+  asDaemonClient,
+  createDictationStoreHarness,
+  dictationStatusOf as statusOf,
+  whenDictationStatus as whenStatus,
+} from "@/test-utils/dictation-store-harness";
+import {
+  createFakeDictationDaemon,
+  type FakeDictationDaemon,
+} from "@/test-utils/fake-dictation-daemon";
+import { parsePcm16Wav } from "@/utils/pcm16-wav";
+import { appendTranscriptToDraft, subscribeHostClient } from "./app-bindings";
+import { selectDictation, selectOffScreenDictationKey, type DictationStore } from "./store";
+
+const PCM = new Uint8Array([1, 2, 3, 4]);
+
+/** Attaches a composer that is on screen, and collects what it receives. */
+function openComposer(store: DictationStore, targetKey: string) {
+  const received: Array<{ text: string; autoSend: boolean }> = [];
+  const detach = store.attachComposer(targetKey, {
+    receiveTranscript: (text, { autoSend }) => received.push({ text, autoSend }),
+  });
+  const hide = store.showComposer(targetKey);
+  return {
+    received,
+    hide,
+    close: () => {
+      hide();
+      detach();
+    },
+  };
+}
+
+/** A host that transcribes to `text`, after rejecting the first `failures` attempts. */
+function transcribingDaemon(text: string, failures = 0): FakeDictationDaemon {
+  let remaining = failures;
+  return createFakeDictationDaemon({
+    finishDictationStream: async (dictationId) => {
+      if (remaining > 0) {
+        remaining -= 1;
+        throw new DictationStreamError("Speech model missing", { retryable: false });
+      }
+      return { dictationId, text };
+    },
+  });
+}
+
+describe("the shared microphone", () => {
+  it("refuses a second dictation while another target records, and leaves that one recording", async () => {
+    const { store, microphone, notices, input } = createDictationStoreHarness(
+      transcribingDaemon("from A"),
+    );
+    const composerA = openComposer(store, "A");
+    await store.start(input("A"));
+    microphone.emitPcm(PCM);
+
+    expect(await store.start(input("B"))).toBeNull();
+
+    expect(notices).toEqual([{ kind: "microphone_busy" }]);
+    expect(store.getState().activeCaptureTargetKey).toBe("A");
+    expect(statusOf(store, "A")).toBe("recording");
+    expect(statusOf(store, "B")).toBe("idle");
+    expect(microphone.stopCalls).toEqual([]);
+
+    await store.confirm("A", { autoSend: false });
+    await whenStatus(store, "A", "idle");
+    expect(composerA.received).toEqual([{ text: "from A", autoSend: false }]);
+  });
+
+  it("is free again once a recording stops, is cancelled or is interrupted", async () => {
+    const { store, microphone, input, record } = createDictationStoreHarness(
+      createFakeDictationDaemon({ connected: false }),
+    );
+    await record("A", PCM);
+    expect(store.getState().activeCaptureTargetKey).toBeNull();
+    expect(statusOf(store, "A")).toBe("uploading");
+
+    await store.start(input("B"));
+    await store.cancel("B");
+    expect(store.getState().activeCaptureTargetKey).toBeNull();
+
+    await store.start(input("C"));
+    microphone.emitPcm(PCM);
+    microphone.triggerInterruption();
+    expect(store.getState().activeCaptureTargetKey).toBeNull();
+    expect(statusOf(store, "C")).toBe("failed");
+    expect(statusOf(store, "A")).toBe("uploading");
+  });
+
+  it("stays held until a cancelled capture lets go, and never reopens it", async () => {
+    const { store, microphone, input } = createDictationStoreHarness(createFakeDictationDaemon());
+    const opening = createDeferred<void>();
+    microphone.setNextStart(() => opening.promise);
+    const started = store.start(input("A"));
+    const cancelled = store.cancel("A");
+    opening.resolve();
+    await Promise.all([started, cancelled]);
+
+    expect(store.getState().activeCaptureTargetKey).toBeNull();
+    expect(store.getState().sessionsByTargetKey).toEqual({});
+  });
+
+  it("returns why it could not open, and lets the next dictation try again", async () => {
+    const { store, microphone, input } = createDictationStoreHarness(createFakeDictationDaemon());
+    microphone.setNextStart(async () => {
+      throw new AudioCaptureStartError("permissionDenied", "Permission denied");
+    });
+    expect(await store.start(input("A"))).toBe("permissionDenied");
+    expect(store.getState().sessionsByTargetKey).toEqual({});
+
+    expect(await store.start(input("A"))).toBeNull();
+    expect(statusOf(store, "A")).toBe("recording");
+  });
+
+  it("mutes other audio while it captures and restores it when the capture ends", async () => {
+    const { store, microphone, outputMute, input } = createDictationStoreHarness(
+      createFakeDictationDaemon({ connected: false }),
+    );
+    await store.start(input("A", { muteOutput: true }));
+    expect(outputMute.calls).toEqual(["mute"]);
+    await store.confirm("A", { autoSend: false });
+    expect(outputMute.calls).toEqual(["mute", "restore"]);
+
+    await store.start(input("B", { muteOutput: true }));
+    microphone.triggerInterruption();
+    expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
+  });
+});
+
+describe("a dictation whose composer leaves", () => {
+  it("keeps recording, and the composer that returns finds it where it was", async () => {
+    const { store, microphone, input } = createDictationStoreHarness(
+      transcribingDaemon("kept going"),
+    );
+    const first = openComposer(store, "A");
+    await store.start(input("A"));
+    microphone.emitPcm(PCM);
+    expect(selectOffScreenDictationKey(store.getState())).toBeNull();
+
+    first.close();
+    expect(selectOffScreenDictationKey(store.getState())).toBe("A");
+    expect(microphone.stopCalls).toEqual([]);
+    microphone.emitPcm(PCM);
+
+    const returned = openComposer(store, "A");
+    expect(statusOf(store, "A")).toBe("recording");
+    expect(selectOffScreenDictationKey(store.getState())).toBeNull();
+    await store.confirm("A", { autoSend: true });
+    await whenStatus(store, "A", "idle");
+
+    expect(first.received).toEqual([]);
+    expect(returned.received).toEqual([{ text: "kept going", autoSend: true }]);
+  });
+
+  it("keeps a failed recording for retry and save while another target dictates", async () => {
+    const { store, savedFiles, notices, record } = createDictationStoreHarness(
+      transcribingDaemon("hello", 1),
+    );
+    const composerA = openComposer(store, "A");
+    const speechA = new Uint8Array(new Int16Array([10, -20, 30]).buffer);
+    await record("A", speechA);
+    await whenStatus(store, "A", "failed");
+    composerA.close();
+    expect(notices).toEqual([{ kind: "failed", reason: "Speech model missing" }]);
+    expect(selectOffScreenDictationKey(store.getState())).toBeNull();
+
+    const composerB = openComposer(store, "B");
+    await record("B", PCM);
+    await whenStatus(store, "B", "idle");
+    expect(composerB.received).toEqual([{ text: "hello", autoSend: false }]);
+    expect(statusOf(store, "A")).toBe("failed");
+    composerB.close();
+
+    const returnedA = openComposer(store, "A");
+    await store.saveRecording("A");
+    const wav = await new Blob([...savedFiles[0].parts] as BlobPart[]).arrayBuffer();
+    expect([...(parsePcm16Wav(wav)?.samples ?? [])]).toEqual([10, -20, 30]);
+    store.retry("A");
+    await whenStatus(store, "A", "idle");
+    expect(returnedA.received).toEqual([{ text: "hello", autoSend: false }]);
+    expect(store.getState().sessionsByTargetKey).toEqual({});
+  });
+
+  it("does not start over a recording that waits on a decision", async () => {
+    const { store, input, record } = createDictationStoreHarness(transcribingDaemon("hello", 1));
+    await record("A", PCM);
+    await whenStatus(store, "A", "failed");
+    await store.start(input("A"));
+    expect(statusOf(store, "A")).toBe("failed");
+    expect(store.getState().activeCaptureTargetKey).toBeNull();
+  });
+
+  it("only inserts after a retry, because the send belonged to the failed attempt", async () => {
+    const { store, record } = createDictationStoreHarness(transcribingDaemon("hello", 1));
+    const composer = openComposer(store, "A");
+    await record("A", PCM, true);
+    await whenStatus(store, "A", "failed");
+    store.retry("A");
+    await whenStatus(store, "A", "idle");
+    expect(composer.received).toEqual([{ text: "hello", autoSend: false }]);
+  });
+
+  it("inserts without sending when its composer is mounted but hidden", async () => {
+    const { store, drafts, notices, record } = createDictationStoreHarness(
+      transcribingDaemon("hidden tab"),
+    );
+    const composer = openComposer(store, "A");
+    composer.hide();
+    await record("A", PCM, true);
+    await whenStatus(store, "A", "idle");
+    expect(composer.received).toEqual([{ text: "hidden tab", autoSend: false }]);
+    expect(notices).toEqual([{ kind: "saved_to_draft" }]);
+    expect(drafts.size).toBe(0);
+  });
+
+  it("discards the recording and its transcription on cancel", async () => {
+    const daemon = createFakeDictationDaemon({ connected: false });
+    const { store, drafts, record } = createDictationStoreHarness(daemon);
+    await record("A", PCM);
+    await store.cancel("A");
+    expect(store.getState().sessionsByTargetKey).toEqual({});
+    daemon.setConnected(true);
+    expect(daemon.started).toEqual([]);
+    expect(drafts.size).toBe(0);
+  });
+});
+
+describe("the dictation shown off screen", () => {
+  it("prefers the one being recorded, and falls back to the newest still transcribing", async () => {
+    const { store, input, record } = createDictationStoreHarness(
+      createFakeDictationDaemon({ connected: false }),
+    );
+    await store.start(input("A"));
+    expect(selectOffScreenDictationKey(store.getState())).toBe("A");
+    await store.confirm("A", { autoSend: false });
+    await record("B", PCM);
+    expect(selectOffScreenDictationKey(store.getState())).toBe("B");
+    await store.start(input("C"));
+    expect(selectOffScreenDictationKey(store.getState())).toBe("C");
+  });
+});
+
+describe("a dictation in the app", () => {
+  const DRAFT_KEY = "agent:host:A";
+
+  beforeEach(() => {
+    useDraftStore.setState({ drafts: {}, textReplacementRequestByDraftKey: {} });
+    useSessionStore.getState().clearSession("host");
+  });
+
+  function createAppHarness(daemon: FakeDictationDaemon) {
+    useSessionStore.getState().initializeSession("host", asDaemonClient(daemon));
+    const harness = createDictationStoreHarness(daemon, {
+      subscribeHostClient,
+      appendToDraft: appendTranscriptToDraft,
+    });
+    return {
+      ...harness,
+      start: () =>
+        harness.store.start(harness.input("A", { home: { draftKey: DRAFT_KEY, open: null } })),
+    };
+  }
+
+  const draftText = () => useDraftStore.getState().getDraftInput(DRAFT_KEY)?.text;
+
+  it.each([
+    ["an empty draft", null, "spoken words"],
+    ["after existing text with one space", "typed words", "typed words spoken words"],
+    ["after text that already ends in whitespace", "typed\n", "typed\nspoken words"],
+  ])("lands in %s when its composer is gone", async (_label, existing, expected) => {
+    const { store, microphone, notices, start } = createAppHarness(
+      transcribingDaemon("spoken words"),
+    );
+    if (existing !== null) {
+      useDraftStore.getState().editDraftText({ draftKey: DRAFT_KEY, text: existing });
+    }
+    const composer = openComposer(store, "A");
+    await start();
+    microphone.emitPcm(PCM);
+    composer.close();
+    await store.confirm("A", { autoSend: false });
+    await whenStatus(store, "A", "idle");
+
+    expect(draftText()).toBe(expected);
+    expect(composer.received).toEqual([]);
+    expect(notices).toEqual([]);
+    expect(store.getState().sessionsByTargetKey).toEqual({});
+  });
+
+  it("does not bring back the text of a draft that was already sent", async () => {
+    const { store, microphone, start } = createAppHarness(transcribingDaemon("spoken words"));
+    useDraftStore.getState().editDraftText({ draftKey: DRAFT_KEY, text: "sent words" });
+    useDraftStore.getState().clearDraftInput({ draftKey: DRAFT_KEY, lifecycle: "sent" });
+    await start();
+    microphone.emitPcm(PCM);
+    await store.confirm("A", { autoSend: false });
+    await whenStatus(store, "A", "idle");
+    expect(draftText()).toBe("spoken words");
+  });
+
+  it("saves to the draft and says so when a transcript meant to be sent finds no composer", async () => {
+    const { store, microphone, notices, start } = createAppHarness(
+      transcribingDaemon("spoken words"),
+    );
+    const composer = openComposer(store, "A");
+    await start();
+    microphone.emitPcm(PCM);
+    const confirmed = store.confirm("A", { autoSend: true });
+    composer.close();
+    await confirmed;
+    await whenStatus(store, "A", "idle");
+    expect(draftText()).toBe("spoken words");
+    expect(notices).toEqual([{ kind: "saved_to_draft" }]);
+  });
+
+  it("finishes on the host's new client when it reconnects without the composer", async () => {
+    const offline = createFakeDictationDaemon({ connected: false });
+    const reconnected = transcribingDaemon("after reconnect");
+    const { store, microphone, start } = createAppHarness(offline);
+    const composer = openComposer(store, "A");
+    await start();
+    microphone.emitPcm(PCM);
+    composer.close();
+    await store.confirm("A", { autoSend: false });
+    expect(statusOf(store, "A")).toBe("uploading");
+    expect(selectDictation(store.getState(), "A").canSaveRecording).toBe(true);
+
+    useSessionStore.getState().updateSessionClient("host", asDaemonClient(reconnected));
+    await whenStatus(store, "A", "idle");
+    expect(offline.started).toEqual([]);
+    expect(reconnected.chunks).toHaveLength(1);
+    expect(draftText()).toBe("after reconnect");
+  });
+
+  it("resumes streaming on the same client when it reconnects during a recording", async () => {
+    const daemon = createFakeDictationDaemon({ connected: false });
+    const { store, microphone, start } = createAppHarness(daemon);
+    await start();
+    microphone.emitPcm(PCM);
+    daemon.setConnected(true);
+    await daemon.waitFor(() => daemon.chunks.length === 1);
+    expect(statusOf(store, "A")).toBe("recording");
+  });
+});

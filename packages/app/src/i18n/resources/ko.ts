@@ -141,7 +141,6 @@ export const ko: TranslationResources = {
       daemonClientDisconnected: "데몬 클라이언트 연결이 끊어졌습니다",
       noFileFound: "{{token}}에 해당하는 파일을 찾을 수 없습니다",
       folderOutsideWorkspace: "{{path}}은(는) 이 워크스페이스 밖에 있습니다",
-      unexpectedDictationError: "받아쓰기를 처리하는 중 예기치 않은 오류가 발생했습니다.",
     },
     connectionStatus: {
       online: "온라인",
@@ -496,6 +495,9 @@ export const ko: TranslationResources = {
       transcriptionFailedReason: "전사 실패: {{reason}}",
       recordingInterrupted: "녹음 중단됨",
       recordingPaused: "녹음 일시 중지됨",
+      microphoneBusy: "다른 채팅에서 녹음 중입니다",
+      savedToDraft: "전사를 초안에 저장했습니다",
+      returnToChat: "채팅으로 돌아가기",
       empty: {
         noTranscript: "감지된 음성 없음",
         noAudio: "녹음된 오디오 없음",

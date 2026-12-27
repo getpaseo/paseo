@@ -1,0 +1,249 @@
+import { createStore, type StoreApi } from "zustand/vanilla";
+import type { AudioCaptureStartFailure } from "@/audio";
+import type { OutputMute } from "@/audio/output-mute";
+import type { LocalFilePayload } from "@/utils/save-local-file";
+import type {
+  DictationAudioSourceConfig,
+  DictationAudioSourceController,
+} from "./audio-source.types";
+import type { DaemonDictationClientSource } from "./daemon-transport-client";
+import { createDictationMicrophone } from "./microphone";
+import {
+  DictationSession,
+  IDLE_DICTATION,
+  type DictationNotice,
+  type DictationSnapshot,
+} from "./session";
+
+export interface TargetDictationSession extends DictationSnapshot {
+  readonly home: DictationHome;
+}
+
+export interface DictationStoreState {
+  /** The target holding the microphone, or null. */
+  readonly activeCaptureTargetKey: string | null;
+  readonly sessionsByTargetKey: Readonly<Record<string, TargetDictationSession>>;
+  /** Targets whose composer is in front of the user. A mounted composer can be hidden. */
+  readonly onScreenTargetKeys: ReadonlySet<string>;
+}
+
+export interface DictationStoreDeps {
+  createAudioSource: (config: DictationAudioSourceConfig) => DictationAudioSourceController;
+  outputMute: OutputMute;
+  saveLocalFile: (file: LocalFilePayload) => Promise<unknown>;
+  /** Calls `listener` with the host's current client right away, then on every change. */
+  subscribeHostClient: (
+    serverId: string,
+    listener: (client: DaemonDictationClientSource | null) => void,
+  ) => () => void;
+  appendToDraft: (input: { draftKey: string; text: string }) => void;
+}
+
+/** Where a dictation belongs once its composer is gone. */
+export interface DictationHome {
+  /** The draft that receives the transcript. */
+  readonly draftKey: string;
+  /** Brings the composer back on screen, or null when nothing leads back to it. */
+  readonly open: (() => void) | null;
+}
+
+export interface StartDictationInput {
+  targetKey: string;
+  serverId: string;
+  home: DictationHome;
+  muteOutput: boolean;
+}
+
+export interface DictationComposer {
+  receiveTranscript: (text: string, options: { autoSend: boolean }) => void;
+}
+
+/**
+ * Every dictation in the app. Sessions belong to their target, not to the composer showing them:
+ * a composer can leave and come back while its recording runs, transcribes or waits for a retry.
+ */
+export interface DictationStore extends Pick<
+  StoreApi<DictationStoreState>,
+  "getState" | "getInitialState" | "subscribe"
+> {
+  /** Resolves with why the microphone could not be opened, or null. */
+  start(input: StartDictationInput): Promise<AudioCaptureStartFailure | null>;
+  confirm(targetKey: string, options: { autoSend: boolean }): Promise<void>;
+  /** Drops the target's recording, whatever state it is in. */
+  cancel(targetKey: string): Promise<void>;
+  retry(targetKey: string): void;
+  saveRecording(targetKey: string): Promise<void>;
+  /** Transcripts go to the attached composer, and to the draft when there is none. */
+  attachComposer(targetKey: string, composer: DictationComposer): () => void;
+  /** Marks the target's composer as in front of the user until the returned function is called. */
+  showComposer(targetKey: string): () => void;
+  subscribeNotices(listener: (notice: DictationNotice) => void): () => void;
+}
+
+export function selectDictation(state: DictationStoreState, targetKey: string): DictationSnapshot {
+  return state.sessionsByTargetKey[targetKey] ?? IDLE_DICTATION;
+}
+
+function isRunning(session: DictationSnapshot): boolean {
+  const { kind } = session.status;
+  return kind === "recording" || kind === "paused" || kind === "uploading";
+}
+
+/**
+ * The dictation to show while its composer is off screen: the one being recorded, otherwise the
+ * newest one still being transcribed.
+ */
+export function selectOffScreenDictationKey(state: DictationStoreState): string | null {
+  const running = Object.keys(state.sessionsByTargetKey).filter(
+    (targetKey) =>
+      !state.onScreenTargetKeys.has(targetKey) && isRunning(selectDictation(state, targetKey)),
+  );
+  const recording = running.find((targetKey) => targetKey === state.activeCaptureTargetKey);
+  return recording ?? running.at(-1) ?? null;
+}
+
+/** The microphone is held but silent, such as during a phone call. */
+export function selectIsCapturePaused(state: DictationStoreState): boolean {
+  const targetKey = state.activeCaptureTargetKey;
+  return targetKey !== null && selectDictation(state, targetKey).status.kind === "paused";
+}
+
+export function createDictationStore(deps: DictationStoreDeps): DictationStore {
+  const state = createStore<DictationStoreState>(() => ({
+    activeCaptureTargetKey: null,
+    sessionsByTargetKey: {},
+    onScreenTargetKeys: new Set(),
+  }));
+  const sessions = new Map<string, DictationSession>();
+  const composers = new Map<string, DictationComposer[]>();
+  const shownComposers = new Map<string, number>();
+  const noticeListeners = new Set<(notice: DictationNotice) => void>();
+  const microphone = createDictationMicrophone({
+    createAudioSource: deps.createAudioSource,
+    outputMute: deps.outputMute,
+    onHolderChange: (activeCaptureTargetKey) => state.setState({ activeCaptureTargetKey }),
+  });
+
+  function notify(notice: DictationNotice): void {
+    for (const listener of noticeListeners) {
+      listener(notice);
+    }
+  }
+
+  function publishSession(targetKey: string, session: TargetDictationSession): void {
+    state.setState(({ sessionsByTargetKey }) => ({
+      sessionsByTargetKey: { ...sessionsByTargetKey, [targetKey]: session },
+    }));
+  }
+
+  function removeSession(targetKey: string): void {
+    sessions.delete(targetKey);
+    state.setState(({ sessionsByTargetKey }) => {
+      const { [targetKey]: _ended, ...remaining } = sessionsByTargetKey;
+      return { sessionsByTargetKey: remaining };
+    });
+  }
+
+  function deliverTranscript(input: {
+    targetKey: string;
+    draftKey: string;
+    text: string;
+    autoSend: boolean;
+  }): void {
+    const composer = composers.get(input.targetKey)?.at(-1);
+    // Never send what the user has not had a chance to read.
+    const autoSend =
+      input.autoSend &&
+      composer !== undefined &&
+      state.getState().onScreenTargetKeys.has(input.targetKey);
+    if (composer) {
+      composer.receiveTranscript(input.text, { autoSend });
+    } else {
+      deps.appendToDraft({ draftKey: input.draftKey, text: input.text });
+    }
+    if (input.autoSend && !autoSend) {
+      notify({ kind: "saved_to_draft" });
+    }
+  }
+
+  function setShownComposers(targetKey: string, count: number): void {
+    if (count > 0) {
+      shownComposers.set(targetKey, count);
+    } else {
+      shownComposers.delete(targetKey);
+    }
+    if (state.getState().onScreenTargetKeys.has(targetKey) !== count > 0) {
+      state.setState({ onScreenTargetKeys: new Set(shownComposers.keys()) });
+    }
+  }
+
+  return {
+    getState: state.getState,
+    getInitialState: state.getInitialState,
+    subscribe: state.subscribe,
+
+    async start({ targetKey, serverId, home, muteOutput }) {
+      if (sessions.has(targetKey)) {
+        return null;
+      }
+      if (microphone.getHolderKey() !== null) {
+        notify({ kind: "microphone_busy" });
+        return null;
+      }
+      const session = new DictationSession({
+        targetKey,
+        muteOutput,
+        microphone,
+        subscribeClient: (listener) => deps.subscribeHostClient(serverId, listener),
+        saveLocalFile: deps.saveLocalFile,
+        onChange: (next) => publishSession(targetKey, { ...next, home }),
+        onNotice: notify,
+        onTranscript: (text, { autoSend }) =>
+          deliverTranscript({ targetKey, draftKey: home.draftKey, text, autoSend }),
+        onEnded: () => removeSession(targetKey),
+      });
+      sessions.set(targetKey, session);
+      return session.start();
+    },
+
+    async confirm(targetKey, options) {
+      await sessions.get(targetKey)?.confirm(options);
+    },
+
+    async cancel(targetKey) {
+      await sessions.get(targetKey)?.cancel();
+    },
+
+    retry(targetKey) {
+      sessions.get(targetKey)?.retry();
+    },
+
+    async saveRecording(targetKey) {
+      await sessions.get(targetKey)?.save();
+    },
+
+    attachComposer(targetKey, composer) {
+      composers.set(targetKey, [...(composers.get(targetKey) ?? []), composer]);
+      return () => {
+        const remaining = (composers.get(targetKey) ?? []).filter((other) => other !== composer);
+        if (remaining.length > 0) {
+          composers.set(targetKey, remaining);
+        } else {
+          composers.delete(targetKey);
+        }
+      };
+    },
+
+    showComposer(targetKey) {
+      setShownComposers(targetKey, (shownComposers.get(targetKey) ?? 0) + 1);
+      return () => setShownComposers(targetKey, (shownComposers.get(targetKey) ?? 0) - 1);
+    },
+
+    subscribeNotices(listener) {
+      noticeListeners.add(listener);
+      return () => {
+        noticeListeners.delete(listener);
+      };
+    },
+  };
+}

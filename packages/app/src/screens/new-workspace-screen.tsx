@@ -14,6 +14,9 @@ import { createNameId } from "mnemonic-id";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHostQuery } from "@/data/host-query";
 import { Composer } from "@/composer";
+import { router, type Href } from "expo-router";
+import type { DictationHome } from "@/dictation";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { ComposerDock } from "@/composer/dock";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
@@ -1020,6 +1023,23 @@ export function NewWorkspaceScreen({
     projects: projectIconTargets,
   });
   const draftKey = buildNewWorkspaceDraftKey(draftId);
+  const dictationHome = useMemo<DictationHome>(
+    () => ({
+      draftKey,
+      open: () =>
+        router.navigate(
+          buildNewWorkspaceRoute({
+            serverId,
+            sourceDirectory: sourceDirectoryProp,
+            projectId,
+            displayName: displayNameProp,
+            draftId,
+            noProject: routeNoProject,
+          }) as Href,
+        ),
+    }),
+    [displayNameProp, draftId, draftKey, projectId, routeNoProject, serverId, sourceDirectoryProp],
+  );
   const forkDraftSetup = usePendingWorkspaceDraftSetup(draftId);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
   const visibleDraftContextScopeKeys = useMemo(
@@ -1625,6 +1645,7 @@ export function NewWorkspaceScreen({
       submitLabel={terminalSubmitLabel}
       agentId={draftKey}
       serverId={selectedServerId}
+      dictationHome={dictationHome}
       isPaneFocused={isScreenFocused}
       onSubmitMessage={handleSubmitTerminalLaunch}
       allowEmptySubmit={true}
@@ -1652,6 +1673,7 @@ export function NewWorkspaceScreen({
       editingSession={composerEditing.chat}
       agentId={draftKey}
       serverId={selectedServerId}
+      dictationHome={dictationHome}
       isPaneFocused={isScreenFocused}
       onSubmitMessage={handleSubmitNewWorkspace}
       allowEmptySubmit={true}
