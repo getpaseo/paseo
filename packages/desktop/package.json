@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/desktop",
-  "version": "0.22.2",
+  "version": "0.22.4",
   "private": true,
   "description": "Paseo desktop app (Electron wrapper)",
   "homepage": "https://paseo.sh",
@@ -40,6 +40,7 @@
   },
   "devDependencies": {
     "@electron/asar": "3.4.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "24.6.0",
     "@types/ws": "8.18.1",
     "electron": "44.12.2",

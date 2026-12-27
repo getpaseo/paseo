@@ -649,20 +649,53 @@ describe("agent MCP end-to-end (offline)", () => {
 
       const updated = await client.callTool({
         name: "update_agent",
-        args: { agentId, settings: { modeId: "default" } },
+        args: {
+          agentId,
+          settings: {
+            modeId: "default",
+            model: "claude-sonnet-4-5",
+            thinkingOptionId: "high",
+            features: { alpha: true, beta: "keep" },
+          },
+        },
       });
       expect(updated.isError).not.toBe(true);
-      expect(daemon.daemon.agentManager.getAgent(agentId)?.currentModeId).toBe("default");
-
-      await client.callTool({ name: "kill_agent", args: { agentId } });
+      // Asleep edits must not wake the provider session.
       expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+      const afterUpdate = await daemon.daemon.agentStorage.get(agentId);
+      expect(afterUpdate?.lastModeId).toBe("default");
+      expect(afterUpdate?.config).toEqual({
+        modeId: "default",
+        model: "claude-sonnet-4-5",
+        thinkingOptionId: "high",
+        providerOptions: { alpha: true, beta: "keep" },
+      });
+
+      const cleared = await client.callTool({
+        name: "update_agent",
+        args: {
+          agentId,
+          settings: {
+            model: null,
+            thinkingOptionId: null,
+            features: { alpha: null },
+          },
+        },
+      });
+      expect(cleared.isError).not.toBe(true);
+      expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+      const afterClear = await daemon.daemon.agentStorage.get(agentId);
+      expect(afterClear?.config?.model).toBeUndefined();
+      expect(afterClear?.config?.thinkingOptionId).toBeUndefined();
+      expect(afterClear?.config?.providerOptions).toEqual({ beta: "keep" });
 
       const modeSet = await client.callTool({
         name: "set_agent_mode",
         args: { agentId, modeId: "bypassPermissions" },
       });
       expect(modeSet.isError).not.toBe(true);
-      expect(daemon.daemon.agentManager.getAgent(agentId)?.currentModeId).toBe("bypassPermissions");
+      expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+      expect((await daemon.daemon.agentStorage.get(agentId))?.lastModeId).toBe("bypassPermissions");
     } finally {
       await client.close();
       await daemon.close();

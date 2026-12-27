@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/app",
-  "version": "0.22.2",
+  "version": "0.22.4",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -42,7 +42,7 @@
     "dev:ios": "npm --prefix ../.. run build:client && cross-env APP_VARIANT=development expo run:ios",
     "build:apk": "npm --prefix ../.. run build:apk",
     "build:apk:arm64": "npm --prefix ../.. run build:apk:arm64",
-    "test:android": "expo prebuild --platform android --no-install && cd android && ./gradlew :paseo-compression:testReleaseUnitTest :paseo-native-trace:testReleaseUnitTest :paseo-hardware-keyboard:testReleaseUnitTest :paseo-window-layout:testReleaseUnitTest :expo-modules-core:testReleaseUnitTest --tests expo.modules.kotlin.activityresult.AppContextActivityResultRegistryRecreationTest :react-native-gesture-handler:testReleaseUnitTest --tests '*InterceptedTouchCancelTest' :react-native-enriched-markdown:testReleaseUnitTest --tests '*InlineCodeFormattingTest' --tests '*ListRenderingTest' --tests '*TaskListInteractionTest' --tests '*ListBlockquoteMeasurementTest' --tests '*BlockquoteCopyTest' --tests '*CodeBlockCopyButtonConstructionTest' --tests '*LongPressSelectionInterceptTest' --tests '*MathRenderingFallbackTest' --tests '*ImageSpanMeasureOnlyTest' --tests '*PreparedSegmentStoreTest' --tests '*EnrichedMarkdownPreparedRenderTest' --no-daemon --max-workers=2 -Dorg.gradle.parallel=false"
+    "test:android": "expo prebuild --platform android --no-install && cd android && ./gradlew --init-script ../native-tests/react-native-svg/tests.gradle :paseo-compression:testReleaseUnitTest :paseo-native-trace:testReleaseUnitTest :paseo-hardware-keyboard:testReleaseUnitTest :paseo-switch-cover:testReleaseUnitTest :paseo-window-layout:testReleaseUnitTest :expo-modules-core:testReleaseUnitTest --tests expo.modules.kotlin.activityresult.AppContextActivityResultRegistryRecreationTest :react-native-gesture-handler:testReleaseUnitTest --tests '*InterceptedTouchCancelTest' :react-native-svg:testReleaseUnitTest --tests '*SvgBitmapCacheTest' :react-native-enriched-markdown:testReleaseUnitTest --tests '*InlineCodeFormattingTest' --tests '*InlineBackgroundGeometryTest' --tests '*ListRenderingTest' --tests '*TaskListInteractionTest' --tests '*ListBlockquoteMeasurementTest' --tests '*BlockquoteCopyTest' --tests '*CodeBlockCopyButtonConstructionTest' --tests '*LongPressSelectionInterceptTest' --tests '*MathRenderingFallbackTest' --tests '*ImageSpanMeasureOnlyTest' --tests '*ImageSpanRedrawTest' --tests '*PreparedSegmentStoreTest' --tests '*EnrichedMarkdownPreparedRenderTest' --tests '*ViewportDrawClipperTest' --no-daemon --max-workers=2 -Dorg.gradle.parallel=false"
   },
   "dependencies": {
     "@codemirror/commands": "6.10.4",
@@ -51,9 +51,6 @@
     "@codemirror/search": "6.7.1",
     "@codemirror/state": "6.7.1",
     "@codemirror/view": "6.43.6",
-    "@dnd-kit/core": "6.3.1",
-    "@dnd-kit/sortable": "10.0.0",
-    "@dnd-kit/utilities": "3.2.2",
     "@floating-ui/react-native": "0.10.9",
     "@getpaseo/client": "*",
     "@getpaseo/expo-two-way-audio": "*",
@@ -116,6 +113,7 @@
     "expo-dev-client": "57.0.20",
     "expo-document-picker": "57.0.3",
     "expo-file-system": "57.0.7",
+    "expo-glass-effect": "57.0.5",
     "expo-haptics": "57.0.3",
     "expo-image": "57.0.5",
     "expo-image-manipulator": "57.0.21",
@@ -128,6 +126,7 @@
     "expo-sharing": "57.0.23",
     "expo-splash-screen": "57.0.10",
     "expo-sqlite": "57.0.4",
+    "expo-symbols": "57.0.3",
     "expo-system-ui": "57.0.4",
     "fast-deep-equal": "3.1.3",
     "htmlparser2": "12.0.0",
@@ -148,7 +147,6 @@
     "react-freeze": "1.0.4",
     "react-i18next": "17.0.8",
     "react-native": "0.86.3",
-    "react-native-draggable-flatlist": "4.0.3",
     "react-native-edge-to-edge": "1.8.1",
     "react-native-enriched-markdown": "*",
     "react-native-gesture-handler": "2.32.0",
@@ -162,6 +160,7 @@
     "react-native-web": "0.21.2",
     "react-native-webview": "13.16.1",
     "react-native-worklets": "0.10.4",
+    "scheduler": "0.27.0",
     "tiny-invariant": "1.3.3",
     "turndown": "7.2.4",
     "turndown-plugin-gfm": "1.0.2",
@@ -171,6 +170,7 @@
     "zustand": "5.0.11"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@playwright/test": "1.58.2",
     "@testing-library/dom": "10.4.1",
     "@testing-library/react": "16.3.2",

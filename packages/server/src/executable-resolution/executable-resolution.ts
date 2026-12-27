@@ -9,6 +9,7 @@ import {
   getCachedOrInFlightExecutable,
   invalidateExecutableCache,
   isExecutableLaunchFailure,
+  readEnvValue,
 } from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
 
@@ -54,7 +55,7 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
 }
 
 async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
-  const rawPath = env?.PATH !== undefined ? env.PATH : process.env.PATH;
+  const rawPath = readEnvValue(env, "PATH") ?? process.env.PATH;
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
   if (absolutePathDirs.length === 0) {
     return [];
@@ -62,6 +63,7 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
   const filteredEnv: ProcessEnvRecord = {
     ...(env ?? process.env),
     PATH: absolutePathDirs.join(delimiter),
+    PATHEXT: readEnvValue(env, "PATHEXT") ?? process.env.PATHEXT,
   };
   // On Windows, which prepends the process cwd even when it occurs later in PATH.
   // Group by the first PATH occurrence and keep PATHEXT order inside each directory.
@@ -115,29 +117,21 @@ export async function probeExecutable(
     });
     return true;
   } catch (error) {
-    return classifyProbeError(error);
+    const err = error as NodeJS.ErrnoException & { killed?: boolean };
+    if (err.killed || typeof err.code === "number") {
+      return true;
+    }
+    // Resource exhaustion can prevent spawning even an installed CLI.
+    switch (err.code) {
+      case "EMFILE":
+      case "ENFILE":
+      case "EAGAIN":
+      case "ENOMEM":
+        return isLocalExecutable(executablePath);
+      default:
+        return false;
+    }
   }
-}
-
-function classifyProbeError(error: unknown): boolean {
-  const err = error as NodeJS.ErrnoException & {
-    killed?: boolean;
-  };
-  if (err.killed) {
-    return true;
-  }
-  if (typeof err.code === "number") {
-    return true;
-  }
-  if (
-    err.code === "ENOENT" ||
-    err.code === "EACCES" ||
-    err.code === "ENOEXEC" ||
-    err.code === "UNKNOWN"
-  ) {
-    return false;
-  }
-  return false;
 }
 
 /**
@@ -231,7 +225,7 @@ async function findExecutableUncached(
       enumeratePathCandidates: (command) => enumerateCandidates(command, env),
       probeExecutable: checkCandidate,
       exists: pathExistsAsync,
-      localAppData: env?.LOCALAPPDATA,
+      localAppData: readEnvValue(env, "LOCALAPPDATA"),
       fallbackDirs,
       probeTimeoutMs,
     });

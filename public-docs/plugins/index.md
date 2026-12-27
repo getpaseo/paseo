@@ -14,6 +14,7 @@ A plugin is a TypeScript project installed into one Paseo daemon. It can add
 [file panels](/docs/reference/plugins#file-panels),
 [Command Center items](/docs/reference/plugins#command-center-items),
 [slash commands](/docs/reference/plugins#slash-commands),
+[Markdown matchers](/docs/reference/plugins#markdown-matchers),
 [composer items](/docs/reference/plugins#composer-items),
 [New workspace items](/docs/reference/plugins#new-workspace-items),
 [composer pills](/docs/reference/plugins#composer-pills),
@@ -103,6 +104,8 @@ export default function contribute(server: PluginServerContext) {
   return () => {};
 }
 ```
+
+> **Plugin RPCs and subscriptions are Owner-only by default.** Any `defineRpc` or `defineSubscription` that omits `permissions` requires `["daemon.manage"]`. Collaborators still see the plugin UI, then get denied on every call unless you declare a permission they hold (such as `permissions: ["workspace.read"]` or `["workspace.write"]`). Inside handlers, use `context.paseo` so Paseo enforces the caller's live permissions instead of the Owner-level `server.paseo` service account. See [daemon-side RPCs](/docs/reference/plugins#add-plugin-specific-backend-behavior).
 
 The directory is the boundary. Code under `client/` compiles only into the app bundle, code under
 `server/` only into the daemon bundle, and `shared/` into both. Importing across that line, adding

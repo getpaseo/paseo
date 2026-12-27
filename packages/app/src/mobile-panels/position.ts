@@ -57,13 +57,16 @@ export interface PanelPositionSurface {
 /**
  * Feeds positions to a surface in the order the UI thread issued them. A position can reach JS
  * twice (inline and queued) and a queued one can arrive after a newer inline one, so anything not
- * newer than the last applied is dropped.
+ * newer than the last applied is dropped. Redundant held `set` calls at the already-held position
+ * are skipped so viewport/dock updates do not flush no-op native writes.
  */
 export function createPanelPositionSink(
   surface: PanelPositionSurface,
   onArrive: (seq: number) => void,
+  initialPosition?: number,
 ): (position: PanelPosition) => void {
   let appliedSeq = 0;
+  let heldPosition: number | null = initialPosition ?? null;
   return (position) => {
     const { seq, to } = position;
     if (seq <= appliedSeq) {
@@ -71,9 +74,19 @@ export function createPanelPositionSink(
     }
     appliedSeq = seq;
     if (isPanelPositionHeld(position)) {
+      if (heldPosition === to) {
+        return;
+      }
+      heldPosition = to;
       surface.set(to);
       return;
     }
-    surface.slide(to, () => onArrive(seq));
+    heldPosition = null;
+    surface.slide(to, () => {
+      if (appliedSeq === seq) {
+        heldPosition = to;
+      }
+      onArrive(seq);
+    });
   };
 }

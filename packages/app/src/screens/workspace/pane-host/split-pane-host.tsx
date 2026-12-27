@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useClaimFocusProps } from "@/components/claim-focus";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { SplitDropZone } from "@/components/split-drop-zone";
 import { shouldFocusPaneFromEventTarget } from "@/components/split-layout-pane-focus";
 import { WorkspacePaneSurface } from "@/components/workspace-pane-surface";
-import { useWorkspaceTabDrag } from "@/components/workspace-tab-drag-context";
-import { isNative } from "@/constants/platform";
-import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   AdaptiveWorkspaceChrome,
   type WorkspaceCompactHeaderTabs,
@@ -85,46 +84,12 @@ export function SplitPaneHost({
   const isFocused = useWorkspaceLayoutStore(
     (state) => state.layoutByWorkspace[workspace.key]?.focusedPaneId === paneId,
   );
-  const { activeDragTabId, dropPreview, tabDropPreview } = useWorkspaceTabDrag();
-  const paneRef = useRef<View | null>(null);
   const stableOnFocusPane = useStableEvent(commands.panes.focus);
+  const focusPane = useCallback(() => stableOnFocusPane(paneId), [stableOnFocusPane, paneId]);
+  const focusProps = useClaimFocusProps(focusPane, shouldFocusPaneFromEventTarget);
   const paneState = useSplitPaneState(paneId);
   const paneTabs = useMemo(() => paneState.tabs.map((tab) => tab.descriptor), [paneState.tabs]);
   const activeTabDescriptor = paneState.activeTab?.descriptor ?? null;
-  useEffect(() => {
-    if (isNative) {
-      return () => {};
-    }
-
-    const rawRef: unknown = paneRef.current;
-    if (!(rawRef instanceof HTMLElement)) {
-      return () => {};
-    }
-    const paneElement = rawRef;
-
-    const handlePanePointerDown = (event: PointerEvent) => {
-      if (!shouldFocusPaneFromEventTarget(event.target)) {
-        return;
-      }
-      stableOnFocusPane(paneId);
-    };
-
-    const handlePaneFocusIn = (event: FocusEvent) => {
-      if (!shouldFocusPaneFromEventTarget(event.target)) {
-        return;
-      }
-      stableOnFocusPane(paneId);
-    };
-
-    paneElement.addEventListener("pointerdown", handlePanePointerDown, true);
-    paneElement.addEventListener("focusin", handlePaneFocusIn, true);
-
-    return () => {
-      paneElement.removeEventListener("pointerdown", handlePanePointerDown, true);
-      paneElement.removeEventListener("focusin", handlePaneFocusIn, true);
-    };
-  }, [stableOnFocusPane, paneId]);
-
   const handleCloseTabsToLeft = useCallback(
     (tabId: string) => commands.tabs.closeToLeft(tabId, paneId),
     [commands, paneId],
@@ -158,7 +123,7 @@ export function SplitPaneHost({
               id: paneId,
               splitRight: focusModeEnabled ? undefined : handleSplitRight,
               splitDown: focusModeEnabled ? undefined : handleSplitDown,
-              toggleMaximized: canMaximize && !focusModeEnabled ? handleToggleMaximized : undefined,
+              toggleMaximized: canMaximize ? handleToggleMaximized : undefined,
               maximized,
             },
           }),
@@ -203,7 +168,7 @@ export function SplitPaneHost({
   );
   return (
     <RenderProfile id={`SplitPaneView:${paneId}`}>
-      <WorkspacePaneSurface ref={paneRef} collapsable={false} testID={`workspace-pane-${paneId}`}>
+      <WorkspacePaneSurface {...focusProps} collapsable={false} testID={`workspace-pane-${paneId}`}>
         {compact && hideCompactHeader ? null : (
           <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
             {ownsWorkspaceHeader ? renderMainHeader() : null}
@@ -215,13 +180,8 @@ export function SplitPaneHost({
                     isFocused={isFocused && isWorkspaceFocused}
                     tabs={paneTabs}
                     activeTabId={activeTabDescriptor?.tabId ?? null}
-                    externalDndContext
-                    activeDragTabId={activeDragTabId}
-                    tabDropPreviewIndex={
-                      tabDropPreview?.paneId === paneId ? tabDropPreview.indicatorIndex : null
-                    }
                     showPaneSplitActions={!focusModeEnabled}
-                    showPaneMaximizeAction={canMaximize && !focusModeEnabled}
+                    showPaneMaximizeAction={canMaximize}
                     paneMaximized={maximized}
                     onTogglePaneMaximized={handleToggleMaximized}
                     onSplitRight={handleSplitRight}
@@ -246,7 +206,7 @@ export function SplitPaneHost({
             onFocusPane={stableOnFocusPane}
             host="main"
           />
-          <SplitDropZone paneId={paneId} active={activeDragTabId !== null} preview={dropPreview} />
+          <SplitDropZone paneId={paneId} />
         </View>
       </WorkspacePaneSurface>
     </RenderProfile>

@@ -10,6 +10,7 @@ import React, {
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import { I18nextProvider } from "react-i18next";
 import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -37,9 +38,10 @@ import {
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
-  type SwitchPresentation,
   type WorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
 import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider } from "@/panels/pane-context";
@@ -53,7 +55,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
-import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
+import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { workspaceRef } from "@/workspace/ref";
@@ -302,9 +304,11 @@ function SidebarTestRootProviders({
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <ToastProvider>
-              <SidebarChromeTestProviders compact={compact} command={command}>
-                {children}
-              </SidebarChromeTestProviders>
+              <DragProvider>
+                <SidebarChromeTestProviders compact={compact} command={command}>
+                  {children}
+                </SidebarChromeTestProviders>
+              </DragProvider>
             </ToastProvider>
           </CoreActionsProvider>
         </I18nextProvider>
@@ -473,17 +477,13 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
       const fixture: SwitchCellFixture = SIX_CELL_FIXTURES[groupMode][placement];
       it(`orders ack -> cover -> close -> prepare -> open -> usable identically in ${fixture.label}`, async () => {
         const events: string[] = [];
-        const presentations: SwitchPresentation[] = [];
         const focused = { serverId: SERVER_A, workspaceId: "ws-1" };
         const settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
         let revision = 1;
         const opened: Array<{ serverId: string; workspaceId: string }> = [];
 
         const controller = createWorkspaceSwitch({
-          present: (state) => {
-            presentations.push({ ...state });
-            events.push(`present:${state.covering}`);
-          },
+          cover: createRecordingSwitchCover(events),
           prepare: (dest) => {
             events.push(`prepare:${dest.serverId}:${dest.workspaceId}`);
             return () => events.push(`release:${dest.serverId}:${dest.workspaceId}`);
@@ -492,6 +492,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
             opened.push(dest);
             events.push(`open:${dest.serverId}:${dest.workspaceId}`);
           },
+          afterPaint: createManualAfterPaintScheduler(),
         });
 
         const baseCommand = createWorkspaceSwitchCommand({
@@ -547,7 +548,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(events).toEqual([
           "ack",
           "dismiss-kb",
-          "present:true",
+          "show:1",
           "close:r2",
           `prepare:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
           `open:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
@@ -555,7 +556,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(opened).toEqual([
           { serverId: fixture.targetServerId, workspaceId: fixture.targetWorkspaceId },
         ]);
-        expect(controller.getPresentation()).toEqual({ covering: true });
 
         // 2. Layout releases the lease once; local placement keeps the whole screen covered.
         const dest = controller.getOpeningDestination(
@@ -565,7 +565,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(dest).not.toBeNull();
         dest.present({ kind: "waiting", reason: "local" });
         dest.laidOut();
-        expect(controller.getPresentation()).toEqual({ covering: true });
+        expect(events).not.toContain("lift:1");
         expect(
           events.filter(
             (e) => e === `release:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
@@ -574,9 +574,8 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
 
         // 3. A drawable chat lifts the cover in one step.
         dest.present({ kind: "fallthrough", view: "chat" });
-        expect(controller.getPresentation()).toEqual({ covering: false });
-        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
         expect(controller.getSnapshot()).toBeNull();
+        expect(events.at(-1)).toBe("lift:1");
       });
     }
   }
@@ -729,23 +728,6 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
   };
 }
 
-/** A timeline owner whose host has not caught the opened chat up yet. */
-const UNCAUGHT_UP_TIMELINE: ViewedTimelineOwner = {
-  getAgentTimelineStatus: () => "pending",
-  getAgentTimelineError: () => null,
-  subscribe: () => () => {},
-  replaceVisibleAgentIds: () => {},
-  replaceOpenTabAgentIds: () => {},
-  retryVisibleAgentTimeline: () => {},
-  setActive: () => {},
-  setConnected: () => {},
-  recoverGap: () => {},
-  dispose: () => {},
-  applyTimelineResponse: () => "discarded",
-  applyStreamEvent: () => {},
-  flushStreamAgent: () => {},
-};
-
 function withCachedDirectoryUnread(state: ReturnType<typeof useSessionStore.getState>) {
   const session = { ...state.sessions[SERVER_A]!, hasRestoredCachedDirectory: false };
   return { sessions: { ...state.sessions, [SERVER_A]: session } };
@@ -806,7 +788,7 @@ describe("switch cover over a real agent panel", () => {
           ],
         ]),
       );
-      store.setViewedTimelineSync(SERVER_A, UNCAUGHT_UP_TIMELINE);
+      store.setViewedTimelineSync(SERVER_A, PENDING_VIEWED_TIMELINE);
     });
     const panel = mountAgentPanelSwitch({ kind: "agent", agentId: agent.id });
     // Toasts render in the overlay root, outside the panel's container.
@@ -867,7 +849,9 @@ function CompactSidebarViewport({ children }: PropsWithChildren) {
       <ViewportProvider>
         <CompactViewportContext.Provider value>
           <WindowChromeProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </WindowChromeProvider>
         </CompactViewportContext.Provider>
       </ViewportProvider>

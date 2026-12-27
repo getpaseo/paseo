@@ -44,7 +44,7 @@ const OPEN_CHIP_STYLES: Record<OpenChipVariant, string> = {
   brand: "bg-[#20744A] text-white",
   slack: "bg-[#007A5A] text-white",
   discord: "bg-[#248046] text-white",
-  subtle: "border border-brand-green/50 bg-brand-green/20 text-[#9FE0B0]",
+  subtle: "border border-emphasis/50 bg-emphasis/20 text-[#9FE0B0]",
 };
 
 export function MockupStep({
@@ -133,7 +133,7 @@ export function PaseoBotAvatar({
   return (
     <span
       aria-hidden="true"
-      className={`inline-flex shrink-0 items-center justify-center border border-white/14 bg-[#101615] ${AVATAR_DIM[size]} ${rounded} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center border border-white/14 bg-black ${AVATAR_DIM[size]} ${rounded} ${className}`}
     >
       <PaseoMark className={`${BOT_ICON_DIM[size]} text-white`} />
     </span>

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/protocol",
-  "version": "0.22.2",
+  "version": "0.22.4",
   "description": "Paseo shared protocol schemas and wire types",
   "license": "Apache-2.0",
   "repository": {

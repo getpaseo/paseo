@@ -1,5 +1,5 @@
 import { Buffer } from "buffer";
-import { readDesktopFileBytes } from "@/attachments/selected-file";
+import { readDesktopFileBytes } from "@/attachments/read-desktop-file-bytes";
 import { parseDataUrl } from "@/attachments/utils";
 import type { PickedImageSource } from "@/hooks/image-attachment-picker";
 
@@ -9,5 +9,5 @@ export async function readPickedImageBase64(source: PickedImageSource): Promise<
   if (source.kind === "blob") {
     return Buffer.from(await source.blob.arrayBuffer()).toString("base64");
   }
-  return Buffer.from(await readDesktopFileBytes(source.uri)).toString("base64");
+  return Buffer.from(await readDesktopFileBytes(source.uri, null)).toString("base64");
 }

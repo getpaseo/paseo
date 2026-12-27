@@ -21,7 +21,7 @@ describe("readDesktopFileBytes", () => {
       delete_attachment_file: () => true,
     });
 
-    await expect(readDesktopFileBytes("/home/user/picked.png")).resolves.toEqual(
+    await expect(readDesktopFileBytes("/home/user/picked.png", null)).resolves.toEqual(
       new Uint8Array([104, 105]),
     );
     expect(invoke).toHaveBeenCalledWith("delete_attachment_file", { path: "/managed/copy.png" });
@@ -36,7 +36,9 @@ describe("readDesktopFileBytes", () => {
       delete_attachment_file: () => true,
     });
 
-    await expect(readDesktopFileBytes("/home/user/picked.png")).rejects.toThrow("read failed");
+    await expect(readDesktopFileBytes("/home/user/picked.png", null)).rejects.toThrow(
+      "read failed",
+    );
     expect(invoke).toHaveBeenCalledWith("delete_attachment_file", { path: "/managed/copy.png" });
   });
 
@@ -49,7 +51,7 @@ describe("readDesktopFileBytes", () => {
       },
     });
 
-    await expect(readDesktopFileBytes("/home/user/picked.png")).resolves.toEqual(
+    await expect(readDesktopFileBytes("/home/user/picked.png", null)).resolves.toEqual(
       new Uint8Array([104, 105]),
     );
   });
