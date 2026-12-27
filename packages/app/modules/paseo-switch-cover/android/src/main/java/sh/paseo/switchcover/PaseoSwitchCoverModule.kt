@@ -25,6 +25,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.types.ColorCompat
 import expo.modules.kotlin.views.ExpoView
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Mount-synchronized native workspace switch cover for Android Fabric.
@@ -52,11 +53,13 @@ class PaseoSwitchCoverModule : Module() {
 
     Function("cover") { switchId: Int ->
       val coordinator = SwitchCoverCoordinator.forAppContext(appContext)
+      coordinator.noteCoverDispatched(switchId)
       runOnMainFifo { coordinator.cover(switchId) }
     }
 
     Function("requestUncover") { switchId: Int, force: Boolean ->
       val coordinator = SwitchCoverCoordinator.forAppContext(appContext)
+      coordinator.noteUncoverDispatched(switchId, force)
       runOnMainFifo { coordinator.requestUncover(switchId, force) }
     }
 
@@ -117,6 +120,10 @@ class PaseoSwitchCoverModule : Module() {
 
 internal class SwitchCoverCoordinator {
   private var host: SwitchCoverHostView? = null
+  // Cross-thread slot written synchronously on the JS thread before posting to mainHandler so an
+  // already-running CF doFrame() can observe requestUncover(switchId, false) inside didMountItems()
+  // instead of waiting for the queued runnable after draw (CF + 1).
+  private val pendingUncoverSwitchId = AtomicInteger(0)
 
   fun attachHost(view: SwitchCoverHostView) {
     host = view
@@ -127,6 +134,21 @@ internal class SwitchCoverCoordinator {
       host = null
     }
   }
+
+  fun noteCoverDispatched(switchId: Int) {
+    if (switchId > 0) {
+      pendingUncoverSwitchId.set(0)
+    }
+  }
+
+  fun noteUncoverDispatched(switchId: Int, force: Boolean) {
+    if (!force && switchId > 0) {
+      pendingUncoverSwitchId.set(switchId)
+    }
+  }
+
+  fun consumePendingUncover(switchId: Int): Int =
+    if (switchId > 0 && pendingUncoverSwitchId.compareAndSet(switchId, 0)) switchId else 0
 
   fun cover(switchId: Int) {
     host?.cover(switchId)
@@ -141,6 +163,7 @@ internal class SwitchCoverCoordinator {
   }
 
   fun destroy() {
+    pendingUncoverSwitchId.set(0)
     host?.destroyCoverState()
     host = null
   }
@@ -425,7 +448,9 @@ class SwitchCoverHostView(
   override fun willMountItems(uiManager: UIManager) = Unit
 
   override fun didMountItems(uiManager: UIManager) {
-    stateMachine.onDidMountItems()
+    val pendingUncover =
+      if (stateMachine.isCovering) coordinator.consumePendingUncover(stateMachine.activeSwitchId) else 0
+    stateMachine.onDidMountItems(pendingUncover)
   }
 
   override fun didDispatchMountItems(uiManager: UIManager) = Unit

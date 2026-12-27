@@ -1,5 +1,7 @@
 package sh.paseo.switchcover
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -206,5 +208,148 @@ class SwitchCoverStateMachineTest {
     effects.deckHasNonZeroBounds = true
     sm.onPreDrawOrLayout()
     assertTrue("Switch 45 has not mounted yet", effects.coverVisible)
+  }
+
+  @Test
+  fun midFramePendingUncoverLiftsInsideCfBeforeDrawWithoutWaitingForMainLooper() {
+    val effects = RecordingEffects()
+    val sm = SwitchCoverStateMachine(effects)
+    val coordinator = SwitchCoverCoordinator()
+
+    // 1. JS starts switch 42 and UI thread covers the deck.
+    coordinator.noteCoverDispatched(42)
+    sm.cover(42)
+    assertTrue(effects.coverVisible)
+
+    // 2. UI thread enters CF doFrame() (early pre-alloc) while JS finishes list_ready -> cover_off
+    //    on the JS thread and posts requestUncover(42, false) behind the running doFrame().
+    val enteredDoFrame = CountDownLatch(1)
+    val jsDispatchedUncover = CountDownLatch(1)
+    val jsThread = Thread {
+      assertTrue(enteredDoFrame.await(2, TimeUnit.SECONDS))
+      coordinator.noteUncoverDispatched(42, force = false)
+      jsDispatchedUncover.countDown()
+    }
+    jsThread.start()
+    enteredDoFrame.countDown()
+    assertTrue(jsDispatchedUncover.await(2, TimeUnit.SECONDS))
+    jsThread.join(2000)
+
+    // 3. Inside CF DISPATCH_UI: SwitchMountMarker(42, liftOnMount=false) mounts, then didMountItems
+    //    consumes the synchronous pending uncover and lifts inside CF before draw.
+    sm.noteMounted(42, liftOnMount = false)
+    assertTrue("Must not lift before didMountItems", effects.coverVisible)
+
+    val pendingUncover = coordinator.consumePendingUncover(sm.activeSwitchId)
+    assertEquals(42, pendingUncover)
+    sm.onDidMountItems(pendingUncover)
+
+    assertFalse("Mid-frame uncover must lift atomically inside CF", effects.coverVisible)
+    assertEquals(1, effects.spinnerCancelledCount)
+
+    // 4. Consuming again returns 0, and the trailing main-Looper runnable is a safe no-op.
+    assertEquals(0, coordinator.consumePendingUncover(42))
+    sm.requestUncover(42, force = false)
+    assertFalse(effects.coverVisible)
+  }
+
+  @Test
+  fun midFramePendingUncoverNeverLiftsBeforeDestinationMountsOrWhenListReadyIsDeferred() {
+    val effects = RecordingEffects()
+    val sm = SwitchCoverStateMachine(effects)
+    val coordinator = SwitchCoverCoordinator()
+
+    // Case A: requestUncover arrives mid-doFrame of an unrelated frame BEFORE T_dest mounts.
+    coordinator.noteCoverDispatched(42)
+    sm.cover(42)
+    coordinator.noteUncoverDispatched(42, force = false)
+
+    val pendingBeforeMount = coordinator.consumePendingUncover(sm.activeSwitchId)
+    assertEquals(42, pendingBeforeMount)
+    sm.onDidMountItems(pendingBeforeMount)
+    assertTrue("Must never lift early before SwitchMountMarker(42) mounts", effects.coverVisible)
+    assertEquals(42, sm.liftRequestedSwitchId)
+
+    // Next frame mounts T_dest -> lifts inside CF even though pending was already consumed.
+    sm.noteMounted(42, liftOnMount = false)
+    sm.onDidMountItems(coordinator.consumePendingUncover(sm.activeSwitchId))
+    assertFalse(effects.coverVisible)
+
+    // Case B: T11 deferred list_ready — Commit 1 mounts with liftOnMount=false and NO uncover yet.
+    coordinator.noteCoverDispatched(43)
+    sm.cover(43)
+    sm.noteMounted(43, liftOnMount = false)
+    sm.onDidMountItems(coordinator.consumePendingUncover(sm.activeSwitchId))
+    assertTrue("Deferred list_ready must keep cover opaque on Commit 1", effects.coverVisible)
+
+    // Later Commit 2 triggers requestUncover mid-frame -> lifts inside Commit 2's CF.
+    coordinator.noteUncoverDispatched(43, force = false)
+    sm.onDidMountItems(coordinator.consumePendingUncover(sm.activeSwitchId))
+    assertFalse(effects.coverVisible)
+  }
+
+  @Test
+  fun pendingUncoverIsClearedOnNewCoverHandlesIdResetAndPreservesNewerSwitchOnMismatch() {
+    val effects = RecordingEffects()
+    val sm = SwitchCoverStateMachine(effects)
+    val coordinator = SwitchCoverCoordinator()
+
+    // Rapid replacement 42 -> 43 clears 42's pending uncover and ignores stale 42.
+    coordinator.noteCoverDispatched(42)
+    sm.cover(42)
+    coordinator.noteUncoverDispatched(42, force = false)
+    coordinator.noteCoverDispatched(43)
+    assertEquals(0, coordinator.consumePendingUncover(42))
+
+    // JS advances to 43 and already dispatches uncover(43) before UI finishes 42's doFrame.
+    // Checking consumePendingUncover(42) must NOT clear 43's pending uncover.
+    coordinator.noteUncoverDispatched(43, force = false)
+    assertEquals(0, coordinator.consumePendingUncover(42))
+    sm.noteMounted(42, liftOnMount = false)
+    sm.onDidMountItems(0)
+    assertTrue("Switch 42 must not lift after 43 replaced it", effects.coverVisible)
+
+    // Switch 43 covers, mounts, and consumes its preserved pending uncover 43.
+    sm.cover(43)
+    sm.noteMounted(43, liftOnMount = false)
+    val pending43 = coordinator.consumePendingUncover(sm.activeSwitchId)
+    assertEquals(43, pending43)
+    sm.onDidMountItems(pending43)
+    assertFalse(effects.coverVisible)
+
+    // Force uncover does not populate pending non-force uncover, and ID reset (43 -> 1) works.
+    coordinator.noteCoverDispatched(44)
+    coordinator.noteUncoverDispatched(44, force = true)
+    assertEquals(0, coordinator.consumePendingUncover(44))
+
+    coordinator.noteCoverDispatched(1)
+    sm.cover(1)
+    coordinator.noteUncoverDispatched(1, force = false)
+    sm.noteMounted(1, liftOnMount = false)
+    sm.onDidMountItems(coordinator.consumePendingUncover(sm.activeSwitchId))
+    assertFalse("Remounted provider starting at switchId=1 must lift cleanly", effects.coverVisible)
+  }
+
+  @Test
+  fun midFramePendingUncoverWithZeroSizeDeckPreservesLiftRequestUntilPreDraw() {
+    val effects = RecordingEffects()
+    effects.deckHasNonZeroBounds = false
+    val sm = SwitchCoverStateMachine(effects)
+    val coordinator = SwitchCoverCoordinator()
+
+    coordinator.noteCoverDispatched(42)
+    sm.cover(42)
+    coordinator.noteUncoverDispatched(42, force = false)
+    sm.noteMounted(42, liftOnMount = false)
+    sm.onDidMountItems(coordinator.consumePendingUncover(sm.activeSwitchId))
+
+    assertTrue(effects.coverVisible)
+    assertTrue(effects.preDrawRegistered)
+    assertEquals(42, sm.liftRequestedSwitchId)
+
+    effects.deckHasNonZeroBounds = true
+    sm.onPreDrawOrLayout()
+    assertFalse(effects.coverVisible)
+    assertFalse(effects.preDrawRegistered)
   }
 }

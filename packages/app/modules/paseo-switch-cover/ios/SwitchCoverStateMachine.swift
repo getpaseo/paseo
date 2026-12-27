@@ -79,8 +79,12 @@ final class SwitchCoverStateMachine {
     }
   }
 
-  func onDidMountItems() {
-    guard isCovering, canLiftActiveSwitch() else { return }
+  func onDidMountItems(pendingUncoverSwitchId: Int = 0) {
+    guard isCovering else { return }
+    if pendingUncoverSwitchId > 0, pendingUncoverSwitchId == activeSwitchId {
+      liftRequestedSwitchId = activeSwitchId
+    }
+    guard canLiftActiveSwitch() else { return }
     tryLiftOrDeferToLayout()
   }
 
