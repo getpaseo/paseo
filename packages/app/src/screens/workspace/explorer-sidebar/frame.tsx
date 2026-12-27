@@ -51,8 +51,9 @@ function ExplorerFrameBase({
   const contentNeeded = overlay
     ? shouldMountExplorerContent({
         defer: isNative,
-        requested: isWorkspaceActive && requested,
-        opening: isWorkspaceActive && opening,
+        isWorkspaceActive,
+        requested,
+        opening,
       })
     : active;
   const resizeEnabled = isWorkspaceActive && dockOpen;

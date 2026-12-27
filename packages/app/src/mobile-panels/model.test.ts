@@ -42,7 +42,7 @@ class MobilePanelsScenario {
     return this;
   }
 
-  beginGesture(origin: MobilePanelView, destination: MobilePanelView = "agent-list") {
+  beginGesture(origin: MobilePanelView, destination: MobilePanelView) {
     this.dispatch({ type: "gesture.begin", origin, destination });
     this.startedRevision = this.state.gesture?.startedRevision ?? -1;
     return this;
@@ -218,7 +218,7 @@ describe("mobile panel ownership", () => {
   it("turns a completed drag into one semantic commit", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").finishGesture("agent-list");
 
     expect(panels.snapshot()).toEqual({
       target: "agent",
@@ -232,7 +232,7 @@ describe("mobile panel ownership", () => {
   it("returns a canceled drag to the latest canonical target", () => {
     const panels = new MobilePanelsScenario("agent-list");
 
-    panels.beginGesture("agent-list").cancelGesture();
+    panels.beginGesture("agent-list", "agent").cancelGesture();
 
     expect(panels.snapshot()).toEqual({
       target: "agent-list",
@@ -246,7 +246,7 @@ describe("mobile panel ownership", () => {
   it("makes a command during a drag invalidate the stale gesture finish", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").command("file-explorer").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").command("file-explorer").finishGesture("agent-list");
 
     expect(panels.snapshot()).toEqual({
       target: "file-explorer",
@@ -260,7 +260,7 @@ describe("mobile panel ownership", () => {
   it("returns an interrupted drag to the anchor when the command keeps its target", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").command("agent").finishGesture("agent-list");
+    panels.beginGesture("agent", "agent-list").command("agent").finishGesture("agent-list");
 
     expect(panels.animations).toEqual(["agent"]);
     expect(panels.snapshot()).toEqual({
@@ -275,7 +275,7 @@ describe("mobile panel ownership", () => {
   it("lets the command for a completed drag adopt the drag's finishing motion", () => {
     const panels = new MobilePanelsScenario();
 
-    panels.beginGesture("agent").finishGesture("agent-list").command("agent-list");
+    panels.beginGesture("agent", "agent-list").finishGesture("agent-list").command("agent-list");
 
     expect(panels.animations).toEqual(["agent-list"]);
   });
@@ -1255,11 +1255,20 @@ describe("mobile workspace switch", () => {
 });
 
 it("mounts compact explorer on demand via request or open swipe without idle pre-mount", () => {
-  const overlay = { defer: true, requested: false, opening: false };
+  const overlay = { defer: true, isWorkspaceActive: true, requested: false, opening: false };
   expect(shouldMountExplorerContent(overlay)).toBe(false);
   expect(shouldMountExplorerContent({ ...overlay, opening: true })).toBe(true);
   expect(shouldMountExplorerContent({ ...overlay, requested: true })).toBe(true);
+  expect(
+    shouldMountExplorerContent({ ...overlay, isWorkspaceActive: false, requested: true }),
+  ).toBe(false);
+  expect(shouldMountExplorerContent({ ...overlay, isWorkspaceActive: false, opening: true })).toBe(
+    false,
+  );
   expect(shouldMountExplorerContent({ ...overlay, defer: false })).toBe(true);
+  expect(shouldMountExplorerContent({ ...overlay, defer: false, isWorkspaceActive: false })).toBe(
+    true,
+  );
 });
 
 it("tracks the opening overlay panel across gestures, commands, cancellations, and snaps", () => {

@@ -441,8 +441,9 @@ export function getMobilePanelFrame(position: number, width: number) {
 
 export function shouldMountExplorerContent(input: {
   defer: boolean;
+  isWorkspaceActive: boolean;
   requested: boolean;
   opening: boolean;
 }): boolean {
-  return !input.defer || input.requested || input.opening;
+  return !input.defer || (input.isWorkspaceActive && (input.requested || input.opening));
 }
