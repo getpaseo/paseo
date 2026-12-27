@@ -2335,8 +2335,6 @@ client.addWorkspaceRowBadgeItem({
 
 `onSelect` 返回的 promise 完成时，该组件已经卸载，所以不要在那里设置它的状态。请读取已经加载的状态，例如 `useWorkspace`、`useAgents` 或已缓存的查询：需要等待数据的项会在菜单打开之后才出现。
 
-要在你自己的 UI 中继续操作，请在 `onSelect` 中调用 `client.openScreen({ screenId, params: { workspaceId } })`。
-
 ```tsx
 import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";
 import { usePaseo, useWorkspace } from "@getpaseo/plugin/client";

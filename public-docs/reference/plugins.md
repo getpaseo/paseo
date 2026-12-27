@@ -2842,8 +2842,6 @@ The component has unmounted by the time a promise from `onSelect` settles, so do
 there. Read state that is already loaded, such as `useWorkspace`, `useAgents`, or a cached query: an item
 that waits for data appears in the menu after it opens.
 
-To continue in your own UI, call `client.openScreen({ screenId, params: { workspaceId } })` from `onSelect`.
-
 ```tsx
 import type { PluginWorkspaceRowMenuItemProps } from "@getpaseo/plugin/client";
 import { usePaseo, useWorkspace } from "@getpaseo/plugin/client";
