@@ -4,7 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { formatSessionTitle, formatTransportLabel } from "./device-display";
-import { StatusDot } from "./status-dot";
+import { StatusDot } from "@/components/ui/status-dot";
 
 const ONLINE_DOT = <StatusDot tone="online" />;
 const OFFLINE_DOT = <StatusDot tone="offline" />;

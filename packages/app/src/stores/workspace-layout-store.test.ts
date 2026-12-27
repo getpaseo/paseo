@@ -190,6 +190,7 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
     reportError: () => undefined,
     onCatchUpOwed: () => undefined,
     onCatchUpSettled: () => undefined,
+    flushStreamAgent: () => false,
   });
   // The edge session-context.tsx owns. Pointing it at subscription instead would resume every
   // agent behind a restored tab on the daemon.
@@ -1943,6 +1944,37 @@ describe("workspace-layout-store actions", () => {
 
     layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
     expect(findPaneContainingTab(layout.root, "terminal_terminal-1")?.id).toBe("main");
+  });
+
+  it("neither closes nor adds the tab of a pending terminal, and reconciles the others", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    store.openTab({
+      workspaceKey,
+      target: { kind: "terminal", terminalId: "pending-open" },
+      intent: "reveal",
+    });
+    store.openTab({
+      workspaceKey,
+      target: { kind: "terminal", terminalId: "gone" },
+      intent: "reveal",
+    });
+
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: [],
+      autoOpenAgentIds: [],
+      knownTerminalIds: ["pending-unopened", "other"],
+      standaloneTerminalIds: ["pending-unopened", "other"],
+      pendingTerminalIds: ["pending-open", "pending-unopened"],
+    });
+
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const terminalIds = collectAllTabs(layout.root).flatMap((tab) =>
+      tab.target.kind === "terminal" ? [tab.target.terminalId] : [],
+    );
+    expect(terminalIds).toEqual(["pending-open", "other"]);
   });
 
   it("keeps non-entity tabs in the focused explorer pane", () => {

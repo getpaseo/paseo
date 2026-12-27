@@ -1,31 +1,24 @@
 import { APP_SETTINGS_QUERY_KEY, DEFAULT_APP_SETTINGS } from "@/hooks/use-settings/storage";
 import { pluginScreensHostKey, rememberPluginContributionHost } from "@/plugins/contribution-host";
-import { PluginNavigateProvider } from "@/plugins/navigation";
+import { PluginNavigateProvider, type PluginNavigationRoute } from "@/plugins/navigation";
 import { installTestPlugins } from "@/plugins/testing";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { PortalProvider } from "@gorhom/portal";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, Profiler, useCallback, useMemo, type ReactNode } from "react";
+import { QueryClient } from "@tanstack/react-query";
+import React, { act, Profiler, useCallback, useMemo } from "react";
 import { createRoot } from "react-dom/client";
-import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
-import { LeftSidebar, SidebarFooter } from "@/components/left-sidebar";
+import { SidebarFooter } from "@/components/left-sidebar";
 import { EditingTextInput } from "@/components/ui/text-input";
-import { SidebarModelProvider } from "@/components/sidebar/workspaces";
-import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { ToastProvider } from "@/contexts/toast-context";
-import { CoreActionsProvider } from "@/core-actions";
-import { AddHostProvider } from "@/hosts/add-host";
 import {
   filePanelChoiceListenerCount,
   registerMarkdownTabWithTwoChoices,
 } from "@/file-panels/testing";
-import { i18n } from "@/i18n/i18next";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { renderThemedStackScreenLayout } from "@/navigation/themed-stack";
@@ -51,7 +44,8 @@ import {
 } from "./provider";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import { CenterSlot, RegionSlot } from "./region-slot";
-import type { ShellIntent } from "./types";
+import { LeadingShellFixture, ShellBaseProviders } from "./testing";
+import type { ShellIntent, ShellStructuralLayout } from "./types";
 import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
 import { ViewportProvider } from "./viewport-provider";
 
@@ -59,8 +53,8 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const NOOP = () => {};
-const recordedPluginRoutes: string[] = [];
-const RECORD_PLUGIN_ROUTE = (route: string) => {
+const recordedPluginRoutes: PluginNavigationRoute[] = [];
+const RECORD_PLUGIN_ROUTE = (route: PluginNavigationRoute) => {
   recordedPluginRoutes.push(route);
 };
 const FLOATING_SAFE_AREA = { top: 44, right: 0, bottom: 34, left: 0 };
@@ -70,7 +64,6 @@ const TEST_LAUNCHER: NewTabLauncher = {
   showChanges: false,
   showPullRequest: false,
   showBrowser: false,
-  terminalDisabled: true,
   launch: NOOP,
 };
 const TEST_TABS: WorkspaceTabsProps["tabs"] = [
@@ -128,7 +121,7 @@ function SidebarFooterHarness({
 }: {
   queryClient: QueryClient;
   intent?: ShellIntent;
-  onNavigate?: (route: string) => void;
+  onNavigate?: (route: PluginNavigationRoute) => void;
 }) {
   const harnessStyle = useMemo(
     () => ({
@@ -140,7 +133,7 @@ function SidebarFooterHarness({
     [intent.leadingPreferredWidth],
   );
   return (
-    <TabRailProviders queryClient={queryClient}>
+    <ShellBaseProviders queryClient={queryClient}>
       <PluginNavigateProvider navigate={onNavigate}>
         <ViewportProvider>
           <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
@@ -160,7 +153,7 @@ function SidebarFooterHarness({
           </ShellLayoutProvider>
         </ViewportProvider>
       </PluginNavigateProvider>
-    </TabRailProviders>
+    </ShellBaseProviders>
   );
 }
 
@@ -170,7 +163,7 @@ const FULL_HEADER_LABEL = <Text testID="sync-header-full">full</Text>;
 function SyncShellHarness({ queryClient }: { queryClient: QueryClient }) {
   const intent = React.useMemo(() => makeIntent({ trailingWantedOpen: true }), []);
   return (
-    <TabRailProviders queryClient={queryClient}>
+    <ShellBaseProviders queryClient={queryClient}>
       <ViewportProvider>
         <ShellLayoutProvider intent={intent}>
           <SidebarFooter
@@ -189,31 +182,11 @@ function SyncShellHarness({ queryClient }: { queryClient: QueryClient }) {
           </AdaptiveWorkspaceChrome>
         </ShellLayoutProvider>
       </ViewportProvider>
-    </TabRailProviders>
+    </ShellBaseProviders>
   );
 }
 
 const TAB_RAIL_INTENT = makeIntent({ trailingWantedOpen: true });
-
-function TabRailProviders({
-  queryClient,
-  children,
-}: {
-  queryClient: QueryClient;
-  children: ReactNode;
-}) {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <I18nextProvider i18n={i18n}>
-        <CoreActionsProvider>
-          <ToastProvider>
-            <PortalProvider>{children}</PortalProvider>
-          </ToastProvider>
-        </CoreActionsProvider>
-      </I18nextProvider>
-    </QueryClientProvider>
-  );
-}
 
 function SingleTabRail({
   paneId,
@@ -453,10 +426,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const host = "exact-fit-host";
     const plugin = "exact-fit-footer";
     const queryClient = new QueryClient();
-    // 269px sidebar = 268px rowWidth, 16px horizontal padding, 0.5px tolerance, 28px controls -> 9 slots:
+    // 271px sidebar = 270px rowWidth, 18px horizontal padding (10+8), 0.5px tolerance, 28px controls -> 9 slots:
     // 7 core actions + 2 plugin footer icons fit inline without an overflow button.
     const exactIntent = makeIntent({
-      leadingPreferredWidth: 269,
+      leadingPreferredWidth: 271,
       touchPrimaryPointer: false,
     });
     const bundle = `(function(require) {
@@ -903,9 +876,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       ];
       await act(async () =>
         root.render(
-          <TabRailProviders queryClient={queryClient}>
+          <ShellBaseProviders queryClient={queryClient}>
             <TabRailShell showTabs tabs={tabs} />
-          </TabRailProviders>,
+          </ShellBaseProviders>,
         ),
       );
     };
@@ -957,9 +930,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     // Initial mount measures the label text once and caches it on the workspace screen model
     await act(async () => {
       root.render(
-        <TabRailProviders queryClient={queryClient}>
+        <ShellBaseProviders queryClient={queryClient}>
           <TabRailShell showTabs />
-        </TabRailProviders>,
+        </ShellBaseProviders>,
       );
     });
     await expect
@@ -972,9 +945,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     // Unmount tab rails (as in portrait compact mode)
     await act(async () => {
       root.render(
-        <TabRailProviders queryClient={queryClient}>
+        <ShellBaseProviders queryClient={queryClient}>
           <TabRailShell showTabs={false} />
-        </TabRailProviders>,
+        </ShellBaseProviders>,
       );
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).toBeNull();
@@ -984,9 +957,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     // on Frame 1 using ShellLayout.center.chrome.tabRailWidth without sibling cache clobbering!
     await act(async () => {
       root.render(
-        <TabRailProviders queryClient={queryClient}>
+        <ShellBaseProviders queryClient={queryClient}>
           <TabRailShell showTabs />
-        </TabRailProviders>,
+        </ShellBaseProviders>,
       );
     });
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).not.toBeNull();
@@ -1007,7 +980,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const renderTabs = (start: number) =>
       act(async () => {
         root.render(
-          <TabRailProviders queryClient={queryClient}>
+          <ShellBaseProviders queryClient={queryClient}>
             <ViewportProvider>
               <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
                 <NewTabLauncherProvider value={TEST_LAUNCHER}>
@@ -1023,7 +996,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
                 </NewTabLauncherProvider>
               </ShellLayoutProvider>
             </ViewportProvider>
-          </TabRailProviders>,
+          </ShellBaseProviders>,
         );
       });
 
@@ -1069,26 +1042,11 @@ function overlayForPanelTarget(mobilePanelTarget: MobilePanelView): ShellIntent[
   return "none";
 }
 
-function LeadingShellProviders({
-  queryClient,
-  children,
-}: {
-  queryClient: QueryClient;
-  children: ReactNode;
-}) {
-  return (
-    <GestureHandlerRootView style={SHELL_BODY_STYLE}>
-      <AddHostProvider>
-        <SidebarCalloutProvider>
-          <TabRailProviders queryClient={queryClient}>
-            <ViewportProvider>
-              <WindowChromeProvider>{children}</WindowChromeProvider>
-            </ViewportProvider>
-          </TabRailProviders>
-        </SidebarCalloutProvider>
-      </AddHostProvider>
-    </GestureHandlerRootView>
-  );
+function renderPersistentLeadingSiblings(layout: ShellStructuralLayout) {
+  return {
+    before: <Text testID="leading-placement">{layout.leading.placement}</Text>,
+    after: <View style={SHELL_BODY_STYLE} testID="shell-center-placeholder" />,
+  };
 }
 
 function PersistentLeadingShell({
@@ -1109,28 +1067,13 @@ function PersistentLeadingShell({
     [mobilePanelTarget, trailingOpen],
   );
   return (
-    <LeadingShellProviders queryClient={queryClient}>
-      <ShellLayoutProvider intent={intent}>
-        <MobilePanelsProvider>
-          <PersistentLeadingRegion />
-        </MobilePanelsProvider>
-      </ShellLayoutProvider>
-    </LeadingShellProviders>
-  );
-}
-
-function PersistentLeadingRegion() {
-  const layout = useShellLayout();
-  return (
-    <View style={SHELL_ROW_STYLE}>
-      <Text testID="leading-placement">{layout.leading.placement}</Text>
-      <RegionSlot geometry={layout.leading} testID="leading-region-slot">
-        <SidebarModelProvider active keyboardNavigationActive={false}>
-          <LeftSidebar active />
-        </SidebarModelProvider>
-      </RegionSlot>
-      <View style={SHELL_BODY_STYLE} testID="shell-center-placeholder" />
-    </View>
+    <LeadingShellFixture
+      queryClient={queryClient}
+      intent={intent}
+      rootStyle={SHELL_BODY_STYLE}
+      rowStyle={SHELL_ROW_STYLE}
+      renderSiblings={renderPersistentLeadingSiblings}
+    />
   );
 }
 
@@ -1198,12 +1141,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
   it("keeps real LeftSidebar mounted in RegionSlot without unmounting across 480 <-> 800 <-> 1280px", async () => {
     const initialPanelState = usePanelStore.getState();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const hostRuntime = getHostRuntimeStore() as unknown as {
-      hostRegistryLoaded: boolean;
-      markHostRegistryLoaded: () => void;
-    };
-    const previousRegistryLoaded = hostRuntime.hostRegistryLoaded;
-    hostRuntime.markHostRegistryLoaded();
+    const restoreHosts = getHostRuntimeStore().seedLoadedHostsForTests();
 
     try {
       await setBrowserViewport(1280, 800);
@@ -1269,7 +1207,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         listScroll,
       );
     } finally {
-      hostRuntime.hostRegistryLoaded = previousRegistryLoaded;
+      restoreHosts();
       usePanelStore.setState(initialPanelState, true);
     }
   });

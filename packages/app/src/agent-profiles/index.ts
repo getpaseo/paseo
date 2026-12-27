@@ -27,4 +27,5 @@ export {
   type DraftAgentProfileControls,
 } from "./internal/use-agent-profile-picker";
 export { AgentProfileGlyph } from "./internal/agent-profile-glyph";
-export { AgentProfilesPage } from "./settings/agent-profiles-section";
+export { AgentProfilePage } from "./settings/agent-profile-page";
+export { AgentProfilesListAndItem } from "./settings/agent-profiles-section";

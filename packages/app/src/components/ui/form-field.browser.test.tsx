@@ -1,7 +1,8 @@
 import React, { act, createRef, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FormTextInput } from "./form-field";
+import { SettingsRow } from "@/components/settings";
+import { Field, FormTextInput } from "./form-field";
 import { SearchField } from "./search-field";
 import type { EditingTextInputHandle } from "./text-input";
 
@@ -198,5 +199,28 @@ describe("SearchField", () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(input.value).toBe("");
+  });
+});
+
+describe("Field", () => {
+  it("draws its error and the invalid input in the color a settings row uses for an error", () => {
+    const container = mount(
+      <>
+        <SettingsRow label="Name" error="Could not save" errorTestID="row-error" />
+        <Field label="Name" error="Could not save" errorTestID="field-error">
+          <FormTextInput testID="name" invalid />
+        </Field>
+      </>,
+    );
+    const styleOf = (testID: string): CSSStyleDeclaration => {
+      const element = container.querySelector(`[data-testid="${testID}"]`);
+      if (!element) throw new Error(`Expected ${testID}`);
+      return getComputedStyle(element);
+    };
+
+    const rowErrorColor = styleOf("row-error").color;
+
+    expect(styleOf("field-error").color).toBe(rowErrorColor);
+    expect(styleOf("name-container").borderTopColor).toBe(rowErrorColor);
   });
 });

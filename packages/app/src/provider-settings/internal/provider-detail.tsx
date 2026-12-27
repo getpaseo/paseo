@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -11,14 +11,16 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   readDetailPresence,
+  readDetailSections,
   readShownInstallation,
-  readShownModels,
   type DetailPresence,
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
-import { readMissingSecret } from "./instance-settings";
-import { useSettingValues } from "./use-setting-values";
+import { readCustomCommand } from "./custom-command";
+import { readMissingSecret, readSettingValues } from "./instance-settings";
+import { useShownSettings } from "./use-shown-settings";
 import {
+  useEnabledSwitch,
   useProviderConfigActions,
   useProviderSettingsWriter,
   type ProviderEntry,
@@ -28,6 +30,7 @@ import { ProviderNotice } from "./provider-notice";
 import type { ProviderRefresh } from "./provider-refresh";
 import { useProviderRemoval } from "./provider-removal";
 import { ProviderSettingsForm } from "./provider-settings-form";
+import { useSheetOpening } from "./sheet-opening";
 import { SignInCommand } from "./sign-in-command";
 import {
   useProviderInstallation,
@@ -44,6 +47,8 @@ export interface ProviderDetailState {
   /** A Remove is running, or has succeeded and whatever shows the provider is closing. */
   removing: boolean;
   remove: () => void;
+  /** What the Enabled switch shows. */
+  enabled: boolean;
   /** The Enabled switch is being saved. */
   toggling: boolean;
   setEnabled: (enabled: boolean) => void;
@@ -76,21 +81,15 @@ export function useProviderDetail({
 }): ProviderDetailState {
   const { entries, error, refresh } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
+  const { canRemove, remove, setEnabled } = useProviderConfigActions(serverId);
   const listed = Boolean(entries?.some((entry) => entry.provider === provider));
   const removing = useProviderRemoval({ serverId, providerId: provider, listed });
-  const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
-  const startRenaming = useCallback(
-    () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
-    [],
-  );
-  const stopRenaming = useCallback(
-    () => setRenameSheet(({ opening }) => ({ visible: false, opening })),
-    [],
-  );
+  const renameSheet = useSheetOpening();
+  const { open: startRenaming, close: stopRenaming } = renameSheet;
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
+  const enabledSwitch = useEnabledSwitch(serverId, provider, shown?.enabled ?? false);
   const installation = useProviderInstallation({ serverId, provider, entry: shown });
   const handleRemove = useCallback(() => {
     if (!shown) return;
@@ -121,22 +120,27 @@ export function useProviderDetail({
     canRemove,
     removing: removing !== null,
     remove: handleRemove,
-    toggling: isToggling(provider),
+    enabled: enabledSwitch.enabled,
+    toggling: enabledSwitch.saving,
     setEnabled: handleSetEnabled,
     installation,
     checking,
     checkAgain,
-    renameSheet,
+    renameSheet: { visible: renameSheet.visible, opening: renameSheet.opening },
     startRenaming,
     stopRenaming,
   };
 }
 
-/** A duplicate's name and description are the user's, once the host's config says what they are. */
+/**
+ * The name and description of a duplicate or a custom command provider are the user's, once the
+ * host's config says what they are. The host reports `extends` only for a duplicate.
+ */
 export function useRenamable(serverId: string, entry: ProviderEntry): boolean {
   const instances = useHostFeature(serverId, "providerInstances");
   const { config } = useDaemonConfig(serverId);
-  return instances && Boolean(entry.extends) && config !== null;
+  if (!instances || !config) return false;
+  return Boolean(entry.extends) || readCustomCommand(entry.provider, config.providers) !== null;
 }
 
 /** The parts of a provider's detail that follow from its state. */
@@ -163,15 +167,33 @@ export function readProviderView({
     busy: detail.checking || entry.status === "loading",
     run: detail.checkAgain,
   };
-  const models = readShownModels(entry, installation);
-  return {
+  return { missingSecret, installation, refresh };
+}
+
+/**
+ * The sections as the page's own settings have them, and the values that decide them. The header
+ * and the body both read this, so Refresh is in one of them and never both.
+ */
+export function useShownSections({
+  serverId,
+  detail,
+  entry,
+}: {
+  serverId: string;
+  detail: ProviderDetailState;
+  entry: ProviderEntry;
+}) {
+  const { missingSecret } = useShownSettings({
+    serverId,
+    providerId: entry.provider,
+    settings: entry.instanceSettings,
+  });
+  return readDetailSections({
+    entry,
     missingSecret,
-    installation,
-    models,
-    refresh,
-    // The model list says when the provider was last checked; without it the status line does.
-    checkedIn: models === "all" ? ("models" as const) : ("status" as const),
-  };
+    installation: detail.installation,
+    installGuide: readAcpProviderInstallGuide(detail.provider),
+  });
 }
 
 /**
@@ -190,15 +212,34 @@ export function ProviderDetail(props: ProviderDetailProps) {
 interface ProviderDetailProps {
   serverId: string;
   detail: ProviderDetailState;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
 }
 
-function AccountDetail({ serverId, detail }: ProviderDetailProps) {
-  const { presence, installation } = detail;
-  const instances = useHostFeature(serverId, "providerInstances");
+function AccountDetail({ serverId, detail, onSettingsDirtyChange }: ProviderDetailProps) {
+  const { presence } = detail;
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
+  return (
+    <FoundProvider
+      serverId={serverId}
+      detail={detail}
+      entry={presence.entry}
+      onSettingsDirtyChange={onSettingsDirtyChange}
+    />
+  );
+}
 
-  const entry = presence.entry;
+function FoundProvider({
+  serverId,
+  detail,
+  entry,
+  onSettingsDirtyChange,
+}: ProviderDetailProps & {
+  entry: ProviderEntry;
+}) {
+  const { installation } = detail;
+  const instances = useHostFeature(serverId, "providerInstances");
   const view = readProviderView({ detail, entry, instances });
+  const sections = useShownSections({ serverId, detail, entry });
 
   return (
     <View testID="provider-detail">
@@ -207,21 +248,24 @@ function AccountDetail({ serverId, detail }: ProviderDetailProps) {
           serverId={serverId}
           provider={entry.provider}
           settings={entry.instanceSettings}
+          onDirtyChange={onSettingsDirtyChange}
         />
       ) : null}
       {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
       <ProviderAuthentication serverId={serverId} entry={entry} />
       <ProviderInstallationSection
-        state={view.installation}
-        updates={installation.updates}
+        state={sections.installation}
+        updates={sections.updates}
         action={installation.action}
       />
-      {instances ? <AdvancedSection serverId={serverId} provider={entry.provider} /> : null}
-      {view.models ? (
+      {instances ? (
+        <AdvancedSection serverId={serverId} provider={entry.provider} disabled={detail.removing} />
+      ) : null}
+      {sections.models ? (
         <ProviderModels
           serverId={serverId}
           entry={entry}
-          refresh={view.checkedIn === "models" ? view.refresh : null}
+          refresh={sections.checkedIn === "models" ? view.refresh : null}
         />
       ) : null}
     </View>
@@ -243,15 +287,30 @@ function InstanceSettings({
   serverId,
   provider,
   settings,
+  onDirtyChange,
 }: {
   serverId: string;
   provider: string;
+  /** From the host's snapshot, which is what says whether a secret is stored. */
   settings: NonNullable<ProviderEntry["instanceSettings"]>;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
   const { config } = useDaemonConfig(serverId);
-  const values = useSettingValues({ serverId, providerId: provider, fields: settings.fields });
+  // Feed strictly accepted host config (never optimistic in-flight picks) so isDirty and leave
+  // guards stay armed while Save is in flight until the host accepts the write.
+  const values = useMemo(
+    () => (config ? readSettingValues(settings.fields, config, provider) : null),
+    [config, provider, settings.fields],
+  );
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
-  if (!config) return null;
-  return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
+  if (!values) return null;
+  return (
+    <ProviderSettingsForm
+      settings={settings}
+      values={values}
+      writer={writer}
+      onDirtyChange={onDirtyChange}
+    />
+  );
 }

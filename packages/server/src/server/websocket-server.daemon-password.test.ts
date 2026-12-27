@@ -703,10 +703,27 @@ describe("live daemon password management and session eviction", () => {
 
   test("a device whose session is ended while its password is checked does not remove the password", async () => {
     let whileChecking = async () => {};
-    const { daemon, url, passwordStore } = await startCountingDaemon("shared-password", () =>
-      whileChecking(),
-    );
+    class HookedPasswordStore extends DaemonPasswordStore {
+      override async verify(candidate: string, options?: { sourceKey?: string }) {
+        await whileChecking();
+        return super.verify(candidate, options);
+      }
+    }
+    const passwordStore = new HookedPasswordStore({
+      initialHash: hashDaemonPassword("shared-password"),
+    });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: passwordStore.getPasswordHash(),
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate, options) => passwordStore.verify(candidate, options),
+      },
+    });
     daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
     const deviceKeyStore = createMemoryDeviceKeyStore();
     const device = new DaemonClient({
       url,
@@ -926,7 +943,7 @@ describe("live daemon password management and session eviction", () => {
 
   test.each([
     { password: "correct-secret", signIn: "connected", later: "connected" },
-    { password: "stale-secret", signIn: "incorrect_password", later: "credential_revoked" },
+    { password: "stale-secret", signIn: "incorrect_password", later: "password_required" },
   ])(
     "answers $signIn to a sign-in removed mid-handshake that sends $password",
     async ({ password, signIn, later }) => {
@@ -997,7 +1014,19 @@ describe("live daemon password management and session eviction", () => {
     }
     expect(counted).toEqual({ comparisons: 0, delays: [] });
 
+    // setDaemonPassword warms the verified-password fast path for next-password (0 slow compares).
     await connect("next-password");
+    expect(counted).toEqual({ comparisons: 0, delays: [] });
+
+    // A wrong password without a saved sign-in still runs a slow comparison.
+    const wrongClient = new DaemonClient({
+      url,
+      clientId: "cid_wrong",
+      password: "wrong-password",
+      reconnect: { enabled: false },
+    });
+    await expect(wrongClient.connect()).rejects.toThrow();
+    await wrongClient.close();
     expect(counted).toEqual({ comparisons: 1, delays: [] });
     await admin.close();
   }, 30_000);

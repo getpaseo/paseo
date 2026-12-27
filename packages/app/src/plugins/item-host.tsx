@@ -22,18 +22,31 @@ export function renderNothing() {
 export function usePluginHostProps(
   serverId: string,
   theme: PluginHostProps["theme"],
-): PluginHostProps {
+  enabled?: true,
+): PluginHostProps;
+export function usePluginHostProps(
+  serverId: string,
+  theme: PluginHostProps["theme"] | null,
+  enabled: boolean,
+): PluginHostProps | null;
+export function usePluginHostProps(
+  serverId: string,
+  theme: PluginHostProps["theme"] | null,
+  enabled = true,
+): PluginHostProps | null {
   const compact = useIsCompactFormFactor();
-  const hosts = useHosts();
-  const label = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  return useMemo(
-    () => ({
+  const hosts = useHosts(enabled);
+  const label = enabled
+    ? (hosts.find((host) => host.serverId === serverId)?.label ?? serverId)
+    : serverId;
+  return useMemo(() => {
+    if (!enabled || !theme) return null;
+    return {
       theme,
       host: { id: serverId, label },
       layout: { compact, platform: resolvePluginPlatform() },
-    }),
-    [compact, label, serverId, theme],
-  );
+    };
+  }, [compact, enabled, label, serverId, theme]);
 }
 
 /** What a plugin's items on a host surface (composer, New workspace) share: environment and props. */

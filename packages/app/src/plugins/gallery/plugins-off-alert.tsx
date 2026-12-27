@@ -6,8 +6,8 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { pluginErrorText } from "./error-text";
 import type { PluginHost } from "./plugin-hosts";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /** Says that installed plugins are not running on this host, with the switch that runs them. */
 export function PluginsOffAlert({ host }: { host: PluginHost }) {
@@ -20,7 +20,7 @@ export function PluginsOffAlert({ host }: { host: PluginHost }) {
     try {
       await patchConfig({ pluginsEnabled: true });
     } catch (error) {
-      toast.error(pluginErrorText(error));
+      toast.error(toErrorMessage(error));
     } finally {
       setEnabling(false);
     }

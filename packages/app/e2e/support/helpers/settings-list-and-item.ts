@@ -9,7 +9,9 @@ import { expect } from "../fixtures";
 import { answerDiscardQuestion } from "./agent-profiles";
 import { gotoAppShell, openSettings } from "./app";
 import { projectEquivalenceViewKey } from "./project-view-key";
+import { chooseProviderAction } from "./provider-header";
 import { expectAppRoute } from "./route-assertions";
+import { connectSeedClient } from "./seed-client";
 import { getServerId } from "./server-id";
 import { openSettingsHostSection } from "./settings";
 import { openProjectContextMenu } from "./sidebar";
@@ -230,6 +232,32 @@ export async function selectSettingsSectionWithConfirm(
 /** The setup commands field of the project page on screen. */
 export function projectSetup(page: Page): Locator {
   return page.getByRole("textbox", { name: "Worktree setup commands" }).filter({ visible: true });
+}
+
+/** Presses Remove on the open project's page and confirms it, without waiting for the host. */
+export async function confirmOpenProjectRemoval(page: Page): Promise<void> {
+  page.once("dialog", (dialog) => void dialog.accept());
+  await onScreen(page, "project-settings-remove-button").click();
+}
+
+/**
+ * Renames a project from another client. The host sends its messages in order, so once the new name
+ * is on screen the app has handled every message released before this.
+ */
+export async function renameProjectElsewhere(project: { id: string }, name: string): Promise<void> {
+  const client = await connectSeedClient();
+  await client.renameProject(project.id, name);
+  await client.close();
+}
+
+export function sidebarProjectRow(page: Page, projectKey: string): Locator {
+  return page.getByTestId(`sidebar-project-row-${projectEquivalenceViewKey(projectKey)}`);
+}
+
+/** Chooses Remove for the open provider and confirms it, without waiting for the host. */
+export async function confirmOpenProviderRemoval(page: Page): Promise<void> {
+  page.once("dialog", (dialog) => void dialog.accept());
+  await chooseProviderAction(page, "Remove");
 }
 
 /**

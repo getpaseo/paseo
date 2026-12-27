@@ -58,6 +58,25 @@ export function readLaunchCommand(text: string): LaunchCommand {
   return { status: "ready", argv };
 }
 
+/** What a Launch command field holds, and why it was last refused. */
+export interface CommandField {
+  text: string;
+  /** Set by a refused submit, until the text changes. */
+  problem: LaunchCommandProblem | null;
+}
+
+export function typeCommand(text: string): CommandField {
+  return { text, problem: null };
+}
+
+/** Submitting the field: the arguments to write, or null and the field saying why. */
+export function submitCommand(field: CommandField): { field: CommandField; argv: string[] | null } {
+  const launch = readLaunchCommand(field.text);
+  if (launch.status === "ready") return { field, argv: launch.argv };
+  const problem = launch.status === "invalid" ? launch.problem : null;
+  return { field: { ...field, problem }, argv: null };
+}
+
 /** An argument written so `readLaunchCommand` reads it back unchanged. */
 function formatArgument(argument: string): string {
   const endsInBackslash = argument.endsWith("\\");

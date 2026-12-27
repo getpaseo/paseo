@@ -7,15 +7,25 @@ import {
   iconButtonChromeGlyphSize,
   iconButtonChromeHang,
 } from "@/components/ui/icon-button-chrome";
+import { bySizing, CARD_ROW_PADDING } from "@/components/ui/control-geometry";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { SETTINGS_CARD_BORDER_WIDTH } from "@/styles/settings";
+import { SETTINGS_ICON_BUTTON_INSET } from "./icon-button";
 
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 
-// The hitbox is larger than the glyph. It hangs past the row so the dots sit on the card's
-// trailing rail and the hitbox does not make the row taller.
-const HANG = iconButtonChromeHang("small");
+/** What a card's border and a row's padding put between the card's edge and the row's content. */
+const ROW_INSET = SETTINGS_CARD_BORDER_WIDTH + CARD_ROW_PADDING;
+
+/**
+ * Where the menu sits, which decides its size and how its hitbox hangs:
+ * - `"row"` (default): last in a card's row, on the rail of the icon buttons above the card.
+ * - `"beforeControl"`: before the row's control, such as a switch, which keeps the trailing rail.
+ * - `"heading"`: in the `SettingsIconButtons` of a page's header, which places it.
+ */
+export type SettingsRowMenuPlacement = "row" | "beforeControl" | "heading";
 
 interface SettingsRowMenuProps {
   /** Names the menu for assistive tech and the tooltip, such as "Tunnel actions". */
@@ -23,11 +33,7 @@ interface SettingsRowMenuProps {
   /** `DropdownMenuItem`s acting on the row. */
   children: ReactNode;
   disabled?: boolean;
-  /**
-   * The menu sits before the row's control, such as a switch, so the control keeps the trailing
-   * rail. Its hitbox then hangs only above and below.
-   */
-  inline?: boolean;
+  placement?: SettingsRowMenuPlacement;
   testID?: string;
   /** Holds the open state for a caller that must know it, such as one that hides the button. */
   open?: boolean;
@@ -35,31 +41,33 @@ interface SettingsRowMenuProps {
 }
 
 /**
- * The kebab menu of a settings row, for actions on the row's subject. Place it last in the row's
- * trailing slot, after any button. A switch row takes its menu through `SettingsSwitch`'s `menu`.
+ * The kebab menu of a settings row or page, for actions on its subject. In a row, place it last in
+ * the trailing slot, after any button. A switch row takes its menu through `SettingsSwitch`'s `menu`.
  */
 export function SettingsRowMenu({
   label,
   children,
   disabled,
-  inline = false,
+  placement = "row",
   testID,
   open,
   onOpenChange,
 }: SettingsRowMenuProps) {
   const isCompact = useIsCompactFormFactor();
+  const size = placement === "beforeControl" ? "small" : "large";
   return (
-    <View style={inline ? styles.inlineTrigger : styles.trigger}>
+    <View style={styles[placement]}>
       <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
         <ToolbarButton
           kind="menu"
+          size={size}
           label={label}
           compact={isCompact}
           disabled={disabled}
           testID={testID}
         >
           <ThemedMoreVertical
-            size={iconButtonChromeGlyphSize("small", isCompact)}
+            size={iconButtonChromeGlyphSize(size, isCompact)}
             uniProps={mutedIconColorMapping}
           />
         </ToolbarButton>
@@ -72,11 +80,15 @@ export function SettingsRowMenu({
 }
 
 const styles = StyleSheet.create({
-  trigger: {
-    marginRight: HANG,
-    marginVertical: HANG,
+  row: {
+    marginRight: bySizing({
+      touch: SETTINGS_ICON_BUTTON_INSET.touch - ROW_INSET,
+      pointer: SETTINGS_ICON_BUTTON_INSET.pointer - ROW_INSET,
+    }),
+    marginVertical: iconButtonChromeHang("large"),
   },
-  inlineTrigger: {
-    marginVertical: HANG,
+  beforeControl: {
+    marginVertical: iconButtonChromeHang("small"),
   },
+  heading: {},
 });

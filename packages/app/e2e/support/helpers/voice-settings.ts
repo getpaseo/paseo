@@ -1,7 +1,8 @@
-import { rename, mkdir, rmdir } from "node:fs/promises";
+import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
+import { getOrInstallDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { getServerId } from "./server-id";
 import { expectSettingsHeader, openHostSection, openSettingsHost } from "./settings";
@@ -38,7 +39,10 @@ export async function openSpeechSite(page: Page, label: SpeechSiteLabel): Promis
   return sheet;
 }
 
-export function providerOption(sheet: Locator, provider: "Local" | "OpenAI"): Locator {
+export function providerOption(
+  sheet: Locator,
+  provider: "Local" | "OpenAI" | "OpenAI-compatible",
+): Locator {
   return sheet.getByRole("button", { name: provider, exact: true });
 }
 
@@ -48,6 +52,87 @@ export function apiKeyInput(sheet: Locator): Locator {
 
 export function baseUrlInput(sheet: Locator): Locator {
   return sheet.getByRole("textbox", { name: "Base URL" });
+}
+
+export function clearApiKeyButton(sheet: Locator): Locator {
+  return sheet.getByRole("button", { name: "Clear", exact: true });
+}
+
+export function keepApiKeyButton(sheet: Locator): Locator {
+  return sheet.getByRole("button", { name: "Keep", exact: true });
+}
+
+export async function selectComboboxValue(
+  page: Page,
+  sheet: Locator,
+  fieldLabel: "Model" | "Voice",
+  value: string,
+): Promise<void> {
+  await sheet.getByRole("button", { name: new RegExp(`^${fieldLabel}: `) }).click();
+  const placeholder =
+    fieldLabel === "Model" ? "Search or enter model ID..." : "Search or enter voice ID...";
+  const searchInput = page.getByPlaceholder(placeholder);
+  await expect(searchInput).toBeVisible();
+  await searchInput.fill(value);
+  const customOption = page.getByRole("option", { name: `Use "${value}"`, exact: true });
+  await expect(customOption).toBeVisible();
+  await customOption.click();
+  await expect(sheet.getByRole("button", { name: `${fieldLabel}: ${value}` })).toBeVisible();
+}
+
+export async function readPersistedSpeechSite(
+  siteId: SpeechSiteId,
+): Promise<Record<string, unknown> | undefined> {
+  const paseoHome = process.env.E2E_PASEO_HOME;
+  if (!paseoHome) throw new Error("E2E_PASEO_HOME is required to read the daemon config");
+  const raw = JSON.parse(await readFile(path.join(paseoHome, "config.json"), "utf8")) as {
+    features?: Record<string, Record<string, Record<string, unknown>>>;
+  };
+  const [feature, site] = siteId.split(".");
+  return raw.features?.[feature]?.[site];
+}
+
+export async function routeUnknownDictationProvider(
+  page: Page,
+  providerId: string,
+): Promise<{
+  getSavedPatches: () => Array<Record<string, unknown>>;
+}> {
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  gate.setServerMessageTransformer((message) => {
+    if (gate.getClientRequests("set_daemon_config_request").length > 0) {
+      return false;
+    }
+    if (
+      message.type !== "get_daemon_config_response" ||
+      !message.payload ||
+      typeof message.payload !== "object"
+    ) {
+      return false;
+    }
+    const config = (
+      message.payload as {
+        config?: {
+          features?: { dictation?: { stt?: Record<string, unknown> } };
+          envOverrides?: Record<string, string>;
+        };
+      }
+    ).config;
+    if (!config?.features?.dictation) {
+      return false;
+    }
+    config.features.dictation.stt = { provider: providerId };
+    if (config.envOverrides) {
+      delete config.envOverrides["features.dictation.stt.provider"];
+    }
+    return true;
+  });
+  return {
+    getSavedPatches: () =>
+      gate
+        .getClientRequests("set_daemon_config_request")
+        .map((request) => request.config as Record<string, unknown>),
+  };
 }
 
 export async function saveSpeechSite(sheet: Locator): Promise<void> {
@@ -71,15 +156,22 @@ export async function readSpeechSite(siteId: SpeechSiteId): Promise<Record<strin
   }
 }
 
-/** Puts a speech site back to the default provider so later tests start from a known state. */
-export async function resetSpeechSite(siteId: SpeechSiteId): Promise<void> {
+export async function seedSpeechSite(
+  siteId: SpeechSiteId,
+  patch: Record<string, unknown>,
+): Promise<void> {
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   try {
     const [feature, site] = siteId.split(".");
-    await client.patchDaemonConfig({ features: { [feature]: { [site]: { provider: "local" } } } });
+    await client.patchDaemonConfig({ features: { [feature]: { [site]: patch } } });
   } finally {
     await client.close().catch(() => undefined);
   }
+}
+
+/** Puts a speech site back to the default provider so later tests start from a known state. */
+export async function resetSpeechSite(siteId: SpeechSiteId): Promise<void> {
+  await seedSpeechSite(siteId, { provider: "local" });
 }
 
 /** Makes the daemon's config file unreadable for the duration of `run`. */

@@ -45,7 +45,7 @@ import {
   resolvePluginPanelPresentation,
   type ParsedPluginPanelParams,
 } from "./resolution";
-import { PluginCodeBlockSurface } from "../code-block-renderers";
+import { PluginMarkdownSurface } from "../markdown-surface";
 import { resolvePluginPlatform } from "../platform";
 
 const pluginThemeMapping = (theme: Theme) => ({
@@ -223,7 +223,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         Surface={contribution.Component}
         key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
       >
-        <PluginCodeBlockSurface
+        <PluginMarkdownSurface
           serverId={serverId}
           workspaceId={workspaceId}
           agentId={target.context === "agent" ? target.agentId : undefined}
@@ -245,7 +245,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
               </PluginSurfaceScope>
             </MarkdownOccurrenceContext.Provider>
           </PluginInstallationProvider>
-        </PluginCodeBlockSurface>
+        </PluginMarkdownSurface>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>
   );

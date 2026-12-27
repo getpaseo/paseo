@@ -136,6 +136,11 @@ function resolveDiagnosticTimeoutMs(option: number | undefined, refreshTimeoutMs
   return Math.max(refreshTimeoutMs, DEFAULT_DIAGNOSTIC_TIMEOUT_MS);
 }
 
+/** Whether these settings give a provider a command or env of its own. */
+function hasOwnLaunchSettings(settings: ProviderRuntimeSettings | undefined): boolean {
+  return Boolean(settings?.command) || Object.keys(settings?.env ?? {}).length > 0;
+}
+
 function omitProviderOverrides(
   overrides: Record<string, ProviderOverride> | undefined,
   providers: readonly string[],
@@ -712,7 +717,7 @@ export class ProviderSnapshotManager {
     settings: ProviderRuntimeSettings | undefined,
   ): HostUsageProvider | null {
     if (definition.instancePort?.hasConfiguredDirectory) return null;
-    if (settings?.command || Object.keys(settings?.env ?? {}).length > 0) return null;
+    if (hasOwnLaunchSettings(settings)) return null;
     return {
       id: provider,
       label: definition.label,
@@ -722,8 +727,8 @@ export class ProviderSnapshotManager {
 
   /** Whether the user gave this provider its own env, command or instance settings. */
   private configuresLaunch(definition: ProviderDefinition): boolean {
-    const settings = definition.configuration?.runtimeSettings;
-    return Boolean(settings?.env || settings?.command || definition.configuration?.instance);
+    const { runtimeSettings, instance } = definition.configuration ?? {};
+    return hasOwnLaunchSettings(runtimeSettings) || Boolean(instance);
   }
 
   /**
