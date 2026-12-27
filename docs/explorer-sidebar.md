@@ -118,6 +118,12 @@ between compatible panes, but the dock cannot be split or maximized. Selecting a
 does not change workspace focus. Web dragging shares the workspace drag scope; compact layouts
 accept only reordering inside the source pane.
 
+A dock builds its content the first time that workspace's Explorer is on screen and keeps it through
+later hides, so work that has to run while Explorer is closed belongs to the workspace screen, not a
+panel. The frame reads visibility for its own workspace from the layout store, because
+`trailing.placement` follows the route and can still describe the previous workspace during a switch.
+The compact overlay on web builds eagerly so a swipe has content to reveal.
+
 Cmd+E shows or hides Explorer without changing its selected view. All layouts use the same
 workspace tabs, launcher, and panel host. Below 600 points the shell is the swipeable Explorer
 overlay; at 600 points and above it reserves width beside the workspace. Native docking keeps its

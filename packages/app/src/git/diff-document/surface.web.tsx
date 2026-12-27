@@ -53,6 +53,7 @@ import type {
   DiffTypography,
   TextMeasurer,
 } from "./types";
+import { useDiffFocusRequest } from "./use-focus-request";
 import { wordRangeAtOffset } from "./word-boundaries";
 
 const DEFAULT_MONO_STACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -95,7 +96,6 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const previousModelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
-  const consumedFocusRef = useRef<string | null>(null);
   const scrollTopRef = useRef(readInitialVerticalOffset(props.scrollStateRef));
   const pendingScrollRestoreRef = useRef<number | null>(
     readPendingVerticalRestore(props.scrollStateRef),
@@ -510,28 +510,26 @@ export function DiffSurface(props: DiffSurfaceProps) {
     },
     [],
   );
-  const mode = props.mode;
-  const collapsedFilePaths = props.collapsedFilePaths;
-  const onToggleFile = props.onToggleFile;
-  useEffect(() => {
-    if (mode.kind !== "working") return;
-    const focusPath = mode.focusPath;
-    if (!focusPath) return;
-    const requestKey = `${mode.focusRequestId ?? "initial"}:${focusPath}`;
-    if (consumedFocusRef.current === requestKey) return;
-    if (collapsedFilePaths.has(focusPath)) onToggleFile(focusPath);
-    const file = model.files.find((entry) => entry.path === focusPath);
-    if (file && scrollRef.current) {
+  const scrollToFile = useCallback(
+    (file: DiffFileSection) => {
+      if (!scrollRef.current) return false;
       pendingScrollRestoreRef.current = null;
       scrollRef.current.scrollTop = file.top;
       scrollTopRef.current = scrollRef.current.scrollTop;
       if (externalScrollStateRef) {
         externalScrollStateRef.current.verticalOffset = scrollRef.current.scrollTop;
       }
-      consumedFocusRef.current = requestKey;
-      mode.onFocusConsumed?.(requestKey);
-    }
-  }, [collapsedFilePaths, externalScrollStateRef, mode, model.files, onToggleFile]);
+      return true;
+    },
+    [externalScrollStateRef],
+  );
+  useDiffFocusRequest({
+    mode: props.mode,
+    files: model.files,
+    collapsedFilePaths: props.collapsedFilePaths,
+    onToggleFile: props.onToggleFile,
+    scrollToFile,
+  });
 
   const handleVerticalScroll = useCallback(
     (scrollElement: HTMLDivElement) => {

@@ -7,7 +7,8 @@ import invariant from "tiny-invariant";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
-import { isWeb, isNative } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { opensSupportingViewsInWorkspace } from "@/constants/presentation";
 import { DiffDocument, useDiffScrollStateRef } from "@/git/diff-document";
 import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-pane";
 import { useCommitDiffFiles } from "@/git/use-diff-files";
@@ -116,7 +117,7 @@ export function ChangesPanel() {
     isTree,
     inlineDiff: preferences.inlineDiff,
     isCompact,
-    isNative,
+    opensSupportingViewsInWorkspace,
   });
   const testID = isTree ? "changes-tree-panel" : "working-diff-panel";
   const profileId = isTree ? `ChangesTreePanel:${tabId}` : `WorkingDiffPanel:${tabId}`;

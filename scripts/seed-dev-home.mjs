@@ -12,6 +12,9 @@ import {
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { copyStoredAgents } from "./copy-stored-agents.mjs";
+import { copyStoredWorkspaces } from "./copy-stored-workspaces.mjs";
+
 export function seedPaseoHome(source, target) {
   if (!existsSync(source)) {
     console.log(`  Seed:    skipped (${source} missing)`);
@@ -39,8 +42,9 @@ export function seedPaseoHome(source, target) {
 
   mkdirSync(target, { recursive: true });
   console.log(`  Seed:    copying metadata from ${source}`);
-  copyJsonTree(join(source, "agents"), join(target, "agents"));
+  copyStoredAgents(source, target, copyJsonTree);
   copyJsonTree(join(source, "projects"), join(target, "projects"));
+  copyStoredWorkspaces(source, target);
 
   // A snapshot does not own the source daemon's pending work. Recovery normalizes
   // copied running records on startup without sending a prompt when disabled.

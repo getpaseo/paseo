@@ -299,3 +299,65 @@ describe("resolvePiToolMcpIdentity", () => {
     ).toBeUndefined();
   });
 });
+
+describe("Pi tool call mapper edge cases", () => {
+  test("omits null optional args, strips unknown keys, and rejects non-finite numbers", () => {
+    expect(
+      parseToolArgs("read", { path: "a.ts", offset: null, limit: 50, extra: "ignored" }),
+    ).toEqual({
+      kind: "read",
+      toolName: "read",
+      args: { path: "a.ts", limit: 50 },
+    });
+    expect(parseToolArgs("bash", { command: "ls", timeout: Number.NaN })).toEqual({
+      kind: "unknown",
+      toolName: "bash",
+      args: { command: "ls", timeout: Number.NaN },
+    });
+    expect(parseToolArgs("ls", { path: null, limit: Number.POSITIVE_INFINITY })).toEqual({
+      kind: "unknown",
+      toolName: "ls",
+      args: { path: null, limit: Number.POSITIVE_INFINITY },
+    });
+    expect(
+      parseToolArgs("edit", { path: "a.ts", old_string: "a", oldString: 123, new_string: "b" }),
+    ).toEqual({
+      kind: "unknown",
+      toolName: "edit",
+      args: { path: "a.ts", old_string: "a", oldString: 123, new_string: "b" },
+    });
+  });
+
+  test("strips extra keys on text content blocks while preserving unknown blocks and rejects invalid results", () => {
+    expect(
+      parseToolResult({
+        content: [
+          { type: "text", text: "hello", extra: 1 },
+          { type: "resource", uri: "file:///x" },
+        ],
+        exitCode: 0,
+        custom: true,
+      }),
+    ).toEqual({
+      content: [
+        { type: "text", text: "hello" },
+        { type: "resource", uri: "file:///x" },
+      ],
+      exitCode: 0,
+      custom: true,
+    });
+    expect(parseToolResult({ exitCode: Number.NaN })).toBeNull();
+    expect(parseToolResult({ content: "invalid" })).toBeNull();
+    expect(parseToolResult({ details: { diff: 42 } })).toBeNull();
+  });
+
+  test("ignores malformed image blocks when splitting Pi tool result images", () => {
+    const parsed = parseToolResult({
+      content: [
+        { type: "image", data: "", mimeType: "image/png" },
+        { type: "image", data: "abc", mimeType: 123 },
+      ],
+    });
+    expect(splitPiToolResultImages(parsed)).toEqual({ images: [], result: parsed });
+  });
+});

@@ -73,6 +73,20 @@ import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 // What the New workspace form launches (chat or a terminal profile), which provider, model and
 // mode it starts from, and what the workspace looks like once the daemon answers.
 
+test.use({
+  e2eDaemonConfig: {
+    version: 1,
+    agents: {
+      providers: {
+        codex: {
+          enabled: true,
+          command: [process.execPath, path.resolve("e2e/fixtures/catalog-codex.mjs")],
+        },
+      },
+    },
+  },
+});
+
 const PREFERENCES_KEY = "@paseo:create-agent-preferences";
 
 // The sentinel becomes `$0` (a positional shell parameter, not string interpolation into the

@@ -48,75 +48,6 @@
   }
 }
 
-@keyframes social-proof-scroll {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(-50%);
-  }
-}
-
-.social-proof-marquee {
-  overflow-x: clip;
-  position: relative;
-}
-
-.social-proof-marquee::before,
-.social-proof-marquee::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 4.5rem;
-  z-index: 1;
-  pointer-events: none;
-}
-
-.social-proof-marquee::before {
-  left: 0;
-  background: linear-gradient(to right, var(--color-background), transparent);
-}
-
-.social-proof-marquee::after {
-  right: 0;
-  background: linear-gradient(to left, var(--color-background), transparent);
-}
-
-.social-proof-row {
-  display: flex;
-  width: 100%;
-}
-
-.social-proof-track {
-  display: flex;
-  width: max-content;
-  animation: social-proof-scroll 46s linear infinite;
-  will-change: transform;
-}
-
-.social-proof-track-reverse {
-  animation-direction: reverse;
-  animation-duration: 52s;
-}
-
-.social-proof-marquee:hover .social-proof-track {
-  animation-play-state: paused;
-}
-
-.social-proof-card-text {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .social-proof-track {
-    animation: none;
-  }
-}
-
 /* Title font - centralized for easy changes */
 .font-title {
   font-family: var(--font-display);
@@ -909,24 +840,25 @@
 }
 
 @theme {
+  --font-mock: -apple-system, BlinkMacSystemFont, var(--font-sans);
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-display:
     "Plus Jakarta Sans Variable", "Geist Variable", ui-sans-serif, system-ui, sans-serif;
 
-  --color-background: #101615;
+  --color-background: #000000;
   --color-foreground: #fafafa;
-  --color-muted: #1a1f1e;
-  --color-muted-foreground: #a8adac;
-  --color-extra-muted-foreground: #717574;
-  --color-card: #171d1c;
-  --color-popover: #171f1d;
-  --color-border: #252b2a;
-  --color-scrollbar-handle: #717574;
-  --color-primary: #239956;
-  --color-primary-foreground: #ffffff;
-  --color-accent-text: #6cb17b;
-  --color-brand-green: #20744a;
-  --color-secondary: #252b2a;
+  --color-muted: #0a0a0a;
+  --color-muted-foreground: #a1a1aa;
+  --color-extra-muted-foreground: #71717a;
+  --color-card: #0e0e0e;
+  --color-popover: #0f0f0f;
+  --color-border: #1c1c1c;
+  --color-scrollbar-handle: #52525b;
+  --color-primary: #d4d4d8;
+  --color-primary-foreground: #000000;
+  --color-accent-text: #d4d4d8;
+  --color-emphasis: #3a3a3a;
+  --color-secondary: #181818;
   --color-secondary-foreground: #fafafa;
 
   /* Semantic surfaces, hairlines, prose, status, and code tokens (dark defaults). */
@@ -936,7 +868,7 @@
   --color-surface-subtle: rgba(255, 255, 255, 0.02);
   --color-surface-hover: rgba(255, 255, 255, 0.05);
   --color-surface-active: rgba(255, 255, 255, 0.09);
-  --color-surface-code: #0c1110;
+  --color-surface-code: #0a0a0a;
   --color-surface-code-header: rgba(255, 255, 255, 0.025);
   --color-prose: rgba(255, 255, 255, 0.66);
   --color-prose-strong: rgba(255, 255, 255, 0.85);
@@ -946,36 +878,40 @@
   --color-dot-success: #35c264;
   --color-dot-warning: #db932e;
   --color-dot-danger: #d8847b;
-  --color-client-desktop: #7dd3fc;
-  --color-client-web: #6ee7b7;
-  --color-client-mobile: #d8b4fe;
   --color-overlay-backdrop: rgba(0, 0, 0, 0.65);
   --color-ring: rgba(255, 255, 255, 0.3);
   --color-popover-shadow: rgba(0, 0, 0, 0.45);
-  --color-mockup-ring: rgba(255, 255, 255, 0.1);
+  --color-mockup-ring: rgba(255, 255, 255, 0.14);
   --color-mockup-shadow: rgba(0, 0, 0, 0.65);
 
-  /* Mockup palette. Every value below is copied from the app's default dark
-     theme — `paseoDarkColors` in packages/app/src/styles/theme.ts. Do not
+  /* The block behind a product picture, and the machines drawn on one. */
+  --color-stage-top: #161616;
+  --color-stage-bottom: #0b0b0b;
+  --color-stage-ring: rgba(255, 255, 255, 0.06);
+  --color-drawing-side: #0d0d0d;
+  --color-drawing-top: #131313;
+
+  /* Mockup palette. Every value below is copied from the app's Pure Black
+     theme — `pureBlackDarkColors` in packages/app/src/styles/theme.ts. Do not
      eyeball these from a screenshot; re-read theme.ts and copy. */
 
   /* Surfaces */
-  --color-mock-surface0: #181b1a;
-  --color-mock-surface1: #1e2120;
-  --color-mock-surface2: #272a29;
-  --color-mock-surface3: #434645;
-  --color-mock-surface4: #595b5b;
-  --color-mock-surface-diff-empty: #252827;
-  --color-mock-sidebar: #141716;
+  --color-mock-surface0: #000000;
+  --color-mock-surface1: #0a0a0a;
+  --color-mock-surface2: #181818;
+  --color-mock-surface3: #303030;
+  --color-mock-surface4: #454545;
+  --color-mock-sidebar-selected: #1d1d1d;
+  --color-mock-sidebar: #000000;
 
   /* Foregrounds */
   --color-mock-fg: #fafafa;
-  --color-mock-fg-muted: #a1a5a4;
-  --color-mock-fg-xmuted: #717574;
+  --color-mock-fg-muted: #a1a1aa;
+  --color-mock-fg-xmuted: #71717a;
 
   /* Borders and accent */
-  --color-mock-border: #252b2a;
-  --color-mock-border-accent: #2f3534;
+  --color-mock-border: #161616;
+  --color-mock-border-accent: #252525;
   --color-mock-accent: #20744a;
   --color-mock-accent-bright: #7ccba0;
   --color-mock-destructive: #c64f43;
@@ -1051,45 +987,49 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --color-background: #ffffff;
-  --color-foreground: #141817;
-  --color-muted: #f1f4f3;
-  --color-muted-foreground: #525957;
-  --color-extra-muted-foreground: #666e6b;
-  --color-card: #f7f9f8;
+  --color-foreground: #18181b;
+  --color-muted: #f4f4f5;
+  --color-muted-foreground: #52525b;
+  --color-extra-muted-foreground: #6b6b74;
+  --color-card: #f5f5f6;
   --color-popover: #ffffff;
-  --color-border: #dfe4e2;
-  --color-scrollbar-handle: #b8c0bd;
-  --color-primary: #1e7e48;
+  --color-border: #e4e4e7;
+  --color-scrollbar-handle: #b4b4bb;
+  --color-primary: #3f3f46;
   --color-primary-foreground: #ffffff;
-  --color-accent-text: #1b6d41;
-  --color-brand-green: #20744a;
-  --color-secondary: #ebefed;
-  --color-secondary-foreground: #141817;
+  --color-accent-text: #3f3f46;
+  --color-emphasis: #a1a1aa;
+  --color-secondary: #ececee;
+  --color-secondary-foreground: #18181b;
 
-  --color-hairline: rgba(16, 22, 21, 0.09);
-  --color-hairline-strong: rgba(16, 22, 21, 0.16);
-  --color-tick: rgba(16, 22, 21, 0.24);
-  --color-surface-subtle: rgba(16, 22, 21, 0.025);
-  --color-surface-hover: rgba(16, 22, 21, 0.045);
-  --color-surface-active: rgba(16, 22, 21, 0.08);
-  --color-surface-code: #f6f8f7;
-  --color-surface-code-header: rgba(16, 22, 21, 0.035);
-  --color-prose: rgba(20, 24, 23, 0.78);
-  --color-prose-strong: rgba(20, 24, 23, 0.92);
+  --color-hairline: rgba(24, 24, 27, 0.09);
+  --color-hairline-strong: rgba(24, 24, 27, 0.16);
+  --color-tick: rgba(24, 24, 27, 0.24);
+  --color-surface-subtle: rgba(24, 24, 27, 0.025);
+  --color-surface-hover: rgba(24, 24, 27, 0.045);
+  --color-surface-active: rgba(24, 24, 27, 0.08);
+  --color-surface-code: #f7f7f8;
+  --color-surface-code-header: rgba(24, 24, 27, 0.035);
+  --color-prose: rgba(24, 24, 27, 0.78);
+  --color-prose-strong: rgba(24, 24, 27, 0.92);
   --color-status-success: #3e704a;
   --color-status-warning: #8f6224;
   --color-status-danger: #9d433b;
   --color-dot-success: #299f51;
   --color-dot-warning: #b37824;
   --color-dot-danger: #dc2626;
-  --color-client-desktop: #0369a1;
-  --color-client-web: #15803d;
-  --color-client-mobile: #7e22ce;
-  --color-overlay-backdrop: rgba(16, 22, 21, 0.35);
-  --color-ring: rgba(20, 24, 23, 0.32);
-  --color-popover-shadow: rgba(16, 22, 21, 0.12);
-  --color-mockup-ring: rgba(16, 22, 21, 0.12);
-  --color-mockup-shadow: rgba(16, 22, 21, 0.14);
+  --color-overlay-backdrop: rgba(24, 24, 27, 0.35);
+  --color-ring: rgba(24, 24, 27, 0.32);
+  --color-popover-shadow: rgba(24, 24, 27, 0.12);
+  --color-mockup-ring: rgba(24, 24, 27, 0.12);
+  --color-mockup-shadow: rgba(24, 24, 27, 0.14);
+
+  /* The block behind a product picture, and the machines drawn on one. */
+  --color-stage-top: #f6f6f7;
+  --color-stage-bottom: #eeeef0;
+  --color-stage-ring: rgba(24, 24, 27, 0.06);
+  --color-drawing-side: #f3f3f5;
+  --color-drawing-top: #fbfbfc;
 
   /* Mockup palette — copied from `lightSemanticColors` in packages/app/src/styles/theme.ts
      and `IDENTITY_FOREGROUND_LIGHT` / `lightHighlightColors`. */
@@ -1098,7 +1038,7 @@
   --color-mock-surface2: #f4f4f5;
   --color-mock-surface3: #e4e4e7;
   --color-mock-surface4: #d4d4d8;
-  --color-mock-surface-diff-empty: #f4f4f5;
+  --color-mock-sidebar-selected: #d4d4d5;
   --color-mock-sidebar: #f4f4f5;
 
   --color-mock-fg: #1a1a1e;
@@ -1155,52 +1095,56 @@
   :root:not([data-theme]) {
     color-scheme: light;
     --color-background: #ffffff;
-    --color-foreground: #141817;
-    --color-muted: #f1f4f3;
-    --color-muted-foreground: #525957;
-    --color-extra-muted-foreground: #666e6b;
-    --color-card: #f7f9f8;
+    --color-foreground: #18181b;
+    --color-muted: #f4f4f5;
+    --color-muted-foreground: #52525b;
+    --color-extra-muted-foreground: #6b6b74;
+    --color-card: #f5f5f6;
     --color-popover: #ffffff;
-    --color-border: #dfe4e2;
-    --color-scrollbar-handle: #b8c0bd;
-    --color-primary: #1e7e48;
+    --color-border: #e4e4e7;
+    --color-scrollbar-handle: #b4b4bb;
+    --color-primary: #3f3f46;
     --color-primary-foreground: #ffffff;
-    --color-accent-text: #1b6d41;
-    --color-brand-green: #20744a;
-    --color-secondary: #ebefed;
-    --color-secondary-foreground: #141817;
+    --color-accent-text: #3f3f46;
+    --color-emphasis: #a1a1aa;
+    --color-secondary: #ececee;
+    --color-secondary-foreground: #18181b;
 
-    --color-hairline: rgba(16, 22, 21, 0.09);
-    --color-hairline-strong: rgba(16, 22, 21, 0.16);
-    --color-tick: rgba(16, 22, 21, 0.24);
-    --color-surface-subtle: rgba(16, 22, 21, 0.025);
-    --color-surface-hover: rgba(16, 22, 21, 0.045);
-    --color-surface-active: rgba(16, 22, 21, 0.08);
-    --color-surface-code: #f6f8f7;
-    --color-surface-code-header: rgba(16, 22, 21, 0.035);
-    --color-prose: rgba(20, 24, 23, 0.78);
-    --color-prose-strong: rgba(20, 24, 23, 0.92);
+    --color-hairline: rgba(24, 24, 27, 0.09);
+    --color-hairline-strong: rgba(24, 24, 27, 0.16);
+    --color-tick: rgba(24, 24, 27, 0.24);
+    --color-surface-subtle: rgba(24, 24, 27, 0.025);
+    --color-surface-hover: rgba(24, 24, 27, 0.045);
+    --color-surface-active: rgba(24, 24, 27, 0.08);
+    --color-surface-code: #f7f7f8;
+    --color-surface-code-header: rgba(24, 24, 27, 0.035);
+    --color-prose: rgba(24, 24, 27, 0.78);
+    --color-prose-strong: rgba(24, 24, 27, 0.92);
     --color-status-success: #3e704a;
     --color-status-warning: #8f6224;
     --color-status-danger: #9d433b;
     --color-dot-success: #299f51;
     --color-dot-warning: #b37824;
     --color-dot-danger: #dc2626;
-    --color-client-desktop: #0369a1;
-    --color-client-web: #15803d;
-    --color-client-mobile: #7e22ce;
-    --color-overlay-backdrop: rgba(16, 22, 21, 0.35);
-    --color-ring: rgba(20, 24, 23, 0.32);
-    --color-popover-shadow: rgba(16, 22, 21, 0.12);
-    --color-mockup-ring: rgba(16, 22, 21, 0.12);
-    --color-mockup-shadow: rgba(16, 22, 21, 0.14);
+    --color-overlay-backdrop: rgba(24, 24, 27, 0.35);
+    --color-ring: rgba(24, 24, 27, 0.32);
+    --color-popover-shadow: rgba(24, 24, 27, 0.12);
+    --color-mockup-ring: rgba(24, 24, 27, 0.12);
+    --color-mockup-shadow: rgba(24, 24, 27, 0.14);
+
+    /* The block behind a product picture, and the machines drawn on one. */
+    --color-stage-top: #f6f6f7;
+    --color-stage-bottom: #eeeef0;
+    --color-stage-ring: rgba(24, 24, 27, 0.06);
+    --color-drawing-side: #f3f3f5;
+    --color-drawing-top: #fbfbfc;
 
     --color-mock-surface0: #ffffff;
     --color-mock-surface1: #fafafa;
     --color-mock-surface2: #f4f4f5;
     --color-mock-surface3: #e4e4e7;
     --color-mock-surface4: #d4d4d8;
-    --color-mock-surface-diff-empty: #f4f4f5;
+    --color-mock-sidebar-selected: #d4d4d5;
     --color-mock-sidebar: #f4f4f5;
     --color-mock-fg: #1a1a1e;
     --color-mock-fg-muted: #71717a;

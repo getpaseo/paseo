@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import * as Haptics from "expo-haptics";
 import DraggableFlatList, {
@@ -15,6 +16,7 @@ import DraggableFlatList, {
 } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
 import { withUnistyles } from "react-native-unistyles";
+import { useRetainedPanelActive } from "./retained-panel";
 import { useContentDrag } from "@/components/ui/content-drag";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { createDragHold } from "./drag-reorder/drag-hold";
@@ -26,6 +28,15 @@ import type {
 } from "./draggable-list.types";
 
 export type { DraggableListHandleProps, DraggableListProps, DraggableRenderItemInfo };
+
+// The list's gesture detector is the only reader, so showing or hiding a retained host reattaches
+// its handlers without rendering the list or its rows. See the draggable-flatlist patch.
+const DragHostActiveContext = createContext(true);
+
+function DragHost({ retained, children }: { retained: boolean; children: ReactNode }) {
+  const active = useRetainedPanelActive({ subscribe: retained });
+  return <DragHostActiveContext value={active}>{children}</DragHostActiveContext>;
+}
 
 /** The row's `drag()`, for its handle. */
 const RowDragContext = createContext<(() => void) | null>(null);
@@ -117,7 +128,7 @@ export function DraggableList<T>({
   onRefresh,
   extraData,
   simultaneousGestureRef,
-  gestureHostPresented,
+  retainedGestureHost = false,
   waitFor,
   onDragBegin: onDragBeginProp,
   nestable = false,
@@ -129,6 +140,10 @@ export function DraggableList<T>({
   const dragGestureRef = useRef<GestureType | undefined>(undefined);
   // Passive effects run after the list's gesture detector has attached and filled the ref.
   useEffect(() => attachContentDrag?.(dragGestureRef), [attachContentDrag]);
+  // Given this ref, the list's pan fails on a move unless a row is armed. A list that does not
+  // scroll itself needs that too: activating on movement, the pan takes a quick flick before the
+  // page's scroll view does.
+  const panWaitsForRow = Boolean(attachContentDrag) || !scrollEnabled;
 
   // Pass the ref directly to DraggableFlatList - it handles gesture
   // coordination internally for nestable lists.
@@ -189,39 +204,42 @@ export function DraggableList<T>({
   );
 
   return (
-    <ListComponent
-      testID={testID}
-      data={data}
-      keyExtractor={keyExtractor}
-      renderItem={handleRenderItem}
-      onDragEnd={handleDragEnd}
-      style={style}
-      containerStyle={resolvedContainerStyle}
-      contentContainerStyle={contentContainerStyle}
-      ListFooterComponent={ListFooterComponent}
-      ListHeaderComponent={ListHeaderComponent}
-      ListEmptyComponent={ListEmptyComponent}
-      showsVerticalScrollIndicator={showsVerticalScrollIndicator}
-      scrollEnabled={scrollEnabled}
-      // A list that doesn't scroll shows every row, so it renders them all in its first commit.
-      // FlatList's default first render is 10 rows; a list remounted by a drop would paint 10
-      // rows, then grow on a later commit. A nestable list is the exception: its
-      // NestableScrollContainer is a VirtualizedList, so it renders only the rows near that
-      // container's viewport, and a hidden sidebar does not render rows nobody can see.
-      initialNumToRender={scrollEnabled || nestable ? undefined : data.length}
-      windowSize={nestable ? NESTED_WINDOW_SIZE : undefined}
-      extraData={extraData}
-      simultaneousHandlers={simultaneousHandlers}
-      dragGestureHostPresented={gestureHostPresented}
-      dragGestureRef={attachContentDrag ? dragGestureRef : undefined}
-      // Higher activation distance reduces accidental drag capture while nested
-      // lists are inside a scroll container.
-      activationDistance={20}
-      onDragBegin={handleDragBegin}
-      onRelease={handleRelease}
-      // @ts-ignore - waitFor is supported by RNGH FlatList but missing from DraggableFlatList types
-      waitFor={waitFor}
-      refreshControl={refreshControl}
-    />
+    <DragHost retained={retainedGestureHost}>
+      <ListComponent
+        testID={testID}
+        data={data}
+        keyExtractor={keyExtractor}
+        renderItem={handleRenderItem}
+        onDragEnd={handleDragEnd}
+        style={style}
+        containerStyle={resolvedContainerStyle}
+        contentContainerStyle={contentContainerStyle}
+        ListFooterComponent={ListFooterComponent}
+        ListHeaderComponent={ListHeaderComponent}
+        ListEmptyComponent={ListEmptyComponent}
+        showsVerticalScrollIndicator={showsVerticalScrollIndicator}
+        scrollEnabled={scrollEnabled}
+        keyboardShouldPersistTaps="handled"
+        // A list that doesn't scroll shows every row, so it renders them all in its first commit.
+        // FlatList's default first render is 10 rows; a list remounted by a drop would paint 10
+        // rows, then grow on a later commit. A nestable list is the exception: its
+        // NestableScrollContainer is a VirtualizedList, so it renders only the rows near that
+        // container's viewport, and a hidden sidebar does not render rows nobody can see.
+        initialNumToRender={scrollEnabled || nestable ? undefined : data.length}
+        windowSize={nestable ? NESTED_WINDOW_SIZE : undefined}
+        extraData={extraData}
+        simultaneousHandlers={simultaneousHandlers}
+        dragGestureHostContext={DragHostActiveContext}
+        dragGestureRef={panWaitsForRow ? dragGestureRef : undefined}
+        // Higher activation distance reduces accidental drag capture while nested
+        // lists are inside a scroll container.
+        activationDistance={20}
+        onDragBegin={handleDragBegin}
+        onRelease={handleRelease}
+        // @ts-ignore - waitFor is supported by RNGH FlatList but missing from DraggableFlatList types
+        waitFor={waitFor}
+        refreshControl={refreshControl}
+      />
+    </DragHost>
   );
 }

@@ -1,10 +1,6 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it } from "vitest";
-import {
-  createChangeLock,
-  removePasswordAndDisable,
-  runConfirmed,
-  runFromSheet,
-} from "./change-lock";
+import { createChangeLock, runConfirmed, runFromSheet } from "./change-lock";
 
 function deferred() {
   let resolve: () => void = () => {};
@@ -37,6 +33,15 @@ describe("runFromSheet", () => {
       throw new Error("Only owners can do that.");
     });
     expect(failed).toEqual({ status: "failed", message: "Only owners can do that." });
+    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "done" });
+  });
+
+  it("tells a lost connection from a refusal and accepts a retry", async () => {
+    const exclusive = createChangeLock();
+    const lost = await runFromSheet(exclusive, async () => {
+      throw new DaemonConnectionError("Transport closed (code 0)");
+    });
+    expect(lost).toEqual({ status: "connection_lost" });
     expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "done" });
   });
 });
@@ -85,95 +90,5 @@ describe("runConfirmed", () => {
     answer.resolve();
     await first;
     expect(sent).toEqual(["first"]);
-  });
-});
-
-describe("removePasswordAndDisable", () => {
-  it("removes the password, disables, then forgets it, holding the lock throughout", async () => {
-    const exclusive = createChangeLock();
-    const removal = deferred();
-    const disabling = deferred();
-    const disableStarted = deferred();
-    const sent: string[] = [];
-    const running = removePasswordAndDisable(
-      exclusive,
-      {
-        remove: async () => {
-          sent.push("remove password");
-          await removal.promise;
-        },
-        forget: async () => {
-          sent.push("forget password");
-        },
-      },
-      async () => {
-        sent.push("disable");
-        disableStarted.resolve();
-        await disabling.promise;
-      },
-    );
-    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
-    expect(sent).toEqual(["remove password"]);
-    removal.resolve();
-    await disableStarted.promise;
-    expect(await runFromSheet(exclusive, async () => {})).toEqual({ status: "busy" });
-    expect(sent).toEqual(["remove password", "disable"]);
-    disabling.resolve();
-    expect(await running).toEqual({ status: "done" });
-    expect(sent).toEqual(["remove password", "disable", "forget password"]);
-  });
-
-  it("reports an incomplete change, and forgets the removed password, when disabling fails", async () => {
-    const sent: string[] = [];
-    const denied = new Error("Permission denied");
-    const outcome = await removePasswordAndDisable(
-      createChangeLock(),
-      {
-        remove: async () => {},
-        forget: async () => {
-          sent.push("forget password");
-        },
-      },
-      async () => {
-        throw denied;
-      },
-    );
-    expect(outcome).toEqual({ status: "incomplete", error: denied });
-    expect(sent).toEqual(["forget password"]);
-  });
-
-  it("reports an incomplete change when the removed password cannot be forgotten", async () => {
-    const unsaved = new Error("Storage is full");
-    const outcome = await removePasswordAndDisable(
-      createChangeLock(),
-      {
-        remove: async () => {},
-        forget: async () => {
-          throw unsaved;
-        },
-      },
-      async () => {},
-    );
-    expect(outcome).toEqual({ status: "incomplete", error: unsaved });
-  });
-
-  it("changes nothing else when the password is not removed", async () => {
-    const sent: string[] = [];
-    const failed = removePasswordAndDisable(
-      createChangeLock(),
-      {
-        remove: async () => {
-          throw new Error("Current password is incorrect");
-        },
-        forget: async () => {
-          sent.push("forget password");
-        },
-      },
-      async () => {
-        sent.push("disable");
-      },
-    );
-    await expect(failed).rejects.toThrow("Current password is incorrect");
-    expect(sent).toEqual([]);
   });
 });

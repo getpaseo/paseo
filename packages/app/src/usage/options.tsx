@@ -21,8 +21,9 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { MenuSettingsRows, SettingsRow, SettingsSwitch } from "@/components/settings";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Alert } from "@/components/ui/alert";
-import { useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
+import { formatUsageSourceName } from "./format";
 import { useUsageSetting } from "./setting";
 import { useUsageDisplay, type UsageDisplay } from "./display";
 import { useUsageInSidebar } from "./in-sidebar";
@@ -56,6 +57,7 @@ export function UsageOptions({
   onOpenChange?: (open: boolean) => void;
 }) {
   const setting = useUsageSetting(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? serverId;
   const { t } = useTranslation();
   const displayAsOptions: SegmentedControlOption<UsageDisplayAs>[] = [
@@ -144,8 +146,12 @@ export function UsageOptions({
             {setting.supported ? (
               <SettingsSwitch
                 label={t("providerUsage.checkUsage")}
-                hint={t("providerUsage.checkUsageHint", { host: hostLabel })}
-                disabled={!setting.ready}
+                hint={
+                  isConnected
+                    ? t("providerUsage.checkUsageHint", { host: hostLabel })
+                    : t("workspace.terminal.hostDisconnected")
+                }
+                disabled={!setting.ready || !isConnected}
                 value={setting.enabled}
                 onValueChange={setting.setEnabled}
               />
@@ -245,7 +251,7 @@ function UsageSourceMenuItem({
       onToggle={handleSelect}
       testID={`usage-source-toggle-${entry.id}`}
     >
-      {entry.sourceLabel}
+      {formatUsageSourceName(entry)}
     </DropdownMenuCheckboxItem>
   );
 }

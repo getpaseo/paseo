@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { create } from "zustand";
 import { useToast } from "@/contexts/toast-context";
 import {
   getHostRuntimeStore,
@@ -9,7 +10,28 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 
-/** Reloads an agent from its provider and fetches the rows the reload added, reporting by toast. */
+/**
+ * Why each agent's last Reload agent failed. The toast goes away and the host records nothing on
+ * the agent, so the app keeps the reason for the agent's own screen.
+ */
+const useReloadFailures = create<Partial<Record<string, string>>>(() => ({}));
+
+function reloadKey(serverId: string, agentId: string): string {
+  return `${serverId}:${agentId}`;
+}
+
+export function useReloadFailure(serverId: string, agentId: string): string | null {
+  return useReloadFailures((failures) => failures[reloadKey(serverId, agentId)] ?? null);
+}
+
+export function clearReloadFailure(serverId: string, agentId: string): void {
+  useReloadFailures.setState({ [reloadKey(serverId, agentId)]: undefined });
+}
+
+/**
+ * Reloads an agent from its provider and fetches the rows the reload added, reporting by toast. A
+ * failure also stays readable through `useReloadFailure`.
+ */
 export function useReloadAgent(serverId: string): (agentId: string) => Promise<void> {
   const { t } = useTranslation();
   const toast = useToast();
@@ -23,6 +45,7 @@ export function useReloadAgent(serverId: string): (agentId: string) => Promise<v
         return;
       }
 
+      clearReloadFailure(serverId, agentId);
       toast.show(t("workspace.tabs.toasts.reloadingAgent"), { durationMs: null });
       try {
         const refreshed = await client.refreshAgent(agentId);
@@ -45,9 +68,10 @@ export function useReloadAgent(serverId: string): (agentId: string) => Promise<v
           toast.show(t("workspace.tabs.toasts.reloadedAgent"), { variant: "success" });
         }
       } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : t("workspace.tabs.toasts.failedToReloadAgent"),
-        );
+        const message =
+          error instanceof Error ? error.message : t("workspace.tabs.toasts.failedToReloadAgent");
+        useReloadFailures.setState({ [reloadKey(serverId, agentId)]: message });
+        toast.error(message);
       }
     },
     [client, isConnected, serverId, toast, t],

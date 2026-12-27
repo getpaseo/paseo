@@ -25,7 +25,7 @@ On Android, a long press on text inside a table cell starts native selection wit
 
 ## Diagrams in lists and quotes
 
-Selection stops at a Mermaid diagram. Native extracts Mermaid fences into separate views because the library exposes no native block renderer override. A diagram inside a list or quote therefore appears outside that container, and its following prose starts a separate Markdown fragment.
+Selection stops at a Mermaid diagram. Native cuts fences with a [renderer](markdown-renderer.md#code-fence-renderers) into separate views because the library exposes no native block renderer override. A diagram inside a list or quote therefore appears outside that container, and its following prose starts a separate Markdown fragment.
 
 Reopening a list marker or quote prefix on the following fragment cannot place the diagram inside the original container or continue its quote rule. Preserving the group requires a native block renderer hook or a host that owns the whole group. Keep native diagrams at the top level until that exists; nested grouping remains a known limitation.
 

@@ -1,15 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act } from "react";
+import React, { act, useEffect, useLayoutEffect, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCoreRegistries } from "@/core-actions";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import type { SwitchDestination } from "@/mobile-panels/switch-cover";
-import {
-  createPostUnarchiveRevealHolds,
-  usePostUnarchiveRevealHold,
-} from "@/screens/workspace/post-unarchive-reveal-holds";
+import type { FirstContent, SwitchDestination } from "@/mobile-panels/switch-cover";
 import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
+import {
+  resolveGateSwitchContent,
+  resolveRetainedGateSwitchMount,
+} from "@/screens/workspace/gate/workspace-gate";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -28,7 +28,6 @@ let container: HTMLDivElement | null = null;
 function gateState(routeState: WorkspaceRouteState, isHoldingHandoff = false): WorkspaceGateState {
   return {
     ...coverWorkspace({ routeState, isHoldingHandoff }),
-    revealHolds: createPostUnarchiveRevealHolds(),
     isPaneRouteFocused: !isHoldingHandoff,
     paneFocusSuspended: isHoldingHandoff,
     visibleAgentIds: [],
@@ -42,30 +41,51 @@ function gateState(routeState: WorkspaceRouteState, isHoldingHandoff = false): W
   };
 }
 
-/** Workspace content with something that must be laid out before it can be revealed. */
 function Content() {
-  usePostUnarchiveRevealHold(true);
   return <div data-testid="workspace-content" />;
+}
+
+function stepLog() {
+  const order: string[] = [];
+  return { order, log: (step: string) => order.push(step) };
+}
+
+/** Content that logs its commit, the end of the task that committed it, and its deferred effects. */
+function LoggedContent({ log }: { log: (step: string) => void }) {
+  useLayoutEffect(() => {
+    log("commit");
+    queueMicrotask(() => log("task end"));
+  }, [log]);
+  useEffect(() => {
+    log("effects");
+  }, [log]);
+  return <Content />;
 }
 
 function render(
   gate: WorkspaceGateState,
-  input: { workspace?: typeof WORKSPACE; switchDestination?: SwitchDestination } = {},
+  input: {
+    workspace?: typeof WORKSPACE;
+    switchDestination?: SwitchDestination;
+    content?: ReactElement;
+    commit?: (update: () => void) => void;
+  } = {},
 ) {
-  const { workspace = WORKSPACE, switchDestination = null } = input;
+  const { workspace = WORKSPACE, switchDestination = null, content = <Content /> } = input;
+  const { commit = act } = input;
   if (!root) {
     container = document.createElement("div");
     Object.assign(container.style, { display: "flex", width: "400px", height: "400px" });
     document.body.append(container);
     root = createRoot(container);
   }
-  act(() =>
+  commit(() =>
     root?.render(
       <QueryClientProvider client={queryClient}>
         <CoreRegistriesProvider registries={core}>
           <WorkspaceProvider workspace={workspace}>
             <WorkspaceGate gate={gate} isFocused switchDestination={switchDestination}>
-              <Content />
+              {content}
             </WorkspaceGate>
           </WorkspaceProvider>
         </CoreRegistriesProvider>
@@ -122,12 +142,11 @@ function switchDestinationProbe(id: number) {
 }
 
 describe("WorkspaceGate", () => {
-  it("shows the workspace once the route is ready, holding nothing back", () => {
+  it("shows the workspace once the route is ready", () => {
     const gate = gateState(READY);
     render(gate);
     expect(query("workspace-content")).not.toBeNull();
     expect(query("workspace-loading")).toBeNull();
-    expect(gate.revealHolds.isHeld()).toBe(false);
   });
 
   it("shows the gate instead of the workspace while the route cannot be used", () => {
@@ -135,6 +154,24 @@ describe("WorkspaceGate", () => {
     expect(query("workspace-loading")).not.toBeNull();
     expect(query("workspace-content")).toBeNull();
   });
+
+  it.each([
+    { waitingFor: "cache", content: { kind: "waiting", reason: "local" } },
+    { waitingFor: "connection", content: { kind: "fallthrough", view: "host-wait" } },
+    { waitingFor: "workspace", content: { kind: "fallthrough", view: "host-wait" } },
+  ] as const)(
+    "tells a switch cover whether a route waiting for $waitingFor needs the host",
+    ({ waitingFor, content }) => {
+      const presented: FirstContent[] = [];
+      render(gateState({ kind: "loading", hostName: "Laptop", waitingFor }), {
+        switchDestination: {
+          ...switchDestinationProbe(1),
+          present: (next) => presented.push(next),
+        },
+      });
+      expect(presented).toEqual([content]);
+    },
+  );
 
   it("answers a switch for a rebound workspace with that workspace's own layout", async () => {
     const first = switchDestinationProbe(1);
@@ -151,6 +188,26 @@ describe("WorkspaceGate", () => {
     await expect.poll(() => second.laidOutCount).toBeGreaterThan(0);
   });
 
+  it("reports the layout after the commit, ahead of the effects that commit deferred", async () => {
+    const { order, log } = stepLog();
+    // Outside `act`, which runs the effects inside the commit's own task.
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+    try {
+      render(gateState(READY), {
+        commit: (update) => update(),
+        content: <LoggedContent log={log} />,
+        switchDestination: {
+          ...switchDestinationProbe(1),
+          laidOut: () => log("laid out"),
+        },
+      });
+      await expect.poll(() => order).toContain("effects");
+    } finally {
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    }
+    expect(order.slice(0, 4)).toEqual(["commit", "task end", "laid out", "effects"]);
+  });
+
   it("leaves nothing of a covered workspace behind when rebound", async () => {
     const next = workspaceRef("srv-gate", "ws-next");
     render(gateState(READY), { workspace: next });
@@ -165,20 +222,86 @@ describe("WorkspaceGate", () => {
     await expect.poll(() => destination.laidOutCount).toBeGreaterThan(0);
   });
 
-  it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {
-    const held = gateState(UNARCHIVING, true);
-    render(held);
+  it("mounts the workspace hidden under the gate through a handoff, then reveals the same node", () => {
+    render(gateState(UNARCHIVING, true));
     const content = query("workspace-content");
     if (!content) throw new Error("content is not mounted behind the gate");
     expect(getComputedStyle(content).visibility).toBe("hidden");
     expect(query("workspace-recovery-action")).not.toBeNull();
-    expect(held.revealHolds.isHeld()).toBe(true);
 
-    render({ ...gateState(READY), revealHolds: held.revealHolds });
+    render(gateState(READY));
     // The same node is revealed, not mounted again.
     expect(query("workspace-content")).toBe(content);
     expect(getComputedStyle(content).visibility).toBe("visible");
     expect(query("workspace-recovery-action")).toBeNull();
-    expect(held.revealHolds.isHeld()).toBe(false);
+  });
+
+  it("retains the switch mount identity across post-finish commits on the same workspace and resets on rebind", () => {
+    const idle = resolveRetainedGateSwitchMount(null, {
+      workspaceKey: "srv:ws-1",
+      switchDestination: null,
+      isFocused: true,
+      cover: null,
+    });
+    expect(idle).toEqual({ workspaceKey: "srv:ws-1", switchId: 0, liftOnMount: false });
+
+    // Commit 1: destination opens for switch 42.
+    const commit1 = resolveRetainedGateSwitchMount(idle, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: switchDestinationProbe(42),
+      isFocused: true,
+      cover: null,
+    });
+    expect(commit1).toEqual({ workspaceKey: "srv:ws-2", switchId: 42, liftOnMount: false });
+
+    // Commit 2: finishIfReady clears switchDestination before native pulls Commit 1.
+    // The marker must retain switchId=42 so a coalesced Fabric transaction still mounts it.
+    const commit2 = resolveRetainedGateSwitchMount(commit1, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: null,
+      isFocused: true,
+      cover: null,
+    });
+    expect(commit2).toEqual({ workspaceKey: "srv:ws-2", switchId: 42, liftOnMount: false });
+
+    // Rebinding to another workspace without an active switch clears the retained switchId.
+    const rebound = resolveRetainedGateSwitchMount(commit2, {
+      workspaceKey: "srv:ws-3",
+      switchDestination: null,
+      isFocused: true,
+      cover: null,
+    });
+    expect(rebound).toEqual({ workspaceKey: "srv:ws-3", switchId: 0, liftOnMount: false });
+  });
+
+  it("derives gate readiness and native liftOnMount from one FirstContent mapping", () => {
+    expect(resolveGateSwitchContent(null)).toBeNull();
+    expect(resolveGateSwitchContent(LOADING)).toEqual({ kind: "waiting", reason: "local" });
+    expect(
+      resolveGateSwitchContent({ kind: "loading", hostName: "Laptop", waitingFor: "connection" }),
+    ).toEqual({ kind: "fallthrough", view: "host-wait" });
+    expect(
+      resolveGateSwitchContent({ kind: "loading", hostName: "Laptop", waitingFor: "workspace" }),
+    ).toEqual({ kind: "fallthrough", view: "host-wait" });
+    expect(resolveGateSwitchContent(UNARCHIVING)).toEqual({
+      kind: "fallthrough",
+      view: "recovery",
+    });
+
+    const hostWaitMount = resolveRetainedGateSwitchMount(null, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: switchDestinationProbe(7),
+      isFocused: true,
+      cover: { kind: "loading", hostName: "Laptop", waitingFor: "workspace" },
+    });
+    expect(hostWaitMount.liftOnMount).toBe(true);
+
+    const cacheWaitMount = resolveRetainedGateSwitchMount(null, {
+      workspaceKey: "srv:ws-2",
+      switchDestination: switchDestinationProbe(8),
+      isFocused: true,
+      cover: LOADING,
+    });
+    expect(cacheWaitMount.liftOnMount).toBe(false);
   });
 });

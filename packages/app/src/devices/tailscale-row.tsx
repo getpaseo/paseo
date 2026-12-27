@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/contexts/toast-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -54,12 +54,17 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
       />
     );
   }
-  if (client && connection === "online" && serverInfo) {
-    return <TailscaleControl serverId={serverId} client={client} />;
+  if (serverInfo) {
+    return (
+      <TailscaleControl
+        serverId={serverId}
+        client={client}
+        isOnline={Boolean(client && connection === "online")}
+      />
+    );
   }
-  // Without the host the row shows no value: the switch's space stays empty. A host the app has
-  // reached before keeps its server info, so while the app retries it still reads as disconnected.
-  const lost = connection === "offline" || connection === "error" || Boolean(serverInfo);
+  // Without the host the row shows no value: the switch's space stays empty.
+  const lost = connection === "offline" || connection === "error";
   return (
     <SettingsSwitch
       label={LABEL}
@@ -69,9 +74,17 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   );
 }
 
-function TailscaleControl({ serverId, client }: { serverId: string; client: HostClient }) {
+function TailscaleControl({
+  serverId,
+  client,
+  isOnline,
+}: {
+  serverId: string;
+  client: HostClient | null;
+  isOnline: boolean;
+}) {
   const { t } = useTranslation();
-  const tailscale = useTailscale(serverId, client);
+  const tailscale = useTailscale(serverId, client, isOnline);
   const { status } = tailscale;
   const installLinks = useMemo(
     () => [{ href: TAILSCALE_DOWNLOAD_URL, label: t("devices.tailscale.install") }],
@@ -161,19 +174,25 @@ interface TailscaleChange {
  * Turning Tailscale off over the connection it would cut asks first, and nothing changes on screen
  * until the user confirms.
  */
-function useTailscale(serverId: string, client: HostClient) {
+function useTailscale(serverId: string, client: HostClient | null, isOnline: boolean) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["tailscale-status", serverId], [serverId]);
   const fetchStatus = useCallback(async () => {
+    if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
     const { tailscale } = await client.getDaemonStatus({ includeProviders: false });
     if (!tailscale) throw new Error("Host did not report Tailscale status");
     return tailscale;
-  }, [client]);
+  }, [client, t]);
 
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey,
-    queryFn: fetchStatus,
+    read: async (hostClient) => {
+      const { tailscale } = await hostClient.getDaemonStatus({ includeProviders: false });
+      if (!tailscale) throw new Error("Host did not report Tailscale status");
+      return tailscale;
+    },
     // Tailscale can come up after the host does; polling and returning to the window pick it up.
     refetchInterval: 2_000,
     refetchOnWindowFocus: true,
@@ -183,6 +202,7 @@ function useTailscale(serverId: string, client: HostClient) {
 
   const change = useMutation({
     mutationFn: async ({ enabled, confirmed }: TailscaleChange) => {
+      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
       await queryClient.cancelQueries({ queryKey });
       return client.setTailscaleEnabled(enabled, confirmed);
     },
@@ -256,19 +276,22 @@ function useTailscale(serverId: string, client: HostClient) {
     runRefresh();
   }, [resetChange, runRefresh]);
 
+  const switchDisabled = !isOnline || control.switchDisabled;
+  const refreshDisabled = !isOnline || control.refreshDisabled;
+
   return {
     status,
     value: control.value,
     showSwitch: control.showSwitch,
-    switchDisabled: control.switchDisabled,
+    switchDisabled,
     showRefresh: control.showRefresh,
     refreshing: control.refreshing,
-    refreshDisabled: control.refreshDisabled,
+    refreshDisabled,
     showInstallLink: control.showInstallLink,
     error: control.errorKey ? t(control.errorKey) : undefined,
     // A tap is ignored until the host answers the one before it.
-    setEnabled: control.switchDisabled ? undefined : setEnabled,
-    refresh: control.refreshDisabled ? undefined : refresh,
+    setEnabled: switchDisabled ? undefined : setEnabled,
+    refresh: refreshDisabled ? undefined : refresh,
     address: control.address,
   };
 }

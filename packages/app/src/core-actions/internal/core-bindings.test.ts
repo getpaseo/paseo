@@ -357,6 +357,18 @@ describe("keyboard-shortcuts", () => {
       action: "paseo/workspace.pane.move-tab.down",
     },
     {
+      name: "matches Cmd+Shift+Enter to maximize the pane on macOS",
+      event: { key: "Enter", code: "Enter", metaKey: true, shiftKey: true },
+      context: { isMac: true },
+      action: "paseo/workspace.pane.maximize.toggle",
+    },
+    {
+      name: "matches Ctrl+Shift+Enter to maximize the pane on non-mac",
+      event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "message-input" },
+      action: "paseo/workspace.pane.maximize.toggle",
+    },
+    {
       name: "matches Cmd+Shift+W to close pane on macOS",
       event: { key: "W", code: "KeyW", metaKey: true, shiftKey: true },
       context: { isMac: true },
@@ -633,6 +645,11 @@ describe("keyboard-shortcuts", () => {
       name: "does not interrupt agent when command center is open",
       event: { key: "Escape", code: "Escape" },
       context: { commandCenterOpen: true },
+    },
+    {
+      name: "leaves Ctrl+Shift+Enter to a focused terminal",
+      event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "terminal" },
     },
     {
       name: "does not bind pane shortcuts on non-mac platforms",
@@ -999,6 +1016,14 @@ describe("shortcut sections", () => {
         ["mod", "shift", "K"],
       ]);
       expect(rowChord({}, "paseo/workspace.new")).toEqual([["mod", "N"]]);
+    });
+
+    it("lists a rebindable pane-maximize row on macOS and elsewhere", () => {
+      const maximize = "paseo/workspace.pane.maximize.toggle";
+      const nonMac = { isMac: false, usesDesktopBindings: false };
+
+      expect(rowChord({}, maximize)).toEqual([["mod", "shift", "Enter"]]);
+      expect(findRow(sectionsFor(nonMac), maximize)?.chord).toEqual([["ctrl", "shift", "Enter"]]);
     });
 
     // An arrow override used to render as the raw `ARROWLEFT` code, because the

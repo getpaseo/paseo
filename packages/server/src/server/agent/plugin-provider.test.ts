@@ -10,7 +10,7 @@ import {
 import { z } from "zod";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import { relative } from "node:path";
@@ -39,6 +39,7 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
@@ -48,6 +49,7 @@ import {
   isStaleProviderSessionError,
   StaleProviderSessionError,
 } from "./stale-provider-session-error.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 test("long concurrent plugin and child streams retain text-sized history through archive and release it on delete", () => {
   const fixture = fileURLToPath(new URL("./test-utils/plugin-stream-memory.ts", import.meta.url));
@@ -312,7 +314,7 @@ test("a replaced instance client keeps running its sessions and is shut down whe
   });
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
   expect(harness.closeCount()).toBe(closedBefore);
 
   await session.close();
@@ -329,7 +331,7 @@ test("a replaced instance client with no sessions is shut down at once", async (
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
 });
@@ -349,13 +351,44 @@ test("a replaced instance client is shut down when its only session fails to ope
   const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
-  retireWhileOpening = () => definition.retireClient!(replaced);
+  retireWhileOpening = () => replaced.retire!();
 
   await expect(
     replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
   ).rejects.toThrow("open failed");
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is released once, however often it is retired", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type === "session.open") retireWhileOpening();
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const shutdown = replaced.shutdown!.bind(replaced);
+  let stops = 0;
+  replaced.shutdown = () => {
+    stops += 1;
+    return shutdown();
+  };
+  retireWhileOpening = () => replaced.retire!();
+
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  expect(stops).toBe(0);
+  await session.close();
+  replaced.retire!();
+
+  expect(stops).toBe(1);
 });
 
 test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
@@ -368,9 +401,12 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: {
-        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+        work: { extends: harness.registration.id, label: "Work", instanceSettings: {} },
       },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const client = providers.work.createClient(logger);
     expect(client.capabilities.supportsDynamicModes).toBe(false);
@@ -418,7 +454,10 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: { work: { extends: template.id, label: "Work" } },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const { instancePort, createClient } = providers.work;
     const client = createClient(logger);
@@ -655,7 +694,7 @@ async function withRewindAgent(
     { workspaceId: undefined },
   );
   const messages = async () =>
-    (await manager.getTimeline(agent.id)).flatMap((item) =>
+    (await readAllAgentTimelineItems(manager, agent.id)).flatMap((item) =>
       item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
     );
   try {
@@ -1210,7 +1249,7 @@ test("a replaced instance client keeps its connection while a rewind of its only
     const rewind = session.revertConversation!({ messageId: "user-B" });
     await replayStarted.promise;
     // A key change replaces the client while the rewound session is between native bindings.
-    definition.retireClient!(client);
+    client.retire!();
     replayAllowed.resolve();
     await rewind;
 
@@ -4191,7 +4230,7 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     expect(promptCount).toBe(promptsBeforeStop);
 
     // Changing mode immediately after stopping a deferred turn must transparently reopen the session.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(currentMode).toBe("plan");
   } finally {
@@ -4280,7 +4319,7 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
     // Start Stop (takes 250ms to terminate the child on SIGTERM) and trigger a mode change mid-shutdown.
     const stopPromise = manager.cancelAgentRun(agent.id);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const modePromise = manager.setAgentMode(agent.id, "plan");
+    const modePromise = manager.applyAgentConfig(agent.id, { modeId: "plan" });
     await Promise.all([stopPromise, modePromise]);
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
@@ -4400,7 +4439,7 @@ test("does not block mode changes after a plugin refuses Stop by ignoring sessio
     expect(cancelResult.status).toBe("refused");
 
     // Settings change must not hang behind the unacknowledged session.interrupt.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
   } finally {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
@@ -4523,7 +4562,7 @@ test("bounds settings wait when Stop is queued behind an unanswered steer", asyn
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     // Mode change must complete within the bounded interrupt timeout even while Stop is queued.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
 
     releaseSteer?.();
@@ -4948,7 +4987,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
       expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
     }
 
-    const timeline = await manager.getTimeline(agent.id);
+    const timeline = await readAllAgentTimelineItems(manager, agent.id);
     const firstUser = timeline.find(
       (item) => item.type === "user_message" && item.clientMessageId === "client-img-1",
     );
@@ -5281,6 +5320,7 @@ lines.on("line", (line) => {
       cwd: dir,
       providerHandleId: persistence.sessionId,
       workspaceId: liveAgent.workspaceId ?? "",
+      assertWorkspaceActive: async () => {},
     });
     expect(await manager.listProviderSubagents(imported.id)).toMatchObject([
       { id: "child-1", parentSubagentId: null, status: "completed" },
