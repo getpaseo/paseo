@@ -8,6 +8,7 @@ import Undo2 from "lucide-react-native/icons/undo-2";
 import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
+import { isIOS } from "@/constants/platform";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import {
@@ -591,13 +592,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "flex-end",
   },
   menuSlot: {
-    width: 32,
-    height: 32,
+    width: isIOS ? 44 : 32,
+    height: isIOS ? 44 : 32,
   },
   menuButton: {
-    width: 32,
-    height: 32,
-    borderRadius: theme.borderRadius.lg,
+    width: isIOS ? 44 : 32,
+    height: isIOS ? 44 : 32,
+    borderRadius: isIOS ? theme.borderRadius.full : theme.borderRadius.lg,
     alignItems: "center",
     justifyContent: "center",
   },

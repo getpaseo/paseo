@@ -56,3 +56,8 @@ export function getIsElectronMac(): boolean {
   if (result) _isElectronMacCached = true;
   return result;
 }
+
+/** SwiftUI controls and iOS typography in compact layouts. */
+export const isIOS = Platform.OS === "ios";
+export const isIPhone = Platform.OS === "ios" && !Platform.isPad;
+export const isIPad = Platform.OS === "ios" && Platform.isPad;

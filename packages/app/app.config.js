@@ -159,6 +159,8 @@ module.exports = ({ config } = {}) => {
       supportsTablet: true,
       infoPlist: {
         NSMicrophoneUsageDescription: "This app needs access to the microphone for voice commands.",
+        NSPhotoLibraryAddUsageDescription:
+          "Save photos from your conversations to your photo library.",
         ITSAppUsesNonExemptEncryption: false,
       },
       bundleIdentifier: variant.packageId,

@@ -207,3 +207,13 @@ export function buttonMatches(
     entry.context.agentId === agentId
   );
 }
+
+/** The host plugin supplies its own permissions, switch actions and nested fallback choices. */
+export function isAccountSwitcher(entry: RegisteredPluginButton): boolean {
+  return (
+    entry.placement === "composer" &&
+    entry.id === "account" &&
+    (entry.installation.id === "zerosub" || entry.installation.id === "trail") &&
+    entry.button.behavior.kind === "menu"
+  );
+}

@@ -19,7 +19,7 @@ import { useContainedControlSize } from "@/components/ui/control-size";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 
-interface SwitchProps {
+export interface SwitchProps {
   /**
    * `null` when there is no value to show: while it loads from a host, or in a list row that has
    * nothing to switch. The switch's space stays reserved and empty, so nothing beside it moves.

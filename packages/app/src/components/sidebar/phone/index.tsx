@@ -17,11 +17,14 @@ import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-header"
 import { iconSizeFor } from "@/components/ui/control-geometry";
 import { FloatingCapsule } from "@/components/ui/floating-action-button";
 import { FLOATING_CONTROL_SIZE, FLOATING_RAIL } from "@/components/ui/floating-control";
+import { isIOS } from "@/constants/platform";
 import { BAR_HEIGHT } from "@/constants/layout";
 import { useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useLeadingPresentation } from "@/shell-layout";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
-import { shownSidebarItems, useSidebarArrangement, type PluginSidebarNavItem } from "@/sidebar-nav";
+import { shownSidebarItems, type PluginSidebarNavItem } from "@/sidebar-nav";
+import type { PhoneShortcut } from "@/sidebar-nav/phone-shortcuts";
+import { usePhoneShortcuts } from "@/sidebar-nav/use-phone-shortcuts";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { UsageSidebarItem, UsageSidebarRoot, useUsageInSidebar } from "@/usage";
 import { useVerticalBarUse } from "@/window-layout";
@@ -36,10 +39,14 @@ import {
   defaultCompactDrawerWarmupScheduler,
   scheduleCompactDrawerWarmup,
 } from "./internal/idle-warmup";
+import { PhoneHostResources } from "./internal/host-resources";
+import { PhoneListLeading } from "./internal/list-leading";
+import { ShortcutRows } from "./internal/shortcut-rows";
 import { PhonePluginsGroup } from "./internal/plugins-group";
 import { PhoneSidebarVerticalBar } from "./internal/vertical-bar";
 
 export type { PhoneMoreActions };
+export { PhoneHostResources };
 
 const NO_BOTTOM_INSETS: SidebarListBottomInsets = { list: 0, toasts: 0 };
 
@@ -85,11 +92,14 @@ function useCompactDrawerChromeMounted(
  */
 export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   enabled = true,
+  navigationButton,
   showCloseButton = false,
   actions,
   children,
 }: {
   enabled?: boolean;
+  /** Keep Search and the collapse control pinned when the sidebar shares the window. */
+  navigationButton?: ReactNode;
   showCloseButton?: boolean;
   actions: PhoneMoreActions;
   /** Renders the list, led by `top`, or what a plugin puts in the list's place, under `top`. */
@@ -110,7 +120,7 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
     overlayAllowed && sidebarPresented,
   );
   const verticalBarActive = enabled && controlsInVerticalBar && overlayAllowed && sidebarPresented;
-  const { arrangement } = useSidebarArrangement("compact");
+  const { arrangement, shortcuts, showHostStatus } = usePhoneShortcuts();
   const isDefaultSidebarView = useIsDefaultSidebarViewShown();
   const plugins = useMemo(() => shownSidebarItems(arrangement.plugins), [arrangement.plugins]);
   const bottomInsets = useMemo<SidebarListBottomInsets>(() => {
@@ -125,12 +135,24 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
       drawerChromeMounted ? (
         <PhoneListTopView
           plugins={plugins}
+          pinnedToolbar={Boolean(navigationButton)}
+          mainShortcuts={isIOS ? shortcuts.main : undefined}
+          showHostStatus={showHostStatus}
           showCloseButton={showCloseButton}
           controlsInVerticalBar={controlsInVerticalBar}
           actions={actions}
         />
       ) : undefined,
-    [actions, controlsInVerticalBar, drawerChromeMounted, plugins, showCloseButton],
+    [
+      actions,
+      controlsInVerticalBar,
+      drawerChromeMounted,
+      navigationButton,
+      plugins,
+      shortcuts.main,
+      showCloseButton,
+      showHostStatus,
+    ],
   );
   let controls: ReactNode = null;
   if (verticalBarActive) {
@@ -140,6 +162,7 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
         showDisplayMenu={isDefaultSidebarView}
         showCloseButton={showCloseButton}
         more={arrangement.more}
+        shortcuts={isIOS ? shortcuts.more : undefined}
         actions={actions}
         bottomSafeArea={safeArea.bottom}
       />
@@ -148,6 +171,7 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
     controls = (
       <PhoneFloatingControls
         more={arrangement.more}
+        shortcuts={isIOS ? shortcuts.more : undefined}
         actions={actions}
         bottomSafeArea={safeArea.bottom}
         scrimOverhang={isDefaultSidebarView ? undefined : 0}
@@ -156,9 +180,17 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
   }
   return (
     <UsageSidebarRoot>
-      <SidebarListBottomInsetsProvider insets={bottomInsets}>
+      {enabled && navigationButton ? (
+        <SidebarToolbar navigationButton={navigationButton} actions={actions} />
+      ) : null}
+      <SidebarListBottomInsetsProvider insets={navigationButton ? NO_BOTTOM_INSETS : bottomInsets}>
         {children(listTop)}
       </SidebarListBottomInsetsProvider>
+      {/* In a shared window the narrow column ends above the controls. The launcher
+          still owns the full panel overlay for its recent-project gesture. */}
+      {enabled && navigationButton ? (
+        <View aria-hidden pointerEvents="none" style={styles.toolbarSpace(bottomInsets.toasts)} />
+      ) : null}
       {controls}
     </UsageSidebarRoot>
   );
@@ -179,50 +211,91 @@ const LOCKUP_HEIGHT = 22;
 const LOCKUP_INK_LEFT_OFFSET =
   ((13.29 - PASEO_LOCKUP_STROKE_WIDTH / 2) * LOCKUP_HEIGHT) / PASEO_LOCKUP_HEIGHT;
 
+function SidebarToolbar({
+  navigationButton,
+  actions,
+  showCloseButton = false,
+  controlsInVerticalBar = false,
+}: {
+  navigationButton?: ReactNode;
+  actions: PhoneMoreActions;
+  showCloseButton?: boolean;
+  controlsInVerticalBar?: boolean;
+}) {
+  const showDisplayMenu = useIsDefaultSidebarViewShown();
+  const showHosts = !isIOS;
+  return (
+    <View style={controlsInVerticalBar ? styles.leadingLineVerticalBar : styles.leadingLine}>
+      <View style={controlsInVerticalBar ? styles.closeLineVerticalBar : styles.closeLine}>
+        {navigationButton}
+        {isIOS && !controlsInVerticalBar ? (
+          <PhoneListLeading />
+        ) : (
+          <View style={styles.logoSlot} aria-hidden testID="sidebar-phone-logo">
+            <PaseoLockup height={LOCKUP_HEIGHT} />
+          </View>
+        )}
+        {!controlsInVerticalBar && (showHosts || showDisplayMenu || showCloseButton) ? (
+          <FloatingCapsule
+            floating={false}
+            style={styles.topCapsule}
+            testID="sidebar-phone-top-capsule"
+          >
+            {showDisplayMenu ? <SidebarDisplayPreferencesMenu variant="capsule" /> : null}
+            {showHosts ? (
+              <PhoneHostsButton
+                onAddHost={actions.onAddHost}
+                onManageHosts={actions.onManageHosts}
+                onOpenHostSettings={actions.onOpenHostSettings}
+              />
+            ) : null}
+            {showCloseButton ? <PhoneCloseButton onPress={actions.closeSidebar} /> : null}
+          </FloatingCapsule>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 /**
+ * iOS shows Search, an optional host card and the shortcuts from Settings › Sidebar.
  * The top line (Paseo lockup on the 16pt left rail and, when not hosted in `VerticalBarSlot`, the
  * inline display/hosts capsule on the right rail), then the Usage summary strip when enabled in
  * the sidebar, then the Plugins group, then the rule above the list.
  */
 export const PhoneListTopView = memo(function PhoneListTopView({
   plugins,
+  mainShortcuts,
+  showHostStatus = true,
+  pinnedToolbar = false,
   showCloseButton = false,
   controlsInVerticalBar = false,
   actions,
 }: {
   plugins: readonly PluginSidebarNavItem[];
+  mainShortcuts?: readonly PhoneShortcut[];
+  showHostStatus?: boolean;
+  pinnedToolbar?: boolean;
   showCloseButton?: boolean;
   controlsInVerticalBar?: boolean;
   actions: PhoneMoreActions;
 }) {
-  const showDisplayMenu = useIsDefaultSidebarViewShown();
   const { inSidebar: showUsage } = useUsageInSidebar();
-  const hasPlugins = plugins.length > 0;
+  const hasPlugins = !mainShortcuts && plugins.length > 0;
   return (
     <View>
-      <View style={controlsInVerticalBar ? styles.leadingLineVerticalBar : styles.leadingLine}>
-        <View style={controlsInVerticalBar ? styles.closeLineVerticalBar : styles.closeLine}>
-          <View style={styles.logoSlot} aria-hidden testID="sidebar-phone-logo">
-            <PaseoLockup height={LOCKUP_HEIGHT} />
-          </View>
-          {controlsInVerticalBar ? null : (
-            <FloatingCapsule
-              floating={false}
-              style={styles.topCapsule}
-              testID="sidebar-phone-top-capsule"
-            >
-              {showDisplayMenu ? <SidebarDisplayPreferencesMenu variant="capsule" /> : null}
-              <PhoneHostsButton
-                onAddHost={actions.onAddHost}
-                onManageHosts={actions.onManageHosts}
-                onOpenHostSettings={actions.onOpenHostSettings}
-              />
-              {showCloseButton ? <PhoneCloseButton onPress={actions.closeSidebar} /> : null}
-            </FloatingCapsule>
-          )}
-        </View>
-      </View>
-      {showUsage ? (
+      {pinnedToolbar ? null : (
+        <SidebarToolbar
+          actions={actions}
+          showCloseButton={showCloseButton}
+          controlsInVerticalBar={controlsInVerticalBar}
+        />
+      )}
+      {isIOS && showHostStatus ? (
+        <PhoneHostResources onOpenHostSettings={actions.onOpenHostSettings} />
+      ) : null}
+      {mainShortcuts ? <ShortcutRows rows={mainShortcuts} actions={actions} /> : null}
+      {!mainShortcuts && showUsage ? (
         <View style={styles.usageStrip}>
           <UsageSidebarItem />
         </View>
@@ -236,6 +309,7 @@ export const PhoneListTopView = memo(function PhoneListTopView({
 });
 
 const styles = StyleSheet.create((theme) => ({
+  toolbarSpace: (barTop: number) => ({ height: barTop + theme.spacing[2] }),
   leadingLine: {
     paddingTop: theme.spacing[2],
     marginBottom: leadingLineGap(TOP_LINE_HEIGHT, iconSizeFor("md")),

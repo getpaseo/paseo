@@ -1,3 +1,6 @@
+import { menuSymbol } from "@/components/ui/menu-symbol";
+import { DensityIcon } from "@/components/ui/density-icon";
+import Terminal from "lucide-react-native/icons/terminal";
 import type { WorkspaceCompactHeaderActions } from "./adaptive-workspace-chrome";
 import React, { Fragment, useCallback, useMemo, useState, type ReactElement } from "react";
 import { View } from "react-native";
@@ -17,6 +20,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSubTrigger,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   type MenuPageDefinition,
@@ -34,9 +38,11 @@ import { useWorkspaceOpenInEditorMenuPage } from "@/workspace/open-in-editor/but
 import { useArchivedAgentsMenu } from "@/archived-agents";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
+import { isIOS } from "@/constants/platform";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useShortcutKeys } from "@/keyboard";
+import { AgentMenuUsage } from "@/usage";
 import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
 import type { WorkspaceRef } from "@/workspace/ref";
 import {
@@ -50,7 +56,7 @@ import {
   useWorkspaceScriptsMenuPages,
   type UseWorkspaceScriptsMenuPagesInput,
 } from "@/screens/workspace/scripts";
-import { usePluginWorkspaceMenu } from "@/plugins";
+import { useChatAccountMenu, usePluginWorkspaceMenu } from "@/plugins";
 
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
@@ -61,13 +67,31 @@ const ThemedSettings = withUnistyles(Settings);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-const MENU_NEW_BROWSER_ICON = <ThemedGlobe size={16} uniProps={mutedColorMapping} />;
-const MENU_IMPORT_ICON = <ThemedImport size={16} uniProps={mutedColorMapping} />;
-const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
-const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorMapping} />;
-const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
-const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
-
+const MENU_NEW_BROWSER_ICON = menuSymbol(
+  "browser",
+  <ThemedGlobe size={16} uniProps={mutedColorMapping} />,
+);
+const MENU_IMPORT_ICON = menuSymbol(
+  "import",
+  <ThemedImport size={16} uniProps={mutedColorMapping} />,
+);
+const MENU_TERMINAL_ICON = menuSymbol(
+  "terminal",
+  <DensityIcon icon={Terminal} size="sm" color="foregroundMuted" />,
+);
+const MENU_COPY_ICON = menuSymbol("copy", <ThemedCopy size={16} uniProps={mutedColorMapping} />);
+const MENU_REOPEN_CLOSED_ICON = menuSymbol(
+  "reopen",
+  <ThemedRotateCcw size={16} uniProps={mutedColorMapping} />,
+);
+const MENU_ARCHIVE_ICON = menuSymbol(
+  "archive",
+  <ThemedArchive size={16} uniProps={mutedColorMapping} />,
+);
+const MENU_SETTINGS_ICON = menuSymbol(
+  "settings",
+  <ThemedSettings size={16} uniProps={mutedColorMapping} />,
+);
 function WorkspaceHeaderMenuTriggerIcon() {
   return <Icon name="more" bareTone="extraMuted" />;
 }
@@ -181,6 +205,7 @@ export interface WorkspaceHeaderCollapsedAccessories {
  * plus any labelled workspace accessories folded in on narrow wide-touch top rows.
  */
 export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspaceActions {
+  activeAgentId?: string;
   workspace: WorkspaceRef;
   collapsedAccessories?: WorkspaceHeaderCollapsedAccessories | null;
 }
@@ -200,12 +225,14 @@ function VerticalBarOverflowMenuSection() {
 
 function WorkspaceHeaderMenuDesktopFrame({
   workspace,
+  activeAgentId,
   extraPages,
   extraItems,
   needsAttention = false,
   ...workspaceActions
 }: WorkspaceHeaderWorkspaceActions & {
   workspace: WorkspaceRef;
+  activeAgentId?: string;
   extraPages?: readonly MenuPageDefinition[];
   extraItems?: ReactElement | null;
   needsAttention?: boolean;
@@ -216,9 +243,10 @@ function WorkspaceHeaderMenuDesktopFrame({
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
   const archivedAgents = useArchivedAgentsMenu(workspace);
+  const accountMenu = useChatAccountMenu(workspace.serverId, workspace.workspaceId, activeAgentId);
   const pages = useMemo(
-    () => (extraPages ? [...extraPages, ...archivedAgents.pages] : archivedAgents.pages),
-    [archivedAgents.pages, extraPages],
+    () => [...accountMenu.pages, ...(extraPages ?? []), ...archivedAgents.pages],
+    [accountMenu.pages, archivedAgents.pages, extraPages],
   );
   return (
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
@@ -241,11 +269,18 @@ function WorkspaceHeaderMenuDesktopFrame({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align={chromeScope === "pill" ? "end" : "start"}
-        width={220}
+        width={isIOS && activeAgentId ? 340 : 220}
         testID="workspace-header-menu"
         pages={pages}
       >
         <VerticalBarOverflowMenuSection />
+        {isIOS && activeAgentId ? (
+          <>
+            <AgentMenuUsage serverId={workspace.serverId} agentId={activeAgentId} />
+            {accountMenu.rows}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         {extraItems}
         <WorkspaceHeaderWorkspaceActionItems
           {...workspaceActions}
@@ -353,6 +388,7 @@ function HeaderMenuProfileItem({
 }
 
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
+  activeAgentId?: string;
   pane?: WorkspaceCompactHeaderActions["pane"];
   onExitFocusMode?: () => void;
   workspace: WorkspaceRef;
@@ -442,6 +478,7 @@ export function WorkspaceHeaderMenuMobileShell({
 
 export function WorkspaceHeaderMenuMobileContent({
   workspace,
+  activeAgentId,
   scripts,
   showCreateBrowserTab,
   canReopenClosedTab,
@@ -481,14 +518,50 @@ export function WorkspaceHeaderMenuMobileContent({
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
+  const accountMenu = useChatAccountMenu(workspace.serverId, workspace.workspaceId, activeAgentId);
   const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
   const reopenShortcut = useMemo(
     () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
     [reopenShortcutKeys],
   );
+  const profilesLabel = t("workspace.tabs.actions.terminalProfilesMenu");
+  const profileItems = useMemo(
+    () => (
+      <>
+        {profiles.map((profile) => (
+          <HeaderMenuProfileItem
+            key={profile.id}
+            profile={profile}
+            onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
+          />
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          testID="workspace-header-edit-terminal-profiles"
+          onSelect={handleEditProfiles}
+        >
+          {t("workspace.tabs.actions.editTerminalProfiles")}
+        </DropdownMenuItem>
+      </>
+    ),
+    [profiles, handleCreateTerminalWithProfile, handleEditProfiles, t],
+  );
   const pages = useMemo(
-    () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages],
-    [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages],
+    () => [
+      ...accountMenu.pages,
+      ...scriptsMenu.pages,
+      ...pluginMenu.pages,
+      ...archivedAgents.pages,
+      ...(isIOS ? [{ id: "terminal-profiles", title: profilesLabel, content: profileItems }] : []),
+    ],
+    [
+      accountMenu.pages,
+      scriptsMenu.pages,
+      pluginMenu.pages,
+      archivedAgents.pages,
+      profilesLabel,
+      profileItems,
+    ],
   );
   const reopenClosedTabItem = useMemo(
     () => (
@@ -515,6 +588,13 @@ export function WorkspaceHeaderMenuMobileContent({
       onDismissed={onDismissed}
     >
       <VerticalBarOverflowMenuSection />
+      {isIOS && activeAgentId ? (
+        <>
+          <AgentMenuUsage serverId={serverId} agentId={activeAgentId} />
+          {accountMenu.rows}
+          <DropdownMenuSeparator />
+        </>
+      ) : null}
       {onExitFocusMode ? (
         <DropdownMenuItem onSelect={onExitFocusMode}>
           {t("workspace.tabs.actions.exitFocusMode")}
@@ -566,21 +646,20 @@ export function WorkspaceHeaderMenuMobileContent({
         {t("sidebar.workspace.actions.archiveWorkspace")}
       </DropdownMenuItem>
       <DropdownMenuSeparator />
-      <DropdownMenuLabel>{t("workspace.tabs.actions.terminalProfilesMenu")}</DropdownMenuLabel>
-      {profiles.map((profile) => (
-        <HeaderMenuProfileItem
-          key={profile.id}
-          profile={profile}
-          onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
-        />
-      ))}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        testID="workspace-header-edit-terminal-profiles"
-        onSelect={handleEditProfiles}
-      >
-        {t("workspace.tabs.actions.editTerminalProfiles")}
-      </DropdownMenuItem>
+      {isIOS ? (
+        <DropdownMenuSubTrigger
+          id="terminal-profiles"
+          leading={MENU_TERMINAL_ICON}
+          testID="workspace-terminal-profiles"
+        >
+          {profilesLabel}
+        </DropdownMenuSubTrigger>
+      ) : (
+        <>
+          <DropdownMenuLabel>{profilesLabel}</DropdownMenuLabel>
+          {profileItems}
+        </>
+      )}
     </DropdownMenuContent>
   );
 }

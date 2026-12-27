@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import { UsageAllowance } from "./allowance";
 import { UsageWindowBar } from "./window-bar";
 import type { UsageBalance, UsageWindow } from "./types";
 import { UsageBalanceBar } from "./balance-bar";
@@ -26,6 +27,41 @@ afterEach(async () => {
   container.remove();
   await i18n.changeLanguage("en");
   vi.unstubAllGlobals();
+});
+
+it("shows remaining plan allowances and their resets in the compact chat menu", () => {
+  const resetsAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  container.style.width = "272px";
+  act(() =>
+    root.render(
+      <UsageAllowance
+        windows={[
+          { ...window, summary: true, resetsAt },
+          { id: "weekly", label: "Weekly", summary: true, remainingPct: 0 },
+          { id: "extra", label: "Secondary allowance", usedPct: 10 },
+        ]}
+        balances={[{ ...balance, used: 3, limit: 15 }]}
+        retained={false}
+      />,
+    ),
+  );
+  expect(container.textContent).toContain("Session · resets in");
+  expect(container.textContent).toContain("30% left");
+  expect(container.textContent).toContain("Weekly0% left");
+  expect(container.textContent).toContain("$12.00 left");
+  expect(container.textContent).not.toContain("Secondary allowance");
+  expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth);
+});
+
+it("keeps unmarked usage windows and localizes the chat allowance on language changes", async () => {
+  act(() => root.render(<UsageAllowance windows={[window]} balances={[]} retained={false} />));
+  expect(container.textContent).toContain("Session30% left");
+  await act(async () => {
+    await i18n.changeLanguage("ja");
+  });
+  expect(container.textContent).toContain("セッション");
+  expect(container.textContent).toContain("30%");
+  expect(container.textContent).not.toContain("left");
 });
 
 it("translates mounted usage rows when the language changes", async () => {

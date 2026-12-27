@@ -54,7 +54,7 @@ import {
   useRevealActiveFlatListRow,
 } from "@/components/ui/scroll-reveal";
 import { SearchField } from "@/components/ui/search-field";
-import { isNative, isWeb } from "@/constants/platform";
+import { isIOS, isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard, type KeyboardInputEvent } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -66,12 +66,12 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
  * own. Opening another section, unfolding older models, or loading never moves the sections below
  * it, so they stay where the thumb left them.
  */
-export const MOBILE_EXPANDED_PROVIDER_HEIGHT = 220;
+export const MOBILE_EXPANDED_PROVIDER_HEIGHT = isIOS ? MODEL_PICKER_ROW_HEIGHT * 5 : 220;
 
 /** Theme-free: the sheet scrollers drop a themed contentContainerStyle on web (docs/unistyles.md). */
 const LIST_CONTENT = { paddingBottom: 4 };
 const SHEET_LIST_CARD_LIST = { flexGrow: 0, flexShrink: 1, minHeight: 0 };
-const SECTION_HEADER_HEIGHT = 44;
+const SECTION_HEADER_HEIGHT = isIOS ? 52 : 44;
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
 const ThemedChevronDown = withUnistyles(ChevronDown);
@@ -407,6 +407,7 @@ export function MobileModelPageView({
           extraData={page.activeKey}
           renderItem={renderSearchEntry}
           keyExtractor={getSearchEntryKey}
+          ItemSeparatorComponent={isIOS ? ModelSeparator : undefined}
           getItemLayout={getSearchItemLayout}
           style={SHEET_LIST_CARD_LIST}
           contentContainerStyle={LIST_CONTENT}
@@ -529,7 +530,7 @@ export function CollapsibleProfilesCard({
   const viewportHeight = computeBoundedListHeight(items.length);
 
   return (
-    <SettingsCard testID="agent-controls-profiles-card">
+    <SettingsCard leadingIcons={isIOS} testID="agent-controls-profiles-card">
       <CollapsibleSectionHeader
         leading={leading}
         title={t("modelSelector.profiles")}
@@ -578,7 +579,7 @@ function AccordionSectionCard({
     [onToggle, section.key],
   );
   return (
-    <SettingsCard>
+    <SettingsCard leadingIcons={isIOS}>
       {section.kind === "profiles" ? (
         <ProfilesSectionHeader
           expanded={section.expanded}
@@ -625,7 +626,10 @@ function SheetListCard({
     <View style={styles.listCardPage} testID={testID}>
       <View style={[settingsStyles.card, styles.listCard]}>
         {header ? <View style={styles.listCardHeader}>{header}</View> : null}
-        <View style={[header ? settingsStyles.rowBorder : undefined, styles.listCardBody]}>
+        <View
+          style={[header && !isIOS ? settingsStyles.rowBorder : undefined, styles.listCardBody]}
+        >
+          {header && isIOS ? <ModelSeparator /> : null}
           {children}
         </View>
       </View>
@@ -634,6 +638,15 @@ function SheetListCard({
 }
 
 function noop() {}
+
+// A zero-height slot keeps the virtualized row offsets exact, including when a model is preselected.
+function ModelSeparator() {
+  return (
+    <View style={styles.separatorSlot} pointerEvents="none">
+      <View style={styles.separator} />
+    </View>
+  );
+}
 
 function getItemKey(item: ModelPickerListItem<AgentProfilePickerRow>): string {
   return item.key;
@@ -972,6 +985,7 @@ function SectionItemList({
       extraData={activeKey}
       renderItem={renderItem}
       keyExtractor={getItemKey}
+      ItemSeparatorComponent={isIOS ? ModelSeparator : undefined}
       getItemLayout={getModelItemLayout}
       initialScrollIndex={initialScrollIndex}
       contentOffset={contentOffset}
@@ -992,6 +1006,15 @@ function SectionItemList({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  separatorSlot: { height: 0 },
+  separator: {
+    position: "absolute",
+    left: theme.spacing[4] + 20 + theme.spacing[3],
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: theme.colors.border,
+  },
   page: {
     flex: 1,
     minHeight: 0,
@@ -1021,7 +1044,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[4],
-    gap: theme.spacing[2],
+    gap: isIOS ? theme.spacing[4] : theme.spacing[2],
   },
   sectionHeader: {
     height: SECTION_HEADER_HEIGHT,
@@ -1041,7 +1064,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   glyph: {
-    width: 16,
+    width: isIOS ? 20 : 16,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1051,11 +1074,11 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: isIOS ? theme.spacing[3] : theme.spacing[2],
   },
   sectionTitle: {
     flexShrink: 1,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foreground,
   },

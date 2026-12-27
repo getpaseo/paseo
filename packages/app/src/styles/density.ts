@@ -6,6 +6,7 @@ import {
   type IconSize,
   type SizingValue,
 } from "@/components/ui/control-geometry";
+import { isIOS } from "@/constants/platform";
 import { isCompactBreakpoint } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 
@@ -34,7 +35,7 @@ export const TIGHT_ROW_HEIGHTS = { touch: TOUCH_TARGET, pointer: 28 } satisfies 
  * The space between two blocks of rich text, such as Markdown paragraphs, code and images.
  * Reading rhythm, not a touch target, so it follows the layout alone.
  */
-export const MARKDOWN_BLOCK_GAP = { compact: 12, wide: 16 } as const;
+export const MARKDOWN_BLOCK_GAP = { compact: isIOS ? 16 : 12, wide: 16 } as const;
 
 export function markdownBlockGapForLayout(isCompact: boolean): number {
   return isCompact ? MARKDOWN_BLOCK_GAP.compact : MARKDOWN_BLOCK_GAP.wide;

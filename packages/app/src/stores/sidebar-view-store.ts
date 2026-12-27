@@ -1,5 +1,6 @@
 import { SIDEBAR_SORTS, type SidebarSort } from "@/components/sidebar/sidebar-sort";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { isIOS } from "@/constants/platform";
 import { create } from "zustand";
 import { persist, type StateStorage } from "zustand/middleware";
 import { z } from "zod";
@@ -68,6 +69,7 @@ interface SidebarViewStoreState {
   toggleBackground: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setWorkspaceSort: (sort: SidebarSort) => void;
+  showRecentWorkspaces: () => void;
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
   focusHost: (serverId: string) => void;
@@ -198,18 +200,23 @@ export function createSidebarViewStorage(
   };
 }
 
+const RECENT_WORKSPACES = { groupMode: "none", workspaceSort: "lastPrompt" } as const;
+const initialArrangement = isIOS
+  ? RECENT_WORKSPACES
+  : ({ groupMode: "project", workspaceSort: "created" } as const);
+
 export const useSidebarViewStore = create<SidebarViewStoreState>()(
   persist(
     (set) => ({
       showBackground: false,
-      groupMode: "project",
-      workspaceSort: "created",
+      ...initialArrangement,
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
       setGroupMode: (mode) => set({ groupMode: mode }),
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
+      showRecentWorkspaces: () => set(RECENT_WORKSPACES),
       toggleHostFilter: (serverId) =>
         set((state) => ({ hostFilters: toggleFilterEntry(state.hostFilters, serverId) })),
       clearHostFilters: () => set({ hostFilters: [] }),

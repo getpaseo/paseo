@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
+import { isIOS } from "@/constants/platform";
 import { useShortcutKeys } from "@/keyboard";
 import type { Theme } from "@/styles/theme";
 import { reopenClosedWorkspaceTab, useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
@@ -26,8 +27,9 @@ import type { PaneHost } from "@/panels/panel-manifest";
 import type { PanelIconProps } from "@/panels/panel-registry";
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const LAUNCH_ICON_SIZE = isIOS ? 19 : 14;
 const ThemedRotateCcw = withUnistyles(RotateCcw);
-const REOPEN_CLOSED_ICON = <ThemedRotateCcw size={14} uniProps={mutedColorMapping} />;
+const REOPEN_CLOSED_ICON = <ThemedRotateCcw size={LAUNCH_ICON_SIZE} uniProps={mutedColorMapping} />;
 
 function LaunchItemIconGlyph({
   Icon,
@@ -36,7 +38,7 @@ function LaunchItemIconGlyph({
   Icon: ComponentType<PanelIconProps>;
   color?: string;
 }) {
-  return <Icon size={14} color={color} />;
+  return <Icon size={LAUNCH_ICON_SIZE} color={color} />;
 }
 
 const ThemedLaunchItemIconGlyph = withUnistyles(LaunchItemIconGlyph);
@@ -48,7 +50,7 @@ function LaunchItemIcon({ item }: { item: WorkspaceTabLaunchItem }): ReactElemen
   if (item.terminalIconKey) {
     return (
       <View>
-        <TerminalProfileIcon iconKey={item.terminalIconKey} size={14} />
+        <TerminalProfileIcon iconKey={item.terminalIconKey} size={LAUNCH_ICON_SIZE} />
       </View>
     );
   }
@@ -128,6 +130,7 @@ export function WorkspaceNewTabMenuContent({
       align="start"
       offset={4}
       minWidth={200}
+      sheetTitle={isIOS ? t("workspace.tabs.actions.newTab") : undefined}
       pages={archivedAgents.pages}
       testID="workspace-new-tab-menu"
     >

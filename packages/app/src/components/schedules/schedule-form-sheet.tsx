@@ -1,3 +1,5 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
+import { isIOS } from "@/constants/platform";
 import { useTranslation } from "react-i18next";
 import equal from "fast-deep-equal";
 import {
@@ -1074,8 +1076,8 @@ const styles = StyleSheet.create((theme) => {
     readonlyField: {
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.colors.surface2,
-      borderWidth: 1,
+      backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface2,
+      borderWidth: isIOS ? 0 : 1,
       borderColor: theme.colors.border,
     },
     readonlyFieldSm: {
@@ -1090,10 +1092,10 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.foreground,
     },
     readonlyTextSm: {
-      fontSize: theme.fontSize.base,
+      fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
     },
     readonlyTextMd: {
-      fontSize: theme.fontSize.base,
+      fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
     },
     optionIconBox: {
       width: 18,

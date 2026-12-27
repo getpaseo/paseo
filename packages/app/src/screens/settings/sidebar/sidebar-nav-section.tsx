@@ -1,3 +1,5 @@
+import { isIOS } from "@/constants/platform";
+import { PhoneSidebarSettings } from "./phone-sidebar-settings";
 import { SidebarViewPicker } from "@/plugins/sidebar-view";
 import { useCallback, useMemo, type ComponentType, type ReactElement } from "react";
 import { View } from "react-native";
@@ -155,10 +157,18 @@ function SidebarPlaceCard({
  * what the user can switch and order there.
  */
 export function SidebarNavSection(): ReactElement {
-  const { arrangement, setVisible, move } = useSidebarArrangement(useSidebarLayout());
   return (
     <>
       <SidebarViewPicker />
+      {isIOS ? <PhoneSidebarSettings /> : <StandardSidebarSettings />}
+    </>
+  );
+}
+
+function StandardSidebarSettings(): ReactElement {
+  const { arrangement, setVisible, move } = useSidebarArrangement(useSidebarLayout());
+  return (
+    <>
       {sidebarPlaces(arrangement).map((place) => (
         <SidebarPlaceCard key={place.id} place={place} onMove={move} onSetVisible={setVisible} />
       ))}

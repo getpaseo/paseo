@@ -2357,6 +2357,25 @@ test("honors explicit shutdownServer timeout below the session RPC default", asy
   );
 });
 
+test.each([{}, { storage: { usedBytes: 300, totalBytes: 500 } }])(
+  "getHostResources reads a live host sample when advertised %j",
+  async (extra) => {
+    const { client, mock } = createGatedClient();
+    const connected = client.connect();
+    mock.triggerOpen({ features: { hostResources: true } });
+    await connected;
+
+    const pending = client.getHostResources();
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request.type).toBe("daemon.get_host_resources.request");
+    const payload = { requestId: request.requestId, cpuPercent: 23, memoryPercent: 48.5, ...extra };
+    mock.triggerMessage(
+      wrapSessionMessage({ type: "daemon.get_host_resources.response", payload }),
+    );
+    await expect(pending).resolves.toEqual(payload);
+  },
+);
+
 test("honors explicit getDaemonStatus timeout below the session RPC default", async () => {
   useHeartbeatClock();
   const logger = createMockLogger();
@@ -4715,6 +4734,14 @@ test("readFile resolves from binary file frames when the daemon supports them", 
     modifiedAt: "2026-05-02T00:00:00.000Z",
   });
   expect(new TextDecoder().decode(result.bytes)).toBe("hello");
+});
+
+test("chat video never sends an ordinary file read to a host without range support", async () => {
+  const { mock, client } = await connectTestClient("clsk_chat_video_gate");
+  await expect(client.readChatVideo("/tmp", "clip.mp4")).rejects.toMatchObject({
+    code: "unsupported_capability",
+  });
+  expect(mock.sent).toHaveLength(0);
 });
 
 test("readFileConditional sends ifRevision and handles notModified without binary bytes", async () => {
@@ -14016,6 +14043,7 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.setRelayConfig({ enabled: false }),
     feature: "relayControls",
   },
+  getHostResources: { call: (c) => c.getHostResources(), feature: "hostResources" },
   reloadDaemonConfig: { call: (c) => c.reloadDaemonConfig() },
   setDaemonPassword: { call: (c) => c.setDaemonPassword({ password: null }) },
   getAccessStatus: { call: (c) => c.getAccessStatus() },

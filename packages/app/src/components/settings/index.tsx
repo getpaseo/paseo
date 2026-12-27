@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  Children,
-  isValidElement,
-  type ReactNode,
-} from "react";
+import { useCallback, useImperativeHandle, useMemo, useRef, type ReactNode } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -38,6 +30,8 @@ import { SeparateSettingsCards, useIsNestedCard } from "./nested-cards";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
+import { SettingsCardRows } from "./row-children";
+import { isIOS } from "@/constants/platform";
 export { NestedSettingsCards, SeparateSettingsCards, SettingsCardHeader } from "./nested-cards";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
@@ -90,16 +84,18 @@ interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, 
   hint?: ReactNode;
 }
 
-export function SettingsCard({ children, testID }: { children: ReactNode; testID?: string }) {
+export function SettingsCard({
+  children,
+  testID,
+  leadingIcons = false,
+}: {
+  children: ReactNode;
+  testID?: string;
+  /** Align the separators with the labels in lists with a column of leading icons. */
+  leadingIcons?: boolean;
+}) {
   const nested = useIsNestedCard();
-  const rows = Children.toArray(children).map((child, index) => (
-    <View
-      key={isValidElement(child) ? child.key : index}
-      style={index ? settingsStyles.rowBorder : undefined}
-    >
-      {child}
-    </View>
-  ));
+  const rows = <SettingsCardRows leadingIcons={leadingIcons}>{children}</SettingsCardRows>;
   return (
     <View style={nested ? styles.nestedCard : settingsStyles.card} testID={testID}>
       {nested ? <SeparateSettingsCards>{rows}</SeparateSettingsCards> : rows}
@@ -126,8 +122,13 @@ export function SettingsRow({
   // A plugin may put a row beside its cards.
   const looseInCard = useIsNestedCard();
   const rowStyle = useMemo(
-    () => [layout.row, styles.adaptiveRow, looseInCard && styles.fullBleed],
-    [layout, looseInCard],
+    () => [
+      layout.row,
+      styles.adaptiveRow,
+      isIOS && hasSubtext && styles.hintedRow,
+      looseInCard && styles.fullBleed,
+    ],
+    [layout, looseInCard, hasSubtext],
   );
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
@@ -420,8 +421,9 @@ const styles = StyleSheet.create((theme) => ({
     // Center single-line rows shorter than `minHeight` (such as device rows with no action button).
     alignContent: "center",
     columnGap: theme.spacing[3],
-    rowGap: theme.spacing[3],
+    rowGap: isIOS ? theme.spacing[2] : theme.spacing[3],
   },
+  hintedRow: { paddingVertical: theme.spacing[3] },
   // Atomic [leading, labelColumn] group so a leading icon never splits from its label on wrap.
   // `flexGrow: 999` vs `controlFluid`'s `flexGrow: 1` keeps inline fluid inputs at their basis
   // width on wide cards while allowing wrapped fluid inputs to fill 100% of line 2.

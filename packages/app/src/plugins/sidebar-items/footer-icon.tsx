@@ -1,3 +1,4 @@
+import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import type {
   SidebarFooterIconBadgeTone,
   SidebarFooterIconProps,
@@ -98,6 +99,21 @@ export function SidebarFooterIcon({ icon, label, active, onPress, badge }: Sideb
     throw new Error("SidebarFooterIcon must render inside addSidebarFooterIcon");
   }
 
+  if (presentation === "inline") {
+    return (
+      <SidebarHeaderRow
+        variant="inline"
+        rowRef={anchorRef}
+        icon={Icon}
+        label={resolvedLabel}
+        accessibilityLabel={accessibilityLabel}
+        isActive={active}
+        onPress={handlePress}
+        trailing={badgeText}
+        testID={testID}
+      />
+    );
+  }
   if (presentation === "menu") {
     return (
       <View ref={anchorRef} collapsable={false} onStartShouldSetResponderCapture={anchorHere}>

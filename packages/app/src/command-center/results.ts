@@ -438,6 +438,19 @@ export function buildContributionSections(
  */
 export type CommandCenterListDirection = "top-down" | "bottom-up";
 
+/** The visible edges of a result group, accounting for the inverted phone list. */
+export function resultGroupEdges(
+  rows: readonly CommandCenterListRow[],
+  index: number,
+  direction: CommandCenterListDirection,
+) {
+  const below = direction === "bottom-up" ? -1 : 1;
+  return {
+    top: rows[index - below]?.kind !== "result",
+    bottom: rows[index + below]?.kind !== "result",
+  };
+}
+
 /** Which way an arrow key moves the selection: the next result is drawn further from the field. */
 export function moveForArrowKey(
   direction: CommandCenterListDirection,

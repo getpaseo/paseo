@@ -4,6 +4,7 @@ export { usePluginAttachmentPicker } from "./attachments/picker";
 export {
   PluginComposerPills,
   PluginHeaderButtons,
+  useChatAccountMenu,
   useHasPluginComposerPills,
   usePluginWorkspaceMenu,
   useWidePluginHeaderButtonsMaxWidth,

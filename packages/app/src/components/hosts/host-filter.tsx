@@ -5,6 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { mapLayout } from "@/components/ui/control-sizing";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
+import { isIOS } from "@/constants/platform";
 import { density } from "@/styles/density";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
@@ -87,11 +88,11 @@ export function HostFilter({
     ({ hovered, pressed }: ComboboxTriggerState) => (
       <>
         {showsAllHosts ? (
-          <ThemedServer size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
+          <ThemedServer size={isIOS ? ICON_SIZE.md : ICON_SIZE.sm} uniProps={mutedColorMapping} />
         ) : (
           <HostStatusIcon
             serverId={selectedHost}
-            size="sm"
+            size={isIOS ? "md" : "sm"}
             backdrop={hovered || pressed ? "surface2" : "surface0"}
           />
         )}
@@ -163,7 +164,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: density.tightRowHeight,
     paddingVertical: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
-    borderRadius: theme.borderRadius.lg,
+    borderRadius: isIOS ? theme.borderRadius.full : theme.borderRadius.lg,
   },
   triggerHovered: {
     backgroundColor: theme.colors.surface2,

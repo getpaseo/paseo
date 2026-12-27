@@ -1,3 +1,5 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
+import { isIOS } from "@/constants/platform";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
@@ -252,7 +254,7 @@ function ListingList({
   const showMore = useCallback(() => setLimit((value) => value + LISTING_PAGE), []);
   if (!listings.length)
     return (
-      <SettingsCard testID="plugin-directory-list">
+      <SettingsCard leadingIcons={isIOS} testID="plugin-directory-list">
         <View style={styles.empty}>
           <Text style={styles.emptyText}>{t("settings.plugins.gallery.empty.noMatches")}</Text>
         </View>
@@ -260,7 +262,7 @@ function ListingList({
     );
   return (
     <>
-      <SettingsCard testID="plugin-directory-list">
+      <SettingsCard leadingIcons={isIOS} testID="plugin-directory-list">
         {listings.slice(0, limit).map((listing) => (
           <ListingRow
             key={listing.id}
@@ -440,9 +442,10 @@ const styles = StyleSheet.create((theme) => ({
   cellSwipe: { width: 260 },
   featured: {
     flexGrow: 1,
-    backgroundColor: theme.colors.surface1,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface1,
+    borderRadius: isIOS ? 20 : theme.borderRadius.lg,
+    ...(isIOS ? { borderCurve: "continuous" as const } : {}),
+    borderWidth: isIOS ? 0 : 1,
     borderColor: theme.colors.border,
     overflow: "hidden",
   },
@@ -451,15 +454,29 @@ const styles = StyleSheet.create((theme) => ({
   media: {
     aspectRatio: 16 / 10,
     backgroundColor: theme.colors.surface2,
-    borderBottomWidth: 1,
+    borderBottomWidth: isIOS ? 0 : 1,
     borderBottomColor: theme.colors.border,
   },
   mediaImage: { width: "100%", height: "100%" },
-  featuredBody: { padding: theme.spacing[3], gap: theme.spacing[1] },
+  featuredBody: {
+    padding: isIOS ? theme.spacing[4] : theme.spacing[3],
+    gap: isIOS ? theme.spacing[2] : theme.spacing[1],
+  },
   featuredTitle: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  featuredName: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
-  featuredDescription: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  featuredName: {
+    flex: 1,
+    color: theme.colors.foreground,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
+  },
+  featuredDescription: {
+    color: theme.colors.foregroundMuted,
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.sm,
+  },
   empty: { padding: theme.spacing[6], alignItems: "center" },
-  emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  emptyText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.sm,
+    ...(isIOS ? { textAlign: "center" as const } : {}),
+  },
   more: { alignItems: "center", marginTop: theme.spacing[3] },
 }));

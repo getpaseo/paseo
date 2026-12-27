@@ -605,6 +605,10 @@ describe("ReplicaCache", () => {
       "before asleep agents persisted modes, controls, options, and runtimeInfo",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 4, cursors: checkpoint }),
     ],
+    [
+      "before cached agents retained a pending permission indicator",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 5, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -1979,6 +1983,36 @@ it("retains a workspace's heartbeat count across reload and invalidates rows wri
     agents: checkpoint.agents,
     projects: checkpoint.projects,
   });
+});
+
+it("keeps the needs-input indicator without storing the permission request", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  baseline.agents.set("agent-1", {
+    ...agent(),
+    attentionReason: null,
+    pendingPermissions: [
+      {
+        id: "request-1",
+        provider: "codex",
+        name: "shell",
+        kind: "tool",
+        input: { command: "private command" },
+      },
+    ],
+  });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+  const cached = await createCache(storage).readDirectory(SERVER_ID);
+  expect(cached.agents.get("agent-1")?.attentionReason).toBe("permission");
+  expect(cached.agents.get("agent-1")?.pendingPermissions).toEqual([]);
+  expect(storage.rows.get(`${SERVER_ID}:agent:agent-1`)?.payload).not.toContain("private command");
+
+  commitDirectory(writer, SERVER_ID, directory());
+  await writer.flush();
+  const resolved = await createCache(storage).readDirectory(SERVER_ID);
+  expect(resolved.agents.get("agent-1")?.attentionReason).toBeNull();
 });
 
 it("restores agent metadata for plugins when the directory cache reopens", async () => {

@@ -29,9 +29,10 @@ import {
 } from "@/archived-agents";
 import { getCommandCenterIcon } from "@/command-center/icon";
 import { useProviderIcon } from "@/components/provider-icons";
+import { SettingsCard } from "@/components/settings";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { Shortcut } from "@/components/ui/shortcut";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
 import { useShortcutKeys } from "@/keyboard";
 import { useActionHandler, useActionScope } from "@/actions";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
@@ -50,10 +51,10 @@ const extraMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundExtraMuted,
 });
 /** Every launcher row leads with the same glyph box so labels share one rail. */
-const LAUNCHER_ICON_SIZE = ICON_SIZE.md;
+const LAUNCHER_ICON_SIZE = isIOS ? ICON_SIZE.lg : ICON_SIZE.md;
 const LAUNCHER_MAX_WIDTH = 380;
 /** Cap top centering inset so launchers + up to 3 archived agent rows stay visible in an 800px window. */
-const MAX_TOP_SPACER_HEIGHT = SPACING[16];
+const MAX_TOP_SPACER_HEIGHT = isIOS ? 0 : SPACING[16];
 const EDIT_PROFILES_HIT_SIZE = ICON_SIZE.xs + SPACING[2];
 const ROW_DATA_SET = { newTabLauncherRow: "true" };
 const ROW_SELECTOR = '[data-new-tab-launcher-row="true"]';
@@ -130,6 +131,7 @@ function EditProfilesButton({ label, onPress }: { label: string; onPress: () => 
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
+      hitSlop={isIOS ? 10 : undefined}
       style={editProfilesStyle}
       testID="workspace-new-tab-edit-terminal-profiles"
     >
@@ -146,6 +148,7 @@ function ShowAllArchivedButton({ label, onPress }: { label: string; onPress: () 
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
+      hitSlop={isIOS ? 8 : undefined}
       style={showAllStyle}
       testID="workspace-new-tab-archived-show-all"
     >
@@ -156,6 +159,11 @@ function ShowAllArchivedButton({ label, onPress }: { label: string; onPress: () 
       )}
     </Pressable>
   );
+}
+
+function LauncherGroup({ children }: { children: ReactNode }) {
+  if (!isIOS) return children;
+  return <SettingsCard leadingIcons>{children}</SettingsCard>;
 }
 
 function NewTabRow({
@@ -185,7 +193,7 @@ function NewTabRow({
       testID={testID}
     >
       {leading}
-      <Text numberOfLines={1} style={styles.rowLabel}>
+      <Text numberOfLines={isIOS ? 2 : 1} style={styles.rowLabel}>
         {label}
       </Text>
       {trailing}
@@ -411,9 +419,11 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
                   ) : null}
                 </View>
               ) : null}
-              {group.items.map((item) => (
-                <LauncherRow key={item.id} item={item} />
-              ))}
+              <LauncherGroup>
+                {group.items.map((item) => (
+                  <LauncherRow key={item.id} item={item} />
+                ))}
+              </LauncherGroup>
             </View>
           ))}
         </View>
@@ -440,9 +450,11 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
                   />
                 ) : null}
               </View>
-              {archived.agents.map((agent) => (
-                <ArchivedAgentRow key={agent.id} agent={agent} replaceTabId={tabId} />
-              ))}
+              <LauncherGroup>
+                {archived.agents.map((agent) => (
+                  <ArchivedAgentRow key={agent.id} agent={agent} replaceTabId={tabId} />
+                ))}
+              </LauncherGroup>
             </View>
           ) : null}
         </View>
@@ -459,11 +471,12 @@ export const newTabPanelRegistration = definePanel("new_tab", {
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
+    backgroundColor: isIOS ? theme.colors.surface0 : undefined,
   },
   scrollContent: {
     flexGrow: 1,
     alignItems: "center",
-    padding: theme.spacing[6],
+    padding: isIOS ? theme.spacing[4] : theme.spacing[6],
   },
   topSpacer: {
     flexGrow: 1,
@@ -480,44 +493,52 @@ const styles = StyleSheet.create((theme) => ({
   rail: {
     width: "100%",
     maxWidth: LAUNCHER_MAX_WIDTH,
-    gap: theme.spacing[8],
+    gap: isIOS ? theme.spacing[5] : theme.spacing[8],
   },
   group: {
-    gap: theme.spacing[1],
+    gap: isIOS ? theme.spacing[2] : theme.spacing[1],
   },
   archivedGroup: {
-    paddingTop: theme.spacing[8],
+    paddingTop: isIOS ? theme.spacing[5] : theme.spacing[8],
   },
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
-    minHeight: 44,
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: theme.borderWidth[1],
+    gap: isIOS ? theme.spacing[3] : theme.spacing[2],
+    minHeight: isIOS ? 52 : 44,
+    paddingVertical: isIOS ? theme.spacing[2] : undefined,
+    paddingHorizontal: isIOS ? theme.spacing[4] : theme.spacing[3],
+    borderRadius: isIOS ? 0 : theme.borderRadius.lg,
+    borderWidth: isIOS ? 0 : theme.borderWidth[1],
     borderColor: "transparent",
     outlineWidth: 0,
     outlineColor: "transparent",
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: isIOS ? "transparent" : theme.colors.surface1,
   },
   rowHovered: { backgroundColor: theme.colors.surface2 },
   rowFocused: { borderColor: theme.colors.borderAccent },
-  rowPressed: { opacity: 0.85 },
-  rowLabel: { flex: 1, color: theme.colors.foreground },
+  rowPressed: {
+    opacity: 0.85,
+    ...(isIOS ? { backgroundColor: theme.colors.interactionHighlight } : {}),
+  },
+  rowLabel: {
+    flex: 1,
+    color: theme.colors.foreground,
+    fontSize: isIOS ? theme.fontSize.lg : undefined,
+  },
   archivedTime: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   groupHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 2,
+    paddingHorizontal: isIOS ? theme.spacing[4] : 2,
   },
   groupLabel: {
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
+    color: isIOS ? theme.colors.foregroundMuted : theme.colors.foregroundExtraMuted,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     // Without an explicit line height the font's ascent/descent split the text box
     // unevenly and the label rides above the accessory beside it.
     lineHeight: EDIT_PROFILES_HIT_SIZE,
@@ -552,7 +573,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   showAllText: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     lineHeight: EDIT_PROFILES_HIT_SIZE,
   },
   showAllTextHovered: {

@@ -1,3 +1,5 @@
+import { isIOS } from "@/constants/platform";
+import { iosGroupColor } from "@/styles/ios-surfaces";
 import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -5,7 +7,7 @@ import { PressHighlight } from "./press-highlight";
 import type { PressHighlightProps } from "./press-highlight.types";
 
 /** A pill's visible height. A short label would otherwise clamp the corner radius. */
-export const PILL_HEIGHT = 32;
+export const PILL_HEIGHT = isIOS ? 40 : 32;
 /** The size of a pill's icon glyph. */
 export const PILL_ICON_SIZE = 14;
 
@@ -101,16 +103,16 @@ export const pillStyles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     // Match the composer's 16px tangent point. The 32px floor prevents short labels from
     // clamping the radius and pulling the point where the curve meets the straight edge inward.
-    borderRadius: theme.borderRadius["2xl"],
-    borderWidth: theme.borderWidth[1],
+    borderRadius: isIOS ? 22 : theme.borderRadius["2xl"],
+    borderWidth: isIOS ? StyleSheet.hairlineWidth : theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface1,
   },
   bodyActive: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: isIOS ? theme.colors.surface3 : theme.colors.surface2,
   },
   label: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? 14 : theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   labelActive: {

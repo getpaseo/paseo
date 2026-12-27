@@ -1,3 +1,5 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
+import { SheetBackground } from "@/components/adaptive-modal-sheet";
 import { ActionScope } from "@/actions";
 import { hasSoftwareKeyboard, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
@@ -58,7 +60,7 @@ import {
   shouldShowCustomComboboxOption,
 } from "./combobox-options";
 import type { ComboboxOptionModel } from "./combobox-options";
-import { isWeb } from "@/constants/platform";
+import { isWeb, isIOS } from "@/constants/platform";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
@@ -1215,7 +1217,7 @@ function MobileComboboxSheet(props: MobileBodyProps & { onDismissed: () => void 
       onDismiss={handleSheetDismiss}
       backdropOpacity={0.45}
       enablePanDownToClose
-      backgroundComponent={ComboboxSheetBackground}
+      backgroundComponent={isIOS ? SheetBackground : ComboboxSheetBackground}
       handleIndicatorStyle={props.handleIndicatorStyle}
       keyboardBehavior="extend"
       keyboardBlurBehavior="none"
@@ -2099,10 +2101,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     paddingHorizontal: theme.spacing[3],
     gap: theme.spacing[2],
-    backgroundColor: theme.colors.surface1,
-    borderBottomWidth: 1,
+    backgroundColor: isIOS ? theme.colors.surface2 : theme.colors.surface1,
+    borderBottomWidth: isIOS ? 0 : 1,
     borderBottomColor: theme.colors.border,
     ...(IS_WEB ? {} : { marginHorizontal: theme.spacing[1] }),
+    ...(isIOS ? { marginHorizontal: 16, marginVertical: 8, borderRadius: 24, minHeight: 46 } : {}),
   },
   toolbar: {
     flexDirection: "row",
@@ -2127,11 +2130,11 @@ const styles = StyleSheet.create((theme) => ({
   comboboxItem: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: density.rowHeight,
+    minHeight: isIOS ? 50 : density.rowHeight,
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
-    borderRadius: 0,
+    borderRadius: isIOS ? 16 : 0,
     ...(IS_WEB
       ? {}
       : {
@@ -2203,7 +2206,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   comboboxItemLabel: {
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? 17 : theme.fontSize.base,
     color: theme.colors.foreground,
     flexShrink: 0,
   },
@@ -2237,8 +2240,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[2],
   },
   comboboxTitle: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
+    fontSize: isIOS ? 21 : theme.fontSize.base,
+    fontWeight: isIOS ? "600" : theme.fontWeight.medium,
     textAlign: "left",
   },
   comboboxScrollContent: {
@@ -2261,9 +2264,10 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
   },
   desktopContainer: {
-    backgroundColor: theme.colors.surface0,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface0,
+    borderRadius: isIOS ? 22 : theme.borderRadius.lg,
+    ...(isIOS ? { borderCurve: "continuous" } : {}),
+    borderWidth: isIOS ? StyleSheet.hairlineWidth : 1,
     borderColor: theme.colors.borderAccent,
     ...theme.shadow.md,
     maxHeight: 400,

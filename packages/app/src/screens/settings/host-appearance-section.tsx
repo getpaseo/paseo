@@ -15,6 +15,7 @@ import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { WorkspaceMetaRow } from "@/components/sidebar/workspace-meta-row";
 import { useToast } from "@/contexts/toast-context";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { isIOS } from "@/constants/platform";
 import {
   HOST_BADGE_DISPLAYS,
   HOST_COLORS,
@@ -436,6 +437,15 @@ const styles = StyleSheet.create((theme) => ({
   renameButton: {
     padding: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
+    ...(isIOS
+      ? {
+          minHeight: 44,
+          minWidth: 44,
+          alignItems: "center" as const,
+          justifyContent: "center" as const,
+          marginRight: -theme.spacing[3],
+        }
+      : {}),
   },
   nameValue: {
     flexDirection: "row",

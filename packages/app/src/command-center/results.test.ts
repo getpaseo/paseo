@@ -9,6 +9,7 @@ import {
   PINNED_SECTION_BAND,
   preserveActiveResultId,
   projectCommandCenterRows,
+  resultGroupEdges,
   type CommandCenterWorkspaceResult,
 } from "./results";
 import { createWorkspaceRanker } from "./workspace-search";
@@ -263,6 +264,12 @@ describe("Command Center result projection", () => {
     ]);
 
     const bottomUp = projectCommandCenterRows(sections, metrics, "bottom-up");
+    const topDown = projectCommandCenterRows(sections, metrics, "top-down");
+    expect(resultGroupEdges(topDown.rows, 1, "top-down")).toEqual({ top: true, bottom: false });
+    expect(resultGroupEdges(topDown.rows, 2, "top-down")).toEqual({ top: false, bottom: true });
+    expect(resultGroupEdges(bottomUp.rows, 0, "bottom-up")).toEqual({ top: false, bottom: true });
+    expect(resultGroupEdges(bottomUp.rows, 1, "bottom-up")).toEqual({ top: true, bottom: false });
+    expect(resultGroupEdges(bottomUp.rows, 3, "bottom-up")).toEqual({ top: true, bottom: true });
     const twoLine = metrics.twoLineRow;
     const bestLabel = metrics.sectionDivider + metrics.sectionTitle;
     expect(bottomUp.offsets).toEqual([

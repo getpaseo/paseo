@@ -3,6 +3,8 @@ import { StyleSheet } from "react-native-unistyles";
 // The sheet-aware list: inside a bottom sheet the tree scrolls with the sheet
 // gesture, and outside one it is the ordinary React Native FlatList.
 import { FlatList } from "@/components/ui/scroll-view";
+import { isIOS } from "@/constants/platform";
+import { WorkspaceTreeSeparator, workspaceTreeRowStyles } from "@/components/tree-primitives";
 import type { WorkingDiffMode } from "@/git/diff-document";
 import { DiffFolderRow } from "@/git/diff-folder-row";
 import {
@@ -141,8 +143,9 @@ export function ChangedFilesTree({
       data={items}
       renderItem={renderItem}
       keyExtractor={keyExtractor}
-      style={styles.scrollView}
-      contentContainerStyle={styles.contentContainer}
+      style={[styles.scrollView, isIOS && workspaceTreeRowStyles.insets]}
+      contentContainerStyle={isIOS ? workspaceTreeRowStyles.group : styles.contentContainer}
+      ItemSeparatorComponent={isIOS ? WorkspaceTreeSeparator : undefined}
       testID="changes-file-tree"
     />
   );

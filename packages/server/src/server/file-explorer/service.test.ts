@@ -48,6 +48,34 @@ async function createCrowdedDir(entryCount: number): Promise<string> {
 }
 
 describe("file explorer service", () => {
+  it("checks chat video limits on the daemon before streaming any bytes", async () => {
+    const root = await createTestTempDir("paseo-chat-video-");
+    const file = path.join(root, "preview.webm");
+    await writeFile(file, Buffer.from("1a45dfa39f4282847765626d", "hex"));
+    const consume = vi.fn(async () => {});
+    const target = { root, relativePath: "preview.webm" };
+    await expect(
+      streamExplorerFile(
+        {
+          ...target,
+          chatVideoRange: { offset: 0, length: 2 * 1024 * 1024 + 1 },
+        },
+        consume,
+      ),
+    ).rejects.toThrow(/Invalid video range/);
+    await truncate(file, 256 * 1024 * 1024 + 1);
+    await expect(
+      streamExplorerFile(
+        {
+          ...target,
+          chatVideoRange: { offset: 0, length: 128 },
+        },
+        consume,
+      ),
+    ).rejects.toThrow(/256 MiB/);
+    expect(consume).not.toHaveBeenCalled();
+  });
+
   it("looks up at most 16 entries of a directory at once", async () => {
     const root = await createCrowdedDir(50);
     let running = 0;
@@ -323,6 +351,24 @@ describe("file explorer service", () => {
         expect(Buffer.concat(chunks)).toEqual(bytes);
       });
       expect(await getDownloadableFileInfo(target)).toMatchObject({ mimeType: "application/pdf" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["photo.HEIC", "image/heic"],
+    ["photo.heif", "image/heif"],
+    ["photo.avif", "image/avif"],
+    ["photo.bmp", "image/bmp"],
+    ["photo.tif", "image/tiff"],
+  ])("reports image metadata for %s on the preview channel", async (relativePath, mimeType) => {
+    const root = await createTempDir("paseo-image-preview-");
+    try {
+      await writeFile(path.join(root, relativePath), Buffer.from([0, 1, 0, 123]));
+      await streamExplorerFile({ root, relativePath }, async (file) => {
+        expect(file).toMatchObject({ kind: "image", mimeType });
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

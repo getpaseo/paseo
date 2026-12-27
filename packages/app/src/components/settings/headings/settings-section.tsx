@@ -7,6 +7,7 @@ import { useIsNestedCard } from "../nested-cards";
 import { HeadingControl } from "./heading-control";
 import { SettingsInfoTip } from "./settings-info-tip";
 import { settingsStyles } from "@/styles/settings";
+import { isIOS } from "@/constants/platform";
 
 interface SettingsSectionProps {
   title: string;
@@ -64,7 +65,12 @@ export function SettingsSection({
       <View style={[styles.header, nested && styles.nestedHeader]}>
         <View style={styles.titleRow}>
           {leading}
-          <Text style={settingsStyles.sectionHeaderTitle}>{title}</Text>
+          <Text
+            accessibilityRole={isIOS ? "header" : undefined}
+            style={settingsStyles.sectionHeaderTitle}
+          >
+            {title}
+          </Text>
           {info ? (
             <HeadingControl>
               <SettingsInfoTip
@@ -93,20 +99,21 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
-    marginBottom: theme.spacing[3],
-    marginLeft: theme.spacing[1],
+    marginBottom: isIOS ? theme.spacing[2] : theme.spacing[3],
+    marginLeft: isIOS ? theme.spacing[4] : theme.spacing[1],
   },
   // Mirrors the header's marginLeft, so the link's glyph and the title's sit on matching rails.
   link: {
-    marginRight: theme.spacing[1],
+    marginRight: isIOS ? theme.spacing[4] : theme.spacing[1],
   },
   titleRow: {
+    flexShrink: isIOS ? 1 : 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
   },
   content: {
-    gap: theme.spacing[3],
+    gap: isIOS ? theme.spacing[2] : theme.spacing[3],
   },
   flush: {
     marginBottom: 0,

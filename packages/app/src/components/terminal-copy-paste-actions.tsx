@@ -1,4 +1,10 @@
 import { useCallback, useMemo } from "react";
+import Copy from "lucide-react-native/icons/copy";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import { PillSurface } from "@/components/ui/pill-surface";
+import { isIOS } from "@/constants/platform";
+import { iosGroupColor } from "@/styles/ios-surfaces";
 import { Pressable, Text, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
@@ -29,8 +35,25 @@ export function TerminalFloatingCopyAction({
   hasSelection,
   onCopy,
 }: TerminalFloatingCopyActionProps) {
+  const { t } = useTranslation();
   if (!hasSelection) {
     return null;
+  }
+
+  if (isIOS) {
+    return (
+      <PillSurface>
+        <Button
+          variant="ghost"
+          testID="terminal-copy"
+          onPress={onCopy}
+          leftIcon={Copy}
+          style={styles.copyControl}
+        >
+          {t("common.actions.copy")}
+        </Button>
+      </PillSurface>
+    );
   }
 
   return (
@@ -63,16 +86,19 @@ function TerminalActionButton({
 }: TerminalActionButtonProps) {
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      variant === "floating" ? styles.floatingButton : styles.keyButton,
-      disabled && styles.keyButtonDisabled,
+      variant === "floating" ? styles.floatingButton : terminalKeyStyles.keyButton,
+      variant === "key" && styles.pasteKey,
+      disabled && terminalKeyStyles.keyButtonDisabled,
       (Boolean(hovered) || pressed) &&
         !disabled &&
-        (variant === "floating" ? styles.floatingButtonHovered : styles.keyButtonHovered),
+        (variant === "floating"
+          ? styles.floatingButtonHovered
+          : terminalKeyStyles.keyButtonHovered),
     ],
     [disabled, variant],
   );
   const textStyle = useMemo(
-    () => [variant === "floating" ? styles.floatingButtonText : styles.keyButtonText],
+    () => [variant === "floating" ? styles.floatingButtonText : terminalKeyStyles.keyButtonText],
     [variant],
   );
   const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
@@ -98,30 +124,40 @@ function TerminalActionButton({
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
+export const terminalKeyStyles = StyleSheet.create((theme) => ({
   keyButton: {
     flex: 1,
     minWidth: 0,
-    height: 34,
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    height: isIOS ? 38 : 34,
+    borderRadius: isIOS ? 10 : theme.borderRadius.md,
+    borderWidth: isIOS ? 0 : 1,
+    borderColor: theme.colors.border,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: theme.spacing[1],
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface1,
   },
   keyButtonHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: isIOS ? theme.colors.surface3 : theme.colors.surface2,
   },
   keyButtonDisabled: {
     opacity: 0.45,
   },
   keyButtonText: {
-    color: theme.colors.foregroundMuted,
+    color: isIOS ? theme.colors.foreground : theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     textAlign: "center",
+  },
+}));
+
+const styles = StyleSheet.create((theme) => ({
+  copyControl: {
+    borderRadius: theme.borderRadius.full,
+    minHeight: 44,
+  },
+  pasteKey: {
+    borderColor: theme.colors.borderAccent,
   },
   floatingButton: {
     borderRadius: theme.borderRadius.lg,

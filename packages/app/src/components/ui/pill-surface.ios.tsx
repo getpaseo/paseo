@@ -1,4 +1,9 @@
-import { GlassContainer, GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
+import {
+  GlassContainer,
+  GlassView,
+  isGlassEffectAPIAvailable,
+  isLiquidGlassAvailable,
+} from "expo-glass-effect";
 import { createGlassPillSurface } from "./pill-surface.glass";
 import {
   resolvePillMaterial,
@@ -17,7 +22,7 @@ export {
 };
 
 const iosPillSurface = createGlassPillSurface({
-  isLiquidGlassAvailable,
+  isLiquidGlassAvailable: () => isGlassEffectAPIAvailable() && isLiquidGlassAvailable(),
   GlassView,
   GlassContainer,
 });

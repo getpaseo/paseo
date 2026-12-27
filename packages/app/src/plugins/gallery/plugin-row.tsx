@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { Fragment, useCallback, useMemo, type ReactNode } from "react";
 import { Image, Text, View, type PressableStateCallbackType } from "react-native";
@@ -143,7 +144,7 @@ export function PluginRow({
               {badge}
             </View>
             {description ? (
-              <Text style={styles.description} numberOfLines={1}>
+              <Text style={styles.description} numberOfLines={isIOS ? 2 : 1}>
                 {description}
               </Text>
             ) : null}
@@ -181,12 +182,13 @@ const styles = StyleSheet.create((theme) => ({
   hovered: { backgroundColor: theme.colors.surface2 },
   pressed: { backgroundColor: theme.colors.surface3 },
   tile: {
-    width: theme.spacing[8],
-    height: theme.spacing[8],
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
+    width: isIOS ? 36 : theme.spacing[8],
+    height: isIOS ? 36 : theme.spacing[8],
+    borderRadius: isIOS ? 10 : theme.borderRadius.lg,
+    ...(isIOS ? { borderCurve: "continuous" as const } : {}),
+    borderWidth: isIOS ? 0 : 1,
     borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: isIOS ? theme.colors.surface3 : theme.colors.surface2,
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
@@ -200,32 +202,37 @@ const styles = StyleSheet.create((theme) => ({
   initialLarge: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.xl },
   text: { flex: 1, minWidth: 0 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  title: { flexShrink: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  title: {
+    flexShrink: 1,
+    color: theme.colors.foreground,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
+    ...(isIOS ? { fontWeight: theme.fontWeight.medium } : {}),
+  },
   description: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    marginTop: theme.spacing[0.5],
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.sm,
+    marginTop: isIOS ? theme.spacing[1] : theme.spacing[0.5],
   },
   meta: { marginTop: theme.spacing[0.5] },
   metaRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
   metaText: {
     flexShrink: 1,
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
+    color: isIOS ? theme.colors.foregroundMuted : theme.colors.foregroundExtraMuted,
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.sm,
   },
   noteDanger: { color: theme.colors.statusDanger },
   avatar: {
     width: theme.iconSize.sm,
     height: theme.iconSize.sm,
     borderRadius: theme.borderRadius.full,
-    borderWidth: 1,
+    borderWidth: isIOS ? 0 : 1,
     borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: isIOS ? theme.colors.surface3 : theme.colors.surface2,
   },
   error: {
     color: theme.colors.statusDanger,
-    fontSize: theme.fontSize.sm,
-    marginTop: theme.spacing[0.5],
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.sm,
+    marginTop: isIOS ? theme.spacing[1] : theme.spacing[0.5],
   },
   // Optical: the chevron's ink sits about 4px inside its box; this puts it on the card's trailing
   // rail, the same as SettingsRowHeader.

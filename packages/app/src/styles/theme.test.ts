@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   darkNikusTheme,
   darkPureBlackTheme,
@@ -26,6 +26,20 @@ describe("Typography scale", () => {
 });
 
 describe("Theme catalog", () => {
+  it("pairs warm white with pure black in the iOS system appearance", async () => {
+    vi.resetModules();
+    vi.doMock("@/constants/platform", () => ({ isIOS: true, isWeb: false }));
+    try {
+      const ios = await import("./theme");
+      expect(ios.lightTheme.colors.surface0).toBe("#faf9f6");
+      expect(ios.SYSTEM_DARK_THEMES.system).toBe(ios.darkPureBlackTheme);
+      expect(ios.darkPureBlackTheme.colors.surface0).toBe("#000000");
+    } finally {
+      vi.doUnmock("@/constants/platform");
+      vi.resetModules();
+    }
+  });
+
   it("owns the picker and shortcut order", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "light",

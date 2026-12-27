@@ -505,7 +505,8 @@ const DirectoryCheckpointSchema = z.strictObject({
 // written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
 // daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
 // once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 5;
+// Version 5 dropped pending permission indicators from otherwise current agent rows.
+const DIRECTORY_CHECKPOINT_VERSION = 6;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -875,7 +876,12 @@ function serializeAgent(agent: Agent): StoredAgent {
     requiresAttention: agent.requiresAttention ?? false,
     backgroundWork: agent.backgroundWork,
     waitingOn: agent.waitingOn,
-    attentionReason: agent.attentionReason ?? null,
+    // Keep the indicator for unopened subagents across restarts. Requests and their inputs
+    // stay out of the cache and are fetched from the host when the chat opens.
+    attentionReason:
+      agent.pendingPermissions.length > 0
+        ? ("permission" as const)
+        : (agent.attentionReason ?? null),
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
   };

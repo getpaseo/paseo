@@ -6,6 +6,7 @@ import {
   Text,
   View,
   type AccessibilityActionEvent,
+  type LayoutChangeEvent,
   type ViewStyle,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -30,7 +31,7 @@ import {
 } from "@/components/ui/floating-control";
 import { Icon } from "@/components/ui/icon";
 import { PillSurface } from "@/components/ui/pill-surface";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { HostBadge } from "@/hosts/host-badge";
 import { useMobilePanelGestureRefs } from "@/mobile-panels/provider";
@@ -108,6 +109,7 @@ export function FloatingPlusLauncher({
   children?: (plusButton: ReactNode, peerDimStyle: AnimatedStyle<ViewStyle>) => ReactNode;
 }) {
   const inVerticalBar = verticalBarDirection !== null;
+  const showLabel = isIOS && !inVerticalBar;
   const combos = useRecentProjectCombos();
   const { width: viewportWidth, height: viewportHeight } = useViewportSnapshot();
   const contentArea = useContentArea();
@@ -179,6 +181,15 @@ export function FloatingPlusLauncher({
   const maxPillWidthSV = useSharedValue(maxPillWidth);
   const directionSV = useSharedValue<FloatingPillDirection>(direction);
   const horizontalOffsetSV = useSharedValue(horizontalOffset);
+  // The scrub corridor is anchored to the trailing edge even when a translated label widens the button.
+  const launcherWidth = useSharedValue<number>(FLOATING_CONTROL_SIZE);
+  const measureLauncher = useCallback(
+    (event: LayoutChangeEvent) => {
+      launcherWidth.value = event.nativeEvent.layout.width;
+      measurePlusButton();
+    },
+    [launcherWidth, measurePlusButton],
+  );
   const isPressed = useSharedValue(0);
   const isOpen = useSharedValue(0);
   const activeIndex = useSharedValue(-1);
@@ -297,6 +308,7 @@ export function FloatingPlusLauncher({
           maxPillWidth: maxPillWidthSV.value,
           direction: directionSV.value,
           horizontalOffset: horizontalOffsetSV.value,
+          launcherWidth: launcherWidth.value,
         });
         if (next !== activeIndex.value) {
           activeIndex.value = next;
@@ -315,6 +327,7 @@ export function FloatingPlusLauncher({
               maxPillWidth: maxPillWidthSV.value,
               direction: directionSV.value,
               horizontalOffset: horizontalOffsetSV.value,
+              launcherWidth: launcherWidth.value,
             })
           : -1;
         if (finalIndex >= 0) {
@@ -354,6 +367,7 @@ export function FloatingPlusLauncher({
     isOpen,
     isPressed,
     launchComboAtIndex,
+    launcherWidth,
     maxPillWidthSV,
     onTapNewWorkspace,
     openProgress,
@@ -403,12 +417,12 @@ export function FloatingPlusLauncher({
     <PillSurface
       tone="primary"
       pressedOverlayStyle={plusPressedStyle}
-      style={styles.plusButtonSurface}
+      style={showLabel ? styles.labeledSurface : styles.plusButtonSurface}
     >
       <GestureDetector gesture={gesture}>
         <View
           ref={plusButtonRef}
-          onLayout={inVerticalBar ? measurePlusButton : undefined}
+          onLayout={inVerticalBar || showLabel ? measureLauncher : undefined}
           accessible
           collapsable={false}
           accessibilityRole="button"
@@ -416,12 +430,17 @@ export function FloatingPlusLauncher({
           accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}
           onAccessibilityAction={handleAccessibilityAction}
           {...webActivationProps}
-          style={styles.plusButtonInner}
+          style={[styles.plusButtonInner, showLabel && styles.labeledInner]}
           testID="sidebar-global-new-workspace"
         >
           <Animated.View style={plusGlyphStyle}>
             <Icon name={builtinSidebarNavIcon("new-workspace")} size="lg" tone="accentForeground" />
           </Animated.View>
+          {showLabel ? (
+            <Text style={styles.launcherLabel} numberOfLines={1}>
+              {accessibilityLabel}
+            </Text>
+          ) : null}
         </View>
       </GestureDetector>
     </PillSurface>
@@ -600,6 +619,22 @@ const styles = StyleSheet.create((theme) => ({
   plusButtonSurface: {
     width: FLOATING_CONTROL_SIZE,
     height: FLOATING_CONTROL_SIZE,
+  },
+  labeledSurface: {
+    height: FLOATING_CONTROL_SIZE,
+    minWidth: FLOATING_CONTROL_SIZE,
+    flexShrink: 1,
+  },
+  labeledInner: {
+    flexDirection: "row",
+    paddingHorizontal: theme.spacing[4],
+    gap: theme.spacing[2],
+  },
+  launcherLabel: {
+    color: theme.colors.accentForeground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    flexShrink: 1,
   },
   plusButtonInner: {
     flex: 1,

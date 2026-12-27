@@ -44,6 +44,7 @@ import {
   type IconButtonChromeState,
 } from "@/components/ui/icon-button-chrome";
 import { Pill, PILL_ICON_SIZE, type PillProps } from "@/components/ui/pill";
+import { isIOS } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useHosts } from "@/runtime/host-runtime";
@@ -58,7 +59,7 @@ import {
 } from "../popover";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { buttonMatches, type RegisteredPluginButton } from "./model";
+import { buttonMatches, isAccountSwitcher, type RegisteredPluginButton } from "./model";
 import { pluginButtonStore } from "./store";
 import { PluginMarkdownSurface } from "../markdown-surface";
 import { usePluginHostNavigation } from "../host-navigation";
@@ -552,7 +553,30 @@ function useMenuButtonView(entry: RegisteredPluginButton, theme: PluginTheme): B
 
 function MenuButtonRow({ entry, theme }: { entry: RegisteredPluginButton; theme: PluginTheme }) {
   const view = useMenuButtonView(entry, theme);
+  const { t } = useTranslation();
   const { button } = entry;
+  const accountIcon = useMemo(
+    () =>
+      isIOS && isAccountSwitcher(entry) ? <ButtonIcon view={view} icon={button.icon} /> : null,
+    [entry, view, button.icon],
+  );
+  if (accountIcon) {
+    return (
+      <SurfaceErrorBoundary installation={entry.installation} Surface={button.icon}>
+        <ButtonEnvironment view={view}>
+          <MenuSubTrigger
+            id={buttonPageId(entry.key, ROOT_PATH)}
+            testID="chat-switch-account"
+            leading={accountIcon}
+            disabled={button.disabled || entry.pending}
+            value={button.label ?? button.title}
+          >
+            {t("sidebar.switchAccount")}
+          </MenuSubTrigger>
+        </ButtonEnvironment>
+      </SurfaceErrorBoundary>
+    );
+  }
   return (
     <SurfaceErrorBoundary installation={entry.installation} Surface={button.icon}>
       <ButtonEnvironment view={view}>
@@ -595,7 +619,10 @@ export interface PluginButtonsMenu {
   pages: MenuPageDefinition[];
 }
 
-function buttonsMenu(entries: readonly RegisteredPluginButton[]): PluginButtonsMenu {
+function buttonsMenu(
+  entries: readonly RegisteredPluginButton[],
+  title?: string,
+): PluginButtonsMenu {
   const rows = entries.map((entry) => (
     <ThemedMenuButtonRow key={entry.key} entry={entry} uniProps={pluginThemeMapping} />
   ));
@@ -613,7 +640,7 @@ function buttonsMenu(entries: readonly RegisteredPluginButton[]): PluginButtonsM
     return [
       {
         id: buttonPageId(entry.key, ROOT_PATH),
-        title: entry.button.title,
+        title: title ?? entry.button.title,
         hoverIntent: false,
         scrollable: behavior.kind === "menu",
         content: render(behavior, ROOT_PATH),
@@ -639,11 +666,20 @@ function OverflowSurface({ entries }: { entries: readonly RegisteredPluginButton
   );
 }
 
-function useButtons(serverId: string, workspaceId: string, agentId: string | null) {
+const NO_BUTTONS: readonly RegisteredPluginButton[] = [];
+function noButtons() {
+  return NO_BUTTONS;
+}
+function noopSubscribe() {
+  return () => {};
+}
+
+function useButtons(serverId: string, workspaceId: string, agentId: string | null, enabled = true) {
+  const snapshot = enabled ? pluginButtonStore.getSnapshot : noButtons;
   const entries = useSyncExternalStore(
-    pluginButtonStore.subscribe,
-    pluginButtonStore.getSnapshot,
-    pluginButtonStore.getSnapshot,
+    enabled ? pluginButtonStore.subscribe : noopSubscribe,
+    snapshot,
+    snapshot,
   );
   return useMemo(
     () => entries.filter((entry) => buttonMatches(entry, serverId, workspaceId, agentId)),
@@ -661,7 +697,11 @@ export function useHasPluginComposerPills(
     () =>
       pluginButtonStore
         .getSnapshot()
-        .some((entry) => buttonMatches(entry, serverId, workspaceId, agentId)),
+        .some(
+          (entry) =>
+            buttonMatches(entry, serverId, workspaceId, agentId) &&
+            (!isIOS || !isAccountSwitcher(entry)),
+        ),
     [agentId, serverId, workspaceId],
   );
   return useSyncExternalStore(pluginButtonStore.subscribe, getSnapshot, getSnapshot);
@@ -681,15 +721,17 @@ export function PluginComposerPills({
   const entries = useButtons(serverId, workspaceId, agentId);
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  return entries.map((entry) => (
-    <ThemedPluginButton
-      key={entry.key}
-      entry={entry}
-      compact={compact}
-      hostLabel={hostLabel}
-      uniProps={pluginThemeMapping}
-    />
-  ));
+  return entries
+    .filter((entry) => !isIOS || !isAccountSwitcher(entry))
+    .map((entry) => (
+      <ThemedPluginButton
+        key={entry.key}
+        entry={entry}
+        compact={compact}
+        hostLabel={hostLabel}
+        uniProps={pluginThemeMapping}
+      />
+    ));
 }
 
 /**
@@ -706,6 +748,20 @@ export function useWidePluginHeaderButtonsMaxWidth(serverId: string, workspaceId
   const count = useButtons(serverId, workspaceId, null).length;
   const { width } = useWindowDimensions();
   return measureWidePluginHeaderButtonsMaxWidth(count, width);
+}
+
+/** The same menu engine handles account choice and its nested plugin actions. */
+export function useChatAccountMenu(
+  serverId: string,
+  workspaceId: string,
+  agentId?: string,
+): PluginButtonsMenu {
+  const { t } = useTranslation();
+  const entries = useButtons(serverId, workspaceId, agentId ?? null, isIOS && Boolean(agentId));
+  return useMemo(
+    () => buttonsMenu(entries.filter(isAccountSwitcher), t("sidebar.switchAccount")),
+    [entries, t],
+  );
 }
 
 export function PluginHeaderButtons({

@@ -58,7 +58,7 @@ import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviderIcon } from "@/components/provider-icons";
-import { isNative } from "@/constants/platform";
+import { isIOS, isNative } from "@/constants/platform";
 import { usesDesktopPopoverSpacing } from "@/constants/presentation";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -107,8 +107,10 @@ const DESKTOP_PROVIDER_VIEW_BASE_HEIGHT = 80;
 const DESKTOP_MODEL_ROW_HEIGHT = 40;
 
 /** Fixed picker row heights so virtualized lists can mount directly at the selected row via `getItemLayout`. */
-export const MODEL_PICKER_ROW_HEIGHT = usesDesktopPopoverSpacing ? 36 : 44;
-export const MODEL_PICKER_HEADING_HEIGHT = 32;
+const DEFAULT_MODEL_ROW_HEIGHT = usesDesktopPopoverSpacing ? 36 : 44;
+// Keep getItemLayout and the native row in sync. On iOS the note sits below the model name.
+export const MODEL_PICKER_ROW_HEIGHT = isIOS ? 56 : DEFAULT_MODEL_ROW_HEIGHT;
+export const MODEL_PICKER_HEADING_HEIGHT = isIOS ? 38 : 32;
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
 const ThemedCheck = withUnistyles(Check);
@@ -1024,10 +1026,23 @@ export function ModelRow({
         >
           <View style={styles.browserRowLeading}>{leadingSlot}</View>
           <View style={[styles.browserRowText, description && styles.browserRowTextInline]}>
-            <Text numberOfLines={1} style={styles.browserRowLabel}>
-              {row.modelLabel}
-            </Text>
-            {tag ? (
+            {isIOS ? (
+              <View style={styles.iosModelTitle}>
+                <Text numberOfLines={1} style={styles.browserRowLabel}>
+                  {row.modelLabel}
+                </Text>
+                {tag ? (
+                  <Text numberOfLines={1} style={styles.browserRowTagText}>
+                    {tag}
+                  </Text>
+                ) : null}
+              </View>
+            ) : (
+              <Text numberOfLines={1} style={styles.browserRowLabel}>
+                {row.modelLabel}
+              </Text>
+            )}
+            {tag && !isIOS ? (
               <View style={styles.browserRowTag}>
                 <Text numberOfLines={1} style={styles.browserRowTagText}>
                   {tag}
@@ -2082,7 +2097,7 @@ const styles = StyleSheet.create((theme) => ({
   sectionHeadingText: {
     flex: 1,
     minWidth: 0,
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,
   },
@@ -2124,7 +2139,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: isIOS ? theme.spacing[3] : theme.spacing[2],
   },
   browserRowContentCompact: {
     paddingHorizontal: theme.spacing[4],
@@ -2133,7 +2148,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
   },
   browserRowLeading: {
-    width: 16,
+    width: isIOS ? 20 : 16,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2143,17 +2158,22 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   browserRowTextInline: {
+    flexDirection: isIOS ? "column" : "row",
+    alignItems: isIOS ? "stretch" : "baseline",
+    gap: isIOS ? theme.spacing[0.5] : theme.spacing[2],
+  },
+  iosModelTitle: {
     flexDirection: "row",
-    alignItems: "baseline",
+    alignItems: "center",
     gap: theme.spacing[2],
   },
   browserRowLabel: {
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
     color: theme.colors.foreground,
     flexShrink: 1,
   },
   browserRowLabelMuted: {
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
     color: theme.colors.foregroundMuted,
     flexShrink: 1,
   },
@@ -2169,11 +2189,11 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
   },
   browserRowDescription: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     // Zero flex-basis lets the label keep its exact natural width whenever it fits while the
     // description fills (and ellipsizes in) the remaining space; only an overlong label shrinks.
-    flex: 1,
+    flex: isIOS ? undefined : 1,
     minWidth: 0,
   },
   browserRowTrailing: {
@@ -2204,8 +2224,8 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   rowIconButton: {
-    width: 24,
-    height: 24,
+    width: isIOS ? 30 : 24,
+    height: isIOS ? 30 : 24,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",

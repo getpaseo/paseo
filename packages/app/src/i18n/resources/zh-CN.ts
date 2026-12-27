@@ -468,6 +468,11 @@ export const zhCN: TranslationResources = {
     attachments: {
       dismissImage: "关闭图片",
       closeImage: "关闭图片",
+      sharePhoto: "保存或分享图片",
+      sharePhotoFailed: "无法保存或分享图片",
+      loadVideo: "加载视频 · {{size}} MB",
+      videoUpdate: "请更新主机以播放此视频",
+      videoRetry: "视频不可用 · 重试",
       imageLoadFailed: "无法加载图片",
       imageUnavailable: "图片不可用",
       imagePreviewUnavailable: "图片预览不可用。",
@@ -1407,6 +1412,13 @@ export const zhCN: TranslationResources = {
     },
   },
   sidebar: {
+    switchAccount: "切换账号",
+    hostResources: {
+      cpu: "处理器",
+      memory: "内存",
+      storage: "存储",
+      accessibility: "{{host}}，CPU 使用率 {{cpu}}，内存使用率 {{memory}}",
+    },
     view: {
       failed: "无法加载侧边栏视图。",
       useDefault: "使用默认视图",
@@ -2872,6 +2884,7 @@ export const zhCN: TranslationResources = {
     showLess: "收起",
   },
   toolCallGroup: {
+    steps: { one: "{{count}} 个步骤", other: "{{count}} 个步骤" },
     thought: "已思考",
     editedFiles: {
       one: "编辑了 {{count}} 个文件",
@@ -3548,6 +3561,14 @@ export const zhCN: TranslationResources = {
         more: {
           title: "“更多”菜单",
         },
+        mainTitle: "主侧边栏",
+        mainHint: "轻点 + 可在此添加快捷方式。轻点 − 可将其移回“更多”菜单。",
+        hiddenTitle: "已隐藏",
+        moveToMain: "移到侧边栏",
+        moveToMore: "移到“更多”",
+        hideShortcut: "隐藏快捷方式",
+        shortcutActions: "{{label}} 的操作",
+        hostStatus: "主机状态",
         moveUp: "上移",
         moveDown: "下移",
       },

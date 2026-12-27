@@ -27,7 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderDetails(sessionMetrics: AgentMetric[]): void {
+function renderDetails(sessionMetrics: AgentMetric[], indicator?: React.ReactNode): void {
   act(() =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
@@ -35,6 +35,7 @@ function renderDetails(sessionMetrics: AgentMetric[]): void {
           serverId="server"
           agentId="agent"
           context={CONTEXT}
+          indicator={indicator}
           sessionCost="$1.20"
           sessionMetrics={sessionMetrics}
           showTitle
@@ -52,6 +53,7 @@ it("shows what the provider reports about the session", async () => {
   ]);
 
   await expect.element(page.getByText("Model")).toBeVisible();
+  await expect.element(page.getByText("40% used")).toBeVisible();
   await expect.element(page.getByText("opus")).toBeVisible();
   await expect.element(page.getByText("Requests")).toBeVisible();
   await expect.element(page.getByText("Session cost $1.20")).toBeVisible();
@@ -62,4 +64,11 @@ it("leaves the cost to the provider when it reports one", async () => {
 
   await expect.element(page.getByText("$1.25")).toBeVisible();
   expect(page.getByText("Session cost $1.20").elements()).toHaveLength(0);
+});
+
+it("pairs the ring with exact context counts and a single session cost", async () => {
+  renderDetails([], <span aria-hidden="true" />);
+  expect(page.getByText("40% used").elements()).toHaveLength(0);
+  await expect.element(page.getByText("80,000 / 200,000 tokens")).toBeVisible();
+  expect(page.getByText("Session cost $1.20").elements()).toHaveLength(1);
 });

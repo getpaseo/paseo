@@ -20,6 +20,7 @@ import {
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
+import { isIOS } from "@/constants/platform";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { openServiceUrl } from "@/utils/open-service-url";
 import { stripUrlProtocol } from "@/utils/workspace-script-links";
@@ -43,7 +44,7 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const playFillTransparent = { fill: "transparent" };
 
-const ROW_ICON_SIZE = 16;
+const ROW_ICON_SIZE = isIOS ? 18 : 16;
 const TRAILING_ICON_SIZE = 14;
 
 const OPEN_SERVICE_ICON = <ThemedEye size={ROW_ICON_SIZE} uniProps={mutedColorMapping} />;

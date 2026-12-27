@@ -928,6 +928,36 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       });
     }
 
+    it("labels the iOS list as recent only while hosts supply prompt times", () => {
+      const input = { ...ungroupedInput("lastPrompt"), iosSidebar: true };
+      for (const workspacesCollapsed of [true, false]) {
+        const { sections } = buildSidebarProjection({ ...input, workspacesCollapsed });
+        expect(findSection(sections, "section:workspaces")?.header?.title).toBe(
+          i18n.t("shell.commandCenter.recentWorkspaces"),
+        );
+      }
+      const { sections } = buildSidebarProjection({ ...input, workspaceSortSupported: false });
+      expect(findSection(sections, "section:workspaces")?.header?.title).toBe(
+        i18n.t("sidebar.workspaces.title"),
+      );
+    });
+
+    it("offers setup when a new iOS device has no projects or workspaces", () => {
+      const { sections } = buildSidebarProjection(
+        baseInput({
+          iosSidebar: true,
+          groupMode: "none",
+          workspaceSort: "lastPrompt",
+          projects: [],
+          pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+          workspaceEntriesByKey: new Map(),
+        }),
+      );
+      expect(findSection(sections, "section:workspaces")?.body).toEqual([
+        { kind: "empty", view: "addOrImport" },
+      ]);
+    });
+
     it("supports created, statusChange, unsupported manual -> created, and name fallback when sort times unsupported", () => {
       const created = buildSidebarProjection(ungroupedInput("created"));
       expect(sectionRowIds(findSection(created.sections, "flat:all"))).toEqual(["recent", "old"]);

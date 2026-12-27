@@ -7,6 +7,8 @@ import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
 import { TabCountIcon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
+import { PillGroup, PillSurface } from "@/components/ui/pill-surface";
+import { isIOS } from "@/constants/platform";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import {
   useIconButtonChromeHitSlop,
@@ -241,6 +243,39 @@ function MobileWorkspaceTabOptionRow({
   );
 }
 
+const TabLauncherRow = isIOS ? PillGroup : View;
+
+function TabLauncherButton({
+  label,
+  icon,
+  onPress,
+  testID,
+}: {
+  label: string;
+  icon: typeof SquarePen;
+  onPress: () => void;
+  testID: string;
+}) {
+  const action = (
+    <Button
+      testID={testID}
+      style={isIOS ? styles.glassButton : styles.tabSwitcherFooterButton}
+      textStyle={isIOS ? styles.glassButtonLabel : undefined}
+      variant={isIOS ? "ghost" : "secondary"}
+      leftIcon={icon}
+      onPress={onPress}
+    >
+      {label}
+    </Button>
+  );
+  if (!isIOS) return action;
+  return (
+    <PillSurface style={styles.tabSwitcherFooterButton} interactive>
+      {action}
+    </PillSurface>
+  );
+}
+
 function MobileWorkspaceTabOption({
   tab,
   tabIndex,
@@ -431,26 +466,20 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
 
   const footer = useMemo(
     () => (
-      <View style={styles.tabSwitcherFooter}>
-        <Button
+      <TabLauncherRow style={styles.tabSwitcherFooter}>
+        <TabLauncherButton
           testID="workspace-tab-switcher-new-agent"
-          style={styles.tabSwitcherFooterButton}
-          variant="secondary"
-          leftIcon={SquarePen}
+          label={t("workspace.header.actions.newAgent")}
+          icon={SquarePen}
           onPress={handleNewAgent}
-        >
-          {t("workspace.header.actions.newAgent")}
-        </Button>
-        <Button
+        />
+        <TabLauncherButton
           testID="workspace-tab-switcher-new-terminal"
-          style={styles.tabSwitcherFooterButton}
-          variant="secondary"
-          leftIcon={SquareTerminal}
+          label={t("workspace.header.actions.newTerminal")}
+          icon={SquareTerminal}
           onPress={handleNewTerminal}
-        >
-          {t("workspace.header.actions.newTerminal")}
-        </Button>
-      </View>
+        />
+      </TabLauncherRow>
     ),
     [handleNewAgent, handleNewTerminal, t],
   );
@@ -540,10 +569,20 @@ const styles = StyleSheet.create((theme) => ({
   tabSwitcherFooter: {
     flexDirection: "row",
     gap: theme.spacing[3],
-    paddingHorizontal: theme.spacing[6],
+    paddingHorizontal: isIOS ? theme.spacing[4] : theme.spacing[6],
     paddingVertical: theme.spacing[3],
   },
   tabSwitcherFooterButton: {
     flex: 1,
+  },
+  glassButton: {
+    minHeight: 46,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.full,
+  },
+  glassButtonLabel: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.content,
+    flexShrink: 1,
   },
 }));

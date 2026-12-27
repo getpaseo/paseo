@@ -4,6 +4,7 @@ import {
   TRAILING_TEXT_OVERHANG,
 } from "@/components/sidebar/sidebar-metrics";
 import { memo, useMemo, useCallback, useState, type ReactNode } from "react";
+import { isIOS } from "@/constants/platform";
 import { Text, View, type PointerEvent, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -789,7 +790,7 @@ const styles = StyleSheet.create((theme) => {
     workspaceRowMain: {
       flexDirection: "row",
       alignItems: "flex-start",
-      gap: theme.spacing[2],
+      gap: isIOS ? theme.spacing[3] : theme.spacing[2],
       width: "100%",
     },
     leadingVisualWrapper: {
@@ -885,10 +886,10 @@ const styles = StyleSheet.create((theme) => {
     // to the meta row, so it takes the full width the trailing slot leaves behind.
     workspaceBranchText: {
       color: theme.colors.foreground,
-      fontSize: theme.fontSize.base,
+      fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
       fontWeight: "400",
       lineHeight: metrics.titleLine,
-      opacity: 0.76,
+      opacity: isIOS ? 1 : 0.76,
       flex: 1,
       minWidth: 0,
     },

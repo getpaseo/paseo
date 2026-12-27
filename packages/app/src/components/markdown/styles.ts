@@ -24,10 +24,11 @@ export function createMarkdownStyles(
     compact = false,
     muted = false,
     blockGap,
-  }: { compact?: boolean; muted?: boolean; blockGap: number },
+    reply = false,
+  }: { compact?: boolean; muted?: boolean; blockGap: number; reply?: boolean },
 ): MarkdownStylesResult {
   let byVariant = markdownStylesCache.get(theme);
-  const cacheKey = `${compact ? 1 : 0}:${muted ? 1 : 0}:${blockGap}`;
+  const cacheKey = `${compact ? 1 : 0}:${muted ? 1 : 0}:${blockGap}:${reply ? 1 : 0}`;
   const cached = byVariant?.get(cacheKey);
   if (cached) return cached;
 
@@ -38,7 +39,7 @@ export function createMarkdownStyles(
   const paragraph = {
     fontSize,
     fontFamily: theme.fontFamily.ui,
-    lineHeight: Math.round(fontSize * 1.4),
+    lineHeight: Math.round(fontSize * (reply ? 1.55 : 1.4)),
     color: muted ? theme.colors.foregroundMuted : theme.colors.foreground,
     ...block,
   };

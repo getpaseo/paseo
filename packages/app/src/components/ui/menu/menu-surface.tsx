@@ -1,3 +1,5 @@
+import { isIOS } from "@/constants/platform";
+import { NavigationButton } from "@/components/headers/navigation-button";
 import { ActionCover } from "@/actions";
 import {
   createContext,
@@ -1007,16 +1009,23 @@ function MenuSheetHeader({
   return (
     <View style={styles.sheetHeader}>
       {onBack ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("common.back")}
-          hitSlop={8}
+        <NavigationButton
+          kind="back"
+          label={t("common.back")}
           onPress={onBack}
-          style={styles.sheetBackButton}
           testID="menu-sheet-back"
         >
-          <ThemedChevronLeft size={18} uniProps={mutedIconMapping} />
-        </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("common.back")}
+            hitSlop={8}
+            onPress={onBack}
+            style={styles.sheetBackButton}
+            testID="menu-sheet-back"
+          >
+            <ThemedChevronLeft size={18} uniProps={mutedIconMapping} />
+          </Pressable>
+        </NavigationButton>
       ) : null}
       <Text style={styles.sheetTitle} numberOfLines={1}>
         {title}
@@ -1059,9 +1068,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingTop: theme.spacing[1],
-    paddingBottom: theme.spacing[3],
+    paddingHorizontal: isIOS ? 22 : theme.spacing[3],
+    paddingTop: isIOS ? 6 : theme.spacing[1],
+    paddingBottom: isIOS ? 18 : theme.spacing[3],
   },
   sheetTrailing: {
     flex: 1,
@@ -1075,8 +1084,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   sheetTitle: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
+    fontSize: isIOS ? 21 : theme.fontSize.base,
+    fontWeight: isIOS ? "600" : theme.fontWeight.medium,
     color: theme.colors.foreground,
     flexShrink: 1,
   },

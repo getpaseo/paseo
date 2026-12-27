@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { router } from "expo-router";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -348,7 +349,7 @@ export function InstalledTab({
           trailing={updatesTrailing}
           testID="plugin-updates"
         >
-          <SettingsCard>
+          <SettingsCard leadingIcons={isIOS}>
             {updates.map(({ entry, listing }) => (
               <UpdateRow
                 key={entry.id}
@@ -362,7 +363,7 @@ export function InstalledTab({
         </SettingsSection>
       ) : null}
       <SettingsSection title={t("settings.plugins.gallery.sections.installed")} trailing={offline}>
-        <SettingsCard testID="plugin-installed-list">
+        <SettingsCard leadingIcons={isIOS} testID="plugin-installed-list">
           {shown.length > 0 ? (
             shown.map(({ entry, listing }) => {
               const row = { gallery, entry, listing, directory };
@@ -394,7 +395,11 @@ export function InstalledTab({
 
 const styles = StyleSheet.create((theme) => ({
   empty: { padding: theme.spacing[6], alignItems: "center", gap: theme.spacing[3] },
-  emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  emptyText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.sm,
+    ...(isIOS ? { textAlign: "center" as const } : {}),
+  },
   // Only the label shows, so the padding and border around it hang past the card's edge.
   sectionAction: { marginRight: -(theme.spacing[3] + 1) },
 }));

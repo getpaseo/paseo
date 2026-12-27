@@ -472,6 +472,11 @@ export const es: TranslationResources = {
     attachments: {
       dismissImage: "Descartar imagen",
       closeImage: "Cerrar imagen",
+      sharePhoto: "Guardar o compartir imagen",
+      sharePhotoFailed: "No se pudo guardar ni compartir la imagen",
+      loadVideo: "Cargar vídeo · {{size}} MB",
+      videoUpdate: "Actualiza el host para reproducir el vídeo",
+      videoRetry: "Vídeo no disponible · Reintentar",
       imageLoadFailed: "No se pudo cargar la imagen",
       imageUnavailable: "Imagen no disponible",
       imagePreviewUnavailable: "Vista previa de la imagen no disponible.",
@@ -1423,6 +1428,13 @@ export const es: TranslationResources = {
     },
   },
   sidebar: {
+    switchAccount: "Cambiar de cuenta",
+    hostResources: {
+      cpu: "CPU",
+      memory: "RAM",
+      storage: "Disco",
+      accessibility: "{{host}}, uso de CPU {{cpu}}, uso de memoria {{memory}}",
+    },
     view: {
       failed: "No se pudo cargar la vista de la barra lateral.",
       useDefault: "Usar vista predeterminada",
@@ -2935,6 +2947,7 @@ export const es: TranslationResources = {
     showLess: "Mostrar menos",
   },
   toolCallGroup: {
+    steps: { one: "{{count}} paso", other: "{{count}} pasos" },
     thought: "Razonó",
     editedFiles: {
       one: "editó {{count}} archivo",
@@ -3593,6 +3606,14 @@ export const es: TranslationResources = {
         more: {
           title: "Menú Más",
         },
+        mainTitle: "Barra lateral principal",
+        mainHint: "Toca + para añadir un acceso directo aquí. Toca − para devolverlo a Más.",
+        hiddenTitle: "Ocultos",
+        moveToMain: "Mover a la barra lateral",
+        moveToMore: "Mover a Más",
+        hideShortcut: "Ocultar acceso directo",
+        shortcutActions: "Acciones para {{label}}",
+        hostStatus: "Estado del host",
         moveUp: "Mover hacia arriba",
         moveDown: "Mover hacia abajo",
       },

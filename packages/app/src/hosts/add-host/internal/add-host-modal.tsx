@@ -25,7 +25,8 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
-import { getIsElectron, isWeb } from "@/constants/platform";
+import { getIsElectron, isIOS, isWeb } from "@/constants/platform";
+import { Switch } from "@/components/ui/switch";
 import { resolveHostRefusal, type HostRefusalPresentation } from "@/hosts/host-refusal";
 import { HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
 import { useHardwareKeyboardPresent } from "@/keyboard/availability";
@@ -94,6 +95,12 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
+    ...(isIOS ? { minHeight: 44, justifyContent: "space-between" as const } : {}),
+  },
+  switchLabel: {
+    fontSize: theme.fontSize.lg,
+    color: theme.colors.foreground,
+    flexShrink: 1,
   },
   checkbox: {
     width: 22,
@@ -730,27 +737,40 @@ function DirectFormFields({
         </View>
       </View>
 
-      <PressHighlight
-        ref={sslToggleRef}
-        style={styles.checkboxRow}
-        onPress={handleToggleUseTls}
-        disabled={isSaving}
-        accessibilityRole="checkbox"
-        accessibilityLabel={t("pairing.direct.fields.useSsl")}
-        accessibilityState={useTlsAccessibilityState}
-        aria-checked={input.useTls}
-        testID="direct-ssl-toggle"
-        {...tlsCheckboxKeyProps}
-      >
-        <View style={checkboxStyle}>
-          {input.useTls ? (
-            <View testID="direct-ssl-toggle-checked">
-              <ThemedCheck size={14} />
-            </View>
-          ) : null}
+      {isIOS ? (
+        <View style={styles.checkboxRow}>
+          <Text style={styles.switchLabel}>{t("pairing.direct.fields.useSsl")}</Text>
+          <Switch
+            testID="direct-ssl-toggle"
+            accessibilityLabel={t("pairing.direct.fields.useSsl")}
+            value={input.useTls}
+            onValueChange={handleToggleUseTls}
+            disabled={isSaving}
+          />
         </View>
-        <Text style={styles.label}>{t("pairing.direct.fields.useSsl")}</Text>
-      </PressHighlight>
+      ) : (
+        <PressHighlight
+          ref={sslToggleRef}
+          style={styles.checkboxRow}
+          onPress={handleToggleUseTls}
+          disabled={isSaving}
+          accessibilityRole="checkbox"
+          accessibilityLabel={t("pairing.direct.fields.useSsl")}
+          accessibilityState={useTlsAccessibilityState}
+          aria-checked={input.useTls}
+          testID="direct-ssl-toggle"
+          {...tlsCheckboxKeyProps}
+        >
+          <View style={checkboxStyle}>
+            {input.useTls ? (
+              <View testID="direct-ssl-toggle-checked">
+                <ThemedCheck size={14} />
+              </View>
+            ) : null}
+          </View>
+          <Text style={styles.label}>{t("pairing.direct.fields.useSsl")}</Text>
+        </PressHighlight>
+      )}
 
       <Field label={t("pairing.direct.fields.password")}>
         <FormTextInput

@@ -22,6 +22,11 @@ import {
 import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { HostStatusDot } from "@/components/host-status-dot";
+import { isIOS } from "@/constants/platform";
+import { resolveHostIcon } from "@/hosts/appearance";
+import { HostIconGlyph, HostLatencyLabel } from "@/hosts/host-icon";
+import { iosGroupColor } from "@/styles/ios-surfaces";
 import { FormTextInput } from "@/components/ui/form-field";
 import { Alert as InlineAlert, type AlertSize } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -159,6 +164,54 @@ function HostNotFound() {
     <View>
       <View style={[settingsStyles.card, styles.emptyCard]}>
         <Text style={styles.emptyText}>{t("settings.host.notFound")}</Text>
+      </View>
+    </View>
+  );
+}
+
+/** Connection and daemon pages share the same device identity on iOS. */
+export function HostIdentity({ host, titleTestID }: { host: HostProfile; titleTestID?: string }) {
+  const { t } = useTranslation();
+  const { serverId } = host;
+  const info = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
+  const snapshot = useHostRuntimeSnapshot(serverId);
+  const hosts = useHosts();
+  const localServerId = useLocalDaemonServerId();
+  const status = snapshot?.connectionStatus ?? "connecting";
+  const active = snapshot?.activeConnection;
+  const route = active
+    ? describeActiveConnection(active, { isLocalHost: serverId === localServerId, hosts }).compact
+    : null;
+  const version = formatDaemonVersionBadge(info?.version ?? null);
+  const icon = resolveHostIcon({
+    appearance: host.appearance,
+    detectedMachineKind: info?.machineKind ?? null,
+  });
+  const summary = [
+    t(`common.connectionStatus.${status}`),
+    route ? t(`settings.host.connectionKinds.${route.kind}`) : null,
+    version,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <View style={styles.identity} testID="host-page-identity">
+      <View style={styles.deviceIcon}>
+        <HostIconGlyph icon={icon} color={host.appearance.color} size={ICON_SIZE.lg} />
+      </View>
+      <View style={styles.deviceInfo}>
+        <Text style={styles.deviceName} accessibilityRole="header" testID={titleTestID}>
+          {host.label}
+        </Text>
+        <View style={styles.statusLine}>
+          <HostStatusDot serverId={serverId} />
+          <Text style={styles.deviceStatus}>{summary}</Text>
+          <HostLatencyLabel serverId={serverId} />
+        </View>
+        {route && "endpoint" in route ? (
+          <Text style={styles.deviceStatus}>{route.endpoint}</Text>
+        ) : null}
       </View>
     </View>
   );
@@ -500,7 +553,7 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <HostStatusBadges serverId={serverId} />
+      {isIOS ? <HostIdentity host={host} /> : <HostStatusBadges serverId={serverId} />}
       <HostOfflineConnectionBanner serverId={serverId} showFallback={!isConnected} />
 
       {isLocalDaemon ? <LocalDaemonSection /> : null}
@@ -1444,6 +1497,41 @@ const terminalProfileStyles = StyleSheet.create((theme) => ({
 }));
 
 const styles = StyleSheet.create((theme) => ({
+  identity: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    marginBottom: theme.spacing[6],
+  },
+  deviceIcon: {
+    width: theme.spacing[12],
+    height: theme.spacing[12],
+    borderRadius: theme.borderRadius["2xl"],
+    borderCurve: "continuous",
+    backgroundColor: iosGroupColor(theme),
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  deviceInfo: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.spacing[1],
+  },
+  deviceName: {
+    fontSize: theme.fontSize["2xl"],
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  statusLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  deviceStatus: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
+  },
   cardAlert: {
     marginHorizontal: theme.spacing[4],
     marginBottom: theme.spacing[4],

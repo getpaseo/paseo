@@ -61,7 +61,7 @@ const EMPTY_HOSTS: ReadonlyMap<string, string> = new Map();
 function summarizeTurn(
   items: readonly StreamItem[],
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
-): OverviewSummary {
+): { tools: OverviewSummary; stepCount: number } {
   const calls: (ToolCallItem | ThoughtItem)[] = [];
   const countedSources = new Set<string>();
   for (const item of items) {
@@ -72,7 +72,7 @@ function summarizeTurn(
     countedSources.add(source.id);
     calls.push(...(getGroupedCalls(source.id) ?? [source]));
   }
-  return summarizeToolCalls(calls);
+  return { tools: summarizeToolCalls(calls), stepCount: calls.length };
 }
 
 function hasWork(tools: OverviewSummary): boolean {
@@ -102,15 +102,17 @@ function summaryRow(input: {
   expanded: boolean;
   isPartial: boolean;
   tools: OverviewSummary;
+  stepCount: number;
   previous: TurnSummaryItem | undefined;
 }): TurnSummaryItem {
-  const { turnKey, anchor, turnId, expanded, isPartial, tools, previous } = input;
+  const { turnKey, anchor, turnId, expanded, isPartial, tools, stepCount, previous } = input;
   const id = `turn-summary:${turnKey}`;
   if (
     previous &&
     previous.id === id &&
     previous.expanded === expanded &&
     Boolean(previous.isPartial) === isPartial &&
+    previous.stepCount === stepCount &&
     hasSameWork(previous.tools, tools) &&
     hasSamePosition(previous.timelineCursor, anchor.timelineCursor)
   ) {
@@ -127,6 +129,7 @@ function summaryRow(input: {
     hostId: turnKey,
     expanded,
     ...(isPartial ? { isPartial: true } : {}),
+    stepCount,
     tools,
   };
 }
@@ -318,7 +321,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       nextItem: tail[runEnd],
     });
     const folded = tail.slice(runStart, replyIndex);
-    const tools = summarizeTurn(folded, input.getGroupedCalls);
+    const { tools, stepCount } = summarizeTurn(folded, input.getGroupedCalls);
     if (
       isTurnUnfolded(input.unfoldedCallIds, folded, input.getGroupedCalls) ||
       !hasFoldableWork(tools, folded)
@@ -334,6 +337,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       expanded,
       isPartial: Boolean(!summaryHost && runStart === 0 && input.hasOlderHistory),
       tools,
+      stepCount,
       previous: input.previousSummaryRowsByHostId.get(turnKey),
     });
     summaryRowsByHostId.set(turnKey, summary);

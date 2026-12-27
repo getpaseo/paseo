@@ -1,5 +1,7 @@
+import type { PhoneShortcut } from "@/sidebar-nav/phone-shortcuts";
 import { memo, useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { isIOS } from "@/constants/platform";
 import { View, type ViewStyle } from "react-native";
 import Animated, { type AnimatedStyle } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
@@ -125,13 +127,22 @@ export function PhoneSettingsButton({ onPress }: { onPress: () => void }) {
 
 export function PhoneMoreButton({
   place,
+  shortcuts,
   actions,
 }: {
   place: SidebarPlace<PluginSidebarNavItem<"footer">>;
+  shortcuts?: readonly PhoneShortcut[];
   actions: PhoneMoreActions;
 }) {
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
-  return <PhoneMoreSheet place={place} actions={actions} triggerStyle={capsuleButtonStyle} />;
+  return (
+    <PhoneMoreSheet
+      place={place}
+      shortcuts={shortcuts}
+      actions={actions}
+      triggerStyle={capsuleButtonStyle}
+    />
+  );
 }
 
 /** Shared launcher wiring used by both the horizontal phone bar and folded Duo vertical bar. */
@@ -164,15 +175,18 @@ export function PhoneNewWorkspaceLauncher({
 /**
  * Search, Settings and More in a capsule on the left, New workspace as a plus button on the right, floating
  * over the list. Rows scroll behind all of it.
+ * On iOS the top line owns Search, leaving space here for a labeled New workspace button.
  */
 export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   more,
+  shortcuts,
   actions,
   bottomSafeArea,
   scrimOverhang,
 }: {
   /** The More sheet's place. */
   more: SidebarPlace<PluginSidebarNavItem<"footer">>;
+  shortcuts?: readonly PhoneShortcut[];
   actions: PhoneMoreActions;
   bottomSafeArea: number;
   /** How far the bottom scrim overhangs above the controls; defaults to `FloatingBar`'s overhang. */
@@ -191,9 +205,13 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
         <FloatingBarRow>
           <Animated.View style={peerDimStyle}>
             <FloatingCapsule>
-              <PhoneSearchButton />
-              <PhoneSettingsButton onPress={actions.onSettings} />
-              <PhoneMoreButton place={more} actions={actions} />
+              {!isIOS ? (
+                <>
+                  <PhoneSearchButton />
+                  <PhoneSettingsButton onPress={actions.onSettings} />
+                </>
+              ) : null}
+              <PhoneMoreButton place={more} shortcuts={shortcuts} actions={actions} />
             </FloatingCapsule>
           </Animated.View>
           <View style={styles.spacer} pointerEvents="none" />
@@ -201,7 +219,7 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
         </FloatingBarRow>
       </FloatingBar>
     ),
-    [actions, bottomSafeArea, more, scrimOverhang, sidebarSurface],
+    [actions, bottomSafeArea, more, scrimOverhang, shortcuts, sidebarSurface],
   );
 
   return (

@@ -49,6 +49,8 @@ export interface ShellIntent {
   readonly focusMode: boolean;
   readonly leadingWantedDocked: boolean;
   readonly leadingPreferredWidth: number;
+  /** Keep readable text and touch-friendly sidebars in an iPad window. */
+  readonly tabletColumns?: boolean;
   readonly trailingWantedOpen: boolean;
   readonly trailingPreferredWidth: number;
   readonly trailingMinWidth: number;
@@ -80,6 +82,10 @@ export interface RegionGeometry {
 }
 
 export interface LeadingRegionGeometry extends RegionGeometry {
+  /** The drawer must overlay when a dock would crowd the content. */
+  readonly toggleAsOverlay: boolean;
+  /** Maximum leading width after allocating space to the other visible columns. */
+  readonly widthLimit: number;
   readonly resizable: boolean;
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;

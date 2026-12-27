@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import {
   forwardRef,
   useCallback,
@@ -679,7 +680,8 @@ const formInputStyles = StyleSheet.create((theme) => {
     chromeFlush: {
       backgroundColor: "transparent",
       borderWidth: 0,
-      borderRadius: theme.borderRadius.lg,
+      borderRadius: isIOS ? 15 : theme.borderRadius.lg,
+      ...(isIOS ? { borderCurve: "continuous" } : {}),
       paddingHorizontal: theme.spacing[4],
       paddingVertical: theme.spacing[3],
       outlineWidth: 0,

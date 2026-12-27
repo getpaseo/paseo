@@ -118,14 +118,17 @@ function createOwner() {
   };
 }
 
-function renderComposer(first: TextReplacement) {
+function renderComposer(first: TextReplacement, phoneMenu?: React.ReactElement) {
   const owner = createOwner();
+  const session = new ComposerEditingSession();
   const composer = (shown: TextReplacement) => (
     <CoreRegistriesProvider>
       <ViewportProvider>
         <ToastProvider>
           <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
             <MessageInput
+              editingSession={session}
+              phoneMenu={phoneMenu}
               value={shown.text}
               textReplacement={shown}
               onChangeText={owner.onChangeText}
@@ -148,6 +151,8 @@ function renderComposer(first: TextReplacement) {
   const view = render(composer(first));
   return {
     owner,
+    session,
+    container: view.container,
     show: (next: TextReplacement) => view.rerender(composer(next)),
     input: () => view.container.querySelector("textarea")!,
   };
@@ -164,6 +169,31 @@ function report(view: NativeProps, text: string, caret: number) {
 }
 
 describe("composer with the native prompt editor", () => {
+  it("keeps the focused editor and its selection as the iPhone controls leave and return", () => {
+    const composer = renderComposer(
+      draft("a", 0, "my draft"),
+      <button type="button" data-testid="phone-add">
+        Add
+      </button>,
+    );
+    const editor = composer.input();
+    editor.focus();
+    editor.setSelectionRange(3, 6);
+    for (const fullscreen of [true, false]) {
+      act(() => composer.session.setFullscreen(fullscreen));
+      expect(composer.container.querySelector('[data-testid="composer-glass"]') !== null).toBe(
+        !fullscreen,
+      );
+      expect(composer.container.querySelector('[data-testid="phone-add"]') !== null).toBe(
+        !fullscreen,
+      );
+      expect(composer.input()).toBe(editor);
+      expect(document.activeElement).toBe(editor);
+      expect(editor.value).toBe("my draft");
+      expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 6]);
+    }
+  });
+
   it("gives another draft its own input, deaf to the last one", () => {
     const composer = renderComposer(draft("a", 0, "from a"));
     const first = composer.input();

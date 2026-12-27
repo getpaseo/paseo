@@ -1,3 +1,4 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
 import { ActionScope } from "@/actions";
 import { navigateMenuKeyboard } from "./keyboard-navigation";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
@@ -26,7 +27,7 @@ import {
 import { Keyframe, runOnJS } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingScrollView, FloatingSurface } from "@/components/ui/floating";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
 import type { KeyboardFocusScope } from "@/keyboard";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { resolveContentArea, useViewportSnapshot } from "@/shell-layout";
@@ -595,10 +596,11 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
   },
   content: {
-    backgroundColor: theme.colors.surface1,
-    borderWidth: 1,
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface1,
+    borderWidth: isIOS ? StyleSheet.hairlineWidth : 1,
     borderColor: theme.colors.borderAccent,
-    borderRadius: theme.borderRadius.lg,
+    borderRadius: isIOS ? 22 : theme.borderRadius.lg,
+    ...(isIOS ? { borderCurve: "continuous" } : {}),
     overflow: "hidden",
     ...theme.shadow.md,
   },

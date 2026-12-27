@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { useCallback, useMemo, useRef, type ComponentType, type RefObject } from "react";
 import Check from "lucide-react-native/icons/check";
 import { Text, View, type ScrollView as NativeScrollView } from "react-native";
@@ -39,8 +40,8 @@ interface ResultListProps {
 
 const ENTER_KEYS = ["Enter"];
 // Fixed line heights make a two-line row the same height on every platform.
-const TITLE_LINE_HEIGHT = 18;
-const SUBTITLE_LINE_HEIGHT = 16;
+const TITLE_LINE_HEIGHT = isIOS ? 22 : 18;
+const SUBTITLE_LINE_HEIGHT = isIOS ? 18 : 16;
 
 function RowGlyph({ icon: Icon, size, color }: { icon: RowIcon; size: number; color?: string }) {
   return <Icon size={size} color={color} />;
@@ -78,7 +79,7 @@ function ResultRowView({
 }) {
   const handlePress = useCallback(() => onSelect(index), [index, onSelect]);
   const style = useMemo(
-    () => [styles.row, index > 0 && settingsStyles.rowBorder, active && styles.rowActive],
+    () => [styles.row, !isIOS && index > 0 && settingsStyles.rowBorder, active && styles.rowActive],
     [active, index],
   );
   const accessibilityState = useMemo(() => ({ selected: active, disabled }), [active, disabled]);
@@ -96,8 +97,9 @@ function ResultRowView({
       highlightStyle={styles.rowActive}
       testID={row.testID}
     >
+      {isIOS && index > 0 ? <View aria-hidden style={styles.rowRule} /> : null}
       <View style={styles.iconSlot}>
-        <MutedRowGlyph icon={row.icon} size={16} />
+        <MutedRowGlyph icon={row.icon} size={isIOS ? 20 : 16} />
       </View>
       <View style={styles.rowText}>
         <Text style={styles.rowTitle} numberOfLines={1}>
@@ -199,11 +201,19 @@ const styles = StyleSheet.create((theme) => ({
     outlineOffset: -2,
     gap: theme.spacing[3],
   },
+  rowRule: {
+    position: "absolute",
+    top: 0,
+    left: theme.spacing[4] + 20 + theme.spacing[3],
+    right: theme.spacing[4],
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: theme.colors.border,
+  },
   rowActive: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: isIOS ? theme.colors.surface3 : theme.colors.surface2,
   },
   iconSlot: {
-    width: 16,
+    width: isIOS ? 20 : 16,
     alignItems: "center",
   },
   rowText: {
@@ -212,13 +222,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   rowTitle: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    lineHeight: TITLE_LINE_HEIGHT,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
+    ...(isIOS ? {} : { lineHeight: TITLE_LINE_HEIGHT }),
   },
   rowSubtitle: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SUBTITLE_LINE_HEIGHT,
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.sm,
+    ...(isIOS ? {} : { lineHeight: SUBTITLE_LINE_HEIGHT }),
   },
   trailingSlot: {
     minWidth: theme.spacing[6],
@@ -234,11 +244,11 @@ const styles = StyleSheet.create((theme) => ({
   noticeText: {
     flex: 1,
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
   },
   noticeError: {
     flex: 1,
     color: theme.colors.statusDanger,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
   },
 }));

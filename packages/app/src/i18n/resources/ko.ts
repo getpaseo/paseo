@@ -469,6 +469,11 @@ export const ko: TranslationResources = {
     attachments: {
       dismissImage: "이미지 닫기",
       closeImage: "이미지 닫기",
+      sharePhoto: "이미지 저장 또는 공유",
+      sharePhotoFailed: "이미지를 저장하거나 공유할 수 없습니다",
+      loadVideo: "동영상 불러오기 · {{size}} MB",
+      videoUpdate: "동영상을 재생하려면 호스트를 업데이트하세요",
+      videoRetry: "동영상을 재생할 수 없음 · 재시도",
       imageLoadFailed: "이미지를 불러올 수 없습니다",
       imageUnavailable: "이미지를 사용할 수 없습니다",
       imagePreviewUnavailable: "이미지 미리보기를 사용할 수 없습니다.",
@@ -1415,6 +1420,13 @@ export const ko: TranslationResources = {
     },
   },
   sidebar: {
+    switchAccount: "계정 전환",
+    hostResources: {
+      cpu: "CPU",
+      memory: "RAM",
+      storage: "저장 공간",
+      accessibility: "{{host}}, CPU 사용률 {{cpu}}, 메모리 사용률 {{memory}}",
+    },
     view: {
       failed: "사이드바 보기를 불러오지 못했습니다.",
       useDefault: "기본 보기 사용",
@@ -2912,6 +2924,7 @@ export const ko: TranslationResources = {
     showLess: "접기",
   },
   toolCallGroup: {
+    steps: { one: "{{count}}단계", other: "{{count}}단계" },
     thought: "생각함",
     editedFiles: {
       one: "파일 {{count}}개 편집",
@@ -3611,6 +3624,14 @@ export const ko: TranslationResources = {
         more: {
           title: "더 보기 메뉴",
         },
+        mainTitle: "기본 사이드바",
+        mainHint: "+를 탭하면 여기에 바로가기가 추가됩니다. −를 탭하면 ‘더 보기’로 돌아갑니다.",
+        hiddenTitle: "숨김",
+        moveToMain: "사이드바로 이동",
+        moveToMore: "더 보기로 이동",
+        hideShortcut: "바로가기 숨기기",
+        shortcutActions: "{{label}} 작업",
+        hostStatus: "호스트 상태",
         moveUp: "위로 이동",
         moveDown: "아래로 이동",
       },

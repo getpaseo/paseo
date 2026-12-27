@@ -21,6 +21,8 @@ import { actionsWithoutPrimary, type GitAction, type GitActions } from "@/git/po
 import { useGitActionRunner } from "@/git/use-actions";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { PillSurface } from "@/components/ui/pill-surface";
+import { isIOS } from "@/constants/platform";
 
 interface GitActionsSplitButtonProps {
   gitActions: GitActions;
@@ -162,7 +164,15 @@ export function GitActionsSplitButton({
           accessibilityRole="button"
           accessibilityLabel={t("workspace.header.actions.workspaceActions")}
         >
-          <GitBranch size={16} color={theme.colors.foregroundMuted} />
+          {isIOS ? (
+            <PillSurface
+              style={styles.menuGlass}
+              pointerEvents="none"
+              floating={false}
+              interactive={false}
+            />
+          ) : null}
+          <GitBranch size={isIOS ? 18 : 16} color={theme.colors.foregroundMuted} />
           <ChevronDown size={12} color={theme.colors.foregroundExtraMuted} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" testID="changes-primary-cta-menu">
@@ -298,21 +308,25 @@ const styles = StyleSheet.create((theme) => ({
   splitButtonPrimaryWide: {
     paddingHorizontal: theme.spacing[2],
   },
+  menuGlass: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: theme.borderRadius.full,
+  },
   menuOnlyTrigger: {
-    height: HEADER_CONTROL_HEIGHT,
+    height: isIOS ? 38 : HEADER_CONTROL_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: theme.spacing[1],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
+    borderRadius: isIOS ? theme.borderRadius.full : theme.borderRadius.md,
+    borderWidth: isIOS ? 0 : theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
   },
   menuOnlyTriggerCompact: {
-    width: 48,
+    width: isIOS ? 54 : 48,
   },
   menuOnlyTriggerWide: {
-    width: 42,
+    width: isIOS ? 54 : 42,
   },
   splitButtonPrimaryDisabled: {
     opacity: 0.6,

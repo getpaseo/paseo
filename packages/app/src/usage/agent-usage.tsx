@@ -2,10 +2,60 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { isIOS } from "@/constants/platform";
 import { UsageCard } from "./card";
 import { useUsageDisplay } from "./display";
-import { useAgentUsage } from "./queries";
+import { useAgentUsage, useUsageHosts } from "./queries";
+import { useUsageSetting } from "./setting";
 import type { UsageReportEntry } from "./types";
+
+/** A chat's allowance belongs to the login running its agent, even on a host with several logins. */
+export function AgentMenuUsage({ serverId, agentId }: { serverId: string; agentId: string }) {
+  const { t } = useTranslation();
+  const view = useAgentUsage(serverId, agentId);
+  let content;
+  switch (view.kind) {
+    case "none":
+      content = <MenuUsageUnavailable serverId={serverId} />;
+      break;
+    case "error":
+      content = <Text style={styles.message}>{view.message}</Text>;
+      break;
+    case "loading":
+      content = <Text style={styles.message}>{t("providerUsage.loading")}</Text>;
+      break;
+    case "ready":
+      content = (
+        <AgentUsageCards
+          serverId={serverId}
+          agentId={agentId}
+          reports={view.reports}
+          variant="allowance"
+          refreshable
+        />
+      );
+  }
+  return (
+    <View style={styles.menu} testID="workspace-header-agent-usage">
+      {content}
+    </View>
+  );
+}
+
+function MenuUsageUnavailable({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const host = useUsageHosts().find((item) => item.serverId === serverId);
+  const setting = useUsageSetting(serverId);
+  let message = t("providerUsage.empty");
+  if (!host) message = t("providerUsage.clientUnavailable");
+  else if (host.isConnecting) message = t("providerUsage.loading");
+  else if (!host.isConnected) message = t("providerUsage.hostUnavailable", { host: host.label });
+  else if (!host.supportsUsage)
+    message = t("providerUsage.hostUpgradeRequired", { host: host.label });
+  else if (!setting.ready) message = t("providerUsage.loading");
+  else if (!setting.enabled) message = t("providerUsage.off", { host: host.label });
+  return <Text style={styles.message}>{message}</Text>;
+}
 
 /**
  * The usage of the account an agent runs under, for its context window details: one card per
@@ -48,11 +98,13 @@ function AgentUsageCards({
   serverId,
   agentId,
   reports,
+  variant = isIOS ? "allowance" : "compact",
   refreshable,
 }: {
   serverId: string;
   agentId: string;
   reports: readonly UsageReportEntry[];
+  variant?: "compact" | "allowance";
   refreshable: boolean;
 }) {
   const { display } = useUsageDisplay(reports);
@@ -64,7 +116,7 @@ function AgentUsageCards({
       agentId={agentId}
       entry={entry}
       display={display}
-      compact
+      variant={variant}
       pinnable={false}
       refreshable={refreshable}
     />
@@ -72,6 +124,11 @@ function AgentUsageCards({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  menu: {
+    gap: theme.spacing[3],
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
   divider: { height: 1, backgroundColor: theme.colors.border },
   message: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));

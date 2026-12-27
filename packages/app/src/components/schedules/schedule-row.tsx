@@ -17,7 +17,7 @@ import {
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useProviderIcon } from "@/components/provider-icons";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
-import { isNative } from "@/constants/platform";
+import { isIOS, isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
@@ -44,8 +44,8 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
 
-const MENU_ICON_SIZE = 14;
-const PROVIDER_ICON_SIZE = 16;
+const MENU_ICON_SIZE = isIOS ? 18 : 14;
+const PROVIDER_ICON_SIZE = isIOS ? 22 : 16;
 
 // Pending flags for each action so the parent table can wire a mutation hook
 // and the row reflects in-flight state without owning the mutation itself.
@@ -203,7 +203,7 @@ export function ScheduleRow({
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.row,
-      !isFirst && settingsStyles.rowBorder,
+      !isIOS && !isFirst && settingsStyles.rowBorder,
       isHovered && !isCompact && styles.rowHovered,
       pressed && styles.rowPressed,
     ],
@@ -223,6 +223,7 @@ export function ScheduleRow({
         accessibilityLabel={`Edit ${productName.toLowerCase()} ${title}`}
         testID={`schedule-row-${schedule.id}`}
       >
+        {isIOS && !isFirst ? <View aria-hidden style={styles.rowRule} /> : null}
         <View style={styles.main}>
           <View style={styles.leading}>
             <ProviderGlyph provider={provider} serverId={serverId} />
@@ -414,13 +415,22 @@ const styles = StyleSheet.create((theme) => ({
     ...createCardRowGeometry(theme),
     gap: theme.spacing[3],
   },
+  rowRule: {
+    position: "absolute",
+    top: 0,
+    left: theme.spacing[4] + PROVIDER_ICON_SIZE + theme.spacing[3],
+    right: theme.spacing[4],
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: theme.colors.border,
+  },
   title: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
+    ...(isIOS ? { fontWeight: theme.fontWeight.medium } : {}),
   },
   meta: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.sm,
     marginTop: theme.spacing[1],
   },
   rowHovered: {
@@ -438,7 +448,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   leading: {
     width: PROVIDER_ICON_SIZE,
-    height: 20,
+    height: isIOS ? PROVIDER_ICON_SIZE : 20,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -449,7 +459,7 @@ const styles = StyleSheet.create((theme) => ({
   target: {
     marginTop: theme.spacing[1],
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.base,
   },
   trailing: {
     flexDirection: "row",
@@ -457,8 +467,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   kebabTrigger: {
-    padding: theme.spacing[1],
-    borderRadius: theme.borderRadius.base,
+    padding: isIOS ? 13 : theme.spacing[1],
+    borderRadius: isIOS ? theme.borderRadius.full : theme.borderRadius.base,
+    ...(isIOS ? { marginRight: -theme.spacing[3] } : {}),
   },
   kebabTriggerHovered: {
     backgroundColor: theme.colors.surface2,

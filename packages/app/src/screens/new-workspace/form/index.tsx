@@ -1,3 +1,5 @@
+import { SettingsCard } from "@/components/settings";
+import { isIOS } from "@/constants/platform";
 import {
   useCallback,
   useMemo,
@@ -435,7 +437,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
     base,
     launch,
   } = props;
-  const variant: FieldTriggerVariant = isCompact ? "field" : "badge";
+  const variant: FieldTriggerVariant = isCompact || isIOS ? "field" : "badge";
   const projectPicker = useProjectPicker(project, isPending);
   const isolationPicker = useIsolationPicker({
     isolation,
@@ -630,6 +632,21 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
     </>
   );
 
+  if (isIOS) {
+    return (
+      <View testID="new-workspace-ref-picker-row" style={styles.compactStack}>
+        <SettingsCard>
+          {projectField}
+          {hostField}
+          {isolationField}
+          {baseField}
+          {launchField}
+        </SettingsCard>
+        {pluginItems}
+        {pickers}
+      </View>
+    );
+  }
   if (isCompact) {
     return (
       <View testID="new-workspace-ref-picker-row" style={styles.compactStack}>

@@ -1,3 +1,4 @@
+import { replyMedia } from "./reply-media";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -288,5 +289,38 @@ describe("local assistant Markdown images", () => {
     expect(target?.kind).toBe("file_rpc");
     if (target?.kind !== "file_rpc") throw new Error("Expected a local image read target");
     await expect(readFile(path.resolve(target.cwd, target.path))).resolves.toEqual(imageBytes);
+  });
+});
+
+describe("media in iPhone replies", () => {
+  it("finds photo and video destinations outside the current workspace in document order", () => {
+    const body =
+      "Here are the results.\n\n![Photo](file:///tmp/one%20two.png)\n[Movie](/tmp/clip.MP4)\n\nhttps://example.org/preview.mov?key=1";
+    const blocks = replyMedia(body);
+    expect(blocks.map(({ kind, source }) => ({ kind, source }))).toEqual([
+      { kind: "image", source: "file:///tmp/one%20two.png" },
+      { kind: "video", source: "/tmp/clip.MP4" },
+      { kind: "video", source: "https://example.org/preview.mov?key=1" },
+    ]);
+    expect(body.slice(blocks[1]!.start, blocks[1]!.end)).toBe("[Movie](/tmp/clip.MP4)");
+    expect(
+      resolveAssistantImageSource({ source: blocks[0]!.source, workspaceRoot: "/project" }),
+    ).toEqual({ kind: "file_rpc", cwd: "/", path: "/tmp/one two.png" });
+  });
+
+  it("accepts relative Markdown and explicit paths without promoting inline links or code examples", () => {
+    expect(
+      replyMedia("[Demo](images/demo.mov)\n\n/tmp/photo.png").map((item) => item.kind),
+    ).toEqual(["video", "image"]);
+    for (const body of [
+      "See [demo](/tmp/file.mp4) for more.",
+      "`file:///tmp/image.png`",
+      "~~~md\n![example](file:///tmp/hidden.png)\n~~~",
+      "> [Quoted](file:///tmp/clip.mov)",
+      "[text](javascript:alert.png)",
+      "[fake](file:///tmp/photo.jpg.txt)",
+      "[x](tel:+123.mp4)",
+    ])
+      expect(replyMedia(body)).toEqual([]);
   });
 });

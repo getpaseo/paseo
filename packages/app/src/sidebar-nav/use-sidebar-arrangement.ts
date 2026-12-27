@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { isIOS } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useAppSettings } from "@/hooks/use-settings";
 import type { AppSettings } from "@/hooks/use-settings/storage";
@@ -75,9 +76,9 @@ function toSettings(change: SidebarPreferenceChange): Partial<AppSettings> {
   };
 }
 
-/** The layout on screen, from the app's width class. */
+/** iPad uses the same floating controls and More menu as the compact layout. */
 export function useSidebarLayout(): SidebarLayout {
-  return useIsCompactFormFactor() ? "compact" : "wide";
+  return useIsCompactFormFactor() || isIOS ? "compact" : "wide";
 }
 
 export interface UseSidebarArrangementReturn<L extends SidebarLayout> {

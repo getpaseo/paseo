@@ -21,7 +21,7 @@ import { ScrollView as SheetScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { SteppedSlider, type SteppedSliderOption } from "@/components/ui/stepped-slider";
 import { TOUCH_TARGET } from "@/components/ui/control-geometry";
-import { isNative } from "@/constants/platform";
+import { isIOS, isNative } from "@/constants/platform";
 import { ICON_SIZE } from "@/styles/theme";
 import {
   ComposerControlIcon,
@@ -507,7 +507,7 @@ function SheetRadioRow({
       <View style={styles.radioLabel}>
         <Text
           style={[styles.radioTitle, tone === "warning" && styles.radioTitleWarning]}
-          numberOfLines={1}
+          numberOfLines={isIOS ? 2 : 1}
         >
           {label}
         </Text>
@@ -519,7 +519,10 @@ function SheetRadioRow({
       </View>
       <View style={styles.checkSlot}>
         {selected ? (
-          <ThemedCheck size={ICON_SIZE.sm} uniProps={foregroundIconColorMapping} />
+          <ThemedCheck
+            size={isIOS ? ICON_SIZE.md : ICON_SIZE.sm}
+            uniProps={foregroundIconColorMapping}
+          />
         ) : null}
       </View>
     </PressHighlight>
@@ -626,7 +629,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[6],
   },
   block: {
-    marginBottom: theme.spacing[4],
+    marginBottom: isIOS ? theme.spacing[5] : theme.spacing[4],
   },
   pills: {
     padding: theme.spacing[2],
@@ -636,9 +639,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   sliderCard: {
     paddingHorizontal: theme.spacing[4],
-    paddingTop: theme.spacing[3],
-    paddingBottom: theme.spacing[3],
-    gap: theme.spacing[2],
+    paddingTop: isIOS ? theme.spacing[4] : theme.spacing[3],
+    paddingBottom: isIOS ? theme.spacing[4] : theme.spacing[3],
+    gap: isIOS ? theme.spacing[3] : theme.spacing[2],
   },
   sliderHeader: {
     flexDirection: "row",
@@ -653,7 +656,7 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
   },
   sliderValue: {
     marginLeft: theme.spacing[3],
@@ -661,7 +664,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
   radioRow: {
-    minHeight: TOUCH_TARGET,
+    minHeight: isIOS ? 52 : TOUCH_TARGET,
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: theme.spacing[4],
@@ -687,14 +690,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   radioTitle: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
   },
   radioTitleWarning: {
     color: theme.colors.statusWarning,
   },
   radioHint: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     marginTop: theme.spacing[1],
   },
   checkSlot: {
@@ -710,7 +713,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   empty: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     textAlign: "center",
     paddingVertical: theme.spacing[6],
   },

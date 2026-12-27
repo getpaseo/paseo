@@ -86,7 +86,7 @@ import {
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import { resolveSidebarActivity } from "@/components/desktop-sidebar-layout";
-import { isWeb } from "@/constants/platform";
+import { isIPad, isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
@@ -430,6 +430,7 @@ function AppShellLayoutProvider({
       focusMode: isWorkspaceFocusModeEnabled,
       leadingWantedDocked,
       leadingPreferredWidth,
+      tabletColumns: isIPad,
       trailingWantedOpen: explorerIntent.open,
       trailingPreferredWidth: explorerIntent.preferredWidth,
       trailingMinWidth: explorerIntent.minWidth,
@@ -483,7 +484,9 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const isWorkspaceFocusModeEnabled = isWorkspaceRoute && isFocusModeEnabled;
   const chromeEnabled = chromeEnabledOverride ?? daemons.length > 0;
   const hasMountedSidebar = useLatchedBoolean(chromeEnabled);
-  const toggleAgentList = isCompactLayout ? toggleMobileAgentList : toggleDesktopAgentList;
+  const toggleAgentList = layout.leading.toggleAsOverlay
+    ? toggleMobileAgentList
+    : toggleDesktopAgentList;
   // TODO: stop matching route here as a branch. `chromeEnabled` should not
   // conflate workspace/project-specific chrome (sidebar, mobile gesture) with
   // global concerns like keyboard shortcuts. Split those out so settings (and

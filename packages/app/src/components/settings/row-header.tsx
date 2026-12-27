@@ -13,6 +13,7 @@ import { isDrawnWithin } from "@/components/ui/pointer-target";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { isIOS } from "@/constants/platform";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { useRowHeaderMenu, type SettingsRowHeaderMenu } from "./row-header-menu";
 import { SettingsRowTitle } from "./row-label";
@@ -121,9 +122,15 @@ export function SettingsRowHeader({
   const pointer = useRowPointer(handle?.dragging);
   const hovered = pointer.engaged && !disabled;
   const rowMenu = useRowHeaderMenu(menu, pointer.engaged);
+  const hinted = Boolean(hint || hintStatus);
   const rowStyle = useMemo(
-    () => [layout.row, hovered && styles.hovered, selected && styles.selected],
-    [hovered, layout, selected],
+    () => [
+      layout.row,
+      isIOS && hinted && styles.hintedRow,
+      hovered && styles.hovered,
+      selected && styles.selected,
+    ],
+    [hovered, layout, selected, hinted],
   );
   const selection = useRowSelection(selected, accessibilityState);
   const chevronStyle = useMemo(
@@ -133,7 +140,7 @@ export function SettingsRowHeader({
   // A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
   // room to the label column and cap the summary. A label alone otherwise keeps its one-line width
   // and the summary truncates in what is left.
-  const labelTakesRoom = Boolean(hint || hintStatus) || oneLine;
+  const labelTakesRoom = hinted || oneLine;
   const showsChevron = !external && !disabled;
   const contentStyle = labelTakesRoom ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
@@ -377,6 +384,7 @@ function HintPlaceholder() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  hintedRow: { paddingVertical: theme.spacing[3] },
   leading: {
     flexShrink: 0,
     marginRight: theme.spacing[3],
@@ -502,6 +510,7 @@ const styles = StyleSheet.create((theme) => ({
   summary: {
     flexShrink: 1,
     minWidth: 0,
+    ...(isIOS ? { fontSize: theme.fontSize.base } : {}),
     color: theme.colors.foregroundMuted,
   },
   summaryBeforeChevron: {

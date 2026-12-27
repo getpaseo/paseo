@@ -5,6 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
 import { useSidebarModelPortalBridge } from "@/components/sidebar/workspaces";
 import type { PluginSidebarNavItem, SidebarPlace } from "@/sidebar-nav";
+import type { PhoneShortcut } from "@/sidebar-nav/phone-shortcuts";
 import { useSidebarUsagePortalBridge } from "@/usage";
 import {
   useVerticalBarInwardDirection,
@@ -41,6 +42,7 @@ function SidebarVerticalBarSlot({
   showDisplayMenu,
   showCloseButton,
   more,
+  shortcuts,
   actions,
   plusButton,
   peerDimStyle,
@@ -49,6 +51,7 @@ function SidebarVerticalBarSlot({
   showDisplayMenu: boolean;
   showCloseButton: boolean;
   more: SidebarPlace<PluginSidebarNavItem<"footer">>;
+  shortcuts?: readonly PhoneShortcut[];
   actions: PhoneMoreActions;
   plusButton: ReactNode;
   peerDimStyle: AnimatedStyle<ViewStyle>;
@@ -57,6 +60,13 @@ function SidebarVerticalBarSlot({
   const bridgeSidebarUsage = useSidebarUsagePortalBridge();
 
   const bottomGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(() => {
+    // A folded phone has direct Hosts and Settings controls. Respect pins and hidden
+    // shortcuts and keep those two actions out of More when shown in the bar.
+    const showHosts = !shortcuts || shortcuts.some((item) => item.key === "hosts");
+    const showSettings = !shortcuts || shortcuts.some((item) => item.key === "settings");
+    const menuShortcuts = shortcuts?.filter(
+      (item) => item.key !== "hosts" && item.key !== "settings",
+    );
     const displayHostsTriggers: VerticalBarTriggerItem<ReactNode>[] = [];
     if (showDisplayMenu) {
       displayHostsTriggers.push({
@@ -68,18 +78,19 @@ function SidebarVerticalBarSlot({
         ),
       });
     }
-    displayHostsTriggers.push({
-      id: "hosts",
-      node: (
-        <DimmedTrigger dimStyle={peerDimStyle}>
-          <PhoneHostsButton
-            onAddHost={actions.onAddHost}
-            onManageHosts={actions.onManageHosts}
-            onOpenHostSettings={actions.onOpenHostSettings}
-          />
-        </DimmedTrigger>
-      ),
-    });
+    if (showHosts)
+      displayHostsTriggers.push({
+        id: "hosts",
+        node: (
+          <DimmedTrigger dimStyle={peerDimStyle}>
+            <PhoneHostsButton
+              onAddHost={actions.onAddHost}
+              onManageHosts={actions.onManageHosts}
+              onOpenHostSettings={actions.onOpenHostSettings}
+            />
+          </DimmedTrigger>
+        ),
+      });
     if (showCloseButton) {
       displayHostsTriggers.push({
         id: "close",
@@ -92,11 +103,15 @@ function SidebarVerticalBarSlot({
     }
 
     return [
-      {
-        id: "display-hosts",
-        chrome: "capsule",
-        triggers: displayHostsTriggers,
-      },
+      ...(displayHostsTriggers.length
+        ? [
+            {
+              id: "display-hosts",
+              chrome: "capsule" as const,
+              triggers: displayHostsTriggers,
+            },
+          ]
+        : []),
       {
         id: "utility",
         chrome: "capsule",
@@ -109,19 +124,25 @@ function SidebarVerticalBarSlot({
               </DimmedTrigger>
             ),
           },
-          {
-            id: "settings",
-            node: (
-              <DimmedTrigger dimStyle={peerDimStyle}>
-                <PhoneSettingsButton onPress={actions.onSettings} />
-              </DimmedTrigger>
-            ),
-          },
+          ...(showSettings
+            ? [
+                {
+                  id: "settings",
+                  node: (
+                    <DimmedTrigger dimStyle={peerDimStyle}>
+                      <PhoneSettingsButton onPress={actions.onSettings} />
+                    </DimmedTrigger>
+                  ),
+                },
+              ]
+            : []),
           {
             id: "more",
             node: (
               <DimmedTrigger dimStyle={peerDimStyle}>
-                {bridgeSidebarUsage(<PhoneMoreButton place={more} actions={actions} />)}
+                {bridgeSidebarUsage(
+                  <PhoneMoreButton place={more} shortcuts={menuShortcuts} actions={actions} />,
+                )}
               </DimmedTrigger>
             ),
           },
@@ -138,6 +159,7 @@ function SidebarVerticalBarSlot({
     bridgeSidebarModel,
     bridgeSidebarUsage,
     more,
+    shortcuts,
     peerDimStyle,
     plusButton,
     showCloseButton,
@@ -158,6 +180,7 @@ export const PhoneSidebarVerticalBar = memo(function PhoneSidebarVerticalBar({
   showDisplayMenu,
   showCloseButton,
   more,
+  shortcuts,
   actions,
   bottomSafeArea,
 }: {
@@ -165,6 +188,7 @@ export const PhoneSidebarVerticalBar = memo(function PhoneSidebarVerticalBar({
   showDisplayMenu: boolean;
   showCloseButton: boolean;
   more: SidebarPlace<PluginSidebarNavItem<"footer">>;
+  shortcuts?: readonly PhoneShortcut[];
   actions: PhoneMoreActions;
   bottomSafeArea: number;
 }) {
@@ -177,12 +201,13 @@ export const PhoneSidebarVerticalBar = memo(function PhoneSidebarVerticalBar({
         showDisplayMenu={showDisplayMenu}
         showCloseButton={showCloseButton}
         more={more}
+        shortcuts={shortcuts}
         actions={actions}
         plusButton={plusButton}
         peerDimStyle={peerDimStyle}
       />
     ),
-    [actions, active, more, showCloseButton, showDisplayMenu],
+    [actions, active, more, shortcuts, showCloseButton, showDisplayMenu],
   );
 
   return (

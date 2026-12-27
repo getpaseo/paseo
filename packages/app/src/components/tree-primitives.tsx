@@ -2,6 +2,8 @@ import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { SPACING, type Theme } from "@/styles/theme";
+import { iosGroupColor } from "@/styles/ios-surfaces";
+import { isIOS } from "@/constants/platform";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 // Shared presentation primitives for the app's directory trees. Both the Files
@@ -11,20 +13,16 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 // drift apart.
 export const TREE_INDENT_PER_LEVEL = 16;
 export const WORKSPACE_FILE_ROW_VERTICAL_PADDING = SPACING[1.5];
-export const WORKSPACE_TREE_ICON_SIZE = 16;
+export const WORKSPACE_TREE_ICON_SIZE = isIOS ? 18 : 16;
 export const WORKSPACE_TREE_LOADING_ICON_SIZE = 14;
-export const WORKSPACE_TREE_ICON_LABEL_GAP = SPACING[2];
-/**
- * Trailing glyph rail shared with the explorer X and Changes options chevron.
- * The extra 2px is optical: text ink ends inside its layout box, while the
- * header icons' strokes extend to theirs.
- */
+export const WORKSPACE_TREE_ICON_LABEL_GAP = isIOS ? SPACING[3] : SPACING[2];
 /** Shared painted-edge rail for pane headers, toolbars, and tree/diff rows. */
-export const WORKSPACE_PANE_TRAILING_GLYPH_RAIL = SPACING[2];
+export const WORKSPACE_PANE_TRAILING_GLYPH_RAIL = isIOS ? SPACING[4] : SPACING[2];
 
 /** Left padding for a row in either workspace tree. */
 export function treeRowPaddingLeft(depth: number): number {
-  return SPACING[3] + depth * TREE_INDENT_PER_LEVEL;
+  const inset = isIOS ? SPACING[4] : SPACING[3];
+  return inset + depth * TREE_INDENT_PER_LEVEL;
 }
 
 const INDENT_GUIDE_WIDTH = 1;
@@ -68,15 +66,45 @@ export function TreeChevron({ expanded }: { expanded: boolean }) {
   );
 }
 
+export function WorkspaceTreeSeparator() {
+  return (
+    <View style={workspaceTreeRowStyles.dividerSurface} pointerEvents="none">
+      <View style={workspaceTreeRowStyles.separator} />
+    </View>
+  );
+}
+
 export const workspaceTreeRowStyles = StyleSheet.create((theme: Theme) => ({
+  insets: {
+    marginHorizontal: theme.spacing[4],
+    marginBottom: theme.spacing[4],
+  },
+  // FlatList doesn't track theme updates on contentContainerStyle. Paint the rows instead.
+  group: {
+    borderRadius: 20,
+    borderCurve: "continuous",
+    overflow: "hidden",
+  },
+  dividerSurface: { backgroundColor: iosGroupColor(theme) },
+  separator: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: treeRowPaddingLeft(0) + WORKSPACE_TREE_ICON_SIZE + WORKSPACE_TREE_ICON_LABEL_GAP,
+    backgroundColor: theme.colors.border,
+  },
   row: {
+    ...(isIOS ? { backgroundColor: iosGroupColor(theme) } : {}),
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingVertical: WORKSPACE_FILE_ROW_VERTICAL_PADDING,
     paddingRight: WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
+    minHeight: isIOS ? 50 : undefined,
   },
-  name: { color: theme.colors.foreground, opacity: 0.76 },
+  name: {
+    color: theme.colors.foreground,
+    opacity: isIOS ? 1 : 0.76,
+    ...(isIOS ? { fontSize: theme.fontSize.lg } : {}),
+  },
   nameHovered: { opacity: 1 },
 }));
 

@@ -3,6 +3,8 @@ import type { FileHandle } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import pLimit from "p-limit";
+import { assertChatVideoRange, type ChatVideoRange } from "@getpaseo/protocol/chat-video";
+import { assertVideoPath, inspectChatVideo } from "./chat-video.js";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
@@ -97,6 +99,7 @@ export interface FileExplorerFileStream {
   size: number;
   modifiedAt: string;
   revision: string;
+  videoRange?: { offset: number; totalSize: number };
   chunks: AsyncIterable<Uint8Array>;
 }
 
@@ -142,6 +145,12 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".gif": "image/gif",
   ".webp": "image/webp",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
   ".svg": "image/svg+xml",
 };
 
@@ -321,11 +330,20 @@ export async function readExplorerFileBytes({
 }
 
 export async function streamExplorerFile(
-  { root, relativePath }: ReadFileParams,
+  { root, relativePath, chatVideoRange }: ReadFileParams & { chatVideoRange?: ChatVideoRange },
   consume: (file: FileExplorerFileStream) => Promise<void>,
 ): Promise<void> {
+  if (chatVideoRange) assertChatVideoRange(chatVideoRange);
   const filePath = await resolveScopedPath({ root, relativePath });
-  const handle = await openFileForRead(filePath.resolvedPath);
+  if (chatVideoRange) {
+    assertVideoPath(filePath.requestedPath, filePath.resolvedPath);
+    if (!(await fs.lstat(filePath.resolvedPath)).isFile()) {
+      throw new Error("Requested video is not a regular file");
+    }
+  }
+  const handle = chatVideoRange
+    ? await fs.open(filePath.resolvedPath, READ_FILE_OPEN_FLAGS | constants.O_NONBLOCK)
+    : await openFileForRead(filePath.resolvedPath);
 
   try {
     const stats = await handle.stat({ bigint: true });
@@ -335,6 +353,29 @@ export async function streamExplorerFile(
 
     const advertisedSize = Number(stats.size);
     const advertisedRevision = fileRevision(stats);
+    if (chatVideoRange) {
+      const mimeType = await inspectChatVideo(
+        handle,
+        filePath.resolvedPath,
+        advertisedSize,
+        advertisedRevision,
+        chatVideoRange,
+      );
+      const { offset, length } = chatVideoRange;
+      const end = Math.min(offset + length, advertisedSize);
+      await consume({
+        path: normalizeRelativePath({ root, targetPath: filePath.requestedPath }),
+        kind: "binary",
+        encoding: "binary",
+        mimeType,
+        size: end - offset,
+        modifiedAt: stats.mtime.toISOString(),
+        revision: advertisedRevision,
+        videoRange: { offset, totalSize: advertisedSize },
+        chunks: readFileHandleChunks(handle, end, advertisedRevision, offset),
+      });
+      return;
+    }
     const ext = path.extname(filePath.resolvedPath).toLowerCase();
     const isImage = ext in IMAGE_MIME_TYPES;
     const isBinary =
@@ -402,13 +443,14 @@ async function isFileHandleBinary(handle: FileHandle, advertisedSize: number): P
 
 async function* readFileHandleChunks(
   handle: FileHandle,
-  advertisedSize: number,
+  endExclusive: number,
   advertisedRevision: string,
+  offset = 0,
 ): AsyncIterable<Uint8Array> {
-  let position = 0;
-  while (position < advertisedSize) {
+  let position = offset;
+  while (position < endExclusive) {
     const chunk = Buffer.allocUnsafe(
-      Math.min(FILE_EXPLORER_STREAM_CHUNK_BYTES, advertisedSize - position),
+      Math.min(FILE_EXPLORER_STREAM_CHUNK_BYTES, endExclusive - position),
     );
     const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, position);
     if (bytesRead === 0) {

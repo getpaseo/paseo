@@ -4543,20 +4543,8 @@ export class Session {
     source?: object,
   ): Promise<void> | undefined {
     switch (msg.type) {
-      case "daemon.get_status.request":
-        return this.daemonSession.handleGetStatusRequest(msg, {
-          localEndpoint: source && this.getSourceLocalEndpoint?.(source),
-          usesRelay: this.isSourceOnRelay?.(source) === true,
-        });
-      case "daemon.relay.set.request":
-        return this.daemonSession.handleSetRelayRequest(msg, {
-          usesRelay: this.isSourceOnRelay?.(source) === true,
-        });
-      case "daemon.tailscale.set.request":
-        return this.daemonSession.handleSetTailscaleRequest(
-          msg,
-          source && this.getSourceLocalEndpoint?.(source),
-        );
+      case "daemon.get_host_resources.request":
+        return this.daemonSession.handleGetHostResourcesRequest(msg);
       case "daemon.clients.list.request":
         return this.daemonSession.handleListClientsRequest(msg, this.delivery);
       case "daemon.get_pairing_offer.request":
@@ -4574,6 +4562,30 @@ export class Session {
         return this.daemonSession.handleDiagnosticsRequest(msg);
       case "daemon.update.request":
         return this.daemonSession.handleUpdateRequest(msg);
+      default:
+        return this.dispatchDaemonConnectionMessage(msg, source);
+    }
+  }
+
+  private dispatchDaemonConnectionMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
+    switch (msg.type) {
+      case "daemon.get_status.request":
+        return this.daemonSession.handleGetStatusRequest(msg, {
+          localEndpoint: source && this.getSourceLocalEndpoint?.(source),
+          usesRelay: this.isSourceOnRelay?.(source) === true,
+        });
+      case "daemon.relay.set.request":
+        return this.daemonSession.handleSetRelayRequest(msg, {
+          usesRelay: this.isSourceOnRelay?.(source) === true,
+        });
+      case "daemon.tailscale.set.request":
+        return this.daemonSession.handleSetTailscaleRequest(
+          msg,
+          source && this.getSourceLocalEndpoint?.(source),
+        );
       default:
         return undefined;
     }

@@ -116,7 +116,7 @@ export function resolveFloatingPillPlacement(input: {
  *
  * Coordinates `(x, y)` are in the `+` button's local coordinate frame:
  * - `(0, 0)` is the top-left corner of `+`
- * - `(FLOATING_CONTROL_SIZE, FLOATING_CONTROL_SIZE)` is the bottom-right corner of `+`
+ * - `(launcherWidth, FLOATING_CONTROL_SIZE)` is the bottom-right corner of `+`
  * - Pills stack vertically above `+` at `y <= -FLOATING_GAP`, indexed `0` (top) to `pillCount - 1` (bottom)
  *
  * Returns the active pill index (`0..pillCount - 1`), or `-1` when over `+`, in the `12pt` gap
@@ -129,19 +129,17 @@ export function hitTestFloatingPill(input: {
   maxPillWidth: number;
   direction?: FloatingPillDirection;
   horizontalOffset?: number;
+  launcherWidth?: number;
 }): number {
   "worklet";
   const { x, y, pillCount, maxPillWidth, direction = "left", horizontalOffset = 0 } = input;
   if (pillCount <= 0) return -1;
 
+  const edge = input.launcherWidth ?? FLOATING_CONTROL_SIZE;
   const corridorLeft =
-    direction === "right"
-      ? -FLOATING_RAIL
-      : FLOATING_CONTROL_SIZE - horizontalOffset - maxPillWidth - FLOATING_RAIL;
+    direction === "right" ? -FLOATING_RAIL : edge - horizontalOffset - maxPillWidth - FLOATING_RAIL;
   const corridorRight =
-    direction === "right"
-      ? horizontalOffset + maxPillWidth + FLOATING_RAIL
-      : FLOATING_CONTROL_SIZE + FLOATING_RAIL;
+    direction === "right" ? horizontalOffset + maxPillWidth + FLOATING_RAIL : edge + FLOATING_RAIL;
   if (x < corridorLeft || x > corridorRight) return -1;
 
   // Back over `+` or inside the 12pt gap beneath the bottom pill: cancel zone.

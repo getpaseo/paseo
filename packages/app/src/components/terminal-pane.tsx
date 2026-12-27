@@ -109,7 +109,12 @@ import type {
   TerminalLocalFileLinkTarget,
 } from "./terminal-emulator-contract";
 import { PanelProgressToast } from "./panel-progress-toast";
-import { TerminalFloatingCopyAction, TerminalPasteAction } from "./terminal-copy-paste-actions";
+import { isIOS } from "@/constants/platform";
+import {
+  terminalKeyStyles,
+  TerminalFloatingCopyAction,
+  TerminalPasteAction,
+} from "./terminal-copy-paste-actions";
 import {
   createTerminalResizeDebouncer,
   type TerminalResizeRequest,
@@ -199,15 +204,15 @@ function ModifierButton({ modifier, active, disabled, onToggle }: ModifierButton
   const handlePress = useCallback(() => onToggle(modifier), [onToggle, modifier]);
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.keyButton,
+      terminalKeyStyles.keyButton,
+      disabled && terminalKeyStyles.keyButtonDisabled,
+      (Boolean(hovered) || pressed) && !disabled && terminalKeyStyles.keyButtonHovered,
       active && styles.keyButtonActive,
-      disabled && styles.keyButtonDisabled,
-      (Boolean(hovered) || pressed) && !disabled && styles.keyButtonHovered,
     ],
     [active, disabled],
   );
   const textStyle = useMemo(
-    () => [styles.keyButtonText, active && styles.keyButtonTextActive],
+    () => [terminalKeyStyles.keyButtonText, active && styles.keyButtonTextActive],
     [active],
   );
   const accessibilityState = useMemo(() => ({ selected: active, disabled }), [active, disabled]);
@@ -238,9 +243,9 @@ function VirtualKeyButton({ id, label, keyValue, disabled, onSend }: VirtualKeyB
   const handlePress = useCallback(() => onSend(keyValue), [onSend, keyValue]);
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.keyButton,
-      disabled && styles.keyButtonDisabled,
-      (Boolean(hovered) || pressed) && !disabled && styles.keyButtonHovered,
+      terminalKeyStyles.keyButton,
+      disabled && terminalKeyStyles.keyButtonDisabled,
+      (Boolean(hovered) || pressed) && !disabled && terminalKeyStyles.keyButtonHovered,
     ],
     [disabled],
   );
@@ -255,7 +260,7 @@ function VirtualKeyButton({ id, label, keyValue, disabled, onSend }: VirtualKeyB
       onPress={handlePress}
       style={pressableStyle}
     >
-      <Text style={styles.keyButtonText}>{label}</Text>
+      <Text style={terminalKeyStyles.keyButtonText}>{label}</Text>
     </Pressable>
   );
 }
@@ -275,8 +280,8 @@ function KeyboardToggleButton({
   const Icon = isKeyboardVisible ? KeyboardOffIcon : KeyboardIcon;
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.keyButton,
-      (Boolean(hovered) || pressed) && styles.keyButtonHovered,
+      terminalKeyStyles.keyButton,
+      (Boolean(hovered) || pressed) && terminalKeyStyles.keyButtonHovered,
     ],
     [],
   );
@@ -1447,7 +1452,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
   keyboardContainer: {
-    borderTopWidth: 1,
+    borderTopWidth: isIOS ? 0 : 1,
     borderTopColor: theme.colors.border,
     backgroundColor: theme.colors.surface0,
     paddingHorizontal: theme.spacing[2],
@@ -1464,35 +1469,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
   },
-  keyButton: {
-    flex: 1,
-    minWidth: 0,
-    height: 34,
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: theme.spacing[1],
-    backgroundColor: theme.colors.surface1,
-  },
-  keyButtonHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  keyButtonDisabled: {
-    opacity: 0.45,
-  },
   keyButtonActive: {
     borderColor: theme.colors.primary,
-    backgroundColor: theme.colors.surface2,
-  },
-  keyButtonText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
-    textAlign: "center",
+    backgroundColor: isIOS ? theme.colors.primary : theme.colors.surface2,
   },
   keyButtonTextActive: {
-    color: theme.colors.foreground,
+    color: isIOS ? theme.colors.primaryForeground : theme.colors.foreground,
   },
 }));

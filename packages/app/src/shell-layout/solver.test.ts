@@ -41,6 +41,49 @@ function makeIntent(overrides: Partial<ShellIntent> = {}): ShellIntent {
 }
 
 describe("solveShellLayout", () => {
+  it("adapts iPad columns without overwriting the user's saved widths on rotation", () => {
+    const intent = makeIntent({ tabletColumns: true, touchPrimaryPointer: true });
+    const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
+    expect(portrait.leading.width).toBe(300);
+    expect(portrait.center.width).toBe(500);
+    expect(portrait.leading.toggleAsOverlay).toBe(false);
+
+    const browsing = { ...intent, trailingWantedOpen: true };
+    const landscape = solveShellLayout(makeViewport({ width: 1180 }), browsing);
+    expect(landscape.leading.width).toBe(320);
+    expect(landscape.center.width).toBe(540);
+    expect(landscape.trailing.width).toBe(320);
+
+    const narrow = solveShellLayout(makeViewport({ width: 1024 }), browsing);
+    expect(narrow.leading.placement).toBe("overlay");
+    expect(narrow.leading.toggleAsOverlay).toBe(true);
+    expect(narrow.center.width).toBe(704);
+    expect(narrow.trailing.width).toBe(320);
+    const open = solveShellLayout(makeViewport({ width: 1024 }), {
+      ...browsing,
+      activeOverlay: "leading",
+    });
+    expect(open.effectiveOverlay).toBe("leading");
+    expect(open.center.width).toBe(narrow.center.width);
+  });
+
+  it("keeps iPad settings and narrow multitasking columns usable", () => {
+    const intent = makeIntent({ tabletColumns: true, leadingPreferredWidth: 560 });
+    const settings = solveShellLayout(makeViewport({ width: 1024 }), {
+      ...intent,
+      centerMinWidth: 720,
+    });
+    expect(settings.leading.width).toBe(304);
+    expect(settings.center.width).toBe(720);
+    const splitView = solveShellLayout(makeViewport({ width: 640 }), intent);
+    expect(splitView.leading.toggleAsOverlay).toBe(true);
+    expect(splitView.leading.width).toBe(400);
+    expect(splitView.center.width).toBe(640);
+    const compact = solveShellLayout(makeViewport({ width: 410 }), intent);
+    expect(compact.leading.width).toBe(410);
+    expect(compact.center.width).toBe(410);
+    expect(compact.leading.toggleAsOverlay).toBe(true);
+  });
   it("solves consistent non-negative geometry across 320..2560pt viewports", () => {
     const widths = [320, 375, 480, 540, 599, 600, 640, 744, 800, 920, 951, 1024, 1280, 1440, 2560];
     for (const width of widths) {

@@ -8,6 +8,27 @@ import {
   RASTER_IMAGE_FILE_EXTENSIONS,
   resolveRasterImageMimeType,
 } from "./file-types";
+import { photoFormat, photoName } from "./photo-format";
+
+describe("photo exports", () => {
+  it("detects the format of extensionless caches and rejects non-image downloads", () => {
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const jpeg = new Uint8Array([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1]);
+    expect(photoFormat(png)).toEqual({ extension: "png", uti: "public.png" });
+    expect(photoFormat(jpeg)).toEqual({ extension: "jpg", uti: "public.jpeg" });
+    expect(photoFormat(new TextEncoder().encode("RIFF1234WEBP"))?.extension).toBe("webp");
+    expect(photoFormat(new TextEncoder().encode("1234ftypheic"))?.extension).toBe("heic");
+    expect(photoFormat(new TextEncoder().encode("<html>sign in</html>"))).toBeNull();
+    expect(photoFormat(new Uint8Array())).toBeNull();
+  });
+
+  it("keeps the detected extension and drops paths and URL parameters from labels", () => {
+    const format = { extension: "jpg", uti: "public.jpeg" };
+    expect(photoName("../../写真.png?token=secret", format)).toBe("写真.jpg");
+    expect(photoName("C:\\work\\Photo 1", format)).toBe("Photo 1.jpg");
+    expect(photoName(null, format)).toBe("Paseo.jpg");
+  });
+});
 
 describe("attachment file types", () => {
   it("keeps SVG as a file while treating raster image files as images", () => {

@@ -1,4 +1,5 @@
 import { MIN_DESKTOP_CENTER_WIDTH } from "@/shell-layout/viewport-model";
+import { MIN_TABLET_COLUMN_WIDTH } from "@/shell-layout/tablet-columns";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 
 export { MIN_DESKTOP_CENTER_WIDTH };
@@ -43,8 +44,15 @@ function resolveDesktopPanelWidth(input: {
 export function resolveDesktopSidebarWidth(input: {
   requestedWidth: number;
   viewportWidth: number;
+  tabletWidthLimit?: number;
 }): number {
   "worklet";
+  if (input.tabletWidthLimit !== undefined) {
+    return Math.max(
+      MIN_TABLET_COLUMN_WIDTH,
+      Math.min(input.tabletWidthLimit, input.requestedWidth),
+    );
+  }
   return resolveDesktopPanelWidth({
     ...input,
     minimumWidth: MIN_SIDEBAR_WIDTH,

@@ -7,7 +7,7 @@ import {
 } from "@/components/headers/sidebar-menu-toggle";
 import { ToolbarCapsule, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
 import { WorkspaceActions as WorkspaceGitActions } from "@/git/workspace-actions";
 import { useHostRefusalHeaderAction } from "@/hosts/host-refusal-sheet";
 import { PluginHeaderButtons, useWidePluginHeaderButtonsMaxWidth } from "@/plugins";
@@ -67,6 +67,8 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const descriptor = useWorkspace(serverId, workspaceId);
   const workspaceDirectory = getWorkspaceDirectory(descriptor);
   const activeFile = useActiveFileLocation(activeTab);
+  const activeAgentId =
+    isIOS && activeTab?.target.kind === "agent" ? activeTab.target.agentId : undefined;
   const hostNotice = useHostRefusalHeaderAction(serverId);
   const menuActions = useHeaderMenuActions({
     currentBranchName: fields.currentBranchName,
@@ -104,9 +106,14 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const menu = useMemo(
     () =>
       isWideTouchPill || actionsInBar ? null : (
-        <WorkspaceHeaderMenuDesktop key={workspace.key} workspace={workspace} {...menuActions} />
+        <WorkspaceHeaderMenuDesktop
+          key={workspace.key}
+          activeAgentId={activeAgentId}
+          workspace={workspace}
+          {...menuActions}
+        />
       ),
-    [actionsInBar, isWideTouchPill, menuActions, workspace],
+    [actionsInBar, activeAgentId, isWideTouchPill, menuActions, workspace],
   );
 
   const accessories = useMemo(() => {
@@ -152,6 +159,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
           <WorkspaceHeaderMenuDesktop
             key={workspace.key}
             workspace={workspace}
+            activeAgentId={activeAgentId}
             collapsedAccessories={collapsedAccessories}
             {...menuActions}
           />
@@ -181,6 +189,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   }, [
     accessories,
     actionsInBar,
+    activeAgentId,
     collapsedAccessories,
     explorerAction,
     hostNotice,

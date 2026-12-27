@@ -1,3 +1,5 @@
+import { isIOS } from "@/constants/platform";
+import { iosGroupColor } from "@/styles/ios-surfaces";
 import type { ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -78,10 +80,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
-    backgroundColor: theme.colors.surface1,
-    borderWidth: theme.borderWidth[1],
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface1,
+    borderWidth: isIOS ? 0 : theme.borderWidth[1],
     borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius["2xl"],
+    borderRadius: isIOS ? 22 : theme.borderRadius["2xl"],
+    ...(isIOS ? { borderCurve: "continuous" } : {}),
     padding: theme.spacing[3],
   },
   calloutCompact: {
@@ -94,7 +97,7 @@ const styles = StyleSheet.create((theme) => ({
   title: {
     flex: 1,
     minWidth: 0,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? 16 : theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },

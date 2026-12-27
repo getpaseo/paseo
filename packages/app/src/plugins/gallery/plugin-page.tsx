@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { router } from "expo-router";
 import Download from "lucide-react-native/icons/download";
 import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
@@ -31,6 +32,7 @@ import { pluginExecutionApprovals, usePluginExecutionDecision } from "@/plugins/
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { usePluginCatalogStatus } from "@/plugins/registry";
 import { useHostFeature } from "@/runtime/host-features";
+import { useCenterRegionLayout } from "@/shell-layout/provider";
 import { usePanelStore } from "@/stores/panel-store";
 import { SPACING } from "@/styles/theme";
 import type { PluginDirectory } from "./directory";
@@ -88,7 +90,9 @@ function usePluginPageWidth(): number {
   const sidebarWidth = usePanelStore((state) =>
     state.desktop.agentListOpen ? state.sidebarWidth : 0,
   );
-  const paneWidth = compact ? windowWidth : windowWidth - sidebarWidth;
+  const center = useCenterRegionLayout();
+  const estimatedPaneWidth = compact ? windowWidth : windowWidth - sidebarWidth;
+  const paneWidth = isIOS ? center.width : estimatedPaneWidth;
   return Math.min(PAGE_LAYOUT_WIDE_MAX_WIDTH, paneWidth) - SPACING[4] * 2;
 }
 
@@ -1089,7 +1093,7 @@ const styles = StyleSheet.create((theme) => ({
   name: {
     flexShrink: 1,
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.xl,
+    fontSize: isIOS ? theme.fontSize["2xl"] : theme.fontSize.xl,
     fontWeight: theme.fontWeight.medium,
   },
   authorStatRow: {
@@ -1121,7 +1125,7 @@ const styles = StyleSheet.create((theme) => ({
   compactTabScroll: { flexGrow: 0 },
   description: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
     marginBottom: theme.spacing[6],
   },
   block: { marginBottom: theme.spacing[4] },
@@ -1131,8 +1135,9 @@ const styles = StyleSheet.create((theme) => ({
   media: {
     height: 180,
     aspectRatio: 16 / 10,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
+    borderRadius: isIOS ? 18 : theme.borderRadius.lg,
+    ...(isIOS ? { borderCurve: "continuous" as const } : {}),
+    borderWidth: isIOS ? 0 : 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
     overflow: "hidden",

@@ -1,3 +1,5 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
+import { isIOS } from "@/constants/platform";
 import { forwardRef, useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -186,7 +188,13 @@ export const FieldTrigger = forwardRef<View, FieldTriggerProps>(function FieldTr
       disabled={disabled}
       style={style}
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? content.label}
+      accessibilityLabel={
+        isIOS
+          ? [accessibilityLabel ?? content.label, content.value, content.detail]
+              .filter(Boolean)
+              .join(", ")
+          : (accessibilityLabel ?? content.label)
+      }
       tooltip={tooltipContent}
     >
       {typeof icon === "function" ? (
@@ -217,15 +225,14 @@ const styles = StyleSheet.create((theme) => ({
   field: {
     flexDirection: "row",
     alignItems: "center",
-    height: FIELD_HEIGHT,
-    paddingLeft: theme.spacing[3],
-    paddingRight: theme.spacing[3],
-    borderRadius: theme.borderRadius.xl,
-    backgroundColor: theme.colors.surface1,
+    ...(isIOS ? { minHeight: 64, paddingVertical: theme.spacing[2] } : { height: FIELD_HEIGHT }),
+    paddingHorizontal: isIOS ? theme.spacing[4] : theme.spacing[3],
+    borderRadius: isIOS ? 0 : theme.borderRadius.xl,
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface1,
     gap: theme.spacing[2],
   },
   highlighted: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: isIOS ? theme.colors.surface3 : theme.colors.surface2,
   },
   badgePressed: {
     backgroundColor: theme.colors.surface0,
@@ -257,18 +264,18 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[0.5],
   },
   fieldLabel: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 13) : theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   fieldValueLine: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1.5],
+    gap: isIOS ? theme.spacing[2] : theme.spacing[1.5],
   },
   fieldValue: {
     minWidth: 0,
     flexShrink: 1,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
     color: theme.colors.foreground,
   },
   detail: {

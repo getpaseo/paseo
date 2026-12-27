@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { isIOS } from "@/constants/platform";
 import { HeadingControl } from "./heading-control";
 import { SettingsInfoTip } from "./settings-info-tip";
 
@@ -32,7 +33,9 @@ export function SettingsGroup({
     <View style={groupStyle} testID={testID}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
-          <Text style={styles.title}>{title}</Text>
+          <Text accessibilityRole={isIOS ? "header" : undefined} style={styles.title}>
+            {title}
+          </Text>
           {info ? (
             <HeadingControl>
               <SettingsInfoTip
@@ -62,13 +65,15 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[4],
   },
   titleRow: {
+    flexShrink: isIOS ? 1 : 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
   },
   title: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
+    flexShrink: isIOS ? 1 : 0,
+    fontSize: isIOS ? theme.fontSize.xl : theme.fontSize.base,
+    fontWeight: isIOS ? theme.fontWeight.semibold : theme.fontWeight.normal,
   },
 }));

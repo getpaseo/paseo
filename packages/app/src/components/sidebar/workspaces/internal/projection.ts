@@ -758,20 +758,32 @@ export function buildSidebarProjection(
   };
 }
 
-function makeWorkspacesHeader(input: {
+function makeWorkspacesHeader({
+  collapsed,
+  ruled,
+  input,
+}: {
   collapsed: boolean;
   ruled: boolean;
-  t: ProjectionInput["t"];
+  input: ProjectionInput;
 }): Header {
+  const recent =
+    input.iosSidebar &&
+    input.groupMode === "none" &&
+    resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported) ===
+      "lastPrompt";
+  const title = recent
+    ? input.t("shell.commandCenter.recentWorkspaces")
+    : input.t("sidebar.workspaces.title");
   return {
     level: "section",
-    title: input.t("sidebar.workspaces.title"),
-    label: input.t("sidebar.workspaces.title"),
+    title,
+    label: title,
     mark: null,
     fold: { kind: "workspaces" },
-    collapsed: input.collapsed,
+    collapsed,
     chevron: "afterTitle",
-    ruled: input.ruled,
+    ruled,
     showRule: false,
     displayMenu: true,
     create: null,
@@ -784,7 +796,7 @@ function buildCollapsedWorkspacesSection(args: {
   reuse: ProjectionReuseIndex;
   hasPinnedSection: boolean;
   hiddenItems: readonly SidebarRowPlacement[];
-  t: ProjectionInput["t"];
+  input: ProjectionInput;
 }): SidebarSection {
   return reuseSection(args.reuse, {
     key: "section:workspaces",
@@ -794,7 +806,7 @@ function buildCollapsedWorkspacesSection(args: {
     header: makeWorkspacesHeader({
       collapsed: true,
       ruled: args.hasPinnedSection,
-      t: args.t,
+      input: args.input,
     }),
     rows: {
       kind: "collapsed",
@@ -807,14 +819,18 @@ function buildCollapsedWorkspacesSection(args: {
 function buildFilterEmptyWorkspacesSection(args: {
   reuse: ProjectionReuseIndex;
   hasPinnedSection: boolean;
-  t: ProjectionInput["t"];
+  input: ProjectionInput;
 }): SidebarSection {
   return reuseSection(args.reuse, {
     key: "section:workspaces",
     orderKey: null,
     expandKey: null,
     layout: "section",
-    header: makeWorkspacesHeader({ collapsed: false, ruled: args.hasPinnedSection, t: args.t }),
+    header: makeWorkspacesHeader({
+      collapsed: false,
+      ruled: args.hasPinnedSection,
+      input: args.input,
+    }),
     rows: null,
     body: [{ kind: "empty", view: "clearFilters" }],
     bodySpacing: { first: "row" },
@@ -849,7 +865,7 @@ function buildProjectWorkspacesSection(args: {
         if (row) hiddenItems.push(row);
       }
     }
-    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, t: input.t });
+    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, input });
   }
 
   let body: readonly Block[];
@@ -873,7 +889,7 @@ function buildProjectWorkspacesSection(args: {
     expandKey: null,
     layout: "section",
     header: layout.showHeader
-      ? makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, t: input.t })
+      ? makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, input })
       : null,
     rows: null,
     body,
@@ -893,10 +909,10 @@ function buildStatusWorkspacesSection(args: {
     const hiddenItems = dynamic.statusGroups.flatMap((group) =>
       group.rows.map((entry) => rows.fromEntry("section:workspaces", entry)),
     );
-    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, t: input.t });
+    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, input });
   }
   if (input.sidebarFilterEmpty) {
-    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection, t: input.t });
+    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection, input });
   }
   const statusSections = dynamic.statusGroups.map((group) =>
     buildStatusGroupSection({
@@ -919,7 +935,7 @@ function buildStatusWorkspacesSection(args: {
     orderKey: null,
     expandKey: null,
     layout: "section",
-    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, t: input.t }),
+    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, input }),
     rows: null,
     body,
     bodySpacing: { first: statusSections.length > 0 ? "groupHeader" : "row" },
@@ -938,10 +954,10 @@ function buildFlatWorkspacesSection(args: {
     const hiddenItems = dynamic.ungroupedRows.map((entry) =>
       rows.fromEntry("section:workspaces", entry),
     );
-    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, t: input.t });
+    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, input });
   }
   if (input.sidebarFilterEmpty) {
-    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection, t: input.t });
+    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection, input });
   }
   const flatSection =
     dynamic.ungroupedRows.length > 0
@@ -958,6 +974,8 @@ function buildFlatWorkspacesSection(args: {
     body = [{ kind: "sections", items: [flatSection], order: null }];
   } else if (input.isInitialLoad) {
     body = [{ kind: "empty", view: "loading" }];
+  } else if (input.iosSidebar && !hasPinnedSection && input.projects.length === 0) {
+    body = [{ kind: "empty", view: "addOrImport" }];
   } else {
     body = EMPTY_BLOCKS;
   }
@@ -967,7 +985,7 @@ function buildFlatWorkspacesSection(args: {
     orderKey: null,
     expandKey: null,
     layout: "section",
-    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, t: input.t }),
+    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, input }),
     rows: null,
     body,
     bodySpacing: { first: "row" },

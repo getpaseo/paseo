@@ -149,6 +149,8 @@ export interface SidebarProjectionInput {
 }
 
 export type ProjectionInput = SidebarProjectionInput & {
+  /** The iOS sidebar names its flat prompt-sorted list and offers setup when empty. */
+  iosSidebar?: boolean;
   expanded: ReadonlySet<string>;
   badges: ReadonlyMap<string, HostBadgeModel>;
   icons: ReadonlyMap<string, string | null>;

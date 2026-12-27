@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   Keyboard,
   Pressable,
@@ -13,15 +13,19 @@ import { useTranslation } from "react-i18next";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
+import { isIOS, isNative, isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { useHostReportsUsage } from "@/usage";
 import type { Theme } from "@/styles/theme";
-import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
+import {
+  TOOLBAR_DISC_SIZE,
+  TOUCH_TARGET,
+  type ToolbarRing,
+} from "@/components/ui/control-geometry";
 import { ContextWindowDetails } from "./context-window-details";
 import { DetailsSheet } from "./details-sheet";
-import { formatContextPercentage } from "./context-window-meter.utils";
+import { formatContextPercentage, getContextPercentage } from "./context-window-meter.utils";
 
 interface ContextWindowMeterProps {
   serverId: string;
@@ -34,30 +38,17 @@ interface ContextWindowMeterProps {
   showPercentage?: boolean;
   /** The ring's box and stroke when it sits in an icon toolbar. */
   toolbarRing?: ToolbarRing;
+  /** A compact composer can open the same details from its action menu. */
+  renderCompactTrigger?: (open: () => void, label: string) => ReactNode;
 }
 
 const EMPTY_METRICS: AgentMetric[] = [];
 const SVG_SIZE = 14;
 const USAGE_POPOVER_WIDTH = 300;
-const COMPACT_SVG_SIZE = 12;
-const COMPACT_RADIUS = 5;
+const COMPACT_SVG_SIZE = isIOS ? 16 : 12;
+const COMPACT_RADIUS = isIOS ? 6.75 : 5;
 const STROKE_WIDTH = 2;
-const COMPACT_STROKE_WIDTH = 1.75;
-
-function isValidMaxTokens(value: number): boolean {
-  return Number.isFinite(value) && value > 0;
-}
-
-function isValidUsedTokens(value: number): boolean {
-  return Number.isFinite(value) && value >= 0;
-}
-
-function getUsagePercentage(maxTokens: number, usedTokens: number): number | null {
-  if (!isValidMaxTokens(maxTokens) || !isValidUsedTokens(usedTokens)) {
-    return null;
-  }
-  return (usedTokens / maxTokens) * 100;
-}
+const COMPACT_STROKE_WIDTH = isIOS ? 2.25 : 1.75;
 
 function clampPercentage(value: number): number {
   return Math.max(0, Math.min(100, value));
@@ -80,7 +71,7 @@ function getProgressColor(percentage: number, theme: Theme): string {
   if (percentage >= 70) {
     return theme.colors.palette.amber[500];
   }
-  return theme.colors.foregroundMuted;
+  return isIOS ? theme.colors.accentBright : theme.colors.foregroundMuted;
 }
 
 function getMeterGeometry(showPercentage: boolean, ring?: ToolbarRing) {
@@ -137,7 +128,7 @@ const ContextWindowRing = withUnistyles(function ContextWindowRing({
         stroke={trackColor}
         strokeWidth={strokeWidth}
       />
-      {percentage !== null ? (
+      {percentage !== null && percentage > 0 ? (
         <Circle
           cx={center}
           cy={center}
@@ -165,6 +156,7 @@ export function ContextWindowMeter({
   sessionMetrics = EMPTY_METRICS,
   showPercentage = false,
   toolbarRing,
+  renderCompactTrigger,
 }: ContextWindowMeterProps) {
   const { t, i18n } = useTranslation();
   const { width } = useWindowDimensions();
@@ -177,15 +169,14 @@ export function ContextWindowMeter({
   // pressable Refresh.
   const isCompact = useIsCompactFormFactor();
   const { finePointer } = usePointerCapabilities();
-  const opensSheet = isCompact || (isWeb && !finePointer);
+  const opensSheet = renderCompactTrigger != null || isIOS || isCompact || (isWeb && !finePointer);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const openSheet = useCallback(() => {
     if (isNative) Keyboard.dismiss();
     setIsSheetOpen(true);
   }, []);
   const closeSheet = useCallback(() => setIsSheetOpen(false), []);
-  const percentage =
-    maxTokens !== null && usedTokens !== null ? getUsagePercentage(maxTokens, usedTokens) : null;
+  const percentage = getContextPercentage(maxTokens, usedTokens);
   const geometry = getMeterGeometry(showPercentage, toolbarRing);
 
   const context = useMemo(
@@ -218,6 +209,19 @@ export function ContextWindowMeter({
       uniProps={meterColors}
     />
   );
+  const indicator = useMemo(
+    () =>
+      isIOS && percentage !== null ? (
+        <ContextWindowRing
+          size={50}
+          radius={22}
+          strokeWidth={5}
+          percentage={percentage}
+          uniProps={meterColors}
+        />
+      ) : null,
+    [percentage, meterColors],
+  );
   const percentageLabel =
     showPercentage && context ? (
       <Text style={styles.percentageLabel}>
@@ -231,21 +235,26 @@ export function ContextWindowMeter({
   if (opensSheet) {
     return (
       <>
-        <Pressable
-          style={pressableStyle}
-          testID="context-window-meter"
-          accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel}
-          onPress={openSheet}
-        >
-          {ring}
-          {percentageLabel}
-        </Pressable>
+        {renderCompactTrigger ? (
+          renderCompactTrigger(openSheet, accessibilityLabel)
+        ) : (
+          <Pressable
+            style={pressableStyle}
+            testID="context-window-meter"
+            accessibilityRole="button"
+            accessibilityLabel={accessibilityLabel}
+            onPress={openSheet}
+          >
+            {ring}
+            {percentageLabel}
+          </Pressable>
+        )}
         <DetailsSheet open={isSheetOpen} onClose={closeSheet} title={t("contextWindow.title")}>
           <ContextWindowDetails
             serverId={serverId}
             agentId={agentId}
             context={context}
+            indicator={indicator}
             sessionCost={formattedSessionCost}
             sessionMetrics={sessionMetrics}
             showTitle={false}
@@ -335,14 +344,15 @@ export function ContextWindowMeter({
 
 const styles = StyleSheet.create((theme) => ({
   container: {
-    width: TOOLBAR_DISC_SIZE,
-    height: TOOLBAR_DISC_SIZE,
+    width: isIOS ? TOUCH_TARGET : TOOLBAR_DISC_SIZE,
+    height: isIOS ? TOUCH_TARGET : TOOLBAR_DISC_SIZE,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
   },
   containerWithLabel: {
-    height: TOOLBAR_DISC_SIZE,
+    height: isIOS ? 44 : TOOLBAR_DISC_SIZE,
+    ...(isIOS ? { minWidth: 48, paddingHorizontal: 3 } : {}),
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -354,7 +364,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   percentageLabel: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    fontVariant: ["tabular-nums"],
+    fontSize: isIOS ? 13 : theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
   },
   // Plain details use a small inset; account usage cards have their own content density.

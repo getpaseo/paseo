@@ -7,6 +7,7 @@ import {
   resolveUsageReport,
   markUsageRefreshFailure,
   displayPercent,
+  remainingBalance,
   resolveAgentUsageView,
   replaceReport,
   resolveUsageRefresh,
@@ -46,6 +47,23 @@ function entry(input: {
 function ready(data: UsageReportEntry[]): UsageQueryState {
   return { data, error: null, isFetching: false };
 }
+
+describe("remainingBalance", () => {
+  const credits = { id: "credits", label: "Credits", unit: "credits" } as const;
+
+  it("uses the provider's remaining balance even when it differs from limit minus spend", () => {
+    expect(remainingBalance({ ...credits, used: 3, limit: 10, remaining: 0 })).toBe(0);
+    expect(remainingBalance({ ...credits, remaining: 8 })).toBe(8);
+  });
+
+  it("only derives the amount from a known spend and positive limit", () => {
+    expect(remainingBalance({ ...credits, used: 3, limit: 10 })).toBe(7);
+    expect(remainingBalance({ ...credits, used: 13, limit: 10 })).toBe(0);
+    expect(remainingBalance({ ...credits, used: 3 })).toBeNull();
+    expect(remainingBalance({ ...credits, limit: 10 })).toBeNull();
+    expect(remainingBalance({ ...credits, used: 3, limit: 0 })).toBeNull();
+  });
+});
 
 describe("resolveUsageView", () => {
   it("asks for a host update when the host lacks usage sources", () => {

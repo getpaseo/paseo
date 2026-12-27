@@ -24,12 +24,14 @@ import {
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { Theme } from "@/styles/theme";
+import { isIOS } from "@/constants/platform";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 const DROPDOWN_WIDTH = 220;
 
 const ThemedX = withUnistyles(X);
+const TAB_ACTION_SIZE = isIOS ? 18 : 16;
 const ThemedCopy = withUnistyles(Copy);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedArrowLeftToLine = withUnistyles(ArrowLeftToLine);
@@ -159,19 +161,19 @@ function TabContextMenuItem({
   const leading = useMemo(() => {
     switch (entry.icon) {
       case "copy":
-        return <ThemedCopy size={16} uniProps={mutedColorMapping} />;
+        return <ThemedCopy size={TAB_ACTION_SIZE} uniProps={mutedColorMapping} />;
       case "rotate-cw":
-        return <ThemedRotateCw size={16} uniProps={mutedColorMapping} />;
+        return <ThemedRotateCw size={TAB_ACTION_SIZE} uniProps={mutedColorMapping} />;
       case "arrow-left-to-line":
-        return <ThemedArrowLeftToLine size={16} uniProps={mutedColorMapping} />;
+        return <ThemedArrowLeftToLine size={TAB_ACTION_SIZE} uniProps={mutedColorMapping} />;
       case "arrow-right-to-line":
-        return <ThemedArrowRightToLine size={16} uniProps={mutedColorMapping} />;
+        return <ThemedArrowRightToLine size={TAB_ACTION_SIZE} uniProps={mutedColorMapping} />;
       case "copy-x":
-        return <ThemedCopyX size={16} uniProps={mutedColorMapping} />;
+        return <ThemedCopyX size={TAB_ACTION_SIZE} uniProps={mutedColorMapping} />;
       case "pencil":
-        return <ThemedPencil size={16} uniProps={mutedColorMapping} />;
+        return <ThemedPencil size={TAB_ACTION_SIZE} uniProps={mutedColorMapping} />;
       case "x":
-        return <ThemedX size={16} uniProps={mutedColorMapping} />;
+        return <ThemedX size={TAB_ACTION_SIZE} uniProps={mutedColorMapping} />;
       default:
         return undefined;
     }
@@ -198,6 +200,6 @@ function TabContextMenuItem({
 const styles = StyleSheet.create((theme) => ({
   menuItemHint: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
   },
 }));

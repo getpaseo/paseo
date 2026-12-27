@@ -7,6 +7,7 @@ import Download from "lucide-react-native/icons/download";
 import FolderOpen from "lucide-react-native/icons/folder-open";
 import FolderTree from "lucide-react-native/icons/folder-tree";
 import { MenuItem } from "@/components/ui/menu";
+import { isIOS } from "@/constants/platform";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { WorkspaceFileAction, WorkspaceFileActionId } from "./internal/commands";
 
@@ -65,7 +66,7 @@ function WorkspaceFileActionItem({
 }): ReactElement {
   const leading = useMemo(() => {
     const Icon = ICONS[action.id];
-    return <Icon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
+    return <Icon size={isIOS ? 18 : ICON_SIZE.sm} uniProps={mutedIconMapping} />;
   }, [action.id]);
   return (
     <MenuItem leading={leading} onSelect={action.run} testID={testID}>

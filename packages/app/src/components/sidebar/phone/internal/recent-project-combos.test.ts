@@ -402,6 +402,13 @@ describe("hitTestFloatingPill", () => {
     expect(hitTestFloatingPill({ x: 24, y: -36, pillCount: 0, maxPillWidth })).toBe(-1);
   });
 
+  it("tracks the trailing edge of the labeled iOS launcher", () => {
+    const input = { y: -36, pillCount: 3, maxPillWidth, launcherWidth: 180 };
+    expect(hitTestFloatingPill({ ...input, x: 176 })).toBe(2);
+    expect(hitTestFloatingPill({ ...input, x: 197 })).toBe(-1);
+    expect(hitTestFloatingPill({ ...input, x: -195 })).toBe(-1);
+  });
+
   it("maps vertical scrub positions continuously across 3 pills with no gap dead zones", () => {
     // Bottom pill (index 2): bottom=-12, center=-36, top=-60, gap midpoint=-66
     expect(hitTestFloatingPill({ x: 24, y: -12, pillCount: 3, maxPillWidth })).toBe(2);

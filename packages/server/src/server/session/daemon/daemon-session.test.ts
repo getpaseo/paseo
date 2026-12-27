@@ -89,6 +89,35 @@ function makeSubsystem(overrides: {
 }
 
 describe("DaemonSession", () => {
+  test("concurrent resource reads share a host sample and retain their own request IDs", async () => {
+    const { subsystem, emitted } = makeSubsystem({});
+    await Promise.all(
+      ["first", "second"].map((requestId) =>
+        subsystem.handleGetHostResourcesRequest({
+          type: "daemon.get_host_resources.request",
+          requestId,
+        }),
+      ),
+    );
+    const first = emitted[0];
+    if (first?.type !== "daemon.get_host_resources.response") throw new Error("Missing sample");
+    const { cpuPercent, memoryPercent, storage } = first.payload;
+    expect(storage?.totalBytes).toBeGreaterThan(0);
+    expect(storage?.usedBytes).toBeGreaterThanOrEqual(0);
+    expect(storage?.usedBytes).toBeLessThanOrEqual(storage!.totalBytes);
+    expect(first.payload.requestId).toBe("first");
+    expect(memoryPercent).toBeGreaterThanOrEqual(0);
+    expect(memoryPercent).toBeLessThanOrEqual(100);
+    if (cpuPercent !== null) {
+      expect(cpuPercent).toBeGreaterThanOrEqual(0);
+      expect(cpuPercent).toBeLessThanOrEqual(100);
+    }
+    expect(emitted[1]).toEqual({
+      type: "daemon.get_host_resources.response",
+      payload: { requestId: "second", cpuPercent, memoryPercent, storage },
+    });
+  });
+
   test("config reload returns the daemon-owned classification", async () => {
     const { subsystem, emitted } = makeSubsystem({
       reloadConfig: async () => ({

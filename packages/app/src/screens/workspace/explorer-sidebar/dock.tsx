@@ -10,6 +10,7 @@ import { WorkspaceTabs } from "@/screens/workspace/tabs";
 import type { SplitPane } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { controlSizingForLayout, ICON_BUTTON_SIZES } from "@/components/ui/control-geometry";
+import { isIOS } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useTrailingRegionLayout } from "@/shell-layout/provider";
 import { SPACING } from "@/styles/theme";
@@ -36,7 +37,7 @@ export function ExplorerSidebarDock({
   const isCompact = useIsCompactFormFactor();
   const trailing = useTrailingRegionLayout();
   const headerActionWidth = headerAction
-    ? ICON_BUTTON_SIZES.large[controlSizingForLayout(isCompact)] + SPACING[1]
+    ? ICON_BUTTON_SIZES.large[controlSizingForLayout(isCompact)] + (isIOS ? SPACING[3] : SPACING[1])
     : 0;
   const explorerTabRailWidth = Math.max(0, trailing.tabRailWidth - headerActionWidth);
   const paneState = useMemo(() => deriveWorkspacePaneState({ pane, tabs: uiTabs }), [pane, uiTabs]);
@@ -62,7 +63,7 @@ export function ExplorerSidebarDock({
                 />
               </View>
               {headerAction ? <View style={styles.headerAction}>{headerAction}</View> : null}
-              <View pointerEvents="none" style={styles.tabRailDivider} />
+              {isIOS ? null : <View pointerEvents="none" style={styles.tabRailDivider} />}
             </WindowChromeSafeArea>
           </TitlebarDragSurface>
           <View style={[styles.content, surfaceStyles.base]}>
@@ -103,7 +104,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   headerAction: {
-    marginRight: theme.spacing[1],
+    marginRight: isIOS ? theme.spacing[3] : theme.spacing[1],
   },
   tabRailDivider: {
     position: "absolute",

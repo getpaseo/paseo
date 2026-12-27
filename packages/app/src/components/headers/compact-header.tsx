@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import {
   Fragment,
   memo,
@@ -337,7 +338,7 @@ function CompactHeaderTitle({
       {title ? (
         <Text
           style={subtitle ? styles.title : styles.singleLineTitle}
-          numberOfLines={1}
+          numberOfLines={isIOS ? 2 : 1}
           testID={titleTestID}
         >
           {title}
@@ -388,7 +389,7 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: isIOS ? theme.spacing[3] : theme.spacing[2],
   },
   titlebarRow: {
     flexDirection: "row",
@@ -423,14 +424,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   title: {
     fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
+    fontWeight: isIOS ? theme.fontWeight.semibold : theme.fontWeight.medium,
     color: theme.colors.foreground,
     textAlign: "left",
   },
   // A title without a subtitle has the header to itself, so it reads one step larger.
   singleLineTitle: {
     fontSize: theme.fontSize.lg,
-    fontWeight: theme.fontWeight.medium,
+    fontWeight: isIOS ? theme.fontWeight.semibold : theme.fontWeight.medium,
     color: theme.colors.foreground,
     textAlign: "left",
   },

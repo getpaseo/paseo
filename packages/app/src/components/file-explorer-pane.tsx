@@ -31,7 +31,8 @@ import {
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
+import { FileExplorerToolbar } from "@/components/file-explorer-toolbar";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import Eye from "lucide-react-native/icons/eye";
 import EyeOff from "lucide-react-native/icons/eye-off";
@@ -43,6 +44,7 @@ import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
   TreeChevron,
   TreeIndentGuides,
+  WorkspaceTreeSeparator,
   treeRowPaddingLeft,
   workspaceTreeRowStyles,
   WORKSPACE_TREE_ICON_LABEL_GAP,
@@ -272,6 +274,55 @@ function EntryNameInputRow({
   );
 }
 
+function EntryLabel({
+  name,
+  parentDirectory,
+  isHovered,
+  testID,
+}: {
+  name: string;
+  parentDirectory?: string;
+  isHovered: boolean;
+  testID?: string;
+}) {
+  const title = (
+    <Text
+      style={[
+        parentDirectory === undefined ? styles.entryName : styles.matchName,
+        workspaceTreeRowStyles.name,
+        isHovered && workspaceTreeRowStyles.nameHovered,
+      ]}
+      numberOfLines={1}
+      testID={testID ? `${testID}-name` : undefined}
+    >
+      {name}
+    </Text>
+  );
+  if (!parentDirectory) return title;
+  const path = (
+    <Text
+      style={isIOS ? styles.matchPath : styles.matchDirectory}
+      numberOfLines={1}
+      ellipsizeMode="head"
+    >
+      {parentDirectory}
+    </Text>
+  );
+  if (isIOS)
+    return (
+      <View style={styles.matchDetails}>
+        {title}
+        {path}
+      </View>
+    );
+  return (
+    <>
+      {title}
+      {path}
+    </>
+  );
+}
+
 function TreeRowItem({
   serverId,
   workspaceId,
@@ -409,26 +460,17 @@ function TreeRowItem({
           <View style={styles.entryIcon}>
             <EntryIcon entry={entry} loading={loading} isExpanded={isExpanded} isMatch={isMatch} />
           </View>
-          <Text
-            style={[
-              isMatch ? styles.matchName : styles.entryName,
-              workspaceTreeRowStyles.name,
-              isHovered && workspaceTreeRowStyles.nameHovered,
-            ]}
-            numberOfLines={1}
-            testID={testID ? `${testID}-name` : undefined}
-          >
-            {entry.name}
-          </Text>
-          {parentDirectory ? (
-            <Text style={styles.matchDirectory} numberOfLines={1} ellipsizeMode="head">
-              {parentDirectory}
-            </Text>
-          ) : null}
+          <EntryLabel
+            name={entry.name}
+            parentDirectory={parentDirectory}
+            isHovered={isHovered}
+            testID={testID}
+          />
         </WorkspaceFileDraggable>
       </ContextMenuTrigger>
       <FileActionsContextMenuContent
         fileKind={entry.kind}
+        fileName={entry.name}
         onOpenInEditor={isDirectory && onOpenInEditor ? handleOpenInEditor : undefined}
         editorTargetName={editorTargetName}
         onCopyPath={handleCopy}
@@ -957,7 +999,6 @@ export function FileExplorerPane({
     }),
     [t],
   );
-  const currentSortLabel = resolveCurrentSortLabel(sortOption, sortLabels);
 
   const treeRows = useMemo(
     () => flattenExplorerTree({ directories, expandedPaths, sortOption, showHiddenFiles }),
@@ -1164,7 +1205,9 @@ export function FileExplorerPane({
         showBackFromError={showBackFromError}
         listRows={listRows}
         onNewEntryAtRoot={fsEntryOpsEnabled ? handleNewEntry : undefined}
-        currentSortLabel={currentSortLabel}
+        sort={sortOption}
+        onSelectSort={setSortOption}
+        sortLabels={sortLabels}
         isRefreshFetching={isRefreshFetching}
         treeListRef={treeListRef}
         scrollbar={scrollbar}
@@ -1244,7 +1287,9 @@ interface FileExplorerPaneContentProps {
   showBackFromError: boolean;
   listRows: ExplorerListRow[];
   onNewEntryAtRoot?: (parentPath: string, kind: "file" | "directory") => void;
-  currentSortLabel: string;
+  sort: SortOption;
+  onSelectSort: (sort: SortOption) => void;
+  sortLabels: Record<SortOption, string>;
   isRefreshFetching: boolean;
   treeListRef: RefObject<FlatList<ExplorerListRow> | null>;
   scrollbar: OverlayFlatListScrollbar;
@@ -1280,7 +1325,9 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     showBackFromError,
     listRows,
     onNewEntryAtRoot,
-    currentSortLabel,
+    sort,
+    onSelectSort,
+    sortLabels,
     isRefreshFetching,
     treeListRef,
     scrollbar,
@@ -1339,101 +1386,115 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
 
   return (
     <View style={[styles.treePane, styles.treePaneFill]}>
-      <PaneContentToolbar
-        style={[
-          styles.paneHeader,
-          surfaceStyles.base,
-          { paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph") },
-        ]}
-        testID="files-pane-header"
-      >
-        <Pressable
-          onPress={handleSortCycle}
-          style={sortTriggerStyleProp}
-          testID="files-sort-trigger"
+      {isIOS ? (
+        <FileExplorerToolbar
+          sort={sort}
+          onSelectSort={onSelectSort}
+          sortLabels={sortLabels}
+          showHiddenFiles={showHiddenFiles}
+          refreshing={isRefreshFetching}
+          onToggleHidden={handleToggleHiddenFiles}
+          onRefresh={handleRefresh}
+          onNewFile={onNewEntryAtRoot ? handleNewFileAtRoot : undefined}
+          onNewFolder={onNewEntryAtRoot ? handleNewFolderAtRoot : undefined}
+        />
+      ) : (
+        <PaneContentToolbar
+          style={[
+            styles.paneHeader,
+            surfaceStyles.base,
+            { paddingRight: paneContentToolbarTrailingPadding(isCompact, "glyph") },
+          ]}
+          testID="files-pane-header"
         >
-          <Text style={styles.sortTriggerText} testID="files-sort-label">
-            {currentSortLabel}
-          </Text>
-          <ChevronDown size={12} color={theme.colors.foregroundMuted} />
-        </Pressable>
-        <ToolbarControls style={styles.headerActions}>
-          {onNewEntryAtRoot ? (
-            <>
-              <ToolbarButton
-                label={t("workspace.fileActions.newFile")}
-                compact={isCompact}
-                hitSlop={8}
-                testID="files-new-file"
-                onPress={handleNewFileAtRoot}
-              >
-                <FilePlus
-                  size={paneContentToolbarIconSize(isCompact)}
-                  color={theme.colors.foregroundExtraMuted}
-                />
-              </ToolbarButton>
-              <ToolbarButton
-                label={t("workspace.fileActions.newFolder")}
-                compact={isCompact}
-                hitSlop={8}
-                testID="files-new-folder"
-                onPress={handleNewFolderAtRoot}
-              >
-                <FolderPlus
-                  size={paneContentToolbarIconSize(isCompact)}
-                  color={theme.colors.foregroundExtraMuted}
-                />
-              </ToolbarButton>
-            </>
-          ) : null}
-          <ToolbarButton
-            label={hiddenFilesToggleAccessibilityLabel}
-            selected={!showHiddenFiles}
-            compact={isCompact}
-            hitSlop={8}
-            testID="files-hidden-toggle"
-            onPress={handleToggleHiddenFiles}
+          <Pressable
+            onPress={handleSortCycle}
+            style={sortTriggerStyleProp}
+            testID="files-sort-trigger"
           >
-            {showHiddenFiles ? (
-              <Eye
-                size={paneContentToolbarIconSize(isCompact)}
-                color={theme.colors.foregroundExtraMuted}
-              />
-            ) : (
-              <EyeOff
-                size={paneContentToolbarIconSize(isCompact)}
-                color={theme.colors.foregroundExtraMuted}
-              />
-            )}
-          </ToolbarButton>
-          <ToolbarButton
-            label={
-              isRefreshFetching
-                ? t("workspace.fileExplorer.actions.refreshing")
-                : t("workspace.fileExplorer.actions.refresh")
-            }
-            compact={isCompact}
-            disabled={isRefreshFetching}
-            hitSlop={8}
-            testID="files-refresh"
-            onPress={handleRefresh}
-          >
-            <View style={styles.refreshIcon}>
-              {isRefreshFetching ? (
-                <LoadingSpinner
+            <Text style={styles.sortTriggerText} testID="files-sort-label">
+              {resolveCurrentSortLabel(sort, sortLabels)}
+            </Text>
+            <ChevronDown size={12} color={theme.colors.foregroundMuted} />
+          </Pressable>
+          <ToolbarControls style={styles.headerActions}>
+            {onNewEntryAtRoot ? (
+              <>
+                <ToolbarButton
+                  label={t("workspace.fileActions.newFile")}
+                  compact={isCompact}
+                  hitSlop={8}
+                  testID="files-new-file"
+                  onPress={handleNewFileAtRoot}
+                >
+                  <FilePlus
+                    size={paneContentToolbarIconSize(isCompact)}
+                    color={theme.colors.foregroundExtraMuted}
+                  />
+                </ToolbarButton>
+                <ToolbarButton
+                  label={t("workspace.fileActions.newFolder")}
+                  compact={isCompact}
+                  hitSlop={8}
+                  testID="files-new-folder"
+                  onPress={handleNewFolderAtRoot}
+                >
+                  <FolderPlus
+                    size={paneContentToolbarIconSize(isCompact)}
+                    color={theme.colors.foregroundExtraMuted}
+                  />
+                </ToolbarButton>
+              </>
+            ) : null}
+            <ToolbarButton
+              label={hiddenFilesToggleAccessibilityLabel}
+              selected={!showHiddenFiles}
+              compact={isCompact}
+              hitSlop={8}
+              testID="files-hidden-toggle"
+              onPress={handleToggleHiddenFiles}
+            >
+              {showHiddenFiles ? (
+                <Eye
                   size={paneContentToolbarIconSize(isCompact)}
                   color={theme.colors.foregroundExtraMuted}
                 />
               ) : (
-                <RotateCw
+                <EyeOff
                   size={paneContentToolbarIconSize(isCompact)}
                   color={theme.colors.foregroundExtraMuted}
                 />
               )}
-            </View>
-          </ToolbarButton>
-        </ToolbarControls>
-      </PaneContentToolbar>
+            </ToolbarButton>
+            <ToolbarButton
+              label={
+                isRefreshFetching
+                  ? t("workspace.fileExplorer.actions.refreshing")
+                  : t("workspace.fileExplorer.actions.refresh")
+              }
+              compact={isCompact}
+              disabled={isRefreshFetching}
+              hitSlop={8}
+              testID="files-refresh"
+              onPress={handleRefresh}
+            >
+              <View style={styles.refreshIcon}>
+                {isRefreshFetching ? (
+                  <LoadingSpinner
+                    size={paneContentToolbarIconSize(isCompact)}
+                    color={theme.colors.foregroundExtraMuted}
+                  />
+                ) : (
+                  <RotateCw
+                    size={paneContentToolbarIconSize(isCompact)}
+                    color={theme.colors.foregroundExtraMuted}
+                  />
+                )}
+              </View>
+            </ToolbarButton>
+          </ToolbarControls>
+        </PaneContentToolbar>
+      )}
       <View {...{ onContextMenu: keepBrowserContextMenu }} style={styles.filterRow}>
         <FileFilterField key={workspace.key} workspace={workspace} />
       </View>
@@ -1457,12 +1518,13 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
             ) : (
               <FlatList
                 ref={treeListRef}
-                style={styles.treeList}
+                style={[styles.treeList, isIOS && workspaceTreeRowStyles.insets]}
                 data={listRows}
                 renderItem={renderTreeRow}
                 keyExtractor={listRowKeyExtractor}
                 testID="file-explorer-tree-scroll"
-                contentContainerStyle={styles.entriesContent}
+                contentContainerStyle={isIOS ? workspaceTreeRowStyles.group : styles.entriesContent}
+                ItemSeparatorComponent={isIOS ? WorkspaceTreeSeparator : undefined}
                 onLayout={onListLayout}
                 onScrollToIndexFailed={onScrollToIndexFailed}
                 onScroll={scrollbar.onScroll}
@@ -1722,6 +1784,7 @@ const styles = StyleSheet.create((theme) => ({
   treePane: {
     minWidth: 0,
     position: "relative",
+    backgroundColor: isIOS ? theme.colors.surface0 : undefined,
   },
   treePaneFill: {
     flex: 1,
@@ -1847,8 +1910,17 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
     userSelect: "none",
+  },
+  matchDetails: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.spacing[0.5],
+  },
+  matchPath: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
   },
   matchDirectory: {
     flex: 1,
@@ -1859,19 +1931,20 @@ const styles = StyleSheet.create((theme) => ({
   },
   filterRow: {
     flexDirection: "row",
-    paddingHorizontal: theme.spacing[1.5],
+    paddingHorizontal: isIOS ? theme.spacing[4] : theme.spacing[1.5],
     paddingTop: theme.spacing[2],
+    paddingBottom: isIOS ? theme.spacing[3] : undefined,
   },
   draftInput: {
     flex: 1,
     minWidth: 0,
     color: theme.colors.foreground,
     backgroundColor: theme.colors.surface2,
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: theme.borderWidth[1],
+    borderRadius: isIOS ? theme.borderRadius.lg : theme.borderRadius.sm,
+    borderWidth: isIOS ? StyleSheet.hairlineWidth : theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
-    fontSize: theme.fontSize.base,
-    paddingVertical: 0,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
+    paddingVertical: isIOS ? theme.spacing[1.5] : 0,
     paddingHorizontal: theme.spacing[1.5],
     outlineWidth: 0,
     outlineColor: "transparent",

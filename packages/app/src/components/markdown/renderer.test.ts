@@ -724,6 +724,40 @@ it.each(['""', "''", "()"])("preserves an authored empty link title: %s", (title
   expect(prepareMarkdownSource(source, "/repo").render()).toBe(source);
 });
 
+describe("reply typography", () => {
+  it.each([darkTheme, lightTheme])(
+    "uses the interface font for prose and keeps code monospaced",
+    (theme) => {
+      const { markdownStyle } = createMarkdownStyles(theme, { reply: true, blockGap: 16 });
+      expect(markdownStyle.paragraph).toMatchObject({
+        fontFamily: theme.fontFamily.ui,
+        fontSize: theme.fontSize.content,
+        lineHeight: Math.round(theme.fontSize.content * 1.55),
+        marginBottom: 16,
+        color: theme.colors.foreground,
+      });
+      expect(markdownStyle.h2?.fontFamily).toBe(theme.fontFamily.ui);
+      expect(markdownStyle.list?.fontFamily).toBe(theme.fontFamily.ui);
+      expect(markdownStyle.code?.fontFamily).toBe(theme.fontFamily.mono);
+      expect(markdownStyle.codeBlock?.fontFamily).toBe(theme.fontFamily.mono);
+      expect(markdownStyle.codeBlock?.fontSize).toBe(theme.fontSize.code);
+    },
+  );
+
+  it("respects a custom UI font and leaves ordinary Markdown alone", () => {
+    const theme = { ...lightTheme, fontFamily: { ...lightTheme.fontFamily, ui: "Avenir" } };
+    expect(
+      createMarkdownStyles(theme, { reply: true, blockGap: 16 }).markdownStyle.paragraph,
+    ).toMatchObject({ fontFamily: "Avenir", fontSize: theme.fontSize.content });
+    expect(
+      createMarkdownStyles(lightTheme, { blockGap: 12 }).markdownStyle.paragraph,
+    ).toMatchObject({
+      fontFamily: lightTheme.fontFamily.ui,
+      fontSize: lightTheme.fontSize.content,
+    });
+  });
+});
+
 describe("shared Markdown theme colours", () => {
   it.each([
     ["dark", darkTheme],

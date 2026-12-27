@@ -1895,6 +1895,11 @@ export const DaemonGetStatusRequestSchema = z.object({
   forceRefresh: z.boolean().optional(),
 });
 
+export const DaemonGetHostResourcesRequestSchema = z.object({
+  type: z.literal("daemon.get_host_resources.request"),
+  requestId: z.string(),
+});
+
 export const DaemonGetPairingOfferRequestSchema = z.object({
   type: z.literal("daemon.get_pairing_offer.request"),
   requestId: z.string(),
@@ -3700,6 +3705,14 @@ export const FileExplorerRequestSchema = z.object({
   acceptBinary: z.boolean().optional(),
   maxBytes: z.number().int().positive().optional(),
   ifRevision: z.string().optional(),
+  // Opt in to a bounded, revision-pinned video read over the existing file transfer channel.
+  chatVideoRange: z
+    .object({
+      offset: z.number().int().nonnegative(),
+      length: z.number().int().positive(),
+      revision: z.string().min(1).optional(),
+    })
+    .optional(),
 });
 
 export const FileVersionSchema = z.discriminatedUnion("status", [
@@ -4383,6 +4396,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
+  DaemonGetHostResourcesRequestSchema,
   DaemonTailscaleSetRequestSchema,
   DaemonRelaySetRequestSchema,
   DaemonGetPairingOfferRequestSchema,
@@ -4850,6 +4864,8 @@ export const ServerInfoStatusPayloadSchema = z
         forgeSearch: z.boolean().optional(),
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         daemonStatusRpc: z.boolean().optional(),
+        // COMPAT(hostResources): added in v0.23.0, remove gate after 2027-06-26.
+        hostResources: z.boolean().optional(),
         tailscale: z.boolean().optional(),
         // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
         connectedClients: z.boolean().optional(),
@@ -5045,6 +5061,8 @@ export const ServerInfoStatusPayloadSchema = z
         entityMetadata: z.boolean().optional(),
         diffSubscription: z.boolean().optional(),
         binaryChunkingV1: z.boolean().optional(),
+        // COMPAT(chatVideoRanges): added in v0.23.0, remove gate after 2027-06-26.
+        chatVideoRanges: z.boolean().optional(),
         // COMPAT(frameCodecs): added in v0.20.0, keep optional while older daemons omit frame codecs.
         frameCodecs: z.array(z.string().min(1)).optional(),
         workspaceSetupObservation: z.boolean().optional(),
@@ -6662,6 +6680,22 @@ export const DaemonTailscaleSetResponseSchema = z.object({
     confirmationRequired: z.boolean(),
     tailscale: TailscaleStatusSchema,
     extraListeners: z.array(ExtraListenerStatusSchema),
+  }),
+});
+
+export const DaemonGetHostResourcesResponseSchema = z.object({
+  type: z.literal("daemon.get_host_resources.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cpuPercent: z.number().min(0).max(100).nullable(),
+    memoryPercent: z.number().min(0).max(100).nullable(),
+    // Capacity of the host's system volume. Older daemons only report CPU and RAM.
+    storage: z
+      .object({
+        usedBytes: z.number().nonnegative(),
+        totalBytes: z.number().positive(),
+      })
+      .optional(),
   }),
 });
 
@@ -9119,6 +9153,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentProviderSwitchResponseMessageSchema,
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,
+  DaemonGetHostResourcesResponseSchema,
   DaemonTailscaleSetResponseSchema,
   DaemonRelaySetResponseSchema,
   DaemonGetPairingOfferResponseSchema,
@@ -9414,6 +9449,7 @@ export type ListProviderFeaturesResponseMessage = z.infer<
 >;
 export type ListAvailableProvidersResponse = z.infer<typeof ListAvailableProvidersResponseSchema>;
 export type DaemonGetStatusResponse = z.infer<typeof DaemonGetStatusResponseSchema>;
+export type DaemonGetHostResourcesResponse = z.infer<typeof DaemonGetHostResourcesResponseSchema>;
 export type DaemonGetPairingOfferResponse = z.infer<typeof DaemonGetPairingOfferResponseSchema>;
 export type DaemonConfigReloadResponse = z.infer<typeof DaemonConfigReloadResponseSchema>;
 export type DaemonAuthPasswordSetRequest = z.infer<typeof DaemonAuthPasswordSetRequestSchema>;

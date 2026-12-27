@@ -1,3 +1,6 @@
+import { PhoneSidebarSettings } from "@/screens/settings/sidebar/phone-sidebar-settings";
+import { usePhoneShortcuts } from "@/sidebar-nav/use-phone-shortcuts";
+import { ShortcutRows } from "./shortcut-rows";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,6 +13,11 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
 import { type PluginSidebarNavItem, type SidebarPlace } from "@/sidebar-nav";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { UsageSidebarRoot } from "@/usage";
 import { PhoneFloatingControls } from "./floating-controls";
 
@@ -50,7 +58,26 @@ const EMPTY_MORE_PLACE: SidebarPlace<PluginSidebarNavItem<"footer">> = {
   entries: [],
 };
 
-function mountControls(props?: { bottomSafeArea?: number; scrimOverhang?: number }) {
+function EditableSidebar() {
+  const { shortcuts, arrangement } = usePhoneShortcuts();
+  return (
+    <>
+      <PhoneSidebarSettings />
+      <ShortcutRows rows={shortcuts.main} actions={NOOP_ACTIONS} />
+      <PhoneFloatingControls
+        more={arrangement.more}
+        shortcuts={shortcuts.more}
+        actions={NOOP_ACTIONS}
+        bottomSafeArea={0}
+      />
+    </>
+  );
+}
+function mountControls(props?: {
+  bottomSafeArea?: number;
+  scrimOverhang?: number;
+  editable?: boolean;
+}) {
   const container = document.createElement("div");
   container.style.cssText = "position:relative;width:390px;height:200px";
   document.body.appendChild(container);
@@ -63,12 +90,16 @@ function mountControls(props?: { bottomSafeArea?: number; scrimOverhang?: number
           <CoreRegistriesProvider>
             <PortalProvider>
               <UsageSidebarRoot>
-                <PhoneFloatingControls
-                  more={EMPTY_MORE_PLACE}
-                  actions={NOOP_ACTIONS}
-                  bottomSafeArea={props?.bottomSafeArea ?? 0}
-                  scrimOverhang={props?.scrimOverhang}
-                />
+                {props?.editable ? (
+                  <EditableSidebar />
+                ) : (
+                  <PhoneFloatingControls
+                    more={EMPTY_MORE_PLACE}
+                    actions={NOOP_ACTIONS}
+                    bottomSafeArea={props?.bottomSafeArea ?? 0}
+                    scrimOverhang={props?.scrimOverhang}
+                  />
+                )}
               </UsageSidebarRoot>
             </PortalProvider>
           </CoreRegistriesProvider>
@@ -89,6 +120,70 @@ function queryButton(container: HTMLElement, testID: string): HTMLElement {
 }
 
 describe("PhoneFloatingControls", () => {
+  it("uses the action captured outside the native sheet when its portal has no usage provider", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const openUsage = vi.fn();
+    const anchor = React.createRef<import("react-native").View>();
+    const menu = Object.freeze({ anchor, openHosts: NOOP, openUsage, beforeNavigate: NOOP });
+    act(() =>
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <CoreRegistriesProvider>
+            <PortalProvider>
+              <DropdownMenu>
+                <DropdownMenuTrigger testID="open-detached-sheet">
+                  <span>More</span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  <ShortcutRows
+                    rows={[{ kind: "action", key: "usage" }]}
+                    actions={NOOP_ACTIONS}
+                    menu={menu}
+                  />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </PortalProvider>
+          </CoreRegistriesProvider>
+        </I18nextProvider>,
+      ),
+    );
+    fireEvent.click(queryButton(container, "open-detached-sheet"));
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="sidebar-usage-icon"]')).not.toBeNull(),
+    );
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="sidebar-usage-icon"]')!);
+    await waitFor(() => expect(openUsage).toHaveBeenCalledOnce());
+  });
+
+  it("moves a shortcut out of More, persists placement and restores the original menu action", async () => {
+    const container = mountControls({ editable: true });
+    const pin = () => queryButton(container, "sidebar-nav-pin-schedules");
+    await waitFor(() => expect(pin()).toBeInstanceOf(HTMLElement));
+    const drawer = () => container.querySelector('[data-testid="sidebar-main-shortcuts"]');
+    expect(drawer()).toBeNull();
+    fireEvent.click(pin());
+    await waitFor(() =>
+      expect(drawer()?.querySelector('[data-testid="sidebar-schedules"]')).toBeInstanceOf(
+        HTMLElement,
+      ),
+    );
+    const saved = await AsyncStorage.getItem(APP_SETTINGS_KEY);
+    expect(JSON.parse(saved ?? "{}").iosSidebarShortcuts).toContainEqual({
+      key: "schedules",
+      place: "main",
+    });
+    expect(queryButton(container, "sidebar-nav-section-main").contains(pin())).toBe(true);
+    fireEvent.click(pin());
+    await waitFor(() => expect(drawer()).toBeNull());
+    expect(queryButton(container, "sidebar-nav-section-more").contains(pin())).toBe(true);
+    fireEvent.click(queryButton(container, "sidebar-more"));
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-testid="sidebar-schedules"]')).toHaveLength(1),
+    );
+  });
   it("omits Usage from MoreSheet when Usage in sidebar is enabled", async () => {
     const container = mountControls();
     fireEvent.click(queryButton(container, "sidebar-more"));

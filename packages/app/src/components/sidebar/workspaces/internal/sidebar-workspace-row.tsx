@@ -2,6 +2,7 @@ import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/
 import { useWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback";
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { isIOS } from "@/constants/platform";
 import { View, type GestureResponderEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
@@ -315,6 +316,8 @@ function SidebarWorkspaceRowInner({
   const trailing = useSidebarWorkspaceTrailing();
   const isEditingTitle = titleEditor !== null;
   const disableDrag = isEditingTitle || isSelectionMode;
+  // Draggable lists reserve the press-and-hold gesture for reordering.
+  const longPressMenu = isIOS && !draggable;
 
   const { didDragRef, onPressIn: clearDidDrag } = useSidebarDragPressGuard(isDragging);
 
@@ -425,6 +428,7 @@ function SidebarWorkspaceRowInner({
         const rowNode = (
           <View style={styles.workspaceRowContainer} {...hoverHandlers}>
             <SidebarWorkspaceContextMenu
+              longPressMenu={longPressMenu}
               contextMenuOpen={contextMenuOpen}
               onContextMenuOpenChange={onContextMenuOpenChange}
               workspace={workspace}
@@ -478,7 +482,7 @@ function SidebarWorkspaceRowInner({
                 reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
                 titleEditor={titleEditor}
               >
-                {renderSlot ? (
+                {renderSlot && !(longPressMenu && showKebabInSlot) ? (
                   <SidebarWorkspaceActionSlot
                     workspace={workspace}
                     backdrop={backdrop}
@@ -623,7 +627,12 @@ function getSidebarWorkspaceRowStyle({
   isDragging: boolean;
   fillStyle: ViewStyle | undefined;
 }) {
-  return [styles.workspaceRow, fillStyle, isDragging && styles.workspaceRowDragging];
+  return [
+    styles.workspaceRow,
+    isIOS && styles.spaciousRow,
+    fillStyle,
+    isDragging && styles.workspaceRowDragging,
+  ];
 }
 
 const styles = StyleSheet.create((theme) => {
@@ -644,6 +653,13 @@ const styles = StyleSheet.create((theme) => {
       justifyContent: "center",
       gap: theme.spacing[1],
       userSelect: "none",
+    },
+    spaciousRow: {
+      minHeight: metrics.titleLine + theme.spacing[8],
+      paddingVertical: metrics.rowPadding + theme.spacing[1],
+      paddingLeft: theme.spacing[3],
+      borderRadius: theme.borderRadius["2xl"],
+      borderCurve: "continuous",
     },
     workspaceRowDragging: {
       borderWidth: 1,

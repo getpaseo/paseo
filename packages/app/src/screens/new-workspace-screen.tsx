@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
@@ -1857,7 +1858,7 @@ function NewWorkspaceLayout({
 }) {
   // In the header on compact layouts, under the composer otherwise.
   const importSessionButton = <ImportSessionButton compact={isCompact} onPress={onImportSession} />;
-  // Compact has no title: the fields name themselves. Keeping one ScrollView here
+  // Compact keeps the fields together under the navigation bar. Keeping one ScrollView here
   // preserves formStack identity across compact/wide flips and lets overflowing setup
   // fields scroll without expanding over the empty background above them.
   const setupFields = (
@@ -1876,6 +1877,7 @@ function NewWorkspaceLayout({
         <MenuHeader
           borderless
           testID="new-workspace-header"
+          title={isIOS && isCompact ? title : undefined}
           rightContent={isCompact ? importSessionButton : undefined}
         />
       )}
@@ -1909,13 +1911,13 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
   },
   composerTitleContainer: {
-    marginBottom: theme.spacing[8],
-    paddingLeft: theme.spacing[6],
+    marginBottom: isIOS ? theme.spacing[4] : theme.spacing[8],
+    paddingLeft: isIOS ? theme.spacing[5] : theme.spacing[6],
     paddingRight: theme.spacing[4],
   },
   composerTitle: {
-    fontSize: theme.fontSize["2xl"],
-    fontWeight: theme.fontWeight.normal,
+    fontSize: isIOS ? theme.fontSize["4xl"] : theme.fontSize["2xl"],
+    fontWeight: isIOS ? theme.fontWeight.semibold : theme.fontWeight.normal,
     color: theme.colors.foreground,
   },
 }));

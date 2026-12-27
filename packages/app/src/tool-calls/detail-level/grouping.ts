@@ -105,7 +105,7 @@ function createHost(run: ToolCallRun): GroupableItem {
   return { ...host, ...position };
 }
 
-function isRunning(call: GroupableItem): boolean {
+export function isRunning(call: GroupableItem): boolean {
   if (call.kind === "thought") return call.status !== "ready";
   const status = describeToolCall(call).status;
   return status === "running" || status === "executing";

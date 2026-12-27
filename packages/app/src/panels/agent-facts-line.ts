@@ -2,6 +2,7 @@ import type { AgentMode, AgentModelDefinition } from "@getpaseo/protocol/agent-t
 import { useShallow } from "zustand/shallow";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
+import { isIOS } from "@/constants/platform";
 import { resolveAgentModelSelection } from "@/composer/agent-controls/utils";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
@@ -94,6 +95,8 @@ function formatContextUsage(
   ) {
     return null;
   }
+  const counts = `${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} tokens`;
+  if (isIOS) return counts;
   const percentage = Math.round(Math.min(100, (usedTokens / maxTokens) * 100));
-  return `${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} tokens (${percentage}%)`;
+  return `${counts} (${percentage}%)`;
 }

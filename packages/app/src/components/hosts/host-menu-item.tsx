@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { MenuItem } from "@/components/ui/menu";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
+import { isIOS } from "@/constants/platform";
 
 interface HostMenuItemProps {
   serverId: string;
@@ -28,7 +29,8 @@ export function HostMenuItem({
     () => (
       <HostStatusIcon
         serverId={serverId}
-        size="sm"
+        size={isIOS ? "md" : "sm"}
+        density={isIOS}
         backdrop="surface1"
         statusTestID={statusTestID}
       />

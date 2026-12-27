@@ -55,12 +55,15 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSubagentStatusBucket(
-      status,
-      row.kind === "paseo"
-        ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
-        : undefined,
-    ),
+    statusBucket:
+      row.kind === "paseo" && row.needsPermission
+        ? "needs_input"
+        : deriveSubagentStatusBucket(
+            status,
+            row.kind === "paseo"
+              ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
+              : undefined,
+          ),
   };
 }
 

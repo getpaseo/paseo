@@ -1,6 +1,7 @@
 import { memo, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
+import { isIOS } from "@/constants/platform";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useHostRefusalHeaderAction } from "@/hosts/host-refusal-sheet";
 import type {
@@ -49,6 +50,7 @@ export interface WorkspaceCompactHeaderProps {
 
 interface CompactHeaderMobileMenuProps {
   workspace: WorkspaceRef;
+  activeAgentId?: string;
   model: WorkspaceScreenModel;
   pane?: WorkspaceCompactHeaderActions["pane"];
   currentBranchName: string | null;
@@ -59,6 +61,7 @@ interface CompactHeaderMobileMenuProps {
 
 function CompactHeaderMobileMenuContent({
   workspace,
+  activeAgentId,
   model,
   pane,
   currentBranchName,
@@ -82,6 +85,7 @@ function CompactHeaderMobileMenuContent({
   return (
     <WorkspaceHeaderMenuMobileContent
       {...menuActions}
+      activeAgentId={activeAgentId}
       pane={pane}
       onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
       workspace={workspace}
@@ -120,12 +124,14 @@ const CompactHeaderMobileMenu = memo(function CompactHeaderMobileMenu(
 
 const CompactHeaderDesktopMenu = memo(function CompactHeaderDesktopMenu({
   workspace,
+  activeAgentId,
   model,
   currentBranchName,
   showWorkspaceSetup,
   onOpenSetupTab,
 }: {
   workspace: WorkspaceRef;
+  activeAgentId?: string;
   model: WorkspaceScreenModel;
   currentBranchName: string | null;
   showWorkspaceSetup: boolean;
@@ -138,7 +144,13 @@ const CompactHeaderDesktopMenu = memo(function CompactHeaderDesktopMenu({
     showWorkspaceSetup,
     onOpenSetupTab,
   });
-  return <WorkspaceHeaderMenuDesktop workspace={workspace} {...menuActions} />;
+  return (
+    <WorkspaceHeaderMenuDesktop
+      activeAgentId={activeAgentId}
+      workspace={workspace}
+      {...menuActions}
+    />
+  );
 });
 
 /**
@@ -178,6 +190,10 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   const subtitle = useHeaderProjectRow(fields);
   const pane = paneTabs?.actions.pane;
   const tabCount = paneTabs?.tabs.length ?? 0;
+  const activeTarget = isIOS
+    ? paneTabs?.tabs.find((tab) => tab.key === paneTabs.activeTabKey)?.target
+    : undefined;
+  const activeAgentId = activeTarget?.kind === "agent" ? activeTarget.agentId : undefined;
   const hasPaneTabs = paneTabs !== null;
 
   const tabSwitcher = useMemo<OverflowableHeaderAction | null>(
@@ -206,6 +222,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
       isCompactHeader ? (
         <CompactHeaderMobileMenu
           workspace={workspace}
+          activeAgentId={activeAgentId}
           model={model}
           pane={pane}
           currentBranchName={fields.currentBranchName}
@@ -215,6 +232,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
         />
       ) : null,
     [
+      activeAgentId,
       fields.currentBranchName,
       isCompactHeader,
       liveTerminalIds,
@@ -230,6 +248,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
       isCompactHeader ? null : (
         <CompactHeaderDesktopMenu
           workspace={workspace}
+          activeAgentId={activeAgentId}
           model={model}
           currentBranchName={fields.currentBranchName}
           showWorkspaceSetup={showWorkspaceSetup}
@@ -237,6 +256,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
         />
       ),
     [
+      activeAgentId,
       fields.currentBranchName,
       isCompactHeader,
       model,

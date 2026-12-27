@@ -4,6 +4,7 @@ import Maximize2 from "lucide-react-native/icons/maximize-2";
 import Minimize2 from "lucide-react-native/icons/minimize-2";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { PillSurface } from "@/components/ui/pill-surface";
 import { ComposerFullscreenBody, ComposerFullscreenFooter } from "@/composer/dock";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { isWeb } from "@/constants/platform";
@@ -16,6 +17,7 @@ import {
 import { StyleSheet } from "react-native-unistyles";
 import { useComposerFullscreenExit } from "./fullscreen-exit";
 import { resolveGlyphRailOffset } from "./state";
+import { COMPOSER_BORDER_WIDTH, COMPOSER_CORNER_RADIUS } from "./toolbar-rails";
 
 function keepEditorFocused(event: import("react-native").PointerEvent) {
   if (isWeb) event.preventDefault();
@@ -30,6 +32,7 @@ function keepEditorFocused(event: import("react-native").PointerEvent) {
  */
 export function ComposerInputPresentation({
   fullscreen,
+  phoneComposer,
   controlSizing,
   surface,
   toolbar,
@@ -45,6 +48,7 @@ export function ComposerInputPresentation({
   overlay,
 }: {
   fullscreen: boolean;
+  phoneComposer: boolean;
   /** The sizing the toolbar's stylesheet resolves to; see `resolveControlSizing`. */
   controlSizing: ControlSizing;
   surface: ReactNode;
@@ -111,6 +115,15 @@ export function ComposerInputPresentation({
           style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
           pointerEvents={inputPointerEvents}
         >
+          {/* A sibling keeps the editor's UIKit parent stable across fullscreen, theme and material changes. */}
+          {phoneComposer && !fullscreen && inputPointerEvents !== "none" ? (
+            <PillSurface
+              interactive={false}
+              pointerEvents="none"
+              style={styles.phoneBackdrop}
+              testID="composer-glass"
+            />
+          ) : null}
           {fullscreen ? null : attachmentSlot}
           <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
             {surface}
@@ -146,6 +159,14 @@ export function ComposerInputPresentation({
 
 const styles = StyleSheet.create((theme) => ({
   inline: { flexShrink: 1, position: "relative" },
+  phoneBackdrop: {
+    position: "absolute",
+    top: -COMPOSER_BORDER_WIDTH,
+    bottom: -COMPOSER_BORDER_WIDTH,
+    left: -COMPOSER_BORDER_WIDTH,
+    right: -COMPOSER_BORDER_WIDTH,
+    borderRadius: COMPOSER_CORNER_RADIUS,
+  },
   inlineTextSurface: { flexShrink: 1, position: "relative" },
   iconButton: {
     width: TOOLBAR_CONTROL_HEIGHT,

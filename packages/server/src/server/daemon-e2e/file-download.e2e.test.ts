@@ -115,6 +115,68 @@ describe("daemon E2E", () => {
     });
   });
 
+  describe("chat video", () => {
+    const header = Buffer.from("000000186674797069736f6d0000020069736f6d6d703432", "hex");
+
+    test("reads absolute video paths outside a workspace through bounded binary frames", async () => {
+      const file = path.join(tmpCwd(), "Preview 01.MP4");
+      const bytes = Buffer.concat([header, Buffer.alloc(2 * 1024 * 1024, 17)]);
+      writeFileSync(file, bytes);
+      const root = path.parse(file).root;
+      const first = await ctx.client.readChatVideo(root, file);
+      expect(first.totalSize).toBe(bytes.length);
+      expect(first.mimeType).toBe("video/mp4");
+      expect(first.bytes.byteLength).toBe(2 * 1024 * 1024);
+      const last = await ctx.client.readChatVideo(root, file, {
+        offset: first.bytes.byteLength,
+        revision: first.revision,
+      });
+      expect(last.totalSize).toBe(bytes.length);
+      expect(last.revision).toBe(first.revision);
+      expect(Buffer.concat([first.bytes, last.bytes]).equals(bytes)).toBe(true);
+    });
+
+    test("rejects stale, invalid and out-of-bounds requests without splicing files", async () => {
+      const cwd = tmpCwd();
+      const file = path.join(cwd, "clip.mov");
+      writeFileSync(file, header);
+      const first = await ctx.client.readChatVideo(cwd, "clip.mov", { length: 8 });
+      expect(first.mimeType).toBe("video/quicktime");
+      expect(first.bytes).toHaveLength(8);
+      await expect(ctx.client.readChatVideo(cwd, "clip.mov", { offset: 8 })).rejects.toThrow(
+        /revision/,
+      );
+      await expect(ctx.client.readChatVideo(cwd, "clip.mov", { length: 0 })).rejects.toThrow(
+        /range/,
+      );
+      await expect(
+        ctx.client.readChatVideo(cwd, "clip.mov", {
+          offset: header.length,
+          revision: first.revision,
+        }),
+      ).rejects.toThrow(/past the end/);
+      writeFileSync(file, Buffer.concat([header, Buffer.of(0)]));
+      await expect(
+        ctx.client.readChatVideo(cwd, "clip.mov", {
+          offset: 8,
+          revision: first.revision,
+        }),
+      ).rejects.toThrow(/changed/);
+    });
+
+    test("refuses renamed text, unsupported file types, path escapes and daemon secrets", async () => {
+      const cwd = tmpCwd();
+      writeFileSync(path.join(cwd, "text.mp4"), "This is a text file.");
+      writeFileSync(path.join(cwd, "tool.exe"), header);
+      await expect(ctx.client.readChatVideo(cwd, "text.mp4")).rejects.toThrow(/video content/);
+      await expect(ctx.client.readChatVideo(cwd, "tool.exe")).rejects.toThrow(/video format/);
+      await expect(ctx.client.readChatVideo(cwd, "../other.mp4")).rejects.toThrow(/outside/);
+      await expect(
+        ctx.client.readChatVideo(ctx.daemon.paseoHome, "hosts.json.mp4"),
+      ).rejects.toThrow(/daemon state/);
+    });
+  });
+
   describe("file download tokens", () => {
     test("lets a page on a loopback alias of the request's host and port fetch a download", async () => {
       const cwd = tmpCwd();

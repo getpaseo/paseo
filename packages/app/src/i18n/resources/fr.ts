@@ -473,6 +473,11 @@ export const fr: TranslationResources = {
     attachments: {
       dismissImage: "Ignorer l’image",
       closeImage: "Fermer l’image",
+      sharePhoto: "Enregistrer ou partager l’image",
+      sharePhotoFailed: "Impossible d’enregistrer ou de partager l’image",
+      loadVideo: "Charger la vidéo · {{size}} Mo",
+      videoUpdate: "Mettez à jour l’hôte pour lire la vidéo",
+      videoRetry: "Vidéo indisponible · Réessayer",
       imageLoadFailed: "Impossible de charger l’image",
       imageUnavailable: "Image indisponible",
       imagePreviewUnavailable: "Aperçu de l’image indisponible.",
@@ -1428,6 +1433,14 @@ export const fr: TranslationResources = {
     },
   },
   sidebar: {
+    switchAccount: "Changer de compte",
+    hostResources: {
+      cpu: "CPU",
+      memory: "RAM",
+      storage: "Stockage",
+      accessibility:
+        "{{host}}, utilisation du processeur {{cpu}}, utilisation de la mémoire {{memory}}",
+    },
     view: {
       failed: "Impossible de charger la vue de la barre latérale.",
       useDefault: "Utiliser la vue par défaut",
@@ -2963,6 +2976,7 @@ export const fr: TranslationResources = {
     showLess: "Afficher moins",
   },
   toolCallGroup: {
+    steps: { one: "{{count}} étape", other: "{{count}} étapes" },
     thought: "Réfléchi",
     editedFiles: {
       one: "{{count}} fichier modifié",
@@ -3668,6 +3682,15 @@ export const fr: TranslationResources = {
         more: {
           title: "Menu Plus",
         },
+        mainTitle: "Barre latérale principale",
+        mainHint:
+          "Touchez + pour ajouter un raccourci ici. Touchez − pour le remettre dans « Plus ».",
+        hiddenTitle: "Masqués",
+        moveToMain: "Déplacer vers la barre latérale",
+        moveToMore: "Déplacer vers « Plus »",
+        hideShortcut: "Masquer le raccourci",
+        shortcutActions: "Actions pour {{label}}",
+        hostStatus: "État de l’hôte",
         moveUp: "Monter",
         moveDown: "Descendre",
       },

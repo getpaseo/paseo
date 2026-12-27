@@ -28,6 +28,7 @@ import {
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isIOS } from "@/constants/platform";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { defaultHostAppearance, resolveHostIcon, type HostAppearance } from "@/hosts/appearance";
 import { HostConnectionLine, HostIconGlyph, HostLatencyLabel } from "@/hosts/host-icon";
@@ -55,8 +56,8 @@ export {
 
 const SEARCHABLE_THRESHOLD = 10;
 const DEFAULT_DESKTOP_MIN_WIDTH = 328;
-const LEADING_RAIL_SIZE = 16;
-const HOST_ROW_ICON_SIZE = 14;
+const LEADING_RAIL_SIZE = isIOS ? ICON_SIZE.lg : 16;
+const HOST_ROW_ICON_SIZE = isIOS ? ICON_SIZE.md : 14;
 type RenderHostOption = NonNullable<ComboboxProps["renderOption"]>;
 
 const ThemedCheck = withUnistyles(Check);
@@ -484,7 +485,7 @@ const styles = StyleSheet.create((theme) => ({
   // centered 16px column aligned to the first line's 18px line-height.
   leadingRailSlot: {
     width: LEADING_RAIL_SIZE,
-    height: 18,
+    height: isIOS ? 22 : 18,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
@@ -495,8 +496,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
+    paddingVertical: isIOS ? theme.spacing[3] : theme.spacing[2],
+    borderRadius: isIOS ? theme.borderRadius["2xl"] : theme.borderRadius.md,
+    ...(isIOS ? { minHeight: 50, borderCurve: "continuous" as const } : {}),
   },
   rowHighlighted: {
     backgroundColor: theme.colors.surfaceSelected,
@@ -504,7 +506,7 @@ const styles = StyleSheet.create((theme) => ({
   hostBody: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: isIOS ? theme.spacing[1] : 2,
   },
   hostHeaderRow: {
     flexDirection: "row",
@@ -518,8 +520,8 @@ const styles = StyleSheet.create((theme) => ({
   hostName: {
     flex: 1,
     minWidth: 0,
-    fontSize: theme.fontSize.base,
-    lineHeight: 18,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
+    lineHeight: isIOS ? theme.fontSize.lg + 5 : 18,
     color: theme.colors.foreground,
   },
   hostNameMuted: {
@@ -528,12 +530,13 @@ const styles = StyleSheet.create((theme) => ({
   hostTrailing: {
     flexDirection: "row",
     alignItems: "center",
-    height: 18,
+    height: isIOS ? 22 : 18,
     gap: theme.spacing[2],
     flexShrink: 0,
   },
   actionSectionDivider: {
-    height: theme.borderWidth[1],
+    height: isIOS ? StyleSheet.hairlineWidth : theme.borderWidth[1],
+    ...(isIOS ? { marginHorizontal: theme.spacing[3] } : {}),
     backgroundColor: theme.colors.border,
     marginVertical: theme.spacing[1],
   },
@@ -560,13 +563,14 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
+    borderRadius: isIOS ? theme.borderRadius["2xl"] : theme.borderRadius.md,
+    ...(isIOS ? { minHeight: 50, borderCurve: "continuous" as const } : {}),
   },
   actionLabel: {
     flex: 1,
     minWidth: 0,
-    fontSize: theme.fontSize.base,
-    lineHeight: 18,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
+    lineHeight: isIOS ? theme.fontSize.lg + 5 : 18,
     color: theme.colors.foreground,
   },
 }));

@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import type { PluginButton } from "@getpaseo/plugin/client";
 import type { InstalledPlugin } from "../types";
-import { PluginButtonStore, buttonMatches } from "./model";
+import { PluginButtonStore, buttonMatches, isAccountSwitcher } from "./model";
 import { buttonPageId } from "./validation";
 import { emptyPluginContributions } from "../empty-contributions";
 
@@ -503,4 +503,52 @@ it("opens only the control that was pressed when one button renders in two place
 
   buttons.setOpen(key, "visible-pill", false);
   expect(buttons.getSnapshot()[0].openIn).toBeNull();
+});
+
+it("keeps the chat account switcher scoped to its agent, workspace and server", async () => {
+  const buttons = store();
+  const pick = vi.fn();
+  const plugin = { ...installation(), id: "zerosub" };
+  const input = {
+    id: "account",
+    workspaceId: "workspace",
+    agentId: "agent",
+    button: {
+      ...button(),
+      label: "Personal",
+      behavior: {
+        kind: "menu" as const,
+        items: [
+          {
+            kind: "item" as const,
+            id: "personal",
+            title: "Personal",
+            disabled: true,
+            behavior: { kind: "action" as const, onPress: pick },
+          },
+          {
+            kind: "item" as const,
+            id: "work",
+            title: "Work",
+            behavior: { kind: "action" as const, onPress: pick },
+          },
+        ],
+      },
+    },
+  };
+  const handle = buttons.addComposerPill(plugin, input);
+  buttons.addComposerPill(installation(), input);
+  const [entry, unrelated] = buttons.getSnapshot();
+  expect(isAccountSwitcher(entry!)).toBe(true);
+  expect(isAccountSwitcher(unrelated!)).toBe(false);
+  expect(buttonMatches(entry!, "host-a", "workspace", "agent")).toBe(true);
+  expect(buttonMatches(entry!, "host-a", "workspace", "other")).toBe(false);
+  expect(buttonMatches(entry!, "host-b", "workspace", "agent")).toBe(false);
+  expect(buttonMatches(entry!, "host-a", "other", "agent")).toBe(false);
+  await buttons.run(entry!.key, ["personal"]);
+  expect(pick).not.toHaveBeenCalled();
+  await buttons.run(entry!.key, ["work"]);
+  expect(pick).toHaveBeenCalledOnce();
+  handle.remove();
+  expect(buttons.getSnapshot().some(isAccountSwitcher)).toBe(false);
 });

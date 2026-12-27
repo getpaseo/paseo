@@ -1,3 +1,26 @@
+import Network from "lucide-react-native/icons/network";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import ChartColumn from "lucide-react-native/icons/chart-column";
+import AudioLines from "lucide-react-native/icons/audio-lines";
+import Layers from "lucide-react-native/icons/layers";
+import Folder from "lucide-react-native/icons/folder";
+import Wrench from "lucide-react-native/icons/wrench";
+import UserCircle from "lucide-react-native/icons/circle-user-round";
+import Package from "lucide-react-native/icons/package";
+import Info from "lucide-react-native/icons/info";
+import Bell from "lucide-react-native/icons/bell";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import MessagesSquare from "lucide-react-native/icons/messages-square";
+import Contrast from "lucide-react-native/icons/contrast";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
+import Copy from "lucide-react-native/icons/copy";
+import Terminal from "lucide-react-native/icons/terminal";
+import Import from "lucide-react-native/icons/import";
+import Globe from "lucide-react-native/icons/globe";
+import CircleMinus from "lucide-react-native/icons/circle-minus";
+import CirclePlus from "lucide-react-native/icons/circle-plus";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Monitor from "lucide-react-native/icons/monitor";
 import type { LucideIcon } from "lucide-react-native";
 import Archive from "lucide-react-native/icons/archive";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
@@ -52,6 +75,29 @@ export const ICONS = {
   help: { lucide: CircleHelp, sfSymbol: "questionmark.circle" },
   usage: { lucide: CircleGauge, sfSymbol: "gauge.with.needle", minIosVersion: 17 },
   "chevron-up": { lucide: ChevronUp, sfSymbol: "chevron.up" },
+  desktopcomputer: { lucide: Monitor, sfSymbol: "desktopcomputer" },
+  "chevron-right": { lucide: ChevronRight, sfSymbol: "chevron.right" },
+  "add-shortcut": { lucide: CirclePlus, sfSymbol: "plus.circle" },
+  "remove-shortcut": { lucide: CircleMinus, sfSymbol: "minus.circle" },
+  browser: { lucide: Globe, sfSymbol: "safari" },
+  import: { lucide: Import, sfSymbol: "square.and.arrow.down" },
+  terminal: { lucide: Terminal, sfSymbol: "terminal" },
+  copy: { lucide: Copy, sfSymbol: "doc.on.doc" },
+  reopen: { lucide: RotateCcw, sfSymbol: "arrow.uturn.backward" },
+  appearance: { lucide: Contrast, sfSymbol: "circle.lefthalf.filled" },
+  chat: { lucide: MessagesSquare, sfSymbol: "bubble.left.and.bubble.right" },
+  keyboard: { lucide: Keyboard, sfSymbol: "keyboard" },
+  notifications: { lucide: Bell, sfSymbol: "bell" },
+  about: { lucide: Info, sfSymbol: "info.circle" },
+  providers: { lucide: Package, sfSymbol: "shippingbox" },
+  profiles: { lucide: UserCircle, sfSymbol: "person.crop.circle" },
+  tools: { lucide: Wrench, sfSymbol: "wrench.and.screwdriver" },
+  projects: { lucide: Folder, sfSymbol: "folder" },
+  workspaces: { lucide: Layers, sfSymbol: "rectangle.stack" },
+  voice: { lucide: AudioLines, sfSymbol: "waveform" },
+  "usage-chart": { lucide: ChartColumn, sfSymbol: "chart.bar" },
+  devices: { lucide: Smartphone, sfSymbol: "iphone" },
+  network: { lucide: Network, sfSymbol: "network" },
   tabs: { lucide: RoundedTabFrameIcon, sfSymbol: "square" },
 } as const satisfies Record<string, IconSpec>;
 

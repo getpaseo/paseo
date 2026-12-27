@@ -26,6 +26,13 @@ export function displayPercent(window: UsageWindow, displayAs: UsageDisplayAs): 
   return used == null ? null : 100 - used;
 }
 
+/** A provider may expose only spend. It cannot tell us what is left without a quota. */
+export function remainingBalance({ remaining, used, limit }: UsageBalance): number | null {
+  if (remaining != null) return remaining;
+  if (used == null || limit == null || limit <= 0) return null;
+  return Math.max(0, limit - used);
+}
+
 /**
  * A pinnable row's accessible label: what pinning it pins, then what the row shows. The row is a
  * checkbox, so its checked state says whether it is pinned: "Pin Claude Session, 31% · resets in

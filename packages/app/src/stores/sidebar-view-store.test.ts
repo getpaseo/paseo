@@ -41,6 +41,24 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("switches to recent workspaces in one update without clearing existing filters", () => {
+    useSidebarViewStore.setState({
+      groupMode: "status",
+      workspaceSort: "manual",
+      projectFilters: ["project-a"],
+      hostFilters: ["host-b"],
+      labelFilter: { labels: ["ready"] },
+    });
+    useSidebarViewStore.getState().showRecentWorkspaces();
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      groupMode: "none",
+      workspaceSort: "lastPrompt",
+      projectFilters: ["project-a"],
+      hostFilters: ["host-b"],
+      labelFilter: { labels: ["ready"] },
+    });
+  });
+
   it("toggles multiple hosts into and out of the filter", () => {
     const store = useSidebarViewStore.getState();
     store.toggleHostFilter("host-a");

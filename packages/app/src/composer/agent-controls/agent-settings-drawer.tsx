@@ -21,6 +21,7 @@ import {
 } from "@/components/mobile-model-page";
 import { MOBILE_MODEL_PAGE_KEYBOARD_KEYS } from "@/components/mobile-model-page-view";
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
+import { isIOS } from "@/constants/platform";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { KeyboardInputEvent } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
@@ -406,7 +407,11 @@ function AgentSheetTopCard({
   const summaryLeading = useMemo(
     () =>
       hasProvider ? (
-        <ModelProviderGlyph provider={selectedProvider} serverId={serverId} size={ICON_SIZE.sm} />
+        <ModelProviderGlyph
+          provider={selectedProvider}
+          serverId={serverId}
+          size={isIOS ? ICON_SIZE.md : ICON_SIZE.sm}
+        />
       ) : undefined,
     [hasProvider, selectedProvider, serverId],
   );
@@ -473,7 +478,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: 0,
   },
   topStack: {
-    gap: theme.spacing[3],
+    gap: isIOS ? theme.spacing[4] : theme.spacing[3],
   },
   page: {
     flex: 1,

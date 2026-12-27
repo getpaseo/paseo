@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
@@ -219,7 +220,7 @@ function CompletedTurnFooter({
         completedAt={timing?.completedAt}
         durationMs={timing?.durationMs}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
-        metrics={turnMetrics}
+        metrics={isIOS ? undefined : turnMetrics}
       />
     </View>
   );

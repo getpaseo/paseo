@@ -20,6 +20,7 @@ function summaryItem(
     turnId: "t1",
     timestamp: new Date("2026-01-01T00:00:00.000Z"),
     expanded: false,
+    stepCount: 1,
     tools: {
       editedFileCount: 0,
       commandCount: 0,

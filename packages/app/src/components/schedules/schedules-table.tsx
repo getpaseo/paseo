@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { useCallback, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -160,7 +161,7 @@ function SchedulesTableRow({
 const styles = StyleSheet.create((theme) => ({
   // Full-width list padding matching the History screen.
   listContentCompact: {
-    paddingHorizontal: theme.spacing[3],
+    paddingHorizontal: isIOS ? theme.spacing[5] : theme.spacing[3],
   },
   listContentWide: {
     paddingHorizontal: theme.spacing[6],

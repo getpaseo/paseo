@@ -3,7 +3,13 @@ import { View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BottomSheetScrollView } from "@gorhom/bottom-sheet";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { SheetHeaderView, SHEET_HORIZONTAL_PADDING_SCALE } from "@/components/adaptive-modal-sheet";
+import {
+  AdaptiveModalSheet,
+  SheetHeaderView,
+  SHEET_HORIZONTAL_PADDING_SCALE,
+} from "@/components/adaptive-modal-sheet";
+import { isIOS } from "@/constants/platform";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   IsolatedBottomSheetModal,
   useIsolatedBottomSheetVisibility,
@@ -14,9 +20,9 @@ import {
 // See docs/unistyles.md.
 const ThemedBottomSheetModal = withUnistyles(IsolatedBottomSheetModal, (theme) => ({
   backgroundStyle: {
-    backgroundColor: theme.colors.surface0,
-    borderTopLeftRadius: theme.borderRadius["2xl"],
-    borderTopRightRadius: theme.borderRadius["2xl"],
+    backgroundColor: isIOS ? theme.colors.surface1 : theme.colors.surface0,
+    borderTopLeftRadius: isIOS ? 32 : theme.borderRadius["2xl"],
+    borderTopRightRadius: isIOS ? 32 : theme.borderRadius["2xl"],
   },
   handleIndicatorStyle: { backgroundColor: theme.colors.palette.zinc[600] },
 }));
@@ -39,13 +45,29 @@ export function DetailsSheet({
 }) {
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const compact = useIsCompactFormFactor();
+  const dialog = isIOS && !compact;
   const header = useMemo(() => ({ title }), [title]);
   const scrollContentStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible: open,
+    isEnabled: !dialog,
     onClose,
   });
 
+  if (dialog) {
+    return (
+      <AdaptiveModalSheet
+        visible={open}
+        onClose={onClose}
+        header={header}
+        desktopMaxWidth={430}
+        contentStyle={styles.dialog}
+      >
+        {children}
+      </AdaptiveModalSheet>
+    );
+  }
   return (
     <ThemedBottomSheetModal
       ref={sheetRef}
@@ -74,6 +96,7 @@ export function DetailsSheet({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  dialog: { gap: theme.spacing[4] },
   body: {
     padding: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
     gap: theme.spacing[4],

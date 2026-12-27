@@ -4,6 +4,8 @@ import type {
   PluginTimelineTransformResult,
 } from "@getpaseo/plugin";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+import { isIOS } from "@/constants/platform";
+import { replyMedia } from "@/components/markdown/reply-media";
 import type { InstalledPlugin } from "../types";
 
 export interface InstalledPluginTimelineItem extends PluginTimelineItem {
@@ -75,6 +77,15 @@ export function transformTimelineItem(
   input: TimelineItemTransformInput & { plugins: readonly InstalledPlugin[] },
 ): InstalledPluginTimelineItem[] | undefined {
   for (const plugin of input.plugins) {
+    // On iOS, only the built-in player can render photos and videos together.
+    // Keep the extension's other contributions (uploads and tool results).
+    if (
+      isIOS &&
+      plugin.id === "better-images" &&
+      input.item.type === "assistant_message" &&
+      replyMedia(input.item.text).length > 0
+    )
+      continue;
     for (const transformer of plugin.timelineTransformers) {
       if (transformer.query.itemType !== input.item.type) continue;
       try {

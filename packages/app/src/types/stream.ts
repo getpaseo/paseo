@@ -1272,6 +1272,7 @@ export interface TurnSummaryItem {
   expanded: boolean;
   /** True when this turn sits at the start of loaded history and older rows exist above it. */
   isPartial?: boolean;
+  stepCount: number;
   tools: OverviewSummary;
 }
 

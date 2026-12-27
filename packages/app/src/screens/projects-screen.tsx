@@ -1,3 +1,5 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
+import { isIOS } from "@/constants/platform";
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -65,6 +67,7 @@ export default function ProjectsScreen({
   if (hostProjects.length === 0) {
     return (
       <View style={styles.centered} testID="projects-list">
+        {isIOS && scopedErrors.length > 0 ? <HostErrorsBanner errors={scopedErrors} /> : null}
         <Text style={styles.emptyText}>{t("sidebar.project.empty.title")}</Text>
       </View>
     );
@@ -73,7 +76,7 @@ export default function ProjectsScreen({
   return (
     <View testID="projects-list">
       {scopedErrors.length > 0 ? <HostErrorsBanner errors={scopedErrors} /> : null}
-      <SettingsCard>
+      <SettingsCard leadingIcons={isIOS}>
         {hostProjects.map(({ project, host }) => (
           <ProjectRow
             key={host.projectId}
@@ -92,7 +95,7 @@ export default function ProjectsScreen({
 function HostErrorsBanner({ errors }: { errors: ProjectHostError[] }) {
   const { t } = useTranslation();
   return (
-    <View style={styles.errorsBanner} testID="projects-host-errors">
+    <View accessibilityRole="alert" style={styles.errorsBanner} testID="projects-host-errors">
       {errors.map((error) => (
         <Text key={error.serverId} style={styles.errorsBannerText}>
           {t("settings.projectList.hostLoadFailed", {
@@ -161,7 +164,7 @@ function ProjectRowIcon({
       iconDataUri={iconDataUri}
       initial={initial}
       projectViewKey={projectViewKey}
-      size={16}
+      size={isIOS ? 28 : 16}
       textStyle={styles.iconFallbackText}
     />
   );
@@ -176,23 +179,25 @@ const styles = StyleSheet.create((theme) => ({
   },
   emptyText: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(17, theme.fontSize.base) : theme.fontSize.base,
+    textAlign: "center",
   },
   errorsBanner: {
-    borderWidth: 1,
+    borderWidth: isIOS ? 0 : 1,
+    ...(isIOS ? { borderCurve: "continuous" as const, backgroundColor: iosGroupColor(theme) } : {}),
     borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.lg,
+    borderRadius: isIOS ? 18 : theme.borderRadius.lg,
     padding: theme.spacing[3],
     marginBottom: theme.spacing[3],
     gap: theme.spacing[1],
   },
   errorsBannerText: {
-    color: theme.colors.palette.red[300],
+    color: isIOS ? theme.colors.statusDanger : theme.colors.palette.red[300],
     fontSize: theme.fontSize.sm,
   },
   leading: {
-    width: 16,
-    height: 16,
+    width: isIOS ? 28 : 16,
+    height: isIOS ? 28 : 16,
     alignItems: "center",
     justifyContent: "center",
   },

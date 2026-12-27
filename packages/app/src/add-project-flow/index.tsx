@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -113,9 +114,10 @@ interface AddProjectFlowProps {
  * component wires it to the host, the searches, and the keys.
  */
 export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
-  const isCompact = useIsCompactFormFactor();
+  const compactLayout = useIsCompactFormFactor();
   const isMac = getShortcutOs() === "mac";
   const keyboardPresent = useHardwareKeyboardPresent();
+  const isCompact = compactLayout || isIOS;
   const availableHosts = useAddProjectHosts();
   const [state, setState] = useState(() =>
     openAddProjectFlow({
@@ -245,7 +247,12 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   // full-width button.
   const problem = failure ?? (offline && host ? `${host.label} is offline` : null);
   const failureLine = problem ? (
-    <Text style={styles.failure} numberOfLines={2} testID="add-project-flow-error">
+    <Text
+      accessibilityRole="alert"
+      style={styles.failure}
+      numberOfLines={2}
+      testID="add-project-flow-error"
+    >
       {problem}
     </Text>
   ) : null;
@@ -497,6 +504,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   noHostsText: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
+    ...(isIOS ? { textAlign: "center" as const } : {}),
   },
 }));

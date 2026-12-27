@@ -1,4 +1,5 @@
 import type { IconName } from "@/components/ui/icon";
+import { isIOS } from "@/constants/platform";
 import type { PluginFooterSidebarGroup, PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import type { PluginSidebarSection } from "@/plugins/types";
 
@@ -87,8 +88,9 @@ export function builtinSidebarNavShortcutAction(id: BuiltinSidebarItemId): strin
   return BUILTIN_SHORTCUT_ACTIONS[id];
 }
 
-function builtinVisibleByDefault(_id: BuiltinSidebarItemId): boolean {
-  return true;
+function builtinVisibleByDefault(id: BuiltinSidebarItemId): boolean {
+  // A saved choice still takes precedence. Unpinned Usage is always reachable in More.
+  return !(id === "usage" && isIOS);
 }
 
 export function pluginSidebarNavKey(

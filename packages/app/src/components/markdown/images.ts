@@ -99,6 +99,7 @@ export interface ResolvedMarkdownSource {
   isBuiltInLink: PreparedMarkdownSource["isBuiltInLink"];
   builtInLinkPattern: PreparedMarkdownSource["builtInLinkPattern"];
   imageSources: Record<string, string>;
+  firstImage: { status: ReturnType<typeof getMarkdownImageStatus>; uri: string | undefined } | null;
 }
 
 export function usePreparedMarkdownSource(
@@ -144,6 +145,7 @@ export function finalizeImageFreeMarkdownSource(
     isBuiltInLink: prepared.isBuiltInLink,
     builtInLinkPattern: prepared.builtInLinkPattern,
     imageSources: EMPTY_IMAGE_SOURCES,
+    firstImage: null,
   };
 }
 
@@ -313,6 +315,7 @@ export function useResolvedMarkdownImages(
   const pendingImages = new Set(sources.filter((_source, index) => statuses[index] === "pending"));
   return {
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
+    firstImage: statuses[0] ? { status: statuses[0], uri: displayUrls[0] } : null,
     linkRecognition: prepared.linkRecognition,
     linkSource: prepared.linkSource,
     isBuiltInLink: prepared.isBuiltInLink,

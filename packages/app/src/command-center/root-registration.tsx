@@ -18,7 +18,7 @@ import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
 import { lucideIcon } from "@/components/ui/icon";
 import { useThemeOptions } from "@/appearance/theme-options";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useToast } from "@/contexts/toast-context";
 import { getDesktopHost } from "@/desktop/host";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
@@ -138,11 +138,11 @@ export function CommandCenterRootActions() {
   // each time host filters are reconciled.
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
-  const isCompact = useIsCompactFormFactor();
+  const { toggleAsOverlay } = useLeadingRegionLayout();
   const getRouteLocation = useGetCurrentRouteLocation();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
-  const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
+  const toggleAgentList = toggleAsOverlay ? toggleMobileAgentList : toggleDesktopAgentList;
   const themeOptions = useThemeOptions();
   const actions = useMemo<CommandCenterContribution[]>(() => {
     const platform = getDisplayPlatform();

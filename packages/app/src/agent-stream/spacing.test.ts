@@ -29,6 +29,7 @@ const summary: StreamItem = {
   hostId: "p",
   expanded: false,
   timestamp: new Date(0),
+  stepCount: 0,
   tools: summarizeToolCalls([]),
 };
 describe("whole-message spacing", () => {

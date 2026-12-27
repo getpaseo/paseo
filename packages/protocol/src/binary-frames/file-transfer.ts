@@ -17,4 +17,10 @@ export const FileBeginMetadataSchema = z.object({
   modifiedAt: z.string(),
   revision: z.string().optional(),
   fileName: z.string().optional(),
+  videoRange: z
+    .object({
+      offset: z.number().int().nonnegative(),
+      totalSize: z.number().int().positive(),
+    })
+    .optional(),
 });

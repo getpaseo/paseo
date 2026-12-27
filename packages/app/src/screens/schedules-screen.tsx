@@ -1,3 +1,5 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
+import { isIOS } from "@/constants/platform";
 import { useTranslation } from "react-i18next";
 import {
   useCallback,
@@ -243,7 +245,9 @@ function SchedulesScreenBody({
   if (bodyState.kind === "load-error") {
     return (
       <View style={styles.centered}>
-        <Text style={styles.message}>{t("schedules.loadFailed")}</Text>
+        <Text accessibilityRole="alert" style={styles.message}>
+          {t("schedules.loadFailed")}
+        </Text>
         <Button variant="ghost" onPress={onRetry} testID="schedules-retry">
           {t("schedules.retry")}
         </Button>
@@ -302,7 +306,12 @@ function SchedulesScreenBody({
             testID="schedules-status-filter"
           />
         </View>
-        <Button variant="outline" leftIcon={Plus} onPress={onCreate} testID="schedules-new">
+        <Button
+          variant={isIOS ? "default" : "outline"}
+          leftIcon={Plus}
+          onPress={onCreate}
+          testID="schedules-new"
+        >
           {t("schedules.new")}
         </Button>
       </View>
@@ -332,11 +341,18 @@ function SchedulesEmptyState({
     <View style={styles.emptyState} testID={testID}>
       <CalendarClock size={styles.emptyIcon.width} color={styles.emptyIcon.color} />
       <View style={styles.emptyTextStack}>
-        <Text style={styles.emptyTitle}>{t("schedules.empty")}</Text>
+        <Text accessibilityRole="header" style={styles.emptyTitle}>
+          {t("schedules.empty")}
+        </Text>
         <Text style={styles.emptyDescription}>{t("schedules.emptyHint")}</Text>
         <ExternalLink href="https://paseo.sh/docs/schedules" label={t("schedules.docs")} />
       </View>
-      <Button variant="outline" leftIcon={Plus} onPress={onCreate} testID="schedules-empty-new">
+      <Button
+        variant={isIOS ? "default" : "outline"}
+        leftIcon={Plus}
+        onPress={onCreate}
+        testID="schedules-empty-new"
+      >
         {t("schedules.new")}
       </Button>
     </View>
@@ -355,7 +371,9 @@ function SchedulesEndedEmptyState(): ReactElement {
     >
       <View style={styles.endedEmptyState}>
         <CalendarClock size={styles.emptyIcon.width} color={styles.emptyIcon.color} />
-        <Text style={styles.emptyTitle}>{t("schedules.noEnded")}</Text>
+        <Text accessibilityRole="header" style={styles.emptyTitle}>
+          {t("schedules.noEnded")}
+        </Text>
       </View>
     </View>
   );
@@ -387,6 +405,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   body: {
+    ...(isIOS ? { width: "100%" as const, maxWidth: 820, alignSelf: "center" as const } : {}),
     flex: 1,
     minHeight: 0,
   },
@@ -398,7 +417,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[6],
   },
   horizontalGutterCompact: {
-    paddingHorizontal: theme.spacing[3],
+    paddingHorizontal: isIOS ? theme.spacing[5] : theme.spacing[3],
   },
   horizontalGutterWide: {
     paddingHorizontal: theme.spacing[6],
@@ -429,14 +448,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[6],
   },
   errorsBanner: {
-    borderWidth: 1,
+    borderWidth: isIOS ? 0 : 1,
     borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.lg,
+    borderRadius: isIOS ? 18 : theme.borderRadius.lg,
+    ...(isIOS ? { backgroundColor: iosGroupColor(theme), borderCurve: "continuous" as const } : {}),
     padding: theme.spacing[3],
     gap: theme.spacing[1],
   },
   errorsBannerText: {
-    color: theme.colors.palette.red[300],
+    color: isIOS ? theme.colors.statusDanger : theme.colors.palette.red[300],
     fontSize: theme.fontSize.sm,
   },
   filterEmpty: {
@@ -461,18 +481,18 @@ const styles = StyleSheet.create((theme) => ({
   },
   emptyTitle: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
+    fontSize: isIOS ? theme.fontSize["2xl"] : theme.fontSize.base,
+    fontWeight: isIOS ? theme.fontWeight.semibold : theme.fontWeight.normal,
     textAlign: "center",
   },
   emptyDescription: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 16) : theme.fontSize.base,
     textAlign: "center",
   },
   message: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 16) : theme.fontSize.base,
     textAlign: "center",
   },
   // Static color holder read by the spinner; keeps the muted token without
@@ -482,6 +502,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   emptyIcon: {
     color: theme.colors.foregroundMuted,
-    width: theme.iconSize.lg,
+    width: isIOS ? 42 : theme.iconSize.lg,
   },
 }));

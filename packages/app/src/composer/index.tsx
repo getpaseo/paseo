@@ -61,6 +61,7 @@ import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   controlSizingForLayout,
   TOOLBAR_CONTROL_GAP,
+  TOUCH_TARGET,
   TOOLBAR_DISC_GLYPH_SIZES,
   TOOLBAR_DISC_SIZE,
   TOOLBAR_RINGS,
@@ -91,6 +92,7 @@ import {
   type DraftAgentControlsProps,
 } from "@/composer/agent-controls";
 import { ContextWindowMeter } from "@/components/context-window-meter";
+import { getContextPercentage } from "@/components/context-window-meter.utils";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
   selectAgentSentMessages,
@@ -106,6 +108,7 @@ import {
   type ComposerKeyPressEvent,
   type MessageInputRef,
 } from "./input/input";
+import { PhoneComposerMenu } from "./input/phone-composer-menu";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandTarget } from "@/agent-commands";
@@ -167,7 +170,7 @@ import type { PaneHost } from "@/panels/panel-manifest";
 import { useAppSettings } from "@/hooks/use-settings";
 import { RenderProfile } from "@/utils/render-profiler";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
-import { isWeb, isNative } from "@/constants/platform";
+import { isWeb, isNative, isIOS } from "@/constants/platform";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import type {
@@ -291,20 +294,30 @@ function resolveCheckoutRemoteUrl(
   return checkoutStatus?.remoteUrl ?? null;
 }
 
-function buildCancelButtonStyle(pressed: boolean, isConnected: boolean): object[] {
+function buildCancelButtonStyle(pressed: boolean, isConnected: boolean, phone: boolean): object[] {
   const pressedStyle = pressed ? styles.discPressed : undefined;
   const disabled = !isConnected ? styles.buttonDisabled : undefined;
-  return [styles.cancelButton, pressedStyle, disabled].filter((value): value is object =>
-    Boolean(value),
-  );
+  return [
+    styles.cancelButton,
+    phone ? styles.phoneTarget : undefined,
+    pressedStyle,
+    disabled,
+  ].filter((value): value is object => Boolean(value));
 }
 
-function buildRealtimeVoiceButtonStyle(pressed: boolean, voiceButtonDisabled: boolean): object[] {
+function buildRealtimeVoiceButtonStyle(
+  pressed: boolean,
+  voiceButtonDisabled: boolean,
+  phone: boolean,
+): object[] {
   const pressedStyle = pressed ? styles.discPressed : undefined;
   const disabledStyle = voiceButtonDisabled ? styles.buttonDisabled : undefined;
-  return [styles.realtimeVoiceButton, pressedStyle, disabledStyle].filter(
-    (value): value is object => Boolean(value),
-  );
+  return [
+    styles.realtimeVoiceButton,
+    phone ? styles.phoneTarget : undefined,
+    pressedStyle,
+    disabledStyle,
+  ].filter((value): value is object => Boolean(value));
 }
 
 const EMPTY_METRICS: AgentMetric[] = [];
@@ -914,6 +927,7 @@ function ComposerCancelButton({
 }
 
 interface ComposerVoiceModeButtonProps {
+  solidDisc: boolean;
   glyph: ToolbarGlyph;
   handleToggleRealtimeVoice: () => void;
   isConnected: boolean;
@@ -936,6 +950,7 @@ function offersVoiceMode(input: {
 }
 
 function ComposerVoiceModeButton({
+  solidDisc,
   glyph,
   handleToggleRealtimeVoice,
   isConnected,
@@ -952,20 +967,23 @@ function ComposerVoiceModeButton({
           ? iconForegroundMapping
           : iconForegroundMutedMapping;
       return (
-        <View style={styles.voiceModeDisc}>
+        <View style={[styles.voiceModeDisc, solidDisc && styles.phoneVoiceDisc]}>
           {isVoiceSwitching ? (
-            <LoadingSpinner size="small" color="white" />
+            <ThemedSpinner
+              size="small"
+              uniProps={solidDisc ? iconInverseMapping : iconWhiteMapping}
+            />
           ) : (
             <ThemedAudioLines
               size={glyph.size}
               strokeWidth={glyph.strokeWidth}
-              uniProps={colorMapping}
+              uniProps={solidDisc ? iconInverseMapping : colorMapping}
             />
           )}
         </View>
       );
     },
-    [glyph, isVoiceSwitching],
+    [glyph, isVoiceSwitching, solidDisc],
   );
   return (
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
@@ -1172,6 +1190,7 @@ function ComposerContentImpl({
   const dismissSendError = useCallback(() => setSendError(null), [setSendError]);
 
   const isCompactFormFactor = useIsCompactFormFactor();
+  const isPhoneComposer = isIOS && inputMode === "chat" && !readOnly;
   const { width: viewportWidth } = useViewportSnapshot();
   const isCompactLayout = resolveCompactLayout({
     override: isCompactLayoutOverride,
@@ -1184,7 +1203,10 @@ function ComposerContentImpl({
   const isDesktopWebBreakpoint = resolveIsDesktopWebBreakpoint(isCompactFormFactor);
   const { finePointer: hasFinePointer } = usePointerCapabilities();
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
-  const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
+  const messagePlaceholder =
+    isPhoneComposer && placeholder === undefined
+      ? t("composer.placeholders.fallback")
+      : resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
   const setUserInput = onChangeText;
   const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
   const {
@@ -2091,16 +2113,17 @@ function ComposerContentImpl({
   );
 
   const cancelButtonStyle = useCallback(
-    (state: PressableStateCallbackType) => buildCancelButtonStyle(state.pressed, isConnected),
-    [isConnected],
+    (state: PressableStateCallbackType) =>
+      buildCancelButtonStyle(state.pressed, isConnected, isPhoneComposer),
+    [isConnected, isPhoneComposer],
   );
 
   const isVoiceSwitching = voice?.isVoiceSwitching ?? false;
   const voiceButtonDisabled = !isConnected || isVoiceSwitching;
   const realtimeVoiceButtonStyle = useCallback(
     (state: PressableStateCallbackType & { hovered?: boolean }) =>
-      buildRealtimeVoiceButtonStyle(state.pressed, voiceButtonDisabled),
-    [voiceButtonDisabled],
+      buildRealtimeVoiceButtonStyle(state.pressed, voiceButtonDisabled, isPhoneComposer),
+    [voiceButtonDisabled, isPhoneComposer],
   );
 
   const stableHandleCancelAgent = useStableEvent(handleCancelAgent);
@@ -2146,6 +2169,7 @@ function ComposerContentImpl({
       }) ? (
         <View style={styles.rightControls}>
           <ComposerVoiceModeButton
+            solidDisc={isPhoneComposer}
             glyph={toolbarGlyph}
             handleToggleRealtimeVoice={stableHandleToggleRealtimeVoice}
             isConnected={isConnected}
@@ -2163,6 +2187,7 @@ function ComposerContentImpl({
       isAgentRunning,
       isConnected,
       isVoiceModeForAgent,
+      isPhoneComposer,
       isVoiceSwitching,
       mode.showVoice,
       realtimeVoiceButtonStyle,
@@ -2172,21 +2197,19 @@ function ComposerContentImpl({
   );
 
   const showsUsage = mode.showUsage;
-  const beforeVoiceContent = useMemo(
+  const usage = useMemo(
     () =>
-      hasAgent && showsUsage ? (
-        <View style={styles.contextWindowMeterSlot}>
-          <ContextWindowMeter
-            serverId={serverId}
-            agentId={agentId}
-            maxTokens={agentState.contextWindowMaxTokens}
-            usedTokens={agentState.contextWindowUsedTokens}
-            totalCostUsd={agentState.totalCostUsd}
-            sessionMetrics={agentState.sessionMetrics}
-            toolbarRing={TOOLBAR_RINGS[controlSizing]}
-          />
-        </View>
-      ) : null,
+      hasAgent && showsUsage
+        ? {
+            serverId,
+            agentId,
+            maxTokens: agentState.contextWindowMaxTokens,
+            usedTokens: agentState.contextWindowUsedTokens,
+            totalCostUsd: agentState.totalCostUsd,
+            sessionMetrics: agentState.sessionMetrics,
+            toolbarRing: TOOLBAR_RINGS[controlSizing],
+          }
+        : null,
     [
       hasAgent,
       showsUsage,
@@ -2205,7 +2228,7 @@ function ComposerContentImpl({
     [selectedAttachments],
   );
 
-  const getAttachmentMenuItems = useStableEvent((): AttachmentMenuItem[] => {
+  const buildAttachmentMenuItems = useCallback((): AttachmentMenuItem[] => {
     const forgePresentation = getForgePresentation(
       getCachedCheckoutForge(queryClient, serverId, cwd),
     );
@@ -2251,7 +2274,20 @@ function ComposerContentImpl({
       },
     );
     return items;
-  });
+  }, [
+    cwd,
+    serverId,
+    t,
+    queryClient,
+    handlePickImage,
+    handlePasteImage,
+    handlePickFile,
+    pluginAttachments.menuItems,
+    setIsGithubPickerOpen,
+  ]);
+  // Only SwiftUI needs concrete buttons when rendering the native menu. Other
+  // platforms still build their menu on demand, behind a stable event.
+  const getAttachmentMenuItems = useStableEvent(buildAttachmentMenuItems);
 
   const handleToggleGithubItem = useCallback(
     (item: ForgeSearchItem) => {
@@ -2274,7 +2310,7 @@ function ComposerContentImpl({
       agentId,
       serverId,
       focusInput,
-      isCompactLayout,
+      isCompactLayout: isPhoneComposer || isCompactLayout,
       showAgentControls: mode.showAgentControls,
       showToolbar: !isFullscreen,
     });
@@ -2287,6 +2323,7 @@ function ComposerContentImpl({
     composerInput,
     focusInput,
     isCompactLayout,
+    isPhoneComposer,
     isFullscreen,
     mode.showAgentControls,
     serverId,
@@ -2303,6 +2340,42 @@ function ComposerContentImpl({
       cursor.setState(selection.start);
     }
   });
+  // Keep the model visible. Move context out of the attachment menu once the host
+  // reports token counts, leaving the menu available for details on unsupported models.
+  const inlineContext =
+    isPhoneComposer && usage && getContextPercentage(usage.maxTokens, usage.usedTokens) !== null;
+  const menuUsage = inlineContext ? null : usage;
+  const phoneMenu = useMemo(
+    () =>
+      isPhoneComposer ? (
+        <PhoneComposerMenu
+          anchorRef={handleAttachButtonRef}
+          items={buildAttachmentMenuItems()}
+          attachmentsDisabled={!isConnected || isSubmitLoading}
+          usage={menuUsage}
+        />
+      ) : null,
+    [
+      isPhoneComposer,
+      handleAttachButtonRef,
+      buildAttachmentMenuItems,
+      isConnected,
+      isSubmitLoading,
+      menuUsage,
+    ],
+  );
+
+  const beforeVoiceContent = useMemo(() => {
+    if (!usage) return null;
+    if (isPhoneComposer) {
+      return inlineContext ? <ContextWindowMeter {...usage} /> : null;
+    }
+    return (
+      <View style={styles.contextWindowMeterSlot}>
+        <ContextWindowMeter {...usage} />
+      </View>
+    );
+  }, [inlineContext, isPhoneComposer, usage]);
 
   const handleFocusChange = useStableEvent((focused: boolean) => {
     setIsInputFocused(focused);
@@ -2533,6 +2606,7 @@ function ComposerContentImpl({
         attachments={selectedAttachments}
         cwd={cwd}
         getAttachmentMenuItems={getAttachmentMenuItems}
+        phoneMenu={phoneMenu}
         onAttachButtonRef={handleAttachButtonRef}
         onAddImages={mode.showAttachments ? stableAddImages : undefined}
         onPasteFiles={mode.showAttachments ? stableHandlePasteFiles : undefined}
@@ -2757,6 +2831,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  phoneTarget: { width: TOUCH_TARGET, height: TOUCH_TARGET },
+  phoneVoiceDisc: {
+    backgroundColor: theme.colors.foreground,
+  },
   realtimeVoiceButton: {
     ...toolbarSlot(),
     borderRadius: theme.borderRadius.full,
@@ -2809,13 +2887,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
 })) as unknown as Record<string, object>;
 
-const ThemedAttachmentSpinner = withUnistyles(LoadingSpinner);
+const ThemedSpinner = withUnistyles(LoadingSpinner);
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
+const iconWhiteMapping = () => ({ color: "white" });
+const iconInverseMapping = (theme: Theme) => ({ color: theme.colors.background });
 const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 function renderForgeAttachmentIcon(icon: string): ReactElement {
@@ -2824,6 +2904,4 @@ function renderForgeAttachmentIcon(icon: string): ReactElement {
   );
 }
 
-const pendingFilePillIcon = (
-  <ThemedAttachmentSpinner size={18} uniProps={iconForegroundMutedMapping} />
-);
+const pendingFilePillIcon = <ThemedSpinner size={18} uniProps={iconForegroundMutedMapping} />;

@@ -20,6 +20,7 @@ import { withContentDrag } from "@/components/ui/content-drag";
 import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useDragScrollContainer } from "@/dnd";
+import { isIOS } from "@/constants/platform";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
 export const PAGE_LAYOUT_WIDE_MAX_WIDTH = 1080;
@@ -271,15 +272,15 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
   },
   content: {
-    padding: theme.spacing[4],
-    paddingTop: theme.spacing[6],
+    padding: isIOS ? 20 : theme.spacing[4],
+    paddingTop: isIOS ? theme.spacing[4] : theme.spacing[6],
     width: "100%",
     maxWidth: 720,
     alignSelf: "center",
   },
   contentWide: {
-    padding: theme.spacing[4],
-    paddingTop: theme.spacing[6],
+    padding: isIOS ? 20 : theme.spacing[4],
+    paddingTop: isIOS ? theme.spacing[4] : theme.spacing[6],
     width: "100%",
     maxWidth: PAGE_LAYOUT_WIDE_MAX_WIDTH,
     alignSelf: "center",

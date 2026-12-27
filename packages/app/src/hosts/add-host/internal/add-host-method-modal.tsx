@@ -5,6 +5,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ICON_SIZE } from "@/styles/theme";
+import { isIOS } from "@/constants/platform";
 import { getAddHostCapabilities } from "./capabilities";
 import { ADD_HOST_METHOD_PRESENTATION } from "./method-presentation";
 import { addHostMenuMethods, type AddHostMenu, type AddHostMethod } from "./model";
@@ -45,7 +46,7 @@ export function AddHostMethodModal({ menu, visible, onClose, onChoose }: AddHost
       onClose={onClose}
       testID="add-host-method-modal"
     >
-      <SettingsCard>
+      <SettingsCard leadingIcons>
         {addHostMenuMethods(menu, getAddHostCapabilities()).map((method) => (
           <MethodRow key={method} method={method} onChoose={onChoose} />
         ))}
@@ -65,7 +66,7 @@ function MethodRow({
   const choose = useCallback(() => onChoose(method), [method, onChoose]);
   const { titleKey, descriptionKey } = ADD_HOST_METHOD_PRESENTATION[method];
   const Icon = METHOD_ICONS[method];
-  const leading = useMemo(() => <Icon size={ICON_SIZE.md} />, [Icon]);
+  const leading = useMemo(() => <Icon size={isIOS ? ICON_SIZE.lg : ICON_SIZE.md} />, [Icon]);
   return (
     <SettingsDetailRow
       label={t(titleKey)}

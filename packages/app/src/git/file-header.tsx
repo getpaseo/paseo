@@ -168,6 +168,7 @@ function FileHeaderMenu({
   return (
     <FileActionsContextMenuContent
       fileKind="file"
+      fileName={fileNameForPath(file.path)}
       fileExists={!file.isDeleted}
       onOpenFile={onOpenFile ? openFile : undefined}
       onOpenToSide={onOpenToSide ? openToSide : undefined}
@@ -417,7 +418,7 @@ const styles = StyleSheet.create((theme) => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    paddingLeft: theme.spacing[3],
+    paddingLeft: treeRowPaddingLeft(0),
     paddingRight: WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
     paddingVertical: WORKSPACE_FILE_ROW_VERTICAL_PADDING,
     gap: theme.spacing[1],

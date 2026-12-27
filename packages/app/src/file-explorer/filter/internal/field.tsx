@@ -1,6 +1,7 @@
 import { useCallback, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { SearchField } from "@/components/ui/search-field";
+import { isIOS } from "@/constants/platform";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useFileFilterStore } from "./store";
 
@@ -15,7 +16,8 @@ export function FileFilterField({ workspace }: { workspace: WorkspaceRef }): Rea
 
   return (
     <SearchField
-      size="sm"
+      size={isIOS ? "md" : "sm"}
+      variant={isIOS ? "card" : "default"}
       fullWidth
       clearOnEscape
       value={query}

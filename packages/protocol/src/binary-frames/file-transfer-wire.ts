@@ -15,6 +15,8 @@ export interface FileBeginMetadata {
   modifiedAt: string;
   revision?: string;
   fileName?: string;
+  /** Only present on a requested video range. `size` still counts bytes in this transfer. */
+  videoRange?: { offset: number; totalSize: number };
 }
 
 export interface FileBegin {
@@ -54,6 +56,25 @@ type FileTransferFrameInput =
       requestId: string;
     };
 
+function parseVideoRange(range: unknown, size: number): FileBeginMetadata["videoRange"] | null {
+  if (range === undefined) return undefined;
+  if (
+    !range ||
+    typeof range !== "object" ||
+    !("offset" in range) ||
+    typeof range.offset !== "number" ||
+    !("totalSize" in range) ||
+    typeof range.totalSize !== "number" ||
+    !Number.isSafeInteger(range.offset) ||
+    range.offset < 0 ||
+    !Number.isSafeInteger(range.totalSize) ||
+    range.totalSize <= 0 ||
+    range.totalSize < range.offset + size
+  )
+    return null;
+  return { offset: range.offset, totalSize: range.totalSize };
+}
+
 function parseFileBeginMetadata(input: unknown): FileBeginMetadata | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return null;
@@ -68,7 +89,11 @@ function parseFileBeginMetadata(input: unknown): FileBeginMetadata | null {
   if (record.revision !== undefined && typeof record.revision !== "string") return null;
   if (record.fileName !== undefined && typeof record.fileName !== "string") return null;
 
+  const videoRange = parseVideoRange(record.videoRange, record.size);
+  if (videoRange === null) return null;
+
   return {
+    ...(videoRange ? { videoRange } : {}),
     mime: record.mime,
     size: record.size,
     encoding: record.encoding,

@@ -15,6 +15,11 @@ import {
   compactHeaderInnerHeight,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
+import {
+  MAX_TABLET_COLUMN_WIDTH,
+  MIN_TABLET_COLUMN_WIDTH,
+  TABLET_CONTENT_WIDTH,
+} from "./tablet-columns";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
 import {
   resolveDesktopDivisionLayout,
@@ -140,6 +145,7 @@ function resolveTrailingPlacement(input: {
 
 function resolveTrailingWidth(input: {
   placement: RegionPlacement;
+  tabletColumns?: boolean;
   canDockSidebars: boolean;
   contentAreaWidth: number;
   workspaceRowWidth: number;
@@ -150,6 +156,7 @@ function resolveTrailingWidth(input: {
     return resolveExplorerSidebarWidth({
       requestedWidth: input.requestedWidth,
       containerWidth: input.workspaceRowWidth,
+      tabletColumns: input.tabletColumns,
       minWidth: input.minWidth,
     });
   }
@@ -340,17 +347,50 @@ function resolveLeadingDockState(input: {
   trailingDocked: boolean;
   effectiveTrailingMinWidth: number;
   intent: ShellIntent;
-}): { candidateLeadingWidth: number; leadingDocked: boolean } {
-  const requiredCenterAndTrailing = input.trailingDocked
+}): {
+  candidateLeadingWidth: number;
+  leadingDocked: boolean;
+  forceOverlay: boolean;
+  widthLimit: number;
+} {
+  let requiredCenterAndTrailing = input.trailingDocked
     ? Math.max(
         input.intent.centerMinWidth,
         MIN_WORKSPACE_BODY_WIDTH + input.effectiveTrailingMinWidth,
       )
     : input.intent.centerMinWidth;
 
-  const candidateLeadingWidth = input.division
-    ? input.division.sidebarWidth
-    : clampLeadingWidth(input.intent.leadingPreferredWidth, input.usableWidth);
+  let widthLimit = clampLeadingWidth(MAX_SIDEBAR_WIDTH, input.usableWidth);
+  let candidateLeadingWidth = clampLeadingWidth(
+    input.intent.leadingPreferredWidth,
+    input.usableWidth,
+  );
+  if (input.intent.tabletColumns) {
+    const reservedExplorerWidth = input.trailingDocked
+      ? Math.max(input.effectiveTrailingMinWidth, MIN_TABLET_COLUMN_WIDTH)
+      : 0;
+    // In a two-column portrait window let the header compact. In three columns
+    // prefer the explorer, moving navigation into a drawer before chat shrinks.
+    requiredCenterAndTrailing = Math.max(
+      input.intent.centerMinWidth,
+      input.trailingDocked
+        ? TABLET_CONTENT_WIDTH + reservedExplorerWidth
+        : MIN_DESKTOP_CENTER_WIDTH,
+    );
+    const reservedWidth = Math.max(
+      input.intent.centerMinWidth,
+      TABLET_CONTENT_WIDTH + reservedExplorerWidth,
+    );
+    widthLimit = Math.max(
+      MIN_TABLET_COLUMN_WIDTH,
+      Math.min(MAX_TABLET_COLUMN_WIDTH, input.usableWidth - reservedWidth),
+    );
+    candidateLeadingWidth = Math.max(
+      MIN_TABLET_COLUMN_WIDTH,
+      Math.min(widthLimit, input.intent.leadingPreferredWidth),
+    );
+  }
+  if (input.division) candidateLeadingWidth = input.division.sidebarWidth;
 
   const leadingFits =
     input.division !== null ||
@@ -364,7 +404,16 @@ function resolveLeadingDockState(input: {
     leadingMounted &&
     (input.division !== null || (input.intent.leadingWantedDocked && leadingFits));
 
-  return { candidateLeadingWidth, leadingDocked };
+  const forceOverlay =
+    !input.canDockSidebars || (Boolean(input.intent.tabletColumns) && !leadingFits);
+  if (forceOverlay && input.canDockSidebars) {
+    // An overlay no longer competes with the content for space.
+    candidateLeadingWidth = Math.max(
+      MIN_TABLET_COLUMN_WIDTH,
+      Math.min(input.intent.leadingPreferredWidth, MAX_TABLET_COLUMN_WIDTH),
+    );
+  }
+  return { candidateLeadingWidth, leadingDocked, forceOverlay, widthLimit };
 }
 
 function resolveSurfaceGeometry(input: {
@@ -440,14 +489,15 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   const trailingDocked =
     canDockSidebars && intent.chromeEnabled && !intent.focusMode && intent.trailingWantedOpen;
   const effectiveTrailingMinWidth = resolveEffectiveTrailingMinWidth(intent.trailingMinWidth);
-  const { candidateLeadingWidth, leadingDocked } = resolveLeadingDockState({
-    canDockSidebars,
-    usableWidth,
-    division,
-    trailingDocked,
-    effectiveTrailingMinWidth,
-    intent,
-  });
+  const { candidateLeadingWidth, leadingDocked, forceOverlay, widthLimit } =
+    resolveLeadingDockState({
+      canDockSidebars,
+      usableWidth,
+      division,
+      trailingDocked,
+      effectiveTrailingMinWidth,
+      intent,
+    });
 
   // 3. Exact synchronous placements and widths (top-down — zero onLayout required)
   const leadingPlacement = resolveLeadingPlacement({
@@ -471,6 +521,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   });
   const trailingWidth = resolveTrailingWidth({
     placement: trailingPlacement,
+    tabletColumns: intent.tabletColumns,
     canDockSidebars,
     contentAreaWidth: contentArea.width,
     workspaceRowWidth,
@@ -546,6 +597,8 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     effectiveOverlay,
     leading: {
       placement: leadingPlacement,
+      toggleAsOverlay: forceOverlay,
+      widthLimit,
       visible: leadingState.visible,
       interactive: leadingState.interactive && intent.chromeEnabled,
       width: leadingWidth,

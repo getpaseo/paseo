@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { AppearanceText as Text } from "@/appearance/text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useContainedControlSize } from "@/components/ui/control-size";
@@ -111,7 +112,7 @@ const styles = StyleSheet.create((theme) => {
       alignItems: "center",
       justifyContent: "center",
       gap: theme.spacing[2],
-      borderRadius: theme.borderRadius.lg,
+      borderRadius: isIOS ? 999 : theme.borderRadius.lg,
       borderWidth: 1,
       borderColor: "transparent",
     },
@@ -152,6 +153,7 @@ const styles = StyleSheet.create((theme) => {
     text: {
       color: theme.colors.foreground,
       ...geometry.buttonTextMd,
+      ...(isIOS ? { fontSize: 16 } : {}),
       fontWeight: theme.fontWeight.medium,
     },
     textSm: {

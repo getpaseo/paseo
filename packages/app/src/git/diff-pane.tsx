@@ -95,7 +95,8 @@ import { FOCUSED_PANE_PLACEMENT, useWorkspaceLayoutStore } from "@/stores/worksp
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
+import { iosGroupColor } from "@/styles/ios-surfaces";
 import { usePublishWorkingDiffAttachment, useWorkingDiff } from "@/git/use-working-diff";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { DiffTooLargeState } from "@/git/diff-too-large-state";
@@ -2124,7 +2125,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingLeft: theme.spacing[2],
+    paddingLeft: isIOS ? theme.spacing[4] : theme.spacing[2],
+    ...(isIOS ? { height: 52, borderBottomWidth: 0 } : {}),
   },
   changesToolbarIdentity: {
     flex: 1,
@@ -2149,17 +2151,18 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.destructive,
   },
   forgeSetupCallout: {
-    marginHorizontal: theme.spacing[3],
-    marginBottom: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-    borderWidth: 1,
+    marginHorizontal: isIOS ? theme.spacing[4] : theme.spacing[3],
+    marginBottom: isIOS ? theme.spacing[3] : theme.spacing[2],
+    paddingHorizontal: isIOS ? theme.spacing[4] : theme.spacing[3],
+    paddingVertical: isIOS ? theme.spacing[3] : theme.spacing[2],
+    borderWidth: isIOS ? 0 : 1,
     borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface1,
+    borderRadius: isIOS ? 20 : theme.borderRadius.md,
+    borderCurve: "continuous",
+    backgroundColor: isIOS ? iosGroupColor(theme) : theme.colors.surface1,
   },
   forgeSetupCalloutText: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
   diffContainer: {

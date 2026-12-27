@@ -1,5 +1,5 @@
 import { Platform, type ViewStyle } from "react-native";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/themes";
 import {
   deriveBorderLadder,
@@ -356,15 +356,15 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
 }
 
 const lightSemanticColors = buildLightSemanticColors({
-  surface0: "#ffffff",
-  surface1: "#fafafa",
-  surface2: "#f4f4f5",
-  surface3: "#e4e4e7",
-  surface4: "#d4d4d8",
-  surfaceSidebar: "#f4f4f5",
-  foreground: "#1a1a1e",
-  foregroundMuted: "#71717a",
-  foregroundExtraMuted: "#a1a1aa",
+  surface0: isIOS ? "#faf9f6" : "#ffffff",
+  surface1: isIOS ? "#f6f5f1" : "#fafafa",
+  surface2: isIOS ? "#f2f0eb" : "#f4f4f5",
+  surface3: isIOS ? "#eeece6" : "#e4e4e7",
+  surface4: isIOS ? "#e2dfd8" : "#d4d4d8",
+  surfaceSidebar: isIOS ? "#f4f3ef" : "#f4f4f5",
+  foreground: isIOS ? "#242320" : "#1a1a1e",
+  foregroundMuted: isIOS ? "#6b6964" : "#71717a",
+  foregroundExtraMuted: isIOS ? "#827f78" : "#a1a1aa",
   accent: "#20744A",
   accentBright: "#239956",
   accentForeground: "#ffffff",
@@ -621,6 +621,7 @@ export const SPACING = {
   3: 12,
   3.5: 14,
   4: 16,
+  5: 20,
   6: 24,
   7: 28,
   8: 32,

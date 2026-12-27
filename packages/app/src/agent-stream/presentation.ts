@@ -1,3 +1,5 @@
+import { isIOS } from "@/constants/platform";
+import { gatherActiveSteps } from "./active-steps";
 import { isTurnBoundary } from "./turn-membership";
 import type { ChatDisplay } from "@/hooks/use-settings";
 import type { TimelineItemTransform } from "@/plugins/timeline/model";
@@ -140,6 +142,7 @@ export function createStreamPresentation() {
   let historyRows: StreamItem[] = [];
   let preparedTail: StreamItem[] | undefined;
   let preparedAutoExpandReasoning: boolean | undefined;
+  let preparedActiveSteps = false;
   let preparedLevel: ToolCallDetailLevel | undefined;
   let preparedHistory: PreparedToolCallHistory | null = null;
   let historyGroupHosts: ReadonlyMap<string, string> = new Map();
@@ -247,12 +250,21 @@ export function createStreamPresentation() {
       const blocks = presentRows(item);
       head.push(...blocks);
     }
+    const combineSteps =
+      isIOS &&
+      level === "overview" &&
+      isLatestTurnOpenInStream(historyRows, head, active, input.activeTurnId);
     if (
+      preparedActiveSteps !== combineSteps ||
       preparedTail !== historyRows ||
       preparedLevel !== level ||
       preparedAutoExpandReasoning !== input.autoExpandReasoning
     ) {
-      preparedHistory = prepareToolCallHistory(level, historyRows, input.autoExpandReasoning);
+      const rows = combineSteps
+        ? gatherActiveSteps(historyRows, input.autoExpandReasoning)
+        : historyRows;
+      preparedActiveSteps = combineSteps;
+      preparedHistory = prepareToolCallHistory(level, rows, input.autoExpandReasoning);
       historyGroupHosts = preparedHistory
         ? groupedRowHosts(preparedHistory.grouped.tail, preparedHistory.grouped.groupsByHostId)
         : new Map();

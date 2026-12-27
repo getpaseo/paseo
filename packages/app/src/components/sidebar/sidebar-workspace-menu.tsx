@@ -385,6 +385,7 @@ type ContextTriggerProps = Omit<
 
 export function SidebarWorkspaceContextMenu({
   children,
+  longPressMenu = false,
   contextMenuOpen,
   onContextMenuOpenChange,
   workspace,
@@ -412,6 +413,7 @@ export function SidebarWorkspaceContextMenu({
 }: PropsWithChildren<
   SidebarWorkspaceMenuItemsProps &
     ContextTriggerProps & {
+      longPressMenu?: boolean;
       contextMenuOpen: boolean;
       onContextMenuOpenChange: (open: boolean) => void;
       workspace: SidebarWorkspaceEntry;
@@ -443,16 +445,17 @@ export function SidebarWorkspaceContextMenu({
     t,
   });
   const { finePointer } = usePointerCapabilities();
+  const hasMenu = finePointer || longPressMenu;
   const workspaceTarget = useMemo<WorkspaceLabelTarget | null>(
     () =>
-      finePointer
+      hasMenu
         ? {
             serverId: workspace.serverId,
             workspaceId: workspace.workspaceId,
             labels: workspace.labels ?? [],
           }
         : null,
-    [finePointer, workspace],
+    [hasMenu, workspace],
   );
   const pages = useWorkspaceLabelMenuPages(workspaceTarget);
   const checkboxSpaceKeyProps = useMemo(() => {
@@ -485,7 +488,7 @@ export function SidebarWorkspaceContextMenu({
     <ContextMenu
       open={contextMenuOpen}
       onOpenChange={onContextMenuOpenChange}
-      enabledOnMobile={false}
+      enabledOnMobile={longPressMenu}
     >
       <ContextMenuTrigger
         {...triggerProps}
@@ -495,7 +498,7 @@ export function SidebarWorkspaceContextMenu({
       >
         {children}
       </ContextMenuTrigger>
-      {finePointer ? (
+      {hasMenu ? (
         <ContextMenuContent
           align="start"
           width={260}

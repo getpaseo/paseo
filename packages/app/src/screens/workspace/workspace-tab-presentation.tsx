@@ -1,5 +1,6 @@
 import type { Theme } from "@/styles/theme";
 import { StatusIcon } from "@/components/status-icon";
+import { isIOS } from "@/constants/platform";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import Check from "lucide-react-native/icons/check";
@@ -184,9 +185,20 @@ export function WorkspaceTabOptionRow({
     () => [styles.optionRow, active && styles.optionRowActive],
     [active],
   );
+  const showSubtitle =
+    isIOS &&
+    presentation.titleState === "ready" &&
+    presentation.subtitle.length > 0 &&
+    presentation.subtitle !== presentation.label;
+  const accessibilityState = useMemo(() => ({ selected }), [selected]);
   return (
     <View style={optionRowStyle}>
-      <Pressable onPress={onPress} style={pressableStyle}>
+      <Pressable
+        onPress={onPress}
+        style={pressableStyle}
+        accessibilityRole={isIOS ? "button" : undefined}
+        accessibilityState={isIOS ? accessibilityState : undefined}
+      >
         {(state) => {
           const optionActive = isOptionActive(state);
           return (
@@ -194,6 +206,7 @@ export function WorkspaceTabOptionRow({
               <View style={styles.optionLeadingSlot}>
                 <WorkspaceTabIcon
                   presentation={presentation}
+                  size={isIOS ? 20 : 14}
                   active={selected || active}
                   backdrop={optionActive ? "surfaceSelected" : "surface0"}
                 />
@@ -204,6 +217,11 @@ export function WorkspaceTabOptionRow({
                     ? t("workspace.tabs.loading")
                     : presentation.label}
                 </Text>
+                {showSubtitle ? (
+                  <Text style={styles.optionSubtitle} numberOfLines={1} ellipsizeMode="middle">
+                    {presentation.subtitle}
+                  </Text>
+                ) : null}
               </View>
             </>
           );
@@ -234,20 +252,21 @@ const styles = StyleSheet.create((theme) => ({
   optionRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 36,
+    minHeight: isIOS ? 52 : 36,
     gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[1],
-    paddingVertical: theme.spacing[1],
+    paddingHorizontal: isIOS ? theme.spacing[2] : theme.spacing[1],
+    paddingVertical: isIOS ? 0 : theme.spacing[1],
     borderRadius: 0,
-    marginHorizontal: theme.spacing[1],
-    marginBottom: theme.spacing[1],
+    marginHorizontal: isIOS ? 0 : theme.spacing[1],
+    marginBottom: isIOS ? 0 : theme.spacing[1],
   },
   optionMainPressable: {
     flex: 1,
     minWidth: 0,
+    minHeight: isIOS ? 52 : undefined,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: isIOS ? theme.spacing[3] : theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[2],
   },
@@ -255,17 +274,22 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSelected,
   },
   optionLeadingSlot: {
-    width: 16,
+    width: isIOS ? 20 : 16,
     alignItems: "center",
     justifyContent: "center",
   },
   optionContent: {
     flex: 1,
     flexShrink: 1,
+    gap: isIOS ? theme.spacing[0.5] : undefined,
   },
   optionLabel: {
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
     color: theme.colors.foreground,
+  },
+  optionSubtitle: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.foregroundMuted,
   },
   optionTrailingSlot: {
     width: 16,

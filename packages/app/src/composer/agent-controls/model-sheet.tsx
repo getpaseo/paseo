@@ -14,6 +14,7 @@ import { resolveModelTriggerLabels } from "@/composer/agent-controls/layout";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import {
+  TOUCH_TARGET,
   toolbarContentSlot,
   toolbarSlot,
   type ToolbarGlyphs,
@@ -25,6 +26,8 @@ import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { LRUCache } from "@/utils/lru-cache";
 import { useShortcutKeys } from "@/keyboard";
 import { useKeyboardToggle } from "@/hooks/use-keyboard-toggle";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { isIOS } from "@/constants/platform";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ControlTooltipHint } from "./composer-control";
 import { useModelPickerShortcut } from "./control-items";
@@ -96,6 +99,8 @@ export function CompactModelSheetShell({
   isOpenRef.current = isOpen;
   const ModelIcon = useProviderIcon(selectedProvider, serverId);
   const hasSelectedProvider = selectedProvider.trim().length > 0;
+  const compact = useIsCompactFormFactor();
+  const phonePill = isIOS && compact;
 
   const open = useCallback(() => {
     Keyboard.dismiss();
@@ -124,11 +129,12 @@ export function CompactModelSheetShell({
   return (
     <>
       <ModelSheetTrigger
-        ModelIcon={hasSelectedProvider ? ModelIcon : null}
+        ModelIcon={hasSelectedProvider && !phonePill ? ModelIcon : null}
         modelLabel={shortModelLabel(triggerLabel)}
         thinkingLabel={thinkingLabel}
         glyphs={glyphs}
-        iconOnly={!showLabels && hasSelectedProvider}
+        iconOnly={!phonePill && !showLabels && hasSelectedProvider}
+        phonePill={phonePill}
         isOpen={isOpen}
         disabled={disabled}
         onPress={toggle}
@@ -306,6 +312,7 @@ export interface ModelSheetTriggerProps {
   thinkingLabel: string | null;
   glyphs: ToolbarGlyphs;
   iconOnly: boolean;
+  phonePill: boolean;
   isOpen: boolean;
   disabled: boolean;
   onPress: () => void;
@@ -385,6 +392,7 @@ export function ModelSheetTrigger({
   thinkingLabel,
   glyphs,
   iconOnly,
+  phonePill,
   isOpen,
   disabled,
   onPress,
@@ -449,16 +457,21 @@ export function ModelSheetTrigger({
   const triggerStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType) => [
       styles.trigger,
+      phonePill && styles.phonePill,
       iconOnly && styles.triggerIconOnly,
       hovered && styles.triggerHovered,
       (pressed || isOpen) && styles.triggerPressed,
       disabled && styles.triggerDisabled,
     ],
-    [disabled, iconOnly, isOpen],
+    [disabled, iconOnly, isOpen, phonePill],
   );
 
   const trigger = (
-    <View ref={frameRef} style={styles.triggerFrame} onLayout={frame.onLayout}>
+    <View
+      ref={frameRef}
+      style={[styles.triggerFrame, phonePill && styles.phoneFrame]}
+      onLayout={frame.onLayout}
+    >
       <ComboboxTrigger
         collapsable={false}
         disabled={disabled}
@@ -467,6 +480,7 @@ export function ModelSheetTrigger({
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
         testID="combined-model-selector"
+        hitSlop={phonePill ? 4 : undefined}
         chevron={null}
       >
         {ModelIcon ? (
@@ -482,13 +496,13 @@ export function ModelSheetTrigger({
           <View style={styles.triggerLabels}>
             <TailEllipsisText
               text={modelLabel}
-              style={styles.triggerText}
+              style={phonePill ? styles.phoneModel : styles.triggerText}
               widthScope={labelWidthScope}
               testID="combined-model-selector-model-label"
             />
             {thinkingLabel && labels !== "model" ? (
               <Text
-                style={styles.triggerThinking}
+                style={phonePill ? styles.phoneThinking : styles.triggerThinking}
                 numberOfLines={1}
                 testID="combined-model-selector-thinking-label"
               >
@@ -501,7 +515,7 @@ export function ModelSheetTrigger({
       {!iconOnly && thinkingLabel ? (
         <View
           ref={measurerRef}
-          style={[styles.trigger, styles.triggerMeasurer]}
+          style={[styles.trigger, phonePill && styles.phonePill, styles.triggerMeasurer]}
           onLayout={measurer.onLayout}
           pointerEvents="none"
           accessibilityElementsHidden
@@ -510,10 +524,19 @@ export function ModelSheetTrigger({
         >
           {ModelIcon ? <ComposerToolbarGlyph role={glyphRole}>{null}</ComposerToolbarGlyph> : null}
           <View style={styles.triggerLabels}>
-            <Text style={[styles.triggerText, styles.triggerMeasuredText]} numberOfLines={1}>
+            <Text
+              style={[
+                phonePill ? styles.phoneModel : styles.triggerText,
+                styles.triggerMeasuredText,
+              ]}
+              numberOfLines={1}
+            >
               {modelLabel}
             </Text>
-            <Text style={styles.triggerThinking} numberOfLines={1}>
+            <Text
+              style={phonePill ? styles.phoneThinking : styles.triggerThinking}
+              numberOfLines={1}
+            >
               {thinkingLabel}
             </Text>
           </View>
@@ -556,6 +579,23 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     paddingHorizontal: 0,
     justifyContent: "center",
+  },
+  phoneFrame: { minHeight: TOUCH_TARGET },
+  phonePill: {
+    paddingHorizontal: theme.spacing[3],
+    backgroundColor: theme.colors.interactionHighlight,
+  },
+  phoneModel: {
+    minWidth: 0,
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foreground,
+  },
+  phoneThinking: {
+    flexShrink: 0,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   triggerHovered: {
     backgroundColor: theme.colors.surface2,

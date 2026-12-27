@@ -1,3 +1,4 @@
+import { gatherActiveSteps } from "../active-steps";
 import { describe, expect, it } from "vitest";
 import type { PluginTimelineStreamItem, StreamItem, ToolCallItem } from "@/types/stream";
 import { collapseTurns, type CollapseTurnsInput } from "./model";
@@ -251,6 +252,7 @@ describe("collapseTurns", () => {
       hostId: "final",
       timestamp: at,
       expanded: false,
+      stepCount: 3,
       tools: expect.objectContaining({ commandCount: 2 }),
     });
     expect(result.summaryRowsByHostId.get("final")).toBe(result.tail[1]);
@@ -349,6 +351,7 @@ describe("collapseTurns", () => {
     });
 
     expect(result.summaryRowsByHostId.get("final")?.tools).toMatchObject({ commandCount: 3 });
+    expect(result.summaryRowsByHostId.get("final")?.stepCount).toBe(3);
   });
 
   it("reports the running turn and the calls inside it, and does not fold it", () => {
@@ -575,5 +578,36 @@ describe("collapseTurns", () => {
     });
     expect(foldedMulti.replacementRowIdByHiddenRowId.get("b1")).toBe("turn-summary:turn:turn-b");
     expect(foldedMulti.disclosureKeyByFoldedMessageId.get("b1")).toBe("turn:turn-b");
+  });
+});
+
+describe("iPhone activity row", () => {
+  it("collects every active step across progress updates while keeping earlier turns intact", () => {
+    const rows = [
+      user("u1"),
+      shell("old"),
+      reply("done"),
+      user("u2"),
+      shell("first"),
+      reply("update"),
+      shell("second"),
+      reply("latest"),
+    ];
+    expect(ids(gatherActiveSteps(rows))).toEqual([
+      "u1",
+      "old",
+      "done",
+      "u2",
+      "update",
+      "first",
+      "second",
+      "latest",
+    ]);
+    expect(rows[4]?.id).toBe("first");
+  });
+
+  it("keeps a stable history when grouping would not change the order", () => {
+    const rows = [user("u1"), shell("first"), shell("second"), reply("update")];
+    expect(gatherActiveSteps(rows)).toBe(rows);
   });
 });

@@ -25,6 +25,7 @@ export interface PaseoSubagentRow {
   backgroundWork?: Agent["backgroundWork"];
   waitingOn?: Agent["waitingOn"];
   turn: Agent["turn"];
+  needsPermission?: boolean;
   requiresAttention: Agent["requiresAttention"];
   createdAt: Agent["createdAt"];
 }
@@ -80,6 +81,9 @@ function toSubagentRow(agent: Agent): SubagentRow {
     backgroundWork: agent.backgroundWork,
     waitingOn: agent.waitingOn,
     turn: agent.turn,
+    ...(agent.pendingPermissions.length || agent.attentionReason === "permission"
+      ? { needsPermission: true }
+      : {}),
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,
   };

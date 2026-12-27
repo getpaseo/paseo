@@ -1,6 +1,8 @@
 import { useCallback, useRef, type ReactElement } from "react";
 import { FlatList, Text, View, type ListRenderItemInfo } from "react-native";
 import { useTranslation } from "react-i18next";
+import { isIOS } from "@/constants/platform";
+import { WorkspaceTreeSeparator, workspaceTreeRowStyles } from "@/components/tree-primitives";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -91,8 +93,9 @@ export function FileFilterResults({
       <View style={styles.fill}>
         <FlatList
           ref={listRef}
-          style={styles.fill}
-          contentContainerStyle={styles.content}
+          style={[styles.fill, isIOS && workspaceTreeRowStyles.insets]}
+          contentContainerStyle={isIOS ? workspaceTreeRowStyles.group : styles.content}
+          ItemSeparatorComponent={isIOS ? WorkspaceTreeSeparator : undefined}
           data={view.matches}
           renderItem={renderItem}
           keyExtractor={matchKey}

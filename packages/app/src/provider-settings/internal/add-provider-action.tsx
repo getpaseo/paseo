@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import Plus from "lucide-react-native/icons/plus";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -45,5 +46,6 @@ export function ProvidersListAndItem({
     () => (canAdd ? { label, icon: Plus, onPress: open, testID: "provider-list-add" } : undefined),
     [canAdd, label, open],
   );
-  return <SettingsListAndItem {...layout} action={action} />;
+  // The iOS list already has an Add provider row. Keep the title bar free for navigation.
+  return <SettingsListAndItem {...layout} action={isIOS ? undefined : action} />;
 }

@@ -116,7 +116,7 @@ it("follows system rotation on Android", async () => {
   expect(activity.$["android:screenOrientation"]).toBe("unspecified");
 }, 30_000);
 
-it("allows all orientations on iPhone and iPad", async () => {
+it("configures photo saving and all orientations on iPhone and iPad", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -130,6 +130,7 @@ it("allows all orientations on iPhone and iPad", async () => {
       assertMissingModProviders: false,
     });
     const plist = exp._internal.modResults.ios.infoPlist;
+    expect(plist.NSPhotoLibraryAddUsageDescription).toContain("Save photos");
     const orientations = [
       "UIInterfaceOrientationPortrait",
       "UIInterfaceOrientationPortraitUpsideDown",

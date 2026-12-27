@@ -170,6 +170,16 @@ Compact-first. The small case is designed; the large case adds chrome around it.
 
 Use `md: 600` for the compact/wide layout boundary, in logical points on native and CSS pixels on web. Do not add a separate density breakpoint; touch sizing comes from the control sizing gate in [Buttons](#4-buttons). Measured content constraints remain independent: composer controls use `COMPACT_CONTENT_WIDTH` (500), so a narrow pane can keep compact controls inside a wide window.
 
+On compact iOS screens, keep glass on the controls that float above the conversation. Use `PillSurface` for groups of React Native controls and `@expo/ui/swift-ui` for native buttons and menus. Check `getPillMaterial()` before selecting a glass button style. Keep the composer backdrop separate from the editor so switching to fullscreen preserves focus and selection.
+
+The iPhone drawer starts with recent workspaces unless the user saved another grouping. Search and New workspace stay visible. More contains hosts, settings, usage, and plugin actions. Keep the quick launcher on long press.
+
+In iOS chat, prompts and replies share the interface font (SF Pro by default). Give replies more line spacing and preserve the user's font and size choices. Code keeps its own size and monospace family. System appearance pairs warm white with Pure Black on iOS.
+
+A running turn in the iPhone overview shows the current operation on one line. Tapping the row opens the full list of steps. A completed turn has a step count that expands in place. Keep copy and fork under a reply. The chat action menu shows the remaining provider allowance and reset times when available. It is separate from the context window.
+
+The drawer shows the active host’s CPU and memory while it is open and the app is in the foreground. Hide unavailable readings. The first-party reader uses the hostResources capability.
+
 The settings shell (`packages/app/src/screens/settings-screen.tsx`) and the projects screen (`packages/app/src/screens/projects-screen.tsx`) share the canonical list+detail navigation pattern:
 
 - On compact: full-screen list with `<BackHeader>` at the top. Tapping a row pushes a full-screen detail with its own `<BackHeader>` that returns to the list.

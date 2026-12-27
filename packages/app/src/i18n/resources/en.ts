@@ -467,6 +467,11 @@ export const en = {
     attachments: {
       dismissImage: "Dismiss image",
       closeImage: "Close image",
+      sharePhoto: "Save or share image",
+      sharePhotoFailed: "Couldn’t save or share the image",
+      loadVideo: "Load video · {{size}} MB",
+      videoUpdate: "Update the host to play this video",
+      videoRetry: "Video unavailable · Retry",
       imageLoadFailed: "Couldn't load image",
       imageUnavailable: "Image unavailable",
       imagePreviewUnavailable: "Image preview unavailable.",
@@ -1411,6 +1416,13 @@ export const en = {
     },
   },
   sidebar: {
+    switchAccount: "Switch account",
+    hostResources: {
+      cpu: "CPU",
+      memory: "RAM",
+      storage: "Storage",
+      accessibility: "{{host}}, CPU usage {{cpu}}, memory usage {{memory}}",
+    },
     view: {
       failed: "Sidebar view failed to load.",
       useDefault: "Use default view",
@@ -2900,6 +2912,7 @@ export const en = {
     showLess: "Show less",
   },
   toolCallGroup: {
+    steps: { one: "{{count}} step", other: "{{count}} steps" },
     thought: "Thought",
     editedFiles: {
       one: "edited {{count}} file",
@@ -3681,6 +3694,14 @@ export const en = {
         more: {
           title: "More menu",
         },
+        mainTitle: "Main sidebar",
+        mainHint: "Tap + to add a shortcut here. Tap − to move it back to More.",
+        hiddenTitle: "Hidden",
+        moveToMain: "Move to sidebar",
+        moveToMore: "Move to More",
+        hideShortcut: "Hide shortcut",
+        shortcutActions: "Actions for {{label}}",
+        hostStatus: "Host status",
         moveUp: "Move up",
         moveDown: "Move down",
       },

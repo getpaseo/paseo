@@ -6,7 +6,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
 import { CompactMessageAttachments } from "@/components/message-attachments";
-import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { ReplyBody } from "@/components/markdown/reply-body";
 import {
   hasRewindCapabilities,
   isRewindableMessage,
@@ -17,7 +17,8 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { MESSAGE_TEXT_DATASET } from "@/constants/message-text";
-import { isNative, isWeb } from "@/constants/platform";
+import { PromptActions } from "@/components/user-message/actions";
+import { isIOS, isNative, isWeb } from "@/constants/platform";
 import {
   useMeasuredWidth,
   type MeasuredWidth,
@@ -284,6 +285,7 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     maxWidth: "100%",
     cursor: "auto",
   },
+  promptWidth: { maxWidth: isIOS ? "90%" : "100%" },
   containerSpacing: {
     marginBottom: theme.spacing[1],
   },
@@ -295,10 +297,12 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   },
   bubble: {
     backgroundColor: theme.colors.surface3,
-    borderRadius: theme.borderRadius["2xl"],
-    borderTopRightRadius: theme.borderRadius.sm,
+    borderRadius: isIOS ? theme.spacing[6] : theme.borderRadius["2xl"],
+    ...(isIOS
+      ? { borderCurve: "continuous" as const }
+      : { borderTopRightRadius: theme.borderRadius.sm }),
     paddingHorizontal: theme.spacing[4],
-    paddingVertical: theme.spacing[4],
+    paddingVertical: isIOS ? theme.spacing[3.5] : theme.spacing[4],
     minWidth: 0,
     maxWidth: "100%",
     flexShrink: 1,
@@ -338,9 +342,9 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     alignSelf: "flex-end",
     flexDirection: "row",
     alignItems: "center",
-    height: 24,
-    gap: theme.spacing[2],
-    marginTop: theme.spacing[2],
+    height: isIOS ? 44 : 24,
+    gap: isIOS ? 0 : theme.spacing[2],
+    marginTop: isIOS ? 0 : theme.spacing[2],
   },
   trailingRowHidden: {
     opacity: 0,
@@ -511,7 +515,10 @@ function UserMessageBody({
   return (
     <View style={containerStyle} testID="user-message" aria-busy={isPending}>
       <View
-        style={userMessageStylesheet.content}
+        style={[
+          userMessageStylesheet.content,
+          !hasAttachments && userMessageStylesheet.promptWidth,
+        ]}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
       >
@@ -540,25 +547,36 @@ function UserMessageBody({
           <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
             {formattedTimestamp}
           </Text>
-          {showRewind ? (
-            <UserMessageRewindMenu
-              serverId={serverId}
-              agentId={agentId}
-              messageId={messageId}
-              client={client}
-              images={images}
-              attachments={attachments}
-              capabilities={capabilities}
-              rewoundText={message}
-            />
-          ) : null}
-          {hasText ? (
-            <TurnCopyButton
-              getContent={getMessageContent}
-              containerStyle={userMessageStylesheet.copyButton}
-              accessibilityLabel={t("message.actions.copyMessage")}
-            />
-          ) : null}
+          <PromptActions
+            message={message}
+            capabilities={showRewind ? capabilities : undefined}
+            serverId={serverId}
+            agentId={agentId}
+            messageId={messageId}
+            client={client}
+            images={images}
+            attachments={attachments}
+          >
+            {showRewind ? (
+              <UserMessageRewindMenu
+                serverId={serverId}
+                agentId={agentId}
+                messageId={messageId}
+                client={client}
+                images={images}
+                attachments={attachments}
+                capabilities={capabilities}
+                rewoundText={message}
+              />
+            ) : null}
+            {hasText ? (
+              <TurnCopyButton
+                getContent={getMessageContent}
+                containerStyle={userMessageStylesheet.copyButton}
+                accessibilityLabel={t("message.actions.copyMessage")}
+              />
+            ) : null}
+          </PromptActions>
         </View>
       </View>
       {attachmentRoom && attachmentRulerRef ? (
@@ -1007,7 +1025,7 @@ export const TurnCopyButton = memo(function TurnCopyButton({
 
 const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   container: {
-    marginHorizontal: -13,
+    marginHorizontal: isIOS ? -9 : -13,
   },
   containerSpacing: {
     marginBottom: theme.spacing[1],
@@ -1024,7 +1042,17 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   pressablePressed: {
     opacity: 0.9,
   },
+  stepPill: {
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+    marginLeft: theme.spacing[2],
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.full,
+    paddingRight: theme.spacing[1],
+  },
+  stepChevron: { marginHorizontal: theme.spacing[1], flexShrink: 0 },
   disclosureButton: {
+    ...(isIOS ? { minHeight: 44 } : {}),
     flex: 1,
     minWidth: 0,
     paddingHorizontal: theme.spacing[2],
@@ -1050,13 +1078,13 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     paddingStart: theme.spacing[2],
   },
   iconBadge: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    width: isIOS ? 28 : 22,
+    height: isIOS ? 28 : 22,
+    borderRadius: isIOS ? 14 : 11,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: theme.spacing[1],
-    backgroundColor: "transparent",
+    marginRight: isIOS ? theme.spacing[2] : theme.spacing[1],
+    backgroundColor: isIOS ? theme.colors.surface2 : "transparent",
   },
   label: {
     color: theme.colors.foregroundMuted,
@@ -1182,8 +1210,9 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      <MarkdownRenderer
+      <ReplyBody
         text={revealedMessage}
+        reply
         agentCommands
         streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
         client={client}
@@ -1840,7 +1869,7 @@ function renderExpandableBadgeIcon({
     return (
       <View style={LUCIDE_TOOL_ICON_NUDGE_LEFT}>
         <ThemedIcon
-          size={12}
+          size={isIOS ? 16 : 12}
           uniProps={isActive ? foregroundColorMapping : mutedForegroundColorMapping}
         />
       </View>
@@ -1849,16 +1878,31 @@ function renderExpandableBadgeIcon({
   return null;
 }
 
+const StepSpinner = withUnistyles(LoadingSpinner, foregroundMutedColorMapping);
+
+function StepChevron({ interactive, expanded }: { interactive: boolean; expanded: boolean }) {
+  if (!isIOS || !interactive) return null;
+  const Chevron = expanded ? ThemedChevronDownIcon : ThemedChevronRightIcon;
+  return (
+    <View style={expandableBadgeStylesheet.stepChevron}>
+      <Chevron size={15} uniProps={foregroundMutedColorMapping} />
+    </View>
+  );
+}
+
 function renderExpandableBadgeIconSlot({
+  isLoading,
   showChevron,
   isExpanded,
   iconNode,
 }: {
+  isLoading: boolean;
   showChevron: boolean;
   isExpanded: boolean;
   iconNode: ReactNode;
 }): ReactNode {
-  if (showChevron) {
+  if (isIOS && isLoading) return <StepSpinner size="small" />;
+  if (!isIOS && showChevron) {
     const Chevron = isExpanded ? ThemedChevronDownIcon : ThemedChevronRightIcon;
     return (
       <View style={LUCIDE_CHEVRON_NUDGE_LEFT}>
@@ -1893,6 +1937,28 @@ function useDetailWheelPropagationBlocker(input: {
       node.removeEventListener("wheel", stopWheelPropagation);
     };
   }, [detailWrapperRef, enabled]);
+}
+
+function useBadgePressableStyle(
+  isExpanded: boolean,
+  isInteractive: boolean,
+  isPressed: boolean,
+  borderlessWhenExpanded: boolean,
+) {
+  const isStepPill = isIOS && borderlessWhenExpanded;
+  return useMemo(
+    () => [
+      expandableBadgeStylesheet.pressable,
+      isStepPill && expandableBadgeStylesheet.stepPill,
+      isPressed && isInteractive ? expandableBadgeStylesheet.pressablePressed : null,
+      isExpanded && expandableBadgeStylesheet.pressableExpanded,
+      isExpanded &&
+        (borderlessWhenExpanded
+          ? expandableBadgeStylesheet.pressableExpandedDetached
+          : expandableBadgeStylesheet.pressableExpandedAttached),
+    ],
+    [borderlessWhenExpanded, isExpanded, isInteractive, isPressed, isStepPill],
+  );
 }
 
 export const ExpandableBadge = memo(function ExpandableBadge({
@@ -1957,17 +2023,11 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isLastInSequence, resolvedDisableOuterSpacing, style],
   );
 
-  const pressableStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.pressable,
-      isPressed && isInteractive ? expandableBadgeStylesheet.pressablePressed : null,
-      isExpanded && expandableBadgeStylesheet.pressableExpanded,
-      isExpanded &&
-        (borderlessWhenExpanded
-          ? expandableBadgeStylesheet.pressableExpandedDetached
-          : expandableBadgeStylesheet.pressableExpandedAttached),
-    ],
-    [borderlessWhenExpanded, isExpanded, isInteractive, isPressed],
+  const pressableStyle = useBadgePressableStyle(
+    isExpanded,
+    isInteractive,
+    isPressed,
+    borderlessWhenExpanded,
   );
 
   const detailWrapperStyle = useMemo(
@@ -2020,6 +2080,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
   const iconNode = renderExpandableBadgeIcon({ isError, isActive, ThemedIcon });
   const iconSlotNode = renderExpandableBadgeIconSlot({
+    isLoading,
     showChevron: isInteractive && isActive,
     isExpanded,
     iconNode,
@@ -2060,6 +2121,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             qualifierPaint={qualifierPaint}
             isLoading={isLoading}
           />
+          <StepChevron interactive={isInteractive} expanded={isExpanded} />
         </Pressable>
         {onOpenFile && isHovered ? (
           <Pressable

@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { isIOS } from "@/constants/platform";
 import { View } from "react-native";
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -55,6 +56,7 @@ import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { Theme } from "@/styles/theme";
 import {
   hasActiveSidebarLabelFilter,
+  useSidebarViewStore,
   SIDEBAR_UNLABELLED_LABEL_KEY,
   type SidebarGroupMode,
   type SidebarLabelFilter,
@@ -219,6 +221,7 @@ export function SidebarDisplayPreferencesMenu({
 } = {}): ReactElement {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
+  const showRecentWorkspaces = useSidebarViewStore((state) => state.showRecentWorkspaces);
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
@@ -389,6 +392,20 @@ export function SidebarDisplayPreferencesMenu({
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"
         >
+          {isIOS && variant === "capsule" && workspaceSortSupported ? (
+            <>
+              <MenuItem
+                selected={
+                  preferences.grouping === "none" && preferences.workspaceSort === "lastPrompt"
+                }
+                onSelect={showRecentWorkspaces}
+                testID="sidebar-display-recent"
+              >
+                {t("shell.commandCenter.recentWorkspaces")}
+              </MenuItem>
+              <MenuSeparator />
+            </>
+          ) : null}
           <MenuSubTrigger
             id="grouping"
             value={t(GROUPING_LABEL_KEYS[preferences.grouping])}

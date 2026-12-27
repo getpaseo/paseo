@@ -1,5 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { ScrollView } from "react-native";
+import { useTranslation } from "react-i18next";
+import ListChecks from "lucide-react-native/icons/list-checks";
+import { isIOS } from "@/constants/platform";
 import Wrench from "lucide-react-native/icons/wrench";
 import { StyleSheet } from "react-native-unistyles";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
@@ -16,7 +19,7 @@ import {
   type ToolCallRowPresentation,
 } from "@/tool-calls/use-tool-call-presentation";
 import type { StreamItem, ThoughtItem, ToolCallItem } from "@/types/stream";
-import { describeToolCall } from "../grouping";
+import { describeToolCall, isRunning } from "../grouping";
 import { useOverviewSummaryLabel } from "./label";
 import type { OverviewSummary, OverviewToolCallGroup } from "./model";
 import { OverviewToolCallGroupSheet } from "./sheet";
@@ -111,7 +114,10 @@ function useToolCallRunPresentation(input: {
   cwd: string | undefined;
   serverId: string | undefined;
 }) {
-  const { item, group, cwd, serverId } = input;
+  const { t } = useTranslation();
+  const { group, cwd, serverId } = input;
+  const activeStep = isIOS && group?.isLoading ? group.run.calls.findLast(isRunning) : undefined;
+  const item = activeStep ?? input.item;
   const revealedThoughtText = useRevealedText(
     item.kind === "thought" ? item.text : "",
     item.kind === "thought" && item.status !== "ready" ? "streaming" : "complete",
@@ -131,7 +137,16 @@ function useToolCallRunPresentation(input: {
     cwd,
   });
   const aggregateSummary = useOverviewSummaryLabel(group?.summary ?? EMPTY_SUMMARY);
+  const badge = resolveBadgeDisplay({ group, aggregateSummary, loneDescriptor, lonePresentation });
+  if (isIOS && group) {
+    badge.icon = ListChecks;
+    badge.label = activeStep
+      ? lonePresentation.displayName
+      : t("toolCallGroup.steps.other", { count: group.run.calls.length });
+    badge.secondaryLabel = activeStep ? lonePresentation.summary : undefined;
+  }
   return {
+    badge,
     loneDescriptor,
     lonePresentation,
     aggregateSummary,
@@ -167,7 +182,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     standalone: true,
   });
 
-  const { loneDescriptor, lonePresentation, aggregateSummary } = useToolCallRunPresentation({
+  const { loneDescriptor, lonePresentation, aggregateSummary, badge } = useToolCallRunPresentation({
     item,
     group,
     cwd,
@@ -284,13 +299,6 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     lonePresentation.isLoadingDetails,
     shouldRenderInline,
   ]);
-
-  const badge = resolveBadgeDisplay({
-    group,
-    aggregateSummary,
-    loneDescriptor,
-    lonePresentation,
-  });
 
   return (
     <>

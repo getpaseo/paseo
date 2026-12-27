@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import { useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, useWindowDimensions, View } from "react-native";
@@ -170,13 +171,13 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.foreground,
       fontSize: theme.fontSize["4xl"],
       lineHeight: theme.fontSize["4xl"] * 1.3,
-      fontWeight: theme.fontWeight.medium,
+      fontWeight: isIOS ? "600" : theme.fontWeight.medium,
       textAlign: "center",
     },
     subtitle: {
-      marginTop: theme.spacing[1],
+      marginTop: isIOS ? 10 : theme.spacing[1],
       color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.base,
+      fontSize: isIOS ? 17 : theme.fontSize.base,
       textAlign: "center",
     },
     divider: {
@@ -187,7 +188,7 @@ const styles = StyleSheet.create((theme) => {
     },
     dividerLine: {
       flex: 1,
-      height: theme.borderWidth[1],
+      height: isIOS ? StyleSheet.hairlineWidth : theme.borderWidth[1],
       backgroundColor: theme.colors.border,
     },
     dividerText: {

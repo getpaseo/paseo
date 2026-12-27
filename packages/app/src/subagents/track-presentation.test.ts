@@ -33,6 +33,16 @@ function row(
 }
 
 describe("buildSubagentPillPresentation", () => {
+  it("calls out permission requests even while the child turn is open", () => {
+    const child = { ...row({ id: "one", status: "running" }), needsPermission: true };
+    expect(buildSubagentRowPresentationData(child).statusBucket).toBe("needs_input");
+    expect(
+      buildSubagentPillPresentation(i18n.t.bind(i18n), [
+        child,
+        row({ id: "two", status: "running" }),
+      ]).segments.map((s) => s.bucket),
+    ).toEqual(["needs_input", "running"]);
+  });
   // The real instance, so a label that names a key nobody added renders as that key and fails.
   beforeAll(async () => {
     if (!i18n.isInitialized) {

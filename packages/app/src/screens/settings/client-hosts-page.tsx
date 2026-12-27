@@ -18,6 +18,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isIOS } from "@/constants/platform";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { SignedInAccountSection } from "@/devices/access";
 import type { EnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
@@ -39,7 +41,7 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
-import { HostConnectionError } from "@/screens/settings/host-page";
+import { HostConnectionError, HostIdentity } from "@/screens/settings/host-page";
 import { HOST_REMOVAL_COPY, useHostRemovalConfirmation } from "@/screens/settings/host-removal";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
@@ -132,14 +134,22 @@ function ClientHostListRow({
   }
 
   const leading = useMemo(
-    () => (
-      <View style={styles.listLeading}>
-        <HostStatusDot serverId={host.serverId} />
-        <HostIconGlyph icon={resolvedIcon} color={host.appearance.color} size={ICON_SIZE.md} />
-      </View>
-    ),
+    () =>
+      isIOS ? (
+        <HostStatusIcon serverId={host.serverId} size="md" density backdrop="surface2" />
+      ) : (
+        <View style={styles.listLeading}>
+          <HostStatusDot serverId={host.serverId} />
+          <HostIconGlyph icon={resolvedIcon} color={host.appearance.color} size={ICON_SIZE.md} />
+        </View>
+      ),
     [host.appearance.color, host.serverId, resolvedIcon],
   );
+  const accessibilityLabel = useMemo(() => {
+    if (!isIOS) return undefined;
+    const state = t(`common.connectionStatus.${status ?? "connecting"}`);
+    return [host.label, state, hint, summary === state ? null : summary].filter(Boolean).join(", ");
+  }, [host.label, hint, status, summary, t]);
 
   return (
     <SettingsDetailRow
@@ -147,6 +157,7 @@ function ClientHostListRow({
       leading={leading}
       hint={hint}
       summary={summary}
+      accessibilityLabel={accessibilityLabel}
       onPress={handleOpen}
       testID={`client-host-row-${host.serverId}`}
     />
@@ -176,7 +187,7 @@ export function ClientHostsSection({
       info={t("settings.clientHosts.info")}
       testID="client-hosts-section"
     >
-      <SettingsCard testID="client-hosts-card">
+      <SettingsCard leadingIcons testID="client-hosts-card">
         {sortedHosts.map((host) => (
           <ClientHostListRow
             key={host.serverId}
@@ -250,9 +261,18 @@ function ClientHostRouteRow({
     <SettingsRow label={title} labelAccessory={activeBadge} hint={endpoint}>
       <View style={styles.routeTrailing}>
         <Text style={latencyError ? styles.latencyError : styles.latencyText}>{latencyText}</Text>
-        <Button variant="ghost" textStyle={styles.destructiveText} onPress={handlePressRemove}>
-          {t("settings.host.connections.removeAction")}
-        </Button>
+        {isIOS ? (
+          <Button
+            variant="ghost"
+            leftIcon={removeHostIcon}
+            accessibilityLabel={`${t("settings.host.connections.removeAction")} ${title} ${endpoint}`}
+            onPress={handlePressRemove}
+          />
+        ) : (
+          <Button variant="ghost" textStyle={styles.destructiveText} onPress={handlePressRemove}>
+            {t("settings.host.connections.removeAction")}
+          </Button>
+        )}
       </View>
     </SettingsRow>
   );
@@ -620,12 +640,16 @@ export function ClientHostDetailPage({
 
   return (
     <View testID="client-host-detail-page">
-      <SettingsDetailHeader
-        parent={parent}
-        icon={icon}
-        title={host.label}
-        titleTestID="client-host-detail-title"
-      />
+      {isIOS && isCompact ? (
+        <HostIdentity host={host} titleTestID="client-host-detail-title" />
+      ) : (
+        <SettingsDetailHeader
+          parent={parent}
+          icon={icon}
+          title={host.label}
+          titleTestID="client-host-detail-title"
+        />
+      )}
       <HostConnectionError serverId={serverId} />
       <SignedInAccountSection serverId={serverId} />
       <ClientHostRoutesSection host={host} isLocalHost={isLocalDaemon} onAddHost={onAddHost} />
@@ -651,12 +675,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   latencyText: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     fontVariant: ["tabular-nums"],
   },
   latencyError: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
     color: theme.colors.statusDanger,
   },
   destructiveText: {

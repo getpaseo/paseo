@@ -16,6 +16,7 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { formatLatency } from "@/utils/latency";
+import { isIOS } from "@/constants/platform";
 
 export { HostIconGlyph, HostStatusIcon };
 
@@ -164,9 +165,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: 6,
     minWidth: 0,
   },
-  // Matches the 14px host icon width on the row above so connection text aligns on the same rail.
+  // Match the host icon above so connection text aligns on the same rail.
   linkIconSlot: {
-    width: 14,
+    width: isIOS ? theme.iconSize.md : 14,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
@@ -176,28 +177,28 @@ const styles = StyleSheet.create((theme) => ({
   },
   connectionKind: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: isIOS ? theme.fontSize.sm + 5 : 16,
     color: theme.colors.foregroundMuted,
     flexShrink: 0,
   },
   connectionEndpoint: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
-    color: theme.colors.foregroundExtraMuted,
+    lineHeight: isIOS ? theme.fontSize.sm + 5 : 16,
+    color: isIOS ? theme.colors.foregroundMuted : theme.colors.foregroundExtraMuted,
     flexShrink: 1,
     minWidth: 0,
   },
   latency: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: isIOS ? theme.fontSize.sm + 5 : 16,
     color: theme.colors.foregroundMuted,
     fontVariant: ["tabular-nums"],
     flexShrink: 0,
   },
   statusText: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
-    color: theme.colors.foregroundExtraMuted,
-    flexShrink: 0,
+    lineHeight: isIOS ? theme.fontSize.sm + 5 : 16,
+    color: isIOS ? theme.colors.foregroundMuted : theme.colors.foregroundExtraMuted,
+    flexShrink: isIOS ? 1 : 0,
   },
 }));

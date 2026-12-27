@@ -470,6 +470,11 @@ export const ptBR: TranslationResources = {
     attachments: {
       dismissImage: "Dispensar imagem",
       closeImage: "Fechar imagem",
+      sharePhoto: "Salvar ou compartilhar imagem",
+      sharePhotoFailed: "Não foi possível salvar ou compartilhar a imagem",
+      loadVideo: "Carregar vídeo · {{size}} MB",
+      videoUpdate: "Atualize o host para reproduzir o vídeo",
+      videoRetry: "Vídeo indisponível · Tentar de novo",
       imageLoadFailed: "Não foi possível carregar a imagem",
       imageUnavailable: "Imagem indisponível",
       imagePreviewUnavailable: "Prévia da imagem indisponível.",
@@ -1418,6 +1423,13 @@ export const ptBR: TranslationResources = {
     },
   },
   sidebar: {
+    switchAccount: "Trocar conta",
+    hostResources: {
+      cpu: "CPU",
+      memory: "RAM",
+      storage: "Disco",
+      accessibility: "{{host}}, uso de CPU {{cpu}}, uso de memória {{memory}}",
+    },
     view: {
       failed: "Não foi possível carregar a visualização da barra lateral.",
       useDefault: "Usar visualização padrão",
@@ -2913,6 +2925,7 @@ export const ptBR: TranslationResources = {
     showLess: "Mostrar menos",
   },
   toolCallGroup: {
+    steps: { one: "{{count}} etapa", other: "{{count}} etapas" },
     thought: "Pensou",
     editedFiles: {
       one: "editou {{count}} arquivo",
@@ -3570,6 +3583,15 @@ export const ptBR: TranslationResources = {
         more: {
           title: "Menu Mais",
         },
+        mainTitle: "Barra lateral principal",
+        mainHint:
+          "Toque em + para adicionar um atalho aqui. Toque em − para movê-lo de volta para Mais.",
+        hiddenTitle: "Ocultos",
+        moveToMain: "Mover para a barra lateral",
+        moveToMore: "Mover para Mais",
+        hideShortcut: "Ocultar atalho",
+        shortcutActions: "Ações para {{label}}",
+        hostStatus: "Status do host",
         moveUp: "Mover para cima",
         moveDown: "Mover para baixo",
       },

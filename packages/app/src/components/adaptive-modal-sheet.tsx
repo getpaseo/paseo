@@ -34,7 +34,7 @@ import {
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useDragScrollContainer } from "@/dnd";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
@@ -134,12 +134,13 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minHeight: 0,
     backgroundColor: theme.colors.surface0,
-    borderRadius: theme.borderRadius.xl,
+    borderRadius: isIOS ? 28 : theme.borderRadius.xl,
+    ...(isIOS ? { borderCurve: "continuous" } : {}),
     borderWidth: 1,
     borderColor: theme.colors.borderAccent,
   },
   headerContainer: {
-    borderBottomWidth: 1,
+    borderBottomWidth: isIOS ? StyleSheet.hairlineWidth : 1,
     borderBottomColor: theme.colors.border,
   },
   // One height for every sheet header whatever its buttons; a hung 44pt touch frame fits inside it.
@@ -175,8 +176,8 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   title: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
+    fontSize: isIOS ? 20 : theme.fontSize.base,
+    fontWeight: isIOS ? "600" : theme.fontWeight.medium,
   },
   subtitle: {
     color: theme.colors.foregroundMuted,
@@ -226,14 +227,14 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
-    borderBottomWidth: 1,
+    borderBottomWidth: isIOS ? StyleSheet.hairlineWidth : 1,
     borderBottomColor: theme.colors.border,
   },
   inlineTitle: {
     flex: 1,
     minWidth: 0,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.medium,
+    fontSize: isIOS ? 20 : theme.fontSize.base,
+    fontWeight: isIOS ? "600" : theme.fontWeight.medium,
     color: theme.colors.foreground,
   },
   searchInput: {
@@ -281,7 +282,7 @@ const styles = StyleSheet.create((theme) => ({
   footer: {
     paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
     paddingVertical: theme.spacing[3],
-    borderTopWidth: 1,
+    borderTopWidth: isIOS ? StyleSheet.hairlineWidth : 1,
     borderTopColor: theme.colors.border,
     flexDirection: "row",
     alignItems: "center",
@@ -297,18 +298,28 @@ export function SheetBackground({ style }: BottomSheetBackgroundProps) {
     () => [
       style,
       {
-        backgroundColor: theme.colors.surface0,
-        borderTopLeftRadius: theme.borderRadius["2xl"],
-        borderTopRightRadius: theme.borderRadius["2xl"],
+        backgroundColor: isIOS ? theme.colors.surface1 : theme.colors.surface0,
+        borderTopLeftRadius: isIOS ? 32 : theme.borderRadius["2xl"],
+        borderTopRightRadius: isIOS ? 32 : theme.borderRadius["2xl"],
+        ...(isIOS
+          ? {
+              borderCurve: "continuous" as const,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.colors.borderAccent,
+            }
+          : {}),
       },
     ],
-    [style, theme.colors.surface0, theme.borderRadius],
+    [style, theme.colors, theme.borderRadius],
   );
   return <Animated.View pointerEvents="none" style={combinedStyle} />;
 }
 
 const ThemedBottomSheetHandle = withUnistyles(BottomSheetHandle, (theme) => ({
-  indicatorStyle: { backgroundColor: theme.colors.palette.zinc[600] },
+  indicatorStyle: {
+    backgroundColor: isIOS ? theme.colors.surface4 : theme.colors.palette.zinc[600],
+    ...(isIOS ? { width: 36, height: 5 } : {}),
+  },
 }));
 
 /** The compact sheet's drag handle: Gorhom's `handleComponent` for every bottom sheet. */

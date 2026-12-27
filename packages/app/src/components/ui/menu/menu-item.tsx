@@ -1,3 +1,4 @@
+import { iosGroupColor } from "@/styles/ios-surfaces";
 import {
   isValidElement,
   useCallback,
@@ -22,7 +23,7 @@ import CheckCircle from "lucide-react-native/icons/circle-check-big";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { isWeb } from "@/constants/platform";
+import { isIOS, isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { MenuDepthProvider, useMenuContext } from "./menu-context";
 import { MENU_ITEM_HEIGHT } from "./menu-geometry";
@@ -48,7 +49,7 @@ const successMapping = (theme: Theme) => ({ color: theme.colors.palette.green[50
  * `lineHeight` to the platform and the content outgrows `minHeight`, which then does nothing and
  * the rows drift taller again. On compact, `minHeight` leads instead and the label centres in it.
  */
-const MENU_ITEM_LINE_HEIGHT = 18;
+const MENU_ITEM_LINE_HEIGHT = isIOS ? 22 : 18;
 
 /**
  * Space between two rows, owned by the page rather than the rows. Zero because only one row is
@@ -76,7 +77,8 @@ export type ActionStatus = "idle" | "pending" | "success";
  *
  * It also carries the page's depth, so the two presentations cannot disagree about what a page is.
  */
-function resolveMenuPageStyle(raw: boolean | "fill") {
+function resolveMenuPageStyle(raw: boolean | "fill", popover: boolean) {
+  if (isIOS && !raw && popover) return styles.popover;
   if (raw === "fill") return styles.rawFillPage;
   return raw ? styles.rawPage : styles.page;
 }
@@ -93,9 +95,10 @@ export function MenuPage({
   onContentEndLayout?: (event: LayoutChangeEvent) => void;
   contentEndRef?: RefObject<View | null>;
 }>): ReactElement {
+  const { presentation } = useMenuContext("MenuPage");
   return (
     <MenuDepthProvider value={depth}>
-      <View style={resolveMenuPageStyle(raw)}>
+      <View style={resolveMenuPageStyle(raw, presentation === "popover")}>
         {children}
         {onContentEndLayout ? (
           <View
@@ -165,11 +168,11 @@ export function MenuHint({
  * reads as a line that slipped out of the list.
  */
 export function menuRowContentInset(theme: Theme): number {
-  return theme.spacing[1] + theme.borderWidth[1] + theme.spacing[2];
+  return isIOS ? 16 : theme.spacing[1] + theme.borderWidth[1] + theme.spacing[2];
 }
 
 function rowPaddingVertical(theme: Theme): number {
-  return theme.spacing[1];
+  return isIOS ? 8 : theme.spacing[1];
 }
 
 /**
@@ -470,7 +473,7 @@ function MenuRow({
         <View style={styles.customItemContent}>{label}</View>
       ) : (
         <View style={styles.itemContent}>
-          <Text numberOfLines={1} style={itemTextStyle}>
+          <Text numberOfLines={isIOS ? 2 : 1} style={itemTextStyle}>
             {label}
           </Text>
           {description && !isPending && !isSuccess ? (
@@ -498,11 +501,29 @@ function MenuRow({
   );
 }
 
+const rowShape = isIOS ? { borderCurve: "continuous" as const } : {};
+const rowHeight = isIOS ? 50 : MENU_ITEM_HEIGHT;
+const rowPadding = isIOS ? 11 : 8;
+const leadingSize = isIOS ? 22 : 16;
+function activeFill(theme: Theme) {
+  return isIOS ? theme.colors.surface3 : theme.colors.surface2;
+}
 const styles = StyleSheet.create((theme) => ({
   page: {
+    ...(isIOS
+      ? {
+          marginHorizontal: 16,
+          marginBottom: 8,
+          backgroundColor: iosGroupColor(theme),
+          borderRadius: 22,
+          borderCurve: "continuous",
+          overflow: "hidden",
+        }
+      : {}),
     paddingVertical: theme.spacing[1],
     gap: MENU_ROW_GAP,
   },
+  popover: { paddingVertical: 6 },
   rawPage: {
     flexGrow: 1,
     flexShrink: 1,
@@ -517,7 +538,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   labelContainer: {
-    paddingHorizontal: theme.spacing[3],
+    paddingHorizontal: isIOS ? 16 : theme.spacing[3],
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[1],
   },
@@ -536,14 +557,15 @@ const styles = StyleSheet.create((theme) => ({
   // No horizontal margin, and the page has no horizontal padding, so the rule still runs the
   // full width of the surface rather than reading as an inset tick between two chips.
   separator: {
-    height: 1,
-    marginVertical: theme.spacing[1],
+    height: isIOS ? StyleSheet.hairlineWidth : 1,
+    marginHorizontal: isIOS ? 16 : 0,
+    marginVertical: isIOS ? 7 : theme.spacing[1],
     backgroundColor: theme.colors.borderAccent,
   },
   // A hint with `trailing` is a key on the left edge and its value on the right, so the values
   // line up down the menu's right rail instead of ragging with the length of each key.
   hintContainer: {
-    paddingHorizontal: theme.spacing[3],
+    paddingHorizontal: isIOS ? 16 : theme.spacing[3],
     paddingVertical: theme.spacing[2],
     flexDirection: "row",
     alignItems: "center",
@@ -572,14 +594,15 @@ const styles = StyleSheet.create((theme) => ({
   item: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: MENU_ITEM_HEIGHT,
-    gap: theme.spacing[2],
+    minHeight: rowHeight,
+    gap: isIOS ? 12 : theme.spacing[2],
     marginHorizontal: theme.spacing[1],
-    paddingHorizontal: theme.spacing[2],
+    paddingHorizontal: rowPadding,
     paddingVertical: rowPaddingVertical(theme),
     borderWidth: theme.borderWidth[1],
     borderColor: "transparent",
-    borderRadius: theme.borderRadius.md,
+    borderRadius: isIOS ? 16 : theme.borderRadius.md,
+    ...rowShape,
     outlineWidth: 0,
     outlineColor: "transparent",
   },
@@ -588,14 +611,15 @@ const styles = StyleSheet.create((theme) => ({
   field: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: MENU_ITEM_HEIGHT,
+    minHeight: rowHeight,
     marginHorizontal: theme.spacing[1],
-    paddingHorizontal: theme.spacing[2],
+    paddingHorizontal: rowPadding,
     paddingVertical: rowPaddingVertical(theme),
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface2,
+    borderRadius: isIOS ? 16 : theme.borderRadius.md,
+    ...rowShape,
+    backgroundColor: activeFill(theme),
   },
   fieldFocused: {
     borderColor: theme.colors.borderFocus,
@@ -611,14 +635,14 @@ const styles = StyleSheet.create((theme) => ({
     outlineColor: "transparent",
   },
   itemHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: activeFill(theme),
   },
   itemPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: activeFill(theme),
   },
   // The row you are inside, not the value you chose. A chosen value is marked by its check.
   itemActive: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: activeFill(theme),
   },
   itemDisabled: {
     opacity: 0.5,
@@ -627,7 +651,7 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0.72,
   },
   itemText: {
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? 17 : theme.fontSize.base,
     lineHeight: MENU_ITEM_LINE_HEIGHT,
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.normal,
@@ -647,16 +671,17 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
   },
   checkSlot: {
-    width: 16,
+    width: leadingSize,
     alignItems: "center",
     justifyContent: "center",
   },
   leadingSlot: {
-    width: 16,
+    width: leadingSize,
     alignItems: "center",
     justifyContent: "center",
   },
   trailingSlot: {
+    ...(isIOS ? { maxWidth: "50%" } : {}),
     marginLeft: "auto",
     alignItems: "center",
     justifyContent: "center",

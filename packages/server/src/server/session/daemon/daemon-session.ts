@@ -18,6 +18,7 @@ import {
   type DaemonWebSocketRuntimeDiagnosticSnapshot,
 } from "./diagnostics.js";
 import { DaemonSelfUpdateSessionController } from "./daemon-self-update-session-controller.js";
+import { getHostResources } from "./host-resources.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import type { HubRelationshipManagement } from "../../hub/relationship-controller.js";
@@ -308,6 +309,15 @@ export class DaemonSession {
       await owner.release();
       throw error;
     }
+  }
+
+  async handleGetHostResourcesRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.get_host_resources.request" }>,
+  ): Promise<void> {
+    this.host.emit({
+      type: "daemon.get_host_resources.response",
+      payload: { requestId: msg.requestId, ...(await getHostResources()) },
+    });
   }
 
   async handleGetStatusRequest(

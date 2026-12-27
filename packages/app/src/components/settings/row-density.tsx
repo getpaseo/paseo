@@ -9,6 +9,7 @@ import {
   type ControlSize,
 } from "@/components/ui/control-geometry";
 import { menuRowContentInset } from "@/components/ui/menu";
+import { isIOS } from "@/constants/platform";
 
 // The container decides how its rows lay out; a row never knows on its own where it is.
 //
@@ -84,29 +85,34 @@ export function useSettingsRowLayout(): SettingsRowLayout {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  baseRow: createCardRowGeometry(theme),
+  baseRow: {
+    ...createCardRowGeometry(theme),
+    ...(isIOS ? { minHeight: 50, paddingVertical: theme.spacing[2] } : {}),
+  },
   rowTitle: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+    fontSize: isIOS ? theme.fontSize.lg : theme.fontSize.base,
   },
   rowHint: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    marginTop: theme.spacing[1],
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
+    marginTop: isIOS ? theme.spacing[0.5] : theme.spacing[1],
   },
   // Every nested row is as tall as one holding an `sm` control, so rows with and without a
   // trailing button line up.
   nestedRow: {
     paddingVertical: theme.spacing[2],
-    minHeight: mapLayout(CONTROL_HEIGHTS.sm, (height) => height + theme.spacing[2] * 2),
+    minHeight: isIOS
+      ? 48
+      : mapLayout(CONTROL_HEIGHTS.sm, (height) => height + theme.spacing[2] * 2),
   },
   // A list row is a touch target tall on every input; a switch still fits inside its padding.
   listRow: {
     paddingVertical: theme.spacing[2],
-    minHeight: TOUCH_TARGET,
+    minHeight: isIOS ? 50 : TOUCH_TARGET,
   },
   nestedText: {
-    fontSize: theme.fontSize.sm,
+    fontSize: isIOS ? theme.fontSize.base : theme.fontSize.sm,
   },
   menuRow: {
     paddingHorizontal: menuRowContentInset(theme),

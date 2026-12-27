@@ -24,7 +24,7 @@ import {
   type PanelLayoutInput,
   type SortOption,
 } from "./state";
-import { isWeb } from "@/constants/platform";
+import { isIPad, isWeb } from "@/constants/platform";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import type { WorkspaceRef } from "@/workspace/ref";
 export { selectPresentedMobilePanel } from "./state";
@@ -125,7 +125,7 @@ export interface PanelState {
   toggleFileTreeVisible: () => void;
 }
 
-const DEFAULT_DESKTOP_OPEN = isWeb;
+const DEFAULT_DESKTOP_OPEN = isWeb || isIPad;
 
 const PERSISTED_KEYS = [
   "desktop",

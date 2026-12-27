@@ -1,3 +1,4 @@
+import { isIOS } from "@/constants/platform";
 import type { ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -54,12 +55,18 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: bySizing({ touch: 60, pointer: 52 }),
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: isIOS ? theme.spacing[3] : theme.spacing[2],
   },
   icon: { width: 16, alignItems: "center" },
   text: { flex: 1, minWidth: 0, gap: 2 },
-  name: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
-  status: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  name: {
+    color: theme.colors.foreground,
+    fontSize: isIOS ? Math.max(theme.fontSize.base, 17) : theme.fontSize.base,
+  },
+  status: {
+    color: theme.colors.foregroundMuted,
+    fontSize: isIOS ? Math.max(theme.fontSize.sm, 14) : theme.fontSize.sm,
+  },
   attention: { color: theme.colors.foreground },
   danger: { color: theme.colors.statusDanger },
 }));

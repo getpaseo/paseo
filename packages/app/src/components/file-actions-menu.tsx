@@ -18,6 +18,7 @@ import Trash2 from "lucide-react-native/icons/trash";
 import Undo2 from "lucide-react-native/icons/undo-2";
 import { useTranslation } from "react-i18next";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { isIOS } from "@/constants/platform";
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -49,6 +50,7 @@ function optionalFileAction(
 
 interface FileActionsContextMenuContentProps {
   fileKind: "file" | "directory";
+  fileName?: string;
   fileExists?: boolean;
   onOpenFile?: () => void;
   onOpenInEditor?: () => void;
@@ -78,6 +80,7 @@ interface FileActionsContextMenuContentProps {
  */
 export function FileActionsContextMenuContent({
   fileKind,
+  fileName,
   fileExists = true,
   onOpenFile,
   onOpenInEditor,
@@ -286,6 +289,7 @@ export function FileActionsContextMenuContent({
   return (
     <ContextMenuContent
       align="start"
+      sheetTitle={isIOS ? fileName : undefined}
       width={220}
       testID={testIDPrefix ? `${testIDPrefix}-context-menu` : undefined}
     >
@@ -304,7 +308,7 @@ function FileActionMenuItem({ action }: { action: FileAction }): ReactElement {
     const ThemedIcon = withUnistyles(action.icon);
     return (
       <ThemedIcon
-        size={ICON_SIZE.sm}
+        size={isIOS ? 18 : ICON_SIZE.sm}
         uniProps={action.destructive ? destructiveColorMapping : foregroundMutedColorMapping}
       />
     );
