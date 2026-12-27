@@ -67,6 +67,15 @@ Playwright notes:
 - On Windows, spawn Node entrypoints through `process.execPath`, not `npx` or `.cmd` shims, and kill the process tree on teardown. The `asdf`-backed local Elixir relay stays POSIX-only.
 - Tests that create projects or workspaces must delete those daemon records on close; deleting the temp directory alone leaks the record.
 
+## Ad-hoc daemon testing
+
+Use `createTestPaseoDaemon` and `DaemonClient` from `packages/server/src/server/test-utils/` to drive an isolated in-process daemon in tests. Never restart the main daemon on port `6767` or the dev daemon on port `6768`.
+
+- Pass `appVersion: "0.1.45"` or newer to `DaemonClient` when testing non-legacy providers; older or missing versions hide them.
+- Call `client.fetchAgents({ subscribe: {} })` when a test needs agent subscriptions; `daemon-test-context.ts` runs it automatically.
+- Pass `providerOverrides` on `createTestPaseoDaemon` to override provider configuration in isolation.
+- `createPaseoDaemon` is test-only. Executable daemon processes boot through `scripts/supervisor-entrypoint.ts`.
+
 ## Server integration tests on Windows
 
 CI runs the files in `test:integration:files` (`packages/server/package.json`). Ubuntu runs all of them plus `test:integration:named`; Windows runs the same list minus the `--exclude` entries in `.github/workflows/ci.yml` plus `test:integration:named:windows`.
