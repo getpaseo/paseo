@@ -1,6 +1,6 @@
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
-import type { WorkspaceRegistry } from "./workspace-registry.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 
 export interface UntrustedWorkspaceSource {
   kind: "change_request";
@@ -34,6 +34,37 @@ export async function assertWorkspaceAutomationAllowedForWorkspace(
   const workspace = await registry.get(workspaceId);
   if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`);
   assertWorkspaceAutomationAllowed(workspace.untrustedSource);
+}
+
+export function createWorkspaceProjectResourceApproval(registry: Pick<WorkspaceRegistry, "get">) {
+  async function trustedWorkspace(workspaceId: string, cwd: string) {
+    const workspace = await registry.get(workspaceId);
+    if (
+      !workspace ||
+      workspace.archivedAt !== null ||
+      workspace.untrustedSource !== undefined ||
+      !createRealpathAwarePathMatcher(workspace.cwd)(cwd)
+    ) {
+      return null;
+    }
+    return workspace;
+  }
+
+  return async (
+    workspaceId: string,
+    cwd: string,
+    parent?: Pick<PersistedWorkspaceRecord, "workspaceId" | "cwd">,
+  ): Promise<boolean> => {
+    const workspace = await trustedWorkspace(workspaceId, cwd);
+    if (!workspace) return false;
+    if (!parent) return true;
+    if (parent.workspaceId === workspaceId) {
+      return createRealpathAwarePathMatcher(workspace.cwd)(parent.cwd);
+    }
+    if (workspace.projectId === null) return false;
+    const source = await trustedWorkspace(parent.workspaceId, parent.cwd);
+    return source?.projectId === workspace.projectId;
+  };
 }
 
 export async function isCheckoutUntrusted(

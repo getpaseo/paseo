@@ -24,6 +24,7 @@ import {
   SYSTEM_PLUGIN_CALLER,
   type DaemonCaller,
 } from "../authorization/index.js";
+import type { CreateAgentPlacement } from "./create-agent/intent.js";
 import { applyRecordPatch } from "../record-patch.js";
 import { AGENT_IDENTITY_ENV } from "../paseo-env.js";
 import type {
@@ -122,6 +123,7 @@ import { startAgentRun } from "./agent-prompt.js";
 import {
   appendUniquePreviousSession,
   clearPersistedSessionTruth,
+  type ProjectResourceAccess,
   type SerializableAgentConfig,
   type StoredAgentRecord,
   type AgentStorage,
@@ -777,6 +779,8 @@ type ProviderClientMap = Partial<Record<AgentProvider, AgentClient>>;
 export interface CreateAgentOptions {
   /** Runtime-only intent from an interactive user-session boundary. */
   approveProjectResources?: boolean;
+  /** How an MCP-created agent resolves project resources on every launch. */
+  projectResourceAccess?: ProjectResourceAccess;
   labels?: Record<string, string>;
   metadata?: AgentMetadata;
   initialPrompt?: string;
@@ -816,7 +820,11 @@ export interface AgentManagerOptions {
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
-  resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
+  resolveWorkspaceProjectResourceApproval?: (
+    workspaceId: string,
+    cwd: string,
+    parent?: CreateAgentPlacement,
+  ) => Promise<boolean>;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
@@ -1065,6 +1073,12 @@ interface ManagedAgentBase {
    */
   background?: boolean;
   /**
+   * How project resources are approved on every launch. Omitted for user-created agents,
+   * whose workspace trust applies; MCP-created agents pin a parent placement or denial so
+   * first launch and resume agree.
+   */
+  projectResourceAccess?: ProjectResourceAccess;
+  /**
    * User-defined labels for categorizing agents (e.g., { surface: "workspace" }).
    */
   labels: Record<string, string>;
@@ -1311,6 +1325,19 @@ function resolveResumeWorkspaceId({
   return options?.workspaceId ?? record?.workspaceId;
 }
 
+function resolveStoredProjectResourceLaunch(
+  record: StoredAgentRecord | null,
+  options: ResumeAgentOptions | undefined,
+): { approveProjectResources: boolean; projectResourceAccess?: ProjectResourceAccess } {
+  const projectResourceAccess = record?.projectResourceAccess;
+  return {
+    approveProjectResources: projectResourceAccess
+      ? false
+      : options?.approveProjectResources === true,
+    ...(projectResourceAccess ? { projectResourceAccess } : {}),
+  };
+}
+
 function validateAgentId(agentId: string, source: string): string {
   const result = AgentIdSchema.safeParse(agentId);
   if (!result.success) {
@@ -1551,6 +1578,7 @@ function extractSwitchSourceFromLive(
     metadata: live.metadata,
     owner: live.owner,
     background: live.background,
+    projectResourceAccess: live.projectResourceAccess ?? storedRecord?.projectResourceAccess,
     launchEnv: live.launchEnv,
     createdAt: live.createdAt,
     lastUserMessageAt: live.lastUserMessageAt,
@@ -1574,6 +1602,7 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
     metadata: storedRecord.metadata ?? {},
     owner: storedRecord.owner,
     background: storedRecord.background ?? false,
+    projectResourceAccess: storedRecord.projectResourceAccess,
     launchEnv: storedRecord.launchEnv,
     createdAt: new Date(storedRecord.createdAt),
     lastUserMessageAt: storedRecord.lastUserMessageAt
@@ -3001,7 +3030,8 @@ export class AgentManager {
       config,
       record.id,
       {
-        approveProjectResources: !record.archivedAt,
+        approveProjectResources: record.projectResourceAccess ? false : !record.archivedAt,
+        projectResourceAccess: record.projectResourceAccess,
         labels: record.labels,
         metadata: record.metadata,
         workspaceId: record.workspaceId,
@@ -3086,6 +3116,7 @@ export class AgentManager {
         labels: options.labels ?? {},
         metadata: options.metadata ?? {},
         approveProjectResources: options.approveProjectResources === true,
+        projectResourceAccess: options.projectResourceAccess,
         internal: storedConfig.internal === true,
         caller: options.caller,
       },
@@ -3107,6 +3138,7 @@ export class AgentManager {
       workspaceId: options.workspaceId,
       owner: options.owner,
       background: options.background,
+      projectResourceAccess: options.projectResourceAccess,
       launchEnv: options.env ? { ...options.env } : undefined,
       ...(origin.kind === "reopened" ? reopenedRegistrationOptions(origin) : {}),
     });
@@ -3277,6 +3309,7 @@ export class AgentManager {
 
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
+    const projectResourceLaunch = resolveStoredProjectResourceLaunch(record, options);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
       { purpose, env: launchEnv, resolveDefaultModel: !authoritativeConfig },
@@ -3299,7 +3332,8 @@ export class AgentManager {
         title: record?.title ?? mergedConfig.title ?? null,
         background: options?.background,
         ...agentEntityData(record ?? options),
-        approveProjectResources: options?.approveProjectResources === true,
+        approveProjectResources: projectResourceLaunch.approveProjectResources,
+        projectResourceAccess: projectResourceLaunch.projectResourceAccess,
         internal: isInternalResume(storedConfig, record, options),
         caller: options?.caller,
       },
@@ -3333,6 +3367,7 @@ export class AgentManager {
           }
         : {}),
       workspaceId,
+      projectResourceAccess: projectResourceLaunch.projectResourceAccess,
       launchEnv,
       persistence:
         purpose === "interactive" && session.persistenceUpdatedOnResume
@@ -3823,7 +3858,8 @@ export class AgentManager {
           background: source.background,
           labels: source.labels,
           metadata: source.metadata,
-          approveProjectResources: true,
+          approveProjectResources: !source.projectResourceAccess,
+          projectResourceAccess: source.projectResourceAccess,
           internal: source.internal === true,
           caller: input.caller,
         },
@@ -3906,6 +3942,7 @@ export class AgentManager {
         workspaceId: source.workspaceId,
         owner: source.owner,
         background: source.background,
+        projectResourceAccess: source.projectResourceAccess,
         launchEnv: source.launchEnv,
         createdAt: source.createdAt,
         updatedAt: new Date(),
@@ -4025,6 +4062,7 @@ export class AgentManager {
     const preservedSessionMetrics = existing.sessionMetrics;
     const preservedLastError = existing.lastError;
     const preservedAttention = existing.attention;
+    const projectResourceAccess = existing.projectResourceAccess;
     const handle = existing.persistence;
     const provider = handle?.provider ?? existing.provider;
     const client = this.requireClient(provider);
@@ -4053,7 +4091,8 @@ export class AgentManager {
         background: existing.background,
         labels: existing.labels,
         metadata: existing.metadata,
-        approveProjectResources: !existing.internal,
+        approveProjectResources: projectResourceAccess ? false : !existing.internal,
+        projectResourceAccess,
         internal: existing.internal === true,
         caller: options?.caller,
       },
@@ -4097,6 +4136,7 @@ export class AgentManager {
         workspaceId: existing.workspaceId,
         owner: existing.owner,
         background: existing.background,
+        projectResourceAccess,
         launchEnv: existing.launchEnv,
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt,
@@ -7871,6 +7911,7 @@ export class AgentManager {
       workspaceId?: string;
       owner?: AgentOwner;
       background?: boolean;
+      projectResourceAccess?: ProjectResourceAccess;
       launchEnv?: Record<string, string>;
     },
   ): Promise<ManagedAgent> {
@@ -8194,6 +8235,7 @@ export class AgentManager {
           persistence?: AgentPersistenceHandle;
           workspaceId?: string;
           owner?: AgentOwner;
+          projectResourceAccess?: ProjectResourceAccess;
           launchEnv?: Record<string, string>;
         }
       | undefined;
@@ -8245,6 +8287,7 @@ export class AgentManager {
       attention: resolveInitialAttention(options.attention),
       internal: config.internal ?? false,
       background: params.background,
+      projectResourceAccess: options.projectResourceAccess,
       ...agentEntityData(options),
     } as ActiveManagedAgent;
   }
@@ -10314,6 +10357,7 @@ export class AgentManager {
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
       approveProjectResources?: boolean;
+      projectResourceAccess?: ProjectResourceAccess;
       internal?: boolean;
       caller?: DaemonCaller;
     },
@@ -10392,15 +10436,22 @@ export class AgentManager {
       purpose: PluginSessionOpenRequest["purpose"];
       workspaceId?: string | null;
       approveProjectResources?: boolean;
+      projectResourceAccess?: ProjectResourceAccess;
       internal?: boolean;
     },
   ): Promise<void> {
+    const access = opening?.projectResourceAccess;
+    const parent = access?.kind === "parent" ? access.parent : undefined;
+    const requestsApproval =
+      access?.kind === "none"
+        ? false
+        : opening?.approveProjectResources === true || parent !== undefined;
     if (
       opening?.purpose === "interactive" &&
-      opening.approveProjectResources === true &&
+      requestsApproval &&
       opening.internal !== true &&
       opening.workspaceId &&
-      (await this.resolveWorkspaceProjectResourceApproval?.(opening.workspaceId, cwd))
+      (await this.resolveWorkspaceProjectResourceApproval?.(opening.workspaceId, cwd, parent))
     ) {
       context.approveProjectResources = true;
     }
