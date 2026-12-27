@@ -15,6 +15,7 @@ import {
   type TextStyle,
 } from "react-native";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import type {
   PromptEditorHandle,
   PromptEditorProps,
@@ -139,19 +140,27 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
   const inputRef = useRef<EditingTextInputHandle | null>(null);
   const selectionRef = useRef(endOf(initialText));
   // Native text inputs report no line count, so an invisible copy of the text reports it.
-  const [measuredText, setMeasuredText] = useState(initialText);
+  // Keyed by `resetKey` so draft reloads sync during render without a SyncLane layout setState.
+  const [measuredText, setMeasuredText] = useKeyedState(resetKey, initialText);
+
+  const syncInputText = useCallback(
+    (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
+      // Reloading the text already shown leaves the native caret, and so the snapshot, where it is.
+      const reloadsShownText = selection === undefined && text === inputRef.current?.getText();
+      if (!reloadsShownText) selectionRef.current = selection ?? endOf(text);
+      // Without a requested selection the native input keeps its own caret, as it did before the seam.
+      inputRef.current?.replaceText(text, selection, options);
+    },
+    [],
+  );
 
   const replaceText = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
       if (text !== "") onDirty();
-      // Reloading the text already shown leaves the native caret, and so the snapshot, where it is.
-      const reloadsShownText = selection === undefined && text === inputRef.current?.getText();
-      if (!reloadsShownText) selectionRef.current = selection ?? endOf(text);
       setMeasuredText(text);
-      // Without a requested selection the native input keeps its own caret, as it did before the seam.
-      inputRef.current?.replaceText(text, selection, options);
+      syncInputText(text, selection, options);
     },
-    [onDirty],
+    [onDirty, setMeasuredText, syncInputText],
   );
 
   const getSnapshot = useCallback(
@@ -182,10 +191,12 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
         inputRef.current?.reset();
       },
     }),
-    [getSnapshot, onDirty, replaceText],
+    [getSnapshot, onDirty, replaceText, setMeasuredText],
   );
 
-  useResetKey({ resetKey, initialText, replaceText });
+  // Render already synced `pristineEmpty` and `measuredText` for `resetKey`, so layout only
+  // updates the imperative native input without scheduling a SyncLane state update.
+  useResetKey({ resetKey, initialText, replaceText: syncInputText });
 
   const handleFocus = useCallback(() => {
     // Once focused, native may queue a keystroke before JS sees it; exclude this instance from
@@ -200,7 +211,7 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
       setMeasuredText(text);
       onChangeText(text);
     },
-    [onChangeText, onDirty],
+    [onChangeText, onDirty, setMeasuredText],
   );
 
   const handleSelectionChange = useCallback(
