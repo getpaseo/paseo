@@ -25,6 +25,7 @@ import {
   type SortableItemLayout,
   type SortableListRenderItemInfo,
 } from "./index";
+import { watchedScrollContainerCount } from "./internal/row-window";
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -84,6 +85,7 @@ const styles = RNStyleSheet.create({
     backgroundColor: "#e4e4e7",
   },
   scroller: { width: 280, height: 120 },
+  longScroller: { width: 280, height: 400 },
   nestedScroller: { width: 280, height: 160 },
   spacer: { height: 60 },
   customIndicator: { width: 3, height: 36, backgroundColor: "#2563eb" },
@@ -547,6 +549,45 @@ function VirtualizedSidebarScene({
       {...scrollProps}
       testID="virtualized-outer-list"
     />
+  );
+}
+
+const LONG_ITEMS: RowItem[] = Array.from({ length: 200 }, (_, i) => ({
+  id: `l${i}`,
+  label: `Long ${i}`,
+  size: 40,
+}));
+
+function LongListScene({ reorderLog }: { reorderLog: string[][] }) {
+  const [items, setItems] = useState<RowItem[]>(LONG_ITEMS);
+  const handleReorder = useCallback(
+    (next: RowItem[]) => {
+      reorderLog.push(next.map(keyOf));
+      setItems(next);
+    },
+    [reorderLog],
+  );
+  const renderRow = useCallback(
+    ({ item }: SortableListRenderItemInfo<RowItem>) => (
+      <DragHandle variant="container" testID={`lhandle-${item.id}`}>
+        <View testID={`lrow-${item.id}`} style={styles.virtualizedRow}>
+          <Text>{item.label}</Text>
+        </View>
+      </DragHandle>
+    ),
+    [],
+  );
+  return (
+    <ScrollView style={styles.longScroller} testID="long-outer">
+      <SortableList
+        data={items}
+        keyExtractor={keyOf}
+        renderItem={renderRow}
+        onReorder={handleReorder}
+        handleOnly
+        testID="long-sortable"
+      />
+    </ScrollView>
   );
 }
 
@@ -1365,5 +1406,65 @@ describe("SortableList browser behavior", () => {
       firePointer(window, "pointerup", v42Pt.x, v42Pt.y + 20, 202);
     });
     expect(reorderLog).toHaveLength(1);
+  });
+
+  it("on web draws the rows near the visible area first, keeps the full height, and draws and reorders the rest once scrolled to", async () => {
+    const reorderLog: string[][] = [];
+    mount(<LongListScene reorderLog={reorderLog} />);
+    const drawnRows = () => document.querySelectorAll('[data-testid^="lrow-"]').length;
+
+    expect(drawnRows()).toBeGreaterThanOrEqual(10);
+    expect(drawnRows()).toBeLessThan(60);
+    const outer = byId("long-outer");
+    // Rows not drawn yet hold their place, so the list keeps its full height.
+    expect(outer.scrollHeight).toBeGreaterThan(LONG_ITEMS.length * 30);
+
+    await scrollElementUntil(
+      outer,
+      outer.scrollHeight - outer.clientHeight,
+      () => document.querySelector('[data-testid="lrow-l199"]') !== null,
+    );
+
+    // A row drawn only after scrolling still reorders: drag l199 onto l197.
+    const handle = byId("lhandle-l199");
+    const start = centerOf(handle);
+    const target = centerOf(byId("lrow-l197"));
+    act(() => {
+      firePointer(handle, "pointerdown", start.x, start.y, 301);
+      firePointer(window, "pointermove", start.x, start.y - 8, 301);
+    });
+    act(() => {
+      firePointer(window, "pointermove", target.x, target.y - 4, 301);
+      firePointer(window, "pointerup", target.x, target.y - 4, 301);
+    });
+    expect(reorderLog).toHaveLength(1);
+    expect(reorderLog[0]?.indexOf("l199")).toBe(197);
+    expect(reorderLog[0]).toHaveLength(200);
+  });
+
+  it("on web releases the shared row observer once every row has drawn and the list unmounts", async () => {
+    const reorderLog: string[][] = [];
+    mount(<LongListScene reorderLog={reorderLog} />);
+    expect(watchedScrollContainerCount()).toBe(1);
+
+    // Scroll down a screen at a time so every row comes near and draws.
+    const outer = byId("long-outer");
+    for (let top = 0; top <= outer.scrollHeight - outer.clientHeight; top += outer.clientHeight) {
+      const rowAtTop = `lrow-l${Math.min(LONG_ITEMS.length - 1, Math.floor(top / 40))}`;
+      await scrollElementUntil(
+        outer,
+        top,
+        () => document.querySelector(`[data-testid="${rowAtTop}"]`) !== null,
+      );
+    }
+    await scrollElementUntil(
+      outer,
+      outer.scrollHeight - outer.clientHeight,
+      () => document.querySelectorAll('[data-testid^="lrow-"]').length === LONG_ITEMS.length,
+    );
+
+    act(() => root?.unmount());
+    root = null;
+    expect(watchedScrollContainerCount()).toBe(0);
   });
 });

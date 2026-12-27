@@ -56,6 +56,7 @@ import type { DragHandleKeyboardBinding } from "./driver/controllers";
 import { PointerDragGroup, REQUIRES_TRANSFORM_HOST_EPOCH_RESET } from "./driver/pointer-driver";
 import { useDragEscapeOverlay } from "./escape-overlay";
 import { useReorderOrderHold } from "./reorder-order-hold";
+import { FIRST_RENDER_ROWS, measureRowHeight, useRowWindow, type RowWindow } from "./row-window";
 import type { DragSession } from "./session";
 import {
   createSortableController,
@@ -76,6 +77,18 @@ interface VirtualizedCellContextValue {
 }
 
 const VirtualizedCellContext = createContext<VirtualizedCellContextValue | null>(null);
+
+// Web only (see row-window.web.ts): rows past the first ones hold their place until they come
+// near the visible area. The estimate lives in its own context so a new average re-renders only
+// the placeholders.
+const RowWindowContext = createContext<RowWindow | null>(null);
+const RowEstimateContext = createContext(0);
+
+function RowPlaceholder(): ReactElement {
+  const height = useContext(RowEstimateContext);
+  const style = useMemo(() => ({ height }), [height]);
+  return <View aria-hidden style={style} />;
+}
 
 function VirtualizedSortableCell<T>({
   item,
@@ -317,6 +330,28 @@ function SortableRowInner<T>({
 }: SortableRowProps<T>): ReactElement {
   const sourceId = sortableSourceId(listId, itemKey);
 
+  const rowWindow = useContext(RowWindowContext);
+  const [near, setNear] = useState(() => rowWindow === null || index < FIRST_RENDER_ROWS);
+  const rowNodeRef = useRef<unknown>(null);
+  const registerRowNode = useCallback(
+    (key: string, node: unknown) => {
+      rowNodeRef.current = node;
+      onRegisterRowNode(key, node);
+    },
+    [onRegisterRowNode],
+  );
+  useLayoutEffect(() => {
+    if (!rowWindow) return;
+    const node = rowNodeRef.current;
+    if (!node) return;
+    if (near) {
+      rowWindow.reportHeight(itemKey, measureRowHeight(node));
+      return;
+    }
+    return rowWindow.watch(node, () => setNear(true));
+    // A new transform epoch mounts a new host node, so watch that one.
+  }, [itemKey, near, rowWindow, transformEpoch]);
+
   useLayoutEffect(
     () => () => {
       if (!virtualized) {
@@ -398,7 +433,7 @@ function SortableRowInner<T>({
       controller={controller}
       reportLayout={!virtualized}
       onItemLayout={onItemLayout}
-      onRegisterRowNode={onRegisterRowNode}
+      onRegisterRowNode={registerRowNode}
     >
       <DragHandleKeyboardContext.Provider value={keyboardBinding}>
         <DraggableHost
@@ -413,7 +448,15 @@ function SortableRowInner<T>({
           onDragEnd={onEndDrag}
           style={draggableStyle}
         >
-          {renderItem({ item, index, isDragging: isPointerDragging || isKeyboardLifted })}
+          {near || isPointerDragging || isKeyboardLifted ? (
+            renderItem({
+              item,
+              index,
+              isDragging: isPointerDragging || isKeyboardLifted,
+            })
+          ) : (
+            <RowPlaceholder />
+          )}
         </DraggableHost>
       </DragHandleKeyboardContext.Provider>
     </SortableTransformHost>
@@ -634,6 +677,7 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   });
 
   const useVirtualizedList = virtualized && axis === "vertical";
+  const { rowWindow, estimate } = useRowWindow(!virtualized && axis === "vertical");
   const resolvedKeyExtractor = useCallback(
     (item: T, index: number) => keys[index] ?? keyExtractor(item, index),
     [keyExtractor, keys],
@@ -743,10 +787,12 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
               />
             </VirtualizedCellContext.Provider>
           ) : (
-            <>
-              {items.map(renderSortableRow)}
-              {footer}
-            </>
+            <RowWindowContext.Provider value={rowWindow}>
+              <RowEstimateContext.Provider value={estimate}>
+                {items.map(renderSortableRow)}
+                {footer}
+              </RowEstimateContext.Provider>
+            </RowWindowContext.Provider>
           )}
           {feedback === "indicator" ? (
             <SortableInsertionIndicator
