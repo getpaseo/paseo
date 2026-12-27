@@ -2,7 +2,7 @@
 // palette — packages/app/src/styles/identity-colors.ts — surfaced as
 // `--color-mock-tile-*` tokens in styles.css.
 
-import type * as React from "react";
+import * as React from "react";
 import { PaseoMark as CanonicalPaseoMark } from "../../paseo-brand";
 
 export function PaseoMark({ size = 20, className }: { size?: number; className?: string }) {
@@ -53,10 +53,10 @@ export function GlassButton({ children }: { children: React.ReactNode }) {
 /** Glass buttons that share one capsule, each on a 40px pitch. */
 export function GlassCapsule({ children }: { children: React.ReactNode }) {
   return (
-    <span
-      className={`flex h-[48px] items-center px-[3px] [&>*]:grid [&>*]:w-[40px] [&>*]:place-items-center ${GLASS}`}
-    >
-      {children}
+    <span className={`flex h-[48px] items-center px-[3px] ${GLASS}`}>
+      {React.Children.map(children, (child) => (
+        <span className="grid w-[40px] place-items-center">{child}</span>
+      ))}
     </span>
   );
 }

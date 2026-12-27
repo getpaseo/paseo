@@ -61,12 +61,8 @@ export function MobileSidebar() {
       <div className="flex items-center justify-between">
         <PaseoLockup height={22} width={89} />
         <GlassCapsule>
-          <span>
-            <FilterGlyph />
-          </span>
-          <span>
-            <HostsGlyph />
-          </span>
+          <FilterGlyph />
+          <HostsGlyph />
         </GlassCapsule>
       </div>
       <div className="flex h-[56px] items-center">
@@ -104,15 +100,9 @@ export function MobileSidebar() {
       <div className="absolute inset-x-0 bottom-0 h-[142px] bg-linear-to-t from-mock-surface0 from-30% to-transparent opacity-70" />
       <div className="absolute inset-x-[16px] bottom-[46px] flex items-center justify-between">
         <GlassCapsule>
-          <span>
-            <Search size={24} strokeWidth={2} />
-          </span>
-          <span>
-            <Settings size={24} strokeWidth={1.8} />
-          </span>
-          <span>
-            <MoreGlyph />
-          </span>
+          <Search size={24} strokeWidth={2} />
+          <Settings size={24} strokeWidth={1.8} />
+          <MoreGlyph />
         </GlassCapsule>
         <span className="grid size-[48px] place-items-center rounded-full bg-mock-accent text-white">
           <Plus size={24} />

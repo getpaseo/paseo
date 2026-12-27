@@ -45,15 +45,9 @@ function Header() {
         <span className="block text-[13px] leading-[17px] text-mock-fg-muted">paseo</span>
       </span>
       <GlassCapsule>
-        <span>
-          <TabCountGlyph count={2} />
-        </span>
-        <span>
-          <ExplorerGlyph />
-        </span>
-        <span>
-          <MoreGlyph />
-        </span>
+        <TabCountGlyph count={2} />
+        <ExplorerGlyph />
+        <MoreGlyph />
       </GlassCapsule>
     </div>
   );
