@@ -1926,7 +1926,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     runInOrder<Result>(recipientId: string, operation: () => Promise<Result>): Promise<Result> {
       return new Promise<Result>((resolve, reject) => {
-        run(recipientId, () => operation().then(resolve, reject));
+        run(recipientId, async () => {
+          try {
+            resolve(await operation());
+          } catch (error) {
+            reject(error);
+          }
+        });
       });
     },
     async list(recipientId) {

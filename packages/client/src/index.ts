@@ -654,7 +654,7 @@ export interface PaseoAgentProviderSwitchTarget {
 export interface PaseoAgentSendOptions extends Omit<SendMessageOptions, "providerSwitch"> {
   /**
    * Switches the chat to this provider when the message leaves the queue, then runs the message
-   * there. Requires `activeTurnBehavior: "queue"`.
+   * there. Requires `activeTurnBehavior: "queue"`. Set the mode with `modeId`, not `sessionMode`.
    */
   providerSwitch?: PaseoAgentProviderSwitchTarget;
 }

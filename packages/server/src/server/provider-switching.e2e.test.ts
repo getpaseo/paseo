@@ -1125,6 +1125,21 @@ describe("Provider switching with the daemon message queue", () => {
     },
   );
 
+  it("refuses a message that sets a mode beside providerSwitch", async () => {
+    const { client, agentId, claude, codex, promptsOn } = await startClaudeChat();
+
+    await expect(
+      client.sendMessage(agentId, "Do Z", {
+        activeTurnBehavior: "queue",
+        providerSwitch: { provider: "codex" },
+        sessionMode: "read-only",
+      }),
+    ).rejects.toThrow("`providerSwitch.modeId`");
+
+    expect(codex.sessions).toHaveLength(0);
+    expect(promptsOn(claude)).toEqual(["First turn"]);
+  });
+
   it("switches an idle chat without a prompt and hands the history to the next message once", async () => {
     const { client, agentId, claude, codex, promptsOn } = await startClaudeChat();
 

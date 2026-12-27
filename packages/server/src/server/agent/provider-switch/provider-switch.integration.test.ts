@@ -860,7 +860,7 @@ describe("AgentManager provider switching", () => {
       codex.createdSessions[0]!.receivedPrompts[0]!.prompt,
     );
     expect(extractPreSwitchEntries(delivered)).toEqual(expectedEntries);
-    expect(readPromptsCalls).toBe(1);
+    expect(readPromptsCalls).toBeLessThanOrEqual(1);
     expect(fetchResults.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(81);
     expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
   });

@@ -281,7 +281,7 @@ await agent.switchProvider({ provider: "codex", model: "gpt-5.5" });
 await agent.send("Continue where we left off.");
 ```
 
-To switch when the running turn ends, queue a message with `providerSwitch`, which takes the same provider and settings. Messages queued before it run on the current provider; it and later messages run on the new one. `send` and `run` reject `providerSwitch` with any other `activeTurnBehavior`.
+To switch when the running turn ends, queue a message with `providerSwitch`, which takes the same provider and settings. Messages queued before it run on the current provider; it and later messages run on the new one. `send` and `run` reject `providerSwitch` with any other `activeTurnBehavior`, or with `sessionMode`; set the mode in `providerSwitch.modeId`.
 
 ```ts
 await agent.send("Review what you see so far.", {

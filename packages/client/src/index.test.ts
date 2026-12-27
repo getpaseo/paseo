@@ -2994,6 +2994,34 @@ test("agent handle switchProvider switches without a prompt and adopts the snaps
   await client.close();
 });
 
+test("agent handle switchProvider sends only the fields it documents", async () => {
+  const { client, ws, agent } = await connectAgent();
+  const target = {
+    provider: "claude",
+    requestId: "switch-1",
+    // Fields TypeScript lets through when the target is a variable.
+    agentId: "another_agent",
+    text: "Do not send this",
+    messageId: "msg-1",
+  };
+
+  const switched = agent.switchProvider(target);
+  expect(lastSent(ws)).toEqual({
+    type: "agent.provider.switch.request",
+    requestId: "switch-1",
+    agentId: "agent_sdk",
+    provider: "claude",
+  });
+  answer(ws, "agent.provider.switch.response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+    agent: createAgent({ provider: "claude" }),
+  });
+  await switched;
+  await client.close();
+});
+
 test("agent handle send queues a message that switches provider when it runs", async () => {
   const { client, ws, agent } = await connectAgent();
 

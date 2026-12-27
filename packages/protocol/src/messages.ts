@@ -1845,7 +1845,8 @@ export const SendAgentMessageRequestSchema = z.object({
   activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
   /**
    * Move the agent to this provider when the message's turn in the queue comes, then run it there.
-   * Requires `activeTurnBehavior: "queue"`. Hosts before `features.imperativeProviderSwitch` drop
+   * Requires `activeTurnBehavior: "queue"`, and takes its mode from `modeId` instead of
+   * `sessionMode`. Hosts before `features.imperativeProviderSwitch` drop
    * the field and send to the current provider, so check the feature before sending it.
    */
   providerSwitch: QueuedProviderSwitchSchema.optional(),

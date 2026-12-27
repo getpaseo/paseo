@@ -279,7 +279,7 @@ await agent.switchProvider({ provider: "codex", model: "gpt-5.5" });
 await agent.send("Continue where we left off.");
 ```
 
-如果要等当前轮次结束后再切换，发送一条带 `providerSwitch` 的排队消息，它接收同样的 Provider 和设置。在它之前排队的消息在当前 Provider 上运行；它和之后的消息在新 Provider 上运行。`activeTurnBehavior` 为其他值时，`send` 和 `run` 会拒绝 `providerSwitch`。
+如果要等当前轮次结束后再切换，发送一条带 `providerSwitch` 的排队消息，它接收同样的 Provider 和设置。在它之前排队的消息在当前 Provider 上运行；它和之后的消息在新 Provider 上运行。`activeTurnBehavior` 为其他值，或同时传入 `sessionMode` 时，`send` 和 `run` 会拒绝 `providerSwitch`；请用 `providerSwitch.modeId` 设置模式。
 
 ```ts
 await agent.send("Review what you see so far.", {

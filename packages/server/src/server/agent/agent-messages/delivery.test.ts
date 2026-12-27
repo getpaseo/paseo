@@ -3260,13 +3260,19 @@ test("an operation run in order holds the prompts that follow it until it is ove
   await recipient.delivery.close();
 });
 
-test("a failed operation reports its error and lets the queue go on", async () => {
-  const recipient = createRecipient({ running: false });
-  await expect(
-    recipient.delivery.runInOrder("recipient", async () => {
+test.each([
+  ["rejects", () => Promise.reject(new Error("The target is unavailable"))],
+  [
+    "throws before it returns a promise",
+    (): Promise<void> => {
       throw new Error("The target is unavailable");
-    }),
-  ).rejects.toThrow("The target is unavailable");
+    },
+  ],
+])("an operation that %s reports its error and lets the queue go on", async (_name, operation) => {
+  const recipient = createRecipient({ running: false });
+  await expect(recipient.delivery.runInOrder("recipient", operation)).rejects.toThrow(
+    "The target is unavailable",
+  );
 
   const queued = await recipient.delivery.enqueue({
     recipientId: "recipient",

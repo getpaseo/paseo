@@ -912,7 +912,7 @@ export interface SendMessageOptions {
   activeTurnBehavior?: AgentActiveTurnBehavior;
   /**
    * Switch the chat to this provider when the message leaves the queue, then run the message
-   * there. Requires `activeTurnBehavior: "queue"`.
+   * there. Requires `activeTurnBehavior: "queue"`. Set the mode with `modeId`, not `sessionMode`.
    */
   providerSwitch?: AgentProviderSwitchTarget;
   images?: Array<{ data: string; mimeType: string }>;
@@ -2093,6 +2093,18 @@ function buildFetchAgentsRequest(
       ? { includeBackground: options.includeBackground }
       : {}),
   });
+}
+
+/** Callers can pass a wider object, whose other fields would change what the request does. */
+function pickProviderSwitchTarget(target: AgentProviderSwitchTarget): AgentProviderSwitchTarget {
+  const { provider, model, modeId, thinkingOptionId, providerOptions } = target;
+  return {
+    provider,
+    ...(model !== undefined ? { model } : {}),
+    ...(modeId !== undefined ? { modeId } : {}),
+    ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+    ...(providerOptions !== undefined ? { providerOptions } : {}),
+  };
 }
 
 export class DaemonClientCore {
@@ -5615,11 +5627,11 @@ export class DaemonClientCore {
         "Update the Paseo host to switch providers without sending a prompt.",
       );
     }
-    const { activeTurnBehavior, ...target } = options;
+    const { activeTurnBehavior } = options;
     const payload = await this.requestAgentProviderSwitch(
       {
         agentId,
-        ...target,
+        ...pickProviderSwitchTarget(options),
         ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
       },
       requestOptions,
@@ -5649,10 +5661,10 @@ export class DaemonClientCore {
     }
     // An older host drops the field and switches right away, so require the queue.
     if (options.activeTurnBehavior === "queue") this.assertAgentMessageQueueSupported();
-    const { text, messageId, images, attachments, activeTurnBehavior, ...target } = options;
+    const { text, messageId, images, attachments, activeTurnBehavior } = options;
     const payload = await this.requestAgentProviderSwitch({
       agentId,
-      ...target,
+      ...pickProviderSwitchTarget(options),
       text,
       messageId: messageId ?? crypto.randomUUID(),
       images,
