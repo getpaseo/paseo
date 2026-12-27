@@ -64,6 +64,37 @@ A timed out or skipped step is stored with no outcome. Their names are not reser
 
 `*` in `on:` catches any declared outcome without its own route. It never catches an engine result. A step that times out without `on_timeout`, or is skipped without `on_skipped`, fails the run even if it has a `*` route.
 
+## Step limits
+
+`agent` and `integration` steps can cap how much they run across every run of a workflow. Use a limit when the step shares something scarce, such as a test device or a rate limited API.
+
+```yaml
+qa:
+  kind: agent
+  prompt: Test the pull request on the device.
+  concurrency: 1
+  pace: 5 / 1h
+```
+
+```ts
+step.agent({
+  prompt: "Test the pull request on the device.",
+  concurrency: 1,
+  pace: { max: 5, per: "1h" },
+});
+```
+
+- `concurrency` is how many runs can be running the step at once. A run that stops to wait, for example for an integration event, gives up its place.
+- `pace` is how many attempts can start in any window of that length. With `5 / 1h`, the sixth start comes no sooner than an hour after the first. TypeScript also takes the string form.
+
+A held run is `waiting`, with a `pending` wait whose reason is `step_concurrency_limit` or `step_pace_limit`. Nothing is started and no credential is minted for it, and it counts once against `max_loops` however often it is retried. When a place frees under `concurrency`, the engine wakes the run whose attempt is oldest. `tick()` wakes the rest when their `wakeAt` passes, so call it on a timer.
+
+Your store enforces the limits, so a store of your own has work to do:
+
+- Check `limits` in `beginStepAttempt` and `resumeStepAttempt`, in the same transaction that marks the attempt running. A store that ignores `limits` runs the step unlimited.
+- Implement `findNextStepConcurrencyWait`. Without it a held run waits for its next `tick()` retry, up to a minute later.
+- If your host lets only one process advance a run at a time, pass `scheduleRunWakeup` to `createWorkflowEngine`. Without it the engine advances the woken run inside the current call.
+
 ## Deploy checks
 
 `validateWorkflowIR` refuses:
@@ -72,5 +103,6 @@ A timed out or skipped step is stored with no outcome. Their names are not reser
 - an outcome with no route and no `*`
 - `max_loops` without `on_max_loops_exceeded`
 - a cycle in which no step has a loop limit
+- `concurrency` or `pace` on a step other than `agent` or `integration`
 
 Integration outcomes come from your integrations. `createWorkflowEngine` checks them when it registers a workflow. To check at deploy time, call `validateWorkflowIR(workflow, { integrations })`. Without the integrations, and for `wait_workflow`, the outcomes are unknown and their `on:` keys are not checked.

@@ -49,6 +49,7 @@ import { buildExpressionContext } from "./expression-context.js";
 import { validateAgainstSchema } from "./json-schema.js";
 import { resolveTransition, type StepEnding } from "./machine.js";
 import { checkAgentOutcome, checkOutcome, integrationOutcomes } from "./outcomes.js";
+import { stepLimitsOf } from "./step-limits.js";
 
 /** Retry delay when the engine itself parks an agent step. Hosts can `advance()` sooner. */
 const PARKED_RETRY_MS = 60_000;
@@ -307,6 +308,36 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return out;
   };
 
+  /**
+   * Nudges the run next in line for a step's `concurrency`. Call it once a run's move off the step
+   * is stored. The store decides who gets in, so an extra nudge is harmless, and `tick()` retries
+   * a lost one at the wait's `wakeAt`.
+   */
+  const wakeNextInLine = async (workflowId: string, stepId: string): Promise<void> => {
+    const step = workflows.get(workflowId)?.states[stepId];
+    if (step === undefined || stepLimitsOf(step)?.concurrency === undefined) {
+      return;
+    }
+    try {
+      const next = await store.findNextStepConcurrencyWait?.(workflowId, stepId);
+      if (next === undefined) {
+        return;
+      }
+      if (options.scheduleRunWakeup === undefined) {
+        await advanceRun(next.runId);
+      } else {
+        await options.scheduleRunWakeup(next.runId, clock.now());
+      }
+    } catch (error) {
+      // The caller's own step is settled: another run's trouble must not fail it.
+      log.warn("step concurrency wakeup failed", {
+        workflowId,
+        stepId,
+        error: errorMessage(error),
+      });
+    }
+  };
+
   const finalizeRunTerminal = async (
     workflow: WorkflowIR,
     runId: string,
@@ -333,6 +364,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       terminalOutputs,
       now: clock.now(),
     });
+    // Before the queued run for this subject starts, so it cannot jump the line.
+    await wakeNextInLine(workflow.id, terminalRun.currentState);
 
     if (terminalStatus === "done" && workflow.publish !== undefined) {
       const pubCtx = buildExpressionContext(workflow, terminalRun);
@@ -410,12 +443,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       );
     }
 
-    return store.transitionRun({
+    const moved = await store.transitionRun({
       runId,
       status: "running",
       currentState: resolution.stateId,
       now: clock.now(),
     });
+    await wakeNextInLine(workflow.id, stepId);
+    return moved;
   };
 
   /** Resolves to `false` when the runner rejects the stop, so the agent may still be working. */
@@ -947,6 +982,99 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return false;
   };
 
+  /**
+   * Takes the attempt the current step is about to run. `undefined` when there is nothing to
+   * dispatch: someone else holds it, or a step limit does.
+   */
+  const claimAttempt = async (
+    run: WorkflowRunSnapshot,
+    step: StepIR,
+    parked: StepAttemptRecord | undefined,
+  ): Promise<StepAttemptRecord | undefined> => {
+    const limits = stepLimitsOf(step);
+    // A parked attempt is reused, so a retry consumes neither a loop nor an attempt number.
+    const attempt =
+      parked === undefined
+        ? await store.beginStepAttempt({
+            runId: run.id,
+            stepId: step.id,
+            incrementLoop: true,
+            limits,
+            now: clock.now(),
+          })
+        : await store.resumeStepAttempt(parked.id, { limits, now: clock.now() });
+    if (attempt?.status !== "waiting") {
+      return attempt;
+    }
+    // Held by a limit: nothing is minted or started. A credential left from an earlier launch is
+    // still revoked, so a held step keeps none.
+    await revokeLeases(attempt.id, attempt.activeLeases);
+    return undefined;
+  };
+
+  /**
+   * Takes the run as far as it can go now. Reports a step that started and then stopped to wait,
+   * which gave up its place under `concurrency`.
+   */
+  const driveRun = async (
+    runId: string,
+    onSuspended: (stepId: string) => void,
+  ): Promise<WorkflowRunSnapshot> => {
+    while (true) {
+      const run = await store.loadRun(runId);
+      if (run === undefined) {
+        throw new Error(`run "${runId}" not found`);
+      }
+      const parked =
+        run.status === "running" || run.status === "waiting" ? findParkedAttempt(run) : undefined;
+      if (run.status !== "running" && parked === undefined) {
+        return run;
+      }
+      const workflow = getWorkflowOrThrow(run.workflowId);
+      const step: StepIR | undefined = workflow.states[run.currentState];
+      if (step === undefined) {
+        return finalizeRunTerminal(
+          workflow,
+          run.id,
+          "failed",
+          `unknown state "${run.currentState}"`,
+        );
+      }
+
+      if (parked === undefined) {
+        const activeAttempt = run.attempts.find(
+          (item) =>
+            item.stepId === step.id && (item.status === "running" || item.status === "waiting"),
+        );
+        if (activeAttempt !== undefined) {
+          return run;
+        }
+        if (await bypassStep(workflow, run, step)) {
+          continue;
+        }
+      }
+
+      const attempt = await claimAttempt(run, step, parked);
+      if (attempt === undefined) {
+        return (await store.loadRun(run.id)) ?? run;
+      }
+
+      const freshRun = (await store.loadRun(run.id)) ?? run;
+      const result = await dispatchStepExecution(workflow, freshRun, step, attempt);
+
+      if (!result.done) {
+        const finalSnap = await store.loadRun(run.id);
+        if (finalSnap === undefined) {
+          throw new Error(`run "${run.id}" not found`);
+        }
+        if (finalSnap.attempts.some((a) => a.id === attempt.id && a.status === "waiting")) {
+          onSuspended(step.id);
+        }
+        return finalSnap;
+      }
+    }
+  };
+
   const advanceRun = async (runId: string): Promise<WorkflowRunSnapshot> => {
     if (advancingRuns.has(runId)) {
       const existing = await store.loadRun(runId);
@@ -956,69 +1084,21 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return existing;
     }
     advancingRuns.add(runId);
+    let suspendedStepId: string | undefined;
+    let run: WorkflowRunSnapshot;
     try {
-      while (true) {
-        const run = await store.loadRun(runId);
-        if (run === undefined) {
-          throw new Error(`run "${runId}" not found`);
-        }
-        const parked =
-          run.status === "running" || run.status === "waiting" ? findParkedAttempt(run) : undefined;
-        if (run.status !== "running" && parked === undefined) {
-          return run;
-        }
-        const workflow = getWorkflowOrThrow(run.workflowId);
-        const step: StepIR | undefined = workflow.states[run.currentState];
-        if (step === undefined) {
-          return finalizeRunTerminal(
-            workflow,
-            run.id,
-            "failed",
-            `unknown state "${run.currentState}"`,
-          );
-        }
-
-        if (parked === undefined) {
-          const activeAttempt = run.attempts.find(
-            (item) =>
-              item.stepId === step.id && (item.status === "running" || item.status === "waiting"),
-          );
-          if (activeAttempt !== undefined) {
-            return run;
-          }
-          if (await bypassStep(workflow, run, step)) {
-            continue;
-          }
-        }
-
-        // A parked attempt is reused, so a retry consumes neither a loop nor an attempt number.
-        const attempt =
-          parked === undefined
-            ? await store.beginStepAttempt({
-                runId: run.id,
-                stepId: step.id,
-                incrementLoop: true,
-                now: clock.now(),
-              })
-            : await store.resumeStepAttempt(parked.id);
-        if (attempt === undefined) {
-          return (await store.loadRun(run.id)) ?? run;
-        }
-
-        const freshRun = (await store.loadRun(run.id)) ?? run;
-        const result = await dispatchStepExecution(workflow, freshRun, step, attempt);
-
-        if (!result.done) {
-          const finalSnap = await store.loadRun(run.id);
-          if (finalSnap === undefined) {
-            throw new Error(`run "${run.id}" not found`);
-          }
-          return finalSnap;
-        }
-      }
+      run = await driveRun(runId, (stepId) => {
+        suspendedStepId = stepId;
+      });
     } finally {
       advancingRuns.delete(runId);
     }
+    // Nudge only now: an event for this run's wait can arrive while the next run starts, and it
+    // has to be able to advance this one.
+    if (suspendedStepId !== undefined) {
+      await wakeNextInLine(run.workflowId, suspendedStepId);
+    }
+    return run;
   };
 
   const deliverEventToSuspendedRuns = async (
@@ -1145,6 +1225,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     await store.cancelRunGates(run.id);
     // It already ended. Finalizing again would move its end time and dequeue another queued run.
     if (run.status === "cancelled") {
+      // A stop that was rejected before may have just freed its place.
+      await wakeNextInLine(run.workflowId, run.currentState);
       return (await store.loadRun(run.id)) ?? run;
     }
     const workflow = getWorkflowOrThrow(run.workflowId);
@@ -1215,6 +1297,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       }
     }
     await store.cancelRunGates(cancelledRun.id);
+    await wakeNextInLine(cancelledRun.workflowId, cancelledRun.currentState);
   };
 
   const resumeWaitAfterPause = async (
@@ -1534,12 +1617,14 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         }
       }
 
-      return store.transitionRun({
+      const paused = await store.transitionRun({
         runId: run.id,
         status: "paused",
         pausedFromStatus: run.status,
         now: clock.now(),
       });
+      await wakeNextInLine(run.workflowId, run.currentState);
+      return paused;
     },
 
     async resume(runId: string): Promise<WorkflowRunSnapshot> {

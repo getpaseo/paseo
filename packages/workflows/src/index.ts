@@ -10,6 +10,8 @@ import type {
   JsonSchema,
   JsonValue,
   OutcomeIR,
+  StepLimitsIR,
+  StepPaceIR,
   TerminalStatus,
   WorkflowIR,
 } from "./ir.js";
@@ -24,6 +26,8 @@ export type {
   JsonSchema,
   JsonValue,
   OutcomeIR,
+  StepLimitsIR,
+  StepPaceIR,
   TerminalStatus,
   WorkflowIR,
 };
@@ -248,7 +252,10 @@ export type StepWaitSpec =
       readonly wakeAt: Date;
     }
   | {
-      /** An agent step that has not started. Leases still on its attempt failed to revoke. */
+      /**
+       * A step that has not started: its agent could not, or a `concurrency` or `pace` limit holds
+       * it. Leases still on its attempt failed to revoke.
+       */
       readonly kind: "pending";
       readonly reason: string;
       /** When `tick()` retries. Absent means only `advance()` or `resume()` retries. */
@@ -364,7 +371,16 @@ export interface BeginStepAttemptInput {
   readonly runId: string;
   readonly stepId: string;
   readonly incrementLoop: boolean;
+  /** Set for a step with `concurrency` or `pace`: the store admits the attempt or parks it. */
+  readonly limits?: StepLimitsIR;
   readonly now: Date;
+}
+
+export interface ResumeStepAttemptOptions {
+  /** Checked again before the attempt is admitted. */
+  readonly limits?: StepLimitsIR;
+  /** Becomes the attempt's `startedAt` when it is admitted. */
+  readonly now?: Date;
 }
 
 /** Only a completed attempt has an outcome. */
@@ -428,6 +444,21 @@ export interface WorkflowStore {
     now: Date,
   ): Promise<WorkflowRunSnapshot | undefined>;
 
+  /**
+   * Adds an attempt. With `limits`, the same atomic write decides admission across every run of the
+   * workflow, so concurrent callers cannot both take the last place:
+   *
+   * - `concurrency` attempts of the step are `running`: the attempt is `waiting` on
+   *   `{ kind: "pending", reason: "step_concurrency_limit" }`, with `wakeAt` 60 seconds out as a
+   *   backstop for a lost wakeup.
+   * - `pace.max` starts fall in `(now - pace.windowMs, now]`: `waiting` on `step_pace_limit`, with
+   *   `wakeAt` when the oldest of them leaves the window.
+   * - Otherwise it is `running`, started at `now`.
+   *
+   * A start is an admitted attempt. A `skipped` attempt is not one, nor is an attempt parked on a
+   * `pending` wait, even if it is cancelled there. A waiting or running run takes the attempt's
+   * status. A paused or ended run keeps its own.
+   */
   beginStepAttempt(input: BeginStepAttemptInput): Promise<StepAttemptRecord>;
   setAttemptLeases(attemptId: string, leases: readonly ActiveAuthLease[]): Promise<void>;
   setAttemptExecutionId(attemptId: string, executionId: string): Promise<void>;
@@ -447,8 +478,20 @@ export interface WorkflowStore {
    * and the wait is dropped, keeping the attempt number and execution id. Resolves to
    * `undefined`, changing nothing, unless the attempt is waiting and its run is waiting or
    * running. So only one caller can claim it, and a cancelled or paused run stays that way.
+   * With `limits`, a claim over a limit stays `waiting`, on the new wait, and is returned so.
    */
-  resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined>;
+  resumeStepAttempt(
+    attemptId: string,
+    options?: ResumeStepAttemptOptions,
+  ): Promise<StepAttemptRecord | undefined>;
+  /**
+   * The wait of the oldest attempt held by `step_concurrency_limit` whose run is `waiting`. A store
+   * without this leaves held runs to their `wakeAt`.
+   */
+  findNextStepConcurrencyWait?(
+    workflowId: string,
+    stepId: string,
+  ): Promise<SuspendedWaitRecord | undefined>;
   completeStepAttempt(input: CompleteStepAttemptInput): Promise<WorkflowRunSnapshot>;
   transitionRun(input: TransitionRunInput): Promise<WorkflowRunSnapshot>;
 
@@ -580,6 +623,12 @@ export interface WorkflowEngineOptions {
   readonly connections?: IntegrationConnections;
   readonly fetch?: typeof globalThis.fetch;
   readonly log?: IntegrationLogger;
+  /**
+   * Called when a `concurrency` place frees, with the run next in line: queue an `advance(runId)`
+   * for it. Without this the engine advances that run itself, inside the current call, so a host
+   * that serializes runs must provide it.
+   */
+  readonly scheduleRunWakeup?: (runId: string, at: Date) => Promise<void>;
 }
 
 /** Opaque durable execution engine interface (storage- and runtime-agnostic). */
@@ -589,10 +638,10 @@ export interface WorkflowEngine {
   start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot>;
   /**
    * Continues a run that was accepted durably but not yet executed (for example by an ingress
-   * that hands execution to a worker), or retries one waiting on a `pending` agent start (for
-   * example when its target reconnects). Safe to call on any run: a terminal, paused or queued
-   * run, one waiting on anything else, or one with a step already in flight, is returned
-   * unchanged. Resolves to `undefined` when the run does not exist.
+   * that hands execution to a worker), or retries one waiting on a `pending` step (an agent whose
+   * target has reconnected, or a step held by a limit). Safe to call on any run: a terminal,
+   * paused or queued run, one waiting on anything else, or one with a step already in flight, is
+   * returned unchanged. Resolves to `undefined` when the run does not exist.
    *
    * Hosts must not advance the same run from two workers at once: the in-flight guard is local
    * to one engine, so concurrent advancers over a shared store can both start the current step.

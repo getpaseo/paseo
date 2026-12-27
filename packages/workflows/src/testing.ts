@@ -19,6 +19,7 @@ import type {
   ListRunsFilter,
   OpenGateInput,
   PublishedWorkflowOutput,
+  ResumeStepAttemptOptions,
   StepAttemptRecord,
   StepWaitSpec,
   SuspendedWaitRecord,
@@ -26,6 +27,7 @@ import type {
   WorkflowGateRecord,
   WorkflowRunSnapshot,
   WorkflowStore,
+  StepLimitsIR,
 } from "./index.js";
 
 export interface FakeClock extends Clock {
@@ -236,7 +238,12 @@ interface MutableAttempt {
   activeLeases: ActiveAuthLease[];
   startedAt: Date;
   finishedAt?: Date;
+  /** When it last entered `running`. Unset while parked on a `pending` wait: that is no start. */
+  admittedAt?: Date;
 }
+
+/** Retry for an attempt held by `concurrency`, should its wakeup be lost. */
+const CONCURRENCY_RETRY_MS = 60_000;
 
 interface MutableGate {
   id: string;
@@ -259,11 +266,12 @@ function isTerminalStatus(status: WorkflowRunSnapshot["status"]): boolean {
 }
 
 function cloneRun(run: MutableRun): WorkflowRunSnapshot {
-  return structuredClone(run);
+  return { ...structuredClone(run), attempts: run.attempts.map(cloneAttempt) };
 }
 
 function cloneAttempt(attempt: MutableAttempt): StepAttemptRecord {
-  return structuredClone(attempt);
+  const { admittedAt: _admittedAt, ...record } = attempt;
+  return structuredClone(record);
 }
 
 function cloneGate(gate: MutableGate): WorkflowGateRecord {
@@ -302,6 +310,72 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       }
     }
     return undefined;
+  };
+
+  const attemptsOfStep = (workflowId: string, stepId: string): MutableAttempt[] =>
+    [...attemptsById.values()].filter(
+      (attempt) => attempt.stepId === stepId && runs.get(attempt.runId)?.workflowId === workflowId,
+    );
+
+  /** The wait that holds this attempt back, if a limit does. */
+  const limitWait = (
+    workflowId: string,
+    attempt: MutableAttempt,
+    limits: StepLimitsIR,
+    now: Date,
+  ): StepWaitSpec | undefined => {
+    const others = attemptsOfStep(workflowId, attempt.stepId).filter((other) => other !== attempt);
+    const { concurrency, pace } = limits;
+    if (
+      concurrency !== undefined &&
+      others.filter((other) => other.status === "running").length >= concurrency
+    ) {
+      const wakeAt = new Date(now.getTime() + CONCURRENCY_RETRY_MS);
+      return { kind: "pending", reason: "step_concurrency_limit", wakeAt };
+    }
+    if (pace === undefined) {
+      return undefined;
+    }
+    const windowStart = now.getTime() - pace.windowMs;
+    const starts = others
+      .flatMap((other) =>
+        other.status === "skipped" || other.admittedAt === undefined
+          ? []
+          : [other.admittedAt.getTime()],
+      )
+      .filter((startedAt) => startedAt > windowStart && startedAt <= now.getTime())
+      .sort((left, right) => left - right);
+    if (starts.length < pace.max) {
+      return undefined;
+    }
+    const wakeAt = new Date(starts[0]! + pace.windowMs);
+    return { kind: "pending", reason: "step_pace_limit", wakeAt };
+  };
+
+  /** Starts the attempt, or parks it when a limit holds it back. */
+  const admit = (
+    run: MutableRun,
+    attempt: MutableAttempt,
+    limits: StepLimitsIR,
+    now: Date,
+  ): void => {
+    const wait = limitWait(run.workflowId, attempt, limits, now);
+    if (wait === undefined) {
+      attempt.status = "running";
+      attempt.wait = undefined;
+      attempt.startedAt = new Date(now.getTime());
+      attempt.admittedAt = new Date(now.getTime());
+    } else {
+      attempt.status = "waiting";
+      attempt.wait = wait;
+      attempt.admittedAt = undefined;
+    }
+    // A cancelled or paused run stays that way.
+    if (run.status === "running" || run.status === "waiting") {
+      run.status = wait === undefined ? "running" : "waiting";
+      run.currentState = attempt.stepId;
+    }
+    run.updatedAt = new Date(now.getTime());
   };
 
   return {
@@ -458,10 +532,14 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         status: "running",
         activeLeases: [],
         startedAt: new Date(input.now.getTime()),
+        admittedAt: new Date(input.now.getTime()),
       };
       run.attempts.push(attempt);
       run.updatedAt = new Date(input.now.getTime());
       attemptsById.set(attemptId, attempt);
+      if (input.limits !== undefined) {
+        admit(run, attempt, input.limits, input.now);
+      }
       return cloneAttempt(attempt);
     },
 
@@ -499,10 +577,16 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       run.updatedAt = new Date(now.getTime());
       attempt.status = "waiting";
       attempt.wait = structuredClone(wait);
+      if (wait.kind === "pending") {
+        attempt.admittedAt = undefined;
+      }
       return cloneAttempt(attempt);
     },
 
-    async resumeStepAttempt(attemptId: string): Promise<StepAttemptRecord | undefined> {
+    async resumeStepAttempt(
+      attemptId: string,
+      options: ResumeStepAttemptOptions = {},
+    ): Promise<StepAttemptRecord | undefined> {
       const attempt = attemptsById.get(attemptId);
       const run = attempt === undefined ? undefined : runs.get(attempt.runId);
       if (
@@ -511,9 +595,18 @@ export function createMemoryWorkflowStore(): WorkflowStore {
       ) {
         return undefined;
       }
+      if (options.limits !== undefined) {
+        admit(run, attempt, options.limits, options.now ?? new Date());
+        return cloneAttempt(attempt);
+      }
       run.status = "running";
       attempt.status = "running";
       attempt.wait = undefined;
+      if (options.now !== undefined) {
+        attempt.startedAt = new Date(options.now.getTime());
+        run.updatedAt = new Date(options.now.getTime());
+      }
+      attempt.admittedAt = attempt.startedAt;
       return cloneAttempt(attempt);
     },
 
@@ -618,6 +711,30 @@ export function createMemoryWorkflowStore(): WorkflowStore {
         }
       }
       return result;
+    },
+
+    async findNextStepConcurrencyWait(
+      workflowId: string,
+      stepId: string,
+    ): Promise<SuspendedWaitRecord | undefined> {
+      // Attempts are kept in creation order, so the first match has waited longest.
+      for (const attempt of attemptsOfStep(workflowId, stepId)) {
+        const { wait } = attempt;
+        if (
+          attempt.status === "waiting" &&
+          wait?.kind === "pending" &&
+          wait.reason === "step_concurrency_limit" &&
+          runs.get(attempt.runId)?.status === "waiting"
+        ) {
+          return {
+            runId: attempt.runId,
+            attemptId: attempt.id,
+            stepId,
+            wait: structuredClone(wait),
+          };
+        }
+      }
+      return undefined;
     },
 
     async publishWorkflowOutput(
