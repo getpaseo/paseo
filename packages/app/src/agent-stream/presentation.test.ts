@@ -508,6 +508,38 @@ function assistantMessage(
   };
 }
 
+it.each(["collapseToolCalls", "collapseTurns"] as const)(
+  "groups only adjacent calls between assistant updates while streaming in %s",
+  (display) => {
+    const present = createStreamPresentation();
+    const input = { ...presentationOptions, display, transform: undefined };
+    const start = [
+      userMessage("prompt", 1),
+      assistantMessage("plan", 2),
+      toolCall("read", "Read"),
+      toolCall("search", "Grep"),
+    ];
+    const update = assistantMessage("progress", 3);
+    const first = present({ ...input, tail: start, head: [update] });
+    expect(rows(first).map((item) => item.id)).toEqual(["prompt", "plan", "tool-read", "progress"]);
+
+    const tail = [...start, update, toolCall("test", "Bash")];
+    const reply = assistantMessage("result", 4);
+    const live = present({ ...input, tail, head: [reply] });
+    const order = ["prompt", "plan", "tool-read", "progress", "tool-test", "result"];
+    expect(rows(live).map((item) => item.id)).toEqual(order);
+    expect(live.groupsByHostId.get("tool-read")?.run.calls.map((call) => call.id)).toEqual([
+      "tool-read",
+      "tool-search",
+    ]);
+
+    const done = present({ ...input, tail: [...tail, reply], head: [], isTurnActive: false });
+    expect(rows(done).map((item) => item.id)).toEqual(
+      display === "collapseTurns" ? ["prompt", "turn-summary:result", "result"] : order,
+    );
+  },
+);
+
 describe("timeline presentation", () => {
   const present = createStreamPresentation();
   function projectTimelineItems(items: StreamItem[], transform?: TimelineItemTransform) {
