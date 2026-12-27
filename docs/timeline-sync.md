@@ -96,8 +96,15 @@ page. So does a new chat: the app subscribes only after the daemon answers the c
 and often the start of the reply are never sent live.
 
 When a page lands, the queue continues from the end that page loaded: rows the page already brought
-are skipped and the rest are applied. If the queue still cannot continue, the app asks once for the
-rows after the loaded end. If the answer does not reach the waiting row either, that row is dropped.
+are skipped and the rest are applied. Only a chat that is caught up asks for missing rows. While a
+catch-up is owed or running, a row that skips ahead is expected, because the rows before it are
+still on their way.
+
+A waiting row is dropped only when the rows before it no longer exist, as when the daemon lost its
+last rows to a power loss. The proof is a read after the loaded end that was sent after the row
+arrived, was not shared with an earlier identical read, and moved the end nowhere. Any other read,
+such as one a newer catch-up has replaced, can predate the row and drops nothing.
+
 A failed read changes nothing in the queue. If rows are waiting, the app repeats the read once by
 itself, then shows the error with Retry. A successful read earns the chat another automatic repeat. A
 read that failed because the connection dropped is left to the reconnect, which reads again anyway. A
@@ -155,13 +162,7 @@ is absent) so open/fold state survives older pages arriving. A leading promptles
 below unloaded history (`hasOlder`) shows plain tool counts alongside a separate Partial
 indicator.
 
-A failed catch-up or subscription reconcile retries on its own, doubling from 1s to a 30s ceiling.
-A fixed 1s retry turned a persistent daemon-side refusal — a Codex thread that already has an active
-writer, say — into a request and a log line every second on an idle app. The delay resets on success,
-reconnect, delivery-mode change, and visibility change, so recovery is still immediate once the
-condition clears. Republishing the same visibility set is a no-op and never bypasses backoff.
-
-Background retries are silent. The retry the user presses in the sync-error callout is a fallible
+The retry the user presses in the sync-error callout is a fallible
 user action and owns its pending state: `retrying` is a status the sync model publishes, not a React
 boolean, so the button reports in-flight and the callout returns to `error` when the attempt fails.
 
@@ -271,12 +272,16 @@ or retry backoff. This cannot keep a mobile socket alive after the operating sys
   within an epoch the daemon's end moves back only if it lost its last rows, to a power loss or a
   restored database. A chat that already holds later rows then skips new ones until the sequence
   passes its end or an `after` read answers with a reset.
-- When the page overlaps or is adjacent to the local end cursor, its rows are
+- A page with newer rows that also covers the loaded history from its first row is
   [upserted](#projected-pages-upsert-by-row). A row the app already holds at the same seq does not
   change.
-- A true middle gap or epoch change atomically replaces stale canonical history with the
-  latest tail and keeps unresolved local submissions. It never retains two discontiguous canonical
-  ranges.
+- Any other page with newer rows, and an epoch change, atomically replaces the loaded history and
+  keeps unresolved local submissions. A page that starts later says nothing about the loaded rows
+  before it. One of them can have changed since, such as a tool call that finished, and no later
+  read after the end would bring that change.
+- A saved copy without a range has no end to compare, so its first page always installs.
+- Reload agent replaces the loaded history even when the page brings nothing newer. It is how a user
+  repairs a chat that shows something the daemon does not have.
 
 The installed tail carries `hasOlder`, so history skipped by a replacement remains reachable through
 ordinary backward pagination. A backward page from another epoch is discarded. One that leaves a gap

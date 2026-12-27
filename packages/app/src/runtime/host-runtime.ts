@@ -106,7 +106,9 @@ import {
   archiveProviderSubagentsOptimistic,
   type ArchiveProviderSubagentsOptimisticResult,
 } from "@/subagents/provider-store";
+import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
+  selectLoadedTimelineEnd,
   useSessionStore,
   toDaemonServerInfo,
   type Agent,
@@ -4009,6 +4011,23 @@ export class HostRuntimeStore {
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { page } = await this.fetchAgentTimelinePage(serverId, agentId, request);
     return page;
+  }
+
+  /** Reads the latest rows again and shows them in place of everything the chat has loaded. */
+  async replaceAgentTimeline(serverId: string, agentId: string): Promise<void> {
+    const loadedEnd = selectLoadedTimelineEnd(
+      useSessionStore.getState().sessions[serverId],
+      agentId,
+    );
+    // Identical reads in flight share one answer. A tail read takes no notice of its cursor, but
+    // sending it keeps this read apart from one that started earlier.
+    const cursor = loadedEnd && { epoch: loadedEnd.epoch, seq: loadedEnd.endSeq };
+    await this.fetchAgentTimelinePage(
+      serverId,
+      agentId,
+      { ...planTimelineTailFetch(), ...(cursor ? { cursor } : {}) },
+      { replaceLoaded: true },
+    );
   }
 
   createViewedTimelineOwner(
