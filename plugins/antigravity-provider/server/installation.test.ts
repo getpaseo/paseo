@@ -16,18 +16,27 @@ afterEach(async () => {
   await Promise.all(temporary.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function createFakeAgyBinary(body: string, name = "agy") {
+async function createFakeAgyBinary(body: string | ((dir: string) => string), name = "agy") {
   const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-agy-install-"));
   temporary.push(dir);
   const binDir = path.join(dir, "bin");
   await mkdir(binDir, { recursive: true });
-  const command = path.join(binDir, name);
-  await writeFile(command, `#!/usr/bin/env node\n${body}\n`);
-  await chmod(command, 0o755);
+  const source = typeof body === "function" ? body(dir) : body;
+  let command: string;
+  if (process.platform === "win32") {
+    const script = path.join(binDir, `${name}.cjs`);
+    command = path.join(binDir, `${name}.cmd`);
+    await writeFile(script, `${source}\n`);
+    await writeFile(command, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    command = path.join(binDir, name);
+    await writeFile(command, `#!/usr/bin/env node\n${source}\n`);
+    await chmod(command, 0o755);
+  }
   const launch: ProviderInstallationLaunch = {
     command,
     args: ["acp"],
-    env: { PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` },
+    env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` },
     resolved: true,
   };
   return { dir, binDir, command, launch };
@@ -298,10 +307,11 @@ describe("createAntigravityInstallation update", () => {
   });
 
   it("streams Running status, stdout, and stderr, and invalidates the cached version on success", async () => {
-    const { dir, command, launch } = await createFakeAgyBinary(`
+    const { command, launch } = await createFakeAgyBinary(
+      (dir) => `
       const { existsSync, writeFileSync } = require("node:fs");
       const { join } = require("node:path");
-      const versionFile = join(${JSON.stringify("__DIR__")}, "version");
+      const versionFile = join(${JSON.stringify(dir)}, "version");
       const args = process.argv.slice(2);
       if (args[0] === "--version") {
         const version = existsSync(versionFile) ? "1.6.4" : "1.6.3";
@@ -316,12 +326,8 @@ describe("createAntigravityInstallation update", () => {
         process.exit(0);
       }
       process.exit(2);
-    `);
-    await writeFile(
-      command,
-      (await readFile(command, "utf8")).replaceAll('"__DIR__"', JSON.stringify(dir)),
+    `,
     );
-    await chmod(command, 0o755);
 
     const installation = createAntigravityInstallation();
     expect(await readAgyVersion(launch)).toBe("1.6.3");
