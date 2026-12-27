@@ -206,7 +206,7 @@ Enables remote access when the daemon is behind a firewall.
 - New homes keep relay disabled until pairing consent. `DaemonConfigStore` persists the desired state, and the relay runtime alone starts, stops, or moves the outbound transport, whichever of `daemon.relay.set`, a config patch, or `paseo reload` changed it. Leaving a relay ends its client sessions at once, without the reconnect grace, and revokes its tunnel tickets. Pairing reads the current state instead of a startup snapshot.
 - A relay change can cut off the client that asks for it, so the switch runs on `setImmediate`, after the response has left. A change that would disconnect clients needs confirmation first.
 - Optional E2EE capability negotiation preserves application frame kind: text plaintext uses base64 ciphertext text frames, while binary plaintext uses raw ciphertext binary frames; mixed-version peers remain base64-only
-- `packages/protocol/src/daemon-endpoints.ts` is the only place that parses relay addresses and decides their TLS default. The [configuration reference](../public-docs/reference/configuration.md) lists the accepted forms and overrides
+- `packages/protocol/src/relay-endpoints.ts` is the only place that parses relay addresses and decides their TLS default. The [configuration reference](../public-docs/reference/configuration.md) lists the accepted forms and overrides
 
 The production relay server lives in [getpaseo/paseo-relay](https://github.com/getpaseo/paseo-relay). It is a distributed Elixir service. The Cloudflare relay implementation in this monorepo is retained as legacy code and is not deployed.
 

@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
-import {
-  buildRelayWebSocketUrl,
-  DEFAULT_RELAY_ENDPOINT,
-} from "@getpaseo/protocol/daemon-endpoints";
+import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
+import { DEFAULT_RELAY_ENDPOINT } from "@getpaseo/protocol/relay-endpoints";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import type {
   DaemonRelaySetRequest,

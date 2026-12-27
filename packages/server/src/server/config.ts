@@ -28,7 +28,7 @@ import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostn
 import {
   resolveRelayEndpoints,
   type ResolvedRelayEndpoints,
-} from "@getpaseo/protocol/daemon-endpoints";
+} from "@getpaseo/protocol/relay-endpoints";
 import type { RelayLaunchSources } from "./relay-settings.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "./tools-config.js";
