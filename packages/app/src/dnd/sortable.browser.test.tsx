@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { dispatchTopOverlayKeyDown, useOverlayKeyHandler } from "@/keyboard";
+import { OVERLAY_Z } from "@/lib/overlay-root";
 import {
   DragHandle,
   DragProvider,
@@ -748,5 +750,176 @@ describe("SortableList browser behavior", () => {
       byId("pane-b-list").querySelectorAll<HTMLElement>('[data-testid^="xtab-"]'),
     ).map((el) => el.getAttribute("data-testid"));
     expect(bOrder).toEqual(["xtab-b1", "xtab-a1"]);
+  });
+
+  it("cancels keyboard reorder and pointer drag on Escape before closing an enclosing modal or window-capture Settings handler, then closes on the second Escape", () => {
+    const initial: RowItem[] = [
+      { id: "e1", label: "First", size: 40 },
+      { id: "e2", label: "Second", size: 40 },
+    ];
+    const reorderLog: string[][] = [];
+    const modalCloses: number[] = [];
+    const settingsCloses: number[] = [];
+    let rowClicks = 0;
+
+    // Simulates Desktop Settings' window-capture shortcut listener (`dom.web.ts` ->
+    // `pipeline.keyDown`): overlays get first refusal; unhandled Escape closes Settings.
+    const onWindowCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const handledByOverlay = dispatchTopOverlayKeyDown({
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        isComposing: event.isComposing,
+        preventDefault: () => event.preventDefault(),
+        stopPropagation: () => event.stopImmediatePropagation(),
+      });
+      if (handledByOverlay) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      settingsCloses.push(settingsCloses.length + 1);
+    };
+
+    function EscapeCoordinationScene({ withModal }: { withModal: boolean }) {
+      const [items, setItems] = useState(initial);
+      const handleReorder = useCallback((next: RowItem[]) => {
+        reorderLog.push(next.map(keyOf));
+        setItems(next);
+      }, []);
+      useOverlayKeyHandler({
+        name: "paseo/dialog",
+        keys: ["Escape"],
+        active: withModal,
+        layer: OVERLAY_Z.modal,
+        onKeyDown: (event) => {
+          if (event.key !== "Escape") return false;
+          event.preventDefault();
+          event.stopPropagation();
+          modalCloses.push(modalCloses.length + 1);
+          return true;
+        },
+      });
+      const renderItem = useCallback(
+        ({ item }: SortableListRenderItemInfo<RowItem>) => (
+          <View testID={`erow-${item.id}`} style={[styles.rowContent, { height: item.size }]}>
+            <DragHandle accessibilityLabel={`Reorder ${item.label}`} testID={`ehandle-${item.id}`}>
+              <Text>grip</Text>
+            </DragHandle>
+            <Text>{item.label}</Text>
+          </View>
+        ),
+        [],
+      );
+      return (
+        <View style={styles.stage}>
+          <SortableList
+            data={items}
+            keyExtractor={keyOf}
+            renderItem={renderItem}
+            onReorder={handleReorder}
+            handleOnly
+            testID="escape-list"
+          />
+        </View>
+      );
+    }
+
+    window.addEventListener("keydown", onWindowCaptureKeyDown, true);
+    try {
+      // 1) Desktop Settings mode (no modal overlay, window-capture Escape closes Settings)
+      mount(<EscapeCoordinationScene withModal={false} />);
+      const handle1 = byId("ehandle-e1");
+      const handleStyle = getComputedStyle(handle1);
+      expect(handleStyle.cursor).toBe("grab");
+      expect(handleStyle.touchAction).toBe("none");
+
+      // Keyboard lift -> first Escape cancels lift and leaves Settings open; second Escape closes Settings.
+      act(() => {
+        handle1.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBe("true");
+      act(() => {
+        handle1.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      act(() => {
+        handle1.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBeNull();
+      expect(settingsCloses).toEqual([]);
+      expect(reorderLog).toEqual([]);
+
+      act(() => {
+        handle1.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(settingsCloses).toEqual([1]);
+
+      // Pointer drag -> first Escape cancels drag, suppresses trailing click, leaves Settings open; second Escape closes Settings.
+      const row1 = byId("erow-e1");
+      const onRowClick = () => {
+        rowClicks += 1;
+      };
+      row1.addEventListener("click", onRowClick);
+      const h1 = centerOf(handle1);
+      act(() => {
+        firePointer(handle1, "pointerdown", h1.x, h1.y, 41);
+        firePointer(window, "pointermove", h1.x, h1.y + 10, 41);
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBeNull();
+      expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).toBeNull();
+      expect(settingsCloses).toEqual([1]);
+      act(() => {
+        firePointer(window, "pointerup", h1.x, h1.y + 10, 41);
+        row1.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      });
+      expect(rowClicks).toBe(0);
+      row1.removeEventListener("click", onRowClick);
+
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(settingsCloses).toEqual([1, 2]);
+
+      // 2) Modal mode (AdaptiveModalSheet overlay at OVERLAY_Z.modal): Escape cancels reorder before closing modal.
+      act(() => root?.unmount());
+      container?.remove();
+      mount(<EscapeCoordinationScene withModal />);
+      const modalHandle = byId("ehandle-e1");
+      act(() => {
+        modalHandle.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      });
+      expect(modalHandle.getAttribute("aria-pressed")).toBe("true");
+      act(() => {
+        modalHandle.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(modalHandle.getAttribute("aria-pressed")).toBeNull();
+      expect(modalCloses).toEqual([]);
+      act(() => {
+        modalHandle.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(modalCloses).toEqual([1]);
+    } finally {
+      window.removeEventListener("keydown", onWindowCaptureKeyDown, true);
+    }
   });
 });

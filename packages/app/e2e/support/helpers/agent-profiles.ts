@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildAgentProfileSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { dragGripAboveTarget } from "./drag-reorder";
 import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
@@ -286,6 +287,24 @@ async function openRowActionMenu(page: Page, name: string): Promise<void> {
   const trigger = row.locator('[data-testid^="agent-profile-menu-"]');
   await expect(trigger).toBeVisible({ timeout: 15_000 });
   await trigger.click();
+}
+
+export function agentProfileDragHandle(page: Page, name: string): Locator {
+  return agentProfileList(page).getByRole("button", { name: `Reorder ${name}`, exact: true });
+}
+
+export async function dragAgentProfileAbove(
+  page: Page,
+  name: string,
+  targetName: string,
+): Promise<void> {
+  await dragGripAboveTarget(
+    page,
+    agentProfileRow(page, name),
+    agentProfileDragHandle(page, name),
+    agentProfileRow(page, targetName),
+    "Both agent profile rows must be on screen to drag.",
+  );
 }
 
 export async function moveAgentProfileUp(page: Page, name: string): Promise<void> {

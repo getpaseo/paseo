@@ -177,6 +177,7 @@ describe("NativeDragController", () => {
             locks.push(active);
           },
           canDriveOverlayOnUI: () => true,
+          seedOverlayOnUI: () => {},
           markArmedOnUI: (sid: number) => void armed.push(sid),
           disarmOnUI: onDisarm,
         },
@@ -231,6 +232,7 @@ describe("NativeDragController", () => {
         triggerHaptic: () => {},
         setContentDragActive: () => {},
         canDriveOverlayOnUI: () => true,
+        seedOverlayOnUI: () => {},
         markArmedOnUI: (sid: number) => void armed.push(sid),
         disarmOnUI: () => {},
       },
@@ -365,6 +367,7 @@ describe("NativeDragGroupController", () => {
         locks.push(active);
       },
       canDriveOverlayOnUI: () => true,
+      seedOverlayOnUI: () => {},
       markArmedOnUI: (sid, x, y, armedAxis) => void armed.push({ sid, x, y, axis: armedAxis }),
       disarmOnUI: () => void (disarms += 1),
     });
@@ -847,5 +850,52 @@ describe("Native pan worklet pipeline", () => {
     env.group.unregisterRow(horizontalRow);
     expect(env.group.onRowTouch(horizontalRow, "start", false, 40, 80)).toBe(false);
     expect(env.group.isIdle()).toBe(true);
+  });
+
+  it("seeds driver-owned overlay coordinates and OverlaySnapshot.startPointer before emitting overlaySubs on activation", () => {
+    const env = setupPanPipeline({ initialAxis: "vertical" });
+    const groupOverlay = { x: cell(0), y: cell(0) };
+    const session = createDragSession();
+    const observedAtMount: Array<{
+      x: number;
+      y: number;
+      startPointer: { x: number; y: number } | undefined;
+    }> = [];
+    session.subscribeOverlay(() => {
+      const snap = session.getOverlaySnapshot();
+      if (!snap) return;
+      observedAtMount.push({
+        x: groupOverlay.x.value,
+        y: groupOverlay.y.value,
+        startPointer: snap.startPointer,
+      });
+    });
+
+    const row = env.group.allocateRowToken();
+    env.group.upsertRow(row, {
+      session,
+      overlay: groupOverlay,
+      source: {
+        id: "alpha",
+        payload: ITEM_1,
+        disabled: false,
+        handleOnly: true,
+        axis: "vertical",
+        renderPreview: () => "preview",
+      },
+    });
+
+    env.group.onRowTouch(row, "start", true, 32, 420);
+    env.touchesDown(1, 32, 420);
+    env.timers.advance(180);
+
+    expect(observedAtMount).toEqual([
+      {
+        x: 32,
+        y: 420,
+        startPointer: { x: 32, y: 420 },
+      },
+    ]);
+    env.finalize();
   });
 });

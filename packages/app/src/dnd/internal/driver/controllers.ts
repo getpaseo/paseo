@@ -15,6 +15,7 @@ export interface DragHandleKeyboardBinding {
   onBlur?: () => void;
   focusable?: boolean;
   isLifted?: () => boolean;
+  isActive?: boolean;
 }
 
 export interface PointerDragHandleProps extends DragHandleProps {
@@ -43,6 +44,7 @@ export interface DragSourceConfig extends Omit<
 export interface PointerDriverHostProps {
   source: DragSourceConfig;
   keyboard?: DragHandleKeyboardBinding | null;
+  isDragging: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -86,6 +88,7 @@ export interface NativeDragHost extends TimerHost {
   triggerHaptic: () => void;
   setContentDragActive: (active: boolean) => void;
   canDriveOverlayOnUI: (overlay: OverlayPair | null) => boolean;
+  seedOverlayOnUI: (x: number, y: number) => void;
   markArmedOnUI: (
     sessionId: number,
     startX: number,

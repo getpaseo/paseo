@@ -2,7 +2,7 @@
 import "./bootstrap";
 import "../src/styles/unistyles";
 import { PortalProvider } from "@gorhom/portal";
-import React, { memo, useCallback, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import { AppRegistry, Pressable, ScrollView, Text, View } from "react-native";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
@@ -14,6 +14,7 @@ import {
   SortableList,
   useDragScrollContainer,
 } from "../src/dnd";
+import { KeyboardRoot, subscribeHardwareKeyboard } from "../src/keyboard";
 
 UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
@@ -122,7 +123,18 @@ function DndRegressionScene() {
     previewRenders: 0,
     siblingRenders: 0,
     sortableReorders: 0,
+    unhandledEscapes: 0,
   });
+
+  useEffect(() => {
+    return subscribeHardwareKeyboard((input) => {
+      if (input.phase !== "down" || input.key !== "Escape") return;
+      setState((prev) => ({
+        ...prev,
+        unhandledEscapes: prev.unhandledEscapes + 1,
+      }));
+    });
+  }, []);
 
   const onSortableReorder = useCallback((next) => {
     setSortableItems(next);
@@ -299,11 +311,13 @@ function DndRegressionScene() {
 function DndRegressionRoot() {
   return (
     <UnistylesProvider>
-      <PortalProvider>
-        <DragProvider>
-          <DndRegressionScene />
-        </DragProvider>
-      </PortalProvider>
+      <KeyboardRoot>
+        <PortalProvider>
+          <DragProvider>
+            <DndRegressionScene />
+          </DragProvider>
+        </PortalProvider>
+      </KeyboardRoot>
     </UnistylesProvider>
   );
 }

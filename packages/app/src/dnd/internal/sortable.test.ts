@@ -109,6 +109,26 @@ describe("sortable-math", () => {
     expect(moveWide.get("t2")).toBe(0);
     expect(moveWide.get("t3")).toBe(-128);
   });
+
+  it("uses dragged item leading/trailing bounds so bordered rows and header-handle cards swap at halfway regardless of grab offset", () => {
+    // Two 61px rows (e.g. 1px top border + 60px inner row): grabbing row 1 at +31px (0.5px below
+    // midpoint) and dragging up 61px places its top edge at 0 (past row 0 midpoint 30.5).
+    const borderedRows: SortableItemSlot[] = [
+      { key: "r0", start: 0, size: 61 },
+      { key: "r1", start: 61, size: 61 },
+    ];
+    expect(computeTargetIndex(31, borderedRows, 1, { start: 0, end: 61 })).toBe(0);
+    expect(computeTargetIndex(82, borderedRows, 1, { start: 51, end: 112 })).toBe(1);
+
+    // Tall 150px card grabbed near its top header (+20px) dragged down halfway (+75px) over a
+    // 150px sibling swaps cleanly even though the pointer (95) has not reached the sibling midpoint (225).
+    const tallCards: SortableItemSlot[] = [
+      { key: "c0", start: 0, size: 150 },
+      { key: "c1", start: 150, size: 150 },
+    ];
+    expect(computeTargetIndex(95, tallCards, 0, { start: 75, end: 225 })).toBe(1);
+    expect(computeTargetIndex(94, tallCards, 0, { start: 74, end: 224 })).toBe(0);
+  });
 });
 
 describe("reorder-order-hold", () => {
@@ -662,5 +682,70 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
       { payload: incoming, insertionIndex: 1 },
       { payload: incoming, insertionIndex: 0 },
     ]);
+  });
+
+  it("defers displacement reset for pointer and keyboard commits when onCommitReorder returns true, and resets immediately when rejected", () => {
+    const { session, ctrl, offsets, reorders } = setupController("vertical");
+    let deferCommit = true;
+    const press = (key: string) => ({ key, preventDefault: () => {} });
+    ctrl.syncProps({
+      axis: "vertical",
+      feedback: "displace",
+      keys: ["a", "b", "c"],
+      disabled: false,
+      onCommitReorder: (key, from, to) => {
+        reorders.push({ key, from, to });
+        return deferCommit;
+      },
+    });
+    const payload: DragPayload = { kind: "sortable-item", groupId: "L1", itemId: "a", index: 0 };
+    const dragId1 = session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
+
+    // Committed pointer drop with deferred host reconciliation holds sibling displacements until post-commit reset.
+    ctrl.handleDrop(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
+    expect(reorders).toEqual([{ key: "a", from: 0, to: 2 }]);
+    expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
+    ctrl.resetDisplacements();
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    session.cancel(dragId1);
+
+    // Keyboard commit (Space -> ArrowDown -> Enter) shares the exact same defer-until-reconcile path.
+    expect(ctrl.handleKeyDown("a", press(" "))).toBe(true);
+    expect(ctrl.handleKeyDown("a", press("ArrowDown"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    expect(ctrl.handleKeyDown("a", press("Enter"))).toBe(true);
+    expect(reorders.at(-1)).toEqual({ key: "a", from: 0, to: 1 });
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    ctrl.resetDisplacements();
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+
+    // Rejected commits (returns false) reset displacements immediately for both pointer and keyboard.
+    deferCommit = false;
+    const dragId2 = session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect(offsets.b.value).toBe(-40);
+    ctrl.handleDrop(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    session.cancel(dragId2);
+
+    expect(ctrl.handleKeyDown("a", press(" "))).toBe(true);
+    expect(ctrl.handleKeyDown("a", press("ArrowDown"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    expect(ctrl.handleKeyDown("a", press("Enter"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
   });
 });

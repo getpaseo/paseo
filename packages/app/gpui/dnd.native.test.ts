@@ -34,6 +34,7 @@ interface Telemetry {
   siblingRenders: number;
   sortableReorders: number;
   sortableOrder: string[];
+  unhandledEscapes: number;
 }
 
 let driver: GpuiDriver;
@@ -237,21 +238,20 @@ test.skipIf(!endpoint || !dndScene)(
 test.skipIf(!endpoint || !dndScene)(
   "SortableList DragHandle supports GPUI focus, keyboard lift/move/commit, blur cancel, and mouse reorder",
   async () => {
+    const readLiveRegion = async () => {
+      const [live] = await driver.query("testID", "gpui-sortable-live-region", {
+        exact: true,
+        includeHidden: true,
+      });
+      return live ? await driver.getText(live.tag) : "";
+    };
     const handle1 = await boxOf("sortable-handle-s1");
     const blurBox = await boxOf("sortable-blur-target");
 
     // 1. Focus s1 handle, lift with Space, move down once, commit with Enter -> [s2, s1, s3].
     await driver.clickAt(center(handle1));
     await driver.pressKey("space");
-    await expect
-      .poll(async () => {
-        const [live] = await driver.query("testID", "gpui-sortable-live-region", {
-          exact: true,
-          includeHidden: true,
-        });
-        return live ? await driver.getText(live.tag) : "";
-      })
-      .toContain("Picked up");
+    await expect.poll(readLiveRegion).toContain("Picked up");
     await driver.pressKey("down");
     await driver.pressKey("enter");
     await expect
@@ -264,18 +264,26 @@ test.skipIf(!endpoint || !dndScene)(
     await driver.pressKey("space");
     await driver.pressKey("down");
     await driver.clickAt(center(blurBox));
-    await expect
-      .poll(async () => {
-        const [live] = await driver.query("testID", "gpui-sortable-live-region", {
-          exact: true,
-          includeHidden: true,
-        });
-        return live ? await driver.getText(live.tag) : "";
-      })
-      .toContain("cancelled");
+    await expect.poll(readLiveRegion).toContain("cancelled");
     expect((await readTelemetry()).sortableOrder).toEqual(["s2", "s1", "s3"]);
 
-    // 3. Mouse drag s3 handle upward past s2 -> commits [s3, s2, s1].
+    // 3. Lift s2 handle, move down, press Escape -> cancels reorder without letting Escape
+    //    fall through to KeyboardRoot (second Escape reaches KeyboardRoot).
+    const escapesBefore = (await readTelemetry()).unhandledEscapes;
+    const handle2ForEsc = await boxOf("sortable-handle-s2");
+    await driver.clickAt(center(handle2ForEsc));
+    await driver.pressKey("space");
+    await driver.pressKey("down");
+    await driver.pressKey("escape");
+    await expect.poll(readLiveRegion).toContain("cancelled");
+    expect((await readTelemetry()).sortableOrder).toEqual(["s2", "s1", "s3"]);
+    expect((await readTelemetry()).unhandledEscapes).toBe(escapesBefore);
+    await driver.pressKey("escape");
+    await expect
+      .poll(async () => (await readTelemetry()).unhandledEscapes, { timeout: 5_000 })
+      .toBe(escapesBefore + 1);
+
+    // 4. Mouse drag s3 handle upward past s2 -> commits [s3, s2, s1].
     const handle3 = await boxOf("sortable-handle-s3");
     const topTarget = center(await boxOf("sortable-handle-s2"));
     const from3 = center(handle3);

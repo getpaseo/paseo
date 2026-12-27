@@ -77,7 +77,8 @@ export function moveToIndicatorIndex(fromIndex: number, toIndex: number): number
 
 /**
  * Computes the destination array index in `[0..slots.length - 1]` for `activeIndex`
- * given `localPointer` relative to the list container's leading edge.
+ * given `localPointer` (or the dragged item's live leading/trailing bounds) relative to
+ * the list container's leading edge.
  * Compares against the original (pre-displacement) slot midpoints so variable-size items
  * never oscillate across frames.
  */
@@ -85,15 +86,18 @@ export function computeTargetIndex(
   localPointer: number,
   slots: readonly SortableItemSlot[],
   activeIndex: number,
+  activeBounds?: { start: number; end: number },
 ): number {
   if (slots.length <= 1 || activeIndex < 0 || activeIndex >= slots.length) {
     return Math.max(0, activeIndex);
   }
+  const forwardProbe = activeBounds ? activeBounds.end : localPointer;
+  const backwardProbe = activeBounds ? activeBounds.start : localPointer;
   let target = activeIndex;
   for (let i = activeIndex + 1; i < slots.length; i += 1) {
     const slot = slots[i];
     if (!slot) continue;
-    if (localPointer >= slot.start + slot.size / 2) {
+    if (forwardProbe >= slot.start + slot.size / 2) {
       target = i;
     } else {
       break;
@@ -102,7 +106,7 @@ export function computeTargetIndex(
   for (let i = activeIndex - 1; i >= 0; i -= 1) {
     const slot = slots[i];
     if (!slot) continue;
-    if (localPointer <= slot.start + slot.size / 2) {
+    if (backwardProbe <= slot.start + slot.size / 2) {
       target = i;
     } else {
       break;

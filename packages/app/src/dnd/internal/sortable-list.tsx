@@ -43,6 +43,7 @@ import {
 } from "./components";
 import type { DragHandleKeyboardBinding } from "./driver/controllers";
 import { PointerDragGroup, REQUIRES_TRANSFORM_HOST_EPOCH_RESET } from "./driver/pointer-driver";
+import { useDragEscapeOverlay } from "./escape-overlay";
 import { useReorderOrderHold } from "./reorder-order-hold";
 import type { DragSession } from "./session";
 import {
@@ -174,6 +175,71 @@ interface SortableRowProps<T> {
   onRegisterRowNode: (itemKey: string, node: unknown) => void;
 }
 
+function SortableTransformHost({
+  itemKey,
+  axis,
+  itemStyle,
+  controller,
+  onItemLayout,
+  onRegisterRowNode,
+  children,
+}: {
+  itemKey: string;
+  axis: ScrollAxis;
+  itemStyle?: StyleProp<ViewStyle>;
+  controller: SortableController;
+  onItemLayout?: (key: string, layout: SortableItemLayout) => void;
+  onRegisterRowNode: (itemKey: string, node: unknown) => void;
+  children: ReactNode;
+}): ReactElement {
+  // Owned per transformEpoch so bumping the epoch on Fabric swaps out the displaced host for a
+  // brand-new Animated.View born at translate = 0 in the same atomic commit as the reordered list.
+  const offset = useSharedValue(0);
+
+  useLayoutEffect(() => {
+    controller.registerRowOffset(itemKey, offset);
+    return () => {
+      controller.unregisterRowOffset(itemKey, offset);
+    };
+  }, [controller, itemKey, offset]);
+
+  const animatedStyle = useAnimatedStyle(
+    () => ({
+      transform:
+        axis === "vertical" ? [{ translateY: offset.value }] : [{ translateX: offset.value }],
+    }),
+    [axis, offset],
+  );
+
+  const attachRowRef = useCallback(
+    (node: unknown) => {
+      onRegisterRowNode(itemKey, node);
+    },
+    [itemKey, onRegisterRowNode],
+  );
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { x, y, width, height } = event.nativeEvent.layout;
+      const box = { x, y, width, height };
+      controller.reportRowLayout(itemKey, box);
+      onItemLayout?.(itemKey, box);
+    },
+    [controller, itemKey, onItemLayout],
+  );
+
+  return (
+    <Animated.View
+      ref={attachRowRef}
+      collapsable={false}
+      onLayout={handleLayout}
+      style={[itemStyle, animatedStyle]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 function SortableRowInner<T>({
   listId,
   itemKey,
@@ -197,22 +263,12 @@ function SortableRowInner<T>({
   onRegisterRowNode,
 }: SortableRowProps<T>): ReactElement {
   const sourceId = sortableSourceId(listId, itemKey);
-  const offset = useSharedValue(0);
 
-  useLayoutEffect(() => {
-    controller.registerRowOffset(itemKey, offset);
-    return () => {
-      controller.unregisterRowOffset(itemKey, offset);
+  useLayoutEffect(
+    () => () => {
       controller.removeRowLayout(itemKey);
-    };
-  }, [controller, itemKey, offset]);
-
-  const animatedStyle = useAnimatedStyle(
-    () => ({
-      transform:
-        axis === "vertical" ? [{ translateY: offset.value }] : [{ translateX: offset.value }],
-    }),
-    [axis, offset],
+    },
+    [controller, itemKey],
   );
 
   const getPointerDragging = useCallback(
@@ -243,23 +299,6 @@ function SortableRowInner<T>({
     [getItemPayload, index, item, itemKey, listId],
   );
 
-  const attachRowRef = useCallback(
-    (node: unknown) => {
-      onRegisterRowNode(itemKey, node);
-    },
-    [itemKey, onRegisterRowNode],
-  );
-
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { x, y, width, height } = event.nativeEvent.layout;
-      const box = { x, y, width, height };
-      controller.reportRowLayout(itemKey, box);
-      onItemLayout?.(itemKey, box);
-    },
-    [controller, itemKey, onItemLayout],
-  );
-
   const handleDragStart = useCallback(() => {
     onStartDrag(itemKey, index);
   }, [index, itemKey, onStartDrag]);
@@ -279,10 +318,11 @@ function SortableRowInner<T>({
     () => ({
       focusable: !disabled,
       isLifted: () => controller.isKeyboardLifted(itemKey),
+      isActive: isKeyboardLifted,
       onKeyDown: (event) => controller.handleKeyDown(itemKey, event),
       onBlur: () => controller.handleBlur(itemKey),
     }),
-    [controller, disabled, itemKey],
+    [controller, disabled, isKeyboardLifted, itemKey],
   );
 
   let slotStyle: ViewStyle | undefined;
@@ -295,12 +335,14 @@ function SortableRowInner<T>({
   );
 
   return (
-    <Animated.View
+    <SortableTransformHost
       key={transformEpoch}
-      ref={attachRowRef}
-      collapsable={false}
-      onLayout={handleLayout}
-      style={[itemStyle, animatedStyle]}
+      itemKey={itemKey}
+      axis={axis}
+      itemStyle={itemStyle}
+      controller={controller}
+      onItemLayout={onItemLayout}
+      onRegisterRowNode={onRegisterRowNode}
     >
       <DragHandleKeyboardContext.Provider value={keyboardBinding}>
         <Draggable
@@ -317,7 +359,7 @@ function SortableRowInner<T>({
           {renderItem({ item, index, isDragging: isPointerDragging || isKeyboardLifted })}
         </Draggable>
       </DragHandleKeyboardContext.Provider>
-    </Animated.View>
+    </SortableTransformHost>
   );
 }
 
@@ -356,6 +398,8 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     requiresEpochReset: REQUIRES_TRANSFORM_HOST_EPOCH_RESET,
   });
 
+  const [commitSeq, setCommitSeq] = useState(0);
+
   const onReorderRef = useRef(onReorder);
   useLayoutEffect(() => {
     onReorderRef.current = onReorder;
@@ -369,9 +413,10 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   const handleCommitReorder = useCallback(
     (movedKey: string, fromIndex: number, toIndex: number, dragStartKeys: readonly string[]) => {
       const result = commit({ dragStartKeys, movedKey, fromIndex, toIndex });
-      if (result.committed) {
-        onReorderRef.current(result.nextData, result.movedKey, result.fromIndex, result.toIndex);
-      }
+      if (!result.committed) return false;
+      setCommitSeq((seq) => seq + 1);
+      onReorderRef.current(result.nextData, result.movedKey, result.fromIndex, result.toIndex);
+      return true;
     },
     [commit],
   );
@@ -407,7 +452,29 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     });
   }, [axis, controller, disabled, feedback, handleCommitReorder, handleExternalDrop, keys]);
 
+  useLayoutEffect(() => {
+    if (commitSeq > 0) {
+      controller.resetDisplacements();
+    }
+  }, [commitSeq, controller]);
+
   useEffect(() => () => controller.dispose(), [controller]);
+
+  const isKeyboardLifting = useSyncExternalStore(
+    controller.subscribeKeyboard,
+    controller.hasActiveKeyboardLift,
+    controller.hasActiveKeyboardLift,
+  );
+  const cancelKeyboardLiftOnEscape = useCallback(() => {
+    if (!controller.hasActiveKeyboardLift()) return false;
+    controller.cancelKeyboardLift();
+    return true;
+  }, [controller]);
+  useDragEscapeOverlay({
+    name: "paseo/dnd-keyboard-reorder",
+    active: isKeyboardLifting,
+    onEscape: cancelKeyboardLiftOnEscape,
+  });
 
   const registerRowNode = useCallback((itemKey: string, node: unknown) => {
     if (node) {

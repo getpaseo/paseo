@@ -9,7 +9,7 @@ import {
   iconButtonChromeGlyphSize,
   smallIconButtonChromeFrameSize,
 } from "@/components/ui/icon-button-chrome";
-import { DraggableListHandle } from "@/components/draggable-list";
+import { DragHandle } from "@/dnd";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -277,13 +277,13 @@ function UsageCardBody({
 function UsageCardDragHandle({ name, visible }: { name: string; visible: boolean }) {
   const { t } = useTranslation();
   return (
-    <DraggableListHandle
+    <DragHandle
       accessibilityLabel={t("providerUsage.reorderCard", { source: name })}
       style={visible ? styles.dragHandle : styles.dragHandleHidden}
       testID="usage-card-drag-handle"
     >
       <ThemedGripVertical size={DRAG_GRIP_SIZE} uniProps={extraMutedIconColorMapping} />
-    </DraggableListHandle>
+    </DragHandle>
   );
 }
 
