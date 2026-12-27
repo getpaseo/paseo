@@ -310,7 +310,20 @@ function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown:
   return <ThemedMarkdown {...props} {...linkMenuGestures} />;
 }
 
-function resolveHostImageContext(
+function resolveHostMarkdownWorkspaceRoot(
+  destinations: MarkdownDestinations,
+  imageContext: MarkdownImageContext,
+  environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
+): string | undefined {
+  if (destinations === "https") return undefined;
+  const environmentMatchesHost =
+    !imageContext.serverId || imageContext.serverId === environment.serverId;
+  return (
+    imageContext.workspaceRoot ?? (environmentMatchesHost ? environment.workspaceRoot : undefined)
+  );
+}
+
+export function resolveHostImageContext(
   destinations: MarkdownDestinations,
   imageContext: MarkdownImageContext,
   environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
@@ -318,6 +331,7 @@ function resolveHostImageContext(
   if (destinations === "https") return {};
   const environmentMatchesHost =
     !imageContext.serverId || imageContext.serverId === environment.serverId;
+  const workspaceRoot = resolveHostMarkdownWorkspaceRoot(destinations, imageContext, environment);
   const client =
     imageContext.client ??
     (environmentMatchesHost && environment.client?.readFileConditional
@@ -326,9 +340,9 @@ function resolveHostImageContext(
         }
       : undefined);
   return {
-    workspaceRoot: environmentMatchesHost ? environment.workspaceRoot : undefined,
-    serverId: environment.serverId,
     ...imageContext,
+    serverId: imageContext.serverId ?? environment.serverId,
+    workspaceRoot,
     client,
   };
 }
@@ -576,12 +590,7 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const environmentMatchesHost =
-    !imageContext.serverId || imageContext.serverId === environment.serverId;
-  const workspaceRoot = httpsOnly
-    ? undefined
-    : (imageContext.workspaceRoot ??
-      (environmentMatchesHost ? environment.workspaceRoot : undefined));
+  const workspaceRoot = resolveHostMarkdownWorkspaceRoot(destinations, imageContext, environment);
   const prepared = usePreparedMarkdownSource(
     stabilizedText,
     workspaceRoot,

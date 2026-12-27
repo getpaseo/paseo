@@ -312,24 +312,56 @@ describe("scoped Markdown occurrence surfaces", () => {
   it("skips TanStack QueriesObserver setup for image-free MarkdownRenderer messages", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const setQueriesSpy = vi.spyOn(QueriesObserver.prototype, "setQueries");
+    try {
+      const rendered = render(
+        <QueryClientProvider client={queryClient}>
+          <MarkdownRenderer
+            text={"Hello **world** with `inline` code."}
+            occurrenceKey="agent:msg-no-images"
+          />
+        </QueryClientProvider>,
+      );
 
-    const rendered = render(
-      <QueryClientProvider client={queryClient}>
+      expect(rendered.container.textContent).toContain("Hello");
+      expect(rendered.container.textContent).toContain("world");
+      expect(setQueriesSpy).not.toHaveBeenCalled();
+      expect(
+        queryClient
+          .getQueryCache()
+          .getAll()
+          .map((query) => query.queryKey),
+      ).toEqual([]);
+    } finally {
+      setQueriesSpy.mockRestore();
+    }
+  });
+
+  it("renders cached images in MarkdownRenderer across remounts without flashing pending", async () => {
+    const { reads, client } = createTrackingClient();
+    const element = wrapProviders({
+      client,
+      serverId: "srv_md_revisit",
+      workspaceRoot: "/synthetic/repo",
+      children: (
         <MarkdownRenderer
-          text={"Hello **world** with `inline` code."}
-          occurrenceKey="agent:msg-no-images"
+          text={"![Shot](shots/revisit-md.png)"}
+          serverId="srv_md_revisit"
+          workspaceRoot={undefined}
+          occurrenceKey="agent:msg-revisit-md"
         />
-      </QueryClientProvider>,
-    );
+      ),
+    });
 
-    expect(rendered.container.textContent).toContain("Hello");
-    expect(rendered.container.textContent).toContain("world");
-    expect(setQueriesSpy).not.toHaveBeenCalled();
-    expect(
-      queryClient
-        .getQueryCache()
-        .getAll()
-        .map((query) => query.queryKey),
-    ).toEqual([]);
+    const first = render(element);
+    await expectLoadedImage(first.container, "Shot");
+    expect(reads).toEqual([{ cwd: "/synthetic/repo", path: "shots/revisit-md.png" }]);
+    first.unmount();
+
+    const revisit = render(element);
+    const img = revisit.container.querySelector<HTMLImageElement>('img[alt="Shot"]');
+    expect(img).not.toBeNull();
+    expect(img?.src).not.toBe(PENDING_MARKDOWN_IMAGE);
+    expect(img?.src).toMatch(/^blob:/);
+    expect(reads).toHaveLength(1);
   });
 });

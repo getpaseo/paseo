@@ -154,6 +154,15 @@ describe("prepared source cache", () => {
     const results = inputs.map((input) => prepare(...input));
     expect(new Set(results).size).toBe(inputs.length);
   });
+
+  it("keeps the replacement variant cached when eviction deletes the same source's old bucket", () => {
+    const { prepare } = createCountingPreparer(2);
+    prepare(source, "/repo-a");
+    prepare("other", "/repo-a");
+    const repoBFirst = prepare(source, "/repo-b");
+    const repoBSecond = prepare(source, "/repo-b");
+    expect(repoBSecond).toBe(repoBFirst);
+  });
 });
 
 describe("markdown matcher patterns", () => {

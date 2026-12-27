@@ -34,14 +34,6 @@ import {
   useRewindMenuItems,
 } from "./use-rewind-capabilities";
 
-interface RewindMenuProps {
-  capabilities: AgentCapabilityFlags;
-  rewoundText: string;
-  onRewind: (input: { mode: RewindMode; rewoundText: string }) => Promise<void> | void;
-  isPending?: boolean;
-  testID?: string;
-}
-
 interface UserMessageRewindMenuProps {
   serverId?: string;
   agentId?: string;
@@ -204,78 +196,6 @@ function RewindMenuPopover({
   );
 }
 
-function useRewindMenuController(isPendingProp = false) {
-  const triggerRef = useRef<View>(null);
-  const [isOpen, setIsOpen] = useState(false);
-  const [pendingMode, setPendingMode] = useState<RewindMode | null>(null);
-  const isLocked = isPendingProp || pendingMode !== null;
-
-  const handleOpenChange = useCallback(
-    (next: boolean) => {
-      if (!next && pendingMode !== null) return;
-      setIsOpen(next);
-    },
-    [pendingMode],
-  );
-
-  const handleTriggerPress = useCallback(() => {
-    if (isLocked) return;
-    setIsOpen((open) => !open);
-  }, [isLocked]);
-
-  return {
-    triggerRef,
-    isOpen,
-    setIsOpen,
-    pendingMode,
-    setPendingMode,
-    isLocked,
-    handleOpenChange,
-    handleTriggerPress,
-  };
-}
-
-export const RewindMenu = memo(function RewindMenu({
-  capabilities,
-  rewoundText,
-  onRewind,
-  isPending = false,
-  testID = "rewind-menu",
-}: RewindMenuProps) {
-  const controller = useRewindMenuController(isPending);
-
-  if (!hasRewindCapabilities(capabilities)) {
-    return null;
-  }
-
-  return (
-    <>
-      <RewindMenuTrigger
-        triggerRef={controller.triggerRef}
-        isOpen={controller.isOpen}
-        isLocked={controller.isLocked}
-        onPress={controller.handleTriggerPress}
-        testID={testID}
-      />
-      {controller.isOpen ? (
-        <RewindMenuPopover
-          capabilities={capabilities}
-          rewoundText={rewoundText}
-          onRewind={onRewind}
-          isPending={isPending}
-          isOpen={controller.isOpen}
-          pendingMode={controller.pendingMode}
-          setPendingMode={controller.setPendingMode}
-          setIsOpen={controller.setIsOpen}
-          onOpenChange={controller.handleOpenChange}
-          triggerRef={controller.triggerRef}
-          testID={testID}
-        />
-      ) : null}
-    </>
-  );
-});
-
 function UserMessageRewindPopover({
   serverId,
   agentId,
@@ -342,7 +262,23 @@ export const UserMessageRewindMenu = memo(function UserMessageRewindMenu({
   rewoundText,
   testID = "rewind-menu",
 }: UserMessageRewindMenuProps) {
-  const controller = useRewindMenuController();
+  const triggerRef = useRef<View>(null);
+  const [isOpen, setIsOpen] = useState(false);
+  const [pendingMode, setPendingMode] = useState<RewindMode | null>(null);
+  const isLocked = pendingMode !== null;
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (!next && pendingMode !== null) return;
+      setIsOpen(next);
+    },
+    [pendingMode],
+  );
+
+  const handleTriggerPress = useCallback(() => {
+    if (isLocked) return;
+    setIsOpen((open) => !open);
+  }, [isLocked]);
 
   if (!hasRewindCapabilities(capabilities)) {
     return null;
@@ -351,13 +287,13 @@ export const UserMessageRewindMenu = memo(function UserMessageRewindMenu({
   return (
     <>
       <RewindMenuTrigger
-        triggerRef={controller.triggerRef}
-        isOpen={controller.isOpen}
-        isLocked={controller.isLocked}
-        onPress={controller.handleTriggerPress}
+        triggerRef={triggerRef}
+        isOpen={isOpen}
+        isLocked={isLocked}
+        onPress={handleTriggerPress}
         testID={testID}
       />
-      {controller.isOpen ? (
+      {isOpen ? (
         <UserMessageRewindPopover
           serverId={serverId}
           agentId={agentId}
@@ -367,12 +303,12 @@ export const UserMessageRewindMenu = memo(function UserMessageRewindMenu({
           attachments={attachments}
           capabilities={capabilities}
           rewoundText={rewoundText}
-          isOpen={controller.isOpen}
-          pendingMode={controller.pendingMode}
-          setPendingMode={controller.setPendingMode}
-          setIsOpen={controller.setIsOpen}
-          onOpenChange={controller.handleOpenChange}
-          triggerRef={controller.triggerRef}
+          isOpen={isOpen}
+          pendingMode={pendingMode}
+          setPendingMode={setPendingMode}
+          setIsOpen={setIsOpen}
+          onOpenChange={handleOpenChange}
+          triggerRef={triggerRef}
           testID={testID}
         />
       ) : null}

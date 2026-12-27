@@ -564,6 +564,7 @@ function UserMessageBody({
       {attachmentRoom && attachmentRulerRef ? (
         <View
           ref={attachmentRulerRef}
+          testID="user-message-attachment-ruler"
           style={userMessageStylesheet.attachmentLineRuler}
           onLayout={attachmentRoom.onLayout}
           pointerEvents="none"

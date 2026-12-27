@@ -58,7 +58,7 @@ describe("AssistantForkMenu", () => {
     expect(document.querySelector('[data-testid="assistant-fork-menu-content"]')).toBeNull();
 
     // Opening mounts the anchored popover without replacing the trigger element.
-    act(() => trigger?.click());
+    act(() => trigger!.click());
     await expect
       .poll(() => document.querySelector('[data-testid="assistant-fork-menu-content"]'))
       .not.toBeNull();
@@ -67,18 +67,35 @@ describe("AssistantForkMenu", () => {
     );
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
 
-    // Selecting an option locks the menu open until onFork resolves.
+    // Clicking the backdrop dismisses an idle menu cleanly.
+    const idleBackdrop = document.querySelector<HTMLElement>(
+      '[data-testid="assistant-fork-menu-content-backdrop"]',
+    );
+    expect(idleBackdrop).not.toBeNull();
+    act(() => idleBackdrop!.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="assistant-fork-menu-content"]'))
+      .toBeNull();
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+
+    // Reopen and select an option: locks the menu open until onFork resolves.
+    act(() => trigger!.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="assistant-fork-menu-content"]'))
+      .not.toBeNull();
+
     const newTabItem = document.querySelector<HTMLElement>(
       '[data-testid="assistant-fork-menu-new-tab"]',
     );
     expect(newTabItem).not.toBeNull();
-    act(() => newTabItem?.click());
+    act(() => newTabItem!.click());
     expect(onFork).toHaveBeenCalledWith("tab");
 
-    const backdrop = document.querySelector<HTMLElement>(
+    const pendingBackdrop = document.querySelector<HTMLElement>(
       '[data-testid="assistant-fork-menu-content-backdrop"]',
     );
-    act(() => backdrop?.click());
+    expect(pendingBackdrop).not.toBeNull();
+    act(() => pendingBackdrop!.click());
     expect(document.querySelector('[data-testid="assistant-fork-menu-content"]')).not.toBeNull();
 
     await act(async () => {

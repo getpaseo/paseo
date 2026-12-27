@@ -71,6 +71,23 @@ type AssistantFileLinkQueryKey = readonly [
 
 const DISABLED_QUERY_KEY = ["assistantFileLink", null, null, null] as const;
 
+function useOpenAssistantFileLink(
+  context: AssistantFileLinkResolverContextValue,
+  queryClient: ReturnType<typeof useQueryClient>,
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  return useStableEvent((nextSource: AssistantFileLinkSource, disposition: OpenFileDisposition) => {
+    openAssistantFileLink({
+      source: nextSource,
+      disposition,
+      context,
+      queryClient,
+      formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
+      openFailedMessage: t("workspace.linkActions.openFailed"),
+    });
+  });
+}
+
 export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult {
   const { t } = useTranslation();
   const context = useAssistantFileLinkResolverContext();
@@ -121,18 +138,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
     retry: 0,
   });
 
-  const open = useStableEvent(
-    (nextSource: AssistantFileLinkSource, disposition: OpenFileDisposition) => {
-      openAssistantFileLink({
-        source: nextSource,
-        disposition,
-        context,
-        queryClient,
-        formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
-        openFailedMessage: t("workspace.linkActions.openFailed"),
-      });
-    },
-  );
+  const open = useOpenAssistantFileLink(context, queryClient, t);
 
   const onHoverIn = useStableEvent(() => {
     if (resolution.kind !== "needsLookup") {
@@ -177,18 +183,7 @@ export function useAssistantFileLinkActions(): AssistantFileLinkActions {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
 
-  const open = useStableEvent(
-    (source: AssistantFileLinkSource, disposition: OpenFileDisposition) => {
-      openAssistantFileLink({
-        source,
-        disposition,
-        context,
-        queryClient,
-        formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
-        openFailedMessage: t("workspace.linkActions.openFailed"),
-      });
-    },
-  );
+  const open = useOpenAssistantFileLink(context, queryClient, t);
   const canOpen = useCallback(
     (source: AssistantFileLinkSource) =>
       canOpenAssistantFileLink(source, context.configRef.current),

@@ -378,8 +378,7 @@ export function createMarkdownSourcePreparer({
       return adaptMarkdownSource(source, workspaceRoot, options, parse);
     }
     const optionsKey = buildOptionsCacheKey(workspaceRoot, options);
-    let bucket = bySource.get(source);
-    const existing = bucket?.get(optionsKey);
+    const existing = bySource.get(source)?.get(optionsKey);
     if (existing) {
       lru.delete(existing);
       lru.add(existing);
@@ -400,6 +399,7 @@ export function createMarkdownSourcePreparer({
         }
       }
     }
+    let bucket = bySource.get(source);
     if (!bucket) {
       bucket = new Map();
       bySource.set(source, bucket);

@@ -250,7 +250,13 @@ function createRewindClient(rewindAgent: DaemonClient["rewindAgent"]): DaemonCli
   return { rewindAgent } as unknown as DaemonClient;
 }
 
-it("skips rewind mutation subscriptions while closed and lazy-mounts the rewind menu on press", async () => {
+it("skips attachment ruler measurement and rewind mutation subscriptions on plain rows, and lazy-mounts the rewind menu on press", async () => {
+  // Positive control: a message with attachments mounts the width-measuring ruler.
+  await mountSent(files.slice(0, 1), { viewportWidth: 393, columnWidth: 361 });
+  expect(container?.querySelector('[data-testid="user-message-attachment-ruler"]')).not.toBeNull();
+  act(() => root?.unmount());
+  container?.remove();
+
   const localQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const mutationSubscribeSpy = vi.spyOn(localQueryClient.getMutationCache(), "subscribe");
   let resolveRewind: (() => void) | null = null;
@@ -262,47 +268,66 @@ it("skips rewind mutation subscriptions while closed and lazy-mounts the rewind 
   );
   const client = createRewindClient(rewindAgent as unknown as DaemonClient["rewindAgent"]);
 
-  await page.viewport(393, 852);
-  await expect.poll(() => Dimensions.get("window").width).toBe(393);
-  container = document.body.appendChild(document.createElement("div"));
-  root = createRoot(container);
-  act(() => {
-    root?.render(<RewindablePlainMessage queryClient={localQueryClient} client={client} />);
-  });
+  try {
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    act(() => {
+      root?.render(<RewindablePlainMessage queryClient={localQueryClient} client={client} />);
+    });
 
-  // No attachment ruler and no rewind mutation observer while the menu is closed.
-  expect(container.querySelector('[data-testid="attachment-line"]')).toBeNull();
-  expect(mutationSubscribeSpy).not.toHaveBeenCalled();
-  expect(document.querySelector('[data-testid="rewind-menu-content"]')).toBeNull();
+    // No attachment width ruler and no rewind mutation observer while the menu is closed.
+    expect(container.querySelector('[data-testid="user-message-attachment-ruler"]')).toBeNull();
+    expect(mutationSubscribeSpy).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="rewind-menu-content"]')).toBeNull();
 
-  // Opening the rewind menu mounts the popover and executes rewind while locked.
-  const trigger = document.querySelector<HTMLElement>('[data-testid="rewind-menu-trigger"]');
-  expect(trigger).not.toBeNull();
-  act(() => trigger?.click());
+    // Opening the rewind menu mounts the popover; clicking its backdrop dismisses an idle menu.
+    const trigger = document.querySelector<HTMLElement>('[data-testid="rewind-menu-trigger"]');
+    expect(trigger).not.toBeNull();
+    act(() => trigger!.click());
 
-  await expect
-    .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
-    .not.toBeNull();
-  expect(mutationSubscribeSpy).toHaveBeenCalled();
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .not.toBeNull();
+    expect(mutationSubscribeSpy).toHaveBeenCalled();
 
-  const conversationItem = document.querySelector<HTMLElement>(
-    '[data-testid="rewind-menu-conversation"]',
-  );
-  expect(conversationItem).not.toBeNull();
-  act(() => conversationItem?.click());
-  await expect.poll(() => rewindAgent.mock.calls).toEqual([["agent-1", "msg-1", "conversation"]]);
+    const idleBackdrop = document.querySelector<HTMLElement>(
+      '[data-testid="rewind-menu-content-backdrop"]',
+    );
+    expect(idleBackdrop).not.toBeNull();
+    act(() => idleBackdrop!.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .toBeNull();
 
-  // Backdrop click while pending does not close the menu.
-  const backdrop = document.querySelector<HTMLElement>(
-    '[data-testid="rewind-menu-content-backdrop"]',
-  );
-  act(() => backdrop?.click());
-  expect(document.querySelector('[data-testid="rewind-menu-content"]')).not.toBeNull();
+    // Reopen and start rewind: locks open while pending until resolved.
+    act(() => trigger!.click());
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .not.toBeNull();
 
-  await act(async () => {
-    resolveRewind?.();
-    await Promise.resolve();
-  });
+    const conversationItem = document.querySelector<HTMLElement>(
+      '[data-testid="rewind-menu-conversation"]',
+    );
+    expect(conversationItem).not.toBeNull();
+    act(() => conversationItem!.click());
+    await expect.poll(() => rewindAgent.mock.calls).toEqual([["agent-1", "msg-1", "conversation"]]);
 
-  await expect.poll(() => document.querySelector('[data-testid="rewind-menu-content"]')).toBeNull();
+    const pendingBackdrop = document.querySelector<HTMLElement>(
+      '[data-testid="rewind-menu-content-backdrop"]',
+    );
+    expect(pendingBackdrop).not.toBeNull();
+    act(() => pendingBackdrop!.click());
+    expect(document.querySelector('[data-testid="rewind-menu-content"]')).not.toBeNull();
+
+    await act(async () => {
+      resolveRewind?.();
+      await Promise.resolve();
+    });
+
+    await expect
+      .poll(() => document.querySelector('[data-testid="rewind-menu-content"]'))
+      .toBeNull();
+  } finally {
+    mutationSubscribeSpy.mockRestore();
+  }
 });
