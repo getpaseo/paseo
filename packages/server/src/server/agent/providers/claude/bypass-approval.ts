@@ -6,9 +6,11 @@ type PermissionOptions = Parameters<CanUseTool>[2];
 // (a permissions.ask rule, including managed policy, or a PreToolUse hook), when the tool
 // needs an answer, or when one of its own checks fires. Bypass approves only Claude's own
 // checks. A missing or unknown reason type stays with the user.
-// `subcommandResults` is left out: a compound or piped command uses it as a container,
-// including when a user's ask rule matched one of its parts. `sandboxOverride` is left
-// out: in Bypass, Claude Code forwards it only when the user's read block or hook raised it.
+// `subcommandResults` is a container for compound or piped commands and is only approved
+// when `decisionReasonCode` starts with `subcommands:` and every `+`-delimited part is
+// either a passive no-rule miss or one of Claude's own checks (with at least one own check).
+// `sandboxOverride` is left out: in Bypass, Claude Code forwards it only when the user's
+// read block or hook raised it.
 const CLAUDE_OWN_CHECK_TYPES: ReadonlySet<string> = new Set([
   "safetyCheck",
   "workingDir",
@@ -16,6 +18,11 @@ const CLAUDE_OWN_CHECK_TYPES: ReadonlySet<string> = new Set([
   "classifier",
   "asyncAgent",
 ]);
+
+const SUBCOMMAND_REASON_PREFIX = "subcommands:";
+
+// Subcommand segments that did not match any user ask rule on their own.
+const PASSIVE_SUBCOMMAND_REASONS: ReadonlySet<string> = new Set(["bashMiss:no-rule-match"]);
 
 // Settings the user or organization chose, which Claude Code reports under its own types:
 // permissions.blockReadsOutsideWorkingDirectories, and an organization's ask limit.
@@ -25,6 +32,28 @@ const CONFIGURED_ASK_CODES: ReadonlySet<string> = new Set([
 ]);
 
 const QUESTION_TOOLS: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+function isClaudeOwnSubcommandReasonCode(reasonCode: unknown): boolean {
+  if (typeof reasonCode !== "string" || !reasonCode.startsWith(SUBCOMMAND_REASON_PREFIX)) {
+    return false;
+  }
+  const rest = reasonCode.slice(SUBCOMMAND_REASON_PREFIX.length);
+  if (!rest) {
+    return false;
+  }
+  let hasOwnCheck = false;
+  for (const part of rest.split("+")) {
+    if (CLAUDE_OWN_CHECK_TYPES.has(part)) {
+      hasOwnCheck = true;
+      continue;
+    }
+    if (PASSIVE_SUBCOMMAND_REASONS.has(part)) {
+      continue;
+    }
+    return false;
+  }
+  return hasOwnCheck;
+}
 
 export function bypassApprovesAsk(toolName: string, options: PermissionOptions): boolean {
   if (QUESTION_TOOLS.has(toolName) || options.matchedAskRule) {
@@ -39,5 +68,14 @@ export function bypassApprovesAsk(toolName: string, options: PermissionOptions):
     return false;
   }
   const reasonType = "decisionReasonType" in options ? options.decisionReasonType : undefined;
-  return typeof reasonType === "string" && CLAUDE_OWN_CHECK_TYPES.has(reasonType);
+  if (typeof reasonType !== "string") {
+    return false;
+  }
+  if (CLAUDE_OWN_CHECK_TYPES.has(reasonType)) {
+    return true;
+  }
+  if (reasonType === "subcommandResults") {
+    return isClaudeOwnSubcommandReasonCode(reasonCode);
+  }
+  return false;
 }
