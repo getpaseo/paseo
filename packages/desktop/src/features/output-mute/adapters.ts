@@ -82,10 +82,7 @@ function runOsCommand(
   });
 }
 
-function createMacOsOutputMutePlatform(
-  runCommand: CommandRunner,
-  warn: OutputMuteLogger,
-): OutputMutePlatform {
+function createMacOsOutputMutePlatform(runCommand: CommandRunner): OutputMutePlatform {
   return {
     async muteIfUnmuted() {
       const result = await runCommand(
@@ -94,8 +91,7 @@ function createMacOsOutputMutePlatform(
         buildCommandOptions(),
       );
       if (!result.ok) {
-        warn("[output-mute] failed to mute audio output via osascript", result.stderr);
-        return null;
+        throw new Error(`osascript mute failed: ${result.stderr || "command exited non-zero"}`);
       }
       if (result.stdout.trim() !== "muted") {
         return null;
@@ -160,11 +156,9 @@ function createLinuxOutputMutePlatform(
 
     const muted = await runCommand("wpctl", ["set-mute", sinkId, "1"], buildCommandOptions());
     if (!muted.ok) {
-      warn("[output-mute] failed to mute audio output via wpctl", {
-        sinkId,
-        stderr: muted.stderr,
-      });
-      return { kind: "handled", restore: null };
+      throw new Error(
+        `wpctl set-mute ${sinkId} 1 failed: ${muted.stderr || "command exited non-zero"}`,
+      );
     }
     return {
       kind: "handled",
@@ -222,11 +216,9 @@ function createLinuxOutputMutePlatform(
       buildCommandOptions(),
     );
     if (!muted.ok) {
-      warn("[output-mute] failed to mute audio output via pactl", {
-        sinkName,
-        stderr: muted.stderr,
-      });
-      return null;
+      throw new Error(
+        `pactl set-sink-mute ${sinkName} 1 failed: ${muted.stderr || "command exited non-zero"}`,
+      );
     }
     return async () => {
       const unmuted = await runCommand(
@@ -262,7 +254,7 @@ export function createSystemOutputMutePlatform(options: {
   const warn = options.warn ?? defaultWarn;
   switch (options.platform) {
     case "darwin":
-      return createMacOsOutputMutePlatform(runCommand, warn);
+      return createMacOsOutputMutePlatform(runCommand);
     case "linux":
       return createLinuxOutputMutePlatform(runCommand, warn);
     default:
