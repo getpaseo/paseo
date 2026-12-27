@@ -277,16 +277,16 @@ function expectSameHistory(
     { epoch: "e", seq: maxSeq + 5 },
     { epoch: "stale", seq: maxSeq },
   ];
-  const modes: Array<Pick<AgentTimelineFetchOptions, "direction" | "wholeTurns" | "mergeWindow">> =
-    [
-      { direction: "tail", wholeTurns: false },
-      { direction: "tail", wholeTurns: true },
-      { direction: "before", wholeTurns: false },
-      { direction: "before", wholeTurns: true },
-      { direction: "before", wholeTurns: true, mergeWindow: true },
-      { direction: "after", wholeTurns: false },
-      { direction: "after", wholeTurns: true },
-    ];
+  const boundedModes: AgentTimelineFetchOptions[] = [
+    { direction: "tail", wholeTurns: false },
+    { direction: "tail", wholeTurns: true },
+    { direction: "before", wholeTurns: false },
+    { direction: "before", wholeTurns: true },
+    { direction: "before", wholeTurns: true, mergeWindow: true },
+    { direction: "after", wholeTurns: false },
+    { direction: "after", wholeTurns: true },
+  ];
+  const modes = boundedModes.flatMap((mode) => [mode, { ...mode, legacyPages: true }]);
   for (const mode of modes) {
     for (const limit of [0, 1, 3, 10]) {
       for (const cursor of cursors) {
@@ -1521,6 +1521,133 @@ describe("timeline write byte bounds", () => {
     expect(afterSqlite.rows.map((r) => r.seqStart)).toEqual([2]);
     expect(afterSqlite.endSeq).toBe(33);
     expect(afterSqlite.hasNewer).toBe(false);
+
+    raw.close();
+  });
+
+  // COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 with `legacyPages`.
+  it("serves complete pages past the row and byte budget when legacy pages are requested", () => {
+    const raw = openTestTimelineDatabase();
+    const epoch = "e-legacy";
+    const label = "x".repeat(4_000);
+    // Prompt 1 starts a tool that finishes last (302). Prompt 3 starts a 299-row turn of over 1 MiB.
+    const entries = [
+      entry({ type: "user_message", text: "old prompt" }, { turnId: "old" }),
+      entry(tool("long-running", "running"), { turnId: "old" }),
+      entry({ type: "user_message", text: "big prompt" }, { turnId: "big" }),
+      ...Array.from({ length: 298 }, (_, i) =>
+        entry(tool(`big-${i}`, "completed", label), { turnId: "big" }),
+      ),
+      entry(tool("long-running", "completed"), { turnId: "old" }),
+    ];
+    const target: TimelineScope = { agentId: "legacy" };
+    const child: TimelineScope = { agentId: "legacy", subagentId: "child" };
+    // A page goes back to the tool it updates (2), and to that tool's prompt (1) for whole turns.
+    const requests: Array<{ options: AgentTimelineFetchOptions; startSeq: number }> = [
+      { options: { direction: "tail", limit: 0 }, startSeq: 1 },
+      { options: { direction: "tail", limit: 250 }, startSeq: 2 },
+      { options: { direction: "tail", limit: 40 }, startSeq: 2 },
+      { options: { direction: "tail", limit: 40, wholeTurns: true }, startSeq: 1 },
+      {
+        options: {
+          direction: "before",
+          cursor: { epoch, seq: 4 },
+          limit: 1,
+          wholeTurns: true,
+          mergeWindow: true,
+        },
+        startSeq: 1,
+      },
+      { options: { direction: "after", cursor: { epoch, seq: 0 }, limit: 0 }, startSeq: 1 },
+    ];
+
+    for (const backend of [new MemoryTimelineBackend(), new SqliteTimelineBackend(raw)]) {
+      for (const scoped of [target, child]) {
+        backend.create(scoped, { epoch, entries });
+        for (const { options, startSeq } of requests) {
+          const legacy = backend.fetch(scoped, { ...options, legacyPages: true });
+          expect({ options, anchors: legacy.rows.map((row) => row.seqStart) }).toEqual({
+            options,
+            anchors: Array.from({ length: 302 - startSeq }, (_, i) => startSeq + i),
+          });
+          expect(legacy).toMatchObject({ startSeq, hasOlder: startSeq > 1, hasNewer: false });
+
+          const bounded = backend.fetch(scoped, options);
+          expect({ options, partial: bounded.hasOlder || bounded.hasNewer }).toEqual({
+            options,
+            partial: true,
+          });
+          expect(Buffer.byteLength(JSON.stringify(bounded.rows), "utf8")).toBeLessThanOrEqual(
+            512 * 1024,
+          );
+        }
+      }
+    }
+
+    raw.close();
+  });
+
+  it("returns a prompt jump's target turn before spending the page budget on earlier turns", () => {
+    const raw = openTestTimelineDatabase();
+    const epoch = "e-jump";
+    const toolTurn = (turnId: string, calls: number) => [
+      entry({ type: "user_message", text: `prompt ${turnId}` }, { turnId }),
+      ...Array.from({ length: calls }, (_, i) =>
+        entry(tool(`${turnId}-${i}`, "completed", `cmd ${i}`), { turnId }),
+      ),
+    ];
+    const jumpTo = (
+      backend: MemoryTimelineBackend | SqliteTimelineBackend,
+      agentId: string,
+      target: number,
+    ) =>
+      backend.fetch(
+        { agentId },
+        {
+          direction: "before",
+          cursor: { epoch, seq: target + 1 },
+          limit: 40,
+          wholeTurns: true,
+          mergeWindow: true,
+        },
+      );
+    const anchors = (page: { rows: readonly ProjectedTimelineRow[] }) =>
+      page.rows.map((row) => row.seqStart);
+    const seqs = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+    for (const backend of [new MemoryTimelineBackend(), new SqliteTimelineBackend(raw)]) {
+      // A 301-row turn sits right before the target prompt (302) and its reply (303-304).
+      backend.create(
+        { agentId: "short-reply" },
+        {
+          epoch,
+          entries: [...toolTurn("t1", 300), ...toolTurn("t2", 2), ...toolTurn("t3", 5)],
+        },
+      );
+      const shortReply = jumpTo(backend, "short-reply", 302);
+      expect(anchors(shortReply)).toEqual(seqs(105, 304));
+      expect(shortReply).toMatchObject({
+        startSeq: 105,
+        endSeq: 304,
+        hasOlder: true,
+        hasNewer: true,
+      });
+
+      // A reply larger than the page leaves no room for earlier turns.
+      backend.create(
+        { agentId: "long-reply" },
+        { epoch, entries: [...toolTurn("t1", 300), ...toolTurn("t2", 300)] },
+      );
+      const longReply = jumpTo(backend, "long-reply", 302);
+      expect(anchors(longReply)).toEqual(seqs(302, 501));
+      expect(longReply).toMatchObject({
+        startSeq: 302,
+        endSeq: 501,
+        hasOlder: true,
+        hasNewer: true,
+      });
+    }
 
     raw.close();
   });

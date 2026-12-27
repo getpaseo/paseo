@@ -111,7 +111,7 @@ export {
  */
 export class DeferredTimelineBackend implements AgentTimelineBackend {
   readonly appends: TimelineEntry[][] = [];
-  /** Reads that load every row: a fetch with `limit: 0`. */
+  /** Fetches with `limit: 0`, which load every row only with `legacyPages`. */
   fullHistoryReads = 0;
   failNextAppend = false;
   failNextRetire = false;

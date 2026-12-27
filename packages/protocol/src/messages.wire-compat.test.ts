@@ -250,6 +250,20 @@ describe("wire schema compatibility", () => {
     });
   });
 
+  test("bounded timeline pages are opt-in", () => {
+    const hello = {
+      type: "hello",
+      clientId: "client",
+      clientType: "mobile",
+      protocolVersion: 1,
+    };
+    expect(
+      WSHelloMessageSchema.parse({ ...hello, capabilities: { bounded_timeline_pages: true } })
+        .capabilities,
+    ).toEqual({ bounded_timeline_pages: true });
+    expect(WSHelloMessageSchema.parse({ ...hello, capabilities: {} }).capabilities).toEqual({});
+  });
+
   test("rewind operations are opt-in and older fetch responses still parse", () => {
     expect(
       WSHelloMessageSchema.parse({

@@ -56,6 +56,7 @@ export function fetchTimelinePage(input: {
     limit: options.limit ?? TIMELINE_PAGE_BUDGET.maxRows,
     wholeTurns: options.wholeTurns,
     mergeWindow: options.mergeWindow,
+    legacyPages: options.legacyPages,
   });
   return {
     epoch: history.epoch,

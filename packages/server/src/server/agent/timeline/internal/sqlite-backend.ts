@@ -1452,6 +1452,13 @@ function createSqlitePageSource(sql: ReadSql, record: ScopeRecord): TimelinePage
         scopeId,
         seqStart,
       )!.bytes,
+    spanStartAtOrBefore: (seqStart: number) =>
+      sql.get<{ seq_start: number }>(
+        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND span_start = 1 ` +
+          "AND seq_start <= ? ORDER BY seq_start DESC LIMIT 1",
+        scopeId,
+        seqStart,
+      )!.seq_start,
     hasActiveAnchorIn: (startSeq: number, endSeq: number) =>
       sql.get(
         `SELECT 1 FROM timeline_rows WHERE ${ACTIVE} AND seq_start >= ? AND seq_start < ? LIMIT 1`,

@@ -702,6 +702,16 @@ export class TimelineProjection {
       },
       rowBytesAt: (seqStart: number): number =>
         projectedRowJsonBytes(rows[firstRowAnchoredAtOrAfter(rows, seqStart)]),
+      spanStartAtOrBefore: (seqStart: number): number => {
+        let start = rows[0].seqStart;
+        let coveredEnd = rows[0].seqEnd;
+        for (const row of rows) {
+          if (row.seqStart > seqStart) break;
+          if (row.seqStart > coveredEnd) start = row.seqStart;
+          coveredEnd = Math.max(coveredEnd, row.seqEnd);
+        }
+        return start;
+      },
       hasActiveAnchorIn,
       retirementAt: (seq: number): TimelineRetirement | undefined => {
         const match = retirements[lowerBound(retirements, (item) => item.seq, seq)];

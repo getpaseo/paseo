@@ -1236,7 +1236,10 @@ export interface FetchAgentOptions {
 }
 type LegacyFetchAgentOptions = Omit<FetchAgentOptions, "agentId">;
 export interface FetchAgentTimelineOptions {
-  /** Prefer whole-turn pages when supported; older hosts retain item-based paging. */
+  /**
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached, within the
+   * host's page budget. A large turn can span multiple pages. Older hosts retain item-based paging.
+   */
   wholeTurns?: boolean;
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;

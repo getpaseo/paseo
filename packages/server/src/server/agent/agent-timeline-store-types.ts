@@ -47,6 +47,12 @@ export interface AgentTimelineFetchOptions {
    * - undefined or 0: one default bounded page up to `TIMELINE_PAGE_BUDGET`
    */
   limit?: number;
+  /**
+   * COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 once client floor >= v0.23.0.
+   * Serves pages without the budget for clients that predate it: `limit: 0` returns every row in the
+   * window, and a page keeps whole turns and every earlier row updated inside it.
+   */
+  legacyPages?: boolean;
 }
 
 export interface AgentTimelineWindow {

@@ -182,6 +182,7 @@ async function connect(input: {
   selective: boolean;
   timelineReplacementInvalidation?: boolean;
   timelineRewindOperations?: boolean;
+  boundedTimelinePages?: boolean;
   timelineNotifications?: boolean;
   pluginTimelineItems?: boolean;
   workspaceSetupBlocked?: boolean;
@@ -205,6 +206,7 @@ async function connect(input: {
         : { [CLIENT_CAPS.timelineNotifications]: input.timelineNotifications }),
       [CLIENT_CAPS.timelineReplacementInvalidation]: input.timelineReplacementInvalidation ?? false,
       [CLIENT_CAPS.timelineRewindOperations]: input.timelineRewindOperations ?? false,
+      [CLIENT_CAPS.boundedTimelinePages]: input.boundedTimelinePages ?? false,
     },
     reconnect: { enabled: false },
   });
@@ -572,7 +574,7 @@ test("a rewind reaches each client in the shape it can apply", async () => {
   expect(passive.hasTimeline(agent.id)).toBe(false);
   expect(timelineChanges(unrelated)).toEqual([]);
   expect(unrelated.hasTimeline(agent.id)).toBe(false);
-  // A client older than replacement messages gets a bounded replay of the remaining rows under
+  // A client older than replacement messages gets a replay of every remaining row under
   // the new epoch, with canonical seqStart preserved on each replayed row.
   const legacyRows = legacy.messages.filter(isAgentStream(agent.id));
   expect(
@@ -976,6 +978,109 @@ test("plugin items are gated in provider child streams, child fetches, and rewin
     expect.objectContaining({ type: "user_message", text: "Rewind target" }),
   );
 });
+
+test("timeline pages are bounded only for clients that advertise support", async () => {
+  await daemon.close();
+  const provider = new CompatibilityProvider();
+  daemon = await createTestPaseoDaemon({ isDev: true, agentClients: { mock: provider } });
+  // Two sockets of one session, so each request follows its own socket's capabilities.
+  const legacy = await connect({ clientId: "pages-shared", selective: false });
+  const capable = await connect({
+    clientId: "pages-shared",
+    selective: false,
+    timelineReplacementInvalidation: true,
+    timelineRewindOperations: true,
+    boundedTimelinePages: true,
+  });
+  const agent = await capable.client.createAgent({
+    provider: "mock",
+    cwd: "/tmp",
+    model: "ten-second-stream",
+  });
+  const callIds = Array.from({ length: 250 }, (_, index) => `call-${index}`);
+  const toolCall = (callId: string) => ({
+    type: "tool_call" as const,
+    callId,
+    name: "shell",
+    status: "completed" as const,
+    error: null,
+    detail: { type: "plain_text" as const, label: callId },
+  });
+  const toolCallIds = (items: Array<{ type: string; callId?: string }>) =>
+    items.flatMap((item) => (item.type === "tool_call" && item.callId ? [item.callId] : []));
+
+  for (const callId of callIds) {
+    await daemon.daemon.agentManager.appendTimelineItem(agent.id, toolCall(callId));
+  }
+  provider.session.push({
+    type: "provider_subagent",
+    provider: "mock",
+    event: { type: "upsert", id: "child", title: "Child", status: "running" },
+  });
+  for (const callId of callIds) {
+    provider.session.push({
+      type: "provider_subagent",
+      provider: "mock",
+      event: { type: "timeline", id: "child", item: toolCall(callId) },
+    });
+  }
+  await capable.next(
+    (message) =>
+      message.type === "agent.provider_subagents.update" &&
+      message.payload.kind === "timeline" &&
+      message.payload.item.type === "tool_call" &&
+      message.payload.item.callId === callIds.at(-1),
+    "last child row",
+  );
+
+  const legacyTail = await legacy.client.fetchAgentTimeline(agent.id, {
+    direction: "tail",
+    limit: 0,
+  });
+  expect(toolCallIds(legacyTail.entries.map((row) => row.item))).toEqual(callIds);
+  expect(legacyTail.hasOlder).toBe(false);
+  const boundedTail = await capable.client.fetchAgentTimeline(agent.id, {
+    direction: "tail",
+    limit: 0,
+  });
+  expect(toolCallIds(boundedTail.entries.map((row) => row.item))).toEqual(callIds.slice(-200));
+  expect(boundedTail.hasOlder).toBe(true);
+
+  // Older clients catch up on a child without a limit and expect every newer row.
+  const { epoch } = await capable.client.fetchProviderSubagentTimeline(agent.id, "child");
+  const childCatchUp = { direction: "after" as const, cursor: { epoch, seq: 0 } };
+  const legacyChild = await legacy.client.fetchProviderSubagentTimeline(
+    agent.id,
+    "child",
+    childCatchUp,
+  );
+  expect(toolCallIds(legacyChild.rows.map((row) => row.item))).toEqual(callIds);
+  expect(legacyChild.hasNewer).toBe(false);
+  const boundedChild = await capable.client.fetchProviderSubagentTimeline(
+    agent.id,
+    "child",
+    childCatchUp,
+  );
+  expect(toolCallIds(boundedChild.rows.map((row) => row.item))).toEqual(callIds.slice(0, 200));
+  expect(boundedChild.hasNewer).toBe(true);
+
+  // A client older than replacement messages gets the whole remaining history on a rewind.
+  await capable.client.sendMessage(agent.id, "Rewind target");
+  await capable.client.cancelAgent(agent.id);
+  const targetMessageId = rewindMessageId(
+    await capable.client.fetchAgentTimeline(agent.id, { direction: "tail" }),
+    "Rewind target",
+  );
+  legacy.clear();
+  await capable.client.rewindAgent(agent.id, targetMessageId, "conversation");
+  await legacy.barrier("pages-rewind");
+  const replayed = legacy.messages.flatMap((message) =>
+    message.type === "agent_stream" && message.payload.event.type === "timeline"
+      ? [message.payload.event.item]
+      : [],
+  );
+  expect(toolCallIds(replayed)).toEqual(callIds);
+}, 30_000);
 
 async function createAttentionWorkspace(client: DaemonClient): Promise<string> {
   const result = await client.createWorkspace({

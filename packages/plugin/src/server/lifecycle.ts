@@ -249,12 +249,12 @@ export interface PluginHookEvents {
     agent: PluginHookAgent;
     turnId: string | null;
     /**
-     * The payload carries no history. Read the latest turn output with
+     * The payload carries no history. Read the end of the latest turn with
      * `paseo.agents.ref(agent.id).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true })`
      * and keep the entries whose `turnId` equals this `turnId`. The result is empty when a newer turn
-     * started before the read, or when `turnId` is `null`. Large turns can span multiple bounded
-     * pages; walk `timeline.pages({ wholeTurns: true })` or follow `startCursor` with `before`
-     * requests if you need the entire turn.
+     * started before the read, or when `turnId` is `null`. The page holds as much of the turn as fits
+     * the host's page budget (200 rows / 512 KiB), so a large turn can start on an earlier page. For
+     * the entire turn, walk `timeline.pages({ wholeTurns: true })` until an entry has another `turnId`.
      */
     outcome: PluginTurnOutcome;
   };

@@ -2141,6 +2141,14 @@ export class Session {
       : this.supports(CLIENT_CAPS.timelineRewindOperations);
   }
 
+  // COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 once client floor >= v0.23.0.
+  // The only place that decides which clients get pages without a row or byte budget.
+  private usesLegacyTimelinePages(source?: object): boolean {
+    return source
+      ? !this.supportsForSource(CLIENT_CAPS.boundedTimelinePages, source)
+      : !this.supports(CLIENT_CAPS.boundedTimelinePages);
+  }
+
   private wireEpoch(epoch: string, retirementCount: number, source?: object): string {
     return this.appliesRewinds(source) ? epoch : legacyWireEpoch(epoch, retirementCount);
   }
@@ -7058,10 +7066,9 @@ export class Session {
       type: "agent.timeline.replacement",
       payload: { agentId, epoch: legacyEpoch },
     };
-    // Pre-v0.5.0 replay sends one atomic bounded tail page so it cannot OOM or interleave with
-    // live events across async turns while staying within its COMPAT window.
+    // The replay below is the only copy of the history these clients get, so it holds every row.
     const readActiveRows = async () =>
-      (await this.agentManager.fetchTimeline(agentId, { direction: "tail" })).rows;
+      (await this.agentManager.fetchTimeline(agentId, { limit: 0, legacyPages: true })).rows;
 
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
       if (this.appliesRewinds()) this.emit(rewind);
@@ -11052,6 +11059,7 @@ export class Session {
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
         mergeWindow: msg.mergeWindow,
+        legacyPages: this.usesLegacyTimelinePages(source),
       });
       const record =
         historySource.kind === "stored"
@@ -11131,7 +11139,20 @@ export class Session {
           error: null,
         },
       };
-      this.emitForSource(response, source);
+      // COMPAT(boundedTimelinePages): added in v0.23.0, remove after 2027-06-27 and call emitForSource.
+      // A legacy page has no byte budget, so it can exceed the transport limit. The client then gets
+      // an error for its request instead of no reply.
+      if (source && this.onMessageToSource) {
+        try {
+          const authorized = this.delivery.authorizeReply(response, source);
+          if (authorized) await this.onMessageToSource(source, authorized);
+        } catch (error) {
+          if (error instanceof Error && error.message === "Logical message too large") throw error;
+          return;
+        }
+      } else {
+        this.emit(response);
+      }
     } catch (error) {
       this.sessionLogger.error(
         { err: error, agentId: msg.agentId },
@@ -11760,13 +11781,16 @@ export class Session {
       const supportsProjection = source
         ? this.supportsForSource(CLIENT_CAPS.projectedSubagentTimeline, source)
         : this.supports(CLIENT_CAPS.projectedSubagentTimeline);
+      const legacyPages = this.usesLegacyTimelinePages(source);
       const timeline = await this.agentManager.fetchProviderSubagentTimeline(
         msg.parentAgentId,
         msg.subagentId,
         {
           direction,
           cursor: msg.cursor,
-          limit: msg.limit,
+          // COMPAT(boundedTimelinePages): added in v0.23.0, remove the default after 2027-06-27.
+          limit: msg.limit ?? (legacyPages && direction === "after" ? 0 : undefined),
+          legacyPages,
         },
       );
       const rows = timeline.rows.filter((row) => this.supportsTimelineItem(row.item, source));
