@@ -167,6 +167,8 @@ function resolveInitialTitleMode(presetTitle: string | undefined): "auto" | "man
   return presetTitle?.trim() ? "manual" : "auto";
 }
 
+// Claude runs no `Stop` hook when the user interrupts a turn, so a standalone Ctrl-C or Escape
+// clears a working state. The exact match leaves out escape sequences and pasted text.
 function isTerminalActivityInterruptInput(data: string): boolean {
   return data === "\x03" || data === "\x1b";
 }

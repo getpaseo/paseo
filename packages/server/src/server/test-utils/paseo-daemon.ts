@@ -113,6 +113,10 @@ async function startDaemonWithTimeout(
   });
 }
 
+/**
+ * Start an isolated in-process daemon for tests only. Executable daemon
+ * processes must boot through `scripts/supervisor-entrypoint.ts`.
+ */
 export async function createTestPaseoDaemon(
   options: TestPaseoDaemonOptions = {},
 ): Promise<TestPaseoDaemon> {
