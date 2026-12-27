@@ -5,17 +5,7 @@ export const PHONE_W = 402;
 export const PHONE_H = 874;
 
 const FRAME_ASPECT = { aspectRatio: `${PHONE_W} / ${PHONE_H}` };
-type PhoneDepth = "front" | "left" | "right";
 
-const SLAB_STYLE: Record<Exclude<PhoneDepth, "front">, React.CSSProperties> = {
-  left: { transform: "translate3d(-5px, 0, -8px)" },
-  right: { transform: "translate3d(5px, 0, -8px)" },
-};
-const CONTACT_SHADOW_STYLE: Record<PhoneDepth, React.CSSProperties> = {
-  front: { transform: "translate3d(0, 4px, -12px)" },
-  left: { transform: "translate3d(-2px, 3px, -12px)" },
-  right: { transform: "translate3d(2px, 3px, -12px)" },
-};
 const GLASS_STYLE = {
   background:
     "linear-gradient(122deg, rgba(255,255,255,0.048) 0%, rgba(255,255,255,0.016) 25%, transparent 43%), radial-gradient(circle at 78% 10%, rgba(255,255,255,0.026), transparent 31%)",
@@ -76,45 +66,25 @@ function HomeIndicator() {
   );
 }
 
-function FrontButtons() {
-  return (
-    <>
-      <span className="pointer-events-none absolute top-[18%] -left-[2px] h-[8%] w-[3px] rounded-l-[2px] bg-[#1b1e1d]" />
-      <span className="pointer-events-none absolute top-[28%] -left-[2px] h-[5%] w-[3px] rounded-l-[2px] bg-[#1b1e1d]" />
-      <span className="pointer-events-none absolute top-[25%] -right-[2px] h-[13%] w-[3px] rounded-r-[2px] bg-[#151716]" />
-    </>
-  );
-}
-
 export function PhoneFrame({
   time,
   children,
-  depth = "front",
+  sidebar,
 }: {
+  sidebar?: boolean;
   time: string;
   children: React.ReactNode;
-  depth?: PhoneDepth;
 }) {
   return (
-    <div className="relative w-full select-none [transform-style:preserve-3d]" style={FRAME_ASPECT}>
-      <div
-        className="pointer-events-none absolute right-[8%] -bottom-[0.8%] left-[8%] h-[3.5%] rounded-full bg-black/25 blur-[10px]"
-        style={CONTACT_SHADOW_STYLE[depth]}
-      />
-
-      {depth === "front" ? (
-        <FrontButtons />
-      ) : (
-        <div
-          className="pointer-events-none absolute inset-0 rounded-[13.5%/6.2%] border border-white/7 bg-[linear-gradient(180deg,#303432_0%,#1b1e1d_42%,#0b0d0c_100%)] shadow-[0_8px_22px_rgba(0,0,0,0.2)]"
-          style={SLAB_STYLE[depth]}
-        />
-      )}
+    <div className="relative w-full select-none" style={FRAME_ASPECT}>
+      <div className="pointer-events-none absolute right-[8%] -bottom-[1.2%] left-[8%] h-[3.5%] rounded-full bg-black/25 blur-[10px]" />
 
       <div className="absolute inset-0 overflow-hidden rounded-[13.5%/6.2%] border-[3px] border-black bg-black shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)] outline outline-[1px] outline-mockup-ring">
         <div className="absolute -inset-[3px]">
           <ScaledMockup width={PHONE_W} height={PHONE_H}>
-            <div className="relative flex h-[874px] w-[402px] flex-col overflow-hidden bg-mock-surface0 text-mock-fg antialiased">
+            <div
+              className={`relative flex h-[874px] w-[402px] flex-col overflow-hidden text-mock-fg antialiased ${sidebar ? "bg-mock-sidebar" : "bg-mock-surface1"}`}
+            >
               <StatusBar time={time} />
               <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
                 {children}

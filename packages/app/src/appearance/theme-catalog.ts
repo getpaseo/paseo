@@ -1,20 +1,25 @@
 import type { PluginThemeOption } from "@/plugins/themes";
 import {
+  DEFAULT_THEME_PREFERENCE,
+  isSystemThemePreference,
+  lightTheme,
   PLUGIN_THEME_PREFERENCE,
+  SYSTEM_DARK_THEMES,
   THEME_OPTIONS,
+  type SystemThemePreference,
   type Theme,
   type ThemePreference,
 } from "@/styles/theme";
 
 export type BuiltInThemePreference = Exclude<ThemePreference, typeof PLUGIN_THEME_PREFERENCE>;
+/** One label per tile: both System looks are "System". */
+export type BuiltInThemeLabel = (typeof THEME_OPTIONS)[number]["name"];
 
-const FALLBACK_THEME_PREFERENCE: BuiltInThemePreference = "auto";
-
-// System leads the theme catalog because it is the default.
-export const ORDERED_THEME_OPTIONS = [
-  ...THEME_OPTIONS.filter((option) => option.name === "auto"),
-  ...THEME_OPTIONS.filter((option) => option.name !== "auto"),
-] as const;
+/** System's tile shows what each OS appearance gets. */
+export interface SystemThemePreview {
+  light: Theme;
+  dark: Theme;
+}
 
 export interface ThemeCatalogOption {
   key: string;
@@ -22,7 +27,7 @@ export interface ThemeCatalogOption {
   label: string;
   swatch: string | null;
   colorScheme: "light" | "dark" | null;
-  previewTheme: Theme | "system";
+  previewTheme: Theme | SystemThemePreview;
   selected: boolean;
   select: () => void;
 }
@@ -31,7 +36,7 @@ export interface ResolveThemeCatalogInput {
   theme: ThemePreference;
   pluginThemes: readonly PluginThemeOption[];
   selectedPluginTheme: PluginThemeOption | null;
-  labelForBuiltIn: (name: BuiltInThemePreference) => string;
+  labelForBuiltIn: (name: BuiltInThemeLabel) => string;
   onSelectBuiltIn: (name: BuiltInThemePreference) => void;
   onSelectPlugin: (option: PluginThemeOption) => void;
 }
@@ -44,18 +49,30 @@ export interface ResolveThemeCatalogInput {
 export function resolveThemeCatalog(input: ResolveThemeCatalogInput): ThemeCatalogOption[] {
   // A selected contribution that is no longer installed shows the fallback the app renders.
   const builtInValue =
-    input.theme === PLUGIN_THEME_PREFERENCE ? FALLBACK_THEME_PREFERENCE : input.theme;
+    input.theme === PLUGIN_THEME_PREFERENCE ? DEFAULT_THEME_PREFERENCE : input.theme;
+  // The one System tile stands for the look in use, so tapping it never changes that look.
+  const systemPreference: SystemThemePreference = isSystemThemePreference(builtInValue)
+    ? builtInValue
+    : DEFAULT_THEME_PREFERENCE;
 
-  const builtIn: ThemeCatalogOption[] = ORDERED_THEME_OPTIONS.map((option) => ({
-    key: `built-in:${option.name}`,
-    id: option.name,
-    label: input.labelForBuiltIn(option.name),
-    swatch: "swatch" in option ? option.swatch : null,
-    colorScheme: "theme" in option ? option.theme.colorScheme : null,
-    previewTheme: "theme" in option ? option.theme : "system",
-    selected: input.selectedPluginTheme === null && builtInValue === option.name,
-    select: () => input.onSelectBuiltIn(option.name),
-  }));
+  const builtIn = THEME_OPTIONS.map((option): ThemeCatalogOption => {
+    const preference = option.name === "system" ? systemPreference : option.name;
+    return {
+      key: `built-in:${option.name}`,
+      id: option.name,
+      label: input.labelForBuiltIn(option.name),
+      swatch: "swatch" in option ? option.swatch : null,
+      colorScheme: "theme" in option ? option.theme.colorScheme : null,
+      previewTheme:
+        "theme" in option
+          ? option.theme
+          : { light: lightTheme, dark: SYSTEM_DARK_THEMES[systemPreference] },
+      selected: input.selectedPluginTheme === null && builtInValue === preference,
+      select: () => input.onSelectBuiltIn(preference),
+    };
+  });
+  // System leads the picker because it is the default.
+  builtIn.sort((a, b) => Number(b.id === "system") - Number(a.id === "system"));
 
   const contributed: ThemeCatalogOption[] = input.pluginThemes.map((option) => ({
     key: `plugin:${option.id}`,
@@ -83,7 +100,7 @@ export function resolveWindowChromeAppearance(input: {
 }): "light" | "dark" | "system" {
   const effectiveTheme =
     input.theme === PLUGIN_THEME_PREFERENCE && !input.hasContributedTheme
-      ? FALLBACK_THEME_PREFERENCE
+      ? DEFAULT_THEME_PREFERENCE
       : input.theme;
-  return effectiveTheme === "auto" ? "system" : input.colorScheme;
+  return isSystemThemePreference(effectiveTheme) ? "system" : input.colorScheme;
 }

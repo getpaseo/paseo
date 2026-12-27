@@ -14,7 +14,7 @@ import {
 } from "../../daemon-e2e/real-provider-test-config.js";
 import type { PaseoToolCatalog } from "../tools/types.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { createPaseoAgentToolManifest, createPaseoToolCatalog } from "../tools/paseo-tools.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";

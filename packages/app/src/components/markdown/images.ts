@@ -1,7 +1,7 @@
 import { Image } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { useMemo, useEffect, useId, useRef } from "react";
-import { useFetchQueries } from "@/data/query";
+import { useLocalQueries } from "@/data/query";
 import { createAssistantImageFileAcquisition } from "@/assistant-image/file-acquisition";
 import {
   persistAttachmentFromBytes,
@@ -14,6 +14,7 @@ import { resolveAssistantImageSource } from "@/utils/assistant-image-source";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { resolveMarkdownPreviewImageSource } from "./image-source";
+import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
@@ -24,9 +25,32 @@ interface AcquiredMarkdownImage {
   preDecoded: boolean;
 }
 
+const MAX_DECODED_IMAGE_URLS = 256;
+const MAX_DECODED_CACHE_KEY_LENGTH = 4096;
+const decodedImageUrls = new Set<string>();
+
+function rememberDecodedImageUrl(uri: string): void {
+  if (uri.length > MAX_DECODED_CACHE_KEY_LENGTH) return;
+  if (decodedImageUrls.has(uri)) {
+    decodedImageUrls.delete(uri);
+  } else if (decodedImageUrls.size >= MAX_DECODED_IMAGE_URLS) {
+    const oldest = decodedImageUrls.values().next().value;
+    if (oldest !== undefined) decodedImageUrls.delete(oldest);
+  }
+  decodedImageUrls.add(uri);
+}
+
+function hasDecodedImageUrl(uri: string): boolean {
+  if (!decodedImageUrls.has(uri)) return false;
+  decodedImageUrls.delete(uri);
+  decodedImageUrls.add(uri);
+  return true;
+}
+
 function retainAcquiredImage({ uri, attachment }: AcquiredMarkdownImage) {
   const release = retainAttachmentForGarbageCollection(attachment.id);
   return () => {
+    decodedImageUrls.delete(uri);
     release();
     void releaseAttachmentPreviewUrl({ attachment, url: uri });
   };
@@ -62,10 +86,12 @@ export function useMarkdownSource(
     commandNames?: ReadonlySet<string>;
     forgeReferencePattern?: string;
     destinations?: MarkdownDestinations;
+    /** Pass a stable array; a new one prepares the text again. */
+    matcherPatterns?: readonly MarkdownMatcherPattern[];
   } = {},
   /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
   occurrence?: string,
-  options?: { ephemeral?: boolean },
+  options?: { ephemeral?: boolean; streaming?: boolean },
 ) {
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
@@ -81,9 +107,10 @@ export function useMarkdownSource(
     [isEphemeral, occurrenceKey],
   );
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
-  const { commandNames, forgeReferencePattern, destinations = "host" } = links;
+  const { commandNames, forgeReferencePattern, destinations = "host", matcherPatterns } = links;
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
+  const streaming = options?.streaming === true;
   const prepared = useMemo(
     () =>
       prepareMarkdownSource(text, workspaceRoot, {
@@ -91,8 +118,19 @@ export function useMarkdownSource(
         commandNames,
         forgeReferencePattern,
         destinations,
+        matcherPatterns,
+        // Every reveal of a live reply is new text; caching them would push out settled messages.
+        cache: !streaming,
       }),
-    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations],
+    [
+      text,
+      workspaceRoot,
+      commandNames,
+      forgeReferencePattern,
+      destinations,
+      matcherPatterns,
+      streaming,
+    ],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {
@@ -119,29 +157,36 @@ export function useMarkdownSource(
       unavailableMessage: "Image unavailable",
     });
   });
-  const results = useFetchQueries(
-    acquisitions.map((acquisition, index) => ({
-      queryKey: ["markdownImage", acquisition?.key ?? sources[index]],
-      // A host that hasn't connected yet has no client. Its images stay pending until it does: the
-      // key doesn't change when the client arrives, so a read that already failed would not run
-      // again. Markdown with no host has no client to wait for and falls back to its alt text.
-      enabled: acquisition !== null && (context.client != null || !context.serverId),
-      immutableWhen: () => true,
-      dataShape: "value",
-      gcTime: 0,
-      queryFn: async () => {
-        if (!acquisition) throw new Error("No image acquisition");
-        return targetCache.acquire(
-          acquisition.key,
-          async () => {
-            const { attachment, preDecoded } = await acquisition.locate();
-            const uri = await resolveAttachmentPreviewUrl(attachment);
-            return { attachment, uri, preDecoded };
-          },
-          isEphemeral ? occurrenceKey : undefined,
-        );
-      },
-    })),
+  const results = useLocalQueries(
+    acquisitions.map((acquisition, index) => {
+      // Seed from the bounded acquisition cache synchronously so workspace revisits never flash
+      // PENDING_MARKDOWN_IMAGE and trigger a second full Markdown parse/draw. Keep gcTime: 0 so
+      // TanStack Query drops unmounted queries instead of holding URLs that `targetCache` evicted.
+      const cached = acquisition ? targetCache.peek(acquisition.key) : undefined;
+      return {
+        queryKey: ["markdownImage", acquisition?.key ?? sources[index]],
+        // A host that hasn't connected yet has no client. Its images stay pending until it does: the
+        // key doesn't change when the client arrives, so a read that already failed would not run
+        // again. Markdown with no host has no client to wait for and falls back to its alt text.
+        enabled: acquisition !== null && (context.client != null || !context.serverId),
+        immutableWhen: () => true,
+        dataShape: "value" as const,
+        gcTime: 0,
+        ...(cached !== undefined ? { initialData: cached } : {}),
+        queryFn: async () => {
+          if (!acquisition) throw new Error("No image acquisition");
+          return targetCache.acquire(
+            acquisition.key,
+            async () => {
+              const { attachment, preDecoded } = await acquisition.locate();
+              const uri = await resolveAttachmentPreviewUrl(attachment);
+              return { attachment, uri, preDecoded };
+            },
+            isEphemeral ? occurrenceKey : undefined,
+          );
+        },
+      };
+    }),
   );
   const retainedEntries = results.flatMap((result, index) => {
     const acquisition = acquisitions[index];
@@ -183,26 +228,44 @@ export function useMarkdownSource(
     (source) =>
       resolved.get(source) ?? (/^(https?:|data:|blob:)/i.test(source) ? source : undefined),
   );
-  const decoded = useFetchQueries(
-    displayUrls.map((uri, index) => ({
-      queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
-      refetchOnReconnect: true,
-      enabled: uri !== undefined && !preDecodedFlags[index],
-      immutableWhen: () => true,
-      dataShape: "value",
-      gcTime: 0,
-      queryFn: () => {
-        if (!uri) throw new Error("No image URL to decode");
-        return decodeMarkdownImage(uri, Image.getSize);
-      },
-    })),
+  const decoded = useLocalQueries(
+    displayUrls.map((uri, index) => {
+      const isRemoteUrl = uri !== undefined && /^https?:/i.test(uri);
+      const alreadyDecoded =
+        uri !== undefined && !preDecodedFlags[index] && !isEphemeral && hasDecodedImageUrl(uri);
+      return {
+        queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
+        refetchOnReconnect: true,
+        refetchOnWindowFocus: false,
+        enabled: uri !== undefined && !preDecodedFlags[index],
+        // Local/data URLs are retained locally for the cache entry's lifetime; remote HTTP(S)
+        // URLs (such as signed links) render synchronously from the last successful decode and
+        // revalidate in the background so expired links restore their alt-text fallback.
+        ...(isRemoteUrl ? { staleTimeMs: 0 } : { immutableWhen: () => true }),
+        dataShape: "value" as const,
+        gcTime: 0,
+        ...(alreadyDecoded ? { initialData: true as const } : {}),
+        queryFn: async () => {
+          if (!uri) throw new Error("No image URL to decode");
+          try {
+            const ok = await decodeMarkdownImage(uri, Image.getSize);
+            if (!isEphemeral) rememberDecodedImageUrl(uri);
+            return ok;
+          } catch (error) {
+            decodedImageUrls.delete(uri);
+            throw error;
+          }
+        },
+      };
+    }),
   );
   const statuses = sources.map((_source, index) =>
     getMarkdownImageStatus({
       canAcquire: acquisitions[index] !== null,
       url: displayUrls[index],
       acquisitionFailed: results[index].isError,
-      decodeFailed: !preDecodedFlags[index] && decoded[index].isError,
+      decodeFailed:
+        !preDecodedFlags[index] && (decoded[index].isError || decoded[index].isRefetchError),
       decoded: preDecodedFlags[index] || decoded[index].data === true,
     }),
   );
@@ -214,6 +277,8 @@ export function useMarkdownSource(
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
     linkRecognition: prepared.linkRecognition,
     linkSource: prepared.linkSource,
+    isBuiltInLink: prepared.isBuiltInLink,
+    builtInLinkPattern: prepared.builtInLinkPattern,
     imageSources: Object.fromEntries([...resolved].map(([source, url]) => [url, source])),
   };
 }

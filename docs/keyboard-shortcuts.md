@@ -43,7 +43,7 @@ Among bindings that match the same key in the same context, a user-set binding w
 
 Settings → Shortcuts asks the registry about every captured combo with `checkCapture` (`canFire`, `conflicts`). A combo that can never fire for that binding is refused with a reason and cannot be saved: an unmodified or Shift-only printable key on a binding whose `when` only holds while typing, such as mode cycle on `Shift+M`. A combo that shares a key press with another binding is saved and shown on both rows as "Also used by …", and the user-set binding runs. The shipped defaults share no key press, so a fresh install shows no warning.
 
-Badges show the first assigned binding for the platform (`displayKeysFor`). Settings → Shortcuts builds its rows from the registry with `buildShortcutSections`, so it lists every core binding with only Settings mounted.
+Badges show the first assigned non-silent binding for the platform (`displayKeysFor`). Settings → Shortcuts builds its rows from the registry with `buildShortcutSections`, so it lists every core binding with only Settings mounted. A binding with `silent: true` stays out of badges, shortcut lists, and conflict warnings, ranks behind non-silent bindings on the same key, and disables itself while an overlapping non-silent binding for the same action is overridden.
 
 A surface that reads keys itself while it holds the keyboard, such as the workspace switcher HUD, matches them with `createChordMatcher` against the bindings it picks. A binding whose action finishes when its modifier is released, such as Ctrl+Tab in the switcher, sets `holdRelease`; key sources outside the app, such as the Electron browser pane, forward that key-up.
 
@@ -90,7 +90,7 @@ change. A first key is checked without the action scope stack, so a binding whos
 next key of each pending candidate is claimed, and a scoped candidate keeps its claim
 while its scope stays visible. A covering overlay drops the claim, so the key reaches
 the overlay's text field. Gate a key
-that a text control would type with `focusScope`, as mode cycle does. Cmd and Ctrl combos are never claimed, because
+that a text control would type with `focusScope`, as mode cycle does. iOS never claims Cmd or Ctrl combos, because
 text controls do not type them. Android takes no claims: a focused `EditText`
 types nothing for these combos. Keep the stream as the sole shortcut emitter: a command-owned
 press is still observed by the window.
@@ -132,6 +132,14 @@ SharedPreferences.
 Never register Backspace: it would take deletion away from text fields. Changes
 to the native module require a native rebuild; an over-the-air JavaScript update
 cannot deliver them.
+
+GPUI needs no claims for its text controls: presses bubble through React to the
+root view, which forwards them to the pipeline. A native view that reads every key
+itself, such as a terminal, keeps the presses it claims away from React. So the
+GPUI source declares the `every-shortcut` claim policy and hands over every
+shortcut bound in the current focus context, Cmd and Ctrl combos included. Such a
+view subscribes with `subscribeHardwareKeyboardClaimedShortcuts` and leaves those
+keys unclaimed. Overlay keys are not in the list.
 
 ## Overlay ownership
 

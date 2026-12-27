@@ -1,6 +1,6 @@
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
+import { SettingsIconButton } from "@/components/settings";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 
 /** Asking the provider again for its status, version and models. */
@@ -13,43 +13,25 @@ export interface ProviderRefresh {
 }
 
 /** "Checked 5m ago", kept current, or nothing before the provider's first answer. */
-export function useCheckedLabel(refresh: ProviderRefresh): string | undefined {
+export function useCheckedLabel(checkedAt: string | undefined): string | undefined {
   const { t } = useTranslation();
-  const time = useTimeAgo(refresh.checkedAt ? new Date(refresh.checkedAt) : null);
-  return refresh.checkedAt ? t("settings.providers.detail.checked", { time }) : undefined;
+  const time = useTimeAgo(checkedAt ? new Date(checkedAt) : null);
+  return checkedAt ? t("settings.providers.detail.checked", { time }) : undefined;
 }
 
-export function ProviderRefreshButton({
-  refresh,
-  form,
-}: {
-  refresh: ProviderRefresh;
-  /** `icon` in a section header, `labelled` in a row. */
-  form: "icon" | "labelled";
-}) {
+/** Refresh as an icon in a section header. */
+export function ProviderRefreshButton({ refresh }: { refresh: ProviderRefresh }) {
   const { t } = useTranslation();
   const label = refresh.busy
     ? t("settings.providers.diagnostic.refreshing")
     : t("settings.providers.diagnostic.refresh");
-  if (form === "icon")
-    return (
-      <Button
-        variant="ghost"
-        leftIcon={RotateCw}
-        onPress={refresh.run}
-        loading={refresh.busy}
-        accessibilityLabel={label}
-        testID="provider-refresh"
-      />
-    );
   return (
-    <Button
-      variant="outline"
+    <SettingsIconButton
+      icon={RotateCw}
+      label={label}
       onPress={refresh.run}
-      loading={refresh.busy}
+      busy={refresh.busy}
       testID="provider-refresh"
-    >
-      {label}
-    </Button>
+    />
   );
 }

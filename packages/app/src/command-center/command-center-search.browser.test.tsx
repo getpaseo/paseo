@@ -5,27 +5,19 @@ import { act, cleanup, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { Dimensions, View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { page, userEvent } from "vitest/browser";
 
-const routerState = vi.hoisted(() => ({ pathname: "/" }));
-vi.mock("expo-router", async (importActual) => {
-  const actual = await importActual<typeof import("expo-router")>();
-  return {
-    ...actual,
-    usePathname: () => routerState.pathname,
-    useLocalSearchParams: () => ({}),
-  };
-});
 import { showAllArchivedAgents } from "@/archived-agents";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { queryClient } from "@/data/query-client";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { TestNavigationRouter } from "@/navigation/route-location/testing";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import {
   getHostRuntimeStore,
@@ -34,7 +26,10 @@ import {
 } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import {
+  getLastWorkspaceSelection,
+  recordCommittedWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { isAgentUnarchiving } from "@/hooks/use-unarchive-agent";
 import { keepArchiveHead, type KeptArchiveHead } from "@/test/archive-head";
@@ -292,6 +287,10 @@ function unarchivedAgent(id: string, title: string): Agent {
   };
 }
 
+const routerState = {
+  pathname: "/",
+};
+
 // The archive search reads the app's query cache, as the app provides it.
 function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: boolean } = {}) {
   const commandCenter = options.compactBottomSheet ? (
@@ -309,18 +308,23 @@ function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: 
     <CommandCenter compactBottomSheet={false} />
   );
   return render(
-    <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
-      <I18nextProvider i18n={i18n}>
-        <QueryClientProvider client={queryClient}>
-          <CoreRegistriesProvider>
-            <CommandCenterProvider>
-              {screen}
-              {commandCenter}
-            </CommandCenterProvider>
-          </CoreRegistriesProvider>
-        </QueryClientProvider>
-      </I18nextProvider>
-    </SafeAreaInsetsContext.Provider>,
+    <TestNavigationRouter
+      initialPathname={routerState.pathname}
+      onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
+    >
+      <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+        <I18nextProvider i18n={i18n}>
+          <QueryClientProvider client={queryClient}>
+            <CoreRegistriesProvider>
+              <CommandCenterProvider>
+                {screen}
+                {commandCenter}
+              </CommandCenterProvider>
+            </CoreRegistriesProvider>
+          </QueryClientProvider>
+        </I18nextProvider>
+      </SafeAreaInsetsContext.Provider>
+    </TestNavigationRouter>,
   );
 }
 

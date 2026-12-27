@@ -1,23 +1,18 @@
-// Mobile diff view — counterpart of the desktop diff pane. Maps to the "diff"
-// reference screenshot: Changes/Files tabs, the branch + uncommitted scope rows,
-// a new-file header, a hunk header, and the added lines of atoms.tsx (every row
-// an addition, so the whole gutter runs green). Reuses the shared `Code`
-// highlighter and the `--color-mock-diff-*` tokens.
-
 import {
+  ArrowRight,
+  FolderTree,
+  ChevronRight,
   ChevronDown,
-  FileDiff,
-  Files,
   GitBranch,
-  GitPullRequest,
   MoreHorizontal,
   RefreshCw,
   SquareDot,
-  X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Code } from "../atoms";
+import { HOMEPAGE_PR } from "../homepage-pr";
 import { ReactFileIcon } from "../icons";
+import { MobileExplorerTabs } from "./explorer-tabs";
 
 type MobileDiffMark = "add" | "remove" | "context";
 
@@ -73,32 +68,13 @@ const DIFF_LINES: MobileDiffLine[] = [
   { n: 34, text: "}", mark: "context" },
 ];
 
-function Tabs() {
-  const { t } = useTranslation();
-  return (
-    <div className="flex shrink-0 items-center gap-[5px] px-[18px] pt-[4px] pb-[14px]">
-      <span className="flex items-center gap-[7px] rounded-[8px] px-[10px] py-[6px] text-[16px] text-mock-fg-muted">
-        <Files size={17} strokeWidth={1.8} />
-        {t("landing.mockup.app.files")}
-      </span>
-      <span className="flex items-center gap-[7px] rounded-[8px] bg-mock-surface2 px-[10px] py-[6px] text-[16px] text-mock-fg">
-        <FileDiff size={17} strokeWidth={1.8} />
-        {t("landing.mockup.app.changes")}
-      </span>
-      <span className="flex items-center gap-[7px] rounded-[8px] px-[10px] py-[6px] text-[16px] text-mock-fg-muted tabular-nums">
-        <GitPullRequest size={17} strokeWidth={1.8} />
-        3981
-      </span>
-      <span className="flex-1" />
-      <X size={22} className="text-mock-fg-muted" strokeWidth={1.9} />
-    </div>
-  );
-}
-
 function BranchRow() {
   return (
-    <div className="flex shrink-0 items-center border-t border-mock-border px-[18px] py-[11px]">
-      <span className="flex items-center gap-[6px] text-[16px] text-mock-fg">
+    <div className="flex shrink-0 items-center h-[44px] border-t border-mock-border px-[12px]">
+      <span className="flex items-center gap-[6px] text-[13px] text-mock-fg-muted">
+        homepage
+        <ChevronDown size={12} />
+        <ArrowRight size={14} className="mx-[4px]" />
         main
         <ChevronDown size={16} className="text-mock-fg-muted" />
       </span>
@@ -114,17 +90,17 @@ function BranchRow() {
 function ScopeRow() {
   const { t } = useTranslation();
   return (
-    <div className="flex shrink-0 items-center gap-[12px] border-y border-mock-border px-[18px] py-[11px]">
-      <span className="flex items-center gap-[5px] text-[16px] text-mock-fg">
-        {t("landing.mockup.app.uncommitted")}
+    <div className="flex shrink-0 items-center h-[44px] gap-[10px] border-y border-mock-border px-[12px]">
+      <span className="flex items-center gap-[5px] text-[13px] text-mock-fg-muted">
+        {t("landing.mockup.app.allChanges")}
         <ChevronDown size={16} className="text-mock-fg-muted" />
       </span>
-      <span className="flex items-center gap-[6px] text-[15px] tabular-nums">
-        <span className="text-mock-success">+2,173</span>
-        <span className="text-mock-danger">-54</span>
+      <span className="flex items-center gap-[6px] text-[13px] tabular-nums">
+        <span className="text-mock-success">+{HOMEPAGE_PR.changes.add}</span>
+        <span className="text-mock-danger">-{HOMEPAGE_PR.changes.remove}</span>
       </span>
       <span className="flex-1" />
-      <span className="flex items-center gap-[15px] text-mock-fg-muted">
+      <span className="flex items-center gap-[24px] text-mock-fg-muted">
         <RefreshCw size={17} strokeWidth={1.8} />
         <MoreHorizontal size={19} />
       </span>
@@ -134,13 +110,13 @@ function ScopeRow() {
 
 function FileHeader() {
   return (
-    <div className="flex shrink-0 items-center gap-[9px] px-[18px] py-[11px]">
+    <div className="flex shrink-0 items-center h-[30px] gap-[6px] border-b border-mock-border-accent px-[12px]">
       <ReactFileIcon size={15} />
-      <span className="shrink-0 text-[16px] text-mock-fg">atoms.tsx</span>
+      <span className="shrink-0 text-[15px] text-mock-fg">atoms.tsx</span>
       <span className="min-w-0 flex-1 truncate text-[14px] text-mock-fg-muted">
-        packages/website/src/componen…
+        packages/website/src/components/mockup
       </span>
-      <span className="flex shrink-0 items-center gap-[3px] text-[14px] tabular-nums">
+      <span className="flex shrink-0 items-center gap-[3px] text-[13px] tabular-nums">
         <span className="text-mock-success">+56</span>
         <span className="text-mock-danger">-18</span>
       </span>
@@ -154,20 +130,20 @@ function DiffLine({ n, text, mark }: MobileDiffLine) {
   return (
     <div className={`flex items-center ${ROW_COLOR[mark]}`} style={ROW_STYLE}>
       <span
-        className={`shrink-0 pr-[10px] text-right font-mono text-[13px] tabular-nums ${NUMBER_COLOR[mark]}`}
+        className={`shrink-0 pr-[10px] text-right font-mono text-[12px] tabular-nums ${NUMBER_COLOR[mark]}`}
         style={GUTTER_STYLE}
       >
         {n}
       </span>
-      <span className="min-w-0 flex-1 overflow-hidden whitespace-pre pl-[12px] font-mono text-[14px] leading-[26px]">
-        {comment ? <span className="text-mock-fg-muted">{text}</span> : <Code line={text} />}
+      <span className="min-w-0 flex-1 overflow-hidden whitespace-pre pl-[12px] font-mono text-[12px] leading-[18px]">
+        {comment ? <span className="text-syn-comment">{text}</span> : <Code line={text} />}
       </span>
     </div>
   );
 }
 
-const ROW_H = 26;
-const GUTTER_W = 44;
+const ROW_H = 18;
+const GUTTER_W = 32;
 const ROW_STYLE = { height: ROW_H };
 const GUTTER_STYLE = { width: GUTTER_W };
 const GUTTER_RULE_STYLE = { left: GUTTER_W };
@@ -175,17 +151,17 @@ const GUTTER_RULE_STYLE = { left: GUTTER_W };
 export function MobileDiff() {
   const { t } = useTranslation();
   return (
-    <>
-      <Tabs />
+    <div className="flex min-h-0 flex-1 flex-col bg-mock-surface0">
+      <MobileExplorerTabs active="changes" />
       <BranchRow />
       <ScopeRow />
       <FileHeader />
-      <div className="relative min-h-0 flex-1 overflow-hidden bg-mock-surface1">
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-mock-surface0">
         <div
           className="pointer-events-none absolute top-0 bottom-0 w-px bg-mock-border"
           style={GUTTER_RULE_STYLE}
         />
-        <div className="flex items-center bg-mock-surface-diff-empty" style={ROW_STYLE}>
+        <div className="flex items-center" style={ROW_STYLE}>
           <span className="shrink-0" style={GUTTER_STYLE} />
           <span className="pl-[12px] font-mono text-[13px] text-mock-fg-muted">
             @@ -7,20 +7,28 @@
@@ -194,10 +170,14 @@ export function MobileDiff() {
         {DIFF_LINES.map((line) => (
           <DiffLine key={`${line.n}-${line.mark}-${line.text}`} {...line} />
         ))}
+        <div className="absolute right-[16px] bottom-[46px] grid size-[48px] place-items-center rounded-full border border-mock-border-accent bg-mock-surface2">
+          <FolderTree size={24} strokeWidth={1.75} />
+        </div>
       </div>
-      <div className="flex h-[52px] shrink-0 items-center border-t border-mock-border px-[18px] pb-[16px] text-[16px] text-mock-fg">
+      <div className="flex h-[68px] shrink-0 items-center gap-[10px] bg-mock-sidebar px-[12px] pb-[34px] text-[15px] text-mock-fg">
+        <ChevronRight size={14} className="text-mock-fg-muted" />
         {t("landing.mockup.app.commits")}
       </div>
-    </>
+    </div>
   );
 }

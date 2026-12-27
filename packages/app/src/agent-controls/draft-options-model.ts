@@ -3,6 +3,7 @@ import type {
   AgentSessionConfig,
   ProviderOptions,
 } from "@getpaseo/protocol/agent-types";
+import { shallow } from "zustand/shallow";
 import { withoutLostControls } from "./lost-controls";
 
 /**
@@ -104,7 +105,10 @@ export function openDraftOptions(input: {
         resolved: current.provider === profile.provider ? current.resolved : null,
         drawn: current.provider === profile.provider ? current.drawn : new Set(),
       })),
-    setRemembered: (remembered) => publish((current) => ({ ...current, remembered })),
+    setRemembered: (remembered) =>
+      publish((current) =>
+        shallow(current.remembered, remembered) ? current : { ...current, remembered },
+      ),
     setOption: (key, value) => {
       if (input.currentProvider) observeProvider(input.currentProvider());
       publish((current) =>

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { readFileStamp } from "../../utils/file-stamp.js";
 import { FORMER_ACP_PROVIDER_IDS } from "./former-acp-providers.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
 import { join, resolve as resolvePath } from "node:path";
@@ -377,12 +377,7 @@ class ProviderRuntime {
   async binaryFingerprint(): Promise<string | undefined> {
     const launch = await this.resolveEffectiveLaunch({ probe: false });
     if (!launch?.resolved) return undefined;
-    try {
-      const info = await stat(launch.command);
-      return `${info.mtimeMs}:${info.size}`;
-    } catch {
-      return undefined;
-    }
+    return await readFileStamp(launch.command);
   }
 
   async status(): Promise<ProviderStatus> {
@@ -1223,25 +1218,21 @@ export class PluginAgentClientRegistry {
 
     for (const [id, registration] of incoming) {
       if (this.providers.has(id)) continue;
-      const client = new PluginAgentClient(registration);
-      const clients = new Set([client]);
-      const definition = createPluginProviderDefinition(
-        registration,
-        (_logger, runtimeSettings) => {
-          const configuredClient = new PluginAgentClient(registration, runtimeSettings);
-          clients.add(configuredClient);
-          return configuredClient;
-        },
-        (replaced) => {
-          if (!(replaced instanceof PluginAgentClient)) return;
-          // Sessions started under the old settings keep running; the client ends with the last.
-          replaced.whenIdle(() => {
-            clients.delete(replaced);
-            replaced.shutdown().catch((error: unknown) => {
-              this.logger.warn({ err: error, provider: id }, "Failed to stop a replaced client");
-            });
-          });
-        },
+      const clients = new Set<PluginAgentClient>();
+      const release = (replaced: PluginAgentClient) => {
+        clients.delete(replaced);
+        replaced.shutdown().catch((error: unknown) => {
+          this.logger.warn({ err: error, provider: id }, "Failed to stop a replaced client");
+        });
+      };
+      const createClient = (runtimeSettings?: ProviderRuntimeSettings) => {
+        const created = new PluginAgentClient(registration, release, runtimeSettings);
+        clients.add(created);
+        return created;
+      };
+      const client = createClient();
+      const definition = createPluginProviderDefinition(registration, (_logger, runtimeSettings) =>
+        createClient(runtimeSettings),
       );
       this.providers.set(id, { registration, client, definition, clients });
     }
@@ -1273,7 +1264,6 @@ export class PluginAgentClientRegistry {
 function createPluginProviderDefinition(
   registration: HostedProviderRegistration,
   createClient: RegisteredProviderDefinition["createClient"],
-  retireClient: RegisteredProviderDefinition["retireClient"],
 ): RegisteredProviderDefinition {
   return {
     id: registration.id,
@@ -1289,7 +1279,6 @@ function createPluginProviderDefinition(
     supportsLaunchWrap: registration.launchWrap === true,
     ...instancePortFactory(registration),
     createClient,
-    retireClient,
   };
 }
 
@@ -1324,14 +1313,19 @@ class PluginAgentClient implements AgentClient {
   private readonly liveSessions = new Set<PluginAgentSession>();
   private readonly pendingChildren: PendingChild[] = [];
   private openingSessions = 0;
-  private whenIdleCallback: (() => void) | undefined;
+  private retirement: "in service" | "awaiting idle" | "released" = "in service";
 
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
   readonly installation?: AgentClientInstallation;
   readonly supportsLaunchWrap: boolean;
 
-  constructor(registration: ProviderRegistration, runtimeSettings?: ProviderRuntimeSettings) {
+  constructor(
+    registration: ProviderRegistration,
+    /** Stops this client and forgets it, once it is retired and idle. */
+    private readonly release: (client: PluginAgentClient) => void,
+    runtimeSettings?: ProviderRuntimeSettings,
+  ) {
     this.provider = registration.id;
     this.label = registration.label;
     this.catalogRefresh = registration.catalogRefresh;
@@ -1504,18 +1498,18 @@ class PluginAgentClient implements AgentClient {
     await this.runtime.unarchive(decodePersistence(handle));
   }
 
-  /** Run `done` once no session is open or opening, so ending the client ends nothing running. */
-  whenIdle(done: () => void): void {
-    this.whenIdleCallback = done;
-    this.runWhenIdle();
+  /** Sessions started on this client keep running; it is released with the last of them. */
+  retire(): void {
+    if (this.retirement !== "in service") return;
+    this.retirement = "awaiting idle";
+    this.releaseWhenIdle();
   }
 
-  private runWhenIdle(): void {
-    const done = this.whenIdleCallback;
-    if (!done || this.openingSessions > 0) return;
+  private releaseWhenIdle(): void {
+    if (this.retirement !== "awaiting idle" || this.openingSessions > 0) return;
     if (this.liveSessions.size > 0 || this.pendingChildren.length > 0) return;
-    this.whenIdleCallback = undefined;
-    done();
+    this.retirement = "released";
+    this.release(this);
   }
 
   async shutdown(): Promise<void> {
@@ -1542,7 +1536,7 @@ class PluginAgentClient implements AgentClient {
     } catch (error) {
       // No session will close to signal idleness, so a replaced client must be released here.
       this.openingSessions -= 1;
-      this.runWhenIdle();
+      this.releaseWhenIdle();
       throw error;
     }
     this.openingSessions -= 1;
@@ -1562,7 +1556,7 @@ class PluginAgentClient implements AgentClient {
       () => {
         forget();
         this.liveSessions.delete(session);
-        this.runWhenIdle();
+        this.releaseWhenIdle();
       },
       async (persistence, state, options) => {
         forget();

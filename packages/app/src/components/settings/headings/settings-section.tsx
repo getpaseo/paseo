@@ -3,7 +3,8 @@ import { useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
-import { HeadingTrailing } from "./heading-trailing";
+import { useIsNestedCard } from "../nested-cards";
+import { HeadingControl } from "./heading-control";
 import { SettingsInfoTip } from "./settings-info-tip";
 import { settingsStyles } from "@/styles/settings";
 
@@ -49,22 +50,29 @@ export function SettingsSection({
   flush,
   children,
 }: SettingsSectionProps) {
+  const nested = useIsNestedCard();
   const sectionStyle = useMemo(
-    () => [settingsStyles.section, flush ? styles.flush : null, style],
-    [flush, style],
+    () => [
+      nested ? styles.nested : settingsStyles.section,
+      flush && !nested ? styles.flush : null,
+      style,
+    ],
+    [flush, nested, style],
   );
   return (
     <View style={sectionStyle} testID={testID}>
-      <View style={styles.header}>
+      <View style={[styles.header, nested && styles.nestedHeader]}>
         <View style={styles.titleRow}>
           {leading}
           <Text style={settingsStyles.sectionHeaderTitle}>{title}</Text>
           {info ? (
-            <SettingsInfoTip
-              title={title}
-              info={info}
-              testID={testID ? `${testID}-info` : undefined}
-            />
+            <HeadingControl>
+              <SettingsInfoTip
+                title={title}
+                info={info}
+                testID={testID ? `${testID}-info` : undefined}
+              />
+            </HeadingControl>
           ) : null}
         </View>
         {link ? (
@@ -72,7 +80,7 @@ export function SettingsSection({
             <ExternalLink {...link} />
           </View>
         ) : null}
-        <HeadingTrailing>{trailing}</HeadingTrailing>
+        <HeadingControl>{trailing}</HeadingControl>
       </View>
       <View style={styles.content}>{children}</View>
     </View>
@@ -103,4 +111,7 @@ const styles = StyleSheet.create((theme) => ({
   flush: {
     marginBottom: 0,
   },
+  // Inside a card the rows bring their own padding, and the title shares their rail.
+  nested: { marginTop: theme.spacing[2] },
+  nestedHeader: { marginLeft: 0, marginBottom: 0 },
 }));

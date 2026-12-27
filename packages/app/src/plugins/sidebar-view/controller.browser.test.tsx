@@ -14,6 +14,7 @@ import { pluginRegistry } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { SidebarViewSlot } from "./index";
 import { createPluginSidebarViewController, defaultSidebarViewSelectionStore } from "./selection";
+import { emptyPluginContributions } from "../empty-contributions";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -45,6 +46,7 @@ function makePlugin(
   sidebarViews: InstalledPlugin["sidebarViews"],
 ): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -64,27 +66,7 @@ function makePlugin(
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
     sidebarViews,
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 

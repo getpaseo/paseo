@@ -16,6 +16,7 @@ export type {
   WorkingDiffMode,
   WorkingDiffWorkspaceFileDragScope,
 } from "./types";
+export { diffFocusRequestKey } from "./use-focus-request";
 
 function createEmptyScrollState(): DiffScrollState {
   return { verticalOffset: 0, horizontalOffsets: {} };

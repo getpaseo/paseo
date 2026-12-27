@@ -481,13 +481,33 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
       name: "other-branch",
     };
 
-    const unregisterNavRef = registerWorkspaceRouteNavigationRef({
-      addListener: () => () => {},
+    const rootState = {
+      index: 0,
+      routes: [
+        {
+          name: "h/[serverId]",
+          params: { serverId: SERVER_ID },
+          state: {
+            index: 0,
+            routes: [
+              {
+                name: "workspace/[workspaceId]/index",
+                params: { serverId: SERVER_ID, workspaceId: other.id },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const nav = {
       isReady: () => true,
-      getCurrentRoute: () => ({
-        name: "workspace/[workspaceId]/index",
-        params: { serverId: SERVER_ID, workspaceId: other.id },
-      }),
+      getRootState: () => rootState,
+      getState: () => rootState,
+      addListener: () => () => {},
+    };
+    const unregisterNavRef = registerWorkspaceRouteNavigationRef({
+      ...nav,
+      current: nav,
     } as never);
 
     const runtime = getHostRuntimeStore() as unknown as {
@@ -537,7 +557,6 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
                 workspace={TARGET_WORKSPACE_REF}
                 scripts={NOOP_SCRIPTS}
                 showCreateBrowserTab={false}
-                createTerminalDisabled={false}
                 canReopenClosedTab={false}
                 onReopenClosedTab={NOOP}
                 onCreateTerminal={NOOP}

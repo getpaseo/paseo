@@ -35,6 +35,8 @@ export const OPENCODE_SERVER_STARTUP_TIMEOUT_MS = 30_000;
 export const OPENCODE_EVENT_STREAM_READY_TIMEOUT_MS = 45_000;
 const OPENCODE_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
 const OPENCODE_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
+/** Catalog probes arrive seconds apart, and each cold start costs seconds. */
+const OPENCODE_SERVER_IDLE_GRACE_MS = 60_000;
 
 export interface OpenCodeServerAcquisition {
   environment: Record<string, string>;
@@ -68,6 +70,8 @@ export interface OpenCodeServerGeneration {
   events: OpenCodeEventConsumer;
   managedProcessId?: string;
   managedProcessRecord?: Promise<{ id: string } | null>;
+  /** Armed while the shared server has no holder. */
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 export type OpenCodePortAllocator = () => Promise<number>;
@@ -90,6 +94,8 @@ export interface OpenCodeServerManagerOptions {
   spawnServerProcess?: OpenCodeServerProcessSpawner;
   createEventSource?: OpenCodeEventConsumerFactory;
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
+  /** How long the shared server stays up after its last release. */
+  idleGraceMs?: number;
 }
 
 interface RuntimeSettingsMismatch {
@@ -155,6 +161,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private newServerPromise: Promise<OpenCodeServerGeneration> | null = null;
   /** Startups that have not yet produced a generation; shutdown waits for them. */
   private readonly pendingStarts = new Set<Promise<OpenCodeServerGeneration>>();
+  /** Terminations still under way; shutdown waits for them. */
+  private readonly pendingStops = new Set<Promise<void>>();
+  private readonly idleGraceMs: number;
   /**
    * Counts shutdowns. An operation that can start a server records the epoch it began in, and
    * spawning refuses once a shutdown has passed, so no process starts after cleanup returns. The
@@ -190,6 +199,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.createEventSource =
       options.createEventSource ?? ((input) => new OpenCodeEventConsumer(input));
     this.decorateServerEnv = options.decorateServerEnv;
+    this.idleGraceMs = options.idleGraceMs ?? OPENCODE_SERVER_IDLE_GRACE_MS;
   }
 
   static getInstance(
@@ -235,6 +245,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
 
   async acquireCurrent(signal?: AbortSignal): Promise<OpenCodeServerAcquisition> {
     signal?.throwIfAborted();
+    // Claim an idle server before yielding, so a concurrent rotation cannot stop it unheld.
+    const idle = this.reusableServer();
+    if (idle?.idleTimer) return this.acquireServer(idle);
     const server = await waitForServerAcquisition(this.getCurrentServer(), signal);
     signal?.throwIfAborted();
     return this.acquireServer(server);
@@ -283,6 +296,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   private acquireServer(server: OpenCodeServerGeneration): OpenCodeServerAcquisition {
+    this.cancelIdleTimer(server);
     server.refCount += 1;
     let releasePromise: Promise<void> | null = null;
     return {
@@ -305,6 +319,28 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return;
     }
 
+    if (this.currentServer === server && !server.retired && this.isServerLive(server)) {
+      this.startIdleTimer(server);
+      return;
+    }
+    await this.stopUnheldServer(server);
+  }
+
+  private startIdleTimer(server: OpenCodeServerGeneration): void {
+    server.idleTimer = setTimeout(() => {
+      void this.stopUnheldServer(server).catch((error: unknown) => {
+        this.logger.warn({ err: error }, "Failed to stop idle OpenCode server");
+      });
+    }, this.idleGraceMs);
+    server.idleTimer.unref();
+  }
+
+  private cancelIdleTimer(server: OpenCodeServerGeneration): void {
+    clearTimeout(server.idleTimer);
+    server.idleTimer = undefined;
+  }
+
+  private async stopUnheldServer(server: OpenCodeServerGeneration): Promise<void> {
     if (this.currentServer === server) {
       this.currentServer = null;
       server.retired = true;
@@ -340,6 +376,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     return this.newServerPromise;
   }
 
+  /** The current server a new caller may join. A refresh under way replaces it first. */
+  private reusableServer(): OpenCodeServerGeneration | null {
+    const server = this.currentServer;
+    if (this.newServerPromise || !server || !this.isServerLive(server)) return null;
+    return server;
+  }
+
   private async getCurrentServer(): Promise<OpenCodeServerGeneration> {
     if (this.newServerPromise) {
       return this.newServerPromise;
@@ -351,9 +394,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return server;
     }
 
-    if (this.currentServer && !this.currentServer.process.killed) {
-      await this.currentServer.ready;
-      return this.currentServer;
+    const reusable = this.reusableServer();
+    if (reusable) {
+      await reusable.ready;
+      return reusable;
     }
 
     this.startPromise = this.startServer({ epoch: this.epoch }).then((server) => {
@@ -550,6 +594,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
           { ...generationLogContext(server), code, signal },
           "OpenCode server generation exited",
         );
+        this.cancelIdleTimer(server);
         resolveProcessExit(new Error(`OpenCode server exited with code ${code}`));
         this.removeManagedServerRecord(server);
         if (!started) {
@@ -591,8 +636,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     ]);
     for (const server of servers) {
       this.logger.info(generationLogContext(server), "OpenCode server generation stopping");
+      void this.killServer(server);
     }
-    await Promise.all([...servers].map((server) => this.killServer(server)));
+    // Includes stops that a release, rotation or idle expiry already began.
+    await Promise.all(this.pendingStops);
     this.currentServer = null;
     this.retiredServers.clear();
   }
@@ -608,7 +655,18 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     await Promise.all(cleanup);
   }
 
-  private async killServer(server: OpenCodeServerGeneration): Promise<void> {
+  private killServer(server: OpenCodeServerGeneration): Promise<void> {
+    // A stopping server takes no grace period, whoever releases it next.
+    server.retired = true;
+    this.cancelIdleTimer(server);
+    const stop = this.terminateServer(server);
+    this.pendingStops.add(stop);
+    const forget = () => this.pendingStops.delete(stop);
+    stop.then(forget, forget);
+    return stop;
+  }
+
+  private async terminateServer(server: OpenCodeServerGeneration): Promise<void> {
     await server.events.close();
     if (
       (server.process.exitCode !== null && server.process.exitCode !== undefined) ||

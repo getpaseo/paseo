@@ -64,6 +64,16 @@ Use `APP_ID=sh.paseo.debug` for a development build. If the image has different
 alt text, pass it with `-e IMAGE_LABEL="..."`. The test pinches the image, closes
 it, types in the composer, and checks that a single Attach tap opens Upload file.
 
+To check that a long press on a link mixing an image and text opens the link menu on
+iOS, connect the app to a chat whose latest reply contains
+`[![](https://github.com/favicon.ico) GitHub docs](https://github.com)`. A mock agent
+created with `providerOptions.mockAssistantResponse` can supply it. Then run:
+
+```bash
+agent-device test packages/app/e2e/mobile/link-menu/linked-image.ios.ad \
+  --platform ios --udid <udid> -e "CHAT_URL=$CHAT_URL"
+```
+
 For Android keyboard continuity, run the current checkout in the app, open an idle terminal
 with an empty prompt, hide its keyboard, and run:
 
@@ -123,6 +133,11 @@ and its Claude provider available. Set `PASEO_COMPOSER_KEYBOARD_SERVER_ID`,
 `_AGENT_ID` (an idle mock chat), and `_WORKSPACE_ID` (its workspace); `_DEVICE`,
 `_SESSION`, and `_DRAFT_ID` are optional. Artifacts go to
 `.dev/agent-device-artifacts/composer-keyboard-ios`.
+Set `_SCENARIO=send` with an idle mock chat, an empty composer and the keyboard
+closed. Set `_METRO_PORT` to the app's Metro port (default 8082). The test queues
+Send while Hermes is busy and checks that both the chat and the composer return
+to their original positions after a multiline draft clears.
+
 With a Codex draft selected, set `_SCENARIO=growth` on a 402pt-wide iPhone to
 check live wrapping, shrinking, the 12pt anchor gap, and command insertion. Set
 `_SCENARIO=previews` on an SE-sized iPhone to check long and short descriptions
@@ -283,7 +298,7 @@ Two reusable flows handle Expo dev client screens after launch:
 
 ### Reach the composer
 
-`flows/land-in-chat.yaml` is the canonical "get into a chat" primitive. It `clearState`s, runs `launch.yaml`, taps the welcome screen's direct-connection option, types `127.0.0.1:6767`, submits, and waits for `message-input-root`. Compose any composer-level fixture on top of it:
+`flows/land-in-chat.yaml` is the canonical "get into a chat" primitive. It `clearState`s, runs `launch.yaml`, taps Connect manually on the welcome screen and then Direct connection, types `127.0.0.1:6767`, submits, and waits for `message-input-root`. Compose any composer-level fixture on top of it:
 
 ```yaml
 appId: sh.paseo

@@ -266,32 +266,26 @@ export function resolveComposerControlPresentation(
   return PRESENTATIONS[density];
 }
 
-/**
- * Which labels the folded model control shows. `measuring` until every width is known, so the
- * control never paints a choice made without them.
- */
-export type ModelTriggerLabels = "measuring" | "modelAndThinking" | "model";
-
-/** Widths measured from the rendered model control, in points. */
-export interface ModelTriggerMeasurements {
-  /** The width the control may take. */
-  availableWidth: number;
-  /** The control with its model and thinking labels side by side, untruncated. */
-  fullWidth: number;
-}
+/** Which labels the folded model control shows. */
+export type ModelTriggerLabels = "modelAndThinking" | "model";
 
 /**
  * The thinking label goes first: it shows only while the model label fits beside it in full, so
  * the model label truncates only once the thinking label is gone. The web reports layout widths
  * rounded to whole pixels, so equal widths can hide a fraction of a pixel of overflow; only a
  * full width strictly below the available width is known to fit.
+ *
+ * Widths are in points, measured from the rendered control, and null until they are.
  */
 export function resolveModelTriggerLabels(input: {
   hasThinking: boolean;
-  measurements: Partial<ModelTriggerMeasurements>;
+  /** The width the control may take. */
+  availableWidth: number | null;
+  /** The control with its model and thinking labels side by side, untruncated. */
+  fullWidth: number | null;
 }): ModelTriggerLabels {
-  if (!input.hasThinking) return "model";
-  const { availableWidth, fullWidth } = input.measurements;
-  if (availableWidth === undefined || fullWidth === undefined) return "measuring";
+  const { hasThinking, availableWidth, fullWidth } = input;
+  if (!hasThinking) return "model";
+  if (availableWidth === null || fullWidth === null) return "modelAndThinking";
   return fullWidth < availableWidth ? "modelAndThinking" : "model";
 }

@@ -28,10 +28,30 @@ export async function installSyntheticMicrophone(
         oscillator.connect(gain);
         gain.connect(destination);
         oscillator.start();
+        window.addEventListener("synthetic-microphone-lost", () => {
+          for (const track of destination.stream.getTracks())
+            track.dispatchEvent(new Event("ended"));
+        });
         return destination.stream;
       },
     });
   }, options.silent ?? false);
+}
+
+/** Ends the live microphone track, as unplugging the device does. */
+export async function loseMicrophone(page: Page) {
+  await page.evaluate(() => window.dispatchEvent(new Event("synthetic-microphone-lost")));
+}
+
+/** The next recording opens the microphone but never receives a frame from it. */
+export async function withholdMicrophoneAudio(page: Page) {
+  await page.evaluate(() => {
+    const createScriptProcessor = AudioContext.prototype.createScriptProcessor;
+    AudioContext.prototype.createScriptProcessor = function () {
+      AudioContext.prototype.createScriptProcessor = createScriptProcessor;
+      return this.createGain() as unknown as ScriptProcessorNode;
+    };
+  });
 }
 
 /** Observe real browser/daemon traffic without intercepting or answering it. */
@@ -93,13 +113,53 @@ export async function recordDictation(page: Page, observed: { waitForAudio(): Pr
   await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
 }
 
-export async function expectEmptyDictation(page: Page) {
-  const message = page.getByText("No transcription was returned. Tap retry to try again.", {
-    exact: true,
+function dictationToast(page: Page) {
+  return page.getByTestId("dictation-toast");
+}
+
+export async function expectDictationToast(
+  page: Page,
+  message: string | RegExp,
+  options?: { timeout?: number },
+) {
+  await expect(dictationToast(page)).toHaveText(message, options);
+}
+
+/**
+ * Records every dictation toast from now on, so one that comes and goes between two checks still
+ * counts.
+ */
+export async function recordDictationToasts(page: Page) {
+  const recorded = await page.evaluateHandle(() => {
+    const messages: string[] = [];
+    let shown: Element | null = null;
+    const record = () => {
+      const toast = document.querySelector('[data-testid="dictation-toast"]');
+      const message = toast?.textContent;
+      if (message && (toast !== shown || message !== messages.at(-1))) messages.push(message);
+      shown = toast;
+    };
+    record();
+    new MutationObserver(record).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return messages;
   });
-  await expect(message).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
+  return { messages: () => recorded.jsonValue() };
+}
+
+/** The bar waits for Retry or Discard and keeps the recording's length on screen. */
+export async function expectDictationDecision(page: Page) {
+  await expect(page.getByRole("button", { name: "Discard recording", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry dictation", exact: true })).toBeVisible();
+  await expect(page.getByText(/^\d{2}:\d{2}$/)).toBeVisible();
+}
+
+export async function expectEmptyDictation(page: Page) {
+  await expectDictationToast(page, "No speech detected");
+  await expectDictationDecision(page);
 }
 
 export async function retryDictation(page: Page) {
@@ -107,5 +167,5 @@ export async function retryDictation(page: Page) {
 }
 
 export async function discardDictation(page: Page) {
-  await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
+  await page.getByRole("button", { name: "Discard recording", exact: true }).click();
 }

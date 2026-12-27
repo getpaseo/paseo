@@ -1,4 +1,4 @@
-import type { KeyCombo } from "../../shortcut-string";
+import { resolveModifiers, type KeyCombo } from "../../shortcut-string";
 import type { KeyboardShortcutInput } from "../key-event";
 import type { EffectiveKeybinding, RegistryChordState } from "../keybinding-registry";
 import { evaluateWhen, toWhenClauses } from "../when";
@@ -89,11 +89,12 @@ function prefixFromCombo(
   editable: false | undefined,
   holdRelease: boolean,
 ): BrowserShortcutPrefix | null {
+  const { ctrl, meta } = resolveModifiers(combo, isMac);
   const prefix: BrowserShortcutPrefix = {
     alt: combo.alt === true,
     code: combo.code,
-    control: combo.ctrl === true || (!isMac && combo.mod === true),
-    meta: combo.meta === true || (isMac && combo.mod === true),
+    control: ctrl,
+    meta,
     shift: combo.shift === true,
   };
   if (combo.codeFallback === true) {
