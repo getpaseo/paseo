@@ -54,6 +54,10 @@ class MemoryStorage implements ReplicaRowStore {
     return `${row.serverId}:${row.kind}:${row.id}`;
   }
 
+  replace(row: ReplicaRow): void {
+    this.rows.set(this.key(row), row);
+  }
+
   async open(): Promise<void> {}
 
   async read(
@@ -1084,7 +1088,7 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     delete payload.items[0]?.pluginItemId;
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
@@ -1110,7 +1114,7 @@ describe("ReplicaCache", () => {
       items: Array<{ timelineCursor?: Record<string, unknown> }>;
     };
     delete payload.items[0]?.timelineCursor?.anchorSeq;
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
@@ -1126,7 +1130,7 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     Object.assign(payload.items[0]!, { blockGroupId: "message-1", blockIndex: 0 });
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
@@ -1681,7 +1685,7 @@ describe("cached tool_call timeline validation", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     mutate(payload.items[0]!);
-    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+    storage.replace({
       ...row,
       payload: JSON.stringify(payload),
     });
