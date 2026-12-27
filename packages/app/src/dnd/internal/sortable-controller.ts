@@ -165,11 +165,14 @@ export function createSortableController(initial: SortableControllerConfig) {
 
   const buildSlotsFromLayouts = (orderedKeys: readonly string[]): SortableItemSlot[] => {
     const slots: SortableItemSlot[] = [];
-    for (const key of orderedKeys) {
+    for (let i = 0; i < orderedKeys.length; i += 1) {
+      const key = orderedKeys[i];
+      if (key === undefined) continue;
       const box = rowLayouts.get(key);
       if (!box) continue;
       slots.push({
         key,
+        index: i,
         start: axis === "vertical" ? box.y : box.x,
         size: axis === "vertical" ? box.height : box.width,
       });
@@ -410,7 +413,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       const targetIndex = insertionIndexToTargetIndex(
         insertionIndex,
         drag.fromIndex,
-        drag.slots.length,
+        drag.dragStartKeys.length,
       );
       return {
         targetIndex,
@@ -478,8 +481,20 @@ export function createSortableController(initial: SortableControllerConfig) {
       if (next.onCommitReorder) onCommitReorder = next.onCommitReorder;
       onExternalDrop = next.onExternalDrop;
       keyboard.syncList({ keys, axis, disabled });
-      if (keysChanged && externalHover) {
-        externalHover.slotsDirty = true;
+      if (keysChanged) {
+        const keySet = new Set(next.keys);
+        for (const existingKey of rowLayouts.keys()) {
+          if (!keySet.has(existingKey)) {
+            rowLayouts.delete(existingKey);
+          }
+        }
+        if (activeDrag && !keySet.has(activeDrag.key)) {
+          cancelActiveDrag();
+          return;
+        }
+        if (externalHover) {
+          externalHover.slotsDirty = true;
+        }
       }
       if (disabled && (activeDrag || externalHover)) {
         cancelActiveDrag();

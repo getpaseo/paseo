@@ -1,8 +1,30 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "@/test-utils/deferred";
 import { buildPcm16Wav } from "@/test-utils/pcm16-wav";
 import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
 import { AttemptCancelledError } from "@/utils/attempt-guard";
 import { createDictationAudioSource } from "./audio-source.web";
+
+function installMediaRecorderFallback(MediaRecorderCtor: typeof MediaRecorder) {
+  const proto = Object.getPrototypeOf(
+    window.AudioContext.prototype,
+  ) as typeof AudioContext.prototype;
+  const origCreateScriptProcessor = proto.createScriptProcessor;
+  const OriginalMediaRecorder = window.MediaRecorder;
+  proto.createScriptProcessor = () => {
+    throw new Error("ScriptProcessor unavailable");
+  };
+  window.MediaRecorder = MediaRecorderCtor;
+  onTestFinished(() => {
+    proto.createScriptProcessor = origCreateScriptProcessor;
+    window.MediaRecorder = OriginalMediaRecorder;
+  });
+  return {
+    restoreScriptProcessor: () => {
+      proto.createScriptProcessor = origCreateScriptProcessor;
+    },
+  };
+}
 
 describe("createDictationAudioSource (web)", () => {
   it("emits raw Uint8Array PCM16 segments and isolates generations, discard-during-stop, and track.ended", async () => {
@@ -98,9 +120,7 @@ describe("createDictationAudioSource (web)", () => {
     const proto = Object.getPrototypeOf(
       window.AudioContext.prototype,
     ) as typeof AudioContext.prototype;
-    const origCreateScriptProcessor = proto.createScriptProcessor;
     const origCreateMediaStreamSource = proto.createMediaStreamSource;
-    const OriginalMediaRecorder = window.MediaRecorder;
     let disconnectedPartialSource = false;
 
     proto.createMediaStreamSource = function (stream) {
@@ -112,30 +132,28 @@ describe("createDictationAudioSource (web)", () => {
       }) as AudioNode["disconnect"];
       return node;
     };
-    proto.createScriptProcessor = () => {
-      throw new Error("ScriptProcessor unavailable");
-    };
+    onTestFinished(() => {
+      proto.createMediaStreamSource = origCreateMediaStreamSource;
+    });
 
     const wavBytes = buildPcm16Wav({ sampleRate: 16000, samples: [1000, -1000, 2000, -2000] });
-    window.MediaRecorder = class FakeMediaRecorder extends EventTarget {
-      mimeType = "audio/wav";
-      state: RecordingState = "inactive";
-      ondataavailable: ((event: BlobEvent) => void) | null = null;
-      start() {
-        this.state = "recording";
-      }
-      stop() {
-        this.state = "inactive";
-        this.ondataavailable?.({ data: new Blob([wavBytes], { type: "audio/wav" }) } as BlobEvent);
-        this.dispatchEvent(new Event("stop"));
-      }
-    } as unknown as typeof MediaRecorder;
-
-    onTestFinished(() => {
-      proto.createScriptProcessor = origCreateScriptProcessor;
-      proto.createMediaStreamSource = origCreateMediaStreamSource;
-      window.MediaRecorder = OriginalMediaRecorder;
-    });
+    const fallback = installMediaRecorderFallback(
+      class FakeMediaRecorder extends EventTarget {
+        mimeType = "audio/wav";
+        state: RecordingState = "inactive";
+        ondataavailable: ((event: BlobEvent) => void) | null = null;
+        start() {
+          this.state = "recording";
+        }
+        stop() {
+          this.state = "inactive";
+          this.ondataavailable?.({
+            data: new Blob([wavBytes], { type: "audio/wav" }),
+          } as BlobEvent);
+          this.dispatchEvent(new Event("stop"));
+        }
+      } as unknown as typeof MediaRecorder,
+    );
 
     const segments: Uint8Array[] = [];
     const source = createDictationAudioSource({ onPcmSegment: (pcm16) => segments.push(pcm16) });
@@ -158,7 +176,7 @@ describe("createDictationAudioSource (web)", () => {
     expect(mic.openedStreams.at(-1)!.getAudioTracks()[0].readyState).toBe("ended");
     expect(mic.openedContexts.at(-1)!.state).toBe("closed");
 
-    proto.createScriptProcessor = origCreateScriptProcessor;
+    fallback.restoreScriptProcessor();
     await source.start();
     await source.stop();
     await source.destroy();
@@ -233,6 +251,179 @@ describe("createDictationAudioSource (web)", () => {
     await Promise.all([closeA.settled, stopA]);
     expect(segments).toEqual([]);
 
+    await source.destroy();
+  });
+
+  it("fires onCaptureLive on first audio buffer (including silent mics) and awaits async unmute before track.stop() on every exit path", async () => {
+    const mic = installSyntheticMicrophone();
+    const events: string[] = [];
+    const segments: Uint8Array[] = [];
+    let nextUnmute = createDeferred<void>();
+    let liveCount = 0;
+    mic.onTrackStop((trackIndex) => {
+      if (trackIndex > 0) events.push(`track:stop:${trackIndex}`);
+    });
+
+    const source = createDictationAudioSource({
+      onPcmSegment: (pcm16) => segments.push(pcm16),
+      onCaptureLive: () => {
+        liveCount += 1;
+        events.push(`live:${liveCount}`);
+        const gate = nextUnmute;
+        return async () => {
+          events.push(`unmute:start:${liveCount}`);
+          await gate.promise;
+          events.push(`unmute:done:${liveCount}`);
+        };
+      },
+    });
+
+    // Stopped before first buffer -> never fires onCaptureLive.
+    await source.start();
+    expect(liveCount).toBe(0);
+    await source.stop();
+    expect(liveCount).toBe(0);
+    expect(events).toEqual([]);
+
+    // Confirm (non-discard stop): silent frame (fill: 0) still marks capture live;
+    // unmute must settle strictly BEFORE track.stop().
+    nextUnmute = createDeferred<void>();
+    await source.start();
+    const confirmTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
+    mic.deliverPcmFrame({ fill: 0 });
+    expect(liveCount).toBe(1);
+    expect(events).toEqual(["live:1"]);
+
+    const confirmPromise = source.stop();
+    expect(events).toEqual(["live:1", "unmute:start:1"]);
+    expect(confirmTrack.readyState).toBe("live");
+    await Promise.resolve();
+    expect(confirmTrack.readyState).toBe("live");
+
+    nextUnmute.resolve();
+    await confirmPromise;
+    expect(confirmTrack.readyState).toBe("ended");
+    expect(events).toEqual(["live:1", "unmute:start:1", "unmute:done:1", "track:stop:1"]);
+
+    // Cancel (discard stop): detaches onaudioprocess before awaiting unmute, then stops track.
+    events.length = 0;
+    segments.length = 0;
+    nextUnmute = createDeferred<void>();
+    await source.start();
+    const cancelTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
+    mic.deliverPcmFrame({ fill: 0.25 });
+    const cancelPromise = source.stop({ discard: true });
+    expect(mic.hasAudioProcessHandler()).toBe(false);
+    expect(cancelTrack.readyState).toBe("live");
+    nextUnmute.resolve();
+    await cancelPromise;
+    expect(cancelTrack.readyState).toBe("ended");
+    expect(segments).toEqual([]);
+    expect(events).toEqual(["live:2", "unmute:start:2", "unmute:done:2", "track:stop:2"]);
+
+    // Re-entrant start while live awaits prior unmute before stopping prior track.
+    events.length = 0;
+    nextUnmute = createDeferred<void>();
+    await source.start();
+    const reentrantTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
+    mic.deliverPcmFrame({ fill: 0.25 });
+    const restartPromise = source.start();
+    expect(reentrantTrack.readyState).toBe("live");
+    expect(events).toEqual(["live:3", "unmute:start:3"]);
+    nextUnmute.resolve();
+    await restartPromise;
+    expect(reentrantTrack.readyState).toBe("ended");
+    expect(events).toEqual(["live:3", "unmute:start:3", "unmute:done:3", "track:stop:3"]);
+
+    // Destroy awaits unmute before stopping track.
+    events.length = 0;
+    nextUnmute = createDeferred<void>();
+    const destroyTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
+    mic.deliverPcmFrame({ fill: 0.25 });
+    const destroyPromise = source.destroy();
+    expect(destroyTrack.readyState).toBe("live");
+    nextUnmute.resolve();
+    await destroyPromise;
+    expect(destroyTrack.readyState).toBe("ended");
+    expect(events).toEqual(["live:4", "unmute:start:4", "unmute:done:4", "track:stop:4"]);
+  });
+
+  it("registers MediaRecorder start listener before recorder.start() and awaits unmute before track.stop()", async () => {
+    const mic = installSyntheticMicrophone();
+    const events: string[] = [];
+    mic.onTrackStop(() => events.push("track:stop"));
+    let dispatchStartMode: "sync" | "async" = "sync";
+    const pendingAsyncStarts: Array<() => void> = [];
+    const wavBytes = buildPcm16Wav({ sampleRate: 16000, samples: [500, -500] });
+
+    installMediaRecorderFallback(
+      class OrderedMediaRecorder extends EventTarget {
+        mimeType = "audio/wav";
+        state: RecordingState = "inactive";
+        ondataavailable: ((event: BlobEvent) => void) | null = null;
+        start() {
+          this.state = "recording";
+          events.push("recorder:start");
+          if (dispatchStartMode === "sync") {
+            this.dispatchEvent(new Event("start"));
+          } else {
+            pendingAsyncStarts.push(() => this.dispatchEvent(new Event("start")));
+          }
+        }
+        stop() {
+          events.push("recorder:stop");
+          this.state = "inactive";
+          this.ondataavailable?.({
+            data: new Blob([wavBytes], { type: "audio/wav" }),
+          } as BlobEvent);
+          this.dispatchEvent(new Event("stop"));
+        }
+      } as unknown as typeof MediaRecorder,
+    );
+
+    let unmuteGate = createDeferred<void>();
+    const source = createDictationAudioSource({
+      onPcmSegment: () => {},
+      onCaptureLive: () => {
+        events.push("live");
+        const gate = unmuteGate;
+        return async () => {
+          events.push("unmute:start");
+          await gate.promise;
+          events.push("unmute:done");
+        };
+      },
+    });
+
+    // Sync "start" event inside recorder.start() is never missed.
+    dispatchStartMode = "sync";
+    await source.start();
+    const syncTrack = mic.openedStreams.at(-1)!.getAudioTracks()[0];
+    expect(events).toEqual(["recorder:start", "live"]);
+
+    const stopSync = source.stop();
+    expect(events).toEqual(["recorder:start", "live", "recorder:stop", "unmute:start"]);
+    expect(syncTrack.readyState).toBe("live");
+    unmuteGate.resolve();
+    await stopSync;
+    expect(events).toEqual([
+      "recorder:start",
+      "live",
+      "recorder:stop",
+      "unmute:start",
+      "unmute:done",
+      "track:stop",
+    ]);
+
+    // Async "start" event arriving after stop() does not trigger onCaptureLive.
+    events.length = 0;
+    dispatchStartMode = "async";
+    unmuteGate = createDeferred<void>();
+    await source.start();
+    expect(events).toEqual(["recorder:start"]);
+    await source.stop({ discard: true });
+    pendingAsyncStarts.at(-1)?.();
+    expect(events).toEqual(["recorder:start", "recorder:stop", "track:stop"]);
     await source.destroy();
   });
 });

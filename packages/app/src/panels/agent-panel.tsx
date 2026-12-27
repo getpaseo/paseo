@@ -1525,7 +1525,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           <View style={styles.archivingOverlay} testID="agent-archiving-overlay">
             <ThemedLoadingSpinner size="large" uniProps={foregroundColorMapping} />
             <Text style={styles.archivingTitle}>{t("agentPanel.states.archivingTitle")}</Text>
-            <Text style={styles.archivingSubtitle}>{t("agentPanel.states.archivingSubtitle")}</Text>
           </View>
         ) : null}
       </View>
@@ -2400,7 +2399,7 @@ function AgentSessionUnavailableState({
             <Text style={styles.statusText}>
               {isPreparingSession
                 ? t("agentPanel.unavailable.showSoon")
-                : t("agentPanel.unavailable.showWhenOnline")}
+                : t("agentPanel.unavailable.showWhenOnline", { serverLabel })}
             </Text>
           </>
         ) : (
@@ -2409,7 +2408,7 @@ function AgentSessionUnavailableState({
               {t("agentPanel.unavailable.reconnectingTo", { serverLabel })}
             </Text>
             <Text style={styles.offlineDescription}>
-              {t("agentPanel.unavailable.showAgainWhenReachable")}
+              {t("agentPanel.unavailable.showAgainWhenReachable", { serverLabel })}
             </Text>
             {lastError ? <Text style={styles.offlineDetails}>{lastError}</Text> : null}
           </>
@@ -2514,11 +2513,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
-    textAlign: "center",
-  },
-  archivingSubtitle: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.foregroundMuted,
     textAlign: "center",
   },
   loadingText: {

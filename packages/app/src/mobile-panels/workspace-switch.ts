@@ -4,6 +4,7 @@ import {
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import type { SwitchDiagnostics } from "@/watchdog";
+import type { TimelineWarmOutcome } from "@/runtime/replica-cache";
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
@@ -60,8 +61,14 @@ export interface WorkspaceSwitchSnapshot {
   readonly content: FirstContent;
 }
 
+export interface WorkspaceSwitchTouchInput {
+  /** Native touch event timestamp in ms (e.g. Android MotionEvent.eventTime), when available. */
+  nativeTimestampMs?: number;
+}
+
 export interface WorkspaceSwitchCommand {
-  openWorkspace(destination: ActiveWorkspaceSelection): void;
+  openWorkspace(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput): void;
+  warmWorkspace?(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput): void;
 }
 
 export interface WorkspaceSwitchController {
@@ -78,7 +85,12 @@ export interface WorkspaceSwitchController {
   subscribeActivity(listener: () => void): () => void;
   cancel(): void;
   select(selection: MobilePanelSelection): void;
-  begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number;
+  begin(
+    next: ActiveWorkspaceSelection,
+    close: () => void,
+    pressMs?: number,
+    fingerUpNativeMs?: number,
+  ): number;
   beforeExternalNavigation(): void;
   routeAction(noop: boolean): void;
 }
@@ -320,13 +332,22 @@ export function createWorkspaceSwitch(deps: {
       abandon();
     },
     select,
-    begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number {
+    begin(
+      next: ActiveWorkspaceSelection,
+      close: () => void,
+      pressMs?: number,
+      fingerUpNativeMs?: number,
+    ): number {
       clearPendingFinish();
       // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
       if (endAttempt()) emit();
       const id = ++nextId;
       lastCoveredId = id;
-      deps.diagnostics?.begin(id, pressMs);
+      deps.diagnostics?.begin(id, pressMs, {
+        serverId: next.serverId,
+        workspaceId: next.workspaceId,
+        fingerUpNativeMs,
+      });
       deps.onCoverCommand?.({ kind: "cover", switchId: id });
       applyPresentation(COVER_PRESENTATION);
       markCoverDiagnostic(true);
@@ -365,6 +386,7 @@ export function createWorkspaceSwitch(deps: {
 
 export interface WorkspaceSwitchCommandDeps {
   pressClock?: () => number;
+  diagnostics?: SwitchDiagnostics;
   isCompactNative(): boolean;
   getController(): WorkspaceSwitchController | null;
   getFocusedWorkspace(): ActiveWorkspaceSelection | null;
@@ -372,37 +394,68 @@ export interface WorkspaceSwitchCommandDeps {
   dismissKeyboard(): void;
   closeWorkspaceSidebar(): void;
   workspaceExists(destination: ActiveWorkspaceSelection): boolean;
+  warmWorkspace?(destination: ActiveWorkspaceSelection): TimelineWarmOutcome;
   navigateToWorkspace(destination: ActiveWorkspaceSelection): void;
+}
+
+function getCompactNativeSwitchEligibility(
+  deps: WorkspaceSwitchCommandDeps,
+  destination: ActiveWorkspaceSelection,
+): { controller: WorkspaceSwitchController; isSameWorkspace: boolean } | null {
+  if (!destination.serverId) return null;
+  const controller = deps.getController();
+  const current = deps.getFocusedWorkspace();
+  if (
+    !deps.isCompactNative() ||
+    !controller ||
+    !current ||
+    deps.getSettledPanel().target !== "agent-list"
+  ) {
+    return null;
+  }
+  const isSameWorkspace =
+    current.serverId === destination.serverId && current.workspaceId === destination.workspaceId;
+  return { controller, isSameWorkspace };
 }
 
 export function createWorkspaceSwitchCommand(
   deps: WorkspaceSwitchCommandDeps,
 ): WorkspaceSwitchCommand {
   return {
-    openWorkspace(destination: ActiveWorkspaceSelection) {
+    warmWorkspace(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput) {
+      const eligibility = getCompactNativeSwitchEligibility(deps, destination);
+      if (!eligibility || eligibility.isSameWorkspace || !deps.workspaceExists(destination)) {
+        return;
+      }
+      const warmStartMs = deps.pressClock?.();
+      const outcome = deps.warmWorkspace?.(destination) ?? "skipped";
+      const warmEndMs = deps.pressClock?.();
+      deps.diagnostics?.touchDown({
+        serverId: destination.serverId,
+        workspaceId: destination.workspaceId,
+        touchDownJsMs: warmStartMs,
+        nativeTimestampMs: input?.nativeTimestampMs,
+        warmStartMs,
+        warmEndMs,
+        outcome,
+      });
+    },
+    openWorkspace(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput) {
       const pressMs = deps.pressClock?.();
       if (!destination.serverId) return;
-      const controller = deps.getController();
-      const current = deps.getFocusedWorkspace();
-      if (
-        deps.isCompactNative() &&
-        controller &&
-        current &&
-        deps.getSettledPanel().target === "agent-list"
-      ) {
+      const eligibility = getCompactNativeSwitchEligibility(deps, destination);
+      if (eligibility) {
         deps.dismissKeyboard();
-        const isSameWorkspace =
-          current.serverId === destination.serverId &&
-          current.workspaceId === destination.workspaceId;
-        if (isSameWorkspace || !deps.workspaceExists(destination)) {
-          controller.cancel();
+        if (eligibility.isSameWorkspace || !deps.workspaceExists(destination)) {
+          eligibility.controller.cancel();
           deps.closeWorkspaceSidebar();
           return;
         }
-        controller.begin(
+        eligibility.controller.begin(
           { serverId: destination.serverId, workspaceId: destination.workspaceId },
           deps.closeWorkspaceSidebar,
           pressMs,
+          input?.nativeTimestampMs,
         );
         return;
       }

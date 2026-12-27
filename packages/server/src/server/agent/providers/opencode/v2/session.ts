@@ -773,6 +773,8 @@ export class OpenCodeV2Session implements AgentSession {
     };
     if (attemptConnected) resetWatchdog();
     try {
+      // Do not use session.wait (long turns hit Node's headers timeout). The live event feed has
+      // no replay, so reconnect reconciles state from history.
       for await (const event of this.client.event.subscribe({
         signal: attempt.signal,
         onActivity: resetWatchdog,

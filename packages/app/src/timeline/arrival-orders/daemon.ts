@@ -31,6 +31,12 @@ export interface StoredRow extends ReadableRow {
   seqStart: number;
 }
 
+/** What the exchange leaves behind once every event has happened. */
+export interface FinishedHistory {
+  rows: readonly StoredRow[];
+  end: TimelinePosition;
+}
+
 function timestampOf(eventIndex: number): string {
   return new Date(FIRST_EVENT_AT + eventIndex * 1000).toISOString();
 }
@@ -148,11 +154,13 @@ export class RecordedDaemon {
     request: ProjectedTimelineForwardFetchPlan,
     eventCount: number,
     limit: number,
+    keepsWholeTurns?: boolean,
   ): TimelineResponsePayload {
     return answerTimelineRead({
       history: this.histories[eventCount],
       head: this.headAfter(eventCount),
       request,
+      keepsWholeTurns,
       limit,
       epoch: EPOCH,
       agentId: AGENT_ID,
@@ -161,11 +169,12 @@ export class RecordedDaemon {
   }
 
   /** The finished history, read in one page. */
-  finishedRows(): StoredRow[] {
+  finished(): FinishedHistory {
     const { entries } = this.page(planTimelineTailFetch(), this.events.length, 0);
-    return entries.map(({ item, seqStart }) => {
+    const rows = entries.map(({ item, seqStart }) => {
       const { kind, text } = readItem(item);
       return { kind, text, seqStart };
     });
+    return { rows, end: { epoch: EPOCH, seq: this.headAfter(this.events.length) } };
   }
 }

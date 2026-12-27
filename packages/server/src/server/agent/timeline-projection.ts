@@ -300,7 +300,7 @@ function assistantContinuationIndex(
   return coveredThrough + 1 === entry.seqStart ? index : null;
 }
 
-function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
+export function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
   return item.type === "notification" || item.type === "plugin";
 }
 

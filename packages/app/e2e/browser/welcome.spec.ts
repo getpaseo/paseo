@@ -48,7 +48,7 @@ test("a new user in the browser installs Paseo and connects", async ({ page, con
       "Install the app on your computer",
       "Open Settings",
       "Select your host",
-      "Choose Pair a device",
+      "Choose Connect a device",
     ]);
     await expectConnectButtons(page, BROWSER_CONNECTIONS);
     expect(await followExternalLink(page, "Download")).toBe("https://paseo.sh/download");

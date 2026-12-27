@@ -18,7 +18,7 @@ import {
 } from "./voice-settings";
 
 // The provider sheet's form: one speech site, its provider and that provider's fields.
-// Plain TypeScript so the save rules are testable without rendering (docs/forms.md).
+// Plain TypeScript so the save rules are testable without rendering.
 
 export interface SpeechProviderFormSnapshot {
   siteId: SpeechSiteId;

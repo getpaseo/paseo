@@ -218,7 +218,7 @@ export async function openCompactAgentProfileSettings(page: Page): Promise<void>
 export async function expectNoAgentProfiles(page: Page): Promise<void> {
   const card = agentProfileList(page).getByTestId("agent-profiles-card");
   await expect(card.getByTestId("agent-profiles-empty")).toBeVisible();
-  await expect(card.getByRole("button", { name: "New profile", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "New agent profile", exact: true })).toBeVisible();
 }
 
 // ─── Settings: the profile list ────────────────────────────────────────────
@@ -562,7 +562,7 @@ export async function createAgentProfileFromEmptyState(
 ): Promise<void> {
   await agentProfileList(page)
     .getByTestId("agent-profiles-card")
-    .getByRole("button", { name: "New profile", exact: true })
+    .getByRole("button", { name: "New agent profile", exact: true })
     .click();
   await expect(editSurface(page)).toBeVisible({ timeout: 30_000 });
   await fillAgentProfileForm(page, draft);
