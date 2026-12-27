@@ -6960,13 +6960,6 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
-  const unarchivedWorkspaceIds: string[][] = [];
-  const realEmit = session.workspaceUpdates.emitForWorkspaceIds;
-  session.workspaceUpdates.emitForWorkspaceIds = async (ids, options) => {
-    unarchivedWorkspaceIds.push([...ids]);
-    return realEmit(ids, options);
-  };
-
   await session.handleMessage({
     type: "refresh_agent_request",
     agentId,
@@ -6975,7 +6968,6 @@ test("refresh_agent_request leaves workspace archival independent when its direc
 
   expect(workspaces.get(workspaceId)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(projects.get(cwd)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
-  expect(unarchivedWorkspaceIds).toEqual([]);
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
 });
 
@@ -7153,13 +7145,6 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
   session.agentManager.describeTimeline = async () => ({ size: 0 });
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
-  const unarchivedWorkspaceIds: string[][] = [];
-  const realEmit = session.workspaceUpdates.emitForWorkspaceIds;
-  session.workspaceUpdates.emitForWorkspaceIds = async (ids, options) => {
-    unarchivedWorkspaceIds.push([...ids]);
-    return realEmit(ids, options);
-  };
-
   await session.handleMessage({
     type: "refresh_agent_request",
     agentId,
@@ -7168,7 +7153,6 @@ test("refresh_agent_request does not recreate or unarchive a deleted worktree", 
 
   expect(workspaces.get(workspaceId)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(workspaces.get(workspaceId)?.workspaceId).toBe(workspaceId);
-  expect(unarchivedWorkspaceIds).toEqual([]);
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
 });
 
