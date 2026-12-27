@@ -61,6 +61,7 @@ import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { workspaceRef } from "@/workspace/ref";
+import { toCssColor } from "@/test/highlight-dom";
 import { acceptWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback/src/accept";
 import { useSidebarVisualSnapshot } from "./model-provider";
 
@@ -1414,15 +1415,6 @@ describe("sidebar one-way decoupling (selection, visibility, and live entry isol
   });
 });
 
-function paintedColor(value: string): string {
-  const probe = document.createElement("div");
-  probe.style.color = value;
-  document.body.appendChild(probe);
-  const computed = getComputedStyle(probe).color;
-  probe.remove();
-  return computed;
-}
-
 describe("pressed workspace row after a runtime theme change", () => {
   afterEach(() => {
     act(() => UnistylesRuntime.setTheme("light"));
@@ -1449,7 +1441,10 @@ describe("pressed workspace row after a runtime theme change", () => {
         fireEvent.mouseDown(row, { button: 0 });
       });
 
-      const selected = paintedColor(UnistylesRuntime.getTheme().colors.surfaceSidebarSelected);
+      const selected = toCssColor(
+        document.body,
+        UnistylesRuntime.getTheme().colors.surfaceSidebarSelected,
+      );
       await expect.poll(() => getComputedStyle(row).backgroundColor).toBe(selected);
       act(() => {
         fireEvent.mouseUp(row, { button: 0 });

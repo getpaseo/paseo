@@ -87,14 +87,8 @@ function subscribeToThemeChanges(onChange: () => void): () => void {
 
 function readSurfacePaint(): string {
   const { colors } = UnistylesRuntime.getTheme();
-  return [
-    colors.surfaceSidebar,
-    colors.surfaceSidebarHover,
-    colors.surfaceSidebarSelected,
-    colors.surface0,
-    colors.surfaceHover,
-    colors.surfaceSelected,
-  ].join();
+  const tokens = Object.keys(BACKDROP_STYLE_KEYS) as (keyof typeof BACKDROP_STYLE_KEYS)[];
+  return tokens.map((token) => colors[token]).join();
 }
 
 /**
