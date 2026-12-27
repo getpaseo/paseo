@@ -13,11 +13,18 @@ import type { DaemonTarget } from "../../utils/daemon-target.js";
 
 export type ConfigEdit = { value: unknown } | { unset: true };
 
-interface RelayEdit {
+interface ConfigFieldEdit {
   field: string;
   edit: ConfigEdit;
   home: string;
-  target: DaemonTarget;
+}
+
+interface RelayEdit extends ConfigFieldEdit {
+  readLocks: () => Promise<RelayLocks>;
+}
+
+interface LockedRelayEdit extends ConfigFieldEdit {
+  locks: RelayLocks;
 }
 
 type Settings = Record<string, unknown>;
@@ -30,19 +37,29 @@ const ADDRESSES = ["endpoint", "publicEndpoint"] as const;
  * same change: an address is saved as `host:port` with its TLS setting, and a setting that the running
  * daemon takes from its environment or flags is refused. Returns false for any other edit.
  */
-export async function editRelayConfig({ field, edit, home, target }: RelayEdit): Promise<boolean> {
+export async function editRelayConfig({
+  field,
+  edit,
+  home,
+  readLocks,
+}: RelayEdit): Promise<boolean> {
   if (field !== "daemon" && field !== "daemon.relay" && !field.startsWith("daemon.relay.")) {
     return false;
   }
+  // Ask before reading the settings, so an edit saved while we wait is not overwritten.
+  saveRelayEdit({ field, edit, home, locks: await readLocks() });
+  return true;
+}
+
+/** Reads and writes without yielding, because an address edit writes the whole relay section. */
+function saveRelayEdit({ field, edit, home, locks }: LockedRelayEdit): void {
   // A home without a config.json starts from the defaults, which the save below writes too.
   const saved = readPersistedConfig(home, { defaultsIfMissing: true }).daemon?.relay ?? {};
   const change = touchedSettings(field, edit, saved);
   const address = field === "daemon.relay.endpoint" || field === "daemon.relay.publicEndpoint";
   const value = "value" in edit ? edit.value : null;
   try {
-    if (Object.keys(change).length > 0) {
-      assertRelayChangeUnlocked(change, await readRunningLocks(home, target));
-    }
+    assertRelayChangeUnlocked(change, locks);
     // The address rules also write its TLS setting, so an address is saved with the whole section.
     if (address && (value === null || typeof value === "string")) {
       editPersistedConfig(home, "daemon.relay", {
@@ -61,7 +78,6 @@ export async function editRelayConfig({ field, edit, home, target }: RelayEdit):
       message: `Invalid ${field} ${JSON.stringify(value)}. ${error.message}.`,
     };
   }
-  return true;
 }
 
 /**
@@ -99,7 +115,7 @@ function asSettings(value: unknown): Settings {
 }
 
 /** The locks of the daemon running on `home`. Without one, nothing overrides the saved settings. */
-async function readRunningLocks(home: string, target: DaemonTarget): Promise<RelayLocks> {
+export async function readRunningLocks(home: string, target: DaemonTarget): Promise<RelayLocks> {
   const instance = await readDaemonInstance(home);
   if (!instance?.listen) return {};
   let client;

@@ -8,7 +8,7 @@ import {
 } from "@getpaseo/server/configuration";
 import { connectToDaemon } from "../../utils/client.js";
 import { withOutput, type CommandOptions } from "../../output/index.js";
-import { editRelayConfig, type ConfigEdit } from "./relay-config.js";
+import { editRelayConfig, readRunningLocks, type ConfigEdit } from "./relay-config.js";
 
 function redact(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redact);
@@ -75,7 +75,8 @@ async function applySaved(home: string, options: CommandOptions) {
 async function saveEdit(field: string, edit: ConfigEdit, options: CommandOptions) {
   const home = homeOf(options);
   const target = options.daemonTarget;
-  if (!(await editRelayConfig({ field, edit, home, target }))) {
+  const readLocks = () => readRunningLocks(home, target);
+  if (!(await editRelayConfig({ field, edit, home, readLocks }))) {
     editPersistedConfig(home, field, edit);
   }
   return applySaved(home, options);
