@@ -598,7 +598,12 @@ function TabChip({
               showCloseControl ? styles.tabTrailingOverlayShown : styles.tabTrailingOverlayHidden,
             ]}
           >
-            {reserveCloseButtonSpace ? null : <TrailingActionScrim backdrop={chipBackdrop} />}
+            {reserveCloseButtonSpace ? null : (
+              <TrailingActionScrim
+                backdrop={chipBackdrop}
+                testID={`workspace-tab-close-scrim-${testIdentity}`}
+              />
+            )}
             <Pressable
               {...(CLOSE_BUTTON_DRAG_BLOCKERS as object)}
               testID={getCloseButtonTestId(tab)}

@@ -10,7 +10,6 @@ import { CoreActionsProvider } from "@/core-actions";
 import { DragProvider } from "@/dnd";
 import {
   PointerCapabilitiesProvider,
-  type PointerCapabilities,
   type PointerCapabilitiesSource,
 } from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
@@ -21,6 +20,7 @@ import {
   createTestTabStripItem,
   DEFAULT_TEST_TAB_STRIP_PROPS,
 } from "@/screens/workspace/tabs/tab-strip-test-fixture";
+import { FINE_POINTER_SOURCE, TOUCH_POINTER_SOURCE } from "@/test/toolbar-chrome";
 import type { WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { workspaceRef } from "@/workspace/ref";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
@@ -67,20 +67,6 @@ function makeLayout(paneId: string, ids: string[]): WorkspaceLayout {
 function makeUiTabs(ids: string[]): WorkspaceTab[] {
   return ids.map((id) => ({ tabId: id, target: { kind: "new_tab" }, createdAt: 0 }));
 }
-
-function createPointerSource(
-  snapshot: PointerCapabilities,
-  touchPrimary: boolean,
-): PointerCapabilitiesSource {
-  return {
-    getSnapshot: () => snapshot,
-    subscribe: () => () => {},
-    hasTouchPrimaryPointer: () => touchPrimary,
-  };
-}
-
-const FINE_POINTER_SOURCE = createPointerSource({ finePointer: true, touchScreen: false }, false);
-const TOUCH_POINTER_SOURCE = createPointerSource({ finePointer: false, touchScreen: true }, true);
 
 async function renderStrip(
   ids: string[],
@@ -147,6 +133,9 @@ function isCloseShown(id: string): boolean {
     button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
   );
 }
+
+const closeScrim = (id: string) =>
+  document.querySelector(`[data-testid="workspace-tab-close-scrim-${id}"]`);
 
 function labelRect(id: string): { element: HTMLElement; rect: DOMRect } {
   const chipElement = chip(id).element() as HTMLElement;
@@ -429,8 +418,7 @@ describe("TabStrip", () => {
       }
 
       // No scrim overlay should fade over the label when the close button has reserved space.
-      const closeOverlay = closeButton(id).element().parentElement;
-      expect(closeOverlay?.querySelector("svg")).toBeNull();
+      expect(closeScrim(id)).toBeNull();
     }
 
     // Even in a tight split pane that caps tabs near the minimum width, text stops before close.
@@ -475,7 +463,6 @@ describe("TabStrip", () => {
     await userEvent.hover(chip("zsh"));
     await expect.poll(() => isCloseShown("zsh")).toBe(true);
     expect(getComputedStyle(chip("zsh").element()).paddingRight).toBe("8px");
-    const closeOverlay = closeButton("zsh").element().parentElement;
-    expect(closeOverlay?.querySelector("svg")).not.toBeNull();
+    expect(closeScrim("zsh")).not.toBeNull();
   });
 });
