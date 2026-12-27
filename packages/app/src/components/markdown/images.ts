@@ -25,9 +25,32 @@ interface AcquiredMarkdownImage {
   preDecoded: boolean;
 }
 
+const MAX_DECODED_IMAGE_URLS = 256;
+const MAX_DECODED_CACHE_KEY_LENGTH = 4096;
+const decodedImageUrls = new Set<string>();
+
+function rememberDecodedImageUrl(uri: string): void {
+  if (uri.length > MAX_DECODED_CACHE_KEY_LENGTH) return;
+  if (decodedImageUrls.has(uri)) {
+    decodedImageUrls.delete(uri);
+  } else if (decodedImageUrls.size >= MAX_DECODED_IMAGE_URLS) {
+    const oldest = decodedImageUrls.values().next().value;
+    if (oldest !== undefined) decodedImageUrls.delete(oldest);
+  }
+  decodedImageUrls.add(uri);
+}
+
+function hasDecodedImageUrl(uri: string): boolean {
+  if (!decodedImageUrls.has(uri)) return false;
+  decodedImageUrls.delete(uri);
+  decodedImageUrls.add(uri);
+  return true;
+}
+
 function retainAcquiredImage({ uri, attachment }: AcquiredMarkdownImage) {
   const release = retainAttachmentForGarbageCollection(attachment.id);
   return () => {
+    decodedImageUrls.delete(uri);
     release();
     void releaseAttachmentPreviewUrl({ attachment, url: uri });
   };
@@ -135,28 +158,35 @@ export function useMarkdownSource(
     });
   });
   const results = useLocalQueries(
-    acquisitions.map((acquisition, index) => ({
-      queryKey: ["markdownImage", acquisition?.key ?? sources[index]],
-      // A host that hasn't connected yet has no client. Its images stay pending until it does: the
-      // key doesn't change when the client arrives, so a read that already failed would not run
-      // again. Markdown with no host has no client to wait for and falls back to its alt text.
-      enabled: acquisition !== null && (context.client != null || !context.serverId),
-      immutableWhen: () => true,
-      dataShape: "value",
-      gcTime: 0,
-      queryFn: async () => {
-        if (!acquisition) throw new Error("No image acquisition");
-        return targetCache.acquire(
-          acquisition.key,
-          async () => {
-            const { attachment, preDecoded } = await acquisition.locate();
-            const uri = await resolveAttachmentPreviewUrl(attachment);
-            return { attachment, uri, preDecoded };
-          },
-          isEphemeral ? occurrenceKey : undefined,
-        );
-      },
-    })),
+    acquisitions.map((acquisition, index) => {
+      // Seed from the bounded acquisition cache synchronously so workspace revisits never flash
+      // PENDING_MARKDOWN_IMAGE and trigger a second full Markdown parse/draw. Keep gcTime: 0 so
+      // TanStack Query drops unmounted queries instead of holding URLs that `targetCache` evicted.
+      const cached = acquisition ? targetCache.peek(acquisition.key) : undefined;
+      return {
+        queryKey: ["markdownImage", acquisition?.key ?? sources[index]],
+        // A host that hasn't connected yet has no client. Its images stay pending until it does: the
+        // key doesn't change when the client arrives, so a read that already failed would not run
+        // again. Markdown with no host has no client to wait for and falls back to its alt text.
+        enabled: acquisition !== null && (context.client != null || !context.serverId),
+        immutableWhen: () => true,
+        dataShape: "value" as const,
+        gcTime: 0,
+        ...(cached !== undefined ? { initialData: cached } : {}),
+        queryFn: async () => {
+          if (!acquisition) throw new Error("No image acquisition");
+          return targetCache.acquire(
+            acquisition.key,
+            async () => {
+              const { attachment, preDecoded } = await acquisition.locate();
+              const uri = await resolveAttachmentPreviewUrl(attachment);
+              return { attachment, uri, preDecoded };
+            },
+            isEphemeral ? occurrenceKey : undefined,
+          );
+        },
+      };
+    }),
   );
   const retainedEntries = results.flatMap((result, index) => {
     const acquisition = acquisitions[index];
@@ -199,25 +229,43 @@ export function useMarkdownSource(
       resolved.get(source) ?? (/^(https?:|data:|blob:)/i.test(source) ? source : undefined),
   );
   const decoded = useLocalQueries(
-    displayUrls.map((uri, index) => ({
-      queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
-      refetchOnReconnect: true,
-      enabled: uri !== undefined && !preDecodedFlags[index],
-      immutableWhen: () => true,
-      dataShape: "value",
-      gcTime: 0,
-      queryFn: () => {
-        if (!uri) throw new Error("No image URL to decode");
-        return decodeMarkdownImage(uri, Image.getSize);
-      },
-    })),
+    displayUrls.map((uri, index) => {
+      const isRemoteUrl = uri !== undefined && /^https?:/i.test(uri);
+      const alreadyDecoded =
+        uri !== undefined && !preDecodedFlags[index] && !isEphemeral && hasDecodedImageUrl(uri);
+      return {
+        queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
+        refetchOnReconnect: true,
+        refetchOnWindowFocus: false,
+        enabled: uri !== undefined && !preDecodedFlags[index],
+        // Local/data URLs are retained locally for the cache entry's lifetime; remote HTTP(S)
+        // URLs (such as signed links) render synchronously from the last successful decode and
+        // revalidate in the background so expired links restore their alt-text fallback.
+        ...(isRemoteUrl ? { staleTimeMs: 0 } : { immutableWhen: () => true }),
+        dataShape: "value" as const,
+        gcTime: 0,
+        ...(alreadyDecoded ? { initialData: true as const } : {}),
+        queryFn: async () => {
+          if (!uri) throw new Error("No image URL to decode");
+          try {
+            const ok = await decodeMarkdownImage(uri, Image.getSize);
+            if (!isEphemeral) rememberDecodedImageUrl(uri);
+            return ok;
+          } catch (error) {
+            decodedImageUrls.delete(uri);
+            throw error;
+          }
+        },
+      };
+    }),
   );
   const statuses = sources.map((_source, index) =>
     getMarkdownImageStatus({
       canAcquire: acquisitions[index] !== null,
       url: displayUrls[index],
       acquisitionFailed: results[index].isError,
-      decodeFailed: !preDecodedFlags[index] && decoded[index].isError,
+      decodeFailed:
+        !preDecodedFlags[index] && (decoded[index].isError || decoded[index].isRefetchError),
       decoded: preDecodedFlags[index] || decoded[index].data === true,
     }),
   );
