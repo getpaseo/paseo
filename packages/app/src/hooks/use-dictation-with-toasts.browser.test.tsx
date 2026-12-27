@@ -3,7 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ToastApi } from "@/components/toast-host";
+import type { DismissToast, ToastApi } from "@/components/toast-host";
 import { ToastProvider, useToast } from "@/contexts/toast-context";
 import type { UseDictationResult } from "@/hooks/use-dictation";
 import { useDictationWithToasts } from "@/hooks/use-dictation-with-toasts";
@@ -72,6 +72,15 @@ function toastTexts(): Array<string | null> {
     .map((alert) => alert.textContent);
 }
 
+/** Another feature's toast takes the single toast slot. */
+function showNewerToast(): DismissToast {
+  let dismiss: DismissToast = NOOP;
+  act(() => {
+    dismiss = latest.toast!.show("Workspace archived", { durationMs: null });
+  });
+  return dismiss;
+}
+
 async function dictateWithFinish(finish: () => Promise<{ dictationId: string; text: string }>) {
   const daemon = createFakeDictationDaemon({ finishDictationStream: finish });
   const { microphone } = mountDictation(daemon);
@@ -85,6 +94,11 @@ describe("useDictationWithToasts", () => {
   it.each([
     ["the host's reason", "Speech model missing", "Transcription failed: Speech model missing"],
     ["no reason when the host gave none", "", "Transcription failed"],
+    [
+      "a generic reason exactly as the host sent it",
+      "Dictation transcription failed",
+      "Transcription failed: Dictation transcription failed",
+    ],
   ])("reports a failed transcription with %s", async (_label, reason, message) => {
     await dictateWithFinish(() =>
       Promise.reject(new DictationStreamError(reason, { retryable: false })),
@@ -163,14 +177,28 @@ describe("useDictationWithToasts", () => {
     expect(toastTexts()).toEqual([]);
   });
 
-  it("leaves another feature's newer toast on screen when the recording resumes", async () => {
+  it("brings Recording paused back when a newer toast clears during the pause", async () => {
     const { microphone } = mountDictation(createFakeDictationDaemon());
     await start();
     act(() => microphone.setPaused(true));
-    act(() => {
-      latest.toast!.show("Workspace archived", { durationMs: null });
-    });
+    const dismissNewer = showNewerToast();
+    expect(toastTexts()).toEqual(["Workspace archived"]);
+
+    act(dismissNewer);
+    expect(toastTexts()).toEqual(["Recording paused"]);
+    act(() => microphone.setPaused(false));
+    expect(toastTexts()).toEqual([]);
+  });
+
+  it("leaves a newer toast on screen when the recording resumes, and does not return after it", async () => {
+    const { microphone } = mountDictation(createFakeDictationDaemon());
+    await start();
+    act(() => microphone.setPaused(true));
+    const dismissNewer = showNewerToast();
     act(() => microphone.setPaused(false));
     expect(toastTexts()).toEqual(["Workspace archived"]);
+
+    act(dismissNewer);
+    expect(toastTexts()).toEqual([]);
   });
 });

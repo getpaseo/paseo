@@ -19,7 +19,6 @@ export {
 export {
   DEFAULT_START_TIMEOUT_MS,
   DictationTranscriptionTransport,
-  FALLBACK_ERROR_REASON,
   MAX_RETRY_ATTEMPTS,
   type DictationTranscriptionTransportOptions,
   type DictationTransportClient,

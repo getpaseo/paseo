@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import { useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import type { ToastVariant } from "@/components/toast-host";
+import type { DismissToast, ToastVariant } from "@/components/toast-host";
 import { useToast } from "@/contexts/toast-context";
 import {
   useDictation,
@@ -62,12 +62,30 @@ export function useDictationWithToasts(
     if (!isPaused) {
       return;
     }
-    return toast.show(t("message.dictation.recordingPaused"), {
-      variant: "warning",
-      durationMs: null,
-      updateKey: pausedToastKeyRef.current,
-      testID: TOAST_TEST_ID,
-    });
+    let ended = false;
+    let dismiss: DismissToast | null = null;
+    const showPaused = () => {
+      if (ended) {
+        return;
+      }
+      dismiss = toast.show(t("message.dictation.recordingPaused"), {
+        variant: "warning",
+        durationMs: null,
+        updateKey: pausedToastKeyRef.current,
+        testID: TOAST_TEST_ID,
+        // Another toast can take the only slot while the microphone is still silent.
+        onDismiss: (reason) => {
+          if (reason === "replaced") {
+            toast.whenIdle?.(showPaused);
+          }
+        },
+      });
+    };
+    showPaused();
+    return () => {
+      ended = true;
+      dismiss?.();
+    };
   }, [isPaused, t, toast]);
 
   return dictation;

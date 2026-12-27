@@ -43,10 +43,12 @@ export async function loseMicrophone(page: Page) {
   await page.evaluate(() => window.dispatchEvent(new Event("synthetic-microphone-lost")));
 }
 
-/** Later recordings open the microphone but never receive a frame from it. */
+/** The next recording opens the microphone but never receives a frame from it. */
 export async function withholdMicrophoneAudio(page: Page) {
   await page.evaluate(() => {
+    const createScriptProcessor = AudioContext.prototype.createScriptProcessor;
     AudioContext.prototype.createScriptProcessor = function () {
+      AudioContext.prototype.createScriptProcessor = createScriptProcessor;
       return this.createGain() as unknown as ScriptProcessorNode;
     };
   });
@@ -123,8 +125,29 @@ export async function expectDictationToast(
   await expect(dictationToast(page)).toHaveText(message, options);
 }
 
-export async function expectNoDictationToast(page: Page) {
-  await expect(dictationToast(page)).toHaveCount(0);
+/**
+ * Records every dictation toast from now on, so one that comes and goes between two checks still
+ * counts.
+ */
+export async function recordDictationToasts(page: Page) {
+  const recorded = await page.evaluateHandle(() => {
+    const messages: string[] = [];
+    let shown: Element | null = null;
+    const record = () => {
+      const toast = document.querySelector('[data-testid="dictation-toast"]');
+      const message = toast?.textContent;
+      if (message && (toast !== shown || message !== messages.at(-1))) messages.push(message);
+      shown = toast;
+    };
+    record();
+    new MutationObserver(record).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return messages;
+  });
+  return { messages: () => recorded.jsonValue() };
 }
 
 /** The bar waits for Retry or Discard and keeps the recording's length on screen. */

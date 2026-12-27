@@ -13,9 +13,9 @@ import {
   discardDictation,
   expectDictationDecision,
   expectDictationToast,
-  expectNoDictationToast,
   installSyntheticMicrophone,
   loseMicrophone,
+  recordDictationToasts,
   retryDictation,
   withholdMicrophoneAudio,
 } from "../support/helpers/dictation";
@@ -46,7 +46,6 @@ async function expectOfflineProcessingWithAudio(page: Page): Promise<void> {
     0,
   );
   await expect(page.getByRole("button", { name: "Retry dictation", exact: true })).toHaveCount(0);
-  await expectNoDictationToast(page);
   await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeEnabled();
 }
 
@@ -109,6 +108,7 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
     try {
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
+      const toasts = await recordDictationToasts(page);
 
       await test.step("start hang keeps microphone live and transcribes buffered audio on confirm", async () => {
         dictation.resetStreams();
@@ -161,7 +161,6 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
         await startRecording(page);
         await waitForCapturedSecond(page);
         expect(dictation.getStreamCount()).toBe(0);
-        await expectNoDictationToast(page);
 
         await confirmDictationInsert(page);
         await expectOfflineProcessingWithAudio(page);
@@ -194,6 +193,8 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
         expect(dictation.getStreamCount()).toBe(0);
         await expectComposerText(page, "Keep draft after offline cancel");
       });
+
+      expect(await toasts.messages()).toEqual([]);
     } finally {
       await agent.cleanup();
     }
@@ -213,6 +214,7 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
     try {
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
+      const toasts = await recordDictationToasts(page);
 
       await test.step("retries while recording leave the bar as it was", async () => {
         dictation.configure({
@@ -226,14 +228,13 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
 
         for (const attempt of [1, 2]) {
           await waitForStreamChunk(dictation, attempt, 0, 10_000);
-          await expectNoDictationToast(page);
           await expect(bar).toHaveText(/^\d{2}:\d{2}$/);
           expect(await bar.boundingBox()).toEqual(box);
         }
 
         await confirmDictationInsert(page);
         await expectComposerText(page, "Recovered on the third stream");
-        await expectNoDictationToast(page);
+        expect(await toasts.messages()).toEqual([]);
         await fillComposerDraft(page, "");
       });
 
@@ -252,6 +253,7 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
 
       await test.step("Retry sends the saved recording again", async () => {
         await failTranscription();
+        expect(await toasts.messages()).toEqual(["Transcription failed: Speech model missing"]);
         dictation.configure({ transcriptText: "Transcribed after Retry" });
         await retryDictation(page);
         await expectComposerText(page, "Transcribed after Retry");

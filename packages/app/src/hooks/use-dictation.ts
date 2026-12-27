@@ -7,7 +7,6 @@ import {
   createDictationAudioSource as defaultCreateDictationAudioSource,
   DictationTranscriptionTransport,
   failDictationCapture,
-  FALLBACK_ERROR_REASON,
   LocalAudioRecording,
   type DictationAudioSourceStopOptions,
   type DictationTransportClient,
@@ -265,8 +264,7 @@ export function useDictation(
         // `handleCaptureFailure` reports the microphone's own failures.
         if (next.cause === "transcription") {
           console.error("[useDictation] Failed to transcribe dictation", next.reason);
-          const reason = next.reason === FALLBACK_ERROR_REASON ? null : next.reason;
-          onProblemRef.current?.({ kind: "failed", reason });
+          onProblemRef.current?.({ kind: "failed", reason: next.reason });
         }
       }
     };
