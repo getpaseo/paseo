@@ -353,6 +353,15 @@ export async function selectWorkspaceIsolation(
   await option.click();
 }
 
+export async function selectExistingWorktree(page: Page, branch: string): Promise<void> {
+  const trigger = page.getByTestId("new-workspace-worktree-picker-trigger");
+  const option = page.getByTestId(`new-workspace-worktree-picker-option-${branch}`);
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await trigger.click();
+  await option.click();
+  await expect(trigger).toContainText(branch);
+}
+
 export async function submitNewWorkspaceEmpty(page: Page): Promise<void> {
   const createButton = page
     .getByTestId("message-input-root")

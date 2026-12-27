@@ -123,6 +123,7 @@ import {
 import {
   BranchInWorktreeError,
   createNewWorkspaceSetup,
+  placementKeyOf,
   refActionOf,
   useNewWorkspaceSetupState,
   type NewWorkspaceSetup,
@@ -1028,28 +1029,6 @@ export function NewWorkspaceScreen({
     projects: projectIconTargets,
   });
   const draftKey = buildNewWorkspaceDraftKey(draftId);
-  const dictationTarget = useNewWorkspaceDictationTarget({
-    draftKeys: { chat: draftKey, terminal: buildNewWorkspaceTerminalDraftKey(draftId) },
-    launchTarget,
-    selectLaunchTarget: setManualLaunchTarget,
-    currentRoute: {
-      serverId,
-      sourceDirectory: sourceDirectoryProp,
-      projectId,
-      displayName: displayNameProp,
-      draftId,
-      noProject: routeNoProject,
-      launch,
-    },
-    selection: {
-      serverId: selectedServerId,
-      sourceDirectory: selectedSourceDirectory ?? undefined,
-      projectId:
-        (selectedProject && getHostProjectId(selectedProject, selectedServerId)) ?? undefined,
-      displayName: selectedProject?.projectName,
-      noProject: projectChoice.kind === "no-project",
-    },
-  });
   const forkDraftSetup = usePendingWorkspaceDraftSetup(draftId);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
   const visibleDraftContextScopeKeys = useMemo(
@@ -1139,6 +1118,33 @@ export function NewWorkspaceScreen({
     canCreateWorktree,
     existingWorktrees,
     projectDirectory: selectedSourceDirectory,
+  });
+  const dictationTarget = useNewWorkspaceDictationTarget({
+    draftKeys: { chat: draftKey, terminal: buildNewWorkspaceTerminalDraftKey(draftId) },
+    launchTarget,
+    selectLaunchTarget: setManualLaunchTarget,
+    currentRoute: {
+      serverId,
+      sourceDirectory: sourceDirectoryProp,
+      projectId,
+      displayName: displayNameProp,
+      draftId,
+      noProject: routeNoProject,
+      launch,
+    },
+    selection: {
+      serverId: selectedServerId,
+      sourceDirectory: selectedSourceDirectory ?? undefined,
+      projectId:
+        (selectedProject && getHostProjectId(selectedProject, selectedServerId)) ?? undefined,
+      displayName: selectedProject?.projectName,
+      noProject: projectChoice.kind === "no-project",
+    },
+    placementKey: placementKeyOf(setupState, {
+      createsWorktree: showRefPicker,
+      workingDirectory,
+      supportsRefActions,
+    }),
   });
 
   const {

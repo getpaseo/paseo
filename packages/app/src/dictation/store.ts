@@ -96,7 +96,13 @@ export interface DictationStore extends Pick<
   subscribeNotices(listener: (notice: DictationNotice) => void): () => void;
 }
 
-export function selectDictation(state: DictationStoreState, targetKey: string): DictationSnapshot {
+export function selectDictation(
+  state: DictationStoreState,
+  targetKey: string | null,
+): DictationSnapshot {
+  if (targetKey === null) {
+    return IDLE_DICTATION;
+  }
   return state.sessionsByTargetKey[targetKey] ?? IDLE_DICTATION;
 }
 

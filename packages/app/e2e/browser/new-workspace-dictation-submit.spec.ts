@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 import {
   expectDictationToast,
   installSyntheticMicrophone,
@@ -10,6 +12,7 @@ import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
   openNewWorkspaceComposer,
+  selectExistingWorktree,
   selectWorkspaceIsolation,
 } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -82,11 +85,9 @@ function enableDictationCapability(message: WebSocketMessage): WebSocketMessage 
 }
 
 async function installDictationFailureHarness(page: Page, beforeFinal?: () => Promise<void>) {
-  let resolveAudioChunk!: () => void;
+  // The dictations whose audio arrived, oldest first.
+  const heardDictationIds = new Set<string>();
   let resolveCreateRequest!: () => void;
-  const audioChunk = new Promise<void>((resolve) => {
-    resolveAudioChunk = resolve;
-  });
   const createRequest = new Promise<void>((resolve) => {
     resolveCreateRequest = resolve;
   });
@@ -113,7 +114,7 @@ async function installDictationFailureHarness(page: Page, beforeFinal?: () => Pr
           type: "dictation_stream_ack",
           payload: { dictationId, ackSeq: seq },
         });
-        resolveAudioChunk();
+        heardDictationIds.add(dictationId);
         return;
       }
       if (type === "dictation_stream_finish" && dictationId) {
@@ -152,7 +153,9 @@ async function installDictationFailureHarness(page: Page, beforeFinal?: () => Pr
   });
 
   return {
-    waitForAudio: () => audioChunk,
+    /** Resolves once `count` dictations have each delivered audio. */
+    waitForAudio: (count = 1) =>
+      expect.poll(() => heardDictationIds.size).toBeGreaterThanOrEqual(count),
     waitForCreateRequest: () => createRequest,
     failWorkspaceCreation: () => {
       if (!failCreate) {
@@ -161,6 +164,14 @@ async function installDictationFailureHarness(page: Page, beforeFinal?: () => Pr
       failCreate();
     },
   };
+}
+
+/** Made with git, not Paseo: the picker lists every git worktree of the repository. */
+function addWorktree(repoPath: string, branch: string): void {
+  execFileSync("git", ["worktree", "add", "-b", branch, path.join(repoPath, branch)], {
+    cwd: repoPath,
+    stdio: "ignore",
+  });
 }
 
 async function dictateAndSend(page: Page, waitForAudio: () => Promise<void>): Promise<void> {
@@ -203,6 +214,29 @@ test.describe("New Workspace dictation submit", () => {
     }
   });
 
+  test("does not send to a worktree chosen after Insert & Send", async ({ page, onCleanup }) => {
+    const seeded = await seedWorkspace({ repoPrefix: "dictation-worktree-switch-" });
+    onCleanup(seeded.cleanup);
+    addWorktree(seeded.repoPath, "spoken-for");
+    addWorktree(seeded.repoPath, "chosen-later");
+    await installSyntheticMicrophone(page);
+    const harness = await installDictationFailureHarness(page, () =>
+      selectExistingWorktree(page, "chosen-later"),
+    );
+
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, seeded);
+    await selectWorkspaceIsolation(page, "existing");
+    await selectExistingWorktree(page, "spoken-for");
+    await dictateAndSend(page, harness.waitForAudio);
+
+    await expectDictationToast(page, "Transcription saved to draft");
+    await expectComposerText(composerLocator(page), TRANSCRIPT);
+    await expect(composerLocator(page)).toBeEditable();
+    await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+  });
+
   test("keeps each spoken prompt with the input it was spoken into", async ({
     page,
     onCleanup,
@@ -238,6 +272,7 @@ test.describe("New Workspace dictation submit", () => {
       await selectLaunchOption(page, PROMPT_PROFILE.id);
       await terminalPromptInput(page).press("Control+d");
       await expect(page.getByTestId("dictation-bar")).toBeVisible();
+      await harness.waitForAudio(2);
       await selectChatLaunch(page);
       await insertFromPill(pill);
       await expectComposerText(composerLocator(page), "Only for the chat");
@@ -249,8 +284,11 @@ test.describe("New Workspace dictation submit", () => {
       await terminalPromptInput(page).fill("");
       await terminalPromptInput(page).press("Control+d");
       await expect(page.getByTestId("dictation-bar")).toBeVisible();
+      await harness.waitForAudio(3);
       await selectLaunchOption(page, BARE_PROFILE.id);
       await expect(terminalCommandPreview(page)).toHaveText("echo bare");
+      // Cancels the dictation of the composer in use, which this one does not have.
+      await page.keyboard.press("Escape");
       await insertFromPill(pill);
       await expect(terminalCommandPreview(page)).toHaveText("echo bare");
       await selectLaunchOption(page, PROMPT_PROFILE.id);
@@ -259,9 +297,9 @@ test.describe("New Workspace dictation submit", () => {
   });
 });
 
-/** The pill leaves only once the transcript has been delivered. */
+/** Give the recording audio first. The pill leaves only once the transcript has been delivered. */
 async function insertFromPill(pill: Locator): Promise<void> {
-  await expect(pill.getByText(/^00:0[1-9]$/)).toBeVisible();
+  await expect(pill).toBeVisible();
   await pill.getByRole("button", { name: "Insert transcription", exact: true }).click();
   await expect(pill).toHaveCount(0);
 }

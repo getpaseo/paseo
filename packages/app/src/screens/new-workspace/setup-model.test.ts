@@ -4,6 +4,7 @@ import type { PickerItem } from "../new-workspace-picker-item";
 import {
   BranchInWorktreeError,
   createNewWorkspaceSetup,
+  placementKeyOf,
   setupTargetOf,
   type NewWorkspaceSetup,
   type SetupEffects,
@@ -364,5 +365,53 @@ describe("New workspace isolation and ref actions", () => {
     });
 
     expect(setup.getSnapshot().existingWorktreePath).toBeNull();
+  });
+});
+
+describe("placement key", () => {
+  const NEW_WORKTREE = {
+    createsWorktree: true,
+    workingDirectory: "/repo",
+    supportsRefActions: true,
+  };
+  const IN_PLACE = { ...NEW_WORKTREE, createsWorktree: false };
+
+  function setupWithKey(screen: typeof NEW_WORKTREE) {
+    const setup = createNewWorkspaceSetup(READY, recordingEffects().effects);
+    return { setup, key: () => placementKeyOf(setup.getSnapshot(), screen) };
+  }
+
+  it("changes with the directory the workspace works in", () => {
+    const { setup } = setupWithKey(IN_PLACE);
+    const keyIn = (workingDirectory: string) =>
+      placementKeyOf(setup.getSnapshot(), { ...IN_PLACE, workingDirectory });
+
+    expect(keyIn("/worktrees/a")).not.toBe(keyIn("/worktrees/b"));
+    expect(keyIn("/worktrees/a")).toBe(keyIn("/worktrees/a"));
+  });
+
+  it("changes with what a new worktree starts from, and with its branch", async () => {
+    const { setup, key } = setupWithKey(NEW_WORKTREE);
+    const keys = [key()];
+
+    setup.chooseRef(branchItem("refs/heads/dev"));
+    keys.push(key());
+    setup.chooseRefAction("branch", "checkout");
+    keys.push(key());
+    await commandsOf(setup).setBranch("spoken");
+    keys.push(key());
+    setup.chooseRef(PULL_REQUEST);
+    keys.push(key());
+
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("ignores the starting ref when no worktree is created", () => {
+    const { setup, key } = setupWithKey(IN_PLACE);
+    const before = key();
+
+    setup.dispatchPicker({ type: "picker-selected", item: PULL_REQUEST });
+
+    expect(key()).toBe(before);
   });
 });

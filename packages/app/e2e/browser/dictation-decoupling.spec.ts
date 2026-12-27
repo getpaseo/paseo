@@ -49,7 +49,7 @@ async function startRecording(page: Page): Promise<void> {
 }
 
 async function waitForCapturedSecond(page: Page): Promise<void> {
-  await expect(page.getByText(/^00:0[2-9]$/)).toBeVisible();
+  await expect(page.getByText(/^(?!00:0[01]$)\d{2}:\d{2}$/)).toBeVisible();
 }
 
 async function confirmDictationInsert(page: Page): Promise<void> {

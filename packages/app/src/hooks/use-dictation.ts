@@ -11,7 +11,8 @@ import {
 import { useKeyedState } from "@/hooks/use-keyed-state";
 
 export interface UseDictationOptions {
-  target: DictationTarget;
+  /** Null while the composer takes no dictation: it shows none, and its actions do nothing. */
+  target: DictationTarget | null;
   serverId: string;
   muteAudioWhileDictating: boolean;
   store?: DictationStore;
@@ -36,15 +37,16 @@ export function useDictation({
   muteAudioWhileDictating,
   store = dictationStore,
 }: UseDictationOptions): UseDictationResult {
-  const targetKey = target.key;
+  const targetKey = target?.key ?? null;
   const dictation = useStore(store, (state) => selectDictation(state, targetKey));
-  const [startError, setStartError] = useKeyedState<AudioCaptureStartFailure | null>(
+  const [startError, setStartError] = useKeyedState<AudioCaptureStartFailure | null, string | null>(
     targetKey,
     null,
   );
 
   const clearStartError = useCallback(() => setStartError(null), [setStartError]);
   const startDictation = useCallback(async () => {
+    if (!target) return;
     setStartError(null);
     const failure = await store.start({
       target,
@@ -53,20 +55,21 @@ export function useDictation({
     });
     setStartError(failure);
   }, [muteAudioWhileDictating, serverId, setStartError, store, target]);
-  const confirmDictation = useCallback(
-    () => store.confirm(targetKey, { autoSend: false }),
-    [store, targetKey],
-  );
-  const confirmDictationAndSend = useCallback(
-    () => store.confirm(targetKey, { autoSend: true }),
-    [store, targetKey],
-  );
-  const cancelDictation = useCallback(() => store.cancel(targetKey), [store, targetKey]);
-  const retryDictation = useCallback(() => store.retry(targetKey), [store, targetKey]);
-  const saveDictationRecording = useCallback(
-    () => store.saveRecording(targetKey),
-    [store, targetKey],
-  );
+  const confirmDictation = useCallback(async () => {
+    if (targetKey !== null) await store.confirm(targetKey, { autoSend: false });
+  }, [store, targetKey]);
+  const confirmDictationAndSend = useCallback(async () => {
+    if (targetKey !== null) await store.confirm(targetKey, { autoSend: true });
+  }, [store, targetKey]);
+  const cancelDictation = useCallback(async () => {
+    if (targetKey !== null) await store.cancel(targetKey);
+  }, [store, targetKey]);
+  const retryDictation = useCallback(() => {
+    if (targetKey !== null) store.retry(targetKey);
+  }, [store, targetKey]);
+  const saveDictationRecording = useCallback(async () => {
+    if (targetKey !== null) await store.saveRecording(targetKey);
+  }, [store, targetKey]);
 
   return {
     ...dictation,

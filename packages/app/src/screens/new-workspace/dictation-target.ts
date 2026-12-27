@@ -9,7 +9,7 @@ import { buildNewWorkspaceRoute, type NewWorkspaceRouteOptions } from "@/utils/h
  * The text input New workspace is showing. Chat and the terminal prompt are separate inputs, so a
  * transcript never crosses into the one the user switched to. Neither depends on the chosen host:
  * the prompt stays when the host changes, and so does a dictation into it. What was about to be
- * sent does depend on it, along with the project and the launch target.
+ * sent does depend on it, along with the project, the checkout and the launch target.
  */
 export function useNewWorkspaceDictationTarget({
   draftKeys,
@@ -17,6 +17,7 @@ export function useNewWorkspaceDictationTarget({
   selectLaunchTarget,
   currentRoute,
   selection,
+  placementKey,
 }: {
   draftKeys: Record<LaunchTarget["kind"], string>;
   launchTarget: LaunchTarget;
@@ -25,6 +26,8 @@ export function useNewWorkspaceDictationTarget({
   currentRoute: NewWorkspaceRouteOptions;
   /** What the user chose since, which only this screen's state holds. */
   selection: Omit<NewWorkspaceRouteOptions, "draftId" | "launch">;
+  /** See `placementKeyOf`. The route does not carry it. */
+  placementKey: string;
 }): DictationTarget {
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -35,12 +38,13 @@ export function useNewWorkspaceDictationTarget({
   }, []);
 
   const draftKey = draftKeys[launchTarget.kind];
-  // The route to this selection names everything that decides where sending goes.
-  const selectedRoute = buildNewWorkspaceRoute({
-    ...selection,
-    draftId: currentRoute.draftId,
-    launch: formatLaunchTarget(launchTarget),
-  });
+  const routeTo = (target: LaunchTarget) =>
+    buildNewWorkspaceRoute({
+      ...selection,
+      draftId: currentRoute.draftId,
+      launch: formatLaunchTarget(target),
+    });
+  const sendsTo = `${routeTo(launchTarget)}\n${placementKey}`;
 
   const open = useStableEvent((target: LaunchTarget) => {
     // Settings and other pages open on top of this screen, which keeps its state beneath them.
@@ -49,21 +53,15 @@ export function useNewWorkspaceDictationTarget({
       router.dismissTo(buildNewWorkspaceRoute(currentRoute) as Href);
       return;
     }
-    router.navigate(
-      buildNewWorkspaceRoute({
-        ...selection,
-        draftId: currentRoute.draftId,
-        launch: formatLaunchTarget(target),
-      }) as Href,
-    );
+    router.navigate(routeTo(target) as Href);
   });
 
   return useMemo(
     () => ({
       key: draftKey,
-      sendsTo: selectedRoute,
+      sendsTo,
       open: () => open(launchTarget),
     }),
-    [draftKey, launchTarget, open, selectedRoute],
+    [draftKey, launchTarget, open, sendsTo],
   );
 }

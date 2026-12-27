@@ -1113,10 +1113,6 @@ function isDictationCapturing(status: DictationStatus): boolean {
   return status.kind === "recording" || status.kind === "paused";
 }
 
-function isDictationShown(status: DictationStatus, readOnly: boolean): boolean {
-  return status.kind !== "idle" && !readOnly;
-}
-
 function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
   disabled: boolean,
@@ -1185,7 +1181,7 @@ interface ResolvedMessageInputProps {
   activeActionContent: React.ReactNode;
   voiceServerId: string | undefined;
   voiceAgentId: string | undefined;
-  dictationTarget: DictationTarget;
+  dictationTarget: DictationTarget | null;
   isAgentRunning: boolean;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
@@ -1226,7 +1222,6 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     onPasteFiles: props.onPasteFiles,
     onPasteImages: props.onPasteImages,
     client: props.client,
-    // Read-only content is not an input: it takes no dictation, and shows none from the input it hides.
     isReadyForDictation: props.readOnly ? false : props.isReadyForDictation,
     placeholder: props.placeholder,
     autoFocus: props.autoFocus ?? false,
@@ -1238,7 +1233,8 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     activeActionContent: props.activeActionContent,
     voiceServerId: props.voiceServerId,
     voiceAgentId: props.voiceAgentId,
-    dictationTarget: props.dictationTarget,
+    // Read-only content is not an input. A dictation into the input it replaces stays out of reach.
+    dictationTarget: props.readOnly ? null : props.dictationTarget,
     isAgentRunning: props.isAgentRunning ?? false,
     defaultSendBehavior: props.defaultSendBehavior,
     sendShortcut: props.sendShortcut,
@@ -1668,7 +1664,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
     const hasEmptyResult = dictationStatus.kind === "empty";
     const awaitsDecision = awaitsDictationDecision(dictationStatus);
-    const showDictationOverlay = isDictationShown(dictationStatus, readOnly);
+    const showDictationOverlay = dictationStatus.kind !== "idle";
     // Restore prior editing focus after navigation only for fine pointers.
     // Restoring touch focus would reopen the software keyboard.
     // Read pointer capability when restoring, without making a pointer change itself
@@ -2379,11 +2375,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         collapsable={false}
         onLayout={handleComposerLayout}
       >
-        <DictationRecipient
-          target={dictationTarget}
-          takesText={!readOnly}
-          onTranscript={handleDictationTranscript}
-        />
+        <DictationRecipient target={dictationTarget} onTranscript={handleDictationTranscript} />
         <MessageInputAutoFocus
           enabled={autoFocus}
           autoFocusKey={autoFocusKey}
