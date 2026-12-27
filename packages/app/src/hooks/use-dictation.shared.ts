@@ -24,7 +24,9 @@ export type DictationProblem =
   | { kind: "failed"; reason: string | null }
   | { kind: "empty"; reason: TransportEmptyReason }
   // The microphone stopped early. Audio captured before that is kept for retry.
-  | { kind: "interrupted" };
+  | { kind: "interrupted" }
+  // Saving the buffered recording to a local WAV file failed; the recording stays intact.
+  | { kind: "save_failed"; reason: string | null };
 
 export interface UseDictationOptions {
   /** What is being dictated to. Changing it abandons the recording or transcription in flight. */
@@ -47,6 +49,7 @@ export interface UseDictationResult {
   recordingPhase: RecordingPhase;
   transportState: TransportState;
   hasBufferedAudio: boolean;
+  canSaveRecording: boolean;
   partialTranscript: string;
   volume: number;
   duration: number;
@@ -57,8 +60,8 @@ export interface UseDictationResult {
   cancelDictation: () => Promise<void>;
   confirmDictation: () => Promise<void>;
   retryFailedDictation: () => Promise<void>;
-  /** Saves the failed recording as a WAV file; it stays available for Retry. */
-  saveFailedDictation: () => Promise<void>;
+  /** Saves the buffered recording as a WAV file without altering or discarding it. */
+  saveDictationRecording: () => Promise<void>;
   discardFailedDictation: () => void;
   reset: () => void;
 }

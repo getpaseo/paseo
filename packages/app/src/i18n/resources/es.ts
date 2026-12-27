@@ -495,6 +495,8 @@ export const es: TranslationResources = {
       insert: "Insertar transcripción",
       insertAndSend: "Insertar transcripción y enviar",
       saveRecording: "Guardar grabación",
+      saveFailed: "No se pudo guardar la grabación",
+      saveFailedReason: "No se pudo guardar la grabación: {{reason}}",
       transcriptionFailed: "Falló la transcripción",
       transcriptionFailedReason: "Falló la transcripción: {{reason}}",
       recordingInterrupted: "Grabación interrumpida",

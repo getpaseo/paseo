@@ -497,6 +497,8 @@ export const ru: TranslationResources = {
       insert: "Вставить транскрипцию",
       insertAndSend: "Вставить транскрипцию и отправить",
       saveRecording: "Сохранить запись",
+      saveFailed: "Не удалось сохранить запись",
+      saveFailedReason: "Не удалось сохранить запись: {{reason}}",
       transcriptionFailed: "Ошибка транскрипции",
       transcriptionFailedReason: "Ошибка транскрипции: {{reason}}",
       recordingInterrupted: "Запись прервана",

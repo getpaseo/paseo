@@ -488,6 +488,8 @@ export const en = {
       insert: "Insert transcription",
       insertAndSend: "Insert transcription and send",
       saveRecording: "Save recording",
+      saveFailed: "Could not save recording",
+      saveFailedReason: "Could not save recording: {{reason}}",
       transcriptionFailed: "Transcription failed",
       transcriptionFailedReason: "Transcription failed: {{reason}}",
       recordingInterrupted: "Recording interrupted",

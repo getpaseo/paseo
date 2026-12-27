@@ -495,6 +495,8 @@ export const fr: TranslationResources = {
       insert: "Insérer la transcription",
       insertAndSend: "Insérer la transcription et envoyer",
       saveRecording: "Enregistrer l’audio",
+      saveFailed: "Impossible d’enregistrer l’audio",
+      saveFailedReason: "Impossible d’enregistrer l’audio : {{reason}}",
       transcriptionFailed: "Échec de la transcription",
       transcriptionFailedReason: "Échec de la transcription : {{reason}}",
       recordingInterrupted: "Enregistrement interrompu",

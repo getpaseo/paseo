@@ -497,6 +497,8 @@ export const ar: TranslationResources = {
       insert: "إدراج النسخ",
       insertAndSend: "أدخل النسخ وأرسل",
       saveRecording: "حفظ التسجيل",
+      saveFailed: "تعذر حفظ التسجيل",
+      saveFailedReason: "تعذر حفظ التسجيل: {{reason}}",
       transcriptionFailed: "فشل النسخ",
       transcriptionFailedReason: "فشل النسخ: {{reason}}",
       recordingInterrupted: "انقطع التسجيل",

@@ -494,6 +494,8 @@ export const ptBR: TranslationResources = {
       insert: "Inserir transcrição",
       insertAndSend: "Inserir transcrição e enviar",
       saveRecording: "Salvar gravação",
+      saveFailed: "Não foi possível salvar a gravação",
+      saveFailedReason: "Não foi possível salvar a gravação: {{reason}}",
       transcriptionFailed: "Falha na transcrição",
       transcriptionFailedReason: "Falha na transcrição: {{reason}}",
       recordingInterrupted: "Gravação interrompida",

@@ -1,4 +1,4 @@
-import { View, Text, Pressable } from "react-native";
+import { View, Text, Pressable, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
@@ -23,6 +23,8 @@ interface DictationOverlayProps {
   onSaveRecording?: () => void;
   onDiscard: () => void;
 }
+
+type AccentPressableState = PressableStateCallbackType & { hovered?: boolean };
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -90,6 +92,38 @@ export function DictationOverlay({
   );
 }
 
+function SecondaryAccentButton({
+  onPress,
+  accessibilityLabel,
+  Icon,
+}: {
+  onPress: () => void;
+  accessibilityLabel: string;
+  Icon: typeof ThemedDownload | typeof ThemedPencil;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      style={styles.button}
+    >
+      {({ hovered, pressed }: AccentPressableState) => (
+        <>
+          <View
+            style={[
+              styles.secondaryFill,
+              hovered && styles.secondaryFillHovered,
+              pressed && styles.secondaryFillPressed,
+            ]}
+          />
+          <Icon uniProps={onAccentIconMapping} strokeWidth={2.5} />
+        </>
+      )}
+    </Pressable>
+  );
+}
+
 function DictationActions({
   status,
   onAccept,
@@ -104,24 +138,29 @@ function DictationActions({
 
   if (status.kind === "uploading") {
     return (
-      <View style={styles.button}>
-        <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
-      </View>
+      <>
+        {onSaveRecording ? (
+          <SecondaryAccentButton
+            onPress={onSaveRecording}
+            accessibilityLabel={t("message.dictation.saveRecording")}
+            Icon={ThemedDownload}
+          />
+        ) : null}
+        <View style={styles.button}>
+          <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
+        </View>
+      </>
     );
   }
   if (awaitsDictationDecision(status)) {
     return (
       <>
         {onSaveRecording ? (
-          <Pressable
+          <SecondaryAccentButton
             onPress={onSaveRecording}
-            accessibilityRole="button"
             accessibilityLabel={t("message.dictation.saveRecording")}
-            style={styles.button}
-          >
-            <View style={styles.secondaryFill} />
-            <ThemedDownload uniProps={onAccentIconMapping} strokeWidth={2.5} />
-          </Pressable>
+            Icon={ThemedDownload}
+          />
         ) : null}
         <Pressable
           onPress={onRetry}
@@ -136,15 +175,11 @@ function DictationActions({
   }
   return (
     <>
-      <Pressable
+      <SecondaryAccentButton
         onPress={onAccept}
-        accessibilityRole="button"
         accessibilityLabel={t("message.dictation.insert")}
-        style={styles.button}
-      >
-        <View style={styles.secondaryFill} />
-        <ThemedPencil uniProps={onAccentIconMapping} strokeWidth={2.5} />
-      </Pressable>
+        Icon={ThemedPencil}
+      />
       <Pressable
         onPress={onAcceptAndSend}
         accessibilityRole="button"
@@ -233,5 +268,11 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.accentForeground,
     opacity: 0.25,
+  },
+  secondaryFillHovered: {
+    opacity: 0.35,
+  },
+  secondaryFillPressed: {
+    opacity: 0.45,
   },
 }));

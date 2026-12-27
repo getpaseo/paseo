@@ -490,6 +490,8 @@ export const ko: TranslationResources = {
       insert: "전사 삽입",
       insertAndSend: "전사 삽입 후 보내기",
       saveRecording: "녹음 저장",
+      saveFailed: "녹음을 저장할 수 없습니다",
+      saveFailedReason: "녹음을 저장할 수 없습니다: {{reason}}",
       transcriptionFailed: "전사 실패",
       transcriptionFailedReason: "전사 실패: {{reason}}",
       recordingInterrupted: "녹음 중단됨",
