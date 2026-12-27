@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   composerLocator,
   expectComposerText,
   expectComposerVisible,
   fillComposerDraft,
+  visibleComposerLocator,
 } from "../support/helpers/composer";
 import {
   installDaemonWebSocketGate,
@@ -23,7 +25,21 @@ import {
   createDictationStreamController,
   type DictationStreamController,
 } from "../support/helpers/dictation-stream-gate";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { addConnectedHostAndReload } from "../support/helpers/hosts";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import {
+  expectNewWorkspaceDraft,
+  expectNewWorkspaceProjectSelected,
+  fillNewWorkspaceDraft,
+  openGlobalNewWorkspaceComposer,
+  selectNewWorkspaceHost,
+} from "../support/helpers/new-workspace";
+import { seedWorkspace } from "../support/helpers/seed-client";
+import { getServerId } from "../support/helpers/server-id";
+import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
+import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 
 test.use({ channel: "chromium", launchOptions: { args: ["--use-fake-device-for-media-stream"] } });
 
@@ -33,7 +49,7 @@ async function startRecording(page: Page): Promise<void> {
 }
 
 async function waitForCapturedSecond(page: Page): Promise<void> {
-  await expect(page.getByText(/^00:0[2-9]$/)).toBeVisible();
+  await expect(page.getByText(/^(?!00:0[01]$)\d{2}:\d{2}$/)).toBeVisible();
 }
 
 async function confirmDictationInsert(page: Page): Promise<void> {
@@ -91,6 +107,14 @@ async function waitForStreamChunk(
     .poll(() => dictation.getStreamAt(streamIndex)?.chunks.has(seq) ?? false, { timeout })
     .toBe(true);
   return dictation.getStreamAt(streamIndex)!.chunks.get(seq)!;
+}
+
+function dictationPill(page: Page) {
+  return page.getByTestId("dictation-pill");
+}
+
+function openWorkspace(page: Page, workspaceId: string): Promise<void> {
+  return switchWorkspaceViaSidebar({ page, serverId: getServerId(), workspaceId });
 }
 
 test.describe("Decoupled dictation capture and transport resilience", () => {
@@ -295,5 +319,183 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
     } finally {
       await agent.cleanup();
     }
+  });
+
+  test("keeps each chat's dictation while the user is elsewhere in the app", async ({ page }) => {
+    const first = await seedMockAgentWorkspace({ repoPrefix: "dictation-away-a-", title: "First" });
+    const second = await seedMockAgentWorkspace({
+      repoPrefix: "dictation-away-b-",
+      title: "Second",
+    });
+    await installSyntheticMicrophone(page);
+    const gate = await installDaemonWebSocketGate(page);
+    const dictation = createDictationStreamController(gate);
+
+    try {
+      await openAgentRoute(page, first);
+      await expectComposerVisible(page);
+
+      await test.step("a failed recording is still there after Settings", async () => {
+        dictation.configure({
+          failFinish: () => ({ error: "Speech model missing", retryable: false }),
+          transcriptText: "Must never be transcribed",
+        });
+        await startRecording(page);
+        await waitForStreamChunk(dictation, 0, 0);
+        await confirmDictationInsert(page);
+        await expectDictationDecision(page);
+
+        await openSettings(page);
+        await expect(dictationPill(page)).toHaveCount(0);
+        await clickSettingsBackToWorkspace(page);
+        await expectDictationDecision(page);
+      });
+
+      await test.step("another chat dictates without losing it", async () => {
+        await openWorkspace(page, second.workspaceId);
+        dictation.configure({ transcriptText: "Spoken in the second chat" });
+        await startRecording(page);
+        await waitForStreamChunk(dictation, 1, 0);
+        await confirmDictationInsert(page);
+        await expectComposerText(visibleComposerLocator(page), "Spoken in the second chat");
+      });
+
+      await test.step("Retry in the first chat transcribes the same audio", async () => {
+        await openWorkspace(page, first.workspaceId);
+        await expectDictationDecision(page);
+        dictation.configure({ transcriptText: "Recovered in the first chat." });
+        await retryDictation(page);
+        await expectComposerText(visibleComposerLocator(page), "Recovered in the first chat.");
+        const [failed, retried] = [dictation.getStreamAt(0)!, dictation.getStreamAt(2)!];
+        expect([...retried.chunks.entries()]).toEqual([...failed.chunks.entries()]);
+      });
+
+      await test.step("a second recording is refused while the first chat records", async () => {
+        await startRecording(page);
+        await openWorkspace(page, second.workspaceId);
+        await expect(dictationPill(page)).toBeVisible();
+        await page.getByRole("button", { name: "Start dictation", exact: true }).click();
+        await expectDictationToast(page, "Already recording in another chat");
+
+        await page.getByRole("button", { name: "Return to chat", exact: true }).click();
+        await expect(dictationPill(page)).toHaveCount(0);
+        await expect(page.getByTestId("dictation-bar").filter({ visible: true })).toHaveCount(1);
+      });
+
+      await test.step("the pill in Settings inserts into the first chat's draft", async () => {
+        dictation.configure({ transcriptText: "Stopped from Settings" });
+        await openSettings(page);
+        await expect(dictationPill(page)).toHaveText(/^\d{2}:\d{2}$/);
+        await confirmDictationInsert(page);
+        await expect(dictationPill(page)).toHaveCount(0);
+
+        await clickSettingsBackToWorkspace(page);
+        await expectComposerText(
+          visibleComposerLocator(page),
+          "Recovered in the first chat. Stopped from Settings",
+        );
+      });
+
+      await test.step("a message meant to be sent waits in the draft after a reconnect in Settings", async () => {
+        await fillComposerDraft(page, "");
+        dictation.resetStreams();
+        dictation.configure({ transcriptText: "Read me before sending" });
+        await goOffline(gate);
+        await startRecording(page);
+        await waitForCapturedSecond(page);
+        await page
+          .getByRole("button", { name: "Insert transcription and send", exact: true })
+          .click();
+        await openSettings(page);
+        await expect(
+          dictationPill(page).getByRole("button", { name: "Cancel dictation", exact: true }),
+        ).toBeVisible();
+
+        gate.restore();
+        await expectDictationToast(page, "Transcription saved to draft", { timeout: 30_000 });
+        await expect(dictationPill(page)).toHaveCount(0);
+        await clickSettingsBackToWorkspace(page);
+        await expectComposerText(visibleComposerLocator(page), "Read me before sending");
+        await expect(page.getByTestId("user-message")).toHaveCount(0);
+      });
+    } finally {
+      await first.cleanup();
+      await second.cleanup();
+    }
+  });
+
+  test("stays with New workspace and the host that was chosen there", async ({
+    page,
+    onCleanup,
+  }) => {
+    const otherHost = await startIsolatedHostDaemon(`srv_dictation_return_${randomUUID()}`);
+    onCleanup(otherHost.close);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "dictation-return-",
+      title: "Elsewhere",
+    });
+    onCleanup(workspace.cleanup);
+    const project = await seedWorkspace({
+      repoPrefix: "dictation-return-host-",
+      port: otherHost.port,
+    });
+    onCleanup(project.cleanup);
+    await installSyntheticMicrophone(page);
+    const gate = await installDaemonWebSocketGate(page, { port: otherHost.port });
+    const dictation = createDictationStreamController(gate);
+    dictation.configure({ transcriptText: "Spoken for the other host" });
+
+    const returnToRecording = async () => {
+      await dictationPill(page)
+        .getByRole("button", { name: "Return to chat", exact: true })
+        .click();
+      await expect(dictationPill(page)).toHaveCount(0);
+      await expect(page.getByTestId("dictation-bar").filter({ visible: true })).toHaveCount(1);
+      await expect(page.getByTestId("host-picker-trigger")).toContainText("Other host");
+      await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
+    };
+
+    await gotoAppShell(page);
+    await addConnectedHostAndReload(page, {
+      serverId: otherHost.serverId,
+      label: "Other host",
+      port: otherHost.port,
+      primaryLabel: "This host",
+    });
+    await openWorkspace(page, workspace.workspaceId);
+    await openGlobalNewWorkspaceComposer(page);
+    await selectNewWorkspaceHost(page, "Other host");
+    await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
+    await startRecording(page);
+    await waitForStreamChunk(dictation, 0, 0);
+
+    await test.step("from Settings", async () => {
+      await openSettings(page);
+      await returnToRecording();
+    });
+
+    await test.step("from a workspace that replaced the screen", async () => {
+      await openWorkspace(page, workspace.workspaceId);
+      await returnToRecording();
+    });
+
+    await confirmDictationInsert(page);
+    await expectNewWorkspaceDraft(page, "Spoken for the other host");
+
+    await test.step("a message for that host is not sent to the one chosen afterwards", async () => {
+      await fillNewWorkspaceDraft(page, "");
+      await startRecording(page);
+      await waitForStreamChunk(dictation, 1, 0);
+      await goOffline(gate);
+      await page
+        .getByRole("button", { name: "Insert transcription and send", exact: true })
+        .click();
+      await selectNewWorkspaceHost(page, "This host");
+      await expect(page.getByTestId("workspace-create-submit")).toBeEnabled();
+      gate.restore();
+      await expectDictationToast(page, "Transcription saved to draft", { timeout: 30_000 });
+      await expectNewWorkspaceDraft(page, "Spoken for the other host");
+      await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+    });
   });
 });

@@ -24,8 +24,11 @@ import {
 } from "@/test/scheduler-split";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
+import { spyForwardRefRenders } from "@/test/spy-forward-ref-render";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { MessageInput } from "./input";
+
+const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
 
 vi.stubGlobal("React", React);
 
@@ -134,6 +137,7 @@ function renderComposer(first: TextReplacement) {
               client={null}
               defaultSendBehavior="interrupt"
               sendShortcut="enter"
+              dictationTarget={DICTATION_TARGET}
               muteAudioWhileDictating={false}
             />
           </ComposerKeyboardScopeProvider>
@@ -227,6 +231,46 @@ describe("composer with the native prompt editor", () => {
     expect(composer.owner.changes).toEqual([]);
     expect(composer.owner.selections).toEqual([]);
   });
+
+  it("renders MessageInput once per draft switch, hydration, and explicit replacement", () => {
+    const renderSpy = spyForwardRefRenders(MessageInput);
+    try {
+      const composer = renderComposer(draft("a", 0, ""));
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+
+      // Workspace switch: initial -> initial must execute MessageInput once (not 3x).
+      renderSpy.mockClear();
+      composer.show(draft("b", 0, ""));
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+
+      // Hydration of same draft updates text and executes once.
+      renderSpy.mockClear();
+      composer.show(draft("b", 1, "hydrated draft"));
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+      expect(composer.input().value).toBe("hydrated draft");
+
+      // Explicit replacement keeps undo history (same resetKey) and executes once.
+      const beforeReplace = composer.input();
+      renderSpy.mockClear();
+      composer.show({
+        kind: "replace",
+        documentKey: "b",
+        key: "b:2",
+        text: "replaced text",
+      });
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+      expect(composer.input()).toBe(beforeReplace);
+      expect(composer.input().value).toBe("replaced text");
+
+      // Switching away from non-empty draft executes once and loads the next draft cleanly.
+      renderSpy.mockClear();
+      composer.show(draft("c", 0, "from c"));
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+      expect(composer.input().value).toBe("from c");
+    } finally {
+      renderSpy.mockRestore();
+    }
+  });
 });
 
 describe("workspace switch split leaks", () => {
@@ -306,6 +350,7 @@ describe("workspace switch split leaks", () => {
           client={null}
           defaultSendBehavior="interrupt"
           sendShortcut="enter"
+          dictationTarget={DICTATION_TARGET}
           muteAudioWhileDictating={false}
         />
       );

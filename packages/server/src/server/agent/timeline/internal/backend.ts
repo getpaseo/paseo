@@ -72,8 +72,8 @@ export interface TimelineHead {
  */
 export interface TimelineProviderSwitchIntent {
   id: string;
-  /** The clientMessageId of the prompt that triggered this switch. */
-  messageId: string;
+  /** Written by daemons before v0.23.0, which switched and sent a prompt together. Never read. */
+  messageId?: string;
   fromProvider: AgentProvider;
   fromPersistence: AgentPersistenceHandle | null;
   fromModel?: string | null;

@@ -292,7 +292,7 @@ test("requires relay invites once, and a password leaves access control as it wa
       await expectDisconnectedByPassword(page, ["Test Phone", "CLI", "MCP"]);
       await submitNewHostPassword(page, "correct-horse-battery");
       await expectHostPasswordSheetClosed(page);
-      await expectToast(page, "Password set. Disconnected 3 other devices.");
+      await expectToast(page, "Host password set · 3 devices disconnected");
     });
     await expectHostPassword(page, "On");
     await expectAccessControl(page, "off");
@@ -309,7 +309,7 @@ test("requires relay invites once, and a password leaves access control as it wa
         next: "battery-staple",
       });
       await expectHostPasswordSheetClosed(page);
-      await expectToast(page, "Password changed.");
+      await expectToast(page, "Host password changed");
     });
 
     await test.step("Removing it says what a new device needs afterwards", async () => {
@@ -581,7 +581,7 @@ test("a sheet stays open and says so when the connection to the host is lost", a
       await expectDevicesPageOnline(page);
       await page.getByTestId("edit-profile-save").click();
       await expectEditProfileClosed(page);
-      await expectToast(page, "Profile updated");
+      await expectToast(page, "Account updated");
     });
 
     await test.step("A Devices page stays mounted while the host is away, and never leaks onto an offline host", async () => {
@@ -653,14 +653,14 @@ test("signing out does not offer a way back on a host that refuses the device fo
     await expectSignOutSaysOnly(
       page,
       "sign-out-device",
-      "This device disconnects and loses its access.",
+      "This device will be signed out and disconnected.",
     );
     await cancelSignOut(page, "sign-out-device");
     await openRemovePerson(page, "Alex");
     await expectSignOutSaysOnly(
       page,
       "remove-person",
-      "All of their devices disconnect and lose their access.",
+      "All of this account's devices will be signed out and disconnected.",
     );
   } finally {
     await phone?.close();
@@ -753,7 +753,7 @@ test("an open Devices page follows access changes made on the host and from anot
       await openEnableAccessControl(page);
       await expectAccessControlSheetSays(
         page,
-        "This device signs in as Owner. If you turn access control off later, relay connections will still need an invite.",
+        "This device signs in as Owner. Relay connections will permanently require an invite.",
       );
       await changeAccessFromHostCli(daemon, "require-relay-invites");
       await expectAccessControlSheetSays(page, "This device signs in as Owner.");
@@ -857,7 +857,7 @@ test("a pairing sheet stays on its password step until the host answers", async 
 
     passwordChange.release();
     await expectPairingSaysPasswordProtected(pairing);
-    await expectToast(page, "Password set.");
+    await expectToast(page, "Host password set");
     await closeRelayPairing(pairing);
   } finally {
     await daemon.close();
@@ -916,7 +916,7 @@ test("leaves access control to the owner on a host with a password", async ({ pa
       await openEnableAccessControl(page);
       await expectAccessControlSheetSays(
         page,
-        "This device signs in as Owner. If you turn access control off and remove the host password later, relay connections will still need an invite.",
+        "This device signs in as Owner. Relay connections will permanently require a password or invite.",
       );
       await expectSignInAfterChange(page, "Host password or invite required");
       await confirmEnableAccessControl(page);

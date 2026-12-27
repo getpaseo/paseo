@@ -281,6 +281,10 @@ describe("translation resources", () => {
       "sidebar.project.confirmations.runningAgentCount",
       "workspaceLabels.manage.deleteMessage",
       "onboarding.setup.steps.projects.suggestions.addSelected",
+      "workspace.tabs.confirmations.bulkUnsaved",
+      "workspace.tabs.confirmations.bulk.archiveAgents",
+      "workspace.tabs.confirmations.bulk.closeTerminals",
+      "workspace.tabs.confirmations.bulk.closeTabs",
     ] as const;
 
     const arabic = i18n.getFixedT("ar");
@@ -373,6 +377,7 @@ describe("translation resources", () => {
         "onboarding.setup.steps.phone.appStore",
         "onboarding.setup.steps.phone.googlePlay",
         "onboarding.setup.title",
+        "pairing.direct.errors.noAdditionalDetails",
         "pairing.direct.modes.uri",
         "panels.file.filePanels.builtin.html",
         "panels.file.filePanels.builtin.markdown",
@@ -830,7 +835,7 @@ describe("translation resources", () => {
       pending: "Pending: {{count}}",
     });
     expect(en.sidebar.project.empty.title).toBe("No projects yet");
-    expect(en.sidebar.project.empty.addProjectDescription).toBe("Open a folder or repo");
+    expect(en.sidebar.project.empty.addProjectDescription).toBe("Add a local project");
     expect(en.sidebar.project.empty.importSessionDescription).toBe("Continue a past agent session");
     expect(en.settings.projectList.hostLoadFailed).toBe(
       "Couldn't load projects from host {{hostName}}: {{message}}",
@@ -872,12 +877,9 @@ describe("translation resources", () => {
     expect(en.common.errors.unableToSave).toBe("Unable to save");
     expect(en.common.errors.nameRequired).toBe("Name is required");
     expect(en.common.errors.daemonUnavailable).toBe("Daemon unavailable");
-    expect(en.common.errors.daemonClientUnavailable).toBe("Daemon client unavailable");
-    expect(en.common.errors.daemonClientDisconnected).toBe("Daemon client is disconnected");
+    expect(en.common.errors.daemonClientUnavailable).toBe("Host connection unavailable");
+    expect(en.common.errors.daemonClientDisconnected).toBe("Host is disconnected");
     expect(en.common.errors.noFileFound).toBe("No file found for {{token}}");
-    expect(en.common.errors.unexpectedDictationError).toBe(
-      "An unexpected error occurred while handling dictation.",
-    );
     expect(en.common.connectionStatus.online).toBe("Online");
     expect(en.common.connectionStatus.connecting).toBe("Connecting");
     expect(en.common.connectionStatus.offline).toBe("Offline");
@@ -1000,14 +1002,14 @@ describe("translation resources", () => {
     expect(en.desktop.updates.callout.installingTitle).toBe("Installing update");
     expect(en.desktop.updates.callout.failedTitle).toBe("Update failed");
     expect(en.desktop.updates.callout.availableTitle).toBe("Update available");
-    expect(en.desktop.updates.callout.genericError).toBe("Something went wrong.");
+    expect(en.desktop.updates.callout.genericError).toBe("Couldn't update Paseo. Try again.");
     expect(en.desktop.updates.callout.whatsNew).toBe("What's new");
     expect(en.desktop.updates.callout.installAndRestart).toBe("Install & restart");
     expect(en.desktop.updates.callout.installingDescription).toBe("Installing and restarting...");
     expect(en.desktop.updates.callout.versionReady).toBe("{{version}} is ready to install.");
     expect(en.desktop.updates.callout.newVersionReady).toBe("A new version is ready to install.");
     expect(en.desktop.updates.callout.restartWarning).toBe(
-      "Upgrading the app will stop running agents and close terminal sessions.",
+      "Updating stops running agents and closes open terminals.",
     );
     expect(en.desktop.rosetta.title).toBe("Download the Apple Silicon build");
     expect(en.desktop.rosetta.runningIntel).toBe(
@@ -1031,10 +1033,10 @@ describe("translation resources", () => {
     );
     expect(en.desktop.permissions.microphone.granted).toBe("Microphone access is granted.");
     expect(en.desktop.permissions.microphone.statusApiUnavailable).toBe(
-      "Microphone status API is unavailable in this runtime. Use Request to check access.",
+      "Can't check microphone status here. Use Request to check access.",
     );
     expect(en.desktop.permissions.microphone.requestDenied).toBe(
-      "Microphone permission was denied by the user or system.",
+      "Microphone access is blocked. Allow it in system settings.",
     );
     expect(en.desktop.permissions.empty.notifications).toBe(
       "Notification status has not been checked yet.",

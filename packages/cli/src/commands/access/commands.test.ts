@@ -27,6 +27,7 @@ interface HostState {
   policy: Policy;
   /** What the host answers a policy change with, and reports from then on. */
   policyAfterChange?: Policy;
+  disconnectedSessionCount?: number;
 }
 
 const UPDATED_AT = "2026-01-01T00:00:00.000Z";
@@ -77,7 +78,7 @@ async function startFakeHost(state: HostState) {
           payload: {
             requestId,
             policy: { ...policy, updatedAt: UPDATED_AT },
-            disconnectedSessionCount: DISCONNECTED,
+            disconnectedSessionCount: state.disconnectedSessionCount ?? DISCONNECTED,
           },
         });
       } else if (frame.message?.type === "access.accounts.list.request") {
@@ -182,7 +183,7 @@ const OFF_TIED = "off (no sign-in required)";
 const OFF_RELAY_TIED = "off for direct connections, the relay requires an invite";
 
 const EITHER = "(host password or invite required: anyone with either can connect)";
-const INVITE = "(invite required: only people you invite can connect)";
+const INVITE = "(invite required: only invited accounts can connect)";
 const RELAY_ONLY = "(no sign-in required on direct connections: invite required over the relay)";
 const ANYONE = "(no sign-in required: anyone who can reach this host can connect)";
 
@@ -310,7 +311,7 @@ describe("access policy commands", () => {
     },
   );
 
-  const disconnected = `Disconnected ${DISCONNECTED} other session(s).`;
+  const disconnected = `Disconnected ${DISCONNECTED} other connections.`;
 
   test.each(changeRows)(
     "%s on a host keeping them apart: password %s",
@@ -353,6 +354,18 @@ describe("access policy commands", () => {
       });
     },
   );
+
+  test("uses singular wording when exactly one other connection disconnects", async () => {
+    const output = await runAgainst(runEnableCommand, {
+      independentHostPassword: true,
+      passwordConfigured: false,
+      policy: OPEN,
+      policyAfterChange: PROTECTED,
+      disconnectedSessionCount: 1,
+    });
+
+    expect(output.human).toBe(statusText(`on ${INVITE}`, "Disconnected 1 other connection."));
+  });
 
   test("ls reports owner, collaborator, and service roles in table and JSON output", async () => {
     fakeHost = await startFakeHost({

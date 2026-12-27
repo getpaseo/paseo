@@ -3,6 +3,7 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildAgentProfileSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { dragGripAboveTarget } from "./drag-reorder";
 import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
@@ -217,7 +218,7 @@ export async function openCompactAgentProfileSettings(page: Page): Promise<void>
 export async function expectNoAgentProfiles(page: Page): Promise<void> {
   const card = agentProfileList(page).getByTestId("agent-profiles-card");
   await expect(card.getByTestId("agent-profiles-empty")).toBeVisible();
-  await expect(card.getByRole("button", { name: "New profile", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "New agent profile", exact: true })).toBeVisible();
 }
 
 // ─── Settings: the profile list ────────────────────────────────────────────
@@ -286,6 +287,24 @@ async function openRowActionMenu(page: Page, name: string): Promise<void> {
   const trigger = row.locator('[data-testid^="agent-profile-menu-"]');
   await expect(trigger).toBeVisible({ timeout: 15_000 });
   await trigger.click();
+}
+
+export function agentProfileDragHandle(page: Page, name: string): Locator {
+  return agentProfileList(page).getByRole("button", { name: `Reorder ${name}`, exact: true });
+}
+
+export async function dragAgentProfileAbove(
+  page: Page,
+  name: string,
+  targetName: string,
+): Promise<void> {
+  await dragGripAboveTarget(
+    page,
+    agentProfileRow(page, name),
+    agentProfileDragHandle(page, name),
+    agentProfileRow(page, targetName),
+    "Both agent profile rows must be on screen to drag.",
+  );
 }
 
 export async function moveAgentProfileUp(page: Page, name: string): Promise<void> {
@@ -543,7 +562,7 @@ export async function createAgentProfileFromEmptyState(
 ): Promise<void> {
   await agentProfileList(page)
     .getByTestId("agent-profiles-card")
-    .getByRole("button", { name: "New profile", exact: true })
+    .getByRole("button", { name: "New agent profile", exact: true })
     .click();
   await expect(editSurface(page)).toBeVisible({ timeout: 30_000 });
   await fillAgentProfileForm(page, draft);

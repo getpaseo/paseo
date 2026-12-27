@@ -1096,7 +1096,7 @@
         ]
       }
     },
-    // useUnistyles burn-down: 63 files. They may only leave this list.
+    // useUnistyles burn-down: 61 files. They may only leave this list.
     {
       "files": [
         "packages/app/src/app/_layout.tsx",
@@ -1110,9 +1110,7 @@
         "packages/app/src/components/command-center.tsx",
         "packages/app/src/components/compact-explorer-sidebar.tsx",
         "packages/app/src/components/context-window-meter.tsx",
-        "packages/app/src/components/dictation-controls.tsx",
         "packages/app/src/components/download-toast.tsx",
-        "packages/app/src/components/draggable-list.native.tsx",
         "packages/app/src/components/file-explorer-pane.tsx",
         "packages/app/src/components/file-pane.tsx",
         "packages/app/src/components/headers/back-header.tsx",
@@ -1260,7 +1258,8 @@
             ]
           }
         ],
-        "paseo/rich-text-boundary": "error"
+        "paseo/rich-text-boundary": "error",
+        "paseo/sf-symbol-boundary": "error"
       }
     },
     {
@@ -1294,7 +1293,7 @@
       }
     },
     // Press feedback is owned by the primitives in components/ui. Raw pressable burn-down:
-    // 80 files. They may only leave this list.
+    // 79 files. They may only leave this list.
     {
       "files": [
         "packages/app/src/components/ui/**/*.{ts,tsx}",
@@ -1312,7 +1311,6 @@
         "packages/app/src/components/compact-explorer-sidebar.tsx",
         "packages/app/src/components/context-window-meter.tsx",
         "packages/app/src/components/desktop/caption-button.tsx",
-        "packages/app/src/components/dictation-controls.tsx",
         "packages/app/src/components/download-toast.tsx",
         "packages/app/src/components/file-explorer-pane.tsx",
         "packages/app/src/components/headers/back-header.tsx",

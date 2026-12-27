@@ -1,3 +1,4 @@
+// New session subsystems live under `session/<domain>/`, not in this file.
 import {
   findCheckoutWorkspace,
   listCheckoutCandidates,
@@ -7,6 +8,7 @@ import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   projectAgentMessageReceipt,
+  type AgentPromptSource,
   type AgentMessageBehavior,
   type AgentMessageDelivery,
   type AgentMessageReceipt,
@@ -62,7 +64,7 @@ import type {
   AgentCreateRequest,
 } from "@getpaseo/protocol/messages";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
-import { startProviderSwitchTurn } from "./agent/provider-switch-turn.js";
+import { switchProviderAndSend } from "./agent/provider-switch-turn.js";
 import {
   isDaemonBackgroundWorkItem,
   type AgentBackgroundWorkItem,
@@ -140,6 +142,7 @@ import {
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
+  AgentTurnBusyError,
   resolveLocalSenderTitle,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -192,11 +195,7 @@ import {
   type WorkspaceLabelService,
 } from "./workspace-labels/index.js";
 
-import {
-  AgentManager,
-  AgentProviderSwitchStartError,
-  AgentRunCancellationError,
-} from "./agent/agent-manager.js";
+import { AgentManager, AgentRunCancellationError } from "./agent/agent-manager.js";
 import { buildTimelinePromptIndex } from "./agent/timeline-prompt-index.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
@@ -557,6 +556,29 @@ type FetchAgentsResponseEntry = FetchAgentsResponsePayload["entries"][number];
 type FetchAgentsResponsePageInfo = FetchAgentsResponsePayload["pageInfo"];
 type AgentUpdatesFilter = FetchAgentsRequestFilter;
 type CreateAgentRequestMessage = Extract<SessionInboundMessage, { type: "create_agent_request" }>;
+type AgentProviderSwitchRequest = Extract<
+  SessionInboundMessage,
+  { type: "agent.provider.switch.request" }
+>;
+
+type SendAgentMessageRequestMessage = Extract<
+  SessionInboundMessage,
+  { type: "send_agent_message_request" }
+>;
+
+/** A message that switches provider waits its turn, and names its mode with the target. */
+function assertCanSwitchProvider(
+  msg: Pick<SendAgentMessageRequestMessage, "activeTurnBehavior" | "sessionMode">,
+): void {
+  if (msg.activeTurnBehavior !== "queue") {
+    throw new Error('A message with `providerSwitch` needs `activeTurnBehavior: "queue"`.');
+  }
+  if (msg.sessionMode !== undefined) {
+    throw new Error(
+      "A message with `providerSwitch` cannot set `sessionMode`. Use `providerSwitch.modeId`.",
+    );
+  }
+}
 
 interface ResolvedSessionCreateAgentIntent {
   config: AgentSessionConfig;
@@ -833,6 +855,7 @@ export interface SessionOptions {
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getSourceLocalEndpoint?: (source: object) => string | undefined;
   isSourceLocalClient?: (source?: object) => boolean;
+  isSourceOnRelay?: (source: object | undefined) => boolean;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   listConnectedClients?: (options?: {
     includeInternal?: boolean;
@@ -1164,6 +1187,7 @@ export class Session {
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly getSourceLocalEndpoint?: (source: object) => string | undefined;
+  private readonly isSourceOnRelay?: (source: object | undefined) => boolean;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
@@ -1624,6 +1648,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
+    this.isSourceOnRelay = options.isSourceOnRelay;
     this.daemonSession = new DaemonSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -3785,6 +3810,8 @@ export class Session {
   }
 
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
+    // A dispatcher in this `??` chain must not be `async`: it would always return a Promise, even
+    // for messages it does not handle, and no later dispatcher would run.
     const promise =
       this.dispatchDomainSessionMessage(msg) ??
       this.dispatchSubscriptionMessage(msg, source) ??
@@ -4520,10 +4547,14 @@ export class Session {
   ): Promise<void> | undefined {
     switch (msg.type) {
       case "daemon.get_status.request":
-        return this.daemonSession.handleGetStatusRequest(
-          msg,
-          source && this.getSourceLocalEndpoint?.(source),
-        );
+        return this.daemonSession.handleGetStatusRequest(msg, {
+          localEndpoint: source && this.getSourceLocalEndpoint?.(source),
+          usesRelay: this.isSourceOnRelay?.(source) === true,
+        });
+      case "daemon.relay.set.request":
+        return this.daemonSession.handleSetRelayRequest(msg, {
+          usesRelay: this.isSourceOnRelay?.(source) === true,
+        });
       case "daemon.tailscale.set.request":
         return this.daemonSession.handleSetTailscaleRequest(
           msg,
@@ -11957,6 +11988,11 @@ export class Session {
       logger: this.sessionLogger,
       ...(caller ? { caller } : {}),
     });
+    await this.setProvisionalTitle(agentId, text);
+  }
+
+  /** Name an untitled chat after its first message. */
+  private async setProvisionalTitle(agentId: string, text: string): Promise<void> {
     const stored = await this.agentStorage.get(agentId);
     if (stored && !stored.title && !stored.lastUserMessageAt) {
       const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: text });
@@ -11977,103 +12013,152 @@ export class Session {
   }
 
   private async handleAgentProviderSwitchRequest(
-    msg: Extract<SessionInboundMessage, { type: "agent.provider.switch.request" }>,
+    msg: AgentProviderSwitchRequest,
     source?: object,
   ): Promise<void> {
-    const resolved = await this.resolveAgentIdentifier(msg.agentId);
-    if (!resolved.ok) {
+    type Outcome = Omit<
+      Extract<SessionOutboundMessage, { type: "agent.provider.switch.response" }>["payload"],
+      "requestId" | "agentId"
+    >;
+    const respond = (agentId: string, outcome: Outcome): void =>
       this.emitForSource(
         {
           type: "agent.provider.switch.response",
-          payload: {
-            requestId: msg.requestId,
-            agentId: msg.agentId,
-            accepted: false,
-            error: resolved.error,
-          },
+          payload: { requestId: msg.requestId, agentId, ...outcome },
         },
         source,
       );
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    if (!resolved.ok) {
+      respond(msg.agentId, { accepted: false, error: resolved.error });
       return;
     }
 
-    const agentId = resolved.agentId;
+    const { agentId } = resolved;
     try {
-      const { prompt, uploadedImages, clientUploadedImages, attachments } =
-        await resolveAgentPrompt({
-          paseoHome: this.paseoHome,
-          text: msg.text,
-          images: msg.images,
-          attachments: msg.attachments,
-          logger: this.sessionLogger,
-        });
-      const providerSwitch: QueuedProviderSwitch = {
-        provider: msg.provider,
+      const queued =
+        msg.text === undefined
+          ? await this.switchAgentProvider(agentId, msg)
+          : await this.switchAgentProviderAndSend(agentId, { ...msg, text: msg.text });
+      const agent = await this.getAgentPayloadById(agentId);
+      respond(agentId, {
+        accepted: true,
+        ...queued,
+        ...(agent ? { agent } : {}),
+        error: null,
+      });
+    } catch (error) {
+      if (this.delivery.requestSignal.aborted) return;
+      const agent = await this.getAgentPayloadById(agentId);
+      const moved = agent?.provider === msg.provider;
+      respond(agentId, {
+        accepted: false,
+        // The chat is on the target, and what followed failed.
+        ...(agent && moved ? { agent } : {}),
+        error: errorToFriendlyMessage(error),
+      });
+    }
+  }
+
+  private async switchAgentProvider(
+    agentId: string,
+    msg: AgentProviderSwitchRequest,
+  ): Promise<void> {
+    if (msg.activeTurnBehavior === "queue") {
+      throw new Error(
+        "A provider switch without a prompt cannot be queued. Send a message with `providerSwitch` instead.",
+      );
+    }
+    // In line with the agent's prompts, so a message sent while the target opens runs there.
+    await this.agentMessages.runInOrder(agentId, () =>
+      this.agentManager.switchAgentProvider(agentId, {
+        toProvider: msg.provider,
         model: msg.model,
         modeId: msg.modeId,
         thinkingOptionId: msg.thinkingOptionId,
         providerOptions: msg.providerOptions,
-      };
-      const request = {
-        kind: "provider_switch",
-        provider: msg.provider,
-        model: msg.model ?? null,
-        modeId: msg.modeId ?? null,
-        thinkingOptionId: msg.thinkingOptionId ?? null,
-        providerOptions: msg.providerOptions ?? null,
-        prompt,
-        ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
-      };
-      if (msg.activeTurnBehavior === "queue") {
-        await this.queueProviderSwitch(agentId, msg, providerSwitch, request, attachments);
+        interruptRunning: msg.activeTurnBehavior === "interrupt",
+        caller: this.currentCaller(),
+      }),
+    );
+  }
+
+  // COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove after 2027-06-27 once client
+  // floor >= v0.23.0. Older apps switch and send the first prompt in one request.
+  private async switchAgentProviderAndSend(
+    agentId: string,
+    msg: AgentProviderSwitchRequest & { text: string },
+  ): Promise<{ deliveryStatus: "queued"; messageId: string } | undefined> {
+    const messageId = msg.messageId ?? uuidv4();
+    const { prompt, uploadedImages, clientUploadedImages, attachments } = await resolveAgentPrompt({
+      paseoHome: this.paseoHome,
+      text: msg.text,
+      images: msg.images,
+      attachments: msg.attachments,
+      logger: this.sessionLogger,
+    });
+    const providerSwitch: QueuedProviderSwitch = {
+      provider: msg.provider,
+      model: msg.model,
+      modeId: msg.modeId,
+      thinkingOptionId: msg.thinkingOptionId,
+      providerOptions: msg.providerOptions,
+    };
+    const request = {
+      kind: "provider_switch",
+      provider: msg.provider,
+      model: msg.model ?? null,
+      modeId: msg.modeId ?? null,
+      thinkingOptionId: msg.thinkingOptionId ?? null,
+      providerOptions: msg.providerOptions ?? null,
+      prompt,
+      ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
+    };
+    const fingerprint = fingerprintRequest(request);
+    const identity = this.promptIdentity(this.accessSession?.promptAuthor());
+    const enqueue = async (): Promise<void> => {
+      await this.enqueueAgentMessage({
+        agentId,
+        messageId,
+        fingerprint,
+        text: msg.text,
+        attachments,
+        identity,
+        activeTurnBehavior: "queue",
+        providerSwitch,
+      });
+    };
+    if (msg.activeTurnBehavior === "queue") {
+      await this.messageReceipts.accept({ agentId, messageId, request, admit: enqueue });
+      await this.agentQueue.flush({ agentId });
+      return { deliveryStatus: "queued", messageId };
+    }
+
+    let queued = false;
+    const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
+      const waiting = await this.agentMessages.list(agentId);
+      if (waiting.items.length > 0) {
+        // What already waits was written for the current provider, so it runs there first.
+        await enqueue();
         await this.agentQueue.flush({ agentId });
-        const queuedAgent = await this.getAgentPayloadById(agentId);
-        this.emitForSource(
-          {
-            type: "agent.provider.switch.response",
-            payload: {
-              requestId: msg.requestId,
-              agentId,
-              accepted: true,
-              deliveryStatus: "queued",
-              messageId: msg.messageId,
-              ...(queuedAgent ? { agent: queuedAgent } : {}),
-              error: null,
-            },
-          },
-          source,
-        );
-        return;
+        queued = true;
+        return "queued";
       }
-      let switchQueued = false;
-      const identity = this.promptIdentity(this.accessSession?.promptAuthor());
-      const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
-        await this.enforceAgentMessagePolicy({
-          agentId,
-          text: msg.text,
-          source: "user",
-          activeTurnBehavior: msg.activeTurnBehavior,
-          messageId: msg.messageId,
-          caller: identity?.caller,
-        });
-        // The switch takes its place in the agent's message order, so a message sent while the
-        // target opens runs after it, on the target.
-        const switched = await this.agentMessages.sendDirect(
-          {
-            recipientId: agentId,
-            prompt,
-            text: msg.text,
-            attachments,
-            uploadedImages,
-            identity,
-            messageId: msg.messageId,
-            sessionMode: providerSwitch.modeId ?? undefined,
-            providerSwitch,
-            fingerprint: fingerprintRequest(request),
-          },
+      await this.enforceAgentMessagePolicy({
+        agentId,
+        text: msg.text,
+        source: "user",
+        activeTurnBehavior: msg.activeTurnBehavior,
+        messageId,
+        caller: identity?.caller,
+      });
+      try {
+        const sent = await this.agentMessages.sendDirect(
+          { recipientId: agentId, prompt, uploadedImages, identity, messageId, fingerprint },
           (joined) =>
-            startProviderSwitchTurn({
+            switchProviderAndSend({
               agentManager: this.agentManager,
+              agentStorage: this.agentStorage,
               logger: this.sessionLogger,
               agentId,
               providerSwitch,
@@ -12081,145 +12166,93 @@ export class Session {
               uploadedImages: joined.uploadedImages,
               authorsByMessageId: joined.authorsByMessageId,
               caller: identity?.caller,
-              messageId: msg.messageId,
-              beforeDispatch,
+              messageId,
+              idleOnly: true,
+              beforeDispatch: async () => {
+                await this.setProvisionalTitle(agentId, msg.text);
+                await beforeDispatch();
+              },
             }),
         );
-        if (switched.disposition === "queued") {
-          switchQueued = true;
-          void switched.receipt.dispatched.catch((error) => {
-            if (error instanceof Error && error.name === "AbortError") return;
-            this.handleAgentRunError(agentId, error, "Failed to dispatch queued provider switch");
-          });
-          await this.agentQueue.flush({ agentId });
+        if (sent.disposition === "queued") {
+          queued = true;
           return "queued";
         }
-        if (switched.disposition === "dispatched") {
-          return;
-        }
-        const stored = await this.agentStorage.get(agentId);
-        if (stored && !stored.title && !stored.lastUserMessageAt) {
-          const { provisionalTitle } = resolveCreateAgentTitles({ initialPrompt: msg.text });
-          if (provisionalTitle) await this.agentManager.setTitle(agentId, provisionalTitle);
-        }
-        if (switched.disposition === "turn_started") {
-          try {
-            await waitForAgentRunStartWithTimeout(
-              this.agentManager,
-              agentId,
-              switched.started,
-              this.delivery.requestSignal,
-            );
-          } catch (startError) {
-            const liveAgent = this.agentManager.getAgent(agentId) ?? switched.agent;
-            throw new AgentProviderSwitchStartError(liveAgent, startError);
-          }
-        }
-      };
-
-      await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
-
-      const agentPayload = await this.getAgentPayloadById(agentId);
-      this.emitForSource(
-        {
-          type: "agent.provider.switch.response",
-          payload: {
-            requestId: msg.requestId,
+        if (sent.disposition === "turn_started") {
+          await waitForAgentRunStartWithTimeout(
+            this.agentManager,
             agentId,
-            accepted: true,
-            ...(switchQueued
-              ? {
-                  deliveryStatus: "queued" as const,
-                  messageId: msg.messageId,
-                }
-              : {}),
-            ...(agentPayload ? { agent: agentPayload } : {}),
-            error: null,
-          },
-        },
-        source,
-      );
-    } catch (error) {
-      if (this.delivery.requestSignal.aborted) return;
-      if (error instanceof AgentProviderSwitchStartError) {
-        this.handleAgentRunError(
-          agentId,
-          error.cause ?? error,
-          "Failed to start turn after provider switch",
-        );
-        const agentPayload =
-          (await this.getAgentPayloadById(agentId)) ?? toAgentPayload(error.agent);
-        this.emitForSource(
-          {
-            type: "agent.provider.switch.response",
-            payload: {
-              requestId: msg.requestId,
-              agentId,
-              accepted: false,
-              agent: agentPayload,
-              error: errorToFriendlyMessage(error),
-            },
-          },
-          source,
-        );
-        return;
+            sent.started,
+            this.delivery.requestSignal,
+          );
+        }
+      } catch (error) {
+        const switched = this.agentManager.getAgent(agentId)?.provider === msg.provider;
+        if (switched && !(error instanceof AgentTurnBusyError)) {
+          this.handleAgentRunError(agentId, error, "Failed to start turn after provider switch");
+        }
+        throw error;
       }
-      this.emitForSource(
-        {
-          type: "agent.provider.switch.response",
-          payload: {
-            requestId: msg.requestId,
-            agentId,
-            accepted: false,
-            error: errorToFriendlyMessage(error),
-          },
-        },
-        source,
-      );
-    }
+    };
+    await this.messageReceipts.send({ agentId, messageId, request, send });
+    return queued ? { deliveryStatus: "queued", messageId } : undefined;
   }
 
-  /** Save a switch in the agent's message queue, to run once the running turn ends. */
-  private async queueProviderSwitch(
-    agentId: string,
-    msg: Extract<SessionInboundMessage, { type: "agent.provider.switch.request" }>,
-    providerSwitch: QueuedProviderSwitch,
-    request: Record<string, unknown>,
-    attachments: AgentAttachment[],
-  ): Promise<void> {
-    const identity = this.promptIdentity(this.accessSession?.promptAuthor());
-    const sender = toQueuedSenderFromIdentity(identity);
-    await this.messageReceipts.accept({
+  /** Save a message in the agent's queue, which delivers it in order. */
+  private async enqueueAgentMessage(input: {
+    agentId: string;
+    messageId?: string;
+    fingerprint?: string;
+    text: string;
+    attachments: AgentAttachment[];
+    identity?: PromptCallerIdentity;
+    /** The agent that sent it. Absent for a person's message. */
+    sender?: { agentId: string; serverId?: string };
+    activeTurnBehavior: AgentMessageBehavior;
+    sessionMode?: string;
+    providerSwitch?: QueuedProviderSwitch;
+  }): Promise<AgentMessageReceipt> {
+    const { agentId, messageId, text, identity, sender, activeTurnBehavior } = input;
+    await this.enforceAgentMessagePolicy({
       agentId,
-      messageId: msg.messageId,
-      request,
-      admit: async () => {
-        await this.enforceAgentMessagePolicy({
-          agentId,
-          text: msg.text,
-          source: "queue",
-          activeTurnBehavior: "queue",
-          messageId: msg.messageId,
-          caller: identity?.caller,
-        });
-        await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
-        const receipt = await this.agentMessages.enqueue({
-          recipientId: agentId,
-          messageId: msg.messageId,
-          fingerprint: fingerprintRequest(request),
-          text: msg.text,
-          attachments,
-          ...(sender ? { author: sender } : {}),
-          providerSwitch,
-          activeTurnBehavior: "queue",
-          clearPendingPermissions: false,
-        });
-        void receipt.dispatched.catch((error) => {
-          if (error instanceof Error && error.name === "AbortError") return;
-          this.handleAgentRunError(agentId, error, "Failed to dispatch queued provider switch");
-        });
-      },
+      text,
+      source: sender ? "agent" : "queue",
+      activeTurnBehavior,
+      messageId,
+      caller: identity?.caller,
     });
+    let source: AgentPromptSource | undefined;
+    if (sender) {
+      source = {
+        kind: "agent-message",
+        agentId: sender.agentId,
+        serverId: sender.serverId,
+        title: sender.serverId
+          ? undefined
+          : await resolveLocalSenderTitle(sender.agentId, this.agentManager, this.agentStorage),
+      };
+    } else {
+      await this.prepareAgentMessage(agentId, text, identity?.caller);
+    }
+    const author = toQueuedSenderFromIdentity(identity);
+    const receipt = await this.agentMessages.enqueue({
+      recipientId: agentId,
+      messageId,
+      fingerprint: input.fingerprint,
+      text,
+      attachments: input.attachments,
+      ...(author ? { author } : {}),
+      ...(source ? { source } : {}),
+      activeTurnBehavior,
+      sessionMode: input.sessionMode,
+      providerSwitch: input.providerSwitch,
+      clearPendingPermissions: false,
+    });
+    void receipt.dispatched.catch((error) => {
+      if (error instanceof Error && error.name === "AbortError") return;
+      this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
+    });
+    return receipt;
   }
 
   private async handleSendAgentMessageRequest(
@@ -12241,6 +12274,7 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      if (msg.providerSwitch) assertCanSwitchProvider(msg);
       // An empty id names nothing, the same as no id.
       const messageId = msg.messageId || undefined;
 
@@ -12269,54 +12303,27 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        ...(msg.providerSwitch ? { providerSwitch: msg.providerSwitch } : {}),
       };
       const fingerprint = messageId ? fingerprintRequest(request) : undefined;
       // An agent's message never reads as a person's, and no client names its own author.
       const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       const identity = this.promptIdentity(author, msg.sourceAgentId);
-      const sender = toQueuedSenderFromIdentity(identity);
       let messageReceipt: AgentMessageReceipt | undefined;
       const enqueue = async () => {
-        await this.enforceAgentMessagePolicy({
+        messageReceipt = await this.enqueueAgentMessage({
           agentId,
-          text: msg.text,
-          source: msg.sourceAgentId ? "agent" : "queue",
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
-          messageId,
-          caller: identity?.caller,
-        });
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text, identity?.caller);
-        const receipt = await this.agentMessages.enqueue({
-          recipientId: agentId,
           messageId,
           fingerprint,
           text: msg.text,
           attachments,
-          ...(sender ? { author: sender } : {}),
+          identity,
           ...(msg.sourceAgentId
-            ? {
-                source: {
-                  kind: "agent-message" as const,
-                  agentId: msg.sourceAgentId,
-                  serverId: msg.sourceAgentServerId,
-                  title: !msg.sourceAgentServerId
-                    ? await resolveLocalSenderTitle(
-                        msg.sourceAgentId,
-                        this.agentManager,
-                        this.agentStorage,
-                      )
-                    : undefined,
-                },
-              }
+            ? { sender: { agentId: msg.sourceAgentId, serverId: msg.sourceAgentServerId } }
             : {}),
           activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
           sessionMode: msg.sessionMode,
-          clearPendingPermissions: false,
-        });
-        messageReceipt = receipt;
-        void receipt.dispatched.catch((error) => {
-          if (error instanceof Error && error.name === "AbortError") return;
-          this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
+          providerSwitch: msg.providerSwitch,
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
@@ -12335,8 +12342,6 @@ export class Session {
           agentStorage: this.agentStorage,
           agentId,
           prompt,
-          text: msg.text,
-          attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
           identity,
           messageId,

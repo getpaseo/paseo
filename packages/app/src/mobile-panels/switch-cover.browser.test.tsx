@@ -577,7 +577,7 @@ describe("t=0 compact mobile workspace switch cover", () => {
       h.present("ws-3", { kind: "fallthrough", view: "chat" });
     });
     expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
-    expect(h.getController().getPresentation()).toEqual({ covering: false });
+    await expect.poll(() => h.getController().getPresentation()).toEqual({ covering: false });
 
     consumed = false;
     act(() => {

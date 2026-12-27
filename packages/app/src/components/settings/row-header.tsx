@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState, type ReactNode, type Ref } from "react"
 import { View, type AccessibilityState, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
-import { DraggableListHandle } from "@/components/draggable-list";
+import { DragHandle } from "@/dnd";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -29,7 +29,7 @@ const hoveredIconColorMapping = (theme: Theme) => ({ color: theme.colors.foregro
  */
 export type SettingsRowHintStatus = "busy" | "error" | "pending";
 
-/** The grip a row of a `DraggableList` is dragged by. It shows when the row's ⋮ does. */
+/** The grip a row of a `SortableList` is dragged by. It shows when the row's ⋮ does. */
 export interface SettingsRowHandle {
   /** Names the grip for assistive tech. */
   label: string;
@@ -238,9 +238,9 @@ function RowGrip({ handle, shown }: { handle: SettingsRowHandle | undefined; sho
   const style = useMemo(() => [styles.grip, !shown && styles.gripHidden], [shown]);
   if (!handle) return null;
   return (
-    <DraggableListHandle accessibilityLabel={handle.label} style={style} testID={handle.testID}>
+    <DragHandle accessibilityLabel={handle.label} style={style} testID={handle.testID}>
       <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
-    </DraggableListHandle>
+    </DragHandle>
   );
 }
 

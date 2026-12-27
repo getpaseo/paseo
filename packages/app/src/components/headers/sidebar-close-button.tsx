@@ -1,15 +1,12 @@
-import X from "lucide-react-native/icons/x";
 import type { StyleProp, ViewStyle } from "react-native";
-import { withUnistyles } from "react-native-unistyles";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
+import { Icon } from "@/components/ui/icon";
 import {
   IconButtonChromeProvider,
-  iconButtonChromeGlyphSize,
-  mutedIconColorMapping,
+  useIconButtonChromeScope,
 } from "@/components/ui/icon-button-chrome";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 
-const ThemedX = withUnistyles(X);
 const NO_SHORTCUT: ShortcutKey[] = [];
 
 interface SidebarCloseButtonProps {
@@ -23,7 +20,8 @@ interface SidebarCloseButtonProps {
 
 /**
  * The X that closes a compact sidebar overlay. It is the compact header's icon button, so the
- * sidebar's close reads like the header it covers; every compact sidebar uses it.
+ * sidebar's close reads like the header it covers; every compact sidebar uses it. In a pill it is
+ * the pill's button instead.
  */
 export function SidebarCloseButton({
   label,
@@ -33,8 +31,9 @@ export function SidebarCloseButton({
   accessibilityState,
   style,
 }: SidebarCloseButtonProps) {
+  const inPill = useIconButtonChromeScope() === "pill";
   return (
-    <IconButtonChromeProvider value="header-island">
+    <IconButtonChromeProvider value={inPill ? "pill" : "header-island"}>
       <HeaderToggleButton
         onPress={onPress}
         tooltipLabel={label}
@@ -48,7 +47,7 @@ export function SidebarCloseButton({
         accessibilityLabel={label}
         accessibilityState={accessibilityState}
       >
-        <ThemedX size={iconButtonChromeGlyphSize("large")} uniProps={mutedIconColorMapping} />
+        <Icon name="close" />
       </HeaderToggleButton>
     </IconButtonChromeProvider>
   );

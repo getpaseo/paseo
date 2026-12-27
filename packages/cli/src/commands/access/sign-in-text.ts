@@ -8,7 +8,7 @@ import {
 /** In the words of the app's Devices page (`devices.signIn.*`). */
 const SIGN_IN_TEXT: Record<SignInStatus, string> = {
   password_or_invite_required: "host password or invite required: anyone with either can connect",
-  invite_required: "invite required: only people you invite can connect",
+  invite_required: "invite required: only invited accounts can connect",
   not_required_on_direct:
     "no sign-in required on direct connections: invite required over the relay",
   not_required: "no sign-in required: anyone who can reach this host can connect",

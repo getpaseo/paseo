@@ -139,7 +139,7 @@ export async function changeHostPasswordAcrossDisconnect(
   await expectDevicesPageOnline(page);
   await page.getByTestId("daemon-password-submit-button").click();
   await expectHostPasswordSheetClosed(page);
-  await expectToast(page, "Password changed.");
+  await expectToast(page, "Host password changed");
 }
 
 /** Holds the next invite creation request until the test releases or drops it. */
@@ -547,7 +547,9 @@ export async function expectSheetLostConnection(
   const error = page.getByTestId(errorTestId);
   await expect(error).toBeVisible();
   await expect(error).toHaveText(
-    "Connection lost. Paseo could not confirm that the change was made.",
+    sheet === "pair-or-invite"
+      ? "Connection lost. Reconnect to check if the invite was created."
+      : "Connection lost. Reconnect to check if the change went through.",
   );
   await expect(error).toBeInViewport({ ratio: 1 });
   await expect.poll(() => isUncovered(error), "nothing is painted over the error").toBe(true);
