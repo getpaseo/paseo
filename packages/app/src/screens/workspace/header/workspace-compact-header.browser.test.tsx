@@ -21,6 +21,7 @@ import { ensurePanelsRegistered } from "@/panels/register-panels";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
 import type { OverflowableHeaderAction } from "@/screens/workspace/compact-workspace-header";
 import { WorkspaceCenterHeader } from "@/screens/workspace/shell/workspace-center";
+import { useKeyedSheetOpenState } from "@/screens/workspace/workspace-header-menu";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { VerticalBarSlotHost, type WindowLayout } from "@/window-layout";
@@ -590,4 +591,32 @@ it("keeps tab switcher and mobile menu content unmounted while closed across wor
     subscribeSpyA.mockRestore();
     subscribeSpyB.mockRestore();
   }
+});
+
+it("unmounts keyed sheet state when sheet-initiated dismissal batches close and release together", async () => {
+  let latest: ReturnType<typeof useKeyedSheetOpenState> | null = null;
+  function Probe({ stateKey }: { stateKey: string }) {
+    latest = useKeyedSheetOpenState(stateKey);
+    return null;
+  }
+
+  await act(async () => root.render(<Probe stateKey="ws-1" />));
+  expect(latest).toMatchObject({ open: false, mounted: false });
+
+  await act(async () => latest!.setOpen(true));
+  expect(latest).toMatchObject({ open: true, mounted: true });
+
+  // Simulate native swipe-down dismissal: handleSheetDismiss calls onClose then onDismissed in one batch.
+  await act(async () => {
+    latest!.setOpen(false);
+    latest!.release();
+  });
+  expect(latest).toMatchObject({ open: false, mounted: false });
+
+  // A stale release arriving after an immediate reopen must keep the open sheet mounted.
+  await act(async () => {
+    latest!.setOpen(true);
+    latest!.release();
+  });
+  expect(latest).toMatchObject({ open: true, mounted: true });
 });

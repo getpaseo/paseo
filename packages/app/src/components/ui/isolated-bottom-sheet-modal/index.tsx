@@ -248,18 +248,67 @@ function SheetCloseSignal({ onClosed }: { onClosed: () => void }) {
 /**
  * Keeps a sheet out of the tree until it first opens, then in it until its dismissal completes:
  * render the sheet while `mounted`, and call `release` once it has dismissed. A sheet whose panel
- * leaves the screen is dropped at once, because its portal would outlive the panel.
+ * leaves the screen or whose optional `resetKey` changes is dropped at once without triggering a
+ * render-phase retry when already closed.
  */
-export function useSheetPresence(open: boolean) {
-  const [held, setHeld] = useState(open);
+export function useSheetPresence(open: boolean, resetKey?: string) {
+  const [held, setHeld] = useState<{ active: boolean; key: string | undefined }>({
+    active: open,
+    key: open ? resetKey : undefined,
+  });
+  const isHeld = held.active && held.key === resetKey;
   // A closed sheet has nothing to take down, so it doesn't follow its panel either.
-  const panelActive = useRetainedPanelActive({ subscribe: open || held });
-  const mounted = panelActive && (open || held);
-  if (held !== mounted) {
-    setHeld(mounted);
+  const panelActive = useRetainedPanelActive({ subscribe: open || isHeld });
+  const mounted = panelActive && (open || isHeld);
+  const nextKey = mounted ? resetKey : undefined;
+  if (held.active !== mounted || (mounted && held.key !== nextKey)) {
+    setHeld({ active: mounted, key: nextKey });
   }
-  const release = useCallback(() => setHeld(false), []);
+  const release = useCallback(() => setHeld({ active: false, key: undefined }), []);
   return { mounted, release };
+}
+
+/**
+ * Shared dismissal lifecycle for surfaces that render as either a bottom sheet or a popover:
+ * - In sheet mode, holds the sheet mounted via `useSheetPresence` until `handleSheetDismissed` runs,
+ *   which releases the hold and invokes `onDismissed`.
+ * - In popover mode, invokes `onDismissed` once an open active popover closes.
+ */
+export function useOverlayDismissal({
+  open,
+  active = true,
+  isSheet,
+  onDismissed,
+}: {
+  open: boolean;
+  active?: boolean;
+  isSheet: boolean;
+  onDismissed?: () => void;
+}) {
+  const { mounted, release } = useSheetPresence(isSheet && open);
+  const onDismissedRef = useRef(onDismissed);
+  onDismissedRef.current = onDismissed;
+  const wasPopoverOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (isSheet) {
+      wasPopoverOpenRef.current = false;
+      return;
+    }
+    if (open && active) {
+      wasPopoverOpenRef.current = true;
+    } else if (wasPopoverOpenRef.current) {
+      wasPopoverOpenRef.current = false;
+      onDismissedRef.current?.();
+    }
+  }, [active, isSheet, open]);
+
+  const handleSheetDismissed = useCallback(() => {
+    release();
+    onDismissedRef.current?.();
+  }, [release]);
+
+  return { sheetMounted: mounted, handleSheetDismissed };
 }
 
 export function useIsolatedBottomSheetVisibility({

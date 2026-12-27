@@ -1,5 +1,5 @@
 import type { WorkspaceCompactHeaderActions } from "./adaptive-workspace-chrome";
-import React, { Fragment, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import React, { Fragment, useCallback, useMemo, useState, type ReactElement } from "react";
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -12,7 +12,7 @@ import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useSheetPresence } from "@/components/ui/isolated-bottom-sheet-modal";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -375,28 +375,19 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
 }
 
 /**
- * Keyed open state paired with sheet-dismissal presence. While closed (`openKey === null`),
- * rebinding `key` performs zero render-phase `setState` calls; opening mounts the sheet on the
- * same render; closing keeps it mounted until the surface calls `release` on dismissal completion
- * (or until `key` / panel activity changes).
+ * Keyed open state paired with `useSheetPresence`. While closed (`openKey === null`), rebinding
+ * `key` performs zero render-phase `setState` calls; opening mounts the sheet on the same render;
+ * closing keeps it mounted until `release` runs (including batched sheet-initiated swipe
+ * dismissals) or until `key` / panel activity changes.
  */
 export function useKeyedSheetOpenState(key: string) {
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const [heldKey, setHeldKey] = useState<string | null>(null);
   const rawOpen = openKey === key;
-  const held = heldKey === key;
-  const panelActive = useRetainedPanelActive({ subscribe: rawOpen || held });
-  const open = panelActive && rawOpen;
-  const mounted = panelActive && (rawOpen || held);
-  const nextHeldKey = mounted ? key : null;
+  const { mounted, release } = useSheetPresence(rawOpen, key);
+  const open = mounted && rawOpen;
   if (openKey !== null && !open) {
     setOpenKey(null);
   }
-  if (heldKey !== nextHeldKey) {
-    setHeldKey(nextHeldKey);
-  }
-  const openRef = useRef(open);
-  openRef.current = open;
   const setOpen = useCallback(
     (next: boolean) => {
       setOpenKey((current) => {
@@ -406,10 +397,6 @@ export function useKeyedSheetOpenState(key: string) {
     },
     [key],
   );
-  const release = useCallback(() => {
-    if (openRef.current) return;
-    setHeldKey((current) => (current === key ? null : current));
-  }, [key]);
   return { open, setOpen, mounted, release };
 }
 

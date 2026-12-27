@@ -63,7 +63,7 @@ import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
   useIsolatedBottomSheetVisibility,
-  useSheetPresence,
+  useOverlayDismissal,
 } from "./isolated-bottom-sheet-modal";
 import {
   InlineHeaderView,
@@ -1149,7 +1149,6 @@ interface MobileBodyProps {
   title: string;
   header: SheetHeader | undefined;
   onClose: () => void;
-  onDismissed?: () => void;
   stickyHeader: ReactNode;
   toolbar: ReactNode;
   footer: ReactNode;
@@ -1172,16 +1171,10 @@ interface MobileBodyProps {
   children: ReactNode;
 }
 
-function MobileComboboxBody(props: MobileBodyProps): ReactElement | null {
-  const { mounted, release } = useSheetPresence(props.isOpen);
-  const onDismissedRef = useRef(props.onDismissed);
-  onDismissedRef.current = props.onDismissed;
-  const handleDismissed = useCallback(() => {
-    release();
-    onDismissedRef.current?.();
-  }, [release]);
-  // The visibility tracker must leave the tree with its sheet.
-  return mounted ? <MobileComboboxSheet {...props} onDismissed={handleDismissed} /> : null;
+function MobileComboboxBody(
+  props: MobileBodyProps & { mounted: boolean; onDismissed: () => void },
+): ReactElement | null {
+  return props.mounted ? <MobileComboboxSheet {...props} /> : null;
 }
 
 function MobileComboboxSheet(props: MobileBodyProps & { onDismissed: () => void }): ReactElement {
@@ -1728,21 +1721,12 @@ export function Combobox({
   useEffect(() => {
     if (!active && isOpen) handleClose();
   }, [active, isOpen, handleClose]);
-  const onDismissedRef = useRef(onDismissed);
-  onDismissedRef.current = onDismissed;
-  const wasDesktopOpenRef = useRef(false);
-  useEffect(() => {
-    if (isMobile) {
-      wasDesktopOpenRef.current = false;
-      return;
-    }
-    if (isOpen && active) {
-      wasDesktopOpenRef.current = true;
-    } else if (wasDesktopOpenRef.current) {
-      wasDesktopOpenRef.current = false;
-      onDismissedRef.current?.();
-    }
-  }, [active, isMobile, isOpen]);
+  const { sheetMounted, handleSheetDismissed } = useOverlayDismissal({
+    open: isOpen,
+    active,
+    isSheet: isMobile,
+    onDismissed,
+  });
   useDismissibleOverlay(isOpen, handleClose);
 
   useResetSearchOnOpen(isOpen, setSearchQueryWithCallback, bumpSearchResetKey);
@@ -2026,6 +2010,7 @@ export function Combobox({
   if (isMobile) {
     return (
       <MobileComboboxBody
+        mounted={sheetMounted}
         overlayLayer={floatingLayer}
         isOpen={isOpen}
         snapPoints={snapPoints}
@@ -2034,7 +2019,7 @@ export function Combobox({
         title={resolvedTitle}
         header={header}
         onClose={handleClose}
-        onDismissed={onDismissed}
+        onDismissed={handleSheetDismissed}
         stickyHeader={stickyHeader}
         toolbar={toolbar}
         footer={footer}

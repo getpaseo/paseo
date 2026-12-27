@@ -66,12 +66,13 @@ function ToolbarChromeAuto({
   bareChromeScope: Exclude<IconButtonChromeScope, "pill">;
 }) {
   const touchPrimaryPointer = useIsTouchPrimaryPointer();
-  const resolvedStyle = resolveToolbarStyle(touchPrimaryPointer);
-  const chromeScope: IconButtonChromeScope = resolvedStyle === "pill" ? "pill" : bareChromeScope;
   return (
-    <ToolbarStyleContext.Provider value={resolvedStyle}>
-      <IconButtonChromeProvider value={chromeScope}>{children}</IconButtonChromeProvider>
-    </ToolbarStyleContext.Provider>
+    <ToolbarChrome
+      toolbarStyle={resolveToolbarStyle(touchPrimaryPointer)}
+      bareChromeScope={bareChromeScope}
+    >
+      {children}
+    </ToolbarChrome>
   );
 }
 
