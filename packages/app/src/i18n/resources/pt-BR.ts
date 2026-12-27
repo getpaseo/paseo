@@ -1994,7 +1994,7 @@ export const ptBR: TranslationResources = {
     permissionTitle: "Permissão obrigatória",
     permissionMessage: "Permita acesso à sua biblioteca de fotos para anexar imagens.",
     cameraPermissionMessage: "Permita acesso à câmera para tirar uma foto.",
-    errorTitle: "Erro",
+    openSettings: "Abrir configurações",
     failedToSelect: "Falha ao selecionar imagem",
     failedToCapture: "Falha ao tirar foto",
     dialogTitle: "Anexar imagens",

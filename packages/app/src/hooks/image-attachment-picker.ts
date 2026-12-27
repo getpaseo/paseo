@@ -1,7 +1,6 @@
 import type { DesktopDialogBridge } from "@/desktop/host";
 import { RASTER_IMAGE_FILE_EXTENSIONS, resolveRasterImageMimeType } from "@/attachments/file-types";
 import { getFileNameFromPath } from "@/attachments/utils";
-import type { NormalizePickedImageOptions } from "@/hooks/picked-image-normalizer";
 import { i18n } from "@/i18n/i18next";
 import { isAbsolutePath } from "@/utils/path";
 
@@ -46,10 +45,8 @@ function requirePickedImageMimeType(input: {
   return mimeType;
 }
 
-/** The options only size camera photos, and the web app does not offer Take photo. */
 export async function normalizePickedImageAssets(
   assets: readonly ExpoImagePickerAssetLike[],
-  _options?: NormalizePickedImageOptions,
 ): Promise<PickedImageAttachmentInput[]> {
   return await Promise.all(
     assets.map(async (asset) => {

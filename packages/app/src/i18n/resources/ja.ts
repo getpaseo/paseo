@@ -1995,7 +1995,7 @@ export const ja: TranslationResources = {
     permissionTitle: "権限が必要です",
     permissionMessage: "画像を添付するにはフォトライブラリへのアクセスを許可してください。",
     cameraPermissionMessage: "写真を撮るにはカメラへのアクセスを許可してください。",
-    errorTitle: "エラー",
+    openSettings: "設定を開く",
     failedToSelect: "画像の選択に失敗しました",
     failedToCapture: "写真を撮影できませんでした",
     dialogTitle: "画像を添付",

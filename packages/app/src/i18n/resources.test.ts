@@ -868,7 +868,6 @@ describe("translation resources", () => {
     expect(en.imageAttachmentPicker.permissionMessage).toBe(
       "Please allow access to your photo library to attach images.",
     );
-    expect(en.imageAttachmentPicker.errorTitle).toBe("Error");
     expect(en.imageAttachmentPicker.failedToSelect).toBe("Failed to select image");
     expect(en.imageAttachmentPicker.dialogTitle).toBe("Attach images");
     expect(en.imageAttachmentPicker.dialogFilterName).toBe("Images");

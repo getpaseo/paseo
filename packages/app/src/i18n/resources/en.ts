@@ -1995,7 +1995,7 @@ export const en = {
     permissionTitle: "Permission required",
     permissionMessage: "Please allow access to your photo library to attach images.",
     cameraPermissionMessage: "Please allow camera access to take a photo.",
-    errorTitle: "Error",
+    openSettings: "Open Settings",
     failedToSelect: "Failed to select image",
     failedToCapture: "Failed to take photo",
     dialogTitle: "Attach images",

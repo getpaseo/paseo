@@ -2023,7 +2023,7 @@ export const ru: TranslationResources = {
     permissionTitle: "Требуется разрешение",
     permissionMessage: "Разрешите доступ к медиатеке, чтобы прикреплять изображения.",
     cameraPermissionMessage: "Разрешите доступ к камере, чтобы сделать фото.",
-    errorTitle: "Ошибка",
+    openSettings: "Открыть настройки",
     failedToSelect: "Не удалось выбрать изображение",
     failedToCapture: "Не удалось сделать фото",
     dialogTitle: "Прикрепить изображения",

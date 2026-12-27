@@ -1981,7 +1981,7 @@ export const zhCN: TranslationResources = {
     permissionTitle: "需要权限",
     permissionMessage: "请允许访问照片图库以附加图片。",
     cameraPermissionMessage: "请允许访问相机以拍照。",
-    errorTitle: "错误",
+    openSettings: "打开设置",
     failedToSelect: "选择图片失败",
     failedToCapture: "拍照失败",
     dialogTitle: "附加图片",

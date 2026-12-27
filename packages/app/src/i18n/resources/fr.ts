@@ -2028,7 +2028,7 @@ export const fr: TranslationResources = {
     permissionTitle: "Autorisation requise",
     permissionMessage: "Autorisez l’accès à votre photothèque pour joindre des images.",
     cameraPermissionMessage: "Autorisez l’accès à l’appareil photo pour prendre une photo.",
-    errorTitle: "Erreur",
+    openSettings: "Ouvrir les paramètres",
     failedToSelect: "Impossible de sélectionner l’image",
     failedToCapture: "Impossible de prendre la photo",
     dialogTitle: "Joindre des images",

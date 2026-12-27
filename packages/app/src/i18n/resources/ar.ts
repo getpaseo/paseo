@@ -2031,7 +2031,7 @@ export const ar: TranslationResources = {
     permissionTitle: "الإذن مطلوب",
     permissionMessage: "يرجى السماح بالوصول إلى مكتبة الصور الخاصة بك لإرفاق الصور.",
     cameraPermissionMessage: "يرجى السماح بالوصول إلى الكاميرا لالتقاط صورة.",
-    errorTitle: "خطأ",
+    openSettings: "فتح الإعدادات",
     failedToSelect: "فشل في تحديد الصورة",
     failedToCapture: "فشل في التقاط الصورة",
     dialogTitle: "إرفاق الصور",

@@ -2001,7 +2001,7 @@ export const ko: TranslationResources = {
     permissionTitle: "권한 필요",
     permissionMessage: "이미지를 첨부하려면 사진 라이브러리 접근을 허용해 주세요.",
     cameraPermissionMessage: "사진을 찍으려면 카메라 접근을 허용해 주세요.",
-    errorTitle: "오류",
+    openSettings: "설정 열기",
     failedToSelect: "이미지를 선택하지 못했습니다",
     failedToCapture: "사진을 찍지 못했습니다",
     dialogTitle: "이미지 첨부",

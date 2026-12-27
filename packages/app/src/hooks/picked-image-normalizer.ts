@@ -18,8 +18,7 @@ export interface ExpoImagePickerAssetLike {
 
 /**
  * Longest edge, in pixels, applied when converting HEIC/HEIF camera photos to JPEG.
- * Already-supported JPEG/PNG assets keep their original resolution and quality, unless the caller
- * asks for `downscaleOversized`.
+ * Already-supported JPEG/PNG assets keep their original resolution and quality.
  */
 export const MAX_PICKED_IMAGE_EDGE = 2000;
 const JPEG_COMPRESS = 0.85;
@@ -34,15 +33,6 @@ export interface RenderPickedImageOptions {
 
 export type RenderPickedImage = (uri: string, options: RenderPickedImageOptions) => Promise<string>;
 export type ReadPickedImageHeader = (uri: string) => Promise<Uint8Array | null>;
-
-export interface NormalizePickedImageOptions {
-  /** Also fit JPEG/PNG assets to MAX_PICKED_IMAGE_EDGE. */
-  downscaleOversized?: boolean;
-}
-
-interface NormalizePickedImageWithOptions extends NormalizePickedImageOptions {
-  readHeader?: ReadPickedImageHeader;
-}
 
 interface SupportedPickedImageFormat {
   mimeType: "image/jpeg" | "image/png";
@@ -205,16 +195,13 @@ function replaceFileExtension(
 export async function normalizePickedImageAssetsWith(
   assets: readonly ExpoImagePickerAssetLike[],
   render: RenderPickedImage,
-  { readHeader, downscaleOversized = false }: NormalizePickedImageWithOptions = {},
+  readHeader?: ReadPickedImageHeader,
 ): Promise<PickedImageAttachmentInput[]> {
   return await Promise.all(
     assets.map(async (asset) => {
       const header = readHeader ? await readHeader(asset.uri) : null;
       const supportedFormat = pickedAssetSupportedFormat(asset, header);
-      const isHeif = isHeifAsset(asset, header);
-      const shouldFit = supportedFormat ? downscaleOversized : isHeif;
-      const resize = shouldFit ? resizeToFit(asset) : null;
-      if (supportedFormat && !resize) {
+      if (supportedFormat) {
         return {
           source: { kind: "file_uri", uri: asset.uri },
           mimeType: supportedFormat.mimeType,
@@ -222,7 +209,8 @@ export async function normalizePickedImageAssetsWith(
         };
       }
 
-      const outputFormat = supportedFormat ?? convertedFormat(asset, header);
+      const outputFormat = convertedFormat(asset, header);
+      const resize = isHeifAsset(asset, header) ? resizeToFit(asset) : null;
       const renderedUri = await render(asset.uri, {
         format: outputFormat.render,
         compress: JPEG_COMPRESS,

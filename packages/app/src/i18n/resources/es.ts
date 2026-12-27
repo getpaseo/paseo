@@ -2007,7 +2007,7 @@ export const es: TranslationResources = {
     permissionTitle: "Permiso requerido",
     permissionMessage: "Permita el acceso a su biblioteca de fotos para adjuntar imágenes.",
     cameraPermissionMessage: "Permita el acceso a la cámara para tomar una foto.",
-    errorTitle: "Error",
+    openSettings: "Abrir Ajustes",
     failedToSelect: "No se pudo seleccionar la imagen",
     failedToCapture: "No se pudo tomar la foto",
     dialogTitle: "Adjuntar imágenes",
