@@ -10,6 +10,7 @@ export const TextInput = createUnistylesElement(RN.TextInput);
 TextInput.State = TextInputState;
 export const Pressable = createUnistylesElement(RN.Pressable);
 export const Image = createUnistylesElement(RN.Image);
+Image.getSize = RN.Image.getSize;
 export const ImageBackground = createUnistylesElement(RN.ImageBackground);
 export const FlatList = createUnistylesElement(RN.FlatList);
 export const SectionList = createUnistylesElement(RN.SectionList);
