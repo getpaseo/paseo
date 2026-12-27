@@ -119,7 +119,9 @@ export function buildProviderSwitchHandoff(input: {
     },
   );
 
-  if (entries.length === 0 && !hasOlder) {
+  const hasConversation =
+    entries.length > 0 && boundedRows.some((row) => row.item.type !== "provider_switch");
+  if (!hasConversation && !hasOlder) {
     return {
       attachment: null,
       summary: {

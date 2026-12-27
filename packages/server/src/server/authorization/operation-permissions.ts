@@ -3,6 +3,12 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.
 import type { DaemonPermission } from "./index.js";
 
 type InboundOperation = SessionInboundMessage["type"];
+
+/** What decides the permission an inbound message takes. */
+export interface InboundOperationMessage {
+  type: InboundOperation;
+  providerSwitch?: unknown;
+}
 type OutboundOperation = SessionOutboundMessage["type"];
 export type PermissionRequirement =
   | DaemonPermission
@@ -635,8 +641,14 @@ const OUTBOUND_PERMISSION = {
   write_project_config_response: "workspace.write",
 } as const satisfies Record<OutboundOperation, PermissionRequirement>;
 
-export function requiredPermissionForInbound(operation: InboundOperation): PermissionRequirement {
-  return INBOUND_PERMISSION[operation];
+export function requiredPermissionForInbound(
+  message: InboundOperationMessage,
+): PermissionRequirement {
+  // It changes the agent's provider, which takes the permission a provider switch takes.
+  if (message.type === "send_agent_message_request" && message.providerSwitch) {
+    return INBOUND_PERMISSION["agent.provider.switch.request"];
+  }
+  return INBOUND_PERMISSION[message.type];
 }
 
 export function requiredPermissionForOutbound(
