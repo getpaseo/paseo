@@ -243,8 +243,9 @@ export function setPendingSameHostWorkspace(
   state.pending = next;
   state.onFlush = onFlush;
   const generation = state.flushGeneration;
-  // Stage 1 runs after useDeckWorkspace's UserBlockingPriority task queues React's microtask;
-  // deferring Stage 2 via queueMicrotask guarantees React schedules DefaultLane render first.
+  // Stage 1 runs after PresentedWorkspaceProvider's UserBlockingPriority task queues React's
+  // microtask; deferring Stage 2 via queueMicrotask guarantees React schedules DefaultLane render
+  // first.
   state.flushTask = scheduleTask(LowPriority, () => {
     state.flushTask = null;
     if (state.flushGeneration !== generation) return;
