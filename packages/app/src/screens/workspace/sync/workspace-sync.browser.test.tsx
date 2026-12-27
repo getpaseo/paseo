@@ -1,13 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useEffect, useLayoutEffect } from "react";
+import React, { act, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
+import {
+  PresentedWorkspaceProvider,
+  useDeckWorkspace,
+} from "@/screens/workspace/presented-workspace";
 import { WorkspaceSync, type WorkspaceSyncProps } from "@/screens/workspace/sync";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
-import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
   useWorkspaceAgentVisibility,
@@ -23,9 +27,10 @@ import { createTestIdleAgent } from "@/test/agent";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
-  markCommitTaskEnd,
+  useWorkspaceCommitEvents,
 } from "@/test/scheduler-split";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
@@ -254,20 +259,12 @@ describe("WorkspaceSync", () => {
       const { workspaceLayout, uiTabs } = layoutTabs;
       const agentVisibility = useWorkspaceAgentVisibility(workspace);
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
         if (workspace.workspaceId === "ws-b" && reconciledSynchronouslyInSwitchLayout === null) {
           reconciledSynchronouslyInSwitchLayout =
             useWorkspaceLayoutStore.getState().layoutByWorkspace[wsB.key] !== undefined;
         }
-      }, [workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
       }, [workspace.workspaceId]);
 
       return (
@@ -314,19 +311,28 @@ describe("WorkspaceSync", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
+    const routeStore = createMemoryRouteLocationStore("/");
+    const renderRoute = (workspace: WorkspaceRef) => {
+      flushSync(() => {
+        routeStore.setPathname(buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId));
+        root?.render(
+          <RouteLocationProvider store={routeStore}>
+            <PresentedWorkspaceProvider>
+              <SplitHarness routeWorkspace={workspace} />
+            </PresentedWorkspaceProvider>
+          </RouteLocationProvider>,
+        );
+      });
+    };
 
     // 1. Mount ws-a and let initial reconciliation settle.
-    flushSync(() => {
-      root?.render(<SplitHarness routeWorkspace={wsA} />);
-    });
+    renderRoute(wsA);
     await flushScheduler();
     events.length = 0;
 
     // 2. Switch to unreconciled first-visit ws-b: reconciliation must be deferred past Commit 1's
     // layout pass so passive effects do not flush before task-end.
-    flushSync(() => {
-      root?.render(<SplitHarness routeWorkspace={wsB} />);
-    });
+    renderRoute(wsB);
     await flushScheduler();
 
     expectPassiveEffectsAfterTaskEnd(events, { fromId: "ws-a", toId: "ws-b" });

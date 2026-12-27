@@ -16,6 +16,7 @@ import {
 } from "react-native";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useKeyedState } from "@/hooks/use-keyed-state";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import type {
   PromptEditorHandle,
   PromptEditorProps,
@@ -139,6 +140,7 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
   } = props;
   const inputRef = useRef<EditingTextInputHandle | null>(null);
   const selectionRef = useRef(endOf(initialText));
+  const layoutDeferral = useLayoutCommitDeferral();
   // Native text inputs report no line count, so an invisible copy of the text reports it.
   // Keyed by `resetKey` so draft reloads sync during render without a SyncLane layout setState.
   const [measuredText, setMeasuredText] = useKeyedState(resetKey, initialText);
@@ -152,6 +154,24 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
       inputRef.current?.replaceText(text, selection, options);
     },
     [],
+  );
+
+  const reloadInputText = useCallback(
+    (text: string): (() => void) | undefined => {
+      const previousText = inputRef.current?.getText() ?? "";
+      syncInputText(text);
+      // Clearing non-empty text on the same native input discards Android's cached multiline
+      // height. Deferring the swap during a split workspace transition keeps Commit 1 free of
+      // SyncLane updates while still clearing text before paint above.
+      if (text === "" && previousText !== "") {
+        return applyOrDeferLayoutUpdate(layoutDeferral, () => {
+          if (inputRef.current?.getText() !== "") return;
+          inputRef.current?.reset();
+        });
+      }
+      return undefined;
+    },
+    [layoutDeferral, syncInputText],
   );
 
   const replaceText = useCallback(
@@ -195,8 +215,8 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
   );
 
   // Render already synced `pristineEmpty` and `measuredText` for `resetKey`, so layout only
-  // updates the imperative native input without scheduling a SyncLane state update.
-  useResetKey({ resetKey, initialText, replaceText: syncInputText });
+  // updates the imperative native input (and resets multiline height if clearing non-empty text).
+  useResetKey({ resetKey, initialText, replaceText: reloadInputText });
 
   const handleFocus = useCallback(() => {
     // Once focused, native may queue a keystroke before JS sees it; exclude this instance from

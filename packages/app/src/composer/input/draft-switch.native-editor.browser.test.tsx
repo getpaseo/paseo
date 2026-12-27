@@ -1,6 +1,6 @@
 // The composer with the native prompt editor, which web files resolve over. The web editor keeps
 // one input for every draft, so only this pairing shows which of the composer's keys replaces it.
-import React, { useCallback, useEffect, useLayoutEffect } from "react";
+import React, { useCallback, useLayoutEffect } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,13 +11,18 @@ import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/compo
 import type { TextReplacement } from "@/composer/types";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
-import { useDeckWorkspace } from "@/screens/workspace/use-deck-workspace";
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
+import {
+  PresentedWorkspaceProvider,
+  useDeckWorkspace,
+} from "@/screens/workspace/presented-workspace";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import {
   expectPassiveEffectsAfterTaskEnd,
   flushScheduler,
-  markCommitTaskEnd,
+  useWorkspaceCommitEvents,
 } from "@/test/scheduler-split";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { MessageInput } from "./input";
@@ -244,6 +249,7 @@ describe("workspace switch split leaks", () => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
+    const routeStore = createMemoryRouteLocationStore("/");
     const events: string[] = [];
     const focusChanges: boolean[] = [];
     const focusChangesDuringLayout: Record<string, boolean[]> = {};
@@ -262,17 +268,9 @@ describe("workspace switch split leaks", () => {
       const shown = drafts[workspace.workspaceId];
       const editingSession = sessions[workspace.workspaceId as "ws-a" | "ws-b"];
 
+      useWorkspaceCommitEvents(events, workspace.workspaceId);
       useLayoutEffect(() => {
-        events.push(`layout:${workspace.workspaceId}`);
         focusChangesDuringLayout[workspace.workspaceId] = [...focusChanges];
-        markCommitTaskEnd(events, `task-end:${workspace.workspaceId}`);
-      }, [workspace.workspaceId]);
-
-      useEffect(() => {
-        events.push(`passive-mount:${workspace.workspaceId}`);
-        return () => {
-          events.push(`passive-unmount:${workspace.workspaceId}`);
-        };
       }, [workspace.workspaceId]);
 
       const handleFocusChange = useCallback(
@@ -283,12 +281,22 @@ describe("workspace switch split leaks", () => {
         [reportInputFocus],
       );
 
+      // Persist live edits back into the active workspace's draft (matching useDraftStore) so
+      // returning to the workspace proves whether switching preserved or cleared the draft.
+      const handleChangeText = useCallback(
+        (text: string) => {
+          owner.onChangeText(text);
+          drafts[workspace.workspaceId] = draft(workspace.workspaceId, 0, text);
+        },
+        [workspace.workspaceId],
+      );
+
       return (
         <MessageInput
           editingSession={editingSession}
           value={shown.text}
           textReplacement={shown}
-          onChangeText={owner.onChangeText}
+          onChangeText={handleChangeText}
           onSelectionChange={owner.onSelectionChange}
           onFocusChange={handleFocusChange}
           onSubmit={noop}
@@ -328,7 +336,16 @@ describe("workspace switch split leaks", () => {
       owner,
       renderWorkspace: (workspace: WorkspaceRef) => {
         flushSync(() => {
-          root?.render(<Harness routeWorkspace={workspace} />);
+          routeStore.setPathname(
+            buildHostWorkspaceRoute(workspace.serverId, workspace.workspaceId),
+          );
+          root?.render(
+            <RouteLocationProvider store={routeStore}>
+              <PresentedWorkspaceProvider>
+                <Harness routeWorkspace={workspace} />
+              </PresentedWorkspaceProvider>
+            </RouteLocationProvider>,
+          );
         });
       },
       input: () => host!.querySelector("textarea")!,
@@ -388,11 +405,12 @@ describe("workspace switch split leaks", () => {
 
     expectPassiveEffectsAfterTaskEnd(mounted.events, { fromId: "ws-a", toId: "ws-b" });
     expect(mounted.input().value).toBe("");
+    // Leaving A must not publish a clear back to the draft owner.
+    expect(mounted.owner.changes).toEqual(["unsent draft\nline 2"]);
     // PromptEditor mounts one fresh input for ws-b without an extra EditingTextInput.reset() remount.
     expect(nativeMetrics.mountCount).toBe(mountsBefore + 1);
 
-    // Switching back to workspace A restores the saved draft without leaking passive effects.
-    mounted.drafts["ws-a"] = draft("ws-a", 0, "unsent draft\nline 2");
+    // Switching back to workspace A without reseeding confirms the owner's draft survived intact.
     mounted.events.length = 0;
     mounted.renderWorkspace(WS_A);
     await flushScheduler();
