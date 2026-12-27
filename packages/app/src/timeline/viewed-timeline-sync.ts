@@ -4,7 +4,11 @@ import {
   planTimelineResumeFetch,
   type ProjectedTimelineForwardFetchPlan,
 } from "./timeline-sync-plan";
-import type { CachedTimeline } from "@/runtime/replica-cache";
+import type {
+  CachedTimeline,
+  TimelineSyncReadInfo,
+  TimelineWarmOutcome,
+} from "@/runtime/replica-cache";
 import {
   selectAgentTimelineState,
   selectAgentUnsettledTurn,
@@ -42,7 +46,12 @@ import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
-  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | null | undefined;
+  readTimelineSync?(
+    serverId: string,
+    agentId: string,
+    onRead?: (info: TimelineSyncReadInfo) => void,
+  ): CachedTimeline | null | undefined;
+  warmTimeline?(serverId: string, agentId: string): TimelineWarmOutcome;
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void;
 }
 
@@ -130,8 +139,14 @@ export interface TimelinePreparation {
   readonly done: Promise<void>;
 }
 
+export interface TimelineSyncReadMeasurement extends TimelineSyncReadInfo {
+  durationMs: number;
+}
+
 export interface TimelineReplica {
   prepare(agentId: string): TimelinePreparation;
+  warm(agentId: string): TimelineWarmOutcome;
+  observeSyncRead?(listener: (info: TimelineSyncReadMeasurement) => void): () => void;
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined;
   timelineUpdated(agentId: string): void;
   catchUpOwed(agentId: string): void;
@@ -143,6 +158,7 @@ export interface TimelineReplica {
 class TimelineReplicaOwner implements TimelineReplica {
   private readonly cachedRanges = new Map<string, AgentTimelineCursorState>();
   private readonly preparations = new Map<string, TimelinePreparation>();
+  private readonly syncReadListeners = new Set<(info: TimelineSyncReadMeasurement) => void>();
   // A cache read in flight still carries the turn as it was saved. Once the catch-up has
   // settled, that turn must not come back with the cached messages.
   private readonly settledDuringPreparation = new Set<string>();
@@ -164,7 +180,25 @@ class TimelineReplicaOwner implements TimelineReplica {
       return { withoutHistory: false, done: Promise.resolve() };
     }
     if (beforeTimeline.status !== "synced") {
-      const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
+      const observe = this.syncReadListeners.size > 0;
+      const readStartMs = observe ? performance.now() : undefined;
+      let readInfo: TimelineSyncReadInfo | undefined;
+      const stored = this.storage.readTimelineSync?.(
+        this.serverId,
+        agentId,
+        observe
+          ? (info) => {
+              readInfo = info;
+            }
+          : undefined,
+      );
+      if (readStartMs !== undefined && readInfo) {
+        const measurement: TimelineSyncReadMeasurement = {
+          source: readInfo.source,
+          durationMs: Math.max(0, performance.now() - readStartMs),
+        };
+        for (const listener of this.syncReadListeners) listener(measurement);
+      }
       // `undefined` means only an asynchronous read can tell.
       if (stored !== undefined) {
         try {
@@ -236,6 +270,20 @@ class TimelineReplicaOwner implements TimelineReplica {
       isTurnSettled: () => this.settledDuringPreparation.has(agentId),
     }).finally(() => useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId));
     this.publishRestoredRange(agentId, stored);
+  }
+
+  warm(agentId: string): TimelineWarmOutcome {
+    if (this.preparations.has(agentId)) return "skipped";
+    const before = useSessionStore.getState().sessions[this.serverId];
+    if (selectAgentTimelineState(before, agentId).status !== "cold") return "skipped";
+    return this.storage.warmTimeline?.(this.serverId, agentId) ?? "skipped";
+  }
+
+  observeSyncRead(listener: (info: TimelineSyncReadMeasurement) => void): () => void {
+    this.syncReadListeners.add(listener);
+    return () => {
+      this.syncReadListeners.delete(listener);
+    };
   }
 
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined {
@@ -595,6 +643,10 @@ export interface ViewedTimelineSync extends ViewedTimelineUiBridge {
    * restored from disk at launch and those tabs are chats the user opened days ago.
    */
   replaceOpenTabAgentIds(agentIds: string[]): void;
+  /** Pre-reads a cold chat into the replica cache's single held copy with zero side effects. */
+  warmTimeline?(agentId: string): TimelineWarmOutcome;
+  /** Observes synchronous cache timeline reads performed by this owner's replica. */
+  observeSyncTimelineRead?(listener: (info: TimelineSyncReadMeasurement) => void): () => void;
   setActive(active: boolean): void;
   setConnected(connected: boolean): void;
   recoverGap(agentId: string, cursor: { epoch: string; endSeq: number }): void;
@@ -608,6 +660,8 @@ export interface ViewedTimelineMembership extends ViewedTimelineSync {
    * a hidden one does until it is archived or falls past the hidden limit.
    */
   isResident(agentId: string): boolean;
+  /** Whether this owner has already loaded or started loading the chat's cached copy. */
+  hasLoadedCache(agentId: string): boolean;
   /** The chats that keep a transcript, least recently shown first. */
   shownAgentIds(): string[];
   /** Re-reads `isArchived` for the opened chats, after the active list changed. */
@@ -788,6 +842,13 @@ export function createViewedTimelineOwner(input: {
   });
   return {
     ...sync,
+    warmTimeline(agentId) {
+      if (isArchived(agentId) || sync.hasLoadedCache(agentId)) return "skipped";
+      return input.replica.warm(agentId);
+    },
+    observeSyncTimelineRead(listener) {
+      return input.replica.observeSyncRead?.(listener) ?? (() => {});
+    },
     applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its chat was released must not bring it back.
       if (!sync.isResident(receivedPayload.agentId)) return "discarded";
@@ -1579,6 +1640,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   return {
     isResident,
+    hasLoadedCache: (agentId) => loadedCache.has(agentId) || cacheLoads.has(agentId),
     shownAgentIds: () => [...shownOrder],
     archiveChanged() {
       publishVisibleMembership();

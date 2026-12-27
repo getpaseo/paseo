@@ -24,6 +24,7 @@ import {
   registerBeforeNavigateToWorkspaceListener,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import type { TimelineWarmOutcome } from "@/runtime/replica-cache";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspaceExists } from "@/stores/session-store-hooks/selectors";
@@ -63,31 +64,55 @@ export type { FirstContent, SwitchDestination, WorkspaceSwitchCommand };
 
 let nextPrepareLeaseId = 0;
 
+function selectSwitchTargetAgentIds(destination: ActiveWorkspaceSelection): string[] {
+  const sessions = useSessionStore.getState();
+  const key = buildWorkspaceTabPersistenceKey(destination);
+  const state = useWorkspaceLayoutStore.getState();
+  const layout = key ? state.layoutByWorkspace[key] : null;
+  return layout && key
+    ? selectVisibleAgentIds({
+        layout,
+        tabs: collectAllTabs(layout.root),
+        routeFocused: true,
+        focusedPaneOnly: true,
+        explorerPaneId: selectExplorerSidebarPaneId(state, key),
+        explorerVisible: false,
+      })
+    : Array.from(
+        createWorkspaceAgentVisibilitySelector(destination)(sessions).autoOpenAgentIds,
+      ).slice(0, 1);
+}
+
+function warmHistory(destination: ActiveWorkspaceSelection): TimelineWarmOutcome {
+  const sessions = useSessionStore.getState();
+  const sync = sessions.sessions[destination.serverId]?.viewedTimelineSync;
+  if (!sync?.warmTimeline) return "skipped";
+  const agentId = selectSwitchTargetAgentIds(destination)[0];
+  if (!agentId) return "skipped";
+  return sync.warmTimeline(agentId);
+}
+
 function prepareHistory(destination: ActiveWorkspaceSelection) {
   const sessions = useSessionStore.getState();
   const sync = sessions.sessions[destination.serverId]?.viewedTimelineSync;
   const key = buildWorkspaceTabPersistenceKey(destination);
-  const state = useWorkspaceLayoutStore.getState();
-  const layout = key ? state.layoutByWorkspace[key] : null;
-  const ids =
-    layout && key
-      ? selectVisibleAgentIds({
-          layout,
-          tabs: collectAllTabs(layout.root),
-          routeFocused: true,
-          focusedPaneOnly: true,
-          explorerPaneId: selectExplorerSidebarPaneId(state, key),
-          explorerVisible: false,
-        })
-      : Array.from(
-          createWorkspaceAgentVisibilitySelector(destination)(sessions).autoOpenAgentIds,
-        ).slice(0, 1);
+  const ids = selectSwitchTargetAgentIds(destination);
   // Share the replica's in-flight read with the destination until its own visibility takes over.
   // Release in a `LowPriority` task (after the commit task ends and `useViewedAgentTimelines`
   // publishes in passive effects at `NormalPriority`) so releasing the lease never fires sync store
   // writes inside the destination commit or drops visibility to zero during handoff.
   const owner = `mobile-switch:${++nextPrepareLeaseId}:${key}`;
-  sync?.replaceVisibleAgentIds(owner, ids);
+  const diagnostics = watchdog?.workspaceSwitch;
+  const stopObservingRead = diagnostics
+    ? sync?.observeSyncTimelineRead?.((info) => {
+        diagnostics.timelineRead(info);
+      })
+    : undefined;
+  try {
+    sync?.replaceVisibleAgentIds(owner, ids);
+  } finally {
+    stopObservingRead?.();
+  }
   return () => {
     if (!sync) return;
     scheduleTask(LowPriority, () => {
@@ -216,6 +241,7 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
   const [command] = useState<WorkspaceSwitchCommand>(() =>
     createWorkspaceSwitchCommand({
       pressClock: watchdog?.now,
+      diagnostics: watchdog?.workspaceSwitch,
       isCompactNative: () => isNative && stateRef.current.isCompact,
       getController: () => stateRef.current.runtime?.controller ?? null,
       getFocusedWorkspace: getFocusedWorkspaceSelection,
@@ -226,6 +252,7 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
       },
       workspaceExists: ({ serverId, workspaceId }) =>
         selectWorkspaceExists(useSessionStore.getState(), serverId, workspaceId),
+      warmWorkspace: warmHistory,
       navigateToWorkspace: ({ serverId, workspaceId }) => {
         navigateToWorkspace({ serverId, workspaceId });
       },
