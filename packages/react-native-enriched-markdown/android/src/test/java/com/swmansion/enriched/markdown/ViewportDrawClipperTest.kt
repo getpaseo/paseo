@@ -6,7 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Rect
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.Looper
 import android.text.Selection
@@ -18,18 +18,18 @@ import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.View.MeasureSpec
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.facebook.react.uimanager.DisplayMetricsHolder
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
-import com.swmansion.enriched.markdown.spans.CodeBackgroundSpan
 import com.swmansion.enriched.markdown.spans.ImageSpan
 import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.test.MarkdownRenderTestSupport
 import com.swmansion.enriched.markdown.test.TestAstFactory
-import com.swmansion.enriched.markdown.utils.text.view.ViewportDrawClipper
+import com.swmansion.enriched.markdown.utils.text.ImageCache
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -42,8 +42,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
-import java.io.FileOutputStream
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -78,6 +77,18 @@ class ViewportDrawClipperTest {
 
   private fun wasInvalidated(view: View): Boolean = shadowOf(view).wasInvalidated()
 
+  private fun dispatchScrollChanged(observer: ViewTreeObserver) {
+    ReflectionHelpers.callInstanceMethod<Unit>(observer, "dispatchOnScrollChanged")
+  }
+
+  private fun observerListenerCount(
+    observer: ViewTreeObserver,
+    fieldName: String,
+  ): Int {
+    val list: Any = ReflectionHelpers.getField(observer, fieldName) ?: return 0
+    return ReflectionHelpers.callInstanceMethod(list, "size")
+  }
+
   @Before
   fun setUp() {
     context = ContextThemeWrapper(RuntimeEnvironment.getApplication(), androidx.appcompat.R.style.Theme_AppCompat)
@@ -105,6 +116,7 @@ class ViewportDrawClipperTest {
     viewportWidth: Int = 360,
     viewportHeight: Int = 400,
     topSpacerHeight: Int = 0,
+    bottomSpacerHeight: Int = 0,
   ): Pair<ScrollView, LinearLayout> {
     val scrollView = ScrollView(context)
     val column =
@@ -118,6 +130,12 @@ class ViewportDrawClipperTest {
       )
     }
     column.addView(contentView, LinearLayout.LayoutParams(viewportWidth, LinearLayout.LayoutParams.WRAP_CONTENT))
+    if (bottomSpacerHeight > 0) {
+      column.addView(
+        View(context),
+        LinearLayout.LayoutParams(viewportWidth, bottomSpacerHeight),
+      )
+    }
     scrollView.addView(column, FrameLayout.LayoutParams(viewportWidth, FrameLayout.LayoutParams.WRAP_CONTENT))
 
     val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -176,6 +194,23 @@ class ViewportDrawClipperTest {
     assertEquals("Expected 0 differing pixels in y=$y0..$y1", 0, diffs)
   }
 
+  private fun countColorPixels(
+    bitmap: Bitmap,
+    color: Int,
+    top: Int,
+    bottom: Int,
+  ): Int {
+    val y0 = top.coerceAtLeast(0)
+    val y1 = bottom.coerceAtMost(bitmap.height)
+    var count = 0
+    for (y in y0 until y1) {
+      for (x in 0 until bitmap.width) {
+        if (bitmap.getPixel(x, y) == color) count++
+      }
+    }
+    return count
+  }
+
   @Test
   fun tallMessageScrolledToBottomDrawsOnlyVisibleWindowWithExactPixelParity() {
     val (spanned, tracker) = buildLongMarkdownSpannable(paragraphCount = 60)
@@ -190,11 +225,8 @@ class ViewportDrawClipperTest {
     val bottomScrollY = (view.height - scrollView.height).coerceAtLeast(0)
     scrollView.scrollTo(0, bottomScrollY)
 
-    // Reference full unclipped bitmap via software canvas (bypasses viewport clipper)
-    val unclipped = drawSoftware(view)
+    // Draw clipped hardware frame FIRST (before any software reference draw)
     tracker.drawnLines.clear()
-
-    // Hardware draw must clip to the visible bottom window and skip lines far above the viewport
     val clipped = drawHardware(view)
     val totalLines = view.layout.lineCount
     assertTrue("Expected tall layout (>= 80 lines), got $totalLines", totalLines >= 80)
@@ -206,6 +238,8 @@ class ViewportDrawClipperTest {
     assertTrue("Last visible line must be drawn", (totalLines - 1) in tracker.drawnLines)
     assertTrue("Clipper should stay active while top portion is unrecorded", view.viewportDrawClipper.isClipped)
 
+    // Reference full unclipped bitmap via software canvas (bypasses viewport clipper)
+    val unclipped = drawSoftware(view)
     // Visible viewport region [bottomScrollY..view.height] must match unclipped pixels identically
     assertRegionPixelsEqual(unclipped, clipped, bottomScrollY, view.height)
 
@@ -227,7 +261,6 @@ class ViewportDrawClipperTest {
 
     drawHardware(view).recycle()
     assertTrue(view.viewportDrawClipper.isClipped)
-    clearInvalidated(view)
 
     // Simulate LegendList inserting a 2000px scroll-reserve row above and shifting scrollY by +2000px simultaneously
     val spacer = column.getChildAt(0)
@@ -238,8 +271,10 @@ class ViewportDrawClipperTest {
     )
     scrollView.layout(0, 0, 360, 400)
     scrollView.scrollTo(0, bottomScrollY + 2000)
+
     clearInvalidated(view)
-    view.viewportDrawClipper.onViewportMayHaveChanged()
+    dispatchScrollChanged(view.viewTreeObserver)
+    view.viewTreeObserver.dispatchOnGlobalLayout()
 
     assertFalse(
       "Preserving local visible coordinates after scroll-reserve insert must not trigger spurious invalidation",
@@ -248,7 +283,7 @@ class ViewportDrawClipperTest {
   }
 
   @Test
-  fun scrollingUpExpandsWindowAndDetachesListenersOnceFullyDrawn() {
+  fun scrollingUpViaViewTreeObserverExpandsWindowAndRemovesListenersOnceFullyDrawn() {
     val (spanned, tracker) = buildLongMarkdownSpannable(paragraphCount = 50)
     val view =
       EnrichedMarkdownInternalText(context).apply {
@@ -256,23 +291,48 @@ class ViewportDrawClipperTest {
         applyStyledText(spanned)
       }
     val (scrollView, _) = mountInScrollView(view, viewportWidth = 360, viewportHeight = 400)
+    val observer = view.viewTreeObserver
+    val scrollListenersBefore = observerListenerCount(observer, "mOnScrollChangedListeners")
+    val layoutListenersBefore = observerListenerCount(observer, "mOnGlobalLayoutListeners")
+
     val bottomScrollY = (view.height - scrollView.height).coerceAtLeast(0)
     scrollView.scrollTo(0, bottomScrollY)
 
-    val unclipped = drawSoftware(view)
     drawHardware(view).recycle()
     assertTrue(view.viewportDrawClipper.isClipped)
+    assertEquals(
+      "Clipped state must register an OnScrollChangedListener",
+      scrollListenersBefore + 1,
+      observerListenerCount(observer, "mOnScrollChangedListeners"),
+    )
+    assertEquals(
+      "Clipped state must register an OnGlobalLayoutListener",
+      layoutListenersBefore + 1,
+      observerListenerCount(observer, "mOnGlobalLayoutListeners"),
+    )
 
-    // Scroll all the way to the top
+    // Scroll all the way to the top and dispatch through the real ViewTreeObserver
     clearInvalidated(view)
     scrollView.scrollTo(0, 0)
-    view.viewportDrawClipper.onViewportMayHaveChanged()
-    assertTrue("Scrolling up past clipped edge must invalidate immediately", wasInvalidated(view))
+    dispatchScrollChanged(observer)
+    assertTrue("Scrolling up past clipped edge must invalidate via OnScrollChangedListener", wasInvalidated(view))
 
     tracker.drawnLines.clear()
     val afterScroll = drawHardware(view)
     assertTrue("Line 0 must be drawn after scrolling to top", 0 in tracker.drawnLines)
-    assertFalse("Clipper must detach and become unclipped once full height is covered", view.viewportDrawClipper.isClipped)
+    assertFalse("Clipper must become unclipped once full height is covered", view.viewportDrawClipper.isClipped)
+    assertEquals(
+      "Unclipping must remove the OnScrollChangedListener from ViewTreeObserver",
+      scrollListenersBefore,
+      observerListenerCount(observer, "mOnScrollChangedListeners"),
+    )
+    assertEquals(
+      "Unclipping must remove the OnGlobalLayoutListener from ViewTreeObserver",
+      layoutListenersBefore,
+      observerListenerCount(observer, "mOnGlobalLayoutListeners"),
+    )
+
+    val unclipped = drawSoftware(view)
     assertRegionPixelsEqual(unclipped, afterScroll, 0, scrollView.height)
 
     unclipped.recycle()
@@ -287,25 +347,10 @@ class ViewportDrawClipperTest {
         setTextSize(TypedValue.COMPLEX_UNIT_PX, style.paragraphStyle.fontSize)
         applyStyledText(spanned)
       }
-    val scrollView = ScrollView(context)
-    val column =
-      LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(view, LinearLayout.LayoutParams(360, LinearLayout.LayoutParams.WRAP_CONTENT))
-        // Add 3000px of newer messages below so `view` sits completely above the viewport
-        addView(View(context), LinearLayout.LayoutParams(360, 3000))
-      }
-    scrollView.addView(column, FrameLayout.LayoutParams(360, FrameLayout.LayoutParams.WRAP_CONTENT))
-    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-    activity.setContentView(scrollView, FrameLayout.LayoutParams(360, 400))
-    scrollView.measure(
-      MeasureSpec.makeMeasureSpec(360, MeasureSpec.EXACTLY),
-      MeasureSpec.makeMeasureSpec(400, MeasureSpec.EXACTLY),
-    )
-    scrollView.layout(0, 0, 360, 400)
-    shadowOf(Looper.getMainLooper()).idle()
+    // Place 3000px of newer messages below so `view` sits completely above the viewport
+    val (scrollView, column) =
+      mountInScrollView(view, viewportWidth = 360, viewportHeight = 400, bottomSpacerHeight = 3000)
 
-    // Scroll to the very bottom (3000px below `view`)
     scrollView.scrollTo(0, column.height - scrollView.height)
     tracker.drawnLines.clear()
     drawHardware(view).recycle()
@@ -313,16 +358,17 @@ class ViewportDrawClipperTest {
     assertEquals("Completely off-screen scroll-reserve view must draw 0 lines", 0, tracker.drawnLines.size)
     assertTrue(view.viewportDrawClipper.isClipped)
 
-    // Scroll up into view
+    // Scroll up into view and dispatch through the real ViewTreeObserver
     clearInvalidated(view)
     scrollView.scrollTo(0, (view.height - 200).coerceAtLeast(0))
-    view.viewportDrawClipper.onViewportMayHaveChanged()
-    assertTrue("Approaching viewport must invalidate off-screen view", wasInvalidated(view))
+    dispatchScrollChanged(view.viewTreeObserver)
+    assertTrue("Approaching viewport must invalidate off-screen view via OnScrollChangedListener", wasInvalidated(view))
 
-    val unclipped = drawSoftware(view)
     tracker.drawnLines.clear()
     val revealed = drawHardware(view)
     assertTrue("Revealed view must draw lines once scrolled near viewport", tracker.drawnLines.isNotEmpty())
+
+    val unclipped = drawSoftware(view)
     assertRegionPixelsEqual(unclipped, revealed, (view.height - 200).coerceAtLeast(0), view.height)
 
     unclipped.recycle()
@@ -330,7 +376,7 @@ class ViewportDrawClipperTest {
   }
 
   @Test
-  fun siblingCollapseRevealsOffscreenViewViaLayoutChangeWithoutScroll() {
+  fun siblingCollapseRevealsOffscreenViewViaGlobalLayoutListenerWithoutScroll() {
     val (spanned, tracker) = buildLongMarkdownSpannable(paragraphCount = 20)
     val view =
       EnrichedMarkdownInternalText(context).apply {
@@ -352,12 +398,17 @@ class ViewportDrawClipperTest {
     )
     scrollView.layout(0, 0, 360, 400)
     clearInvalidated(view)
-    view.viewportDrawClipper.onViewportMayHaveChanged()
+    view.viewTreeObserver.dispatchOnGlobalLayout()
 
-    assertTrue("Collapsing sibling above must invalidate newly visible view", wasInvalidated(view))
+    assertTrue("Collapsing sibling above must invalidate newly visible view via OnGlobalLayoutListener", wasInvalidated(view))
     tracker.drawnLines.clear()
-    drawHardware(view).recycle()
+    val revealed = drawHardware(view)
     assertTrue("Line 0 must draw immediately after sibling collapses", 0 in tracker.drawnLines)
+
+    val unclipped = drawSoftware(view)
+    assertRegionPixelsEqual(unclipped, revealed, 0, scrollView.height)
+    unclipped.recycle()
+    revealed.recycle()
   }
 
   @Test
@@ -394,12 +445,10 @@ class ViewportDrawClipperTest {
   }
 
   @Test
-  fun imageSpanAtBottomOfTallMessagePrimesSynchronouslyAndPaintsOnFirstClippedFrame() {
-    val png = File(context.cacheDir, "viewport-clip-image.png")
-    val bmp = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
-    FileOutputStream(png).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    bmp.recycle()
-    val uri = "file://${png.absolutePath}"
+  fun warmImageSpanAtBottomOfTallMessagePrimesSynchronouslyAndPaintsOnFirstClippedFrame() {
+    val uri = "file:///synthetic/viewport-clip-warm-image.png"
+    val seededBitmap = Bitmap.createBitmap(360, 120, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+    ImageCache.putOriginal(uri, seededBitmap)
 
     val blocks =
       (1..45).map { i ->
@@ -422,12 +471,16 @@ class ViewportDrawClipperTest {
     val bottomScrollY = (view.height - scrollView.height).coerceAtLeast(0)
     scrollView.scrollTo(0, bottomScrollY)
 
-    val imageSpan = (view.text as Spanned).getSpans(0, view.text.length, ImageSpan::class.java).single()
-    assertTrue("Block ImageSpan must be primed to available width before first clipped draw", imageSpan.drawable.bounds.width() > 0)
-
-    val unclipped = drawSoftware(view)
+    // Draw the clipped first frame BEFORE any software reference draw
     val clipped = drawHardware(view)
     assertTrue(view.viewportDrawClipper.isClipped)
+
+    val imageSpan = (view.text as Spanned).getSpans(0, view.text.length, ImageSpan::class.java).single()
+    assertEquals("Block ImageSpan must be primed to full content width on first frame", 360, imageSpan.drawable.bounds.width())
+    val magentaPixels = countColorPixels(clipped, Color.MAGENTA, bottomScrollY, view.height)
+    assertTrue("First clipped frame must paint the warm block image pixels (got $magentaPixels)", magentaPixels > 1000)
+
+    val unclipped = drawSoftware(view)
     assertRegionPixelsEqual(unclipped, clipped, bottomScrollY, view.height)
 
     unclipped.recycle()
@@ -435,7 +488,7 @@ class ViewportDrawClipperTest {
   }
 
   @Test
-  fun singleLineCodeChipUsesDrawRoundRectFastPathWithZeroPixelDiff() {
+  fun singleLineCodeChipUsesDrawRoundRectFastPathMatchingPathRenderingPixels() {
     val spanned =
       MarkdownRenderTestSupport.render(
         style,
@@ -450,6 +503,7 @@ class ViewportDrawClipperTest {
     var roundRectFills = 0
     var roundRectStrokes = 0
     var pathFills = 0
+    val singleLineDraws = mutableListOf<Triple<RectF, Float, Paint>>()
 
     val view =
       EnrichedMarkdownInternalText(context).apply {
@@ -462,10 +516,11 @@ class ViewportDrawClipperTest {
     )
     view.layout(0, 0, 220, view.measuredHeight)
 
-    val bitmap = Bitmap.createBitmap(220, view.measuredHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-    bitmap.eraseColor(Color.WHITE)
+    val width = 220
+    val height = view.measuredHeight.coerceAtLeast(1)
+    val actualBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
     val recordingCanvas =
-      object : Canvas(bitmap) {
+      object : Canvas(actualBitmap) {
         override fun drawRoundRect(
           rect: RectF,
           rx: Float,
@@ -474,11 +529,12 @@ class ViewportDrawClipperTest {
         ) {
           if (paint.style == Paint.Style.FILL) roundRectFills++
           if (paint.style == Paint.Style.STROKE) roundRectStrokes++
+          singleLineDraws.add(Triple(RectF(rect), rx, Paint(paint)))
           super.drawRoundRect(rect, rx, ry, paint)
         }
 
         override fun drawPath(
-          path: android.graphics.Path,
+          path: Path,
           paint: Paint,
         ) {
           if (paint.style == Paint.Style.FILL) pathFills++
@@ -490,11 +546,28 @@ class ViewportDrawClipperTest {
     assertTrue("Single-line inline code chip must use canvas.drawRoundRect fill", roundRectFills >= 1)
     assertTrue("Single-line inline code chip must use canvas.drawRoundRect stroke", roundRectStrokes >= 1)
     assertTrue("Multi-line wrapped inline code chip must still use drawPath fill", pathFills >= 2)
-    bitmap.recycle()
+
+    // Compare isolated drawRoundRect output directly against Path.addRoundRect + drawPath reference
+    val rrBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+    val pathBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+    val rrCanvas = Canvas(rrBitmap)
+    val pathCanvas = Canvas(pathBitmap)
+    val refPath = Path()
+    for ((r, radius, paint) in singleLineDraws) {
+      rrCanvas.drawRoundRect(r, radius, radius, paint)
+      refPath.reset()
+      refPath.addRoundRect(r, floatArrayOf(radius, radius, radius, radius, radius, radius, radius, radius), Path.Direction.CW)
+      pathCanvas.drawPath(refPath, paint)
+    }
+    assertRegionPixelsEqual(pathBitmap, rrBitmap, 0, height)
+
+    actualBitmap.recycle()
+    rrBitmap.recycle()
+    pathBitmap.recycle()
   }
 
   @Test
-  fun touchExplorationAndNonScrollContainerBypassClippingAndDetachResetsState() {
+  fun touchExplorationAndNonScrollContainerBypassClippingAndDetachRemovesListeners() {
     val (spanned, tracker) = buildLongMarkdownSpannable(paragraphCount = 50)
     val view =
       EnrichedMarkdownInternalText(context).apply {
@@ -502,6 +575,9 @@ class ViewportDrawClipperTest {
         applyStyledText(spanned)
       }
     val (scrollView, column) = mountInScrollView(view, viewportWidth = 360, viewportHeight = 400)
+    val windowObserver = scrollView.viewTreeObserver
+    val scrollListenersBefore = observerListenerCount(windowObserver, "mOnScrollChangedListeners")
+    val layoutListenersBefore = observerListenerCount(windowObserver, "mOnGlobalLayoutListeners")
     val bottomScrollY = (view.height - scrollView.height).coerceAtLeast(0)
     scrollView.scrollTo(0, bottomScrollY)
 
@@ -512,14 +588,26 @@ class ViewportDrawClipperTest {
     assertFalse("Touch exploration must keep view unclipped", view.viewportDrawClipper.isClipped)
     assertTrue("Line 0 must draw under touch exploration", 0 in tracker.drawnLines)
 
-    // 2. Re-enable normal clipping, then detach from window: state resets cleanly
+    // 2. Re-enable normal clipping, then detach from window: listeners must be removed from window observer
     view.viewportDrawClipper.isTouchExplorationEnabledProvider = { false }
     view.viewportDrawClipper.reset()
     drawHardware(view).recycle()
     assertTrue(view.viewportDrawClipper.isClipped)
+    assertEquals(scrollListenersBefore + 1, observerListenerCount(windowObserver, "mOnScrollChangedListeners"))
+    assertEquals(layoutListenersBefore + 1, observerListenerCount(windowObserver, "mOnGlobalLayoutListeners"))
 
     column.removeView(view)
-    assertFalse("Detaching from window must clear clip state and detach listeners", view.viewportDrawClipper.isClipped)
+    assertFalse("Detaching from window must clear clip state", view.viewportDrawClipper.isClipped)
+    assertEquals(
+      "Detaching from window must remove OnScrollChangedListener from the window ViewTreeObserver",
+      scrollListenersBefore,
+      observerListenerCount(windowObserver, "mOnScrollChangedListeners"),
+    )
+    assertEquals(
+      "Detaching from window must remove OnGlobalLayoutListener from the window ViewTreeObserver",
+      layoutListenersBefore,
+      observerListenerCount(windowObserver, "mOnGlobalLayoutListeners"),
+    )
 
     // 3. Plain FrameLayout (no vertical ScrollView ancestor) stays unclipped
     val plainHost = FrameLayout(context)

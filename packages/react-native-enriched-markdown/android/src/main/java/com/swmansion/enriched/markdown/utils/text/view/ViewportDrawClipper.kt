@@ -66,12 +66,16 @@ internal class ViewportDrawClipper(
     detachListeners()
   }
 
-  fun unclip() {
-    val wasClipped = state == State.CLIPPED
+  private fun transitionToUnclipped() {
     state = State.UNCLIPPED
     clipTop = 0
     clipBottom = view.height
     detachListeners()
+  }
+
+  fun unclip() {
+    val wasClipped = state == State.CLIPPED
+    transitionToUnclipped()
     if (wasClipped) {
       view.invalidate()
     }
@@ -85,10 +89,7 @@ internal class ViewportDrawClipper(
   ) {
     if (!isHardwareCanvas(canvas) || hasSelection || hasSpoiler || view.isFocused || isTouchExplorationEnabled()) {
       if (state == State.CLIPPED) {
-        state = State.UNCLIPPED
-        clipTop = 0
-        clipBottom = view.height
-        detachListeners()
+        transitionToUnclipped()
       }
       drawContent(canvas)
       return
@@ -117,7 +118,7 @@ internal class ViewportDrawClipper(
     }
   }
 
-  internal fun onViewportMayHaveChanged() {
+  private fun onViewportMayHaveChanged() {
     if (state != State.CLIPPED || !view.isAttachedToWindow) return
 
     val height = view.height
@@ -145,8 +146,7 @@ internal class ViewportDrawClipper(
         lastVisTop = visTop
         lastVisBottom = visBottom
         if (clipTop <= 0 && clipBottom >= height) {
-          state = State.UNCLIPPED
-          detachListeners()
+          transitionToUnclipped()
         }
         view.invalidate()
       } else {
@@ -176,8 +176,7 @@ internal class ViewportDrawClipper(
       clipBottom = maxOf(clipBottom, (visBottom + expandBufferPx).coerceAtMost(height))
     }
     if (clipTop <= 0 && clipBottom >= height) {
-      state = State.UNCLIPPED
-      detachListeners()
+      transitionToUnclipped()
     }
     view.invalidate()
   }
@@ -214,9 +213,7 @@ internal class ViewportDrawClipper(
     val targetBottom = (visBottom + initialPadPx).coerceAtMost(height)
     val clippedOutHeight = targetTop + (height - targetBottom)
     if (clippedOutHeight <= minExcessPx) {
-      state = State.UNCLIPPED
-      clipTop = 0
-      clipBottom = height
+      transitionToUnclipped()
       return
     }
 
