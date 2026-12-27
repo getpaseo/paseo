@@ -13,8 +13,8 @@ import {
   useIconButtonChromeGlyphSize,
   useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
+  webExpandedProps,
 } from "@/components/ui/icon-button-chrome";
-import { isWeb } from "@/constants/platform";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabOptionRow,
@@ -176,10 +176,7 @@ export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTa
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
   const glyphSize = useIconButtonChromeGlyphSize("large");
   const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
-  const webExpandedProps = useMemo(
-    () => (isWeb ? ({ "aria-expanded": open } as Record<string, boolean>) : null),
-    [open],
-  );
+  const ariaExpandedProps = useMemo(() => webExpandedProps(open), [open]);
   const handlePress = useCallback(() => {
     Keyboard.dismiss();
     onOpen();
@@ -188,7 +185,7 @@ export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTa
   return (
     <Pressable
       ref={anchorRef}
-      {...webExpandedProps}
+      {...ariaExpandedProps}
       testID="workspace-tab-switcher-trigger"
       accessibilityRole="button"
       accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabCount })}

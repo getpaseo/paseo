@@ -1,35 +1,6 @@
-import { spawnSync } from "node:child_process";
-import path from "node:path";
-import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { formatTabCount } from "./tab-count-icon";
-
-async function renderWebProbe(contents: string) {
-  const { outputFiles } = await build({
-    stdin: {
-      contents,
-      resolveDir: path.resolve(import.meta.dirname, "../../.."),
-      loader: "jsx",
-    },
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    write: false,
-    mainFields: ["browser", "module", "main"],
-    conditions: ["browser"],
-    resolveExtensions: [".web.tsx", ".web.ts", ".web.js", ".tsx", ".ts", ".js", ".json"],
-    alias: {
-      "react-native": "react-native-web",
-      "@": path.resolve(import.meta.dirname, "../.."),
-    },
-    jsx: "automatic",
-    define: { __DEV__: "true", "process.env.NODE_ENV": '"development"' },
-  });
-  return spawnSync(process.execPath, ["-"], {
-    input: outputFiles[0].text,
-    encoding: "utf8",
-  });
-}
+import { renderWebProbe } from "./test-web-probe";
 
 function readTagAttributes(markup: string, tagName: string): Record<string, string> {
   const tagMatch = markup.match(new RegExp(`<${tagName}\\b([^>]*)/?>`));
