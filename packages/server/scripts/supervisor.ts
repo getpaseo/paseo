@@ -8,6 +8,10 @@ import { signalProcessTree } from "../src/utils/tree-kill.js";
 
 const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
+// A worker that is alive but never reports ready has no listener and no timeout to surface
+// it. Keep the deadline generous: large installs can take minutes to listen before the
+// worker sends paseo:ready.
+const WORKER_READY_TIMEOUT_MS = 10 * 60_000;
 
 interface SupervisorLogFileOptions {
   path: string;
@@ -73,6 +77,8 @@ interface SupervisorOptions {
   }) => Promise<void> | void;
   onWorkerExit?: () => Promise<void> | void;
   restartOnCrash?: boolean;
+  // Override for the readiness deadline; defaults to WORKER_READY_TIMEOUT_MS.
+  workerReadyTimeoutMs?: number;
   onSupervisorExit?: () => Promise<void> | void;
   // Closes every terminal the worker left. Runs after a kill-intent restart or stop once the
   // worker has exited (also after a forced kill), before a respawn, and on any supervisor
@@ -220,6 +226,7 @@ function ignoreClosedOutput(error: NodeJS.ErrnoException): void {
 
 export function runSupervisor(options: SupervisorOptions): SupervisorController {
   const restartOnCrash = options.restartOnCrash ?? false;
+  const workerReadyTimeoutMs = options.workerReadyTimeoutMs ?? WORKER_READY_TIMEOUT_MS;
   const workerArgs = options.workerArgs ?? process.argv.slice(2);
   const workerEnv = options.workerEnv ?? process.env;
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
@@ -238,6 +245,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   let lifecycleFailed = false;
   let publication = Promise.resolve();
   let forceKillTimer: NodeJS.Timeout | null = null;
+  let readinessTimer: NodeJS.Timeout | null = null;
   const durableLog = createDurableLog(options.logFile, (message) => {
     process.stderr.write(`[${options.name}] ${message}\n`);
   });
@@ -280,11 +288,19 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     }
   };
 
+  const clearReadinessTimer = (): void => {
+    if (readinessTimer) {
+      clearTimeout(readinessTimer);
+      readinessTimer = null;
+    }
+  };
+
   const exitSupervisor = (code: number, exitOptions: { keepTerminals?: boolean } = {}): void => {
     if (exiting) {
       return;
     }
     exiting = true;
+    clearReadinessTimer();
     const cleanup =
       exitOptions.keepTerminals === true
         ? Promise.resolve()
@@ -374,6 +390,32 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
     const currentChild = child;
     let reachedReady = false;
+    clearReadinessTimer();
+    readinessTimer = setTimeout(() => {
+      readinessTimer = null;
+      if (child !== currentChild) {
+        return;
+      }
+      lifecycleFailed = true;
+      const workerPid = currentChild.pid ?? null;
+      writeLifecycleLog("Worker did not report ready within the readiness timeout", {
+        timeoutMs: workerReadyTimeoutMs,
+        supervisorPid: process.pid,
+        workerPid,
+      });
+      log(
+        `Worker did not report ready within ${workerReadyTimeoutMs}ms (pid ${workerPid ?? "unknown"}). Killing worker and exiting.`,
+      );
+      void signalProcessTree(currentChild, "SIGKILL").catch((error) => {
+        writeLifecycleLog("Failed to kill worker after readiness timeout", {
+          error: error instanceof Error ? error.message : String(error),
+          supervisorPid: process.pid,
+          workerPid,
+        });
+        exitSupervisor(1);
+      });
+    }, workerReadyTimeoutMs);
+    readinessTimer.unref();
     // Serialize endpoint writes with exit/clear before allowing another worker to spawn.
     const heartbeat = setInterval(() => {
       const message: SupervisorHeartbeatMessage = { type: "paseo:supervisor-heartbeat" };
@@ -413,6 +455,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
       if (lifecycleMessage.type === "paseo:ready") {
         reachedReady = true;
+        clearReadinessTimer();
         writeLifecycleLog("Worker ready", { listen: lifecycleMessage.listen });
         publication = publication
           .then(() =>
@@ -470,6 +513,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     child.on("exit", (code, signal) => {
       clearInterval(heartbeat);
       clearForceKillTimer();
+      clearReadinessTimer();
       child = null;
       publication = publication
         .then(() => options.onWorkerExit?.())
@@ -573,6 +617,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     pendingKeepTerminals = keepTerminals;
     writeLifecycleLog("Restart requested", { reason, keepTerminals });
     log(`${reason}. Stopping worker for restart...`);
+    clearReadinessTimer();
     requestWorkerShutdown(reason);
     scheduleForceKill(reason);
   };
@@ -605,6 +650,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       });
       return;
     }
+    clearReadinessTimer();
     requestWorkerShutdown(reason);
     scheduleForceKill(reason);
   };

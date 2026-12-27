@@ -8,7 +8,7 @@ import { expect, test } from "vitest";
 async function runWorker(
   worker: string,
   publicationDelay = 0,
-  options: { useSpawnSpec?: boolean } = {},
+  options: { useSpawnSpec?: boolean; workerReadyTimeoutMs?: number; settleMs?: number } = {},
 ) {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-readiness-"));
   const workerPath = path.join(home, "worker.mjs");
@@ -33,6 +33,7 @@ async function runWorker(
       );
     runSupervisor({
       name: "ReadinessTest", startupMessage: "starting", restartOnCrash: true,
+      ${options.workerReadyTimeoutMs === undefined ? "" : `workerReadyTimeoutMs: ${options.workerReadyTimeoutMs},`}
       resolveWorkerEntry: () => ${JSON.stringify(workerPath)}, workerArgs: [], workerExecArgv: [],
       ...( ${JSON.stringify(options.useSpawnSpec ?? false)}
         ? {
@@ -78,8 +79,12 @@ async function runWorker(
     const code = await new Promise<number | null>((resolve, reject) => {
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
+        if (options.settleMs !== undefined) {
+          resolve(null);
+          return;
+        }
         reject(new Error(output));
-      }, 5_000);
+      }, options.settleMs ?? 5_000);
       child.once("error", reject);
       child.once("close", (exitCode) => {
         clearTimeout(timer);
@@ -253,4 +258,59 @@ test("forwards worker-reported ownerEndpoint in paseo:ready without fabricating 
       serverId: "srv_test",
     },
   ]);
+});
+
+test("a worker that stays alive without reporting ready times out and fails the supervisor", async () => {
+  const result = await runWorker(
+    `
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    setInterval(() => {}, 1000);
+  `,
+    0,
+    { workerReadyTimeoutMs: 250, settleMs: 1500 },
+  );
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("Worker did not report ready within 250ms (pid ");
+  expect(result.output).toContain("). Killing worker and exiting.");
+  expect(result.output).not.toContain("Restarting worker");
+  expect(result.output).not.toContain("Worker ready");
+});
+
+test("a worker that reports ready before the deadline is not killed by the readiness timeout", async () => {
+  const result = await runWorker(
+    `
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") process.exit(0);
+    });
+    process.send({ type: "paseo:ready", listen: "test-endpoint", serverId: "srv_test" });
+    setTimeout(() => process.send({ type: "paseo:shutdown", reason: "stayed_ready" }), 400);
+    setInterval(() => {}, 1000);
+  `,
+    0,
+    { workerReadyTimeoutMs: 200 },
+  );
+  expect(result.code).toBe(0);
+  expect(result.output).not.toContain("Worker did not report ready");
+  expect(result.events).toEqual(["test-endpoint", null]);
+});
+
+test("a requested shutdown before readiness is not reported as a readiness timeout", async () => {
+  const result = await runWorker(
+    `
+    process.on("message", message => {
+      if (message.type === "paseo:graceful-shutdown") {
+        setTimeout(() => process.exit(0), 400);
+      }
+    });
+    process.send({ type: "paseo:shutdown", reason: "cancelled_start" });
+    setInterval(() => {}, 1000);
+  `,
+    0,
+    { workerReadyTimeoutMs: 200 },
+  );
+  expect(result.code).toBe(0);
+  expect(result.output).not.toContain("Worker did not report ready");
+  expect(result.events).toEqual([null]);
 });
