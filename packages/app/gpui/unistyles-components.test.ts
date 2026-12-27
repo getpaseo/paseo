@@ -396,6 +396,25 @@ describe("GPUI Unistyles adapter", () => {
     expect(out.afterReenableAdaptive).toEqual({ backgroundColor: "#111111", opacity: 0.9 });
   });
 
+  test("notifies StyleSheet.addChangeListener subscribers until they unsubscribe", async () => {
+    const out = await runAdapterModuleProbe(`
+      StyleSheet.configure({
+        themes: { dark: { colors: {} }, light: { colors: {} } },
+        settings: { initialTheme: "dark", adaptiveThemes: false },
+      });
+
+      const seen = [];
+      const unsubscribe = StyleSheet.addChangeListener(() => seen.push(UnistylesRuntime.themeName));
+      UnistylesRuntime.setTheme("light");
+      unsubscribe();
+      UnistylesRuntime.setTheme("dark");
+
+      console.log(JSON.stringify({ seen }));
+    `);
+
+    expect(out.seen).toEqual(["light"]);
+  });
+
   test("preserves component statics across createUnistylesElement and withUnistyles while skipping React internals", async () => {
     const out = await runAdapterModuleProbe(`
       const { createUnistylesElement, withUnistyles } = require("./adapters/unistyles.js");
