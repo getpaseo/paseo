@@ -1433,6 +1433,7 @@ export const ko: TranslationResources = {
       heading: "표시",
       sort: {
         label: "정렬",
+        name: "이름",
         created: "생성일",
         manual: "수동",
         lastPrompt: "마지막 프롬프트",

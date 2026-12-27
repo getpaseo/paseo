@@ -446,6 +446,7 @@ function buildDynamicGrouping(input: SidebarProjectionInput): DynamicGroupingRes
           unpinnedWorkspaces,
           resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
           input.projectNamesByViewKey,
+          input.workspaceTitleSource,
         ),
       };
   }

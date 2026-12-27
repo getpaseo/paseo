@@ -134,6 +134,7 @@ function baseInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
     projectNamesByViewKey: new Map([["project", "Project"]]),
     groupMode: "project",
     workspaceSort: "created",
+    workspaceTitleSource: "title",
     workspaceSortSupported: true,
     pinnedCollapsed: false,
     workspacesCollapsed: false,

@@ -1453,6 +1453,7 @@ export const ptBR: TranslationResources = {
       heading: "Exibição",
       sort: {
         label: "Ordenação",
+        name: "Nome",
         created: "Criação",
         manual: "Manual",
         lastPrompt: "Último prompt",

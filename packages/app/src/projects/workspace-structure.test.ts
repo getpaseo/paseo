@@ -1,15 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
-import {
-  buildWorkspaceStructure,
-  createProjectViewKey,
-  type WorkspaceSort,
-} from "./workspace-structure";
+import { buildWorkspaceStructure, createProjectViewKey } from "./workspace-structure";
 
-function buildWorkspaceStructureProjects(input: {
-  sessions: Parameters<typeof buildWorkspaceStructure>[0]["sessions"];
-  workspaceSort?: WorkspaceSort;
-}) {
+function buildWorkspaceStructureProjects(input: Parameters<typeof buildWorkspaceStructure>[0]) {
   return buildWorkspaceStructure(input).projects;
 }
 
@@ -218,6 +211,31 @@ test("sorts by creation or human prompt without changing picker name order", () 
     "host:old",
     "host:fresh",
   ]);
+});
+
+test("Name orders by the shown title, ignoring case and comparing numbers by value", () => {
+  const base = workspace("ten", "p", "/p");
+  const sessions = [
+    {
+      serverId: "h",
+      projects: [project({ id: "p", key: "p", root: "/p" })],
+      workspaces: [
+        { ...base, id: "ten", name: "feature-10", branch: "a-branch" },
+        { ...base, id: "two", name: "Feature-2", branch: "z-branch" },
+        { ...base, id: "none", name: "m-no-branch", branch: null },
+      ],
+    },
+  ];
+  expect(
+    buildWorkspaceStructureProjects({ sessions, workspaceSort: "name" })[0].workspaceKeys,
+  ).toEqual(["h:two", "h:ten", "h:none"]);
+  expect(
+    buildWorkspaceStructureProjects({
+      sessions,
+      workspaceSort: "name",
+      workspaceTitleSource: "branch",
+    })[0].workspaceKeys,
+  ).toEqual(["h:ten", "h:none", "h:two"]);
 });
 
 test("time ties use workspace identity so renaming cannot move Created rows", () => {

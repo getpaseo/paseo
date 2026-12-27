@@ -6,9 +6,10 @@ import {
   useWorkspaceStructure,
 } from "@/stores/session-store-hooks";
 import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
-import { resolveProjectSort } from "@/components/sidebar/sidebar-sort";
+import { resolveProjectSort, sortNeedsHostSortTimes } from "@/components/sidebar/sidebar-sort";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useAppSettings } from "./use-settings";
 import {
   createSidebarWorkspacePlacementSelector,
   computeSidebarOrderUpdates,
@@ -112,18 +113,20 @@ export function useSidebarWorkspacesList(options?: {
   const settledCacheServerIds = useSettledCachedDirectoryServerIds(serverIds);
 
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
+  const { workspaceTitleSource } = useAppSettings().settings;
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const sortSupport = useHostFeatureAvailabilityMap(directoryServerIds, "workspaceSortTimes");
   // Cached workspaces are visible before their host sends server info.
   const workspaceSortSupported = ![...sortSupport.values()].includes(false);
   const projectSort = resolveProjectSort(workspaceSort);
   const sort =
-    groupMode === "project" && (projectSort === "manual" || workspaceSortSupported)
+    groupMode === "project" && (!sortNeedsHostSortTimes(projectSort) || workspaceSortSupported)
       ? projectSort
       : undefined;
   const { projects: hostProjects, unownedWorkspaceKeys } = useWorkspaceStructure(
     directoryServerIds,
     sort,
+    workspaceTitleSource,
   );
 
   const selectPlacements = useMemo(createSidebarWorkspacePlacementSelector, []);

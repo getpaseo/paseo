@@ -59,6 +59,25 @@ describe("sortUngroupedWorkspaces", () => {
     ]);
   });
 
+  it("orders by the shown title, ignoring case and comparing numbers by value", () => {
+    const rows = [
+      ws({ workspaceKey: "srv:ten", name: "feature-10", currentBranch: "a-branch" }),
+      ws({ workspaceKey: "srv:two", name: "Feature-2", currentBranch: "z-branch" }),
+      ws({ workspaceKey: "srv:none", name: "m-no-branch" }),
+    ];
+
+    expect(keys(sortUngroupedWorkspaces(rows, "name", projectNames))).toEqual([
+      "srv:two",
+      "srv:ten",
+      "srv:none",
+    ]);
+    expect(keys(sortUngroupedWorkspaces(rows, "name", projectNames, "branch"))).toEqual([
+      "srv:ten",
+      "srv:none",
+      "srv:two",
+    ]);
+  });
+
   it("orders by the last prompt, falling back to created time", () => {
     const rows = [
       ws({

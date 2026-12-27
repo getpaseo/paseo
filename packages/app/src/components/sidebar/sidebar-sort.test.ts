@@ -9,9 +9,10 @@ import {
 
 describe("sidebar sort", () => {
   it("offers each grouping its own sorts", () => {
-    expect(offeredSidebarSorts("project")).toEqual(["manual", "created", "lastPrompt"]);
+    expect(offeredSidebarSorts("project")).toEqual(["manual", "name", "created", "lastPrompt"]);
     expect(offeredSidebarSorts("status")).toEqual([]);
     expect(offeredSidebarSorts("none")).toEqual([
+      "name",
       "created",
       "lastPrompt",
       "status",
@@ -27,6 +28,8 @@ describe("sidebar sort", () => {
 
   it("keeps a stored sort the grouping offers", () => {
     expect(resolveProjectSort("manual")).toBe("manual");
+    expect(resolveProjectSort("name")).toBe("name");
+    expect(resolveUngroupedSort("name")).toBe("name");
     expect(resolveProjectSort("lastPrompt")).toBe("lastPrompt");
     expect(resolveUngroupedSort("status")).toBe("status");
     expect(resolveUngroupedSort("statusChange")).toBe("statusChange");
@@ -44,6 +47,7 @@ describe("sidebar sort", () => {
     expect(resolveUngroupedSortForHosts("created", false)).toBeUndefined();
     expect(resolveUngroupedSortForHosts("manual", false)).toBeUndefined();
     expect(resolveUngroupedSortForHosts("lastPrompt", false)).toBeUndefined();
+    expect(resolveUngroupedSortForHosts("name", false)).toBe("name");
     expect(resolveUngroupedSortForHosts("status", false)).toBe("status");
     expect(resolveUngroupedSortForHosts("statusChange", false)).toBe("statusChange");
     expect(resolveUngroupedSortForHosts("created", true)).toBe("created");

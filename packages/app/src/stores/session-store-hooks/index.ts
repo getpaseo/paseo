@@ -1,3 +1,4 @@
+import type { WorkspaceTitleSource } from "@/hooks/use-settings";
 import type { WorkspaceSort } from "@/projects/workspace-structure";
 import { useMemo } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
@@ -106,10 +107,11 @@ export function useWorkspaceDirectory(
 export function useWorkspaceStructure(
   serverIds: string[],
   workspaceSort?: WorkspaceSort,
+  workspaceTitleSource?: WorkspaceTitleSource,
 ): WorkspaceStructure {
   const selectStructure = useMemo(
-    () => createWorkspaceStructureSelector(serverIds, workspaceSort),
-    [serverIds, workspaceSort],
+    () => createWorkspaceStructureSelector(serverIds, workspaceSort, workspaceTitleSource),
+    [serverIds, workspaceSort, workspaceTitleSource],
   );
   const structure = useStoreWithEqualityFn(
     useSessionStore,
