@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { schedulePostCommitTask } from "@/agent-stream/post-commit-task";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { isWeb } from "@/constants/platform";
 import {
@@ -117,15 +118,10 @@ function SwitchLaidOutProbe({
     // updates from delaying native cover uncover past CF's didMountItems().
     const { width, height } = probeRef.current!.getBoundingClientRect();
     if (width <= 0 && height <= 0) return;
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled) return;
+    return schedulePostCommitTask(() => {
       hasLaidOutRef.current = true;
       destination.laidOut();
     });
-    return () => {
-      cancelled = true;
-    };
   }, [destination, isRouteFocused]);
   return (
     <View

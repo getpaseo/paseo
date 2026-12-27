@@ -270,10 +270,15 @@ export function createWorkspaceSwitch(deps: {
     };
   }
 
-  function select(selection: MobilePanelSelection): void {
+  /** Abandon only when an attempt is open or still owes its deferred finish notification. */
+  function abandonIfInFlight(): void {
     if (!active && !cancelPendingFinish) return;
+    abandon();
+  }
+
+  function select(selection: MobilePanelSelection): void {
     if (selection.target !== "agent") {
-      abandon();
+      abandonIfInFlight();
     }
   }
 
@@ -347,12 +352,12 @@ export function createWorkspaceSwitch(deps: {
       return id;
     },
     beforeExternalNavigation(): void {
-      if (navigatingSelf || (!active && !cancelPendingFinish)) return;
-      abandon();
+      if (navigatingSelf) return;
+      abandonIfInFlight();
     },
     routeAction(noop: boolean): void {
-      if ((active || cancelPendingFinish) && noop) {
-        abandon();
+      if (noop) {
+        abandonIfInFlight();
       }
     },
   };
