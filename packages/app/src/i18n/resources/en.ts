@@ -752,6 +752,21 @@ export const en = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} is asking for permission",
+        description: "This site wants to use {{permission}}.",
+        allowOnce: "Allow once",
+        allowAlways: "Allow always for this site",
+        block: "Block",
+        types: {
+          microphone: "Microphone",
+          camera: "Camera",
+          microphoneAndCamera: "Microphone and camera",
+          location: "Your location",
+          notifications: "Notifications",
+          clipboard: "Clipboard",
+        },
+      },
       unavailable: {
         title: "Browser is desktop-only",
         subtitle: "Open this workspace in Electron to use the built-in browser.",
@@ -3459,6 +3474,22 @@ export const en = {
         resetFailed: "Unable to reset approved external app links",
       },
       browserData: {
+        permissions: {
+          title: "Site permissions",
+          description:
+            "Sites allowed to use your microphone, camera, location, notifications, or clipboard in this profile. Revoking makes the site ask again.",
+          empty: "No sites have saved permission in any profile",
+          grantCount: "{{count}} saved",
+          revoke: "Revoke",
+          revokeAll: "Revoke all",
+          confirmRevokeAllTitle: "Revoke all permissions for {{name}}?",
+          confirmRevokeAllMessage:
+            "Sites in this profile will ask again before using your microphone, camera, location, notifications, or clipboard.",
+          revoked: "Permission revoked",
+          revokedAll: "Permissions revoked for {{name}}",
+          loadFailed: "Couldn't load saved site permissions",
+          revokeFailed: "Couldn't revoke permission",
+        },
         title: "Browser data",
         profilesTitle: "Browser profiles",
         siteData: "Cookies and site data",

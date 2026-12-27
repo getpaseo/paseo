@@ -6,6 +6,7 @@ export const INTERNAL_SETTINGS_SECTION_SLUGS = [
   "appearance",
   "sidebar",
   "chat",
+  "browser",
   "shortcuts",
   "notifications",
   "about",

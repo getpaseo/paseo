@@ -754,6 +754,21 @@ export const ko: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}}에서 권한을 요청했습니다",
+        description: "이 사이트에서 {{permission}}을(를) 사용하려고 합니다.",
+        allowOnce: "한 번 허용",
+        allowAlways: "이 사이트에서 항상 허용",
+        block: "차단",
+        types: {
+          microphone: "마이크",
+          camera: "카메라",
+          microphoneAndCamera: "마이크와 카메라",
+          location: "위치",
+          notifications: "알림",
+          clipboard: "클립보드",
+        },
+      },
       unavailable: {
         title: "브라우저는 데스크톱 전용입니다",
         subtitle: "내장 브라우저를 사용하려면 이 워크스페이스를 Electron에서 여세요.",
@@ -3374,6 +3389,22 @@ export const ko: TranslationResources = {
         resetFailed: "승인된 외부 앱 링크를 재설정할 수 없습니다",
       },
       browserData: {
+        permissions: {
+          title: "사이트 권한",
+          description:
+            "이 프로필에서 마이크, 카메라, 위치, 알림 또는 클립보드 사용을 허용한 사이트입니다. 취소하면 사이트가 다시 묻습니다.",
+          empty: "어떤 프로필에도 저장된 권한이 있는 사이트가 없습니다",
+          grantCount: "저장됨 {{count}}개",
+          revoke: "취소",
+          revokeAll: "모두 취소",
+          confirmRevokeAllTitle: "{{name}}의 모든 권한을 취소할까요?",
+          confirmRevokeAllMessage:
+            "이 프로필의 사이트는 마이크, 카메라, 위치, 알림 또는 클립보드를 사용하기 전에 다시 묻습니다.",
+          revoked: "권한이 취소되었습니다",
+          revokedAll: "{{name}}의 권한이 취소되었습니다",
+          loadFailed: "저장된 사이트 권한을 불러오지 못했습니다",
+          revokeFailed: "권한을 취소하지 못했습니다",
+        },
         title: "브라우저 데이터",
         profilesTitle: "브라우저 프로필",
         siteData: "쿠키 및 사이트 데이터",

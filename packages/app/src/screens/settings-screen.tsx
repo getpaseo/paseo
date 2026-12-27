@@ -38,6 +38,7 @@ import MessageSquare from "lucide-react-native/icons/message-square";
 import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
 import Cable from "lucide-react-native/icons/cable";
+import Globe from "lucide-react-native/icons/globe";
 import { McpServerSettings } from "@/mcp-server";
 import { useHostFeature } from "@/runtime/host-features";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -213,6 +214,12 @@ const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
     Content: SidebarNavSection,
   },
   { id: "chat", labelKey: "settings.sections.chatAndPanes", icon: MessageSquare },
+  {
+    id: "browser",
+    labelKey: "settings.sections.browser",
+    icon: Globe,
+    desktopOnly: true,
+  },
   {
     id: "shortcuts",
     labelKey: "settings.sections.shortcuts",
@@ -1866,9 +1873,10 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
               {isWeb ? <EditorSection /> : null}
               <TerminalSection />
               <FilesSection />
-              {isDesktopApp ? <BrowserDataSection /> : null}
             </>
           );
+        case "browser":
+          return <BrowserDataSection />;
         case "notifications":
           return (
             <>

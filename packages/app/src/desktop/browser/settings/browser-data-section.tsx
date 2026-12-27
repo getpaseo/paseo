@@ -39,6 +39,7 @@ import {
   pickNextBrowserProfileColor,
   useBrowserProfileCatalog,
 } from "../profiles";
+import { BrowserPermissionGrantsSection } from "./browser-permission-grants-section";
 
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedPencil = withUnistyles(Pencil);
@@ -546,6 +547,7 @@ export function BrowserDataSection() {
           />
         </SettingsCard>
       </SettingsSection>
+      <BrowserPermissionGrantsSection profiles={profiles} />
       <BrowserProfileEditorModal
         target={editorTarget}
         onClose={handleCloseEditor}

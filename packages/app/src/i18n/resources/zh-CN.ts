@@ -753,6 +753,21 @@ export const zhCN: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} 正在请求权限",
+        description: "此网站想要使用{{permission}}。",
+        allowOnce: "允许一次",
+        allowAlways: "始终允许此网站",
+        block: "阻止",
+        types: {
+          microphone: "麦克风",
+          camera: "摄像头",
+          microphoneAndCamera: "麦克风和摄像头",
+          location: "您的位置",
+          notifications: "通知",
+          clipboard: "剪贴板",
+        },
+      },
       unavailable: {
         title: "浏览器仅桌面端可用",
         subtitle: "在 Electron 中打开此工作区以使用内置浏览器。",
@@ -3313,6 +3328,22 @@ export const zhCN: TranslationResources = {
         resetFailed: "无法重置已允许的外部应用链接",
       },
       browserData: {
+        permissions: {
+          title: "网站权限",
+          description:
+            "已允许在此配置文件中使用您的麦克风、摄像头、位置、通知或剪贴板网站。撤销后，网站将再次询问。",
+          empty: "没有任何网站在任何配置文件中保存了权限",
+          grantCount: "已保存 {{count}} 项",
+          revoke: "撤销",
+          revokeAll: "全部撤销",
+          confirmRevokeAllTitle: "撤销 {{name}} 的所有权限？",
+          confirmRevokeAllMessage:
+            "此配置文件中的网站在使用您的麦克风、摄像头、位置、通知或剪贴板前将再次询问。",
+          revoked: "权限已撤销",
+          revokedAll: "已撤销 {{name}} 的权限",
+          loadFailed: "无法加载已保存的网站权限",
+          revokeFailed: "无法撤销权限",
+        },
         title: "浏览器数据",
         profilesTitle: "浏览器配置文件",
         siteData: "Cookie 和网站数据",

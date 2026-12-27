@@ -489,7 +489,7 @@ export type SettingsSectionSlug = InternalSettingsSectionSlug;
 
 const LEGACY_SETTINGS_SECTION_SLUGS: Record<string, SettingsSectionSlug> = {
   terminal: "chat",
-  browser: "chat",
+  browser: "browser",
   editor: "chat",
   files: "chat",
   integrations: "general",

@@ -36,6 +36,11 @@ describe("internal Paseo links", () => {
         route: "/settings/notifications",
       },
       {
+        target: { kind: "route", route: "/settings/browser" },
+        link: "paseo://settings/browser",
+        route: "/settings/browser",
+      },
+      {
         target: { kind: "route", route: "/sessions" },
         link: "paseo://sessions",
         route: "/sessions",

@@ -200,6 +200,26 @@ export interface DesktopBrowserProxyTicketRequestEvent {
   serverId: string;
 }
 
+export type DesktopBrowserPermission = "media" | "geolocation" | "notifications" | "clipboard-read";
+
+export type DesktopBrowserPermissionDecision = "allow-once" | "allow-always" | "block";
+
+export interface DesktopBrowserPermissionRequestEvent {
+  requestId: string;
+  partition: string;
+  browserId: string | null;
+  origin: string;
+  permission: DesktopBrowserPermission;
+  mediaTypes: string[];
+}
+
+export interface DesktopBrowserPermissionGrant {
+  partition: string;
+  profileSlug: string;
+  origin: string;
+  permission: DesktopBrowserPermission;
+}
+
 export interface DesktopBrowserBridge {
   readonly profilePartition?: string;
   listProfiles?: () => Promise<BrowserProfileCatalogEntry[]>;
@@ -254,6 +274,18 @@ export interface DesktopBrowserBridge {
   ) => Promise<string | null>;
   /** Copy element text and/or an image to the system clipboard from main. */
   copyElement?: (payload: { text?: string; imageDataUrl?: string }) => Promise<boolean>;
+  /** Answers a per-origin permission prompt shown for this window's browser guest. */
+  respondToPermissionRequest?: (input: {
+    requestId: string;
+    decision: DesktopBrowserPermissionDecision;
+  }) => Promise<boolean>;
+  listPermissionGrants?: () => Promise<DesktopBrowserPermissionGrant[]>;
+  revokePermissionGrant?: (input: {
+    partition: string;
+    origin: string;
+    permission: DesktopBrowserPermission;
+  }) => Promise<boolean>;
+  revokePermissionGrantsForProfile?: (input: { slug: string }) => Promise<number>;
 }
 
 export interface DesktopInvokeBridge {

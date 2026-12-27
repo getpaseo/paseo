@@ -759,6 +759,21 @@ export const es: TranslationResources = {
       },
     },
     browser: {
+      permissions: {
+        title: "{{origin}} está solicitando permiso",
+        description: "Este sitio quiere usar {{permission}}.",
+        allowOnce: "Permitir una vez",
+        allowAlways: "Permitir siempre para este sitio",
+        block: "Bloquear",
+        types: {
+          microphone: "El micrófono",
+          camera: "La cámara",
+          microphoneAndCamera: "El micrófono y la cámara",
+          location: "Tu ubicación",
+          notifications: "Las notificaciones",
+          clipboard: "El portapapeles",
+        },
+      },
       unavailable: {
         title: "El navegador es solo para escritorio",
         subtitle: "Abra este espacio de trabajo en Electron para usar el navegador integrado.",
@@ -3367,6 +3382,22 @@ export const es: TranslationResources = {
         resetFailed: "No se pudieron restablecer los enlaces a aplicaciones externas aprobados",
       },
       browserData: {
+        permissions: {
+          title: "Permisos de los sitios",
+          description:
+            "Sitios a los que permitiste usar tu micrófono, cámara, ubicación, notificaciones o portapapeles en este perfil. Al revocarlos, el sitio volverá a preguntar.",
+          empty: "Ningún sitio tiene permisos guardados en ningún perfil",
+          grantCount: "{{count}} guardados",
+          revoke: "Revocar",
+          revokeAll: "Revocar todo",
+          confirmRevokeAllTitle: "¿Revocar todos los permisos de {{name}}?",
+          confirmRevokeAllMessage:
+            "Los sitios de este perfil volverán a preguntar antes de usar tu micrófono, cámara, ubicación, notificaciones o portapapeles.",
+          revoked: "Permiso revocado",
+          revokedAll: "Permisos revocados para {{name}}",
+          loadFailed: "No se pudieron cargar los permisos guardados de los sitios",
+          revokeFailed: "No se pudo revocar el permiso",
+        },
         title: "Datos del navegador",
         profilesTitle: "Perfiles del navegador",
         siteData: "Cookies y datos de sitios",

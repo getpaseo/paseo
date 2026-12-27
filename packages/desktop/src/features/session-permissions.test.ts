@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   installAppSessionPermissions,
@@ -5,6 +8,11 @@ import {
   resolveAppTrustedOrigin,
   type PermissionSessionLike,
 } from "./session-permissions.js";
+import {
+  createBrowserPermissionService,
+  type BrowserPermissionDecision,
+  type BrowserPermissionPromptRequest,
+} from "./browser-permissions-prompt.js";
 
 function createFakeSession() {
   let checkHandler: Parameters<PermissionSessionLike["setPermissionCheckHandler"]>[0] = null;
@@ -257,6 +265,136 @@ describe("browser webview session permissions", () => {
     expect(fake.session.setDevicePermissionHandler).toHaveBeenCalledTimes(1);
     expect(fake.session.setUSBProtectedClassesHandler).toHaveBeenCalledTimes(1);
     expect(fake.session.setBluetoothPairingHandler).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("browser webview session permissions with a prompt service", () => {
+  const partition = "persist:paseo-browser";
+
+  async function createSetup(decision: BrowserPermissionDecision) {
+    const userData = await mkdtemp(path.join(os.tmpdir(), "paseo-session-permissions-"));
+    const requests: BrowserPermissionPromptRequest[] = [];
+    const service = createBrowserPermissionService({
+      userDataPath: userData,
+      prompt: async (request) => {
+        requests.push(request);
+        return decision;
+      },
+    });
+    await service.ready;
+    const fake = createFakeSession();
+    const registeredGuest = { id: 11, getType: () => "webview" };
+    const unregisteredGuest = { id: 12, getType: () => "webview" };
+    installBrowserWebviewSessionPermissions(fake.session, {
+      partition,
+      permissions: service,
+      resolvePromptTarget: (webContents) =>
+        webContents === registeredGuest ? { hostWebContentsId: 42, browserId: "browser-1" } : null,
+    });
+    return { userData, requests, service, fake, registeredGuest, unregisteredGuest };
+  }
+
+  it("prompts a registered guest, auto-allows harmless permissions, and reflects allow-always in checks", async () => {
+    const setup = await createSetup("allow-always");
+    try {
+      const { fake, registeredGuest } = setup;
+      expect(
+        await fake.requestAsync(registeredGuest, "media", {
+          isMainFrame: true,
+          requestingUrl: "https://example.com/meet",
+          mediaTypes: ["audio", "video"],
+        }),
+      ).toBe(true);
+      expect(setup.requests).toHaveLength(1);
+      expect(setup.requests[0]).toMatchObject({
+        partition,
+        origin: "https://example.com",
+        permission: "media",
+        browserId: "browser-1",
+        hostWebContentsId: 42,
+      });
+      expect(
+        fake.check(registeredGuest, "media", "https://example.com/", { isMainFrame: true }),
+      ).toBe(true);
+      expect(
+        fake.check(registeredGuest, "fullscreen", "https://example.com/", { isMainFrame: true }),
+      ).toBe(true);
+    } finally {
+      await rm(setup.userData, { recursive: true, force: true });
+    }
+  });
+
+  it("denies unregistered guests and non-promptable permissions without prompting", async () => {
+    const setup = await createSetup("allow-always");
+    try {
+      const { fake, registeredGuest, unregisteredGuest } = setup;
+      expect(
+        await fake.requestAsync(unregisteredGuest, "geolocation", {
+          isMainFrame: true,
+          requestingUrl: "https://example.com/",
+        }),
+      ).toBe(false);
+      expect(
+        await fake.requestAsync(registeredGuest, "usb", {
+          isMainFrame: true,
+          requestingUrl: "https://example.com/",
+        }),
+      ).toBe(false);
+      expect(
+        fake.check(unregisteredGuest, "notifications", "https://example.com/", {
+          isMainFrame: true,
+        }),
+      ).toBe(false);
+      expect(setup.requests).toEqual([]);
+    } finally {
+      await rm(setup.userData, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to requestingUrl when securityOrigin is absent for notifications and clipboard-read", async () => {
+    const setup = await createSetup("allow-once");
+    try {
+      const { fake, registeredGuest } = setup;
+      expect(
+        await fake.requestAsync(registeredGuest, "notifications", {
+          isMainFrame: true,
+          requestingUrl: "https://example.com/news?from=nav",
+        }),
+      ).toBe(true);
+      expect(setup.requests[0]).toMatchObject({
+        origin: "https://example.com",
+        permission: "notifications",
+      });
+      expect(
+        await fake.requestAsync(registeredGuest, "clipboard-read", {
+          isMainFrame: true,
+          requestingUrl: "https://reader.example/article",
+        }),
+      ).toBe(true);
+      expect(setup.requests[1]).toMatchObject({
+        origin: "https://reader.example",
+        permission: "clipboard-read",
+      });
+      expect(setup.requests).toHaveLength(2);
+    } finally {
+      await rm(setup.userData, { recursive: true, force: true });
+    }
+  });
+
+  it("denies an unusable requesting origin without prompting", async () => {
+    const setup = await createSetup("allow-always");
+    try {
+      expect(
+        await setup.fake.requestAsync(setup.registeredGuest, "media", {
+          isMainFrame: true,
+          requestingUrl: "data:text/html,hi",
+          mediaTypes: ["audio"],
+        }),
+      ).toBe(false);
+      expect(setup.requests).toEqual([]);
+    } finally {
+      await rm(setup.userData, { recursive: true, force: true });
+    }
   });
 });
 
