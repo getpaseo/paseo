@@ -1084,6 +1084,113 @@ test("rollback preserves a workspace reclaimed while checking for agents", async
   expect(await workspaceRegistry.get(id)).toMatchObject({ archivedAt: null });
 });
 
+test.each(["no archive", "canceled", "restore fails"])(
+  "failed import after another session requests recovery: %s",
+  async (scenario) => {
+    const peer = createWorkspaceProvisioningService({
+      unarchiveWorkspaceAgents: async () => {
+        if (scenario === "restore fails") throw new Error("agent restore failed");
+      },
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+    let created!: PersistedWorkspaceRecord;
+    await expect(
+      provisioning.runInImportWorkspace({ cwd: tmpDir }, async (workspace) => {
+        created = workspace;
+        const stamp = scenario === "no archive" ? null : ARCHIVED_AT;
+        const recovery = peer.ensureWorkspaceRecordUnarchived(workspace, stamp);
+        if (scenario === "restore fails") {
+          await expect(recovery).rejects.toThrow("agent restore failed");
+        } else {
+          await expect(recovery).resolves.toEqual(workspace);
+        }
+        throw new Error("import failed");
+      }),
+    ).rejects.toThrow("import failed");
+
+    const retained = scenario !== "no archive";
+    expect(await workspaceRegistry.listAll()).toEqual(retained ? [created] : []);
+    expect(await projectRegistry.list()).toMatchObject(
+      retained ? [{ projectId: created.projectId, archivedAt: null }] : [],
+    );
+  },
+);
+
+test.each(["title", "cwd", "projectId", "removed"])(
+  "rollback respects a concurrent workspace change at removal: %s",
+  async (change) => {
+    const remove = workspaceRegistry.remove.bind(workspaceRegistry);
+    let expected: PersistedWorkspaceRecord | null = null;
+    const spy = vi.spyOn(workspaceRegistry, "remove").mockImplementationOnce(async (id, guard) => {
+      if (change === "removed") {
+        await remove(id);
+      } else {
+        expected = await workspaceRegistry.update(id, (record) => ({
+          ...record,
+          [change]: change === "projectId" ? null : path.join(tmpDir, "edited"),
+        }));
+      }
+      await remove(id, guard);
+    });
+    try {
+      await expect(
+        provisioning.runInImportWorkspace({ cwd: tmpDir }, async () => {
+          throw new Error("import failed");
+        }),
+      ).rejects.toThrow("import failed");
+      expect(spy).toHaveBeenCalledOnce();
+      expect(await workspaceRegistry.listAll()).toEqual(expected ? [expected] : []);
+      expect(await projectRegistry.list()).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);
+
+test("rollback checks recovery again inside workspace removal", async () => {
+  let recovering: string | undefined;
+  const service = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: gitService(),
+    isDirectory,
+    logger,
+    isWorkspaceRecovering: (id) => id === recovering,
+  });
+  const remove = workspaceRegistry.remove.bind(workspaceRegistry);
+  vi.spyOn(workspaceRegistry, "remove").mockImplementationOnce(async (id, guard) => {
+    recovering = id;
+    await remove(id, guard);
+  });
+  await expect(
+    service.runInImportWorkspace({ cwd: tmpDir }, async () => {
+      throw new Error("import failed");
+    }),
+  ).rejects.toThrow("import failed");
+  expect(await workspaceRegistry.listAll()).toMatchObject([{ workspaceId: recovering }]);
+  expect(await projectRegistry.list()).toHaveLength(1);
+});
+
+test("rollback preserves a new project referenced by an archived sibling", async () => {
+  await expect(
+    provisioning.runInImportWorkspace({ cwd: tmpDir }, async (workspace) => {
+      const sibling = await provisioning.createWorkspaceForDirectory(tmpDir);
+      expect(sibling.projectId).toBe(workspace.projectId);
+      await workspaceRegistry.archive(sibling.workspaceId, ARCHIVED_AT);
+      throw new Error("import failed");
+    }),
+  ).rejects.toThrow("import failed");
+
+  const remaining = await workspaceRegistry.listAll();
+  expect(remaining).toMatchObject([{ archivedAt: ARCHIVED_AT }]);
+  expect(await projectRegistry.list()).toMatchObject([{ projectId: remaining[0].projectId }]);
+});
+
 test("failed import keeps a workspace reopened during provider cleanup", async () => {
   const cwd = path.join(tmpDir, "reopened-during-import");
   mkdirSync(cwd);

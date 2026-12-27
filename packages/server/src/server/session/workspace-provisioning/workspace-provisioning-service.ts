@@ -25,6 +25,7 @@ import {
   type ProjectRegistry,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import { isStoredAlike } from "../../workspace-registry-table.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
@@ -161,6 +162,7 @@ export function createWorkspaceProvisioningService(deps: {
   unarchiveWorkspaceAgents: (request: WorkspaceArchiveRestoreRequest) => Promise<void>;
   serverId?: string;
   getArchivingAt?: (id: string) => string | null;
+  isWorkspaceRecovering?: (id: string) => boolean;
   workspaceRegistry: WorkspaceRegistry;
   projectRegistry: ProjectRegistry;
   workspaceGitService: Pick<WorkspaceGitService, "getCheckout" | "getSnapshot">;
@@ -336,18 +338,30 @@ export function createWorkspaceProvisioningService(deps: {
       const id = workspace.workspaceId;
       await workspaceRegistry.remove(id, (current) => {
         const pending = imports.get(id);
-        if (pending?.state !== "pending" || archiveOwnsWorkspace(current)) return false;
+        if (
+          pending?.state !== "pending" ||
+          archiveOwnsWorkspace(current) ||
+          deps.isWorkspaceRecovering?.(id) ||
+          !isStoredAlike(current, workspace)
+        ) {
+          return false;
+        }
         // A stale reader must never turn a deletion into an archive handoff.
         pending.state = "removed";
         return true;
       });
-      if (!workspace.projectId || (await workspaceRegistry.get(id))) {
+      if (
+        imports.get(id)?.state !== "removed" ||
+        !workspace.projectId ||
+        (previousProject && !previousProject.archivedAt) ||
+        (await workspaceRegistry.get(id))
+      ) {
         return;
       }
-      const projectHasActiveWorkspace = (await workspaceRegistry.listActive()).some(
-        (candidate) => candidate.projectId === workspace.projectId && !candidate.archivedAt,
+      const projectHasWorkspace = (await workspaceRegistry.listAll()).some(
+        (candidate) => candidate.projectId === workspace.projectId,
       );
-      if (projectHasActiveWorkspace) {
+      if (projectHasWorkspace) {
         return;
       }
       if (previousProject?.archivedAt && (await projectRegistry.get(workspace.projectId))) {
@@ -869,10 +883,21 @@ export function createWorkspaceProvisioningService(deps: {
     return next ?? workspace;
   }
 
+  function retainImportWorkspaceForRestore(
+    workspace: PersistedWorkspaceRecord,
+    archivedAt: string | null,
+  ): void {
+    // Canceling an archive can reclaim an unchanged row even if recovery later fails.
+    if (!archivedAt && !workspace.archivedAt) return;
+    const pending = imports.get(workspace.workspaceId);
+    if (pending?.state === "pending") pending.state = "keep";
+  }
+
   async function ensureWorkspaceRecordUnarchived(
     workspace: PersistedWorkspaceRecord,
     archivedAt = workspace.archivedAt,
   ): Promise<PersistedWorkspaceRecord> {
+    retainImportWorkspaceForRestore(workspace, archivedAt);
     const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
     if (workspace.projectId && !project) throw new Error(`Unknown project: ${workspace.projectId}`);
     const timestamp = new Date().toISOString();
