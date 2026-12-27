@@ -2006,6 +2006,13 @@ describe("tab recovery and terminal shortcuts", () => {
     expect(
       resolveShortcut({
         event: { key: "y", code: "KeyY", ctrlKey: true, altKey: true },
+        context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+        overrides: nonMacOverrides,
+      }).match?.action,
+    ).toBe("paseo/workspace.terminal.new");
+    expect(
+      resolveShortcut({
+        event: { key: "y", code: "KeyY", ctrlKey: true, altKey: true },
         context: { isMac: false, usesDesktopBindings: true },
         overrides: nonMacOverrides,
       }).match?.action,

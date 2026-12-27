@@ -148,7 +148,24 @@ export interface KeybindingRegistry {
 }
 
 /**
- * The keys a badge shows for `actionId`: its first assigned binding on
+ * The bindings for `actionId` that are visible on `platform` (non-silent,
+ * including unassigned rows so Settings can still show and rebind them).
+ */
+export function visibleBindingsFor(
+  bindings: readonly EffectiveKeybinding[],
+  actionId: string,
+  platform: DisplayPlatform,
+): EffectiveKeybinding[] {
+  return bindings.filter(
+    (candidate) =>
+      !candidate.silent &&
+      candidate.actionId === actionId &&
+      whenMatchesPlatform(candidate.when, platform),
+  );
+}
+
+/**
+ * The keys a badge shows for `actionId`: its first assigned visible binding on
  * `platform`, or `null` when it has none.
  */
 export function displayKeysFor(
@@ -156,12 +173,8 @@ export function displayKeysFor(
   actionId: string,
   platform: DisplayPlatform,
 ): ShortcutKey[][] | null {
-  const binding = bindings.find(
-    (candidate) =>
-      !candidate.silent &&
-      candidate.actionId === actionId &&
-      candidate.parsedChord.length > 0 &&
-      whenMatchesPlatform(candidate.when, platform),
+  const binding = visibleBindingsFor(bindings, actionId, platform).find(
+    (candidate) => candidate.parsedChord.length > 0,
   );
   return binding ? chordStringToShortcutKeys(binding.combo) : null;
 }
@@ -227,9 +240,10 @@ function guardPrintable(when: When | undefined, chord: readonly KeyCombo[]): Whe
 }
 
 /**
- * `editable: false` on a default describes its shipped combo, such as
- * Cmd+Shift+Arrow that also selects text. A rebind drops it, unless the new
- * combo is printable and the D522 guard applies.
+ * `editable: false` and `terminal: false` on a default describe its shipped
+ * combo, such as Cmd+Shift+Arrow (text selection) or non-Mac Ctrl+J (shell
+ * LF). A rebind drops them, unless the new combo is printable and the D522
+ * guard applies.
  */
 function whenForOverride(when: When | undefined, chord: readonly KeyCombo[]): When | undefined {
   if (chord[0] && isPrintableKeyCombo(chord[0])) {
@@ -239,9 +253,11 @@ function whenForOverride(when: When | undefined, chord: readonly KeyCombo[]): Wh
     return undefined;
   }
   return mapWhen(when, (clause) => {
-    if (clause.editable !== false) return clause;
-    const { editable: _editable, ...rest } = clause;
-    return rest;
+    if (clause.editable !== false && clause.terminal !== false) return clause;
+    const next: WhenClause = { ...clause };
+    if (next.editable === false) delete next.editable;
+    if (next.terminal === false) delete next.terminal;
+    return next;
   });
 }
 

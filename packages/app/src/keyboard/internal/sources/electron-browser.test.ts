@@ -244,6 +244,27 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("publishes Cmd+J / Ctrl+J and both silent Backquote aliases, dropping the aliases when New terminal is overridden", () => {
+    const backquoteAliases = [
+      {
+        alt: false,
+        code: "Backquote",
+        control: true,
+        key: "`",
+        meta: false,
+        shift: false,
+        shiftedKey: "~",
+      },
+      {
+        alt: false,
+        code: "Backquote",
+        control: true,
+        key: "`",
+        meta: false,
+        shift: true,
+        shiftedKey: "~",
+      },
+    ];
+
     const macPolicy = buildBrowserKeyboardPolicy({
       bindings: effectiveBindings({}),
       isMac: true,
@@ -257,24 +278,9 @@ describe("buildBrowserKeyboardPolicy", () => {
       meta: true,
       shift: false,
     });
-    expect(macPolicy.prefixes).toContainEqual({
-      alt: false,
-      code: "Backquote",
-      control: true,
-      key: "`",
-      meta: false,
-      shift: false,
-      shiftedKey: "~",
-    });
-    expect(macPolicy.prefixes).toContainEqual({
-      alt: false,
-      code: "Backquote",
-      control: true,
-      key: "`",
-      meta: false,
-      shift: true,
-      shiftedKey: "~",
-    });
+    for (const alias of backquoteAliases) {
+      expect(macPolicy.prefixes).toContainEqual(alias);
+    }
 
     const nonMacPolicy = buildBrowserKeyboardPolicy({
       bindings: effectiveBindings({}),
@@ -289,24 +295,9 @@ describe("buildBrowserKeyboardPolicy", () => {
       meta: false,
       shift: false,
     });
-    expect(nonMacPolicy.prefixes).toContainEqual({
-      alt: false,
-      code: "Backquote",
-      control: true,
-      key: "`",
-      meta: false,
-      shift: false,
-      shiftedKey: "~",
-    });
-    expect(nonMacPolicy.prefixes).toContainEqual({
-      alt: false,
-      code: "Backquote",
-      control: true,
-      key: "`",
-      meta: false,
-      shift: true,
-      shiftedKey: "~",
-    });
+    for (const alias of backquoteAliases) {
+      expect(nonMacPolicy.prefixes).toContainEqual(alias);
+    }
 
     const overriddenPolicy = buildBrowserKeyboardPolicy({
       bindings: effectiveBindings({ "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+Alt+Y" }),

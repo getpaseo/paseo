@@ -838,4 +838,27 @@ describe("KeybindingRegistry silent aliases", () => {
     expect(press(ctrlBackquote, { isMac: true }).binding?.id).toBe("terminal-alias-mac");
     registry.dispose();
   });
+
+  it("drops default terminal guards on non-printable overrides while keeping printable D522 guards", () => {
+    const { registry, runnable, press } = createHarness();
+    runnable("paseo/workspace.terminal.new");
+    registry.registerBinding({
+      id: "terminal-non-mac",
+      actionId: "paseo/workspace.terminal.new",
+      combo: "Ctrl+J",
+      when: { mac: false, commandCenter: false, terminal: false },
+    });
+
+    const nonMacTerminal = { isMac: false, focusScope: "terminal" as const };
+    expect(press({ key: "j", code: "KeyJ", ctrlKey: true }, nonMacTerminal).handled).toBe(false);
+
+    registry.setOverrides({ "terminal-non-mac": "Ctrl+Alt+Y" });
+    expect(
+      press({ key: "y", code: "KeyY", ctrlKey: true, altKey: true }, nonMacTerminal).binding?.id,
+    ).toBe("terminal-non-mac");
+
+    registry.setOverrides({ "terminal-non-mac": "Y" });
+    expect(press({ key: "y", code: "KeyY" }, nonMacTerminal).handled).toBe(false);
+    registry.dispose();
+  });
 });
