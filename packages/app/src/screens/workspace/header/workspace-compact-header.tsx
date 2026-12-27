@@ -84,6 +84,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
             trigger: (
               <MobileWorkspaceTabSwitcherTrigger
                 tabCount={paneTabs.tabs.length}
+                open={tabSwitcherOpen}
                 onOpen={openTabSwitcher}
                 anchorRef={tabSwitcherAnchorRef}
               />
@@ -95,7 +96,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
             ),
           }
         : null,
-    [openTabSwitcher, paneTabs, t],
+    [openTabSwitcher, paneTabs, t, tabSwitcherOpen],
   );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
   const mobileMenu = useMemo(
