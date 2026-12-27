@@ -58,7 +58,8 @@ import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
 import Plus from "lucide-react-native/icons/plus";
 import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
-import { awaitsDictationDecision, useDictation } from "@/hooks/use-dictation";
+import { awaitsDictationDecision } from "@/hooks/use-dictation";
+import { useDictationWithToasts } from "@/hooks/use-dictation-with-toasts";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
@@ -622,10 +623,7 @@ function MessageInputOverlay({
   voice,
   dictationVolume,
   dictationDuration,
-  isDictating,
-  isDictationProcessing,
   dictationStatus,
-  dictationError,
   onCancelRecording,
   onAcceptRecording,
   onAcceptAndSendRecording,
@@ -645,10 +643,7 @@ function MessageInputOverlay({
     | undefined;
   dictationVolume: number;
   dictationDuration: number;
-  isDictating: boolean;
-  isDictationProcessing: boolean;
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
-  dictationError: string | null;
   onCancelRecording: () => Promise<void>;
   onAcceptRecording: () => Promise<void>;
   onAcceptAndSendRecording: () => Promise<void>;
@@ -657,20 +652,16 @@ function MessageInputOverlay({
   onRealtimeVoiceStop: () => void;
 }) {
   if (showDictationOverlay) {
-    const awaitsAcknowledgement = awaitsDictationDecision(dictationStatus);
     return (
       <DictationOverlay
         volume={dictationVolume}
         duration={dictationDuration}
-        isRecording={isDictating}
-        isProcessing={isDictationProcessing}
         status={dictationStatus}
-        errorText={dictationStatus.kind === "failed" ? (dictationError ?? undefined) : undefined}
         onCancel={onCancelRecording}
         onAccept={onAcceptRecording}
         onAcceptAndSend={onAcceptAndSendRecording}
-        onRetry={awaitsAcknowledgement ? onRetryFailedRecording : undefined}
-        onDiscard={awaitsAcknowledgement ? onDiscardFailedRecording : undefined}
+        onRetry={onRetryFailedRecording}
+        onDiscard={onDiscardFailedRecording}
       />
     );
   }
@@ -1619,14 +1610,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
     );
 
-    const handleDictationError = useCallback(
-      (error: Error) => {
-        console.error("[MessageInput] Dictation error:", error);
-        toast.error(error.message);
-      },
-      [toast],
-    );
-
     const dictationUnavailableMessage = resolveVoiceUnavailableMessage({
       serverInfo,
       mode: "dictation",
@@ -1658,7 +1641,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       partialTranscript: _dictationPartialTranscript,
       volume: dictationVolume,
       duration: dictationDuration,
-      error: dictationError,
       startError: dictationStartError,
       clearStartError: clearDictationStartError,
       status: dictationStatus,
@@ -1667,11 +1649,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       confirmDictation,
       retryFailedDictation,
       discardFailedDictation,
-    } = useDictation({
+    } = useDictationWithToasts({
       targetKey: voiceTargetKey,
       client,
       onTranscript: handleDictationTranscript,
-      onError: handleDictationError,
       canStart: canStartDictation,
       enableDuration: true,
       muteAudioWhileDictating,
@@ -2083,7 +2064,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly && styles.inputWrapperReadOnly,
         showFocusBorder && styles.inputWrapperFocused,
         inputWrapperStyle,
-        hasEmptyResult && { display: "none" as const },
         { opacity: surfacePresentation.input.opacity },
       ],
       [
@@ -2092,7 +2072,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isFullscreen,
         readOnly,
         showFocusBorder,
-        hasEmptyResult,
         surfacePresentation.input.opacity,
       ],
     );
@@ -2123,11 +2102,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isPresentedSendDisabled],
     );
     const overlayContainerStyle = useMemo(
-      () => [
-        !hasEmptyResult && styles.overlayContainer,
-        { opacity: surfacePresentation.overlay.opacity },
-      ],
-      [hasEmptyResult, surfacePresentation.overlay.opacity],
+      () => [styles.overlayContainer, { opacity: surfacePresentation.overlay.opacity }],
+      [surfacePresentation.overlay.opacity],
     );
 
     const renderAttachButtonIcon = useCallback(
@@ -2390,10 +2366,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               voice={voice}
               dictationVolume={dictationVolume}
               dictationDuration={dictationDuration}
-              isDictating={isDictating}
-              isDictationProcessing={isDictationProcessing}
               dictationStatus={dictationStatus}
-              dictationError={dictationError}
               onCancelRecording={handleCancelRecording}
               onAcceptRecording={handleAcceptRecording}
               onAcceptAndSendRecording={handleAcceptAndSendRecording}
@@ -2411,10 +2384,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         voice,
         dictationVolume,
         dictationDuration,
-        isDictating,
-        isDictationProcessing,
         dictationStatus,
-        dictationError,
         handleCancelRecording,
         handleAcceptRecording,
         handleAcceptAndSendRecording,
