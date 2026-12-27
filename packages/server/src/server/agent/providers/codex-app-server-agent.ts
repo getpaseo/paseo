@@ -3922,6 +3922,19 @@ interface CodexCustomProviderConfig {
   model_providers: Record<string, Record<string, unknown>>;
 }
 
+function resumeModelProvider(
+  customConfig: CodexCustomProviderConfig,
+  metadata: Record<string, unknown> | undefined,
+): string {
+  const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
+  // Use the thread's provider when it belongs to this custom provider.
+  // Keep the explicit selection for other threads so Codex can reject a mismatch.
+  return typeof savedProvider === "string" &&
+    Object.hasOwn(customConfig.model_providers, savedProvider)
+    ? savedProvider
+    : customConfig.model_provider;
+}
+
 function buildCodexCustomProviderConfig(
   runtimeSettings: ProviderRuntimeSettings | undefined,
   providerInstance: CodexAppServerAgentDeps["providerInstance"],
@@ -4884,14 +4897,17 @@ export class CodexAppServerAgentSession implements AgentSession {
       params.config = codexConfig;
     }
     const client = this.client;
-    const threadId = this.currentThreadId;
+    const writerThreadId = this.currentThreadId;
+    const checkWriter = () => {
+      if (client !== this.client || writerThreadId !== this.currentThreadId)
+        throw new Error("Codex writer changed");
+    };
     let resumed = false;
     try {
       const loaded = toObjectRecord(await client.request("thread/loaded/list", {}));
       const ids = Array.isArray(loaded?.data) ? loaded.data : [];
-      if (client !== this.client || threadId !== this.currentThreadId)
-        throw new Error("Codex writer changed");
-      if (!ids.includes(threadId)) {
+      checkWriter();
+      if (!ids.includes(writerThreadId)) {
         resumed = true;
         const customConfig = this.deps.customCodexConfig;
         if (customConfig && codexConfig) {
@@ -4901,14 +4917,7 @@ export class CodexAppServerAgentSession implements AgentSession {
               includeTurns: false,
             }),
           );
-          const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
-          // Use the thread's provider when it belongs to this custom provider.
-          // Keep the explicit selection for other threads so Codex can reject a mismatch.
-          const provider =
-            typeof savedProvider === "string" &&
-            Object.hasOwn(customConfig.model_providers, savedProvider)
-              ? savedProvider
-              : customConfig.model_provider;
+          const provider = resumeModelProvider(customConfig, metadata);
           params.modelProvider = provider;
           codexConfig.model_provider = provider;
         }
@@ -4939,15 +4948,14 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
       }
     }
-    if (client !== this.client || threadId !== this.currentThreadId)
-      throw new Error("Codex writer changed");
+    checkWriter();
     if (resumed || this.connectionState !== "connected") {
       this.stagedHistory = null;
       const writer = (): boolean =>
         this.historyWriter === writer &&
         this.client === client &&
         !client.isDisposed() &&
-        this.currentThreadId === threadId &&
+        this.currentThreadId === writerThreadId &&
         this.connectionState === "connected" &&
         !this.closed;
       this.historyWriter = writer;
@@ -5281,25 +5289,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
       const turnId = this.createTurnId();
-      const previousAutonomousTurnId =
-        this.activeForegroundTurnId === null ? this.currentTurnId : null;
-      this.activeForegroundTurnId = turnId;
-      this.pendingSubmissions = options?.clientMessageId
-        ? [{ clientMessageId: options.clientMessageId, text: null }]
-        : [];
-      this.acceptedTurnId = null;
-      this.currentTurnId = null;
-      this.pendingForegroundTurnIdentification?.resolve(null);
-      let resolveTurnIdentification!: (identifiedTurnId: string | null) => void;
-      const turnIdentification = new Promise<string | null>((resolvePromise) => {
-        resolveTurnIdentification = resolvePromise;
-      });
-      this.pendingForegroundTurnIdentification = {
-        foregroundTurnId: turnId,
-        promise: turnIdentification,
-        resolve: resolveTurnIdentification,
-      };
-
+      const previousAutonomousTurnId = this.beginForegroundTurn(turnId, options);
       this.logTurnStartSummary({
         turnId,
         thinkingOptionId: turnStart.thinkingOptionId,
@@ -5339,6 +5329,28 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       pendingStart.resolve();
     }
+  }
+
+  private beginForegroundTurn(turnId: string, options?: AgentRunOptions): string | null {
+    const previousAutonomousTurnId =
+      this.activeForegroundTurnId === null ? this.currentTurnId : null;
+    this.activeForegroundTurnId = turnId;
+    this.pendingSubmissions = options?.clientMessageId
+      ? [{ clientMessageId: options.clientMessageId, text: null }]
+      : [];
+    this.acceptedTurnId = null;
+    this.currentTurnId = null;
+    this.pendingForegroundTurnIdentification?.resolve(null);
+    let resolveTurnIdentification!: (identifiedTurnId: string | null) => void;
+    const turnIdentification = new Promise<string | null>((resolvePromise) => {
+      resolveTurnIdentification = resolvePromise;
+    });
+    this.pendingForegroundTurnIdentification = {
+      foregroundTurnId: turnId,
+      promise: turnIdentification,
+      resolve: resolveTurnIdentification,
+    };
+    return previousAutonomousTurnId;
   }
 
   private recordAcceptedTurnResponse(

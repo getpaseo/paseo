@@ -270,6 +270,16 @@ export function agentTakeoverHooks(agentManager: AgentManager) {
   };
 }
 
+function commandAdmission(options?: StartAgentRunOptions): StartAgentRunOptions["beforeTurn"] {
+  const admit = options?.admit;
+  if (!admit && !options?.checkTarget && !options?.beforeTurn) return undefined;
+  return () => {
+    if (admit?.() === false) throw new Error("Queued agent message was withdrawn");
+    options?.checkTarget?.();
+    return options?.beforeTurn?.();
+  };
+}
+
 export async function startAgentRun(
   agentManager: AgentRunController,
   agentId: string,
@@ -294,20 +304,12 @@ export async function startAgentRun(
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
   const admit = options?.admit;
-  const admitCommand =
-    admit || options?.checkTarget || options?.beforeTurn
-      ? () => {
-          if (admit?.() === false) throw new Error("Queued agent message was withdrawn");
-          options?.checkTarget?.();
-          return options?.beforeTurn?.();
-        }
-      : undefined;
   if (
     await agentManager.tryRunOutOfBand(
       agentId,
       prompt,
       toSubmissionOptions(options?.runOptions, options ?? {}),
-      admitCommand,
+      commandAdmission(options),
     )
   ) {
     options?.onDispatch?.("out_of_band");
@@ -691,6 +693,12 @@ export async function sendPreparedPromptToAgent(
     }
   }
 
+  return await dispatchPreparedPrompt(params);
+}
+
+async function dispatchPreparedPrompt(
+  params: Omit<SendPromptToAgentParams, "source" | "messageId">,
+): Promise<PromptDispatchResult> {
   // History reads can fail safely before the receipt becomes pending.
   const checkTarget = await params.agentManager.prepareHistoryForSend(params.agentId);
   // Only defer direct delivery receipts. Queued provider switches apply settings here.

@@ -6191,6 +6191,15 @@ export class AgentManager {
     }
   }
 
+  private assertPendingForegroundTurn(
+    agentId: string,
+    agent: ActiveManagedAgent,
+    pendingRun: PendingForegroundRun,
+  ): void {
+    if (pendingRun.settled || this.agents.get(agentId)?.session !== agent.session)
+      throw new Error("Agent changed while synchronizing history");
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -6213,8 +6222,7 @@ export class AgentManager {
       if (preparing) {
         check ??= await this.prepareHistoryForSend(agentId, pendingRun);
         check?.();
-        if (pendingRun.settled || this.agents.get(agentId)?.session !== agent.session)
-          throw new Error("Agent changed while synchronizing history");
+        this.assertPendingForegroundTurn(agentId, agent, pendingRun);
         // SQLite marks pending synchronously. Do not yield between that write and startTurn.
         const ready = options?.beforeTurn?.();
         if (ready) {
@@ -6246,81 +6254,83 @@ export class AgentManager {
       return { turnId: result.turnId, effectivePrompt };
     } catch (error) {
       this.clearPendingSubmittedPrompt(agentId, options);
-      if (error instanceof AgentTurnStartCanceledError) {
-        if (!pendingRun.settled) {
-          if (options?.clientMessageId) {
-            await this.recordSubmittedPrompt(
-              agent,
-              effectivePrompt,
-              options.clientMessageId,
-              "rejected",
-              {
-                messageId: options.clientMessageId,
-                uploadedImages: options.uploadedImages,
-                uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-                authorsByMessageId: options.authorsByMessageId,
-              },
-            );
-          }
-          await this.handleStreamEvent(agent, {
-            type: "turn_canceled",
-            provider: agent.provider,
-            reason: "interrupted",
-          });
-          const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_canceled" });
-          this.runs.settleForegroundRun(agentId, pendingRun.token);
-          if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
-        }
-        return null;
-      }
-      if (pendingRun.settled) {
-        throw error;
-      }
-      // Nothing was submitted. Release the claim without publishing a rejected prompt.
-      if (preparing || isStaleProviderSessionError(error)) {
-        this.runs.settleForegroundStart(pendingRun, {
-          status: "failed",
-          error: error instanceof Error ? error.message : String(error),
-          stale: isStaleProviderSessionError(error) ? true : undefined,
-        });
-        agent.pendingTurnClaim = null;
-        if (!agent.activeForegroundTurnId) agent.lifecycle = "idle";
-        this.runs.settleForegroundRun(agentId, pendingRun.token);
-        if (preparing) this.emitState(agent);
-        throw error;
-      }
-      agent.pendingTurnClaim = null;
-      const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
-      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: errorMsg });
-      try {
-        // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
-        if (options?.clientMessageId) {
-          await this.recordSubmittedPrompt(
-            agent,
-            effectivePrompt,
-            options.clientMessageId,
-            "rejected",
-            {
-              messageId: options.clientMessageId,
-              uploadedImages: options.uploadedImages,
-              uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-              authorsByMessageId: options.authorsByMessageId,
-            },
-          );
-        }
+      return await this.handleForegroundStartError({
+        agent,
+        agentId,
+        pendingRun,
+        effectivePrompt,
+        options,
+        preparing,
+        error,
+      });
+    }
+  }
+
+  private async handleForegroundStartError(params: {
+    agent: ActiveManagedAgent;
+    agentId: string;
+    pendingRun: PendingForegroundRun;
+    effectivePrompt: AgentPromptInput;
+    options?: AgentPromptSubmissionOptions;
+    preparing: boolean;
+    error: unknown;
+  }): Promise<null> {
+    const { agent, agentId, pendingRun, effectivePrompt, options, preparing, error } = params;
+    const recordRejection = (clientMessageId: string) =>
+      this.recordSubmittedPrompt(agent, effectivePrompt, clientMessageId, "rejected", {
+        messageId: clientMessageId,
+        uploadedImages: options?.uploadedImages,
+        uploadedImagesByMessageId: options?.uploadedImagesByMessageId,
+        authorsByMessageId: options?.authorsByMessageId,
+      });
+    if (error instanceof AgentTurnStartCanceledError) {
+      if (!pendingRun.settled) {
+        if (options?.clientMessageId) await recordRejection(options.clientMessageId);
         await this.handleStreamEvent(agent, {
-          type: "turn_failed",
+          type: "turn_canceled",
           provider: agent.provider,
-          error: errorMsg,
+          reason: "interrupted",
         });
-        const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
-        if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
-      } finally {
-        // A steer waiting on this start is released only once the run is cleared.
+        const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_canceled" });
         this.runs.settleForegroundRun(agentId, pendingRun.token);
+        if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
       }
+      return null;
+    }
+    if (pendingRun.settled) {
       throw error;
     }
+    // Nothing was submitted. Release the claim without publishing a rejected prompt.
+    if (preparing || isStaleProviderSessionError(error)) {
+      this.runs.settleForegroundStart(pendingRun, {
+        status: "failed",
+        error: error instanceof Error ? error.message : String(error),
+        stale: isStaleProviderSessionError(error) ? true : undefined,
+      });
+      agent.pendingTurnClaim = null;
+      if (!agent.activeForegroundTurnId) agent.lifecycle = "idle";
+      this.runs.settleForegroundRun(agentId, pendingRun.token);
+      if (preparing) this.emitState(agent);
+      throw error;
+    }
+    agent.pendingTurnClaim = null;
+    const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
+    this.runs.settleForegroundStart(pendingRun, { status: "failed", error: errorMsg });
+    try {
+      // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
+      if (options?.clientMessageId) await recordRejection(options.clientMessageId);
+      await this.handleStreamEvent(agent, {
+        type: "turn_failed",
+        provider: agent.provider,
+        error: errorMsg,
+      });
+      const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
+      if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
+    } finally {
+      // A steer waiting on this start is released only once the run is cleared.
+      this.runs.settleForegroundRun(agentId, pendingRun.token);
+    }
+    throw error;
   }
 
   async ensureInteractiveSession(agentId: string): Promise<ManagedAgent> {
