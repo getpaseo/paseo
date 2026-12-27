@@ -6,7 +6,7 @@ import {
   substitutePrompt,
 } from "@getpaseo/protocol/terminal-profiles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import { resolveLaunchProfile, type LaunchTarget } from "./target";
+import { formatLaunchTarget, resolveLaunchProfile, type LaunchTarget } from "./target";
 
 export interface TerminalComposerState {
   isTerminalLaunch: boolean;
@@ -40,10 +40,6 @@ export interface ResolveTerminalComposerStateInput {
   submitLabel: string;
 }
 
-function launchKey(target: LaunchTarget): string {
-  return target.kind === "chat" ? "chat" : `terminal:${target.profileId}`;
-}
-
 export function resolveTerminalComposerState(
   input: ResolveTerminalComposerStateInput,
 ): TerminalComposerState {
@@ -62,7 +58,7 @@ export function resolveTerminalComposerState(
       terminalComposerValue: terminalPromptText,
       terminalPlaceholder: input.commandPlaceholder,
       terminalSubmitLabel: undefined,
-      launchFocusKey: launchKey(launchTarget),
+      launchFocusKey: formatLaunchTarget(launchTarget),
     };
   }
 
@@ -76,7 +72,7 @@ export function resolveTerminalComposerState(
       : formatResolvedCommand(substitutePrompt(selectedTerminalProfile, terminalPromptText)),
     terminalPlaceholder: takesPrompt ? input.promptPlaceholder(selectedTerminalProfile.name) : "",
     terminalSubmitLabel: takesPrompt ? undefined : input.submitLabel,
-    launchFocusKey: launchKey(launchTarget),
+    launchFocusKey: formatLaunchTarget(launchTarget),
   };
 }
 

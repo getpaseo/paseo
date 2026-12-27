@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   composerLocator,
@@ -24,8 +25,17 @@ import {
   createDictationStreamController,
   type DictationStreamController,
 } from "../support/helpers/dictation-stream-gate";
-import { openSettings } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { addConnectedHostAndReload } from "../support/helpers/hosts";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import {
+  expectNewWorkspaceDraft,
+  expectNewWorkspaceProjectSelected,
+  openGlobalNewWorkspaceComposer,
+  selectNewWorkspaceHost,
+} from "../support/helpers/new-workspace";
+import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
@@ -410,6 +420,65 @@ test.describe("Decoupled dictation capture and transport resilience", () => {
     } finally {
       await first.cleanup();
       await second.cleanup();
+    }
+  });
+
+  test("leads back to New workspace on the host that was chosen there", async ({ page }) => {
+    const otherHost = await startIsolatedHostDaemon(`srv_dictation_return_${randomUUID()}`);
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "dictation-return-",
+      title: "Elsewhere",
+    });
+    const project = await seedWorkspace({
+      repoPrefix: "dictation-return-host-",
+      port: otherHost.port,
+    });
+    await installSyntheticMicrophone(page);
+    const gate = await installDaemonWebSocketGate(page, { port: otherHost.port });
+    const dictation = createDictationStreamController(gate);
+    dictation.configure({ transcriptText: "Spoken for the other host" });
+
+    const returnToRecording = async () => {
+      await dictationPill(page)
+        .getByRole("button", { name: "Return to chat", exact: true })
+        .click();
+      await expect(dictationPill(page)).toHaveCount(0);
+      await expect(page.getByTestId("dictation-bar").filter({ visible: true })).toHaveCount(1);
+      await expect(page.getByTestId("host-picker-trigger")).toContainText("Other host");
+      await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
+    };
+
+    try {
+      await gotoAppShell(page);
+      await addConnectedHostAndReload(page, {
+        serverId: otherHost.serverId,
+        label: "Other host",
+        port: otherHost.port,
+        primaryLabel: "This host",
+      });
+      await openWorkspace(page, workspace.workspaceId);
+      await openGlobalNewWorkspaceComposer(page);
+      await selectNewWorkspaceHost(page, "Other host");
+      await expectNewWorkspaceProjectSelected(page, project.projectDisplayName);
+      await startRecording(page);
+      await waitForStreamChunk(dictation, 0, 0);
+
+      await test.step("from Settings", async () => {
+        await openSettings(page);
+        await returnToRecording();
+      });
+
+      await test.step("from a workspace that replaced the screen", async () => {
+        await openWorkspace(page, workspace.workspaceId);
+        await returnToRecording();
+      });
+
+      await confirmDictationInsert(page);
+      await expectNewWorkspaceDraft(page, "Spoken for the other host");
+    } finally {
+      await project.cleanup();
+      await workspace.cleanup();
+      await otherHost.close();
     }
   });
 });

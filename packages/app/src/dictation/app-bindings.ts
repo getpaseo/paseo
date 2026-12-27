@@ -22,17 +22,9 @@ export function subscribeHostClient(
 }
 
 /** Adds a transcript to a draft whose composer is not there to take it. */
-export function appendTranscriptToDraft({
-  draftKey,
-  text,
-}: {
-  draftKey: string;
-  text: string;
-}): void {
-  const { flushDraftText, replaceDraftText } = useDraftStore.getState();
-  flushDraftText(draftKey);
-  const draft = useDraftStore.getState().drafts[draftKey];
-  // A sent or abandoned draft keeps its record, and its text must not come back.
-  const existing = draft?.lifecycle === "active" ? draft.input.text : "";
-  replaceDraftText({ draftKey, text: appendTranscript(existing, text) });
+export function appendTranscriptToDraft(input: { draftKey: string; text: string }): void {
+  useDraftStore.getState().updateDraftText({
+    draftKey: input.draftKey,
+    update: (current) => appendTranscript(current, input.text),
+  });
 }

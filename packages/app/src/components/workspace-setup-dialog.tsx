@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { Composer } from "@/composer";
-import type { DictationHome } from "@/dictation";
+import type { DictationTarget } from "@/dictation";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
@@ -193,7 +193,10 @@ export function WorkspaceSetupDialog() {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const draftKey = `workspace-setup:${serverId}:${sourceDirectory}`;
   // Nothing reopens this dialog, so its dictation has nowhere to return to.
-  const dictationHome = useMemo<DictationHome>(() => ({ draftKey, open: null }), [draftKey]);
+  const dictationTarget = useMemo<DictationTarget>(
+    () => ({ key: draftKey, draftKey, open: null }),
+    [draftKey],
+  );
   const chatDraft = useAgentInputDraft({
     draftKey,
     composer: buildChatDraftComposerArgs({
@@ -464,7 +467,7 @@ export function WorkspaceSetupDialog() {
         <KeyboardTranslateView style={styles.composerSlot}>
           <Composer
             agentId={draftKey}
-            dictationHome={dictationHome}
+            dictationTarget={dictationTarget}
             serverId={serverId}
             isPaneFocused={true}
             onSubmitMessage={handleCreateChatAgent}

@@ -14,9 +14,6 @@ import { createNameId } from "mnemonic-id";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHostQuery } from "@/data/host-query";
 import { Composer } from "@/composer";
-import { router, type Href } from "expo-router";
-import type { DictationHome } from "@/dictation";
-import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { ComposerDock } from "@/composer/dock";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
@@ -38,7 +35,11 @@ import { ensureCheckoutStatus } from "@/git/checkout-status-cache";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { resolveTerminalProfiles } from "@getpaseo/protocol/terminal-profiles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import { resolveLaunchTarget, type LaunchTarget } from "@/new-workspace-launch/target";
+import {
+  parseLaunchTarget,
+  resolveLaunchTarget,
+  type LaunchTarget,
+} from "@/new-workspace-launch/target";
 import { useTerminalComposerState } from "@/new-workspace-launch/composer-state";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import { runCreateTerminalWorkspace } from "./new-workspace-terminal";
@@ -127,6 +128,7 @@ import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
 } from "./new-workspace-initial-context";
+import { useNewWorkspaceDictationTarget } from "./new-workspace/dictation-target";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
 import {
   type NewWorkspaceProjectChoice,
@@ -196,6 +198,8 @@ interface NewWorkspaceScreenProps {
   draftId?: string;
   /** Start with no project, when the host supports it. */
   noProject?: boolean;
+  /** The launch target to start on, as written by `formatLaunchTarget`. */
+  launch?: string;
 }
 
 // A terminal launch sends argv, not a message: there is nothing to attach and
@@ -860,6 +864,7 @@ export function NewWorkspaceScreen({
   displayName: displayNameProp,
   draftId,
   noProject: routeNoProject = false,
+  launch,
 }: NewWorkspaceScreenProps) {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -947,7 +952,9 @@ export function NewWorkspaceScreen({
   // reads live from preferences so the async load can't race a frozen
   // initializer. Both go through `resolveLaunchTarget`, so a profile deleted
   // daemon-side falls back to chat rather than leaving a dead selection.
-  const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(null);
+  const [manualLaunchTarget, setManualLaunchTarget] = useState<LaunchTarget | null>(() =>
+    parseLaunchTarget(launch),
+  );
   const launchTarget = useMemo(
     () => resolveLaunchTarget(manualLaunchTarget ?? formPreferences.launchTarget, terminalProfiles),
     [manualLaunchTarget, formPreferences.launchTarget, terminalProfiles],
@@ -1023,23 +1030,28 @@ export function NewWorkspaceScreen({
     projects: projectIconTargets,
   });
   const draftKey = buildNewWorkspaceDraftKey(draftId);
-  const dictationHome = useMemo<DictationHome>(
-    () => ({
-      draftKey,
-      open: () =>
-        router.navigate(
-          buildNewWorkspaceRoute({
-            serverId,
-            sourceDirectory: sourceDirectoryProp,
-            projectId,
-            displayName: displayNameProp,
-            draftId,
-            noProject: routeNoProject,
-          }) as Href,
-        ),
-    }),
-    [displayNameProp, draftId, draftKey, projectId, routeNoProject, serverId, sourceDirectoryProp],
-  );
+  const dictationTarget = useNewWorkspaceDictationTarget({
+    draftKey,
+    launchTarget,
+    selectLaunchTarget: setManualLaunchTarget,
+    currentRoute: {
+      serverId,
+      sourceDirectory: sourceDirectoryProp,
+      projectId,
+      displayName: displayNameProp,
+      draftId,
+      noProject: routeNoProject,
+      launch,
+    },
+    selection: {
+      serverId: selectedServerId,
+      sourceDirectory: selectedSourceDirectory ?? undefined,
+      projectId:
+        (selectedProject && getHostProjectId(selectedProject, selectedServerId)) ?? undefined,
+      displayName: selectedProject?.projectName,
+      noProject: projectChoice.kind === "no-project",
+    },
+  });
   const forkDraftSetup = usePendingWorkspaceDraftSetup(draftId);
   const draftContextScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
   const visibleDraftContextScopeKeys = useMemo(
@@ -1645,7 +1657,7 @@ export function NewWorkspaceScreen({
       submitLabel={terminalSubmitLabel}
       agentId={draftKey}
       serverId={selectedServerId}
-      dictationHome={dictationHome}
+      dictationTarget={dictationTarget}
       isPaneFocused={isScreenFocused}
       onSubmitMessage={handleSubmitTerminalLaunch}
       allowEmptySubmit={true}
@@ -1673,7 +1685,7 @@ export function NewWorkspaceScreen({
       editingSession={composerEditing.chat}
       agentId={draftKey}
       serverId={selectedServerId}
-      dictationHome={dictationHome}
+      dictationTarget={dictationTarget}
       isPaneFocused={isScreenFocused}
       onSubmitMessage={handleSubmitNewWorkspace}
       allowEmptySubmit={true}

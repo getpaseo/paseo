@@ -5,42 +5,34 @@ import { AudioCaptureStartError } from "@/audio";
 import { useDictation, type UseDictationResult } from "@/hooks/use-dictation";
 import {
   createDictationStoreHarness,
+  dictationTarget,
   whenDictationStatus,
   type DictationStoreHarness,
 } from "@/test-utils/dictation-store-harness";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 
-const HOME = { draftKey: "draft", open: null };
+const TARGETS = { first: dictationTarget("first"), second: dictationTarget("second") };
+type TargetKey = keyof typeof TARGETS;
 const PCM = new Uint8Array([1, 2, 3, 4]);
-
-interface Received {
-  text: string;
-  autoSend: boolean;
-}
 
 afterEach(cleanup);
 
 function mountDictation({ store }: DictationStoreHarness) {
   const latest: { dictation: UseDictationResult | null } = { dictation: null };
-  const received: Received[] = [];
   const phases: string[] = [];
-  const receive = (text: string, { autoSend }: { autoSend: boolean }) =>
-    received.push({ text, autoSend });
   const onRender: React.ProfilerOnRenderCallback = (_id, phase) => phases.push(phase);
 
-  function Probe({ targetKey }: { targetKey: string }) {
+  function Probe({ targetKey }: { targetKey: TargetKey }) {
     const dictation = useDictation({
-      targetKey,
+      target: TARGETS[targetKey],
       serverId: "host",
-      home: HOME,
       muteAudioWhileDictating: false,
-      onTranscript: receive,
       store,
     });
     latest.dictation = dictation;
     return null;
   }
-  const tree = (targetKey: string | null) =>
+  const tree = (targetKey: TargetKey | null) =>
     createElement(
       Profiler,
       { id: "dictation", onRender },
@@ -48,10 +40,9 @@ function mountDictation({ store }: DictationStoreHarness) {
     );
   const view = render(tree("first"));
   return {
-    received,
     phases,
     dictation: () => latest.dictation!,
-    show: (targetKey: string | null) => view.rerender(tree(targetKey)),
+    show: (targetKey: TargetKey | null) => view.rerender(tree(targetKey)),
   };
 }
 
@@ -71,9 +62,9 @@ describe("useDictation", () => {
     expect(phases).toEqual(["update"]);
   });
 
-  it("shows the recording again after unmounting, and receives its transcript", async () => {
+  it("shows the recording again after unmounting, and can finish it", async () => {
     const harness = transcribingHarness("came back");
-    const { dictation, received, show } = mountDictation(harness);
+    const { dictation, show } = mountDictation(harness);
     await act(() => dictation().startDictation());
     act(() => harness.microphone.emitPcm(PCM));
     show(null);
@@ -82,12 +73,10 @@ describe("useDictation", () => {
     show("first");
     expect(dictation().status).toEqual({ kind: "recording" });
     await act(async () => {
-      await dictation().confirmDictationAndSend();
+      await dictation().confirmDictation();
       await whenDictationStatus(harness.store, "first", "idle");
     });
-    // Nothing marked this composer as on screen, so it inserts for review.
-    expect(received).toEqual([{ text: "came back", autoSend: false }]);
-    expect(harness.drafts.size).toBe(0);
+    expect(harness.drafts.get("draft:first")).toBe("came back");
   });
 
   it("shows each target its own dictation", async () => {

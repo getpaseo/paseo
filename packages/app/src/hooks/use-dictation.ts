@@ -1,23 +1,19 @@
-import { useCallback, useLayoutEffect } from "react";
+import { useCallback } from "react";
 import { useStore } from "zustand";
 import type { AudioCaptureStartFailure } from "@/audio";
 import {
   dictationStore,
   selectDictation,
-  type DictationHome,
+  type DictationTarget,
   type DictationSnapshot,
   type DictationStore,
 } from "@/dictation";
 import { useKeyedState } from "@/hooks/use-keyed-state";
-import { useStableEvent } from "@/hooks/use-stable-event";
 
 export interface UseDictationOptions {
-  /** What is being dictated to. */
-  targetKey: string;
+  target: DictationTarget;
   serverId: string;
-  home: DictationHome;
   muteAudioWhileDictating: boolean;
-  onTranscript: (text: string, options: { autoSend: boolean }) => void;
   store?: DictationStore;
 }
 
@@ -35,36 +31,28 @@ export interface UseDictationResult extends DictationSnapshot {
 
 /** A composer's view of its target's dictation. The dictation itself outlives the composer. */
 export function useDictation({
-  targetKey,
+  target,
   serverId,
-  home,
   muteAudioWhileDictating,
-  onTranscript,
   store = dictationStore,
 }: UseDictationOptions): UseDictationResult {
+  const targetKey = target.key;
   const dictation = useStore(store, (state) => selectDictation(state, targetKey));
   const [startError, setStartError] = useKeyedState<AudioCaptureStartFailure | null>(
     targetKey,
     null,
   );
 
-  const receiveTranscript = useStableEvent(onTranscript);
-  useLayoutEffect(
-    () => store.attachComposer(targetKey, { receiveTranscript }),
-    [receiveTranscript, store, targetKey],
-  );
-
   const clearStartError = useCallback(() => setStartError(null), [setStartError]);
   const startDictation = useCallback(async () => {
     setStartError(null);
     const failure = await store.start({
-      targetKey,
+      target,
       serverId,
-      home,
       muteOutput: muteAudioWhileDictating,
     });
     setStartError(failure);
-  }, [home, muteAudioWhileDictating, serverId, setStartError, store, targetKey]);
+  }, [muteAudioWhileDictating, serverId, setStartError, store, target]);
   const confirmDictation = useCallback(
     () => store.confirm(targetKey, { autoSend: false }),
     [store, targetKey],

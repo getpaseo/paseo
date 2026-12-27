@@ -7,7 +7,7 @@ import {
 import type { SendShortcut } from "@/hooks/use-settings";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { buildComposerTargetKey } from "@/composer/target-key";
+import { DictationRecipient } from "@/composer/dictation-recipient";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -58,7 +58,7 @@ import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
 import Plus from "lucide-react-native/icons/plus";
 import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
-import { awaitsDictationDecision, type DictationHome, type DictationStatus } from "@/dictation";
+import { awaitsDictationDecision, type DictationTarget, type DictationStatus } from "@/dictation";
 import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
@@ -203,7 +203,7 @@ export interface MessageInputProps {
   activeActionContent?: React.ReactNode;
   voiceServerId?: string;
   voiceAgentId?: string;
-  dictationHome: DictationHome;
+  dictationTarget: DictationTarget;
   /** When true and there's sendable content, calls onQueue instead of onSubmit */
   isAgentRunning?: boolean;
   /** Controls what the default send action (Enter, send button, dictation) does when the agent is
@@ -1181,7 +1181,7 @@ interface ResolvedMessageInputProps {
   activeActionContent: React.ReactNode;
   voiceServerId: string | undefined;
   voiceAgentId: string | undefined;
-  dictationHome: DictationHome;
+  dictationTarget: DictationTarget;
   isAgentRunning: boolean;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
@@ -1233,7 +1233,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     activeActionContent: props.activeActionContent,
     voiceServerId: props.voiceServerId,
     voiceAgentId: props.voiceAgentId,
-    dictationHome: props.dictationHome,
+    dictationTarget: props.dictationTarget,
     isAgentRunning: props.isAgentRunning ?? false,
     defaultSendBehavior: props.defaultSendBehavior,
     sendShortcut: props.sendShortcut,
@@ -1319,7 +1319,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       activeActionContent,
       voiceServerId,
       voiceAgentId,
-      dictationHome,
+      dictationTarget,
       isAgentRunning,
       defaultSendBehavior,
       sendShortcut,
@@ -1636,7 +1636,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const isConnected = client?.isConnected ?? false;
     const isDictationStartEnabled = computeIsDictationStartEnabled(isReadyForDictation, disabled);
 
-    const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
     const {
       status: dictationStatus,
       volume: dictationVolume,
@@ -1651,10 +1650,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       retryDictation,
       saveDictationRecording,
     } = useDictation({
-      targetKey: voiceTargetKey,
       serverId: voiceServerId ?? "",
-      home: dictationHome,
-      onTranscript: handleDictationTranscript,
+      target: dictationTarget,
       muteAudioWhileDictating,
     });
     const isDictating = isDictationCapturing(dictationStatus);
@@ -2377,6 +2374,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         collapsable={false}
         onLayout={handleComposerLayout}
       >
+        <DictationRecipient target={dictationTarget} onTranscript={handleDictationTranscript} />
         <MessageInputAutoFocus
           enabled={autoFocus}
           autoFocusKey={autoFocusKey}

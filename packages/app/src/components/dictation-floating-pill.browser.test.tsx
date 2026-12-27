@@ -8,6 +8,8 @@ import { i18n } from "@/i18n/i18next";
 import {
   createDictationStoreHarness,
   dictationStatusOf,
+  dictationTarget,
+  openComposer,
   whenDictationStatus,
 } from "@/test-utils/dictation-store-harness";
 import {
@@ -33,7 +35,7 @@ function mountPill(daemon: FakeDictationDaemon = createFakeDictationDaemon({ con
   );
   const start = (open: (() => void) | null = null) =>
     act(async () => {
-      await harness.store.start(harness.input("A", { home: { draftKey: "draft:A", open } }));
+      await harness.store.start(harness.input("A", { target: dictationTarget("A", { open }) }));
       harness.microphone.emitPcm(PCM);
     });
   return { ...harness, start };
@@ -48,18 +50,16 @@ const press = (name: string) =>
 describe("DictationFloatingPill", () => {
   it("shows a recording only while its composer is off screen", async () => {
     const { store, start } = mountPill();
-    let hide = store.showComposer("A");
+    const composer = openComposer(store, dictationTarget("A"));
     await start();
     expect(pill()).toBeNull();
 
-    act(() => hide());
+    act(() => composer.hide());
     expect(pill()?.textContent).toBe("00:00");
 
-    act(() => {
-      hide = store.showComposer("A");
-    });
+    act(() => composer.show());
     expect(pill()).toBeNull();
-    act(() => hide());
+    act(() => composer.close());
     expect(pill()).not.toBeNull();
   });
 

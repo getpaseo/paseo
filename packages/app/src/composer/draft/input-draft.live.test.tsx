@@ -519,6 +519,22 @@ describe("useAgentInputDraft live contract", () => {
     expect(getLatest().textSource.getSnapshot()).toBe("from away");
   });
 
+  it("adds to the text of an open draft, and starts over once the draft was sent", () => {
+    const draftKey = "draft:updated";
+    const { stageDraftText, updateDraftText, clearDraftInput } = useDraftStore.getState();
+    const addWord = (current: string) => `${current}|added`;
+    const text = () => useDraftStore.getState().drafts[draftKey].input.text;
+
+    // The input stages its keystrokes, and the update must not lose them.
+    stageDraftText({ draftKey, text: "typed" });
+    updateDraftText({ draftKey, update: addWord });
+    expect(text()).toBe("typed|added");
+
+    clearDraftInput({ draftKey, lifecycle: "sent" });
+    updateDraftText({ draftKey, update: addWord });
+    expect(text()).toBe("|added");
+  });
+
   it("names the draft its text belongs to from the first render with a new key", async () => {
     const published: string[] = [];
     function Probe({ draftKey }: { draftKey: string }) {

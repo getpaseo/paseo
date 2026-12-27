@@ -1,4 +1,8 @@
-import { installSyntheticMicrophone, sessionMessage } from "../support/helpers/dictation";
+import {
+  expectDictationToast,
+  installSyntheticMicrophone,
+  sessionMessage,
+} from "../support/helpers/dictation";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -21,6 +25,7 @@ import {
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
   seedTerminalProfiles,
+  selectChatLaunch,
   selectLaunchOption,
   terminalPromptInput,
 } from "../support/helpers/new-workspace-launch";
@@ -31,6 +36,12 @@ type WebSocketMessage = string | Buffer;
 
 const TRANSCRIPT = "Keep this spoken prompt visible while creating the workspace";
 const CREATE_FAILURE = "Synthetic workspace creation failure";
+const PROMPT_PROFILE = {
+  id: "echo-prompt",
+  name: "Echo prompt",
+  command: "echo",
+  args: ["{{{prompt}}}"],
+};
 
 function parseEnvelope(message: WebSocketMessage): {
   type?: unknown;
@@ -188,6 +199,35 @@ test.describe("New Workspace dictation submit", () => {
       await seeded.cleanup();
     }
   });
+
+  test("leaves the spoken prompt in the chat when a terminal was chosen meanwhile", async ({
+    page,
+  }) => {
+    const seeded = await seedWorkspace({ repoPrefix: "dictation-launch-switch-" });
+    const profiles = await seedTerminalProfiles([PROMPT_PROFILE]);
+    await installSyntheticMicrophone(page);
+    const harness = await installDictationFailureHarness(page, () =>
+      selectLaunchOption(page, PROMPT_PROFILE.id),
+    );
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openNewWorkspaceComposer(page, seeded);
+
+      await dictateAndSend(page, harness.waitForAudio);
+      await expectDictationToast(page, "Transcription saved to draft");
+      await expectComposerText(terminalPromptInput(page), "");
+      await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+
+      await selectChatLaunch(page);
+      await expectComposerText(composerLocator(page), TRANSCRIPT);
+      await expect(composerLocator(page)).toBeEditable();
+    } finally {
+      await profiles.restore();
+      await seeded.cleanup();
+    }
+  });
 });
 
 async function startDictationWithShortcut(page: Page): Promise<void> {
@@ -294,19 +334,13 @@ test("keeps the draft and retries from the mic after access is restored", async 
 
 test("shows dictation failure when the terminal prompt starts it by shortcut", async ({ page }) => {
   const workspace = await seedWorkspace({ repoPrefix: "terminal-dictation-permission-" });
-  const profile = {
-    id: "echo-prompt",
-    name: "Echo prompt",
-    command: "echo",
-    args: ["{{{prompt}}}"],
-  };
-  const profiles = await seedTerminalProfiles([profile]);
+  const profiles = await seedTerminalProfiles([PROMPT_PROFILE]);
   await installDictationFailureHarness(page);
   try {
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
     await openNewWorkspaceComposer(page, workspace);
-    await selectLaunchOption(page, profile.id);
+    await selectLaunchOption(page, PROMPT_PROFILE.id);
 
     const setMicrophonePermission = await controlMicrophonePermission(page);
     await setMicrophonePermission("denied");

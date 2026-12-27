@@ -48,7 +48,7 @@ function Pill({
   session: TargetDictationSession;
 }) {
   const { t } = useTranslation();
-  const { status, volume, duration, home } = session;
+  const { status, volume, duration, target } = session;
   const cancel = useCallback(() => void store.cancel(targetKey), [store, targetKey]);
   const insert = useCallback(
     () => void store.confirm(targetKey, { autoSend: false }),
@@ -63,9 +63,9 @@ function Pill({
   return (
     <AppShellTopSlot height={PILL_HEIGHT}>
       <View testID="dictation-pill" style={styles.pill}>
-        {home.open ? (
+        {target.open ? (
           <PressHighlight
-            onPress={home.open}
+            onPress={target.open}
             accessibilityRole="button"
             accessibilityLabel={t("message.dictation.returnToChat")}
             style={styles.body}

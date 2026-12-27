@@ -95,7 +95,7 @@ import { resolveHistoryPresentation } from "@/panels/history-presentation";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
 import { usePaneContext, usePaneFocus, usePaneTarget } from "@/panels/pane-context";
 import { useReturnToPaneTab } from "@/panels/use-return-to-pane-tab";
-import type { DictationHome } from "@/dictation";
+import type { DictationTarget } from "@/dictation";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
@@ -2157,15 +2157,15 @@ function AgentComposer({
     { initialIsBelow: isCompactFormFactor },
   );
   const returnToTab = useReturnToPaneTab();
-  const dictationHome = useMemo<DictationHome>(
-    () => ({ draftKey: buildDraftStoreKey({ serverId, agentId }), open: returnToTab }),
-    [agentId, returnToTab, serverId],
-  );
+  const dictationTarget = useMemo<DictationTarget>(() => {
+    const draftKey = buildDraftStoreKey({ serverId, agentId });
+    return { key: draftKey, draftKey, open: returnToTab };
+  }, [agentId, returnToTab, serverId]);
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       <Composer
         agentId={agentId}
-        dictationHome={dictationHome}
+        dictationTarget={dictationTarget}
         serverId={serverId}
         workspaceId={workspaceId}
         blurOnSubmit={hasSoftwareKeyboard}

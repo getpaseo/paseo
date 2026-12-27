@@ -12,9 +12,8 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { PromptReplaceOptions } from "@/rich-text";
-import { ComposerDictationPresence } from "@/composer/dictation-presence";
 import { buildComposerTargetKey } from "@/composer/target-key";
-import type { DictationHome } from "@/dictation";
+import type { DictationTarget } from "@/dictation";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { parseWorkspaceRef } from "@/workspace/ref";
 import { clearReloadFailure, useReloadFailure } from "@/workspace/use-reload-agent";
@@ -575,8 +574,8 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
-  /** Where a dictation started here goes once this composer is gone. */
-  dictationHome: DictationHome;
+  /** What dictating here writes to, also once this composer is gone. */
+  dictationTarget: DictationTarget;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
@@ -1030,10 +1029,6 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
       isActiveComposer={isActiveComposer}
       isCommandCenterTarget={isPaneFocused && !coveredForCommandCenter}
     >
-      <ComposerDictationPresence
-        targetKey={buildComposerTargetKey(props.serverId, props.agentId)}
-        isPaneFocused={isPaneFocused}
-      />
       <OverlayDismissalScope>
         <RenderProfile id="ComposerContent">
           <ComposerContent {...props} />
@@ -1050,7 +1045,7 @@ const ComposerContent = memo(ComposerContentImpl);
 // oxlint-disable-next-line complexity
 function ComposerContentImpl({
   agentId,
-  dictationHome,
+  dictationTarget,
   serverId,
   workspaceId,
   onSubmitMessage,
@@ -2554,7 +2549,7 @@ function ComposerContentImpl({
         activeActionContent={activeActionContent}
         voiceServerId={serverId}
         voiceAgentId={agentId}
-        dictationHome={dictationHome}
+        dictationTarget={dictationTarget}
         isAgentRunning={isAgentRunning}
         defaultSendBehavior={activeSendBehavior}
         sendShortcut={appSettings.sendShortcut}

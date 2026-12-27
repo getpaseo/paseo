@@ -1,3 +1,4 @@
+import { onTestFinished } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { OutputMute } from "@/audio/output-mute";
 import {
@@ -7,6 +8,7 @@ import {
   type DictationStatus,
   type DictationStore,
   type DictationStoreDeps,
+  type DictationTarget,
   type StartDictationInput,
 } from "@/dictation";
 import {
@@ -31,6 +33,34 @@ export function createFakeOutputMute(): FakeOutputMute {
     async restore() {
       calls.push("restore");
     },
+  };
+}
+
+export function dictationTarget(
+  key: string,
+  overrides: Partial<DictationTarget> = {},
+): DictationTarget {
+  return { key, draftKey: `draft:${key}`, open: null, ...overrides };
+}
+
+/** Attaches a composer that is on screen, and collects what it receives. */
+export function openComposer(store: DictationStore, target: DictationTarget) {
+  const received: Array<{ text: string; autoSend: boolean }> = [];
+  const receiveTranscript = (text: string, { autoSend }: { autoSend: boolean }) => {
+    received.push({ text, autoSend });
+  };
+  const attach = (isOnScreen: boolean) =>
+    store.attachComposer(target, { isOnScreen, receiveTranscript });
+  let detach = attach(true);
+  const setOnScreen = (isOnScreen: boolean) => {
+    detach();
+    detach = attach(isOnScreen);
+  };
+  return {
+    received,
+    hide: () => setOnScreen(false),
+    show: () => setOnScreen(true),
+    close: () => detach(),
   };
 }
 
@@ -73,10 +103,15 @@ export function createDictationStoreHarness(
   });
   store.subscribeNotices((notice) => notices.push(notice));
 
+  // A recording left running would keep its timer and publish into the next test.
+  onTestFinished(async () => {
+    const targetKeys = Object.keys(store.getState().sessionsByTargetKey);
+    await Promise.all(targetKeys.map((targetKey) => store.cancel(targetKey)));
+  });
+
   const input: DictationStoreHarness["input"] = (targetKey, inputOverrides) => ({
-    targetKey,
+    target: dictationTarget(targetKey),
     serverId: "host",
-    home: { draftKey: `draft:${targetKey}`, open: null },
     muteOutput: false,
     ...inputOverrides,
   });
