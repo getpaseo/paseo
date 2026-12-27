@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
 import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
@@ -630,18 +631,12 @@ export async function breakSavedRelayAddress(daemon: {
   return () => writeFile(configPath, original);
 }
 
-interface RelayStatusReader {
-  connect(): Promise<void>;
-  close(): Promise<void>;
-  getDaemonStatus(): Promise<{ relay?: { state?: string; lastError?: string | null } | null }>;
-}
-
 /** The host reports that its latest attempt to reach the relay failed, and why. */
 export async function expectHostCannotReachRelay(
   daemon: { port: number },
   reason: string,
 ): Promise<void> {
-  const client = await connectDaemonClient<RelayStatusReader>({
+  const client = await connectDaemonClient<DaemonClient>({
     clientIdPrefix: "pair-device-relay-status",
     port: daemon.port,
   });
