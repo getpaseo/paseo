@@ -203,11 +203,13 @@ function createLinuxOutputMutePlatform(
   async function tryMuteWithPactl(): Promise<OutputMuteRestore | null> {
     const defaultSink = await runCommand("pactl", ["get-default-sink"], buildCommandOptions());
     if (!defaultSink.ok) {
-      return null;
+      throw new Error(
+        `pactl get-default-sink failed: ${defaultSink.stderr || "command exited non-zero"}`,
+      );
     }
     const sinkName = defaultSink.stdout.trim();
     if (sinkName.length === 0 || sinkName === PACTL_DEFAULT_SINK) {
-      return null;
+      throw new Error("pactl reported no default audio sink");
     }
 
     const state = await runCommand("pactl", ["get-sink-mute", sinkName], buildCommandOptions());
@@ -251,14 +253,11 @@ function createLinuxOutputMutePlatform(
       if (wpctl.kind === "handled") {
         return wpctl.restore;
       }
-      const pactl = await tryMuteWithPactl();
-      if (pactl !== null) {
-        return pactl;
+      try {
+        return await tryMuteWithPactl();
+      } catch (pactlError) {
+        throw wpctl.kind === "failed" ? wpctl.error : pactlError;
       }
-      if (wpctl.kind === "failed") {
-        throw wpctl.error;
-      }
-      return null;
     },
   };
 }

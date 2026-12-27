@@ -697,61 +697,65 @@ describe("createSystemOutputMutePlatform", () => {
     expect(runner.calls.some((c) => c.args[0] === "set-sink-mute")).toBe(false);
   });
 
-  it("Linux pactl get-sink-mute failure evicts window 1 so window 2 can mute once the sink recovers", async () => {
-    const logs = createLogRecorder();
-    let sinkAvailable = false;
-    const runner = createFakeRunner((command, args) => {
-      if (command === "wpctl") {
-        return { ok: false, stdout: "", stderr: "not found" };
-      }
-      if (command === "pactl") {
-        if (args[0] === "get-default-sink") {
-          return { ok: true, stdout: "bluez_output.headset\n", stderr: "" };
+  it("Linux pactl discovery and get-sink-mute failures evict window 1 so window 2 can mute once the sink recovers", async () => {
+    for (const failureStep of ["get-default-sink", "get-sink-mute"] as const) {
+      const logs = createLogRecorder();
+      let recovered = false;
+      const runner = createFakeRunner((command, args) => {
+        if (command === "wpctl") {
+          return { ok: false, stdout: "", stderr: "not found" };
         }
-        if (args[0] === "get-sink-mute") {
-          return sinkAvailable
-            ? { ok: true, stdout: "Mute: no\n", stderr: "" }
-            : { ok: false, stdout: "", stderr: "Failure: No such entity" };
+        if (command === "pactl") {
+          if (args[0] === "get-default-sink") {
+            return failureStep === "get-default-sink" && !recovered
+              ? { ok: false, stdout: "", stderr: "Connection failure: Connection refused" }
+              : { ok: true, stdout: "bluez_output.headset\n", stderr: "" };
+          }
+          if (args[0] === "get-sink-mute") {
+            return failureStep === "get-sink-mute" && !recovered
+              ? { ok: false, stdout: "", stderr: "Failure: No such entity" }
+              : { ok: true, stdout: "Mute: no\n", stderr: "" };
+          }
+          if (args[0] === "set-sink-mute") {
+            return { ok: true, stdout: "", stderr: "" };
+          }
         }
-        if (args[0] === "set-sink-mute") {
-          return { ok: true, stdout: "", stderr: "" };
-        }
-      }
-      throw new Error(`Unexpected OS command: ${command} ${args.join(" ")}`);
-    });
-    const platform = createSystemOutputMutePlatform({
-      platform: "linux",
-      runCommand: runner.run,
-      warn: logs.warn,
-    });
-    const controller = createOutputMuteController({
-      platform,
-      info: logs.info,
-      warn: logs.warn,
-    });
+        throw new Error(`Unexpected OS command: ${command} ${args.join(" ")}`);
+      });
+      const platform = createSystemOutputMutePlatform({
+        platform: "linux",
+        runCommand: runner.run,
+        warn: logs.warn,
+      });
+      const controller = createOutputMuteController({
+        platform,
+        info: logs.info,
+        warn: logs.warn,
+      });
 
-    // Window 1 fails during sink lookup and never sends false.
-    await controller.setWindowDesired(1, true);
-    expect(logs.warnings()).toHaveLength(1);
+      // Window 1 fails during sink lookup/discovery and never sends false.
+      await controller.setWindowDesired(1, true);
+      expect(logs.warnings()).toHaveLength(1);
 
-    // Once the sink recovers, window 2 must still be able to mute and restore.
-    sinkAvailable = true;
-    await controller.setWindowDesired(2, true);
-    expect(
-      formatCalls(
-        runner.calls.filter((c) => c.command === "pactl" && c.args[0] === "set-sink-mute"),
-      ),
-    ).toEqual([["pactl", "set-sink-mute", "bluez_output.headset", "1"]]);
+      // Once the audio service recovers, window 2 must still be able to mute and restore.
+      recovered = true;
+      await controller.setWindowDesired(2, true);
+      expect(
+        formatCalls(
+          runner.calls.filter((c) => c.command === "pactl" && c.args[0] === "set-sink-mute"),
+        ),
+      ).toEqual([["pactl", "set-sink-mute", "bluez_output.headset", "1"]]);
 
-    await controller.setWindowDesired(2, false);
-    expect(
-      formatCalls(
-        runner.calls.filter((c) => c.command === "pactl" && c.args[0] === "set-sink-mute"),
-      ),
-    ).toEqual([
-      ["pactl", "set-sink-mute", "bluez_output.headset", "1"],
-      ["pactl", "set-sink-mute", "bluez_output.headset", "0"],
-    ]);
+      await controller.setWindowDesired(2, false);
+      expect(
+        formatCalls(
+          runner.calls.filter((c) => c.command === "pactl" && c.args[0] === "set-sink-mute"),
+        ),
+      ).toEqual([
+        ["pactl", "set-sink-mute", "bluez_output.headset", "1"],
+        ["pactl", "set-sink-mute", "bluez_output.headset", "0"],
+      ]);
+    }
   });
 
   it("Linux falls back to pactl when wpctl inspect omits node.name", async () => {
