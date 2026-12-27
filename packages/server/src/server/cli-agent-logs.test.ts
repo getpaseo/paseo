@@ -407,7 +407,13 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
           expected: [1, 210, 270, 330, 380],
           json: true,
         },
-        { flags: ["--since", "2100-01-01T00:00:00Z", "--json"], expected: [], json: true },
+        {
+          flags: ["--since", "2100-01-01T00:00:00Z", "--json"],
+          expected: [],
+          json: true,
+          // Nothing on the newest page is after --since, so older pages stay unread.
+          directions: ["tail", "after"],
+        },
         { flags: ["--tail", "0", "--filter", "text", "--json"], expected: [], json: true },
         { flags: ["--tail", "0", "--since", "2000-01-01T00:00:00Z"], expected: [], json: false },
         {
@@ -460,6 +466,12 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
             .join("");
           assert.strictEqual(stdout, expectedText);
         }
+        if (entry.directions) {
+          assert.deepStrictEqual(
+            requests.map((request) => request.direction),
+            entry.directions,
+          );
+        }
         observed.push([...requests]);
       }
       assert.deepStrictEqual(observed[0], [{ direction: "tail", limit: 5, cursor: undefined }]);
@@ -485,11 +497,6 @@ test.concurrent("one-shot logs preserve history order across pages and exit when
       }
       for (const index of [3, 4, 12]) assert(observed[index].length >= 3);
       for (const index of [2, 11]) assert.strictEqual(observed[index].length, 2);
-      // Nothing on the newest page is after --since, so older pages stay unread.
-      assert.deepStrictEqual(
-        observed[8].map((request) => request.direction),
-        ["tail", "after"],
-      );
       assert.deepStrictEqual(observed[5], []);
       assert.deepStrictEqual(observed[6], []);
       assert.deepStrictEqual(observed[9], []);
