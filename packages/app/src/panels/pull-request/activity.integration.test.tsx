@@ -328,3 +328,71 @@ it("avoids creating PR query cache entries while compact Explorer is closed acro
   store.dispose();
   queryClient.clear();
 });
+
+it("updates discovered PR status when an in-flight read finishes after Explorer closes", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let releaseStatus: (() => void) | null = null;
+  const connection = createHostConnection();
+  const client = createConnectedHostClient({
+    serverId,
+    connection,
+    answers: {
+      async checkoutPrStatus() {
+        await new Promise<void>((resolve) => {
+          releaseStatus = resolve;
+        });
+        return {
+          cwd,
+          forge: "github",
+          requestId: "status",
+          error: null,
+          githubFeaturesEnabled: true,
+          status: {
+            forge: "github",
+            number: 99,
+            url: "https://github.com/acme/repo/pull/99",
+            title: "Late PR",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "feature",
+            isMerged: false,
+            isDraft: false,
+            mergeable: "UNKNOWN",
+            checks: [],
+            reviewDecision: null,
+            repoOwner: "acme",
+            repoName: "repo",
+          },
+        };
+      },
+    },
+  });
+  const store: HostRuntimeStore = await connectHostRuntime({ serverId, client });
+
+  latestDiscoveredPullRequest = false;
+  const renderDiscovery = (active: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <HostRuntimeStoreProvider store={store}>
+        <Discovery active={active} workspaceActive />
+      </HostRuntimeStoreProvider>
+    </QueryClientProvider>
+  );
+
+  const view = render(renderDiscovery(true));
+  await waitFor(() => expect(releaseStatus).toBeTypeOf("function"));
+
+  // Close Explorer while the initial status read is still in flight.
+  view.rerender(renderDiscovery(false));
+  expect(latestDiscoveredPullRequest).toBe(false);
+
+  // When the in-flight read resolves, useHasPullRequest must observe the cache write.
+  await act(async () => {
+    releaseStatus?.();
+  });
+
+  await waitFor(() => expect(latestDiscoveredPullRequest).toBe(true));
+
+  view.unmount();
+  store.dispose();
+  queryClient.clear();
+});

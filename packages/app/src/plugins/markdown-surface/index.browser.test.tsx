@@ -1,6 +1,7 @@
 import React, { act, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text } from "react-native";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginCodeBlockRenderInput } from "@getpaseo/plugin/client";
 import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
@@ -27,7 +28,7 @@ function installCodeBlockPlugin(
   onRender: (input: PluginCodeBlockRenderInput) => void,
 ) {
   const key = `${serverId}/${pluginId}`;
-  (globalThis as Record<string, unknown>)[`__surfaceHook_${key}`] = onRender;
+  vi.stubGlobal(`__surfaceHook_${key}`, onRender);
   act(() => {
     pluginExecutionApprovals.setDecision(serverId, pluginId, "approved");
     pluginRegistry.installCatalog(
@@ -234,5 +235,45 @@ describe("PluginMarkdownSurface", () => {
       container?.querySelector('[data-testid="stateful-panel"]')?.getAttribute("data-expanded"),
     ).toBe("true");
     expect(container?.querySelector('[data-testid="plugin-chart"]')).toBeNull();
+  });
+
+  it("propagates runtime theme changes to active plugin renderers", () => {
+    const initialTheme = UnistylesRuntime.themeName;
+    const targetTheme = initialTheme === "light" ? "dark" : "light";
+    const seenThemes: (string | undefined)[] = [];
+
+    installCodeBlockPlugin(HOST_A, "chart-plugin", (input) => {
+      seenThemes.push(input.theme.appearance);
+    });
+
+    function Probe() {
+      const registry = useContext(CodeFenceRegistryContext);
+      return registry.render({ code: "x", language: "chart", phase: "complete" });
+    }
+
+    try {
+      act(() => {
+        root?.render(
+          <PluginMarkdownSurface serverId={HOST_A} workspaceId="ws-1">
+            <Probe />
+          </PluginMarkdownSurface>,
+        );
+      });
+      const initialAppearance = seenThemes.at(-1);
+
+      act(() => {
+        UnistylesRuntime.setAdaptiveThemes(false);
+        UnistylesRuntime.setTheme(targetTheme);
+      });
+
+      expect(seenThemes.at(-1)).toBe(targetTheme);
+      expect(seenThemes.at(-1)).not.toBe(initialAppearance);
+    } finally {
+      if (initialTheme) {
+        act(() => {
+          UnistylesRuntime.setTheme(initialTheme);
+        });
+      }
+    }
   });
 });

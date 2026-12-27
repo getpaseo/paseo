@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { observeHostQuery } from "@/data/host-query";
+import { observeQueryCacheKey } from "@/data/query";
 import { type CheckoutPrStatusPayload } from "@/git/pr-status";
 import { checkoutPrStatusQueryKey } from "@/git/query-keys";
 import { checkoutPrStatusQueryInput } from "@/git/use-pr-status-query";
@@ -43,7 +44,7 @@ export function useWorkspacePullRequestDiscovery(input: {
 /**
  * Whether this workspace's branch has a pull request.
  * Only observes the host query while `enabled` is true so closed Explorers create zero idle
- * observers/cache entries, while still reading any already-cached PR status.
+ * observers/cache entries, while passively reflecting cached or in-flight PR status updates.
  */
 export function useHasPullRequest(input: {
   serverId: string;
@@ -57,14 +58,22 @@ export function useHasPullRequest(input: {
   const serverId = input.serverId;
 
   const subscribe = useCallback(
-    (onStoreChange: () => void) =>
-      observeHostQuery(
-        checkoutPrStatusQueryInput({ serverId, cwd, enabled: true }),
-        runtime,
+    (onStoreChange: () => void) => {
+      if (active) {
+        return observeHostQuery(
+          checkoutPrStatusQueryInput({ serverId, cwd, enabled: true }),
+          runtime,
+          queryClient,
+          onStoreChange,
+        );
+      }
+      return observeQueryCacheKey(
+        checkoutPrStatusQueryKey(serverId, cwd),
         queryClient,
         onStoreChange,
-      ),
-    [cwd, queryClient, runtime, serverId],
+      );
+    },
+    [active, cwd, queryClient, runtime, serverId],
   );
 
   const getSnapshot = useCallback(() => {
@@ -75,7 +84,7 @@ export function useHasPullRequest(input: {
     return getPullRequestIdentity(cached?.status ?? null) !== null;
   }, [cwd, queryClient, serverId]);
 
-  return useSyncExternalStore(active ? subscribe : NO_SUBSCRIBE, getSnapshot, getSnapshot);
+  return useSyncExternalStore(cwd ? subscribe : NO_SUBSCRIBE, getSnapshot, getSnapshot);
 }
 
 /** Connects desktop PR detection to the persisted layout after hydration. */

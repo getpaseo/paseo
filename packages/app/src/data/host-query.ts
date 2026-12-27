@@ -17,7 +17,12 @@ import {
   useHostRuntimeStore,
   type HostRuntimeStore,
 } from "@/runtime/host-runtime";
-import { observeQuery, withFreshness, type LocalQueryInput, type ReadOptions } from "./query";
+import {
+  observeQueryOptions,
+  withFreshness,
+  type LocalQueryInput,
+  type ReadOptions,
+} from "./query";
 
 // Apart from `./query` because these sit on the host runtime, which itself reaches `./query`:
 // one module for both is an import cycle.
@@ -115,23 +120,7 @@ export function observeHostQuery<
     stopQuery?.();
     stopQuery = null;
     if (online && input.enabled !== false) {
-      const options = onHost(input, runtime, true);
-      const { serverId: _serverId, read: _read, ...rest } = input;
-      stopQuery = observeQuery(
-        {
-          ...rest,
-          meta: options.meta,
-          queryFn: options.queryFn as LocalQueryInput<
-            TQueryFnData,
-            TError,
-            TData,
-            TQueryKey
-          >["queryFn"],
-          enabled: true,
-        } as LocalQueryInput<TQueryFnData, TError, TData, TQueryKey>,
-        queryClient,
-        onChange,
-      );
+      stopQuery = observeQueryOptions(onHost(input, runtime, true), queryClient, onChange);
     }
     onChange();
   };

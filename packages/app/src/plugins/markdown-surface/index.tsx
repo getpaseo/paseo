@@ -8,8 +8,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import equal from "fast-deep-equal";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
-import { withUnistyles } from "react-native-unistyles";
+import { UnistylesRuntime, withUnistyles } from "react-native-unistyles";
 import {
   CodeFenceRegistryContext,
   createSurfaceCodeFenceRegistry,
@@ -21,8 +22,9 @@ import {
 } from "@/components/markdown/host-matchers";
 import { usePluginCodeBlockRegistry } from "../code-block-renderers/registry";
 import { pluginThemeMapping } from "../item-host";
-import { PluginMarkdownMatchers } from "../markdown-matchers";
+import { PluginMarkdownMatchers, usePluginMarkdownMatchers } from "../markdown-matchers";
 import { pluginRegistry } from "../registry";
+import { toPluginTheme } from "../theme";
 
 interface SurfacePlace {
   serverId: string;
@@ -37,63 +39,10 @@ interface ActiveSurfacePlace extends SurfacePlace {
   hasExtensions: boolean;
 }
 
-interface ActiveExtensionsSnapshot {
-  placeKey: string;
-  registry: CodeFenceRegistry;
-  matchers: HostMarkdownMatcherSet | null;
-}
-
-class SurfaceExtensionStore {
-  private committed: ActiveExtensionsSnapshot | null = null;
-  private seeded: ActiveExtensionsSnapshot | null = null;
-  private readonly listeners = new Set<() => void>();
-
-  private isSame(a: ActiveExtensionsSnapshot | null, b: ActiveExtensionsSnapshot | null): boolean {
-    return (
-      a === b ||
-      (a !== null &&
-        b !== null &&
-        a.placeKey === b.placeKey &&
-        a.registry === b.registry &&
-        a.matchers === b.matchers)
-    );
-  }
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  };
-
-  /** Makes the latest value computed by the extension sibling visible in the same render pass. */
-  seed(next: ActiveExtensionsSnapshot): void {
-    if (this.isSame(this.seeded, next)) return;
-    this.seeded = next;
-  }
-
-  getSnapshot(placeKey: string): ActiveExtensionsSnapshot | null {
-    if (this.seeded?.placeKey === placeKey) return this.seeded;
-    if (this.committed?.placeKey === placeKey) return this.committed;
-    return null;
-  }
-
-  publish(next: ActiveExtensionsSnapshot | null): void {
-    if (next === null) {
-      this.seeded = null;
-    } else if (!this.isSame(this.seeded, next)) {
-      this.seeded = next;
-    }
-    if (this.isSame(this.committed, next)) return;
-    this.committed = this.seeded;
-    for (const listener of this.listeners) listener();
-  }
-}
-
 /** Where the Markdown surface around is, or `null` outside one. */
 const SurfacePlaceContext = createContext<ActiveSurfacePlace | null>(null);
 
 const EMPTY_CODE_FENCE_REGISTRY = createSurfaceCodeFenceRegistry();
-const NO_SUBSCRIBE = () => () => {};
-const GET_NULL = () => null;
 
 function hasPluginMarkdownExtensions(serverId: string): boolean {
   for (const plugin of pluginRegistry.getSnapshot()) {
@@ -114,71 +63,60 @@ function useHasPluginMarkdownExtensions(serverId: string): boolean {
 
 type PluginMarkdownSurfaceProps = SurfacePlace & { children: ReactNode };
 
-function MatcherCollector({
-  placeKey,
-  registry,
-  store,
+function PluginThemeSync({
+  theme,
+  appliedTheme,
+  onTheme,
 }: {
-  placeKey: string;
-  registry: CodeFenceRegistry;
-  store: SurfaceExtensionStore;
+  theme: PluginHostProps["theme"];
+  appliedTheme: PluginHostProps["theme"];
+  onTheme: (next: PluginHostProps["theme"]) => void;
 }) {
-  const matchers = useContext(HostMarkdownMatchersContext);
-  store.seed({ placeKey, registry, matchers });
   useEffect(() => {
-    store.publish({ placeKey, registry, matchers });
-  }, [matchers, placeKey, registry, store]);
+    if (equal(appliedTheme, theme)) return;
+    onTheme(theme);
+  }, [appliedTheme, onTheme, theme]);
   return null;
 }
 
-function ActiveExtensions({
-  theme,
-  serverId,
-  workspaceId,
-  agentId,
-  placeKey,
-  store,
-}: SurfacePlace & {
-  theme: PluginHostProps["theme"];
-  placeKey: string;
-  store: SurfaceExtensionStore;
-}) {
-  const registry = usePluginCodeBlockRegistry({ serverId, workspaceId, agentId, theme });
-  useEffect(() => () => store.publish(null), [store]);
-  return (
-    <PluginMarkdownMatchers serverId={serverId} workspaceId={workspaceId} agentId={agentId}>
-      <MatcherCollector placeKey={placeKey} registry={registry} store={store} />
-    </PluginMarkdownMatchers>
-  );
-}
+const ThemedPluginThemeSync = withUnistyles(PluginThemeSync);
 
-const ThemedActiveExtensions = withUnistyles(ActiveExtensions);
-
-function SurfaceProviders({
-  place,
-  placeKey,
-  active,
-  store,
-  fallbackRegistry,
-  fallbackMatchers,
-  children,
-}: {
-  place: ActiveSurfacePlace;
-  placeKey: string;
+interface SurfaceBodyProps extends SurfacePlace {
   active: boolean;
-  store: SurfaceExtensionStore;
+  place: ActiveSurfacePlace;
+  theme: PluginHostProps["theme"] | null;
   fallbackRegistry: CodeFenceRegistry;
   fallbackMatchers: HostMarkdownMatcherSet | null;
   children: ReactNode;
-}) {
-  const getSnapshot = useCallback(() => store.getSnapshot(placeKey), [placeKey, store]);
-  const published = useSyncExternalStore(
-    active ? store.subscribe : NO_SUBSCRIBE,
-    active ? getSnapshot : GET_NULL,
-    active ? getSnapshot : GET_NULL,
-  );
-  const registry = published ? published.registry : fallbackRegistry;
-  const matchers = published ? published.matchers : fallbackMatchers;
+}
+
+function SurfaceBody({
+  serverId,
+  workspaceId,
+  agentId,
+  active,
+  place,
+  theme,
+  fallbackRegistry,
+  fallbackMatchers,
+  children,
+}: SurfaceBodyProps) {
+  const activeRegistry = usePluginCodeBlockRegistry({
+    serverId,
+    workspaceId,
+    agentId,
+    theme,
+    enabled: active,
+  });
+  const activeMatchers = usePluginMarkdownMatchers({
+    serverId,
+    workspaceId,
+    agentId,
+    enabled: active,
+  });
+  const registry = activeRegistry ?? fallbackRegistry;
+  const matchers = active ? activeMatchers : fallbackMatchers;
+
   return (
     <SurfacePlaceContext.Provider value={place}>
       <CodeFenceRegistryContext.Provider value={registry}>
@@ -187,6 +125,56 @@ function SurfaceProviders({
         </HostMarkdownMatchersContext.Provider>
       </CodeFenceRegistryContext.Provider>
     </SurfacePlaceContext.Provider>
+  );
+}
+
+const ThemedSurfaceBody = withUnistyles(SurfaceBody);
+
+function DeferredSurfaceBody({
+  serverId,
+  workspaceId,
+  agentId,
+  active,
+  place,
+  fallbackRegistry,
+  fallbackMatchers,
+  children,
+}: Omit<SurfaceBodyProps, "theme">) {
+  const [syncedTheme, setSyncedTheme] = useState<PluginHostProps["theme"] | null>(null);
+
+  useEffect(() => {
+    if (!active && syncedTheme !== null) {
+      setSyncedTheme(null);
+    }
+  }, [active, syncedTheme]);
+
+  const effectiveTheme = useMemo(
+    () => (active ? (syncedTheme ?? toPluginTheme(UnistylesRuntime.getTheme())) : null),
+    [active, syncedTheme],
+  );
+
+  return (
+    <>
+      {active && effectiveTheme ? (
+        <ThemedPluginThemeSync
+          appliedTheme={effectiveTheme}
+          onTheme={setSyncedTheme}
+          uniProps={pluginThemeMapping}
+        />
+      ) : null}
+      <SurfaceBody
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={agentId}
+        active={active}
+        place={place}
+        theme={effectiveTheme}
+        fallbackRegistry={fallbackRegistry}
+        fallbackMatchers={fallbackMatchers}
+      >
+        {children}
+      </SurfaceBody>
+    </>
   );
 }
 
@@ -207,7 +195,6 @@ export function PluginMarkdownSurface({
   const inheritedRegistry = useContext(CodeFenceRegistryContext);
   const inheritedMatchers = useContext(HostMarkdownMatchersContext);
   const hasExtensions = useHasPluginMarkdownExtensions(serverId);
-  const [store] = useState(() => new SurfaceExtensionStore());
 
   const reusesOuter =
     around !== null &&
@@ -216,7 +203,10 @@ export function PluginMarkdownSurface({
     around.workspaceId === workspaceId &&
     (!hasExtensions || around.agentId === agentId);
   const active = hasExtensions && !reusesOuter;
-  const placeKey = `${serverId}\0${workspaceId ?? ""}\0${agentId ?? ""}`;
+  // Lock wrapper shape for this surface instance so toggling extensions at runtime never
+  // swaps the element wrapping `children` and unmounts open panels.
+  const [usesDirectThemed] = useState(active);
+
   const ownPlace = useMemo<ActiveSurfacePlace>(
     () => ({ serverId, workspaceId, agentId, hasExtensions }),
     [serverId, workspaceId, agentId, hasExtensions],
@@ -228,29 +218,35 @@ export function PluginMarkdownSurface({
   const fallbackRegistry = isolatesOuter ? EMPTY_CODE_FENCE_REGISTRY : inheritedRegistry;
   const fallbackMatchers = isolatesOuter ? null : inheritedMatchers;
 
-  return (
-    <>
-      {active ? (
-        <ThemedActiveExtensions
-          serverId={serverId}
-          workspaceId={workspaceId}
-          agentId={agentId}
-          placeKey={placeKey}
-          store={store}
-          uniProps={pluginThemeMapping}
-        />
-      ) : null}
-      <SurfaceProviders
-        place={place}
-        placeKey={placeKey}
+  if (usesDirectThemed) {
+    return (
+      <ThemedSurfaceBody
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={agentId}
         active={active}
-        store={store}
+        place={place}
         fallbackRegistry={fallbackRegistry}
         fallbackMatchers={fallbackMatchers}
+        uniProps={pluginThemeMapping}
       >
         {children}
-      </SurfaceProviders>
-    </>
+      </ThemedSurfaceBody>
+    );
+  }
+
+  return (
+    <DeferredSurfaceBody
+      serverId={serverId}
+      workspaceId={workspaceId}
+      agentId={agentId}
+      active={active}
+      place={place}
+      fallbackRegistry={fallbackRegistry}
+      fallbackMatchers={fallbackMatchers}
+    >
+      {children}
+    </DeferredSurfaceBody>
   );
 }
 

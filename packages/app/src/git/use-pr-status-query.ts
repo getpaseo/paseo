@@ -1,5 +1,6 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { QueryClient } from "@tanstack/react-query";
-import { useHostQuery } from "@/data/host-query";
+import { useHostQuery, type HostQueryInput } from "@/data/host-query";
 import { checkoutPrStatusQueryKey } from "@/git/query-keys";
 import { normalizeForge } from "@/git/forge";
 import { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
@@ -29,22 +30,23 @@ export function checkoutPrStatusQueryInput({
   serverId,
   cwd,
   enabled = true,
-}: UseCheckoutPrStatusQueryOptions) {
+}: UseCheckoutPrStatusQueryOptions): HostQueryInput<
+  CheckoutPrStatusPayload,
+  Error,
+  CheckoutPrStatusPayload,
+  ReturnType<typeof checkoutPrStatusQueryKey>
+> {
   return {
     serverId,
     queryKey: checkoutPrStatusQueryKey(serverId, cwd),
-    read: async (hostClient: { checkoutPrStatus(directory: string): Promise<unknown> }) =>
-      normalizeCheckoutPrStatusPayload(
-        (await hostClient.checkoutPrStatus(cwd)) as Parameters<
-          typeof normalizeCheckoutPrStatusPayload
-        >[0],
-      ),
+    read: async (hostClient: DaemonClient) =>
+      normalizeCheckoutPrStatusPayload(await hostClient.checkoutPrStatus(cwd)),
     enabled: Boolean(cwd) && enabled,
-    dataShape: "value" as const,
-    staleTimeMs: "untilInvalidated" as const,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     // Refetch on mount only after explicit invalidation (e.g. reconnect) — see
     // useCheckoutStatusQuery for the rationale.
-    refetchOnMount: true as const,
+    refetchOnMount: true,
   };
 }
 
