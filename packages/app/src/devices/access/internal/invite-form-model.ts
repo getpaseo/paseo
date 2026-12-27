@@ -20,7 +20,7 @@ import { toErrorMessage } from "@/utils/error-messages";
  * The invite sheet's model: either "Connect another device" (for your own account or another
  * person's account, opening straight on creating & sharing a QR code) or "Invite someone" (name
  * and honest role selector, then QR code). Plain data and commands with no React, so the whole
- * flow is testable with a fake `createInvitation`. See docs/forms.md.
+ * flow is testable with a fake `createInvitation`.
  */
 
 export type InviteRole = AccessPermissionPreset;
