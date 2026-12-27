@@ -23,7 +23,8 @@ function getDocumentVisible(): boolean {
   return typeof document === "undefined" || document.visibilityState === "visible";
 }
 
-function getWindowFocused(): boolean {
+/** Reports `true` where there is no document, because only web windows can be visible without focus. */
+export function getIsWindowFocused(): boolean {
   return (
     typeof document === "undefined" ||
     typeof document.hasFocus !== "function" ||
@@ -44,6 +45,6 @@ export function getIsAppActivelyVisible(appState: string = AppState.currentState
     appState,
     native: isNative,
     documentVisible: getDocumentVisible(),
-    windowFocused: getWindowFocused(),
+    windowFocused: getIsWindowFocused(),
   });
 }
