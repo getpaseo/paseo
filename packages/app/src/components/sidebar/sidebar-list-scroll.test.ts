@@ -65,15 +65,15 @@ function getJsxAttributeExpression(
 // This is a gesture-arbitration contract against the production native JSX, not a simulated
 // native mount. Native RNGH / UIScrollView / ReactScrollView touch arbitration runs on device.
 describe("sidebar native scroll gesture exclusivity", () => {
-  it("does not register simultaneousHandlers on NestableScrollContainer in SidebarListScroll", () => {
+  it("does not register simultaneousHandlers on ContentDragFlatList in SidebarListScroll", () => {
     const source = parseTsx("./sidebar-list-scroll.tsx");
-    const containers = collectJsxOpeningElements(source, "NestableScrollContainer");
+    const containers = collectJsxOpeningElements(source, "ContentDragFlatList");
 
     expect(containers).toHaveLength(1);
     for (const container of containers) {
       expect(
         containsIdentifierNamed(container.attributes, "simultaneousHandlers"),
-        "NestableScrollContainer must not pass simultaneousHandlers to the native scroll view",
+        "ContentDragFlatList must not pass simultaneousHandlers to the native scroll view",
       ).toBe(false);
     }
     expect(
@@ -99,7 +99,7 @@ describe("sidebar native scroll gesture exclusivity", () => {
     ).toBe(false);
   });
 
-  it("keeps simultaneousGestureRef coordination intact on sidebar DraggableLists", () => {
+  it("keeps simultaneousGestureRef and retainedGestureHost coordination intact on sidebar SortableLists", () => {
     const leftSidebar = parseTsx("../left-sidebar.tsx");
     const workspaceBodies = collectJsxOpeningElements(leftSidebar, "SidebarWorkspaceBody");
     expect(workspaceBodies).toHaveLength(1);
@@ -108,18 +108,22 @@ describe("sidebar native scroll gesture exclusivity", () => {
     );
 
     const dragSequence = parseTsx("./workspaces/internal/sidebar-drag-sequence.tsx");
-    const draggableLists = collectJsxOpeningElements(dragSequence, "DraggableList");
+    const sortableLists = collectJsxOpeningElements(dragSequence, "SortableList");
     // Single drag adapter used for pins, manual workspace children, and whole projects.
-    expect(draggableLists).toHaveLength(1);
+    expect(sortableLists).toHaveLength(1);
     expect(
-      getJsxAttributeExpression(dragSequence, draggableLists[0], "simultaneousGestureRef"),
+      getJsxAttributeExpression(dragSequence, sortableLists[0], "simultaneousGestureRef"),
     ).toBe("parentGestureRef");
+    expect(containsIdentifierNamed(sortableLists[0].attributes, "retainedGestureHost")).toBe(true);
 
-    const nativeDraggableList = parseTsx("../draggable-list.native.tsx");
-    const listComponents = collectJsxOpeningElements(nativeDraggableList, "ListComponent");
-    expect(listComponents).toHaveLength(1);
+    const sortableListSource = parseTsx("../../dnd/internal/sortable-list.tsx");
+    const dragGroups = collectJsxOpeningElements(sortableListSource, "PointerDragGroup");
+    expect(dragGroups).toHaveLength(1);
     expect(
-      getJsxAttributeExpression(nativeDraggableList, listComponents[0], "simultaneousHandlers"),
-    ).toBe("simultaneousHandlers");
+      getJsxAttributeExpression(sortableListSource, dragGroups[0], "simultaneousGestureRef"),
+    ).toBe("simultaneousGestureRef");
+    expect(
+      getJsxAttributeExpression(sortableListSource, dragGroups[0], "retainedGestureHost"),
+    ).toBe("retainedGestureHost");
   });
 });

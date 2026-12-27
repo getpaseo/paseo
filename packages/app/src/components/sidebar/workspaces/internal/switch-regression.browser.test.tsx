@@ -855,7 +855,9 @@ function CompactSidebarViewport({ children }: PropsWithChildren) {
       <ViewportProvider>
         <CompactViewportContext.Provider value>
           <WindowChromeProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </WindowChromeProvider>
         </CompactViewportContext.Provider>
       </ViewportProvider>

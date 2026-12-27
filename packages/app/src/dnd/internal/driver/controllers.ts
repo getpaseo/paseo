@@ -18,9 +18,9 @@ export interface DragHandleKeyboardBinding {
   isActive?: boolean;
 }
 
-export interface PointerDragHandleProps extends DragHandleProps {
+export type PointerDragHandleProps = DragHandleProps & {
   keyboard?: DragHandleKeyboardBinding | null;
-}
+};
 
 export const WEB_MOUSE_THRESHOLD_PX = 6;
 export const WEB_TOUCH_HOLD_MS = 180;
@@ -46,6 +46,7 @@ export interface PointerDriverHostProps {
   keyboard?: DragHandleKeyboardBinding | null;
   isDragging: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  preserveActiveOnUnmount?: boolean;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   session: DragSession;
@@ -57,6 +58,8 @@ export interface PointerDragGroupProps {
   axis: DragAxis;
   disabled?: boolean;
   simultaneousGestureRef?: RefObject<GestureType | undefined>;
+  retainedGestureHost?: boolean;
+  gestureHostPresented?: boolean;
   overlayX: SharedValue<number>;
   overlayY: SharedValue<number>;
   children: ReactNode;
@@ -230,7 +233,10 @@ export function createWebPointerController(
     onPointerCancel: (id: number) => void (id === pid && cancel()),
     onKeyDown: (key: string) => (key === "Escape" && phase !== "idle" ? (cancel(), true) : false),
     onBlur: () => void (phase !== "idle" && cancel()),
-    dispose: cancel,
+    dispose: (options?: { preserveActive?: boolean }) => {
+      if (options?.preserveActive && phase === "active") return;
+      cancel();
+    },
   };
 }
 
