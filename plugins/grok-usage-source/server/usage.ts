@@ -93,15 +93,17 @@ function grokCreditBalance(response: z.infer<typeof GrokUsageResponseSchema>): U
 }
 
 function grokUsageWindow(response: z.infer<typeof GrokUsageResponseSchema>): UsageWindow | null {
-  const percent = response.config?.creditUsagePercent;
-  if (typeof percent !== "number") return null;
   const period = response.config?.currentPeriod;
   const names = {
     USAGE_PERIOD_TYPE_WEEKLY: { id: "weekly", label: "Weekly", shortLabel: "wk" },
     USAGE_PERIOD_TYPE_MONTHLY: { id: "monthly", label: "Monthly", shortLabel: "mo" },
   };
+  const known = names[period?.type as keyof typeof names];
+  // The API omits creditUsagePercent while usage is zero, so a known period with an end means 0%.
+  const percent = response.config?.creditUsagePercent ?? (known && period?.end ? 0 : undefined);
+  if (percent === undefined) return null;
   // An absent or unfamiliar enum does not establish a monthly duration.
-  const name = names[period?.type as keyof typeof names] ?? {
+  const name = known ?? {
     id: `period:${period?.type || "unknown"}`,
     label: period?.type || "Current period",
     shortLabel: "",

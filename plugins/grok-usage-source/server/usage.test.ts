@@ -353,6 +353,28 @@ it.each([undefined, "USAGE_PERIOD_TYPE_DAILY", "USAGE_PERIOD_TYPE_UNKNOWN_WEEKLY
   },
 );
 
+it.each([
+  [{ type: "USAGE_PERIOD_TYPE_WEEKLY", end: "2026-08-31T09:41:40+00:00" }, ["weekly", 0, 100]],
+  [{ type: "USAGE_PERIOD_TYPE_WEEKLY" }, undefined],
+  [{ type: "USAGE_PERIOD_TYPE_DAILY", end: "2026-08-31T09:41:40+00:00" }, undefined],
+])(
+  "reads an omitted percentage as zero only in a known period: %o",
+  async (currentPeriod, expected) => {
+    const directory = mkdtempSync(join(tmpdir(), "grok-zero-"));
+    try {
+      const locator = join(directory, "auth.json");
+      writeFileSync(locator, JSON.stringify({ access_token: "fixture" }));
+      const report = await fetchUsage({ store: "file", locator }, async () =>
+        Response.json({ config: { currentPeriod, isUnifiedBillingUser: true } }),
+      );
+      const window = report.status === "available" ? report.windows?.[0] : undefined;
+      expect(window && [window.id, window.usedPct, window.remainingPct]).toEqual(expected);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
 it("does not call credits monthly when no monthly limit was reported", async () => {
   const directory = mkdtempSync(join(tmpdir(), "grok-credits-"));
   try {
