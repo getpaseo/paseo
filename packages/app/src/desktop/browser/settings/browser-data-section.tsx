@@ -28,6 +28,7 @@ import {
   type BrowserProfileMutationError,
 } from "@/desktop/host";
 import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webviews";
+import { getDefaultBrowserHistoryClient } from "../history-store";
 import { useBrowserStore } from "@/desktop/browser/store";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -345,6 +346,41 @@ function CustomProfileRow({
   );
 }
 
+function HistoryProfileRow({
+  profile,
+  clearing,
+  disabled,
+  clearLabel,
+  clearingLabel,
+  onClear,
+}: {
+  profile: BrowserProfileCatalogEntry;
+  clearing: boolean;
+  disabled: boolean;
+  clearLabel: string;
+  clearingLabel: string;
+  onClear: (profile: BrowserProfileCatalogEntry) => void;
+}): ReactElement {
+  const handleClear = useCallback(() => onClear(profile), [onClear, profile]);
+  return (
+    <SettingsRow
+      label={profile.name}
+      hint={clearing ? clearingLabel : undefined}
+      testID={`settings-browser-history-row-${profile.slug}`}
+    >
+      <Button
+        variant="outline"
+        loading={clearing}
+        disabled={disabled}
+        onPress={handleClear}
+        testID={`settings-browser-history-clear-${profile.slug}`}
+      >
+        {clearing ? clearingLabel : clearLabel}
+      </Button>
+    </SettingsRow>
+  );
+}
+
 export function BrowserDataSection() {
   const { t } = useTranslation();
   const toast = useToast();
@@ -353,6 +389,8 @@ export function BrowserDataSection() {
   const browsersById = useBrowserStore((state) => state.browsersById);
   const actionInFlightRef = useRef(false);
   const [clearingSlug, setClearingSlug] = useState<string | null>(null);
+  const [clearingHistorySlug, setClearingHistorySlug] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [removingSlug, setRemovingSlug] = useState<string | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
 
@@ -365,7 +403,7 @@ export function BrowserDataSection() {
     return counts;
   }, [browsersById]);
 
-  const busy = clearingSlug !== null || removingSlug !== null;
+  const busy = clearingSlug !== null || removingSlug !== null || clearingHistorySlug !== null;
   const refetchProfiles = catalog.refetch;
   const refreshProfiles = useCallback(() => {
     void refetchProfiles();
@@ -429,6 +467,50 @@ export function BrowserDataSection() {
       void handleClearProfile(profile.slug, profile.name);
     },
     [handleClearProfile],
+  );
+
+  const handleClearHistory = useCallback(
+    async (slug: string, name: string) => {
+      if (actionInFlightRef.current) return;
+      actionInFlightRef.current = true;
+      setClearingHistorySlug(slug);
+      setHistoryError(null);
+      try {
+        const confirmed = await confirmDialog({
+          title: t("settings.general.browserData.historyConfirmTitle", { name }),
+          message: t("settings.general.browserData.historyConfirmMessage", { name }),
+          confirmLabel: t("settings.general.browserData.clearHistory"),
+          cancelLabel: t("common.actions.cancel"),
+          destructive: true,
+        });
+        if (!confirmed) return;
+        const result = await getDefaultBrowserHistoryClient().clearHistory({ profileSlug: slug });
+        if (!result.ok) {
+          throw new Error(result.code);
+        }
+        toast.show(t("settings.general.browserData.historyCleared", { name }), {
+          variant: "success",
+        });
+      } catch {
+        setHistoryError(t("settings.general.browserData.historyClearFailed"));
+        toast.error(t("settings.general.browserData.historyClearFailed"));
+      } finally {
+        actionInFlightRef.current = false;
+        setClearingHistorySlug(null);
+      }
+    },
+    [t, toast],
+  );
+
+  const handleClearHistoryDefault = useCallback(() => {
+    void handleClearHistory(DEFAULT_BROWSER_PROFILE_SLUG, t("workspace.browser.profiles.default"));
+  }, [handleClearHistory, t]);
+
+  const handleClearHistoryCustom = useCallback(
+    (profile: BrowserProfileCatalogEntry) => {
+      void handleClearHistory(profile.slug, profile.name);
+    },
+    [handleClearHistory],
   );
 
   const handleRenameCustom = useCallback((profile: BrowserProfileCatalogEntry) => {
@@ -544,6 +626,48 @@ export function BrowserDataSection() {
             onPress={handleOpenCreate}
             testID="settings-browser-profile-add"
           />
+        </SettingsCard>
+      </SettingsSection>
+      <SettingsSection
+        title={t("settings.general.browserData.historyTitle")}
+        info={t("settings.general.browserData.historyDescription")}
+      >
+        <SettingsCard testID="settings-browser-history-card">
+          <SettingsRow
+            label={t("workspace.browser.profiles.default")}
+            hint={
+              clearingHistorySlug === DEFAULT_BROWSER_PROFILE_SLUG
+                ? t("settings.general.browserData.clearingHistory")
+                : undefined
+            }
+            testID="settings-browser-history-row-default"
+          >
+            <Button
+              variant="outline"
+              loading={clearingHistorySlug === DEFAULT_BROWSER_PROFILE_SLUG}
+              disabled={busy}
+              onPress={handleClearHistoryDefault}
+              testID="settings-browser-history-clear-default"
+            >
+              {clearingHistorySlug === DEFAULT_BROWSER_PROFILE_SLUG
+                ? t("settings.general.browserData.clearingHistory")
+                : t("settings.general.browserData.clearHistory")}
+            </Button>
+          </SettingsRow>
+          {profiles.map((profile) => (
+            <HistoryProfileRow
+              profile={profile}
+              key={profile.slug}
+              clearing={clearingHistorySlug === profile.slug}
+              clearLabel={t("settings.general.browserData.clearHistory")}
+              clearingLabel={t("settings.general.browserData.clearingHistory")}
+              disabled={busy}
+              onClear={handleClearHistoryCustom}
+            />
+          ))}
+          {historyError ? (
+            <SettingsRow label={historyError} testID="settings-browser-history-error" />
+          ) : null}
         </SettingsCard>
       </SettingsSection>
       <BrowserProfileEditorModal
