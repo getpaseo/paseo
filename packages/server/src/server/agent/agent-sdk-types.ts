@@ -417,6 +417,8 @@ export class RewindAppliedError extends Error {
   }
 }
 
+// COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. The daemon folds the protocol
+// field into `providerOptions` at its edge; drop this `Omit` when the field goes.
 export interface AgentSessionConfig extends Omit<ProtocolAgentSessionConfig, "featureValues"> {
   /**
    * Daemon-level instructions appended at runtime. This is deliberately not
