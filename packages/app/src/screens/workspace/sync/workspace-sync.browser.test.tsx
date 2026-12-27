@@ -370,4 +370,91 @@ describe("WorkspaceSync", () => {
       ),
     ).toBe(true);
   });
+
+  it("clears stale focused target, viewed timelines, and pending path opens when rebound in place to another workspace", () => {
+    const SECOND_WORKSPACE = workspaceRef(WORKSPACE.serverId, "ws-sync-second");
+    const SECOND_AGENT_ID = "agent-2";
+    openAgentTab();
+    useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey: SECOND_WORKSPACE.key,
+      target: { kind: "agent", agentId: SECOND_AGENT_ID },
+      intent: "new",
+      placement: FOCUSED_PANE_PLACEMENT,
+    });
+    const modelA = createTestWorkspaceScreenModel(WORKSPACE);
+    const modelB = createTestWorkspaceScreenModel(SECOND_WORKSPACE);
+
+    function DynamicHarness({
+      workspace,
+      scenario,
+    }: {
+      workspace: typeof WORKSPACE;
+      scenario: Scenario;
+    }) {
+      const layoutTabs = useWorkspaceLayoutTabs(workspace.key);
+      const { workspaceLayout, uiTabs } = layoutTabs;
+      const agentVisibility = useWorkspaceAgentVisibility(workspace);
+      return (
+        <WorkspaceSync
+          {...scenario}
+          layoutTabs={layoutTabs}
+          focusedPane={deriveWorkspacePaneState({
+            layout: workspaceLayout,
+            tabs: uiTabs,
+            paneId: workspaceLayout?.focusedPaneId ?? null,
+          })}
+          terminals={NO_TERMINALS}
+          agentVisibility={agentVisibility}
+          agentsHydrated={false}
+          branchName={null}
+          markdownPathOpener={markdownPathOpener}
+        />
+      );
+    }
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+
+    const renderFor = (workspace: typeof WORKSPACE, model: typeof modelA, scenario: Scenario) =>
+      act(() =>
+        root?.render(
+          <QueryClientProvider client={queryClient}>
+            <ToastProvider>
+              <WorkspaceProvider workspace={workspace}>
+                <WorkspaceScreenModelProvider model={model}>
+                  <DynamicHarness workspace={workspace} scenario={scenario} />
+                </WorkspaceScreenModelProvider>
+              </WorkspaceProvider>
+            </ToastProvider>
+          </QueryClientProvider>,
+        ),
+      );
+
+    renderFor(WORKSPACE, modelA, FOCUSED);
+    expect(focusedAgentId()).toBe(AGENT_ID);
+    expect(visibleTimelines[WORKSPACE.key]).toEqual([AGENT_ID]);
+
+    const cancelsBeforeSwitch = cancelledPathOpens;
+    // Switch in place (no key remount) to a gated/unfocused-pane workspace on the same host.
+    renderFor(SECOND_WORKSPACE, modelB, {
+      isFocused: true,
+      isPaneFocused: false,
+      isContentMounted: false,
+      visibleAgentIds: [],
+    });
+    expect(visibleTimelines[WORKSPACE.key]).toEqual([]);
+    expect(focusedAgentId()).toBeNull();
+    expect(cancelledPathOpens).toBeGreaterThan(cancelsBeforeSwitch);
+
+    // Once the destination workspace's panes become active, it publishes its own target.
+    renderFor(SECOND_WORKSPACE, modelB, {
+      isFocused: true,
+      isPaneFocused: true,
+      isContentMounted: true,
+      visibleAgentIds: [SECOND_AGENT_ID],
+    });
+    expect(visibleTimelines[SECOND_WORKSPACE.key]).toEqual([SECOND_AGENT_ID]);
+    expect(focusedAgentId()).toBe(SECOND_AGENT_ID);
+  });
 });

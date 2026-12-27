@@ -281,3 +281,46 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
   store.dispose();
   queryClient.clear();
 });
+
+it("avoids creating PR query cache entries while compact Explorer is closed across workspace switches", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const source = createSource();
+  const store: HostRuntimeStore = await connectHostRuntime({ serverId, client: source.client });
+
+  function CompactDiscovery({
+    currentWorkspaceKey,
+    currentCwd,
+  }: {
+    currentWorkspaceKey: string;
+    currentCwd: string;
+  }) {
+    useWorkspacePullRequestDiscovery({
+      workspaceKey: currentWorkspaceKey,
+      serverId,
+      cwd: currentCwd,
+      workspaceActive: true,
+      isGit: true,
+      layoutMode: "compact",
+      explorerOpen: false,
+    });
+    return null;
+  }
+
+  const renderFor = (currentWorkspaceKey: string, currentCwd: string) => (
+    <QueryClientProvider client={queryClient}>
+      <HostRuntimeStoreProvider store={store}>
+        <CompactDiscovery currentWorkspaceKey={currentWorkspaceKey} currentCwd={currentCwd} />
+      </HostRuntimeStoreProvider>
+    </QueryClientProvider>
+  );
+
+  const view = render(renderFor(workspaceKey, "/repo-one"));
+  view.rerender(renderFor(workspaceRef(serverId, "workspace-2").key, "/repo-two"));
+
+  expect(source.calls).toEqual({ status: 0, timeline: 0 });
+  expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+
+  view.unmount();
+  store.dispose();
+  queryClient.clear();
+});

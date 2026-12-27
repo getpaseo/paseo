@@ -1,0 +1,184 @@
+import React, { act, useContext } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { Text } from "react-native";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PluginCodeBlockRenderInput } from "@getpaseo/plugin/client";
+import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
+import {
+  HostMarkdownMatchersContext,
+  type HostMarkdownMatcherSet,
+} from "@/components/markdown/host-matchers";
+import { catalogFixture } from "../catalog-fixture";
+import { pluginExecutionApprovals } from "../execution-approval";
+import { pluginRegistry } from "../registry";
+import { PluginMarkdownSurface } from "./index";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const HOST_A = "surface-host-a";
+const HOST_B = "surface-host-b";
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+function installCodeBlockPlugin(
+  serverId: string,
+  pluginId: string,
+  onRender: (input: PluginCodeBlockRenderInput) => void,
+) {
+  const key = `${serverId}/${pluginId}`;
+  (globalThis as Record<string, unknown>)[`__surfaceHook_${key}`] = onRender;
+  act(() => {
+    pluginExecutionApprovals.setDecision(serverId, pluginId, "approved");
+    pluginRegistry.installCatalog(
+      serverId,
+      [
+        catalogFixture({
+          id: pluginId,
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function() {
+            return { default: function(client) {
+              var hook = globalThis[${JSON.stringify(`__surfaceHook_${key}`)}];
+              client.addCodeBlockRenderer({
+                id: "chart",
+                languages: ["chart"],
+                render: function(input) {
+                  hook(input);
+                  return React.createElement("span", { "data-testid": "plugin-chart" }, input.context + ":" + (input.agentId || ""));
+                }
+              });
+              return function() {};
+            } };
+          })`,
+        }),
+      ],
+      { audio: { play: async () => 0 } },
+    );
+  });
+}
+
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+  act(() => {
+    pluginRegistry.removeHost(HOST_A);
+    pluginRegistry.removeHost(HOST_B);
+    pluginExecutionApprovals.clearHost(HOST_A);
+    pluginExecutionApprovals.clearHost(HOST_B);
+  });
+  vi.unstubAllGlobals();
+});
+
+describe("PluginMarkdownSurface", () => {
+  it("fast-paths nested surfaces when no plugins register code blocks or matchers, while honoring dynamic agent-scoped extensions", () => {
+    let defaultRegistry: CodeFenceRegistry | null = null;
+    let outerRegistry: CodeFenceRegistry | null = null;
+    let innerRegistry: CodeFenceRegistry | null = null;
+    let innerMatchers: HostMarkdownMatcherSet | null = null;
+
+    function ReadDefault() {
+      defaultRegistry = useContext(CodeFenceRegistryContext);
+      return null;
+    }
+    function ReadOuter() {
+      outerRegistry = useContext(CodeFenceRegistryContext);
+      return null;
+    }
+    function ReadInner() {
+      innerRegistry = useContext(CodeFenceRegistryContext);
+      innerMatchers = useContext(HostMarkdownMatchersContext);
+      const rendered = innerRegistry.render({ code: "x", language: "chart", phase: "complete" });
+      return rendered ?? <Text>fallback</Text>;
+    }
+
+    act(() => {
+      root?.render(
+        <>
+          <ReadDefault />
+          <PluginMarkdownSurface serverId={HOST_A} workspaceId="ws-1">
+            <ReadOuter />
+            <PluginMarkdownSurface serverId={HOST_A} workspaceId="ws-1" agentId="agent-1">
+              <ReadInner />
+            </PluginMarkdownSurface>
+          </PluginMarkdownSurface>
+        </>,
+      );
+    });
+
+    // With 0 plugin extensions, neither outer nor inner allocates a fresh registry.
+    expect(outerRegistry).toBe(defaultRegistry);
+    expect(innerRegistry).toBe(defaultRegistry);
+    expect(innerMatchers).toBeNull();
+
+    // Installing a code-block plugin immediately activates agent-scoped rendering on the inner surface.
+    const seen: PluginCodeBlockRenderInput[] = [];
+    installCodeBlockPlugin(HOST_A, "chart-plugin", (input) => seen.push(input));
+    expect(innerRegistry).not.toBe(defaultRegistry);
+    expect(container?.querySelector('[data-testid="plugin-chart"]')?.textContent).toBe(
+      "agent:agent-1",
+    );
+    expect(seen.at(-1)).toMatchObject({
+      context: "agent",
+      workspaceId: "ws-1",
+      agentId: "agent-1",
+    });
+  });
+
+  it("reuses the surrounding surface for identical place with plugins, and isolates a different host without plugins", () => {
+    let outerRegistry: CodeFenceRegistry | null = null;
+    let duplicateInnerRegistry: CodeFenceRegistry | null = null;
+    let otherHostRegistry: CodeFenceRegistry | null = null;
+    let defaultRegistry: CodeFenceRegistry | null = null;
+
+    installCodeBlockPlugin(HOST_A, "chart-plugin", () => {});
+
+    function Probe({ slot }: { slot: "default" | "outer" | "duplicate" | "other" }) {
+      const registry = useContext(CodeFenceRegistryContext);
+      if (slot === "default") defaultRegistry = registry;
+      else if (slot === "outer") outerRegistry = registry;
+      else if (slot === "duplicate") duplicateInnerRegistry = registry;
+      else otherHostRegistry = registry;
+      return null;
+    }
+
+    act(() => {
+      root?.render(
+        <>
+          <Probe slot="default" />
+          <PluginMarkdownSurface serverId={HOST_A} workspaceId="ws-1" agentId="agent-1">
+            <Probe slot="outer" />
+            <PluginMarkdownSurface serverId={HOST_A} workspaceId="ws-1" agentId="agent-1">
+              <Probe slot="duplicate" />
+            </PluginMarkdownSurface>
+            <PluginMarkdownSurface serverId={HOST_B} workspaceId="ws-2">
+              <Probe slot="other" />
+            </PluginMarkdownSurface>
+          </PluginMarkdownSurface>
+        </>,
+      );
+    });
+
+    expect(outerRegistry).not.toBe(defaultRegistry);
+    // Identical place reuses the outer registry directly.
+    expect(duplicateInnerRegistry).toBe(outerRegistry);
+    // A nested surface for another host with 0 plugins does not inherit HOST_A's plugin renderers.
+    expect(otherHostRegistry).not.toBe(outerRegistry);
+    expect(otherHostRegistry).not.toBeNull();
+    expect(
+      (otherHostRegistry as CodeFenceRegistry | null)?.render({
+        code: "x",
+        language: "chart",
+        phase: "complete",
+      }),
+    ).toBeNull();
+  });
+});
