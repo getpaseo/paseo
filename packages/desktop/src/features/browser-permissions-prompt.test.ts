@@ -1,11 +1,12 @@
 import { rmSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createBrowserPermissionPromptTransport,
   createBrowserPermissionService,
+  normalizeBrowserPermissionMediaTypes,
   parseBrowserPermissionProfileSlug,
   parseBrowserPermissionReply,
   parseBrowserPermissionRevokeInput,
@@ -114,6 +115,7 @@ describe("browser permission service", () => {
       partition: DEFAULT_PARTITION,
       origin: "https://example.com/meet",
       permission: "media",
+      mediaTypes: ["audio", "video"],
     };
     await expect(service.requestPermission(input)).resolves.toBe(true);
     expect(
@@ -121,6 +123,7 @@ describe("browser permission service", () => {
         partition: DEFAULT_PARTITION,
         origin: "https://example.com",
         permission: "media",
+        mediaTypes: ["audio", "video"],
       }),
     ).toBe(false);
     await expect(service.requestPermission(input)).resolves.toBe(true);
@@ -200,6 +203,7 @@ describe("browser permission service", () => {
       partition: WORK_PARTITION,
       origin: "https://a.example/",
       permission: "media",
+      mediaTypes: ["audio"],
     });
     await service.requestPermission({
       partition: HOST_WORK_PARTITION,
@@ -210,6 +214,7 @@ describe("browser permission service", () => {
       partition: DEFAULT_PARTITION,
       origin: "https://a.example/",
       permission: "media",
+      mediaTypes: ["audio"],
     });
 
     await expect(
@@ -217,6 +222,7 @@ describe("browser permission service", () => {
         partition: DEFAULT_PARTITION,
         origin: "https://a.example/page",
         permission: "media",
+        mediaTypes: ["audio"],
       }),
     ).resolves.toBe(true);
     expect(
@@ -224,6 +230,7 @@ describe("browser permission service", () => {
         partition: DEFAULT_PARTITION,
         origin: "https://a.example",
         permission: "media",
+        mediaTypes: ["audio"],
       }),
     ).toBe(false);
 
@@ -350,6 +357,7 @@ describe("browser permission service", () => {
       partition: DEFAULT_PARTITION,
       origin: "https://example.com/meet",
       permission: "media",
+      mediaTypes: ["audio"],
     };
     const first = service.requestPermission(input);
     const second = service.requestPermission(input);
@@ -378,6 +386,7 @@ describe("browser permission service", () => {
       partition: DEFAULT_PARTITION,
       origin: "https://example.com/",
       permission: "media",
+      mediaTypes: ["audio"],
     });
     const second = service.requestPermission({
       partition: DEFAULT_PARTITION,
@@ -427,6 +436,7 @@ describe("browser permission service", () => {
       partition: DEFAULT_PARTITION,
       origin: "https://a.example/",
       permission: "media",
+      mediaTypes: ["audio"],
     });
     const second = service.requestPermission({
       partition: DEFAULT_PARTITION,
@@ -444,6 +454,7 @@ describe("browser permission service", () => {
         partition: DEFAULT_PARTITION,
         origin: "https://a.example",
         permission: "media",
+        mediaTypes: ["audio"],
       }),
     ).toBe(false);
     expect(
@@ -482,6 +493,7 @@ describe("browser permission service", () => {
       partition: DEFAULT_PARTITION,
       origin: "https://a.example/",
       permission: "media",
+      mediaTypes: ["audio"],
     });
     await service.requestPermission({
       partition: DEFAULT_PARTITION,
@@ -496,6 +508,7 @@ describe("browser permission service", () => {
       partition: DEFAULT_PARTITION,
       origin: "https://a.example",
       permission: "media",
+      mediaTypes: ["audio"],
     });
     const secondRevoke = service.revokeGrant({
       partition: DEFAULT_PARTITION,
@@ -510,7 +523,12 @@ describe("browser permission service", () => {
       grants: Array<{ origin: string; permission: string }>;
     };
     expect(onDisk.grants).toEqual([
-      { partition: DEFAULT_PARTITION, origin: "https://a.example", permission: "media" },
+      {
+        partition: DEFAULT_PARTITION,
+        origin: "https://a.example",
+        permission: "media",
+        mediaTypes: ["audio"],
+      },
     ]);
   });
 
@@ -525,6 +543,7 @@ describe("browser permission service", () => {
         partition: DEFAULT_PARTITION,
         origin: "https://example.com/meet",
         permission: "media",
+        mediaTypes: ["audio"],
       }),
     ).resolves.toBe(true);
     expect(
@@ -532,6 +551,7 @@ describe("browser permission service", () => {
         partition: DEFAULT_PARTITION,
         origin: "https://example.com",
         permission: "media",
+        mediaTypes: ["audio"],
       }),
     ).toBe(true);
     expect(
@@ -550,6 +570,607 @@ describe("browser permission service", () => {
     ).resolves.toBe(false);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toMatchObject({ permission: "geolocation", origin: "https://example.com" });
+  });
+
+  it("(a) an audio-only grant does not cover a video-only request", async () => {
+    const userData = await createUserData();
+    const { prompt, requests } = createPrompt(["allow-always", "block"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com/meet",
+        permission: "media",
+        mediaTypes: ["audio"],
+      }),
+    ).resolves.toBe(true);
+    expect(requests[0]).toMatchObject({ permission: "media", mediaTypes: ["audio"] });
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["video"],
+      }),
+    ).toBe(false);
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com/meet",
+        permission: "media",
+        mediaTypes: ["video"],
+      }),
+    ).resolves.toBe(false);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toMatchObject({ permission: "media", mediaTypes: ["video"] });
+  });
+
+  it("(b) an audio+video grant covers audio-only and video-only requests", async () => {
+    const userData = await createUserData();
+    const { prompt, requests } = createPrompt(["allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com/meet",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+      }),
+    ).resolves.toBe(true);
+    for (const mediaTypes of [["audio"], ["video"], ["audio", "video"]]) {
+      expect(
+        service.hasGrant({
+          partition: DEFAULT_PARTITION,
+          origin: "https://example.com",
+          permission: "media",
+          mediaTypes,
+        }),
+      ).toBe(true);
+      await expect(
+        service.requestPermission({
+          partition: DEFAULT_PARTITION,
+          origin: "https://example.com/meet",
+          permission: "media",
+          mediaTypes,
+        }),
+      ).resolves.toBe(true);
+    }
+    expect(requests).toHaveLength(1);
+  });
+
+  it("(c) a video-only grant does not cover an audio+video request", async () => {
+    const userData = await createUserData();
+    const { prompt, requests } = createPrompt(["allow-always", "block"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com/meet",
+        permission: "media",
+        mediaTypes: ["video"],
+      }),
+    ).resolves.toBe(true);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+      }),
+    ).toBe(false);
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com/meet",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+      }),
+    ).resolves.toBe(false);
+    expect(requests).toHaveLength(2);
+  });
+
+  it("(d) a screen grant is separate from microphone/camera grants in both directions", async () => {
+    const userData = await createUserData();
+    const { prompt, requests } = createPrompt(["allow-always", "allow-always", "allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["audio", "video"],
+    });
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["screen"],
+      }),
+    ).toBe(false);
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["screen"],
+    });
+    expect(requests[1]).toMatchObject({ permission: "media", mediaTypes: ["screen"] });
+
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://caster.example/",
+      permission: "media",
+      mediaTypes: ["screen"],
+    });
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://caster.example",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+      }),
+    ).toBe(false);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://caster.example",
+        permission: "media",
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(false);
+    expect(requests).toHaveLength(3);
+  });
+
+  it("(e) persist and reload keep media sub-types, and (f) legacy media grants load as audio+video without screen", async () => {
+    const userData = await createUserData();
+    const first = createPrompt(["allow-always"]);
+    const service = createBrowserPermissionService({
+      userDataPath: userData,
+      prompt: first.prompt,
+    });
+    await service.ready;
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["audio"],
+    });
+
+    const onDisk = JSON.parse(
+      await readFile(path.join(userData, "browser-permission-grants.json"), "utf8"),
+    ) as { grants: Array<{ permission: string; mediaTypes?: string[] }> };
+    expect(onDisk.grants).toEqual([
+      {
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["audio"],
+      },
+    ]);
+
+    const reloaded = createBrowserPermissionService({
+      userDataPath: userData,
+      prompt: createPrompt(["block"]).prompt,
+    });
+    await reloaded.ready;
+    expect(
+      reloaded.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(true);
+    expect(
+      reloaded.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["video"],
+      }),
+    ).toBe(false);
+
+    // Legacy v1 grant without mediaTypes (what the old microphoneAndCamera
+    // prompt persisted): migrates to audio+video, never screen.
+    const legacyDir = await createUserData();
+    await writeFile(
+      path.join(legacyDir, "browser-permission-grants.json"),
+      `${JSON.stringify({
+        version: 1,
+        grants: [
+          { partition: DEFAULT_PARTITION, origin: "https://legacy.example", permission: "media" },
+        ],
+      })}\n`,
+      "utf8",
+    );
+    const legacy = createBrowserPermissionService({
+      userDataPath: legacyDir,
+      prompt: createPrompt(["block"]).prompt,
+    });
+    await legacy.ready;
+    for (const mediaTypes of [["audio"], ["video"]]) {
+      expect(
+        legacy.hasGrant({
+          partition: DEFAULT_PARTITION,
+          origin: "https://legacy.example",
+          permission: "media",
+          mediaTypes,
+        }),
+      ).toBe(true);
+    }
+    expect(
+      legacy.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://legacy.example",
+        permission: "media",
+        mediaTypes: ["screen"],
+      }),
+    ).toBe(false);
+    expect(legacy.listGrants()).toEqual([
+      {
+        partition: DEFAULT_PARTITION,
+        origin: "https://legacy.example",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+        profileSlug: "default",
+      },
+    ]);
+  });
+
+  it("fails closed on media checks without sub-types while existing grants stay valid for typed checks", async () => {
+    const userData = await createUserData();
+    const { prompt } = createPrompt(["allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["audio", "video"],
+    });
+
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+      }),
+    ).toBe(false);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["something-else"],
+      }),
+    ).toBe(false);
+  });
+
+  it("(g) concurrent audio-only and video-only requests do not share a prompt decision", async () => {
+    const userData = await createUserData();
+    const requests: BrowserPermissionPromptRequest[] = [];
+    const resolvers: Array<(decision: BrowserPermissionDecision) => void> = [];
+    const service = createBrowserPermissionService({
+      userDataPath: userData,
+      prompt: (request) => {
+        requests.push(request);
+        return new Promise<BrowserPermissionDecision>((resolve) => {
+          resolvers.push(resolve);
+        });
+      },
+    });
+    await service.ready;
+
+    const audio = service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["audio"],
+    });
+    const video = service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["video"],
+    });
+    // Serialized per origin, but the video request gets its own prompt.
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.mediaTypes).toEqual(["audio"]);
+
+    resolvers[0]?.("allow-once");
+    await expect(audio).resolves.toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.mediaTypes).toEqual(["video"]);
+
+    resolvers[1]?.("block");
+    await expect(video).resolves.toBe(false);
+  });
+
+  it("maps a window capture request to the screen sub-type", async () => {
+    const userData = await createUserData();
+    const { prompt, requests } = createPrompt(["allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com/cast",
+        permission: "media",
+        mediaTypes: ["window"],
+      }),
+    ).resolves.toBe(true);
+    expect(requests[0]?.mediaTypes).toEqual(["screen"]);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["screen"],
+      }),
+    ).toBe(true);
+  });
+
+  it("parses a media revoke payload with its sub-types", () => {
+    expect(
+      parseBrowserPermissionRevokeInput({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com/meet",
+        permission: "media",
+        mediaTypes: ["audio"],
+      }),
+    ).toEqual({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com",
+      permission: "media",
+      mediaTypes: ["audio"],
+    });
+  });
+
+  it("MINOR-A: a failed persist of an untyped allow-always keeps a pre-existing legacy grant", async () => {
+    const userData = await createUserData();
+    const grantsPath = path.join(userData, "browser-permission-grants.json");
+    await writeFile(
+      grantsPath,
+      `${JSON.stringify({
+        version: 1,
+        grants: [
+          { partition: DEFAULT_PARTITION, origin: "https://legacy.example", permission: "media" },
+        ],
+      })}\n`,
+      "utf8",
+    );
+    const { prompt, requests } = createPrompt(["allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    // A directory at the grants path makes the persist rename fail.
+    await rm(grantsPath);
+    await mkdir(grantsPath);
+
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://legacy.example",
+        permission: "media",
+      }),
+    ).resolves.toBe(false);
+    expect(requests).toHaveLength(1);
+
+    // The pre-existing legacy (audio+video) grant must survive in memory even
+    // though this request's persist failed and answered false.
+    for (const mediaTypes of [["audio"], ["video"]]) {
+      expect(
+        service.hasGrant({
+          partition: DEFAULT_PARTITION,
+          origin: "https://legacy.example",
+          permission: "media",
+          mediaTypes,
+        }),
+      ).toBe(true);
+    }
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://legacy.example",
+        permission: "media",
+        mediaTypes: ["screen"],
+      }),
+    ).toBe(false);
+  });
+
+  it("MINOR-B1: untyped and unknown media requests prompt combined and persist audio+video", async () => {
+    const userData = await createUserData();
+    const { prompt, requests } = createPrompt(["allow-always", "allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://a.example/",
+        permission: "media",
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://b.example/",
+        permission: "media",
+        mediaTypes: ["hologram"],
+      }),
+    ).resolves.toBe(true);
+
+    // No recognized sub-types reach the prompt: the pane falls back to the
+    // legacy combined label, and allow-always persists that exact set.
+    expect(requests[0]?.mediaTypes).toEqual([]);
+    expect(requests[1]?.mediaTypes).toEqual([]);
+    expect(service.listGrants()).toEqual([
+      {
+        partition: DEFAULT_PARTITION,
+        origin: "https://a.example",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+        profileSlug: "default",
+      },
+      {
+        partition: DEFAULT_PARTITION,
+        origin: "https://b.example",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+        profileSlug: "default",
+      },
+    ]);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://a.example",
+        permission: "media",
+        mediaTypes: ["screen"],
+      }),
+    ).toBe(false);
+  });
+
+  it("MINOR-B2: revoking a legacy media grant without mediaTypes removes the legacy set", async () => {
+    const userData = await createUserData();
+    await writeFile(
+      path.join(userData, "browser-permission-grants.json"),
+      `${JSON.stringify({
+        version: 1,
+        grants: [
+          { partition: DEFAULT_PARTITION, origin: "https://legacy.example", permission: "media" },
+        ],
+      })}\n`,
+      "utf8",
+    );
+    const service = createBrowserPermissionService({
+      userDataPath: userData,
+      prompt: createPrompt([]).prompt,
+    });
+    await service.ready;
+
+    await expect(
+      service.revokeGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://legacy.example",
+        permission: "media",
+      }),
+    ).resolves.toBe(true);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://legacy.example",
+        permission: "media",
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(false);
+    expect(service.listGrants()).toEqual([]);
+  });
+
+  it("MINOR-B3: revoking {audio} preserves the {audio,video} grant for the same origin", async () => {
+    const userData = await createUserData();
+    const { prompt } = createPrompt(["allow-always", "allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["audio"],
+    });
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["audio", "video"],
+    });
+
+    await expect(
+      service.revokeGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["audio"],
+      }),
+    ).resolves.toBe(true);
+
+    expect(service.listGrants()).toEqual([
+      {
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["audio", "video"],
+        profileSlug: "default",
+      },
+    ]);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["video"],
+      }),
+    ).toBe(true);
+  });
+
+  it("MINOR-B4: a mixed valid+unknown token list normalizes to null (check fails closed, request prompts legacy)", async () => {
+    expect(normalizeBrowserPermissionMediaTypes(["audio", "hologram"])).toBeNull();
+    expect(normalizeBrowserPermissionMediaTypes(["audio"])).toEqual(["audio"]);
+    expect(normalizeBrowserPermissionMediaTypes(["window"])).toEqual(["screen"]);
+
+    const userData = await createUserData();
+    const { prompt, requests } = createPrompt(["allow-always", "allow-always"]);
+    const service = createBrowserPermissionService({ userDataPath: userData, prompt });
+    await service.ready;
+
+    await service.requestPermission({
+      partition: DEFAULT_PARTITION,
+      origin: "https://example.com/meet",
+      permission: "media",
+      mediaTypes: ["audio", "video"],
+    });
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://example.com",
+        permission: "media",
+        mediaTypes: ["audio", "hologram"],
+      }),
+    ).toBe(false);
+
+    await expect(
+      service.requestPermission({
+        partition: DEFAULT_PARTITION,
+        origin: "https://other.example/",
+        permission: "media",
+        mediaTypes: ["audio", "hologram"],
+      }),
+    ).resolves.toBe(true);
+    expect(requests[1]?.mediaTypes).toEqual([]);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://other.example",
+        permission: "media",
+        mediaTypes: ["audio"],
+      }),
+    ).toBe(true);
+    expect(
+      service.hasGrant({
+        partition: DEFAULT_PARTITION,
+        origin: "https://other.example",
+        permission: "media",
+        mediaTypes: ["screen"],
+      }),
+    ).toBe(false);
   });
 
   it("parses profile slugs from a string or { slug } payload and rejects invalid or reserved slugs", () => {

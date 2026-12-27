@@ -769,6 +769,7 @@ export const zhCN: TranslationResources = {
           microphone: "麦克风",
           camera: "摄像头",
           microphoneAndCamera: "麦克风和摄像头",
+          screenSharing: "屏幕共享",
           location: "您的位置",
           notifications: "通知",
           clipboard: "剪贴板",

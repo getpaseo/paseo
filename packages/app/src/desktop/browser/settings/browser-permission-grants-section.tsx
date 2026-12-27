@@ -10,7 +10,6 @@ import { useToast } from "@/contexts/toast-context";
 import {
   getDesktopHost,
   type BrowserProfileCatalogEntry,
-  type DesktopBrowserPermission,
   type DesktopBrowserPermissionGrant,
 } from "@/desktop/host";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -24,22 +23,41 @@ type PermissionLabelTranslate = (key: string) => string;
 
 function permissionLabel(
   t: PermissionLabelTranslate,
-  permission: DesktopBrowserPermission,
+  grant: DesktopBrowserPermissionGrant,
 ): string {
-  if (permission === "media") {
-    return t("workspace.browser.permissions.types.microphoneAndCamera");
+  if (grant.permission === "media") {
+    // Show the sub-types this grant covers. An older daemon that omits
+    // mediaTypes only ever persisted the legacy audio+video set.
+    const mediaTypes = grant.mediaTypes ?? ["audio", "video"];
+    const hasAudio = mediaTypes.includes("audio");
+    const hasVideo = mediaTypes.includes("video");
+    const hasScreen = mediaTypes.includes("screen");
+    const parts: string[] = [];
+    if (hasAudio && hasVideo) {
+      parts.push(t("workspace.browser.permissions.types.microphoneAndCamera"));
+    } else if (hasAudio) {
+      parts.push(t("workspace.browser.permissions.types.microphone"));
+    } else if (hasVideo) {
+      parts.push(t("workspace.browser.permissions.types.camera"));
+    }
+    if (hasScreen) {
+      parts.push(t("workspace.browser.permissions.types.screenSharing"));
+    }
+    return parts.length > 0
+      ? parts.join(" + ")
+      : t("workspace.browser.permissions.types.microphoneAndCamera");
   }
-  if (permission === "geolocation") {
+  if (grant.permission === "geolocation") {
     return t("workspace.browser.permissions.types.location");
   }
-  if (permission === "notifications") {
+  if (grant.permission === "notifications") {
     return t("workspace.browser.permissions.types.notifications");
   }
   return t("workspace.browser.permissions.types.clipboard");
 }
 
 function grantKey(grant: DesktopBrowserPermissionGrant): string {
-  return `${grant.partition}\n${grant.origin}\n${grant.permission}`;
+  return `${grant.partition}\n${grant.origin}\n${grant.permission}\n${grant.mediaTypes?.join("+") ?? ""}`;
 }
 
 function PermissionGrantRow({
@@ -62,7 +80,7 @@ function PermissionGrantRow({
 
   return (
     <SettingsRow
-      label={`${grant.origin} · ${permissionLabel(t, grant.permission)}`}
+      label={`${grant.origin} · ${permissionLabel(t, grant)}`}
       testID={`settings-browser-permission-grant-${grant.profileSlug}-${index}`}
     >
       <Button
@@ -228,6 +246,7 @@ export function BrowserPermissionGrantsSection({
           partition: grant.partition,
           origin: grant.origin,
           permission: grant.permission,
+          ...(grant.mediaTypes ? { mediaTypes: grant.mediaTypes } : {}),
         });
         if (!revoked) {
           throw new Error("revoke refused");

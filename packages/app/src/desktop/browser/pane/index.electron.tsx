@@ -478,16 +478,31 @@ function isBrowserPermissionRequestEvent(
 
 type BrowserPermissionPromptTranslate = (key: string, options?: Record<string, unknown>) => string;
 
-function browserPermissionTypeLabel(
+export function browserPermissionTypeLabel(
   t: BrowserPermissionPromptTranslate,
   request: DesktopBrowserPermissionRequestEvent,
 ): string {
   if (request.permission === "media") {
-    // Grants are keyed by permission, not by media type: an allow-always for
-    // an audio-only request also covers later video requests. The prompt must
-    // therefore ask for the full permission-level consent it may persist.
-    // TODO: revisit splitting audio/video grants (Discussion #15149, Q4).
-    return t("workspace.browser.permissions.types.microphoneAndCamera");
+    // Grants are keyed by media sub-type, so the prompt asks only for the
+    // sub-types this request needs. `window` captures count as screen.
+    const types = new Set(request.mediaTypes.map((type) => (type === "window" ? "screen" : type)));
+    const parts: string[] = [];
+    if (types.has("audio") && types.has("video")) {
+      parts.push(t("workspace.browser.permissions.types.microphoneAndCamera"));
+    } else if (types.has("audio")) {
+      parts.push(t("workspace.browser.permissions.types.microphone"));
+    } else if (types.has("video")) {
+      parts.push(t("workspace.browser.permissions.types.camera"));
+    }
+    if (types.has("screen")) {
+      parts.push(t("workspace.browser.permissions.types.screenSharing"));
+    }
+    // Unknown sub-types: main persists the legacy audio+video set for this
+    // prompt, so ask for exactly that.
+    if (parts.length === 0) {
+      parts.push(t("workspace.browser.permissions.types.microphoneAndCamera"));
+    }
+    return parts.join(" + ");
   }
   if (request.permission === "geolocation") {
     return t("workspace.browser.permissions.types.location");

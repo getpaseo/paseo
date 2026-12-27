@@ -26,6 +26,55 @@ export type PromptableBrowserPermission = (typeof PROMPTABLE_BROWSER_PERMISSIONS
 export type BrowserPermissionDecision = "allow-once" | "allow-always" | "block";
 
 /**
+ * Media sub-types a `media` permission request can ask for. Grants for
+ * `media` are keyed by the exact sub-type set that was consented to, so an
+ * audio-only grant never silently covers video (or screen sharing).
+ */
+export type BrowserPermissionMediaType = "audio" | "video" | "screen";
+
+const BROWSER_PERMISSION_MEDIA_TYPE_ORDER: readonly BrowserPermissionMediaType[] = [
+  "audio",
+  "video",
+  "screen",
+];
+
+/**
+ * Sub-types a pre-Q9 `media` grant covered: the old prompt always asked for
+ * microphone and camera together, so a legacy grant without `mediaTypes`
+ * migrates to audio+video. Screen sharing was never shown in that prompt
+ * and stays excluded.
+ */
+const LEGACY_MEDIA_GRANT_TYPES: readonly BrowserPermissionMediaType[] = ["audio", "video"];
+
+/**
+ * Normalizes Electron `details.mediaTypes` tokens into a canonical
+ * sub-type set (`window` captures map to `screen`). Returns null when the
+ * input is absent, empty, or contains an unrecognized token: callers fail
+ * closed on checks and fall back to the legacy combined prompt on requests.
+ */
+export function normalizeBrowserPermissionMediaTypes(
+  input: unknown,
+): BrowserPermissionMediaType[] | null {
+  if (!Array.isArray(input)) {
+    return null;
+  }
+  const found = new Set<BrowserPermissionMediaType>();
+  for (const token of input) {
+    if (token === "audio" || token === "video" || token === "screen") {
+      found.add(token);
+    } else if (token === "window") {
+      found.add("screen");
+    } else {
+      return null;
+    }
+  }
+  if (found.size === 0) {
+    return null;
+  }
+  return BROWSER_PERMISSION_MEDIA_TYPE_ORDER.filter((type) => found.has(type));
+}
+
+/**
  * How long a permission prompt stays on screen before it resolves as block.
  * 60s is long enough to read the origin and decide, and bounds how long a
  * hostile page can hold its permission callback (and future prompts behind
@@ -86,6 +135,11 @@ export interface BrowserPermissionGrant {
   partition: string;
   origin: string;
   permission: PromptableBrowserPermission;
+  /**
+   * Consented media sub-types, for `media` grants only; absent for every
+   * other permission, which stays keyed by permission alone.
+   */
+  mediaTypes?: BrowserPermissionMediaType[];
 }
 
 export interface BrowserPermissionGrantSnapshot extends BrowserPermissionGrant {
@@ -105,6 +159,8 @@ export interface BrowserPermissionGrantInput {
   partition: string;
   origin: string;
   permission: string;
+  /** Requested media sub-types (`media` permission only). */
+  mediaTypes?: readonly string[];
 }
 
 export interface BrowserPermissionServiceError {
@@ -212,7 +268,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function grantKey(grant: BrowserPermissionGrant): string {
-  return `${grant.partition}\n${grant.origin}\n${grant.permission}`;
+  const mediaSuffix = grant.permission === "media" ? (grant.mediaTypes?.join("+") ?? "") : "";
+  return `${grant.partition}\n${grant.origin}\n${grant.permission}\n${mediaSuffix}`;
+}
+
+function hasMediaSupersetGrant(
+  grants: ReadonlyMap<string, BrowserPermissionGrant>,
+  base: Omit<BrowserPermissionGrant, "mediaTypes">,
+  requested: readonly BrowserPermissionMediaType[],
+): boolean {
+  for (const grant of grants.values()) {
+    if (
+      grant.partition !== base.partition ||
+      grant.origin !== base.origin ||
+      grant.permission !== "media" ||
+      !grant.mediaTypes
+    ) {
+      continue;
+    }
+    if (requested.every((type) => grant.mediaTypes?.includes(type))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function coerceStoredGrant(value: unknown): BrowserPermissionGrant | null {
@@ -231,14 +309,29 @@ function coerceStoredGrant(value: unknown): BrowserPermissionGrant | null {
   if (origin === null || origin !== value.origin) {
     return null;
   }
-  return { partition, origin, permission: value.permission };
+  if (value.permission !== "media") {
+    return { partition, origin, permission: value.permission };
+  }
+  if (!("mediaTypes" in value)) {
+    // Legacy grant persisted by the old combined prompt: audio+video only.
+    return {
+      partition,
+      origin,
+      permission: value.permission,
+      mediaTypes: [...LEGACY_MEDIA_GRANT_TYPES],
+    };
+  }
+  const mediaTypes = normalizeBrowserPermissionMediaTypes(value.mediaTypes);
+  // A stored mediaTypes value that does not normalize is corrupt: drop the
+  // grant instead of widening it to types the user never consented to.
+  return mediaTypes ? { partition, origin, permission: value.permission, mediaTypes } : null;
 }
 
-function coerceGrantInput(input: {
+function coerceGrantBase(input: {
   partition: unknown;
   origin: unknown;
   permission: unknown;
-}): BrowserPermissionGrant | null {
+}): Omit<BrowserPermissionGrant, "mediaTypes"> | null {
   if (typeof input.partition !== "string" || parseBrowserPartition(input.partition) === null) {
     return null;
   }
@@ -279,11 +372,24 @@ export function parseBrowserPermissionRevokeInput(input: unknown): BrowserPermis
   if (!isRecord(input)) {
     return null;
   }
-  return coerceGrantInput({
+  const base = coerceGrantBase({
     partition: input.partition,
     origin: input.origin,
     permission: input.permission,
   });
+  if (base === null) {
+    return null;
+  }
+  if (base.permission !== "media") {
+    return base;
+  }
+  if (!("mediaTypes" in input)) {
+    // An older renderer revoking a legacy grant: that grant loaded as the
+    // audio+video set the old prompt showed, so revoke exactly that set.
+    return { ...base, mediaTypes: [...LEGACY_MEDIA_GRANT_TYPES] };
+  }
+  const mediaTypes = normalizeBrowserPermissionMediaTypes(input.mediaTypes);
+  return mediaTypes ? { ...base, mediaTypes } : null;
 }
 
 /** Reads a profile slug from an IPC payload given either as a string or `{ slug }`. */
@@ -379,59 +485,96 @@ export function createBrowserPermissionService(options: {
   }
 
   function hasGrant(input: BrowserPermissionGrantInput): boolean {
-    const grant = coerceGrantInput(input);
-    return grant !== null && grants.has(grantKey(grant));
+    const base = coerceGrantBase(input);
+    if (base === null) {
+      return false;
+    }
+    if (base.permission !== "media") {
+      return grants.has(grantKey(base));
+    }
+    // Media checks without known sub-types fail closed: the request handler
+    // will prompt (or deny) instead of a check conceding on a guess.
+    const requested = normalizeBrowserPermissionMediaTypes(input.mediaTypes);
+    return requested !== null && hasMediaSupersetGrant(grants, base, requested);
   }
 
   const pendingByKey = new Map<string, Promise<boolean>>();
   const queueTailByOrigin = new Map<string, Promise<void>>();
 
   async function requestPermission(input: BrowserPermissionRequestInput): Promise<boolean> {
-    const grant = coerceGrantInput(input);
-    if (grant === null) {
+    const base = coerceGrantBase(input);
+    if (base === null) {
       return false;
     }
-    if (grants.has(grantKey(grant))) {
+    const requestedMediaTypes =
+      base.permission === "media" ? normalizeBrowserPermissionMediaTypes(input.mediaTypes) : null;
+    if (base.permission === "media") {
+      if (requestedMediaTypes && hasMediaSupersetGrant(grants, base, requestedMediaTypes)) {
+        return true;
+      }
+    } else if (grants.has(grantKey(base))) {
       return true;
     }
-    const key = grantKey(grant);
+    // Dedupe keyed by the extended (permission + sub-types) key: concurrent
+    // audio-only and video-only requests never share one prompt decision.
+    // An unrecognized media request dedupes under "unknown" and, if the user
+    // allows always, persists the legacy audio+video set its prompt showed.
+    const key = `${grantKey(base)}\n${
+      base.permission === "media" ? (requestedMediaTypes?.join("+") ?? "unknown") : ""
+    }`;
     const pending = pendingByKey.get(key);
     if (pending) {
       return pending;
     }
 
-    const originKey = `${grant.partition}\n${grant.origin}`;
+    const originKey = `${base.partition}\n${base.origin}`;
     const previous = queueTailByOrigin.get(originKey) ?? Promise.resolve();
-    const mediaTypes = (input.mediaTypes ?? []).filter(
-      (type) => type === "audio" || type === "video",
-    );
+    const grantToPersist: BrowserPermissionGrant =
+      base.permission === "media"
+        ? { ...base, mediaTypes: requestedMediaTypes ?? [...LEGACY_MEDIA_GRANT_TYPES] }
+        : base;
+    const persistKey = grantKey(grantToPersist);
 
     const execute = async (): Promise<boolean> => {
-      // A prompt queued ahead of this one may have granted the same permission.
-      if (grants.has(key)) {
+      // A prompt queued ahead of this one may have granted a covering set.
+      if (base.permission === "media") {
+        if (requestedMediaTypes && hasMediaSupersetGrant(grants, base, requestedMediaTypes)) {
+          return true;
+        }
+      } else if (grants.has(persistKey)) {
         return true;
       }
       let decision: unknown;
       try {
         decision = await options.prompt({
           requestId: randomUUID(),
-          partition: grant.partition,
+          partition: base.partition,
           browserId: input.browserId ?? null,
           hostWebContentsId: input.hostWebContentsId ?? null,
-          origin: grant.origin,
-          permission: grant.permission,
-          mediaTypes,
+          origin: base.origin,
+          permission: base.permission,
+          mediaTypes: requestedMediaTypes ?? [],
         });
       } catch {
         return false;
       }
       if (decision === "allow-always") {
-        grants.set(key, grant);
+        const preExistingGrant = grants.get(persistKey);
+        grants.set(persistKey, grantToPersist);
         try {
-          await persist(grant);
+          await persist(grantToPersist);
         } catch {
-          // Fail closed: a grant that cannot be persisted is not kept.
-          grants.delete(key);
+          // Fail closed: a grant that cannot be persisted is not kept. Only
+          // roll back this execution's own entry: an untyped media request
+          // persists the legacy audio+video key, which may already hold a
+          // pre-existing grant that must survive a failed persist.
+          if (grants.get(persistKey) === grantToPersist) {
+            if (preExistingGrant) {
+              grants.set(persistKey, preExistingGrant);
+            } else {
+              grants.delete(persistKey);
+            }
+          }
           return false;
         }
         return true;
@@ -474,9 +617,21 @@ export function createBrowserPermissionService(options: {
         });
     },
     async revokeGrant(input) {
-      const grant = coerceGrantInput(input);
-      if (grant === null) {
+      const base = coerceGrantBase(input);
+      if (base === null) {
         return false;
+      }
+      let grant: BrowserPermissionGrant = base;
+      if (base.permission === "media") {
+        if (input.mediaTypes !== undefined) {
+          const mediaTypes = normalizeBrowserPermissionMediaTypes(input.mediaTypes);
+          if (mediaTypes === null) {
+            return false;
+          }
+          grant = { ...base, mediaTypes };
+        } else {
+          grant = { ...base, mediaTypes: [...LEGACY_MEDIA_GRANT_TYPES] };
+        }
       }
       const key = grantKey(grant);
       if (!grants.has(key)) {

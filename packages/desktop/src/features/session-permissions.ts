@@ -159,10 +159,23 @@ export function installBrowserWebviewSessionPermissions(
     if (resolvePromptTarget && resolvePromptTarget(webContents ?? null) === null) {
       return false;
     }
+    // Media checks carry the requested sub-type as `mediaType` (audio/video);
+    // a check without a known sub-type fails closed in the service and lets
+    // the request handler prompt instead.
+    const checkDetails = details as { mediaType?: unknown; mediaTypes?: unknown };
+    let mediaTypes: string[] = [];
+    if (Array.isArray(checkDetails.mediaTypes)) {
+      mediaTypes = checkDetails.mediaTypes.filter(
+        (type): type is string => typeof type === "string",
+      );
+    } else if (checkDetails.mediaType === "audio" || checkDetails.mediaType === "video") {
+      mediaTypes = [checkDetails.mediaType];
+    }
     return permissions.hasGrant({
       partition,
       origin: requestingOrigin || details.requestingUrl || "",
       permission,
+      mediaTypes,
     });
   });
   targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
@@ -180,10 +193,10 @@ export function installBrowserWebviewSessionPermissions(
       return;
     }
     const mediaDetails = details as { securityOrigin?: string; mediaTypes?: unknown };
+    // Pass the requested media tokens through untouched; the permission
+    // service normalizes them into grant sub-types (audio/video/screen).
     const mediaTypes = Array.isArray(mediaDetails.mediaTypes)
-      ? mediaDetails.mediaTypes.filter(
-          (type): type is "audio" | "video" => type === "audio" || type === "video",
-        )
+      ? mediaDetails.mediaTypes.filter((type): type is string => typeof type === "string")
       : [];
     const respond = callback;
     void permissions

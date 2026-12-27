@@ -777,6 +777,7 @@ export const ar: TranslationResources = {
           microphone: "الميكروفون",
           camera: "الكاميرا",
           microphoneAndCamera: "الميكروفون والكاميرا",
+          screenSharing: "مشاركة الشاشة",
           location: "موقعك",
           notifications: "الإشعارات",
           clipboard: "الحافظة",

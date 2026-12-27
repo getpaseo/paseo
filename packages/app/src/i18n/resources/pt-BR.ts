@@ -774,6 +774,7 @@ export const ptBR: TranslationResources = {
           microphone: "O microfone",
           camera: "A câmera",
           microphoneAndCamera: "O microfone e a câmera",
+          screenSharing: "Compartilhamento de tela",
           location: "Sua localização",
           notifications: "As notificações",
           clipboard: "A área de transferência",

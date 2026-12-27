@@ -68,7 +68,7 @@ function createFakeSession() {
       isMainFrame: boolean;
       requestingUrl: string;
       securityOrigin?: string;
-      mediaTypes?: Array<"video" | "audio">;
+      mediaTypes?: Array<"video" | "audio" | "screen" | "window">;
       externalURL?: string;
     } = { isMainFrame: true, requestingUrl: "https://example.com/" },
   ): Promise<boolean> {
@@ -310,15 +310,76 @@ describe("browser webview session permissions with a prompt service", () => {
         partition,
         origin: "https://example.com",
         permission: "media",
+        mediaTypes: ["audio", "video"],
         browserId: "browser-1",
         hostWebContentsId: 42,
       });
+      // An audio+video grant passes typed checks for either sub-type, but a
+      // check without a media type fails closed (the request handler prompts).
+      expect(
+        fake.check(registeredGuest, "media", "https://example.com/", {
+          isMainFrame: true,
+          mediaType: "audio",
+        }),
+      ).toBe(true);
+      expect(
+        fake.check(registeredGuest, "media", "https://example.com/", {
+          isMainFrame: true,
+          mediaType: "video",
+        }),
+      ).toBe(true);
       expect(
         fake.check(registeredGuest, "media", "https://example.com/", { isMainFrame: true }),
-      ).toBe(true);
+      ).toBe(false);
       expect(
         fake.check(registeredGuest, "fullscreen", "https://example.com/", { isMainFrame: true }),
       ).toBe(true);
+    } finally {
+      await rm(setup.userData, { recursive: true, force: true });
+    }
+  });
+
+  it("wires mediaTypes through: screen prompts separately and an audio grant does not pass video checks", async () => {
+    const setup = await createSetup("allow-always");
+    try {
+      const { fake, registeredGuest } = setup;
+      expect(
+        await fake.requestAsync(registeredGuest, "media", {
+          isMainFrame: true,
+          requestingUrl: "https://example.com/meet",
+          mediaTypes: ["audio"],
+        }),
+      ).toBe(true);
+      expect(setup.requests[0]).toMatchObject({ permission: "media", mediaTypes: ["audio"] });
+      expect(
+        fake.check(registeredGuest, "media", "https://example.com/", {
+          isMainFrame: true,
+          mediaType: "audio",
+        }),
+      ).toBe(true);
+      expect(
+        fake.check(registeredGuest, "media", "https://example.com/", {
+          isMainFrame: true,
+          mediaType: "video",
+        }),
+      ).toBe(false);
+
+      expect(
+        await fake.requestAsync(registeredGuest, "media", {
+          isMainFrame: true,
+          requestingUrl: "https://example.com/cast",
+          mediaTypes: ["screen"],
+        }),
+      ).toBe(true);
+      expect(setup.requests).toHaveLength(2);
+      expect(setup.requests[1]).toMatchObject({ permission: "media", mediaTypes: ["screen"] });
+      // The screen grant must not satisfy microphone/camera checks.
+      expect(
+        fake.check(registeredGuest, "media", "https://example.com/", {
+          isMainFrame: true,
+          mediaType: "video",
+        }),
+      ).toBe(false);
     } finally {
       await rm(setup.userData, { recursive: true, force: true });
     }

@@ -777,6 +777,7 @@ export const ru: TranslationResources = {
           microphone: "Микрофон",
           camera: "Камеру",
           microphoneAndCamera: "Микрофон и камеру",
+          screenSharing: "Общий доступ к экрану",
           location: "Ваше местоположение",
           notifications: "Уведомления",
           clipboard: "Буфер обмена",

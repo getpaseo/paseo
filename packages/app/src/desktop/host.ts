@@ -213,11 +213,15 @@ export interface DesktopBrowserPermissionRequestEvent {
   mediaTypes: string[];
 }
 
+export type DesktopBrowserPermissionMediaType = "audio" | "video" | "screen";
+
 export interface DesktopBrowserPermissionGrant {
   partition: string;
   profileSlug: string;
   origin: string;
   permission: DesktopBrowserPermission;
+  /** Consented media sub-types (`media` grants only); older daemons omit it. */
+  mediaTypes?: DesktopBrowserPermissionMediaType[];
 }
 
 export interface DesktopBrowserBridge {
@@ -284,6 +288,7 @@ export interface DesktopBrowserBridge {
     partition: string;
     origin: string;
     permission: DesktopBrowserPermission;
+    mediaTypes?: DesktopBrowserPermissionMediaType[];
   }) => Promise<boolean>;
   revokePermissionGrantsForProfile?: (input: { slug: string }) => Promise<number>;
 }

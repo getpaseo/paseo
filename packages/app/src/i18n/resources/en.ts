@@ -768,6 +768,7 @@ export const en = {
           microphone: "Microphone",
           camera: "Camera",
           microphoneAndCamera: "Microphone and camera",
+          screenSharing: "Screen sharing",
           location: "Your location",
           notifications: "Notifications",
           clipboard: "Clipboard",

@@ -770,6 +770,7 @@ export const ko: TranslationResources = {
           microphone: "마이크",
           camera: "카메라",
           microphoneAndCamera: "마이크와 카메라",
+          screenSharing: "화면 공유",
           location: "위치",
           notifications: "알림",
           clipboard: "클립보드",

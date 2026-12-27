@@ -775,6 +775,7 @@ export const ja: TranslationResources = {
           microphone: "マイク",
           camera: "カメラ",
           microphoneAndCamera: "マイクとカメラ",
+          screenSharing: "画面共有",
           location: "現在地",
           notifications: "通知",
           clipboard: "クリップボード",

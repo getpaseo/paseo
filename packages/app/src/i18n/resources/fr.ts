@@ -776,6 +776,7 @@ export const fr: TranslationResources = {
           microphone: "Le microphone",
           camera: "La caméra",
           microphoneAndCamera: "Le microphone et la caméra",
+          screenSharing: "Partage d’écran",
           location: "Votre position",
           notifications: "Les notifications",
           clipboard: "Le presse-papiers",
