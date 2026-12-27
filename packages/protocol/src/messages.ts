@@ -1843,6 +1843,12 @@ export const SendAgentMessageRequestSchema = z.object({
   messageId: z.string().optional(), // Client-provided ID for deduplication
   /** Non-agent senders default to interrupt; agent senders default to queue. */
   activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
+  /**
+   * Move the agent to this provider when the message's turn in the queue comes, then run it there.
+   * Requires `activeTurnBehavior: "queue"`. Hosts before `features.imperativeProviderSwitch` drop
+   * the field and send to the current provider, so check the feature before sending it.
+   */
+  providerSwitch: QueuedProviderSwitchSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
 });
@@ -2728,13 +2734,15 @@ export const AgentProviderSwitchRequestSchema = z.object({
   modeId: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(),
-  text: z.string(),
-  messageId: z.string().min(1),
+  /** What happens to a running turn. Defaults to "reject". "queue" is only read with `text`. */
+  activeTurnBehavior: z.enum(["reject", "interrupt", "queue"]).optional(),
+  // COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove `text`, `messageId`, `images`,
+  // `attachments` and "queue" after 2027-06-27. Clients before `features.imperativeProviderSwitch`
+  // switch and send one prompt together; a request without `text` only switches.
+  text: z.string().optional(),
+  messageId: z.string().min(1).optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
-  // Switch when the running turn ends instead of now. Hosts before `features.agentMessageQueue`
-  // ignore it and refuse a running agent, so check the feature before sending it.
-  activeTurnBehavior: z.literal("queue").optional(),
 });
 
 export const UpdateAgentResponseMessageSchema = z.object({
@@ -4906,6 +4914,9 @@ export const ServerInfoStatusPayloadSchema = z
         timelineRewindOperations: z.boolean().optional(),
         // COMPAT(providerSwitching): added in v0.18.0, remove gate after 2027-05-25.
         providerSwitching: z.boolean().optional(),
+        // COMPAT(imperativeProviderSwitch): added in v0.23.0, remove gate after 2027-06-27.
+        // The host switches without a prompt and reads `providerSwitch` on a queued message.
+        imperativeProviderSwitch: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.

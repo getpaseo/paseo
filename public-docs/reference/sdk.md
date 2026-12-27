@@ -218,7 +218,7 @@ Listing needs the `workspace.read` permission. Importing needs `workspace.write`
 | `applyConfig(patch, options?)`                           | `Promise<{ notice }>`                      | Changes model, mode, thinking, and provider options together. See [Change a running agent](#change-a-running-agent).                                                                                                           |
 | `rewind(options)`                                        | `Promise<void>`                            | Returns the conversation, files, or both to an earlier user message.                                                                                                                                                           |
 | `buildForkContext(options?)`                             | `Promise<PaseoAgentForkContextResult>`     | Packages the agent's history as an attachment for a new agent.                                                                                                                                                                 |
-| `switchProvider(options)`                                | `Promise<PaseoAgentSwitchProviderResult>`  | Moves the chat to another provider and sends it `text`.                                                                                                                                                                        |
+| `switchProvider(options)`                                | `Promise<PaseoAgentSwitchProviderResult>`  | Moves the chat to another provider without sending a prompt.                                                                                                                                                                   |
 | `respondToPermission(options)`                           | `Promise<void>`                            | Answers a pending permission by `requestId` with an allow or deny `response`.                                                                                                                                                  |
 | `setOptions(patch)`                                      | `Promise<void>`                            | Updates the agent's own provider options. Top-level keys replace; `null` removes a key so `config.json` or provider defaults apply again. Rejects if the provider cannot apply a key live.                                     |
 | `setMetadata(patch)`                                     | `Promise<void>`                            | Sets top-level plugin metadata keys on the agent; `null` removes a key. Requires host feature `entityMetadata`.                                                                                                                |
@@ -274,7 +274,21 @@ if (notice) console.log(notice.message);
 
 `buildForkContext` takes `{ boundaryCursor?, boundaryMessageId? }` to stop at a point in the history. It returns `{ attachment, itemCount, boundaryMessageId, boundaryCursor }`; pass `attachment` in `attachments` when creating the new agent. It is `null` when there is no history. Requires `features.agentForkContext`, and `features.agentForkContextCursor` for `boundaryCursor`.
 
-`switchProvider` takes `{ provider, text, model?, modeId?, thinkingOptionId?, options?, messageId?, images?, attachments?, activeTurnBehavior? }`. `provider` is a provider ID, and `model` is passed separately. `activeTurnBehavior: "queue"` waits for the running turn. The result's `deliveryStatus` is `switched` or `queued`. A rejected switch throws `AgentProviderSwitchError`. Requires `features.providerSwitching`.
+`switchProvider` takes `{ provider, model?, modeId?, thinkingOptionId?, options?, activeTurnBehavior? }` and returns `{ agent }`. `provider` is a provider ID, and `model` is passed separately. It sends no prompt: the next prompt runs on the new provider and carries a summary of the earlier conversation. Messages waiting in the queue also run there. While a turn is running the switch is rejected, unless you pass `activeTurnBehavior: "interrupt"`, which checks that the provider is available and then stops the turn. An agent waiting for a permission answer always rejects the switch. A rejected switch throws `AgentProviderSwitchError`. Requires `features.imperativeProviderSwitch`.
+
+```ts
+await agent.switchProvider({ provider: "codex", model: "gpt-5.5" });
+await agent.send("Continue where we left off.");
+```
+
+To switch when the running turn ends, queue a message with `providerSwitch`, which takes the same provider and settings. Messages queued before it run on the current provider; it and later messages run on the new one. `send` and `run` reject `providerSwitch` with any other `activeTurnBehavior`.
+
+```ts
+await agent.send("Review what you see so far.", {
+  activeTurnBehavior: "queue",
+  providerSwitch: { provider: "codex", model: "gpt-5.5" },
+});
+```
 
 `respondToPermission` resolves once the answer is sent. Pass `wait: true` to resolve once the host confirms it, within `timeoutMs` (default 15 seconds).
 
