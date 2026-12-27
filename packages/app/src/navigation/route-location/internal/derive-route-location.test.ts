@@ -40,6 +40,7 @@ describe("deriveRouteLocationFromRootState", () => {
       isSettingsRoot: false,
       isNewWorkspaceRoute: false,
       isSchedulesRoute: false,
+      isPluginsRoute: false,
       atStartupIndex: true,
     });
 
@@ -301,6 +302,35 @@ describe("deriveRouteLocationFromRootState", () => {
       isNewWorkspaceRoute: false,
       isWorkspaceRoute: false,
     });
+  });
+
+  it("marks the Plugins screen and every plugin's page as Plugins, outside Settings", () => {
+    const routes = [
+      { name: "plugins/index", pathname: "/plugins" },
+      {
+        name: "plugins/hosts/[serverId]/[pluginId]/index",
+        params: { serverId: "srv-1", pluginId: "git" },
+        pathname: "/plugins/hosts/srv-1/git",
+      },
+      {
+        name: "plugins/directory/[owner]/[slug]",
+        params: { owner: "acme", slug: "notes" },
+        pathname: "/plugins/directory/acme/notes",
+      },
+    ];
+    for (const { name, params, pathname } of routes) {
+      const location = deriveRouteLocationFromRootState({
+        index: 0,
+        routes: [{ key: "plugins-1", name, params }],
+      });
+      expect(location, name).toMatchObject({
+        pathname,
+        isPluginsRoute: true,
+        isSettingsRoute: false,
+        routeServerId: null,
+        activeWorkspace: null,
+      });
+    }
   });
 
   it("derives host plugin routes and preserves prefixed screen params", () => {

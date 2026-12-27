@@ -107,10 +107,17 @@ export type GpuiMenuEntry =
 /** The context menu as displayed. */
 export type GpuiMenu = { open: false } | { open: true; items: GpuiMenuEntry[] };
 
+export type ImeStep = { mark: string } | { commit: string };
+
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
-  query(by: "testID" | "text", value: string): Promise<QueryMatch[]>;
+  /** Views whose `testID` or text contains `value`, or equals it with `exact`, in no fixed order. */
+  query(
+    by: "testID" | "text",
+    value: string,
+    options?: { exact?: boolean; includeHidden?: boolean },
+  ): Promise<QueryMatch[]>;
   nodeWithId(testID: string, requireLayout?: boolean): Promise<DriverNode>;
   /**
    * Screenshots one element and decodes it. A node can have layout before the renderer has a frame
@@ -120,9 +127,13 @@ export interface GpuiDriver {
   /** Screenshots the entire active window (including modal overlays) and decodes it. */
   captureWindow(): Promise<ElementCapture>;
   click(tag: number): Promise<void>;
+  /** Presses and releases at a window point, where the renderer's own hit testing resolves it. */
+  clickAt(point: { x: number; y: number }): Promise<void>;
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
   typeText(tag: number, text: string): Promise<void>;
+  /** What a platform input method does: show text being composed, or commit it. */
+  ime(tag: number, steps: ImeStep[]): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
   /** The clipboard's text, or `null` when it holds none. */
@@ -171,9 +182,17 @@ export async function connectGpuiDriver(options: {
     return (await client.tree()).children.flatMap(flatten);
   }
 
-  async function query(by: "testID" | "text", value: string): Promise<QueryMatch[]> {
-    const matches = await client.query(by, value);
-    return matches.filter((node) => node.visible !== false);
+  async function query(
+    by: "testID" | "text",
+    value: string,
+    match?: { exact?: boolean; includeHidden?: boolean },
+  ): Promise<QueryMatch[]> {
+    const matches = await client.query(
+      by,
+      value,
+      match?.exact !== undefined ? { exact: match.exact } : undefined,
+    );
+    return match?.includeHidden ? matches : matches.filter((node) => node.visible !== false);
   }
 
   async function nodeWithId(testID: string, requireLayout = false): Promise<DriverNode> {
@@ -191,6 +210,12 @@ export async function connectGpuiDriver(options: {
     await client.click(tag);
   }
 
+  async function clickAt({ x, y }: { x: number; y: number }): Promise<void> {
+    await request("mouseMove", { x, y });
+    await request("mouseDown", { x, y });
+    await request("mouseUp", { x, y });
+  }
+
   async function hover(tag: number): Promise<void> {
     await client.hover(tag);
   }
@@ -201,6 +226,10 @@ export async function connectGpuiDriver(options: {
 
   async function typeText(tag: number, text: string): Promise<void> {
     await client.typeText(tag, text);
+  }
+
+  async function ime(tag: number, steps: ImeStep[]): Promise<void> {
+    await client.ime(tag, steps);
   }
 
   async function getText(tag: number): Promise<string> {
@@ -363,9 +392,11 @@ export async function connectGpuiDriver(options: {
     captureElement,
     captureWindow,
     click,
+    clickAt,
     hover,
     pressKey,
     typeText,
+    ime,
     getText,
     replaceText,
     clipboardText,

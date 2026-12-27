@@ -16,7 +16,7 @@ use paseo_ghostty_vt::{
 use rn_gpui_module::{log_error, ModuleError};
 
 use crate::session::{TerminalSession, Wheeled};
-use keys::{is_app_shortcut, physical_key, PhysicalKey};
+use keys::{is_app_shortcut, is_held_back, physical_key, types_character, PhysicalKey};
 pub use keys::{AppShortcut, Intent, Platform, INTERRUPT};
 pub use pointer::{Action, Mouse};
 use pointer::{GridPointer, Press};
@@ -70,6 +70,32 @@ impl TerminalInput {
         keys::intent(keystroke, self.platform, &self.shortcuts)
     }
 
+    /// Stops waiting for the releases of the keys that are down.
+    pub fn forget_held(&mut self) {
+        self.held.clear();
+    }
+
+    /// Whether the terminal takes a press before the platform's input method
+    /// can. `composing` says one is in the middle of composing.
+    pub fn claims(&self, keystroke: &Keystroke, composing: bool) -> bool {
+        let mods = keystroke.modifiers;
+        // Keys edit and commit a composition. Chords stay the terminal's.
+        if composing && !(mods.control || mods.platform) {
+            return false;
+        }
+        // A claimed press never reaches AppKit, which has to see every one that
+        // types in order to compose dead keys.
+        if self.platform == Platform::Mac && types_character(keystroke) {
+            return false;
+        }
+        // GPUI composes on Linux, and names no character for a key it is
+        // holding back as part of a Compose sequence.
+        if self.platform == Platform::Linux && is_held_back(keystroke) {
+            return false;
+        }
+        self.intent(keystroke).is_some()
+    }
+
     /// The bytes for a press of a key the program is to encode.
     pub fn press(&mut self, terminal: &Terminal, keystroke: &Keystroke, repeat: bool) -> Vec<u8> {
         let action = if repeat {
@@ -93,8 +119,43 @@ impl TerminalInput {
         Some(self.encode(terminal, keystroke, KeyAction::Release))
     }
 
-    /// What the input method typed, if it is the program's to have.
-    pub fn text<'a>(&self, text: &'a str) -> Option<&'a str> {
+    /// The bytes for what the input method typed. `key` is the press it may have
+    /// typed it for.
+    pub fn committed(
+        &mut self,
+        terminal: &Terminal,
+        text: &str,
+        key: Option<&Keystroke>,
+    ) -> Vec<u8> {
+        // On a Mac the keys that type come through AppKit. One that typed its
+        // own character is still that key to the program; anything composed is
+        // only text.
+        let key = key.filter(|key| {
+            self.platform == Platform::Mac
+                && types_character(key)
+                && key
+                    .key_char
+                    .as_ref()
+                    .is_some_and(|typed| typed.to_lowercase() == text.to_lowercase())
+        });
+        let Some(key) = key else {
+            let text = self.text(text).unwrap_or_default();
+            return text.as_bytes().to_vec();
+        };
+        if self.intent(key) != Some(Intent::Encode) {
+            return Vec::new();
+        }
+        let repeat = self.held.contains(&key_name(key));
+        let keystroke = Keystroke {
+            // With Caps Lock, which only AppKit's character has.
+            key_char: Some(text.to_string()),
+            ..key.clone()
+        };
+        self.press(terminal, &keystroke, repeat)
+    }
+
+    /// Text that no key press stands for, if it is the program's to have.
+    fn text<'a>(&self, text: &'a str) -> Option<&'a str> {
         if text.chars().all(char::is_control) {
             return None;
         }

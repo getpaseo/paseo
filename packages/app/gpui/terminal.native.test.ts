@@ -1,6 +1,6 @@
-// Pixel checks of the terminal painter and its pointer input in the real
-// renderer, over terminal-regression.fixture.js. The tests share one window, so each starts it
-// over in the dark theme with no cursor focused.
+// Pixel checks of the terminal painter, its pointer input and its input method
+// in the real renderer, over terminal-regression.fixture.js. The tests share one
+// window, so each starts it over in the dark theme.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
@@ -11,7 +11,7 @@ import {
   type GpuiDriver,
   type PixelBounds,
 } from "./driver-client";
-import { DARK, GRADIENT_CELLS, LIGHT, gradient } from "./terminal-regression-scene";
+import { DARK, FIND_GRID, GRADIENT_CELLS, LIGHT, gradient } from "./terminal-regression-scene";
 
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
 const token = process.env.PASEO_GPUI_TEST_TOKEN;
@@ -52,6 +52,14 @@ function cells(column: number, row: number, columns = 1, rows = 1): Area {
   };
 }
 
+/** The cell a captured pixel is in, as `row:column`. */
+function cellAt({ x, y }: { x: number; y: number }) {
+  // The painter rounds each column's edge to a whole pixel, as `cells` does.
+  const column = Math.floor(x / cell.width);
+  const isNext = x >= Math.round((column + 1) * cell.width);
+  return `${Math.floor(y / cell.height)}:${isNext ? column + 1 : column}`;
+}
+
 function points(area: Area) {
   const all: { x: number; y: number }[] = [];
   for (let y = area.y0; y < area.y1; y++) {
@@ -63,6 +71,11 @@ function points(area: Area) {
 /** Pixels that differ from `background`. */
 function ink(image: ElementCapture, area: Area, background: number) {
   return points(area).filter(({ x, y }) => !near(image, x, y, rgb(background), 24));
+}
+
+function pixel(image: ElementCapture, x: number, y: number) {
+  const offset = (y * image.width + x) * image.channels;
+  return [...image.data.subarray(offset, offset + 3)];
 }
 
 function solid(image: ElementCapture, area: Area, color: number[]) {
@@ -493,5 +506,302 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
     await driver.request("setClipboardText", { text: "pasted" });
     await choose("Paste");
     await expect.poll(() => reported("input")).toBe(JSON.stringify(JSON.parse(sent) + "pasted"));
+  });
+});
+
+describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal links", () => {
+  beforeEach(async () => {
+    if (!cell) await measureGrid();
+    await click("theme-dark");
+    await expect.poll(() => themed(DARK)).toBe(true);
+  });
+
+  /** Puts the pointer on a cell of the links terminal. */
+  async function hover(column: number, row: number) {
+    await driver.request("mouseMove", await cellPoint("links", column, row));
+  }
+
+  /** Away from the links terminal, over the blank part of the scene. */
+  async function leave() {
+    await driver.request("mouseMove", await cellPoint("scene", 70, 3));
+  }
+
+  /** Which rows of cells have a line all the way across `columns`, or null mid-theme. */
+  async function underlines(theme: Theme, column: number, row: number, columns: number) {
+    const image = await capture("links");
+    // The blank last row: a frame still in the other theme reads as ink all over.
+    if (!solid(image, cells(12, 3, 8), rgb(theme.background))) return null;
+    return fullRows(image, cells(column, row, columns), theme.background).length > 0;
+  }
+
+  /** The pixels hovering changed, other than on an underline across the link's cells. */
+  function changedBesidesUnderline(
+    before: ElementCapture,
+    after: ElementCapture,
+    link: readonly (readonly [column: number, row: number, columns: number])[],
+    background: number,
+  ) {
+    const underline = link.map(([column, row, columns]) => {
+      const area = cells(column, row, columns);
+      return { area, rows: fullRows(after, area, background) };
+    });
+    const underlined = ({ x, y }: { x: number; y: number }) =>
+      underline.some(({ area, rows }) => x >= area.x0 && x < area.x1 && rows.includes(y - area.y0));
+    const all = { x0: 0, y0: 0, x1: before.width, y1: before.height };
+    return points(all).filter(
+      (at) => !underlined(at) && !near(after, at.x, at.y, pixel(before, at.x, at.y), 0),
+    );
+  }
+
+  test(
+    "underlines the link under the pointer without moving a glyph",
+    { timeout: 30_000 },
+    async () => {
+      // The URL, the OSC 8 link, the file and the wrapped URL, each as its cells.
+      const links = [
+        { at: [10, 0], rows: [[4, 0, 16]] },
+        { at: [2, 1], rows: [[0, 1, 8]] },
+        { at: [14, 1], rows: [[12, 1, 12]] },
+        {
+          at: [3, 3],
+          rows: [
+            [0, 2, 24],
+            [0, 3, 7],
+          ],
+        },
+      ] as const;
+
+      for (const [theme, name] of [
+        [DARK, "dark"],
+        [LIGHT, "light"],
+      ] as const) {
+        await click(`theme-${name}`);
+        await leave();
+        for (const [index, link] of links.entries()) {
+          const [column, row] = link.at;
+          const lines = () =>
+            Promise.all(
+              link.rows.map(([from, at, columns]) => underlines(theme, from, at, columns)),
+            );
+          await expect.poll(lines).toEqual(link.rows.map(() => false));
+          const before = await capture("links");
+
+          await hover(column, row);
+
+          await expect.poll(lines).toEqual(link.rows.map(() => true));
+          const after = await capture("links");
+          expect(changedBesidesUnderline(before, after, link.rows, theme.background)).toEqual([]);
+          await screenshot(`link-${index}-${name}`);
+          await leave();
+          await expect.poll(lines).toEqual(link.rows.map(() => false));
+        }
+      }
+    },
+  );
+
+  test("opens the link that is clicked", async () => {
+    const opened = async () => JSON.parse(await reported("opened")) as string;
+    const clickCell = async (column: number, row: number) => {
+      await hover(column, row);
+      // The click opens what is underlined, so wait for the underline.
+      await expect.poll(() => underlines(DARK, column, row, 1)).toBe(true);
+      const point = await cellPoint("links", column, row);
+      await driver.request("mouseDown", point);
+      await driver.request("mouseUp", point);
+    };
+
+    await leave();
+    await clickCell(10, 0);
+    await expect.poll(opened).toBe("https://paseo.sh;");
+    await clickCell(2, 1);
+    await expect.poll(opened).toBe("https://paseo.sh;https://docs.example;");
+    await clickCell(14, 1);
+    await expect.poll(opened).toBe("https://paseo.sh;https://docs.example;main src/app.ts:3;");
+  });
+});
+
+describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal find", () => {
+  beforeEach(async () => {
+    if (!cell) await measureGrid();
+    await click("theme-dark");
+    await expect.poll(() => themed(DARK)).toBe(true);
+  });
+
+  const found = async () => JSON.parse(await reported("found"));
+  const position = async () => {
+    const result = await found();
+    return result && `${result.resultIndex + 1}/${result.resultCount}`;
+  };
+  const marks = (image: ElementCapture, theme: Theme) => ({
+    match: rgb(theme.ansi[3]!),
+    current: rgb(theme.ansi[4]!),
+    all: points(cells(0, 0, FIND_GRID.cols, FIND_GRID.rows)).filter(
+      ({ x, y }) =>
+        near(image, x, y, rgb(theme.ansi[3]!)) || near(image, x, y, rgb(theme.ansi[4]!)),
+    ),
+  });
+  /** The cells `[column, row, columns]` outlined as each kind, in the theme's colors. */
+  async function outlined(theme: Theme) {
+    const image = await capture("find");
+    const { match, current, all } = marks(image, theme);
+    const kinds = { match: new Set<string>(), current: new Set<string>() };
+    for (const point of all) {
+      const { x, y } = point;
+      if (near(image, x, y, match)) kinds.match.add(cellAt(point));
+      else if (near(image, x, y, current)) kinds.current.add(cellAt(point));
+    }
+    const sorted = (set: Set<string>) =>
+      [...set].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+    return { match: sorted(kinds.match), current: sorted(kinds.current) };
+  }
+  const span = (row: number, from: number, to: number) =>
+    Array.from({ length: to - from }, (_, index) => `${row}:${from + index}`);
+  // "needle" after two wide characters, and the one that wraps.
+  const afterWide = span(0, 4, 10);
+  const wrapped = [...span(2, 17, 20), ...span(3, 0, 3)];
+
+  test("outlines matches without moving text and follows the current one", async () => {
+    const before = await capture("find");
+
+    await click("find-needle");
+    await expect.poll(position).toBe("3/3");
+    await expect.poll(() => outlined(DARK)).toEqual({ match: afterWide, current: wrapped });
+    const after = await capture("find");
+    await screenshot("find-dark");
+    // Outside the current match, only the other match's outline changed. The
+    // current one is also the selection, so it is tinted and its text recolored.
+    // An outline is a logical pixel wide and text is painted over it, so it is
+    // found by where it is, not by its color.
+    const [view] = await driver.query("testID", "find");
+    const line = Math.round(after.width / view!.frame.width);
+    const box = cells(4, 0, 6);
+    const onOutline = ({ x, y }: { x: number; y: number }) =>
+      x >= box.x0 &&
+      x < box.x1 &&
+      y >= box.y0 &&
+      y < box.y1 &&
+      (x < box.x0 + line || x >= box.x1 - line || y < box.y0 + line || y >= box.y1 - line);
+    const selected = new Set(wrapped);
+    const moved = points(cells(0, 0, FIND_GRID.cols, FIND_GRID.rows)).filter(
+      (point) =>
+        !onOutline(point) &&
+        !selected.has(cellAt(point)) &&
+        !near(before, point.x, point.y, pixel(after, point.x, point.y)),
+    );
+    expect(moved).toEqual([]);
+    // Its glyphs are where they were. Text is bright, the tint and outline are not.
+    const glyphs = (image: ElementCapture, row: number, column: number) => {
+      const xs = points(cells(column, row))
+        .filter(({ x, y }) => pixel(image, x, y)[0]! > 150)
+        .map(({ x }) => x);
+      return [Math.min(...xs), Math.max(...xs)] as const;
+    };
+    for (const [row, column] of wrapped.map((at) => at.split(":").map(Number))) {
+      const [was, is] = [glyphs(before, row!, column!), glyphs(after, row!, column!)];
+      expect(Math.abs(is[0] - was[0]), `left of ${row}:${column}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(is[1] - was[1]), `right of ${row}:${column}`).toBeLessThanOrEqual(1);
+    }
+
+    await click("find-previous");
+    await expect.poll(position).toBe("2/3");
+    await expect.poll(() => outlined(DARK)).toEqual({ match: wrapped, current: afterWide });
+
+    await click("theme-light");
+    await expect.poll(() => outlined(LIGHT)).toEqual({ match: wrapped, current: afterWide });
+    await screenshot("find-light");
+
+    // The oldest match is in the scrollback, and output leaves it in view.
+    await click("find-previous");
+    await expect.poll(position).toBe("1/3");
+    const top = { match: [], current: span(0, 0, 6) };
+    await expect.poll(() => outlined(LIGHT)).toEqual(top);
+    await click("find-output");
+    await expect.poll(position).toBe("1/4");
+    await expect.poll(() => outlined(LIGHT)).toEqual(top);
+
+    await click("find-clear");
+    await expect.poll(() => outlined(LIGHT)).toEqual({ match: [], current: [] });
+  });
+
+  test("leaves Find's keystroke to the app and sends the program nothing", async () => {
+    await click("find");
+    await driver.pressKey("ctrl-f");
+    await expect.poll(() => reported("app-keys")).toContain("ctrl+KeyF;");
+    // A key the app did not claim reaches the program, so the terminal had focus.
+    await driver.pressKey("ctrl-b");
+    await expect.poll(async () => JSON.parse(await reported("typed"))).toBe("\x02");
+  });
+});
+
+describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal input method", () => {
+  beforeEach(async () => {
+    if (!cell) await measureGrid();
+    await click("theme-dark");
+    await expect.poll(() => themed(DARK)).toBe(true);
+  });
+
+  test("underlines what is being composed and sends only what is committed", async () => {
+    // The terminal node inside the sized box is what takes text.
+    const { tag } = (await driver.nodeWithId("ime", true)).children![0]!;
+    // Four cells after the "$ " prompt's cursor cell.
+    const after = cells(3, 0, 4);
+    const underlined = async (theme: Theme) => {
+      const image = await capture("ime");
+      // A frame still in the other theme reads as ink all over, so it is neither.
+      if (!solid(image, cells(0, 1, 8), rgb(theme.background))) return null;
+      return fullRows(image, after, theme.background).length > 0;
+    };
+    const sent = async () => JSON.parse(await reported("composed")) as string;
+    await click("ime");
+    await expect.poll(() => underlined(DARK)).toBe(false);
+
+    for (const [theme, name] of [
+      [DARK, "dark"],
+      [LIGHT, "light"],
+    ] as const) {
+      await click(`theme-${name}`);
+      await click("ime");
+      await driver.ime(tag, [{ mark: "にほ" }, { mark: "にほんご" }]);
+      await expect.poll(() => underlined(theme)).toBe(true);
+      await screenshot(`preedit-${name}`);
+      await driver.ime(tag, [{ mark: "" }]);
+      await expect.poll(() => underlined(theme)).toBe(false);
+    }
+    expect(await sent()).toBe("");
+
+    await driver.ime(tag, [{ mark: "にほんご" }]);
+    // Keys that edit a composition are the input method's meanwhile.
+    await driver.pressKey("left");
+    await driver.pressKey("backspace");
+    await driver.ime(tag, [{ commit: "日本語" }]);
+    await expect.poll(sent).toBe("日本語");
+    await driver.ime(tag, [{ mark: "´" }, { commit: "é" }]);
+    await expect.poll(sent).toBe("日本語é");
+    await expect.poll(() => underlined(LIGHT)).toBe(false);
+
+    // Outside composition a key is sent once.
+    await driver.pressKey("a");
+    await driver.pressKey("enter");
+    await expect.poll(sent).toBe("日本語éa\r");
+  });
+});
+
+describe.skipIf(!endpoint || !terminalFixture)("the GPUI pane find input", () => {
+  test("keeps focus while Enter and Shift+Enter step through matches", async () => {
+    const steps = () => reported("pane-find-steps");
+    await click("pane-find-open");
+    const input = async () => (await driver.nodes()).find((node) => node.component === "TextInput");
+    await expect.poll(input).toBeDefined();
+    await driver.click((await input())!.tag);
+
+    await driver.pressKey("enter");
+    await expect.poll(steps).toBe('"next;"');
+    await driver.pressKey("enter");
+    await expect.poll(steps).toBe('"next;next;"');
+    await driver.pressKey("shift-enter");
+    await expect.poll(steps).toBe('"next;next;previous;"');
+
+    // Escape reaches the input too, and closes the widget for the next test.
+    await driver.pressKey("escape");
   });
 });

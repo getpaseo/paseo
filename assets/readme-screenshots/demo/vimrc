@@ -1,0 +1,14 @@
+" Editor for the terminal screenshot: syntax colors, line numbers and a file name.
+set nocompatible number cursorline laststatus=2 noshowcmd nowrap shortmess+=FI
+set statusline=\ %f\ %m%=%l:%c\ 
+set t_Co=256 background=dark
+" The TypeScript syntax is slow enough that vim turns it off at the default redraw limit.
+set regexpengine=0 redrawtime=20000
+syntax on
+colorscheme habamax
+highlight Normal ctermbg=NONE
+highlight LineNr ctermfg=240 ctermbg=NONE
+highlight CursorLine cterm=NONE ctermbg=236
+highlight CursorLineNr cterm=NONE ctermfg=250 ctermbg=NONE
+highlight StatusLine cterm=NONE ctermfg=250 ctermbg=237
+highlight EndOfBuffer ctermfg=236 ctermbg=NONE

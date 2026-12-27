@@ -85,6 +85,42 @@ describe("provider switching protocol", () => {
     expect(postCommitError.payload.agent?.provider).toBe("codex");
   });
 
+  it("parses a switch request without a prompt", () => {
+    for (const activeTurnBehavior of [undefined, "reject", "interrupt", "queue"] as const) {
+      const request = SessionInboundMessageSchema.parse({
+        type: "agent.provider.switch.request",
+        requestId: "req-switch-2",
+        agentId: "agent-1",
+        provider: "codex",
+        ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+      });
+      expect(request).toMatchObject({ provider: "codex" });
+      expect(request).not.toHaveProperty("text");
+      expect(request).not.toHaveProperty("messageId");
+      expect("activeTurnBehavior" in request ? request.activeTurnBehavior : undefined).toBe(
+        activeTurnBehavior,
+      );
+    }
+  });
+
+  it("carries a provider switch on a sent message", () => {
+    const providerSwitch = {
+      provider: "codex",
+      model: "gpt-5.4",
+      modeId: null,
+      providerOptions: { fast_mode: true },
+    };
+    const request = SessionInboundMessageSchema.parse({
+      type: "send_agent_message_request",
+      requestId: "req-send-1",
+      agentId: "agent-1",
+      text: "Continue in Codex",
+      activeTurnBehavior: "queue",
+      providerSwitch,
+    });
+    expect(request).toMatchObject({ activeTurnBehavior: "queue", providerSwitch });
+  });
+
   it("parses provider_switch timeline items including null toSessionId and marks them turn triggers", () => {
     const item = AgentTimelineItemPayloadSchema.parse({
       type: "provider_switch",
@@ -143,9 +179,10 @@ describe("provider switching protocol", () => {
     const info = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",
       serverId: "srv-1",
-      features: { providerSwitching: true },
+      features: { providerSwitching: true, imperativeProviderSwitch: true },
     });
     expect(info.features?.providerSwitching).toBe(true);
+    expect(info.features?.imperativeProviderSwitch).toBe(true);
 
     const legacyInfo = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",
@@ -153,6 +190,7 @@ describe("provider switching protocol", () => {
       features: {},
     });
     expect(legacyInfo.features?.providerSwitching).toBeUndefined();
+    expect(legacyInfo.features?.imperativeProviderSwitch).toBeUndefined();
 
     const hello = WSHelloMessageSchema.parse({
       type: "hello",

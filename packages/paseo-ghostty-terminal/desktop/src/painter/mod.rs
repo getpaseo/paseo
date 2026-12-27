@@ -3,6 +3,7 @@
 
 mod draw;
 mod metrics;
+mod preedit;
 mod row;
 mod sprites;
 
@@ -15,6 +16,8 @@ use paseo_ghostty_vt::{Cursor, CursorPosition, CursorStyle, Rgb};
 pub use metrics::{FontSpec, Metrics};
 
 use crate::screen::{Highlight, Row, Screen};
+#[cfg(test)]
+pub use row::color;
 use row::{RowLayout, RowShaper};
 
 /// Keeps the layouts of the rows it has painted.
@@ -70,6 +73,11 @@ pub fn cursor_mark(cursor: &Cursor, focused: bool) -> Option<CursorMark> {
     })
 }
 
+/// The column of the cell the cursor is on: the first of a wide character's two.
+fn cursor_column(position: CursorPosition) -> u16 {
+    position.column - u16::from(position.on_wide_tail)
+}
+
 impl Prepared {
     pub fn cursor(&self) -> Cursor {
         self.screen.cursor
@@ -77,6 +85,15 @@ impl Prepared {
 
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
+    }
+
+    pub fn screen(&self) -> &Arc<Screen> {
+        &self.screen
+    }
+
+    /// The lines of the grid.
+    pub fn lines(&self) -> usize {
+        self.rows.len()
     }
 
     pub fn has_selection(&self) -> bool {

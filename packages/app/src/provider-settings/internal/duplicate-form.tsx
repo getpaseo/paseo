@@ -1,0 +1,169 @@
+import CopyPlus from "lucide-react-native/icons/copy-plus";
+import { useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { withUnistyles } from "react-native-unistyles";
+import { SettingsCard, SettingsInput, SettingsRow } from "@/components/settings";
+import { ComboboxItem } from "@/components/ui/combobox";
+import { SelectField, type SelectFieldRenderOptionInput } from "@/components/ui/select-field";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
+import { ICON_SIZE } from "@/styles/theme";
+import type { AddProviderStep } from "./add-provider-step";
+import { FormFooter } from "./form-footer";
+import { readBaseProviderId } from "./instance";
+import { openInstanceForm, type InstanceFormHost } from "./instance-form-model";
+import { ProviderGlyph } from "./provider-glyph";
+import { useSheetForm } from "./use-sheet-form";
+import type { SheetCreation } from "./use-sheet-creation";
+
+const ThemedCopyPlus = withUnistyles(CopyPlus);
+const duplicateIcon = <ThemedCopyPlus size={ICON_SIZE.md} uniProps={foregroundIconColorMapping} />;
+
+export interface DuplicateFormInput {
+  serverId: string;
+  /** The provider to copy until the user picks one. The first registered one when absent. */
+  initialBaseId?: string;
+  creation: SheetCreation;
+}
+
+/** Duplicating as a step of Add provider. */
+export function useDuplicateStep(input: DuplicateFormInput): AddProviderStep {
+  const { t } = useTranslation();
+  const form = useDuplicateForm(input);
+  return {
+    ...form,
+    icon: duplicateIcon,
+    label: t("settings.providers.addKind.duplicate"),
+    hint: t("settings.providers.addKind.duplicateHint"),
+  };
+}
+
+/** The form that makes another instance of a registered provider, with its own name. */
+export function useDuplicateForm({ serverId, initialBaseId, creation }: DuplicateFormInput): {
+  body: ReactNode;
+  footer: ReactNode;
+  restart: () => void;
+} {
+  const { t } = useTranslation();
+  const { entries } = useProvidersSnapshot(serverId);
+  const { config } = useDaemonConfig(serverId);
+  const { addInstance, creating: busy, close } = creation;
+  const bases = useMemo(
+    () =>
+      config
+        ? (entries ?? []).filter(
+            (entry) => readBaseProviderId(entry, config.providers) === entry.provider,
+          )
+        : [],
+    [config, entries],
+  );
+  const baseIds = useMemo(() => bases.map((entry) => entry.provider), [bases]);
+  const host = useMemo(() => ({ bases: baseIds, creating: busy }), [baseIds, busy]);
+  const open = useCallback(
+    (seed: InstanceFormHost) => openInstanceForm({ ...seed, initialBaseId }),
+    [initialBaseId],
+  );
+  const { visit, form, restart } = useSheetForm(open, host);
+  const { baseId, creating, canCreate } = useSyncExternalStore(
+    form.subscribe,
+    form.getState,
+    form.getState,
+  );
+  const base = bases.find((entry) => entry.provider === baseId);
+
+  const handleCreate = useCallback(() => void form.submit(addInstance), [addInstance, form]);
+
+  const options = useMemo(
+    () =>
+      bases.map((entry) => ({
+        id: entry.provider,
+        value: entry.provider,
+        label: entry.label ?? entry.provider,
+      })),
+    [bases],
+  );
+  const selectedDisplay = useMemo(
+    () => (base ? { label: base.label ?? base.provider } : null),
+    [base],
+  );
+  const baseIcon = useMemo(
+    () => (base ? <ProviderGlyph serverId={serverId} provider={base.provider} /> : null),
+    [base, serverId],
+  );
+  const renderOption = useCallback(
+    (input: SelectFieldRenderOptionInput<string>) => (
+      <BaseOption serverId={serverId} input={input} />
+    ),
+    [serverId],
+  );
+
+  return {
+    restart,
+    body: (
+      <SettingsCard key={visit} testID="duplicate-provider-form">
+        <SettingsRow label={t("settings.providers.instance.base")}>
+          <SelectField
+            field={false}
+            label={t("settings.providers.instance.base")}
+            value={baseId}
+            selectedDisplay={selectedDisplay}
+            options={options}
+            onChange={form.setBase}
+            placeholder={t("settings.providers.loading")}
+            emptyText={t("providerCatalog.noProviders")}
+            triggerLeading={baseIcon}
+            renderOption={renderOption}
+            searchable={false}
+          />
+        </SettingsRow>
+        <SettingsInput
+          label={t("settings.providers.instance.name")}
+          placeholder={
+            selectedDisplay
+              ? t("settings.providers.instance.namePlaceholder", {
+                  baseLabel: selectedDisplay.label,
+                })
+              : undefined
+          }
+          initialValue=""
+          onChangeText={form.setName}
+          onSubmitEditing={handleCreate}
+        />
+      </SettingsCard>
+    ),
+    footer: (
+      <FormFooter
+        submitLabel={t("settings.providers.instance.create")}
+        onCancel={close}
+        onSubmit={handleCreate}
+        canSubmit={canCreate}
+        submitting={creating}
+        submitTestID="instance-create"
+      />
+    ),
+  };
+}
+
+function BaseOption({
+  serverId,
+  input,
+}: {
+  serverId: string;
+  input: SelectFieldRenderOptionInput<string>;
+}) {
+  const { option, selected, active, onPress } = input;
+  const icon = useMemo(
+    () => <ProviderGlyph serverId={serverId} provider={option.value} />,
+    [option.value, serverId],
+  );
+  return (
+    <ComboboxItem
+      label={option.label}
+      leadingSlot={icon}
+      selected={selected}
+      active={active}
+      onPress={onPress}
+    />
+  );
+}

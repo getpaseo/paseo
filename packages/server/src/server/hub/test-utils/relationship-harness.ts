@@ -65,6 +65,7 @@ import type { DaemonPermission } from "../../authorization/index.js";
 import { HubEnrollmentRejectedError } from "../relationship-remote.js";
 import { readStoredWorkspaces } from "../../test-utils/workspace-registry.js";
 import { withHomeAgentStorage } from "../../test-utils/agent-storage.js";
+import { readAllAgentTimelineItems } from "../../agent/timeline/testing.js";
 
 const execFileAsync = promisify(execFile);
 const HUB_ORIGIN = "https://hub.test";
@@ -1144,7 +1145,7 @@ export class HubRelationshipHarness {
   }> {
     const agent = this.daemon!.agentManager.getAgent(agentId);
     if (!agent) throw new Error(`Owned agent ${agentId} does not exist`);
-    const timeline = await this.daemon!.agentManager.getTimeline(agentId);
+    const timeline = await readAllAgentTimelineItems(this.daemon!.agentManager, agentId);
     const assistantText = timeline
       .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
       .join("");

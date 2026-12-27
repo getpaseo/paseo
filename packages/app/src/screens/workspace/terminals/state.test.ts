@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  collectKnownTerminalIds,
   collectScriptTerminalIds,
   collectStandaloneTerminalIds,
   removeTerminalFromPayload,
@@ -18,31 +17,19 @@ function createdTerminal(id: string): NonNullable<CreateTerminalResponse["payloa
 }
 
 describe("workspace terminal state", () => {
-  it("combines live and pending terminal ids without duplicating script terminals", () => {
-    const pendingScriptTerminalIds = new Set(["script-pending", "terminal-1"]);
+  it("leaves script terminals out of the standalone terminals", () => {
+    const scriptTerminalIds = collectScriptTerminalIds([
+      { terminalId: "script-live" },
+      { terminalId: null },
+    ]);
 
-    expect(
-      collectKnownTerminalIds({
-        liveTerminalIds: ["terminal-1", "terminal-2"],
-        pendingScriptTerminalIds,
-      }),
-    ).toEqual(["terminal-1", "terminal-2", "script-pending"]);
-    expect(
-      collectScriptTerminalIds({
-        pendingScriptTerminalIds,
-        scripts: [{ terminalId: "script-live" }, { terminalId: null }],
-      }),
-    ).toEqual(new Set(["script-pending", "terminal-1", "script-live"]));
+    expect(scriptTerminalIds).toEqual(new Set(["script-live"]));
     expect(
       collectStandaloneTerminalIds({
-        terminals: [
-          listedTerminal("terminal-1"),
-          listedTerminal("terminal-2"),
-          listedTerminal("script-live"),
-        ],
-        scriptTerminalIds: new Set(["terminal-1", "script-live"]),
+        terminals: [listedTerminal("terminal-1"), listedTerminal("script-live")],
+        scriptTerminalIds,
       }),
-    ).toEqual(["terminal-2"]);
+    ).toEqual(["terminal-1"]);
   });
 
   it("updates terminal cache entries for created and closed terminals", () => {

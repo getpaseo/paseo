@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
@@ -52,11 +52,11 @@ export function WorkspaceBaseBranchPicker({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search, 200);
-  const branches = useFetchQuery({
+  const branches = useHostQuery({
+    serverId,
     queryKey: ["workspaceBaseBranches", serverId, cwd, query],
-    queryFn: async () => {
-      if (!client) throw new Error(t("common.errors.daemonClientUnavailable"));
-      const result = await client.getBranchSuggestions({
+    read: async (hostClient) => {
+      const result = await hostClient.getBranchSuggestions({
         cwd,
         refMode: "exact",
         query,
@@ -65,7 +65,7 @@ export function WorkspaceBaseBranchPicker({
       if (result.error) throw new Error(result.error);
       return result.branches;
     },
-    enabled: open && supported && connected && Boolean(client),
+    enabled: open && supported,
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,

@@ -7,7 +7,7 @@ use std::ptr;
 
 use crate::error::{check, expect, present, Error};
 use crate::ffi;
-use crate::selectors::{CellData, CellsData, FrameData, RowData, RowOption};
+use crate::selectors::{read_cell, CellData, CellsData, FrameData, RowData, RowOption};
 use crate::terminal::Rgb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -493,10 +493,4 @@ impl Cell<'_> {
         // SAFETY: the selector fixes `T`.
         unsafe { ffi::ghostty_render_state_row_cells_get(self.cells, data.raw(), out) }
     }
-}
-
-fn read_cell<T>(cell: ffi::GhosttyCell, data: CellData<T>, out: &mut T) {
-    let out = ptr::from_mut(out).cast();
-    // SAFETY: the selector fixes `T`.
-    expect(unsafe { ffi::ghostty_cell_get(cell, data.raw(), out) });
 }
