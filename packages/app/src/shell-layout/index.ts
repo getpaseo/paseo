@@ -12,6 +12,8 @@ export {
   useCenterChromeLayout,
   useCenterRegionLayout,
   useContentArea,
+  useContentAreaFrameInsets,
+  useContentAreaPadding,
   useEffectiveOverlay,
   useGetLeadingPresentation,
   useIsLeadingDocked,
@@ -22,11 +24,12 @@ export {
   useShellChromeCorners,
   useShellLayout,
   useTrailingRegionLayout,
+  type ContentAreaFrameInsets,
   type ShellLayoutProviderProps,
 } from "./provider";
 export { CenterSlot, RegionSlot, type CenterSlotProps, type RegionSlotProps } from "./region-slot";
 export { ResizableDockFrame, type ResizableDockFrameProps } from "./resizable-dock-frame";
-export { solveShellLayout } from "./solver";
+export { DOCK_DIVIDER_WIDTH, solveShellLayout } from "./solver";
 export type {
   ActiveShellOverlay,
   CenterChromeGeometry,
@@ -36,7 +39,6 @@ export type {
   NativeWindowGeometryEvent,
   RegionGeometry,
   RegionPlacement,
-  ShellActionsPlacement,
   ShellChromeCorners,
   ShellChromeCornersLayout,
   ShellHeaderVariant,
@@ -63,4 +65,6 @@ export {
   isPhoneShell,
   MIN_DESKTOP_CENTER_WIDTH,
   resolveContentArea,
+  resolveContentAreaPadding,
+  type HorizontalPadding,
 } from "./viewport-model";

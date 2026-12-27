@@ -35,6 +35,14 @@ export function readBlocker(
 }
 
 /**
+ * Whether the provider can be turned on or off, on its row and in its menu alike. One that is not
+ * installed has nothing to turn on: the picker leaves it out already.
+ */
+export function canSetEnabled(entry: ProviderEntry, state: ProviderInstallationState): boolean {
+  return readBlocker(entry, state, null)?.kind !== "notInstalled";
+}
+
+/**
  * The words and mark for a blocker that is not a failure, the same on the list row and the page.
  * None takes the error tone: a required secret nobody has set yet is a field to fill in. A failure
  * is worded by each surface, because the row shows the host's message and the page opens it.

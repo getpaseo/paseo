@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { getCheckoutStatus } from "../../../utils/checkout-git.js";
 import {
@@ -907,6 +907,181 @@ test("runInImportWorkspace unarchives a workspace for an untargeted import", asy
     archivedAt: null,
   });
   expect(await workspaceRegistry.listAll()).toHaveLength(1);
+});
+
+test.each(["committed", "cwd", "explicit", "both fail", "late admission", "creator succeeds"])(
+  "concurrent import rollback across sessions: %s",
+  async (scenario) => {
+    const cwd = path.join(tmpDir, "shared-import");
+    mkdirSync(cwd);
+    const peer = createWorkspaceProvisioningService({
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+    const ready = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let second!: Promise<unknown>;
+    let id = "";
+    const first = provisioning.runInImportWorkspace(
+      { cwd, newWorkspace: true },
+      async (workspace) => {
+        id = workspace.workspaceId;
+        second = peer.runInImportWorkspace(
+          { cwd, requestedWorkspaceId: scenario === "explicit" ? id : undefined },
+          async (target, assertActive) => {
+            expect(target.workspaceId).toBe(id);
+            if (scenario !== "late admission" && scenario !== "creator succeeds") {
+              await assertActive();
+              await assertActive();
+            }
+            ready.resolve();
+            await resume.promise;
+            await assertActive();
+            if (scenario === "both fail") throw new Error("peer failed");
+            return id;
+          },
+        );
+        await Promise.race([ready.promise, second]);
+        if (scenario === "committed") {
+          resume.resolve();
+          await second;
+        }
+        if (scenario !== "creator succeeds") throw new Error("creator failed");
+      },
+    );
+    try {
+      if (scenario === "creator succeeds") await first;
+      else await expect(first).rejects.toThrow("creator failed");
+    } finally {
+      resume.resolve();
+    }
+    if (scenario === "both fail" || scenario === "late admission") {
+      await expect(second).rejects.toThrow(
+        scenario === "both fail" ? "peer failed" : "no longer active",
+      );
+      expect(await workspaceRegistry.listActive()).toHaveLength(0);
+      expect(await projectRegistry.list()).toHaveLength(0);
+    } else {
+      await expect(second).resolves.toMatchObject({ value: id });
+      expect(await workspaceRegistry.listActive()).toMatchObject([{ workspaceId: id }]);
+      expect(await projectRegistry.list()).toHaveLength(1);
+    }
+  },
+);
+
+test("a missing workspace cannot revive a stale import after rollback", async () => {
+  const cwd = path.join(tmpDir, "stale-import");
+  mkdirSync(cwd);
+  const start = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const get = projectRegistry.get.bind(projectRegistry);
+  const readStaleProject = async (id: string) => {
+    const project = await get(id);
+    read.resolve();
+    await resume.promise;
+    return project;
+  };
+  let stale!: Promise<unknown>;
+  let late!: Promise<unknown>;
+  const first = provisioning.runInImportWorkspace({ cwd }, async ({ workspaceId }) => {
+    const target = { cwd, requestedWorkspaceId: workspaceId };
+    const ready = Promise.withResolvers<void>();
+    late = provisioning.runInImportWorkspace(target, async (_, check) => {
+      ready.resolve();
+      await start.promise;
+      await check();
+    });
+    await ready.promise;
+    stale = provisioning.runInImportWorkspace(target, async (_, check) => {
+      vi.spyOn(projectRegistry, "get").mockImplementationOnce(readStaleProject);
+      await check();
+    });
+    await read.promise;
+    throw new Error("creator failed");
+  });
+  try {
+    await expect(first).rejects.toThrow("creator failed");
+    start.resolve();
+    await expect(late).rejects.toThrow("no longer active");
+  } finally {
+    resume.resolve();
+    vi.restoreAllMocks();
+  }
+  await expect(stale).rejects.toThrow("no longer active");
+  expect(await workspaceRegistry.listActive()).toHaveLength(0);
+});
+
+test("rollback rejects late admission and preserves the original error if ownership is unknown", async () => {
+  const cwd = path.join(tmpDir, "rollback-in-progress");
+  mkdirSync(cwd);
+  const entered = Promise.withResolvers<string>();
+  const resume = Promise.withResolvers<void>();
+  const first = provisioning.runInImportWorkspace(
+    { cwd },
+    async () => {
+      throw new Error("original failure");
+    },
+    {
+      hasAgents: async (id) => {
+        entered.resolve(id);
+        await resume.promise;
+        throw new Error("storage unavailable");
+      },
+    },
+  );
+  const requestedWorkspaceId = await entered.promise;
+  const retry = () =>
+    provisioning.runInImportWorkspace({ cwd, requestedWorkspaceId }, async (_, check) => check());
+  try {
+    await expect(retry()).rejects.toThrow("no longer active");
+  } finally {
+    resume.resolve();
+  }
+  await expect(first).rejects.toThrow("original failure");
+  await expect(retry()).resolves.toMatchObject({ createdWorkspace: null });
+});
+
+test("rollback preserves a workspace reclaimed while checking for agents", async () => {
+  const cwd = path.join(tmpDir, "rollback-reopened");
+  mkdirSync(cwd);
+  const entered = Promise.withResolvers<string>();
+  const resume = Promise.withResolvers<void>();
+  const first = provisioning.runInImportWorkspace(
+    { cwd },
+    async () => {
+      throw new Error("creator failed");
+    },
+    {
+      hasAgents: async (id) => {
+        entered.resolve(id);
+        await resume.promise;
+        return false;
+      },
+    },
+  );
+  const id = await entered.promise;
+  try {
+    await expect(
+      provisioning.runInImportWorkspace({ cwd, requestedWorkspaceId: id }, async (_, check) => {
+        await workspaceRegistry.archive(id, ARCHIVED_AT);
+        await check();
+      }),
+    ).rejects.toThrow("no longer active");
+    const peer = await provisioning.runInImportWorkspace({ cwd }, async (target, check) => {
+      await check();
+      return target.workspaceId;
+    });
+    expect(peer.value).toBe(id);
+  } finally {
+    resume.resolve();
+  }
+  await expect(first).rejects.toThrow("creator failed");
+  expect(await workspaceRegistry.get(id)).toMatchObject({ archivedAt: null });
 });
 
 test("failed import keeps a workspace reopened during provider cleanup", async () => {

@@ -50,7 +50,7 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     AgentManager,
     | "archiveSnapshot"
     | "closeAgent"
-    | "getTimeline"
+    | "describeTimeline"
     | "hasStoredHistory"
     | "importProviderSession"
     | "notifyAgentState"
@@ -142,10 +142,9 @@ async function uniqueOrphan(
   recovery: ImportRecovery,
   manager: SessionStores,
   record: StoredAgentRecord,
-  cwd: string,
-  provider: AgentProvider,
-  handle: string,
+  session: Pick<ManagedImportableProviderSession, "provider" | "providerHandleId" | "cwd">,
 ) {
+  const { cwd, provider, providerHandleId: handle } = session;
   if (
     !record.workspaceId ||
     !eligibleOwner(record, cwd, provider, handle) ||
@@ -247,6 +246,14 @@ export async function listImportableProviderSessions(
   );
   const importedHandles = importedSessions.handles;
   let orphans: Map<string, StoredAgentRecord> | undefined;
+  async function canRecover(session: ManagedImportableProviderSession): Promise<boolean> {
+    if (session.provider !== "codex" || !input.recovery) return false;
+    orphans ??= await orphanCandidates(input.recovery, agentManager);
+    const record = orphans.get(session.providerHandleId);
+    if (!record) return false;
+    return uniqueOrphan(input.recovery, agentManager, record, session);
+  }
+
   const query = normalizeImportSessionQuery(request.query);
   const listingLimit = query ? IMPORT_SESSION_SEARCH_SCAN_LIMIT : limit + importedSessions.count;
 
@@ -277,26 +284,9 @@ export async function listImportableProviderSessions(
       sessionStoreId(agentManager, session.provider),
       session.providerHandleId,
     );
-    if (importedHandles.has(key)) {
-      if (session.provider === "codex" && input.recovery) {
-        orphans ??= await orphanCandidates(input.recovery, agentManager);
-      }
-      const record = orphans?.get(session.providerHandleId);
-      if (
-        !record ||
-        !input.recovery ||
-        !(await uniqueOrphan(
-          input.recovery,
-          agentManager,
-          record,
-          session.cwd,
-          session.provider,
-          session.providerHandleId,
-        ))
-      ) {
-        filteredAlreadyImportedCount += 1;
-        continue;
-      }
+    if (importedHandles.has(key) && !(await canRecover(session))) {
+      filteredAlreadyImportedCount += 1;
+      continue;
     }
     candidates.push(session);
   }
@@ -340,6 +330,11 @@ export async function importProviderSession(
       (workspace, assertActive) =>
         importProviderSessionNow(input, cwd, workspace.workspaceId, assertActive),
       {
+        hasAgents: async (id) =>
+          (await input.agentStorage.listHeadsByWorkspaces([id])).length > 0 ||
+          !!input.agentManager
+            .listAgents?.({ includeInternal: true })
+            .some((agent) => agent.workspaceId === id),
         resolveTitle: (imported) =>
           resolveImportedWorkspaceTitle(input.agentStorage, imported.snapshot),
       },
@@ -375,26 +370,26 @@ async function importProviderSessionNow(
   );
   const activeRecord = allMatchingRecords.find((record) => !record.archivedAt);
   if (activeRecord) {
-    const recovery = input.recovery;
+    const { agentManager, recovery } = input;
     const liveOwner = (allowSelf = false) =>
-      input.agentManager
+      agentManager
         .listAgents?.({ includeInternal: true })
         .some(
           (agent) =>
             (!allowSelf || agent.id !== activeRecord.id) &&
             agent.persistence &&
-            sessionStoreId(input.agentManager, agent.provider) ===
-              sessionStoreId(input.agentManager, provider) &&
+            sessionStoreId(agentManager, agent.provider) ===
+              sessionStoreId(agentManager, provider) &&
             providerSessionHandles(agent.persistence).some(
               (entry) => entry.handle === providerHandleId,
             ),
         ) ?? true;
     const canRecover = () =>
       recovery &&
-      uniqueOrphan(recovery, input.agentManager, activeRecord, cwd, provider, providerHandleId);
+      uniqueOrphan(recovery, agentManager, activeRecord, { cwd, provider, providerHandleId });
     if (
-      input.agentManager.recoverOrphanForImport &&
-      !Object.keys(input.request.labels ?? {}).length &&
+      agentManager.recoverOrphanForImport &&
+      !Object.keys(labels ?? {}).length &&
       !liveOwner() &&
       (await canRecover())
     ) {
@@ -404,7 +399,7 @@ async function importProviderSessionNow(
           throw new Error("Provider session ownership changed during recovery");
         }
       };
-      return input.agentManager.recoverOrphanForImport(activeRecord, workspaceId, validate);
+      return agentManager.recoverOrphanForImport(activeRecord, workspaceId, validate);
     }
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
@@ -425,6 +420,7 @@ async function importProviderSessionNow(
     // ensureAgentLoaded keeps that history without reading the provider, so
     // reconcileProviderHistory appends any turns added externally on disk.
     const historyPresent = await input.agentManager.hasStoredHistory(archivedRecord.id);
+    await assertActive();
     await unarchiveAgentState(input.agentStorage, input.agentManager, archivedRecord.id, {
       workspaceId,
       labels: Object.keys(labelPatch).length > 0 ? labelPatch : undefined,
@@ -440,7 +436,7 @@ async function importProviderSessionNow(
       }
       return {
         snapshot: input.agentManager.getAgent(archivedRecord.id) ?? snapshot,
-        timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+        timelineSize: (await input.agentManager.describeTimeline(snapshot.id)).size,
       };
     } catch (error) {
       await rollbackArchivedImport(input, archivedRecord, archivedRecord.archivedAt);
@@ -459,7 +455,7 @@ async function importProviderSessionNow(
 
   return {
     snapshot,
-    timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
+    timelineSize: (await input.agentManager.describeTimeline(snapshot.id)).size,
   };
 }
 

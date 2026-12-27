@@ -1,23 +1,26 @@
-import { useCallback, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
+import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
 import Plus from "lucide-react-native/icons/plus";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { DraggableList } from "@/components/draggable-list";
-import type { DraggableRenderItemInfo } from "@/components/draggable-list.types";
-import { PageLayout } from "@/components/page-layout";
+import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { SettingsAddRow } from "@/components/settings";
+import {
+  SettingsListAndItem,
+  useIsSettingsListColumn,
+  type SettingsListAndItemProps,
+} from "@/components/settings/list-and-item";
 import { Button } from "@/components/ui/button";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { SearchField } from "@/components/ui/search-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useLeaveAfterOwnAction } from "@/components/settings/unsaved-changes";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSettingsSearch } from "@/navigation/settings-presentation";
+import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
+import { HostOfflineConnectionBanner } from "@/screens/settings/host-page";
 import { settingsStyles } from "@/styles/settings";
-import { ICON_SIZE } from "@/styles/theme";
 import { buildAgentProfileTags } from "../internal/profile-summary";
 import {
   useAgentProfileActions,
@@ -26,14 +29,12 @@ import {
 import { useAgentProfiles } from "../internal/use-agent-profiles";
 import {
   AgentProfileRow,
+  type AgentProfileRowLayout,
   ROSTER_COL_PROFILE_WIDTH,
   ROSTER_COL_RUNTIME_WIDTH,
   ROSTER_TRAILING_WIDTH,
 } from "./agent-profile-row";
 import { AgentProfilesNotice, unavailableMessageKey } from "./agent-profiles-notice";
-
-const ThemedPlus = withUnistyles(Plus);
-const addButtonIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={foregroundIconColorMapping} />;
 
 /** Minimum roster width to keep the 3-column table readable; below this rows stack cleanly. */
 const WIDE_ROSTER_MIN_WIDTH = 720;
@@ -90,14 +91,16 @@ function RosterTableHeader(): ReactElement {
 function RosterCardContent({
   serverId,
   profilesLoaded,
+  isOffline,
   totalCount,
   filteredProfiles,
+  selectedProfileId,
   isFiltering,
   searchQuery,
-  useCompactRows,
+  rowLayout,
   entries,
-  renderDraggableItem,
-  onDragEnd,
+  renderSortableItem,
+  onReorder,
   onAddOpen,
   onEditOpen,
   onDuplicate,
@@ -108,14 +111,16 @@ function RosterCardContent({
 }: {
   serverId: string;
   profilesLoaded: boolean;
+  isOffline: boolean;
   totalCount: number;
   filteredProfiles: AgentProfile[];
+  selectedProfileId: string | null;
   isFiltering: boolean;
   searchQuery: string;
-  useCompactRows: boolean;
+  rowLayout: AgentProfileRowLayout;
   entries: readonly ProviderSnapshotEntry[] | undefined;
-  renderDraggableItem: (info: DraggableRenderItemInfo<AgentProfile>) => ReactElement;
-  onDragEnd: (next: AgentProfile[]) => void;
+  renderSortableItem: (info: SortableListRenderItemInfo<AgentProfile>) => ReactElement;
+  onReorder: (next: AgentProfile[]) => void;
   onAddOpen: () => void;
   onEditOpen: (id: string) => void;
   onDuplicate: (id: string) => void;
@@ -139,7 +144,8 @@ function RosterCardContent({
         <View style={styles.emptyAction}>
           <Button
             variant="secondary"
-            leftIcon={addButtonIcon}
+            leftIcon={Plus}
+            disabled={isOffline}
             onPress={onAddOpen}
             testID="agent-profiles-empty-add-button"
           >
@@ -160,7 +166,7 @@ function RosterCardContent({
   }
   return (
     <>
-      {!useCompactRows ? <RosterTableHeader /> : null}
+      {rowLayout === "table" ? <RosterTableHeader /> : null}
       {isFiltering ? (
         <View>
           {filteredProfiles.map((profile, index) => (
@@ -171,8 +177,10 @@ function RosterCardContent({
               entries={entries}
               isFirst={index === 0}
               isLast={index === filteredProfiles.length - 1}
-              compactLayout={useCompactRows}
+              selected={selectedProfileId === profile.id}
+              layout={rowLayout}
               reorderable={false}
+              disabled={isOffline}
               onEdit={onEditOpen}
               onDuplicate={onDuplicate}
               onRemove={onRemove}
@@ -183,17 +191,19 @@ function RosterCardContent({
           ))}
         </View>
       ) : (
-        <DraggableList
+        <SortableList
           data={filteredProfiles}
           keyExtractor={profileKey}
-          renderItem={renderDraggableItem}
-          onDragEnd={onDragEnd}
-          scrollEnabled={false}
+          renderItem={renderSortableItem}
+          onReorder={onReorder}
+          disabled={isOffline}
+          handleOnly
         />
       )}
       <View style={settingsStyles.rowBorder}>
         <SettingsAddRow
           label={t("settings.host.agentProfiles.newProfile")}
+          disabled={isOffline}
           onPress={onAddOpen}
           testID="agent-profiles-add-row"
         />
@@ -206,14 +216,26 @@ function useAgentProfileRosterActions({
   serverId,
   profiles,
   onOpenProfile,
+  onProfileRemoved,
 }: {
   serverId: string;
   profiles: AgentProfile[] | null | undefined;
   onOpenProfile: (profileId: string) => void;
+  onProfileRemoved?: (serverId: string, profileId: string) => void;
 }) {
   const actions = useAgentProfileActions(serverId);
   const reportError = useReportAgentProfileWriteError();
-  const leaveAfterOwnAction = useLeaveAfterOwnAction();
+  const isFocused = useIsFocused();
+  const isMountedRef = useRef(true);
+  const isFocusedRef = useRef(isFocused);
+  isFocusedRef.current = isFocused;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // A write started from the list has no editor to show why it failed.
   const writeFromList = useCallback(
@@ -228,7 +250,7 @@ function useAgentProfileRosterActions({
     [reportError],
   );
 
-  const handleDragEnd = useCallback(
+  const handleReorder = useCallback(
     (reordered: AgentProfile[]) => {
       const orderedIds = reordered.map((entry) => entry.id);
       void writeFromList(() => actions.reorder(orderedIds));
@@ -253,11 +275,15 @@ function useAgentProfileRosterActions({
     (id: string) => {
       const duplicate = async () => {
         const copyId = await writeFromList(() => actions.duplicate(id));
-        if (copyId !== null) leaveAfterOwnAction(() => onOpenProfile(copyId));
+        // Only open the copy while this screen is still mounted and in front, so a delayed write
+        // cannot reopen Settings after the user navigated away.
+        if (copyId !== null && isMountedRef.current && isFocusedRef.current) {
+          onOpenProfile(copyId);
+        }
       };
       void duplicate();
     },
-    [actions, leaveAfterOwnAction, onOpenProfile, writeFromList],
+    [actions, onOpenProfile, writeFromList],
   );
 
   const handleRemove = useCallback(
@@ -268,16 +294,20 @@ function useAgentProfileRosterActions({
       }
       const remove = async () => {
         if (await actions.confirmRemove(profile)) {
-          await writeFromList(() => actions.remove(id));
+          const removed = await writeFromList(async () => {
+            await actions.remove(id);
+            return true;
+          });
+          if (removed) onProfileRemoved?.(serverId, id);
         }
       };
       void remove();
     },
-    [actions, profiles, writeFromList],
+    [actions, onProfileRemoved, profiles, serverId, writeFromList],
   );
 
   return {
-    handleDragEnd,
+    handleReorder,
     handleMoveUp,
     handleMoveDown,
     handleMoveToTop,
@@ -287,14 +317,16 @@ function useAgentProfileRosterActions({
 }
 
 function RosterBody({
-  isAvailable,
+  serverId,
+  canShowRoster,
   isConnected,
   totalCount,
   searchQuery,
   onSearchChange,
   children,
 }: {
-  isAvailable: boolean;
+  serverId: string;
+  canShowRoster: boolean;
   isConnected: boolean;
   totalCount: number;
   searchQuery: string;
@@ -302,7 +334,7 @@ function RosterBody({
   children: ReactElement;
 }): ReactElement {
   const { t } = useTranslation();
-  if (!isAvailable) {
+  if (!canShowRoster) {
     return (
       <AgentProfilesNotice
         message={t(unavailableMessageKey(isConnected))}
@@ -312,6 +344,11 @@ function RosterBody({
   }
   return (
     <View style={styles.rosterContainer} testID="agent-profiles-section">
+      <HostOfflineConnectionBanner
+        serverId={serverId}
+        showFallback={!isConnected}
+        testID="agent-profiles-offline-banner"
+      />
       {totalCount > 0 ? (
         <View style={styles.toolbar}>
           <SearchField
@@ -331,44 +368,53 @@ function RosterBody({
   );
 }
 
-/**
- * Dedicated Host → Agent profiles page: the roster, three columns where there is room and stacked
- * rows where there is not. A profile opens on its own page.
- */
-export function AgentProfilesPage({
+function AgentProfilesList({
   serverId,
-  onBack,
+  isHostFound,
+  canShowRoster,
+  isConnected,
+  profiles,
+  selectedProfileId,
   onOpenProfile,
+  onProfileRemoved,
 }: {
   serverId: string;
-  onBack?: () => void;
-  /** `null` opens the page for a new profile. */
+  isHostFound: boolean;
+  canShowRoster: boolean;
+  isConnected: boolean;
+  profiles: AgentProfile[] | null;
+  selectedProfileId: string | null;
   onOpenProfile: (profileId: string | null) => void;
+  onProfileRemoved?: (serverId: string, profileId: string) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const { profiles, isSupported } = useAgentProfiles(serverId);
+  const inColumn = useIsSettingsListColumn();
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useSettingsSearch(`agent-profiles:${serverId}`);
   const [paneWidth, setPaneWidth] = useState(0);
 
   const handlePaneLayout = useCallback((event: LayoutChangeEvent) => {
     setPaneWidth(event.nativeEvent.layout.width);
   }, []);
 
-  const useCompactRows = isCompact || (paneWidth > 0 && paneWidth < WIDE_ROSTER_MIN_WIDTH);
+  let rowLayout: AgentProfileRowLayout = "table";
+  if (inColumn) {
+    rowLayout = "column";
+  } else if (isCompact || (paneWidth > 0 && paneWidth < WIDE_ROSTER_MIN_WIDTH)) {
+    rowLayout = "stacked";
+  }
 
   const handleAddOpen = useCallback(() => onOpenProfile(null), [onOpenProfile]);
 
   const {
-    handleDragEnd,
+    handleReorder,
     handleMoveUp,
     handleMoveDown,
     handleMoveToTop,
     handleDuplicate,
     handleRemove,
-  } = useAgentProfileRosterActions({ serverId, profiles, onOpenProfile });
+  } = useAgentProfileRosterActions({ serverId, profiles, onOpenProfile, onProfileRemoved });
 
   const formatFeatureCount = useCallback(
     (count: number) =>
@@ -394,19 +440,22 @@ export function AgentProfilesPage({
     );
   }, [entries, formatFeatureCount, normalizedQuery, profiles, systemPromptLabel]);
 
+  const isOffline = !isConnected;
   const totalCount = profiles?.length ?? 0;
 
-  const renderDraggableItem = useCallback(
-    ({ item, index, isActive }: DraggableRenderItemInfo<AgentProfile>) => (
+  const renderSortableItem = useCallback(
+    ({ item, index, isDragging }: SortableListRenderItemInfo<AgentProfile>) => (
       <AgentProfileRow
         serverId={serverId}
         profile={item}
         entries={entries}
         isFirst={index === 0}
         isLast={index === filteredProfiles.length - 1}
-        dragging={isActive}
-        compactLayout={useCompactRows}
-        reorderable
+        selected={selectedProfileId === item.id}
+        dragging={isDragging}
+        layout={rowLayout}
+        reorderable={!isOffline}
+        disabled={isOffline}
         onEdit={onOpenProfile}
         onDuplicate={handleDuplicate}
         onRemove={handleRemove}
@@ -423,82 +472,137 @@ export function AgentProfilesPage({
       handleMoveToTop,
       handleMoveUp,
       handleRemove,
+      isOffline,
       onOpenProfile,
+      rowLayout,
+      selectedProfileId,
       serverId,
-      useCompactRows,
     ],
   );
 
-  const isAvailable = isConnected && isSupported;
-
-  const headerActions = useMemo(() => {
-    if (!isAvailable) {
-      return null;
-    }
+  if (!isHostFound) {
     return (
-      <Button
-        variant="secondary"
-        leftIcon={addButtonIcon}
-        onPress={handleAddOpen}
-        disabled={!profiles}
-        accessibilityLabel={t("settings.host.agentProfiles.addProfileTitle")}
-        testID="agent-profiles-add-button"
-      >
-        {t("settings.host.agentProfiles.newProfile")}
-      </Button>
+      <View testID="agent-profiles-page">
+        <AgentProfilesNotice message={t("settings.host.notFound")} />
+      </View>
     );
-  }, [handleAddOpen, isAvailable, profiles, t]);
+  }
+
+  const profilesLoaded = profiles !== null;
 
   return (
-    <View style={styles.pane} onLayout={handlePaneLayout} testID="agent-profiles-page">
-      <PageLayout
-        title={t("settings.host.agentProfiles.sectionTitle")}
-        description={t("settings.host.agentProfiles.sectionDescription")}
-        onBack={onBack}
-        actions={headerActions}
-        width="wide"
-        titleTestID="settings-detail-header-title"
-        descriptionTestID="agent-profiles-description"
-        testID="settings-detail-scroll-body"
+    <View onLayout={handlePaneLayout} testID="agent-profiles-page">
+      <RosterBody
+        serverId={serverId}
+        canShowRoster={canShowRoster}
+        isConnected={isConnected}
+        totalCount={totalCount}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
       >
-        <RosterBody
-          isAvailable={isAvailable}
-          isConnected={isConnected}
+        <RosterCardContent
+          serverId={serverId}
+          profilesLoaded={profilesLoaded}
+          isOffline={isOffline}
           totalCount={totalCount}
+          filteredProfiles={filteredProfiles}
+          selectedProfileId={selectedProfileId}
+          isFiltering={isFiltering}
           searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-        >
-          <RosterCardContent
-            serverId={serverId}
-            profilesLoaded={Boolean(profiles)}
-            totalCount={totalCount}
-            filteredProfiles={filteredProfiles}
-            isFiltering={isFiltering}
-            searchQuery={searchQuery}
-            useCompactRows={useCompactRows}
-            entries={entries}
-            renderDraggableItem={renderDraggableItem}
-            onDragEnd={handleDragEnd}
-            onAddOpen={handleAddOpen}
-            onEditOpen={onOpenProfile}
-            onDuplicate={handleDuplicate}
-            onRemove={handleRemove}
-            onMoveUp={handleMoveUp}
-            onMoveDown={handleMoveDown}
-            onMoveToTop={handleMoveToTop}
-          />
-        </RosterBody>
-      </PageLayout>
+          rowLayout={rowLayout}
+          entries={entries}
+          renderSortableItem={renderSortableItem}
+          onReorder={handleReorder}
+          onAddOpen={handleAddOpen}
+          onEditOpen={onOpenProfile}
+          onDuplicate={handleDuplicate}
+          onRemove={handleRemove}
+          onMoveUp={handleMoveUp}
+          onMoveDown={handleMoveDown}
+          onMoveToTop={handleMoveToTop}
+        />
+      </RosterBody>
     </View>
   );
 }
 
+/**
+ * The Settings agent profiles list and item layout: derives host availability once for both the
+ * title action ("New profile") and the roster body.
+ */
+export function AgentProfilesListAndItem({
+  serverId,
+  selectedProfileId,
+  onOpenProfile,
+  onProfileRemoved,
+  ...layout
+}: Omit<
+  SettingsListAndItemProps,
+  "action" | "description" | "descriptionTestID" | "list" | "listWidth"
+> & {
+  serverId: string;
+  selectedProfileId: string | null;
+  onOpenProfile: (profileId: string | null) => void;
+  onProfileRemoved: (serverId: string, profileId: string) => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const isHostFound = useHosts().some((host) => host.serverId === serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const { profiles, isSupported } = useAgentProfiles(serverId);
+  const canShowRoster =
+    isHostFound && (!isConnected || isSupported) && (isConnected || profiles !== null);
+  const handleAddProfile = useCallback(() => onOpenProfile(null), [onOpenProfile]);
+  const label = t("settings.host.agentProfiles.newProfile");
+  const action = useMemo(
+    () =>
+      canShowRoster
+        ? {
+            label,
+            icon: Plus,
+            onPress: handleAddProfile,
+            disabled: !isConnected || !profiles,
+            testID: "agent-profiles-add-button",
+          }
+        : undefined,
+    [canShowRoster, handleAddProfile, isConnected, label, profiles],
+  );
+  const list = useMemo(
+    () => (
+      <AgentProfilesList
+        serverId={serverId}
+        isHostFound={isHostFound}
+        canShowRoster={canShowRoster}
+        isConnected={isConnected}
+        profiles={profiles}
+        selectedProfileId={selectedProfileId}
+        onOpenProfile={onOpenProfile}
+        onProfileRemoved={onProfileRemoved}
+      />
+    ),
+    [
+      canShowRoster,
+      isConnected,
+      isHostFound,
+      onOpenProfile,
+      onProfileRemoved,
+      profiles,
+      selectedProfileId,
+      serverId,
+    ],
+  );
+  return (
+    <SettingsListAndItem
+      {...layout}
+      list={list}
+      description={t("settings.host.agentProfiles.sectionDescription")}
+      descriptionTestID="agent-profiles-description"
+      listWidth="wide"
+      action={action}
+    />
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
-  pane: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 0,
-  },
   rosterContainer: {
     gap: theme.spacing[4],
   },

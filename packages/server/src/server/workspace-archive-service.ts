@@ -188,19 +188,14 @@ export async function archiveWorkspaceContents(
       ...matchingStoredRecords.filter((record) => !record.archivedAt).map((record) => record.id),
     ]),
   ];
+  const archiveOptions = { ...options, expectedWorkspaceId: workspaceId };
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
       agentIdsToArchive.map((agentId) => {
         if (dependencies.agentManager.getAgent(agentId)) {
-          return dependencies.agentManager.archiveAgent(agentId, archivedAt, {
-            ...options,
-            expectedWorkspaceId: workspaceId,
-          });
+          return dependencies.agentManager.archiveAgent(agentId, archivedAt, archiveOptions);
         }
-        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, {
-          ...options,
-          expectedWorkspaceId: workspaceId,
-        });
+        return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, archiveOptions);
       }),
     ),
     Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),

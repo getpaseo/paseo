@@ -16,6 +16,7 @@ import {
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { isWeb } from "@/constants/platform";
+import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   usePanelStore,
@@ -24,6 +25,7 @@ import {
 } from "@/stores/panel-store";
 import type { DesktopDivisionLayout } from "@/window-layout/model";
 import { solveShellLayout } from "./solver";
+import { resolveContentAreaPadding, type HorizontalPadding } from "./viewport-model";
 import type {
   ActiveShellOverlay,
   CenterChromeGeometry,
@@ -173,7 +175,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
     height,
     resizable,
     footerRowWidth,
-    footerControlSize,
+    footerSizing,
   } = solved;
   return useMemo<LeadingRegionGeometry>(
     () => ({
@@ -185,7 +187,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
-      footerControlSize,
+      footerSizing,
     }),
     [
       placement,
@@ -196,21 +198,13 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
-      footerControlSize,
+      footerSizing,
     ],
   );
 }
 
 function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeometry {
-  const {
-    width,
-    headerVariant,
-    headerHeight,
-    showsTabRail,
-    tabRailWidth,
-    floatingHeader,
-    actionsPlacement,
-  } = solved;
+  const { width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader } = solved;
   return useMemo<CenterChromeGeometry>(
     () => ({
       width,
@@ -219,17 +213,8 @@ function useMemoizedCenterChrome(solved: CenterChromeGeometry): CenterChromeGeom
       showsTabRail,
       tabRailWidth,
       floatingHeader,
-      actionsPlacement,
     }),
-    [
-      width,
-      headerVariant,
-      headerHeight,
-      showsTabRail,
-      tabRailWidth,
-      floatingHeader,
-      actionsPlacement,
-    ],
+    [width, headerVariant, headerHeight, showsTabRail, tabRailWidth, floatingHeader],
   );
 }
 
@@ -257,6 +242,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
     minWidth,
     containerWidth,
     tabRailWidth,
+    touchesVerticalBar,
   } = solved;
   return useMemo<TrailingRegionGeometry>(
     () => ({
@@ -270,6 +256,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
       minWidth,
       containerWidth,
       tabRailWidth,
+      touchesVerticalBar,
     }),
     [
       placement,
@@ -282,6 +269,7 @@ function useMemoizedTrailingRegion(solved: TrailingRegionGeometry): TrailingRegi
       minWidth,
       containerWidth,
       tabRailWidth,
+      touchesVerticalBar,
     ],
   );
 }
@@ -327,7 +315,15 @@ export function ShellLayoutProvider({
   reconcileOverlayStore = true,
 }: ShellLayoutProviderProps) {
   const viewport = useViewportSnapshot();
-  const solved = useMemo(() => solveShellLayout(viewport, intent), [viewport, intent]);
+  const touchPrimaryPointer = useIsTouchPrimaryPointer();
+  const resolvedIntent = useMemo(
+    () => (intent.touchPrimaryPointer !== undefined ? intent : { ...intent, touchPrimaryPointer }),
+    [intent, touchPrimaryPointer],
+  );
+  const solved = useMemo(
+    () => solveShellLayout(viewport, resolvedIntent),
+    [viewport, resolvedIntent],
+  );
 
   const contentArea = useMemoizedContentArea(solved.contentArea);
   const leading = useMemoizedLeadingRegion(solved.leading);
@@ -787,6 +783,43 @@ export function useContentArea(): ContentArea {
     contentArea !== null ? noopSubscribe : subscribeFallbackViewport,
     contentArea !== null ? () => contentArea : () => readFallbackShellLayout().contentArea,
     contentArea !== null ? () => contentArea : () => readFallbackShellLayout().contentArea,
+  );
+}
+
+export interface ContentAreaFrameInsets {
+  readonly padding: HorizontalPadding;
+  readonly paddingStyle: { readonly paddingLeft: number; readonly paddingRight: number };
+  readonly contentInsets: EdgeInsets;
+}
+
+/**
+ * Horizontal padding derived from `ViewportContext` so full-width overlays — including root
+ * bottom-sheet portals mounted outside `ShellLayoutProvider` — stay clear of system columns.
+ */
+export function useContentAreaPadding(): HorizontalPadding {
+  const viewport = useViewportSnapshot();
+  const { left, right } = resolveContentAreaPadding(viewport);
+  return useMemo(() => ({ left, right }), [left, right]);
+}
+
+/**
+ * Pairs horizontal `contentArea` padding with descendant `SafeAreaInsetsContext` values whose
+ * `left` and `right` are zeroed so full-width overlays never double-pad nested controls.
+ */
+export function useContentAreaFrameInsets(): ContentAreaFrameInsets {
+  const insets = useSafeAreaInsets();
+  const padding = useContentAreaPadding();
+  const paddingStyle = useMemo(
+    () => ({ paddingLeft: padding.left, paddingRight: padding.right }),
+    [padding.left, padding.right],
+  );
+  const contentInsets = useMemo(
+    () => ({ top: insets.top, bottom: insets.bottom, left: 0, right: 0 }),
+    [insets.top, insets.bottom],
+  );
+  return useMemo(
+    () => ({ padding, paddingStyle, contentInsets }),
+    [padding, paddingStyle, contentInsets],
   );
 }
 

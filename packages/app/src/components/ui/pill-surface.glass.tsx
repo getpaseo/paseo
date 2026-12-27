@@ -1,5 +1,5 @@
-import { forwardRef, type ComponentType, type Ref } from "react";
-import { type ColorValue, type View, type ViewProps } from "react-native";
+import { Children, forwardRef, type ComponentType, type Ref } from "react";
+import { useColorScheme, type ColorValue, type View, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import {
@@ -111,13 +111,49 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
     );
   });
 
+  const ThemedGlassContainer = withUnistyles(
+    forwardRef<View, GlassContainerAdapterProps & { themeColorScheme?: PillGlassColorScheme }>(
+      function ThemedGlassContainer(
+        { themeColorScheme, children, style, pointerEvents, testID, spacing },
+        ref,
+      ) {
+        const systemColorScheme = useColorScheme();
+        // `UIGlassContainerEffect` has no colorScheme override in expo-glass-effect 57.x and inherits
+        // OS appearance, darkening/lightening child GlassViews whenever Paseo's explicit theme differs
+        // from iOS appearance. Also skip the container when fewer than 2 siblings exist to blend.
+        if (
+          Children.toArray(children).length < 2 ||
+          (systemColorScheme && themeColorScheme && systemColorScheme !== themeColorScheme)
+        ) {
+          return (
+            <SolidPillGroup ref={ref} pointerEvents={pointerEvents} style={style} testID={testID}>
+              {children}
+            </SolidPillGroup>
+          );
+        }
+        return (
+          <GlassContainer
+            ref={ref}
+            spacing={spacing}
+            pointerEvents={pointerEvents}
+            style={style}
+            testID={testID}
+          >
+            {children}
+          </GlassContainer>
+        );
+      },
+    ),
+    (theme: Theme) => ({ themeColorScheme: theme.colorScheme }),
+  );
+
   const PillGroup = forwardRef<View, PillGroupProps>(function PillGroup(props, ref) {
     if (getPillMaterial() !== "glass") {
       return <SolidPillGroup ref={ref} {...props} />;
     }
     const { children, spacing = FLOATING_GAP, pointerEvents, style, testID } = props;
     return (
-      <GlassContainer
+      <ThemedGlassContainer
         ref={ref}
         spacing={spacing}
         pointerEvents={pointerEvents}
@@ -125,7 +161,7 @@ export function createGlassPillSurface(adapter: GlassSurfaceAdapter) {
         testID={testID}
       >
         {children}
-      </GlassContainer>
+      </ThemedGlassContainer>
     );
   });
 

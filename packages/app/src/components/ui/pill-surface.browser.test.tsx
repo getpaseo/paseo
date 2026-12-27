@@ -241,6 +241,13 @@ describe("iOS Liquid Glass PillSurface and PillGroup", () => {
       UnistylesRuntime.setTheme("darkTeal");
     });
 
+    // When Paseo theme differs from OS appearance, PillGroup drops GlassContainer (which lacks a
+    // colorScheme override in expo-glass-effect) while keeping explicit colorScheme on each GlassView.
+    expect(
+      host
+        .querySelector<HTMLElement>('[data-testid="ios-group"]')
+        ?.getAttribute("data-glass-container"),
+    ).toBeNull();
     const raisedDark = readGlassNode(host, "ios-raised");
     expect(raisedDark.colorScheme).toBe("dark");
     expect(raisedDark.tintColor).toBe("");
@@ -258,6 +265,24 @@ describe("iOS Liquid Glass PillSurface and PillGroup", () => {
     const primaryPureBlack = readGlassNode(host, "ios-primary");
     expect(primaryPureBlack.colorScheme).toBe("dark");
     expect(primaryPureBlack.tintColor).toBe(darkPureBlackTheme.colors.accent);
+
+    // Single-child groups also skip GlassContainer even when theme matches OS appearance.
+    act(() => {
+      UnistylesRuntime.setTheme("light");
+      root.render(
+        <ios.PillGroup testID="ios-single-group">
+          <ios.PillSurface testID="ios-single">
+            <Text>Only</Text>
+          </ios.PillSurface>
+        </ios.PillGroup>,
+      );
+    });
+    expect(
+      host
+        .querySelector<HTMLElement>('[data-testid="ios-single-group"]')
+        ?.getAttribute("data-glass-container"),
+    ).toBeNull();
+    expect(readGlassNode(host, "ios-single").isGlassView).toBe(true);
   });
 
   it("falls back to solid floatingChrome and plain View on iOS < 26 when Liquid Glass is unavailable", () => {

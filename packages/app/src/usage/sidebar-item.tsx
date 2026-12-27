@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,6 +21,7 @@ import {
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import {
@@ -116,13 +118,58 @@ export function UsageSidebarItem() {
 
 const OpenSidebarUsageContext = createContext<(() => void) | null>(null);
 
+interface CachedCopyWidths {
+  readonly labels: number;
+  readonly compact: number;
+  readonly values: number;
+}
+
+interface UsageMeasureCache {
+  getCopies: (measureKey: string) => CachedCopyWidths | null;
+  setCopies: (measureKey: string, widths: CachedCopyWidths) => void;
+  getAvailable: () => number | null;
+  setAvailable: (width: number) => void;
+}
+
+const MAX_CACHED_MEASURE_KEYS = 32;
+
+function createUsageMeasureCache(): UsageMeasureCache {
+  const copies = new Map<string, CachedCopyWidths>();
+  let lastAvailable: number | null = null;
+  return {
+    getCopies(measureKey) {
+      return copies.get(measureKey) ?? null;
+    },
+    setCopies(measureKey, widths) {
+      if (copies.has(measureKey)) {
+        copies.delete(measureKey);
+      } else if (copies.size >= MAX_CACHED_MEASURE_KEYS) {
+        const oldest = copies.keys().next().value;
+        if (oldest !== undefined) copies.delete(oldest);
+      }
+      copies.set(measureKey, widths);
+    },
+    getAvailable() {
+      return lastAvailable;
+    },
+    setAvailable(width) {
+      lastAvailable = width;
+    },
+  };
+}
+
+const UsageMeasureCacheContext = createContext<UsageMeasureCache | null>(null);
+
 /**
- * One owner for the footer's Usage icon and Usage item: both open the Usage modal over the current
- * screen.
- * The modal mounts on first open and unmounts once it has finished closing, so its host's reports
- * load only while it is shown.
+ * One owner for the footer's Usage icon, Usage item, and off-screen measurement cache: opens the
+ * Usage modal over the current screen and preserves measured copy widths across child remounts
+ * (e.g. fold <-> unfold between phone top strip and docked footer). Nested `UsageSidebarRoot`s
+ * inherit the outer cache so `PhoneSidebarChrome` and `SidebarFooter` share one measurement cache.
  */
 export function UsageSidebarRoot({ children }: { children: ReactNode }) {
+  const inheritedCache = useContext(UsageMeasureCacheContext);
+  const [ownCache] = useState(createUsageMeasureCache);
+  const measureCache = inheritedCache ?? ownCache;
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const openUsage = useCallback(() => {
@@ -133,10 +180,14 @@ export function UsageSidebarRoot({ children }: { children: ReactNode }) {
   const unmountUsage = useCallback(() => setMounted(false), []);
 
   return (
-    <OpenSidebarUsageContext.Provider value={openUsage}>
-      {children}
-      {mounted ? <UsageModal visible={open} onClose={closeUsage} onDismiss={unmountUsage} /> : null}
-    </OpenSidebarUsageContext.Provider>
+    <UsageMeasureCacheContext.Provider value={measureCache}>
+      <OpenSidebarUsageContext.Provider value={openUsage}>
+        {children}
+        {mounted ? (
+          <UsageModal visible={open} onClose={closeUsage} onDismiss={unmountUsage} />
+        ) : null}
+      </OpenSidebarUsageContext.Provider>
+    </UsageMeasureCacheContext.Provider>
   );
 }
 
@@ -145,6 +196,22 @@ export function useOpenSidebarUsage(): () => void {
   const openUsage = useContext(OpenSidebarUsageContext);
   if (!openUsage) throw new Error("Sidebar Usage must be inside UsageSidebarRoot.");
   return openUsage;
+}
+
+/**
+ * Captures the enclosing `UsageSidebarRoot` opener into an opaque wrapper function so a portaled
+ * trigger (e.g. `VerticalBarSlot`) can open Usage without re-providing internal context values.
+ */
+export function useSidebarUsagePortalBridge(): (children: ReactNode) => ReactNode {
+  const openUsage = useOpenSidebarUsage();
+  return useCallback(
+    (children: ReactNode) => (
+      <OpenSidebarUsageContext.Provider value={openUsage}>
+        {children}
+      </OpenSidebarUsageContext.Provider>
+    ),
+    [openUsage],
+  );
 }
 
 function pinnedUsageLabel(
@@ -201,7 +268,12 @@ interface SummaryMeasures {
 }
 
 type SummaryMeasuresAction =
-  | { type: "available"; width: number; content: MeasuredContent }
+  | {
+      type: "available";
+      width: number;
+      content: MeasuredContent;
+      cachedCopies?: CachedCopyWidths | null;
+    }
   | { type: "copy"; copy: MeasuredCopy; measured: MeasuredWidth; available: number | null };
 
 const UNMEASURED_SUMMARY: SummaryMeasures = {
@@ -239,11 +311,17 @@ function reduceSummaryMeasures(
   action: SummaryMeasuresAction,
 ): SummaryMeasures {
   if (action.type === "available") {
-    if (state.available === action.width) return state;
-    const next = { ...state, available: action.width };
+    const hydrated = applyCachedCopies(
+      state,
+      action.content.measureKey,
+      action.cachedCopies ?? null,
+      state.available,
+    );
+    if (hydrated.available === action.width) return hydrated;
+    const next = { ...hydrated, available: action.width };
     return chooseMeasuredLayout(next, action.content) ===
-      chooseMeasuredLayout(state, action.content)
-      ? state
+      chooseMeasuredLayout(hydrated, action.content)
+      ? hydrated
       : next;
   }
   const current = state[action.copy];
@@ -279,10 +357,31 @@ interface MeasuredSummary {
  * layout reaches state; the latest width is kept aside, and a copy's report brings state up to it,
  * so the layout never rests on a width the row has left.
  */
+function applyCachedCopies(
+  measures: SummaryMeasures,
+  measureKey: string,
+  cached: CachedCopyWidths | null,
+  available: number | null,
+): SummaryMeasures {
+  const nextAvailable = available ?? measures.available;
+  if (!cached || isMeasured(measures, measureKey)) {
+    return nextAvailable === measures.available
+      ? measures
+      : { ...measures, available: nextAvailable };
+  }
+  return {
+    available: nextAvailable,
+    labels: { key: measureKey, width: cached.labels },
+    compact: { key: measureKey, width: cached.compact },
+    values: { key: measureKey, width: cached.values },
+  };
+}
+
 function useMeasuredSummary(
   sources: readonly PinnedUsageSource[],
   typographyKey: string,
 ): MeasuredSummary {
+  const cache = useContext(UsageMeasureCacheContext);
   const { fontScale } = useWindowDimensions();
   const measureKey = `${fontScale}:${typographyKey}:${pinnedUsageMeasureKey(sources)}`;
   const meterCount = useMemo(
@@ -293,21 +392,56 @@ function useMeasuredSummary(
       ),
     [sources],
   );
-  const [measures, setMeasures] = useState(UNMEASURED_SUMMARY);
-  const latestAvailable = useRef<number | null>(null);
-  const onAvailableLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const width = layoutWidth(event);
-      latestAvailable.current = width;
+  const cachedCopies = cache?.getCopies(measureKey) ?? null;
+  const [measures, setMeasures] = useState<SummaryMeasures>(() =>
+    applyCachedCopies(UNMEASURED_SUMMARY, measureKey, cachedCopies, cache?.getAvailable() ?? null),
+  );
+  const latestAvailable = useRef<number | null>(measures.available);
+  const resolvedMeasures = applyCachedCopies(
+    measures,
+    measureKey,
+    cachedCopies,
+    measures.available ?? cache?.getAvailable() ?? null,
+  );
+
+  useLayoutEffect(() => {
+    if (!cache || !isMeasured(measures, measureKey)) return;
+    if (cache.getCopies(measureKey) !== null) return;
+    cache.setCopies(measureKey, {
+      labels: measures.labels!.width,
+      compact: measures.compact!.width,
+      values: measures.values!.width,
+    });
+  }, [cache, measureKey, measures]);
+
+  const applyAvailableWidth = useCallback(
+    (width: number) => {
       setMeasures((current) =>
         reduceSummaryMeasures(current, {
           type: "available",
           width,
           content: { measureKey, meterCount },
+          cachedCopies,
         }),
       );
     },
-    [measureKey, meterCount],
+    [cachedCopies, measureKey, meterCount],
+  );
+
+  useLayoutEffect(() => {
+    const width = latestAvailable.current;
+    if (width === null) return;
+    applyAvailableWidth(width);
+  }, [applyAvailableWidth]);
+
+  const onAvailableLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const width = layoutWidth(event);
+      latestAvailable.current = width;
+      cache?.setAvailable(width);
+      applyAvailableWidth(width);
+    },
+    [applyAvailableWidth, cache],
   );
   const onCopyLayout = useCallback(
     (copy: MeasuredCopy, event: LayoutChangeEvent) => {
@@ -331,10 +465,10 @@ function useMeasuredSummary(
     (event: LayoutChangeEvent) => onCopyLayout("values", event),
     [onCopyLayout],
   );
-  const measured = isMeasured(measures, measureKey);
+  const measured = isMeasured(resolvedMeasures, measureKey);
   const layout =
     sources.length > 0 && measured
-      ? chooseMeasuredLayout(measures, { measureKey, meterCount })
+      ? chooseMeasuredLayout(resolvedMeasures, { measureKey, meterCount })
       : null;
   return {
     measureKey,
@@ -419,14 +553,16 @@ function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
 }
 
 function UsageSummarySkeletonLine({ pulse }: { pulse: SkeletonPulseHandle }) {
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const fill = surfaceStyles.selected;
   return (
     <View style={styles.group}>
-      <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, styles.sourceGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
-      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, styles.sourceGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap, fill]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap, fill]} />
     </View>
   );
 }
@@ -488,6 +624,7 @@ export const UsageItemButton = memo(function UsageItemButton({
   typographyKey?: string;
 }) {
   const entry = state.kind === "entry";
+  const surfaceStyles = useSidebarSurfaceStyles();
   const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
   const measure = useMeasuredSummary(sources, typographyKey);
   const { line, lines } = useShownSummary(state, measure.layout);
@@ -495,9 +632,9 @@ export const UsageItemButton = memo(function UsageItemButton({
     (pressState: HoverablePressState) => [
       styles.trigger,
       lines === 2 && styles.triggerTwoLines,
-      pressState.hovered && styles.triggerHovered,
+      pressState.hovered && surfaceStyles.hover,
     ],
-    [lines],
+    [lines, surfaceStyles.hover],
   );
   const renderEntry = useCallback(
     (pressState: HoverablePressState) => (
@@ -522,7 +659,7 @@ export const UsageItemButton = memo(function UsageItemButton({
         accessibilityLabel={line ? pinnedUsageLabel(label, line.sources, errorLabel) : label}
         aria-busy={!entry && line === null}
         style={style}
-        highlightStyle={styles.triggerPressed}
+        highlightStyle={surfaceStyles.selected}
         testID="sidebar-usage"
       >
         {entry ? renderEntry : <UsageSummaryLine measure={measure} line={line} lines={lines} />}
@@ -639,12 +776,6 @@ const styles = StyleSheet.create((theme) => ({
   triggerTwoLines: {
     minHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP + 2 * theme.spacing[1],
   },
-  triggerHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  triggerPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
   // The plain Usage row's icon and label, on the sidebar rows' gap.
   entry: {
     flex: 1,
@@ -694,13 +825,11 @@ const styles = StyleSheet.create((theme) => ({
     width: SOURCE_ICON_SIZE,
     height: SOURCE_ICON_SIZE,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   skeletonMeter: {
     width: 18,
     height: 6,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   skeletonMeterGap: {
     marginLeft: METER_GAP,
@@ -710,7 +839,6 @@ const styles = StyleSheet.create((theme) => ({
     width: 24,
     height: 10,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // Wide enough that nothing inside wraps or shrinks; each child reports its natural width.
   measure: {

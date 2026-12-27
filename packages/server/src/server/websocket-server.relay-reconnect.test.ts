@@ -7,13 +7,14 @@ import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
-import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import {
+  asScheduleService,
   createProviderSnapshotManagerStub,
+  createTestServerAuth,
   createTestServerResources,
 } from "./test-utils/session-stubs.js";
 import {
@@ -274,6 +275,7 @@ function createServer(options?: {
     onChange: vi.fn(() => () => {}),
   };
   const logger = options?.logger ?? createLogger();
+  const serverResources = createTestServerResources();
   return new VoiceAssistantWebSocketServer(
     createStub<HTTPServer>({}),
     createStub<pino.Logger>(logger),
@@ -301,11 +303,15 @@ function createServer(options?: {
     {
       allowedOrigins: new Set(),
       startPaused: options?.startPaused,
-      ...createTestServerResources(),
+      ...serverResources,
     },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
-    options?.auth,
+    createTestServerAuth({
+      database: serverResources.database,
+      password: options?.auth?.password,
+      serverId: "srv_test",
+    }),
     speechReadiness
       ? {
           resolveStt: () => null,
@@ -327,7 +333,7 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    asScheduleService(),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),
@@ -592,8 +598,8 @@ describe("relay external socket reconnect behavior", () => {
         }),
       );
       await vi.waitFor(() => expect(wrongSocket.readyState).toBe(3));
-      expect(wrongSocket.sent).toContain(
-        JSON.stringify({
+      expect(wrongSocket.sent.map((frame) => JSON.parse(frame))).toContainEqual(
+        expect.objectContaining({
           type: "hello.rejected",
           reason: "incorrect_password",
           accepts: ["password"],

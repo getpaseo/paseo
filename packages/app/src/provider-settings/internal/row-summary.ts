@@ -57,8 +57,3 @@ function readSettled(entry: ProviderEntry, { state, updates }: InstallationFacts
   if (updateCheck?.status === "available") return { kind: "updateAvailable", version };
   return { kind: "ready", version, models };
 }
-
-/** A provider that is not installed has nothing to switch: the picker leaves it out already. */
-export function rowHasSwitch(summary: RowSummary): boolean {
-  return summary.kind !== "notInstalled";
-}

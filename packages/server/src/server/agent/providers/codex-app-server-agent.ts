@@ -183,6 +183,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
+function resolveThreadModelProvider(
+  metadata: Record<string, unknown> | undefined,
+  customConfig: CodexCustomProviderConfig,
+): string {
+  const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
+  // Keep the explicit selection for other threads so Codex can reject a mismatch.
+  return typeof savedProvider === "string" &&
+    Object.hasOwn(customConfig.model_providers, savedProvider)
+    ? savedProvider
+    : customConfig.model_provider;
+}
+
 function isArchivedCodexThreadResumeError(error: unknown, threadId: string): boolean {
   if (!(error instanceof Error)) return false;
   const expectedMessage =
@@ -4877,14 +4889,7 @@ export class CodexAppServerAgentSession implements AgentSession {
               includeTurns: false,
             }),
           );
-          const savedProvider = toObjectRecord(metadata?.thread)?.modelProvider;
-          // Use the thread's provider when it belongs to this custom provider.
-          // Keep the explicit selection for other threads so Codex can reject a mismatch.
-          const provider =
-            typeof savedProvider === "string" &&
-            Object.hasOwn(customConfig.model_providers, savedProvider)
-              ? savedProvider
-              : customConfig.model_provider;
+          const provider = resolveThreadModelProvider(metadata, customConfig);
           params.modelProvider = provider;
           codexConfig.model_provider = provider;
         }

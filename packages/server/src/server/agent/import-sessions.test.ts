@@ -15,7 +15,11 @@ import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js
 import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
-import { openTestTimelineDatabase } from "./timeline/testing.js";
+import {
+  openTestTimelineDatabase,
+  readAllAgentTimelineItems,
+  readAllAgentTimelineRows,
+} from "./timeline/testing.js";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
@@ -928,7 +932,15 @@ class ProviderImportHarness {
         this.activeAgent = this.snapshot;
         return this.snapshot;
       },
-      getTimeline: async () => this.timeline,
+      describeTimeline: async () => ({
+        epoch: "epoch",
+        seq: this.timeline.length,
+        size: this.timeline.length,
+        retirementCount: 0,
+        activeSegmentStartSeq: 0,
+        rewind: null,
+        providerSwitch: null,
+      }),
       hasStoredHistory: async () => this.storedHistory,
       reconcileProviderHistory: async () => {
         this.reconcileAttempts += 1;
@@ -1437,7 +1449,7 @@ test("importProviderSession reconciles newer external CLI turns when re-importin
     clientMessageId: "paseo-client-1",
   })) {
   }
-  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+  expect(await readAllAgentTimelineItems(env.manager, agent.id)).toMatchObject([
     { type: "user_message", text: "Turn 1 from Paseo" },
     { type: "assistant_message", text: "Reply to: Turn 1 from Paseo" },
   ]);
@@ -1481,7 +1493,7 @@ test("importProviderSession reconciles newer external CLI turns when re-importin
 
   expect(result.snapshot.id).toBe(agent.id);
   expect(result.timelineSize).toBe(4);
-  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+  expect(await readAllAgentTimelineItems(env.manager, agent.id)).toMatchObject([
     { type: "user_message", text: "Turn 1 from Paseo" },
     { type: "assistant_message", text: "Reply to: Turn 1 from Paseo" },
     { type: "user_message", text: "Turn 2 from external CLI", messageId: "cli-user-2" },
@@ -1533,7 +1545,7 @@ test("importProviderSession keeps the archived timeline when the provider cannot
 
   expect(result.snapshot.id).toBe(agent.id);
   expect(result.timelineSize).toBe(2);
-  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+  expect(await readAllAgentTimelineItems(env.manager, agent.id)).toMatchObject([
     { type: "user_message", text: "Turn 1 from Paseo" },
     { type: "assistant_message", text: "Reply to: Turn 1 from Paseo" },
   ]);
@@ -1560,7 +1572,7 @@ test("importProviderSession preserves a rewound timeline when re-importing an ar
   })) {
   }
   await env.manager.rewind(agent.id, "paseo-client-2", "conversation");
-  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+  expect(await readAllAgentTimelineItems(env.manager, agent.id)).toMatchObject([
     { type: "user_message", text: "Turn 1" },
     { type: "assistant_message", text: "Reply to: Turn 1" },
   ]);
@@ -1581,7 +1593,7 @@ test("importProviderSession preserves a rewound timeline when re-importing an ar
   });
 
   expect(result.timelineSize).toBe(2);
-  expect(await env.manager.getTimeline(agent.id)).toMatchObject([
+  expect(await readAllAgentTimelineItems(env.manager, agent.id)).toMatchObject([
     { type: "user_message", text: "Turn 1" },
     { type: "assistant_message", text: "Reply to: Turn 1" },
   ]);
@@ -1628,7 +1640,7 @@ test("importProviderSession imports history once for an archived agent without s
 
   expect(env.client.streamHistoryCalls).toBe(1);
   expect(result.timelineSize).toBe(2);
-  expect(await env.manager.getTimeline(agentId)).toMatchObject([
+  expect(await readAllAgentTimelineItems(env.manager, agentId)).toMatchObject([
     { type: "user_message", text: "Pre-existing turn", messageId: "disk-user-1" },
     { type: "assistant_message", text: "Pre-existing reply", messageId: "disk-assistant-1" },
   ]);
@@ -1919,6 +1931,33 @@ async function createRealWorkspaceImportEnv(
     workspaceProvisioning,
   };
 }
+
+test("failed timeline lookup keeps the workspace of an already registered import", async () => {
+  const env = await createRealWorkspaceImportEnv({ thread: { title: "Registered" } });
+  vi.spyOn(env.manager, "describeTimeline").mockRejectedValueOnce(
+    new Error("timeline unavailable"),
+  );
+  await expect(
+    importProviderSession({
+      request: {
+        requestId: "timeline-failure",
+        provider: "codex",
+        providerHandleId: "thread",
+        cwd: env.cwd,
+        newWorkspace: true,
+      },
+      workspaceProvisioning: env.workspaceProvisioning,
+      agentManager: env.manager,
+      agentStorage: env.storage,
+      logger: env.logger,
+    }),
+  ).rejects.toThrow("timeline unavailable");
+  const [agent] = env.manager.listAgents();
+  expect(await env.storage.get(agent.id)).toMatchObject({ workspaceId: agent.workspaceId });
+  expect(await env.workspaceRegistry.listActive()).toMatchObject([
+    { workspaceId: agent.workspaceId },
+  ]);
+});
 
 test.each(["read", "write"])(
   "keeps the imported workspace when the title %s fails",
@@ -2224,7 +2263,9 @@ test.each([false, true])(
     expect(env.manager.getPaseoToolPolicy(id)).toBeUndefined();
     expect(await env.manager.hasStoredHistory(id)).toBe(existing);
     if (existing)
-      expect(await env.manager.getTimeline(id)).toMatchObject([{ text: "Earlier conversation" }]);
+      expect(await readAllAgentTimelineItems(env.manager, id)).toMatchObject([
+        { text: "Earlier conversation" },
+      ]);
     expect(env.manager.listAgents()).toHaveLength(0);
     expect(await env.storage.listActive()).toHaveLength(0);
   },
@@ -2293,12 +2334,12 @@ async function orphanFixture() {
   expect(await picker()).toEqual(["control"]);
   await projectRegistry.remove(old.projectId!);
   const original = (await storage.get(id))!;
-  const rows = await manager.getTimelineRows(id);
+  const rows = await readAllAgentTimelineRows(manager, id);
   env.closeSession.mockClear();
   const intact = async () => {
     expect(await storage.get(id)).toEqual(original);
     expect(manager.getAgent(id)).toBeFalsy();
-    expect(await manager.getTimeline(id)).toMatchObject([{ text: "kept" }]);
+    expect(await readAllAgentTimelineItems(manager, id)).toMatchObject([{ text: "kept" }]);
   };
   return { ...env, id, old, original, run, picker, intact, rows };
 }
@@ -2323,8 +2364,8 @@ test("orphan import: recover the original closed agent and history without nativ
   expect(r.snapshot.id).toBe(e.id);
   expect(r.createdWorkspace!.workspaceId).not.toBe(e.old.workspaceId);
   expect((await e.storage.get(e.id))!.workspaceId).toBe(r.createdWorkspace!.workspaceId);
-  expect(await e.manager.getTimeline(e.id)).toMatchObject([{ text: "kept" }]);
-  expect(await e.manager.getTimelineRows(e.id)).toEqual(e.rows);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([{ text: "kept" }]);
+  expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
   expect(native).not.toHaveBeenCalled();
   expect(await e.picker()).toEqual(["control"]);
 });
@@ -2457,7 +2498,7 @@ test("orphan import: a new empty timeline can still import history", async () =>
   expect(await e.picker()).toEqual(["thread", "control"]);
   expect((await e.run()).timelineSize).toBe(2);
   await e.manager.reconcileProviderHistory(e.id);
-  expect(await e.manager.getTimeline(e.id)).toHaveLength(2);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toHaveLength(2);
 });
 
 test("orphan import: missing timeline stays hidden", async () => {
@@ -2527,7 +2568,10 @@ test("orphan import: recovery appends an external continuation exactly once", as
   expect((await e.run()).timelineSize).toBe(2);
   await e.manager.reconcileProviderHistory(e.id);
   await expect(e.run()).rejects.toThrow(/already imported/);
-  expect(await e.manager.getTimeline(e.id)).toMatchObject([{ text: "kept" }, { text: "external" }]);
+  expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
+    { text: "kept" },
+    { text: "external" },
+  ]);
 });
 
 test.each(["full", "partial"])(
@@ -2549,13 +2593,13 @@ test.each(["full", "partial"])(
     const intent = await e.timeline.beginRewind(scope, stale.item.messageId);
     await e.timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
     await e.timeline.completeRewind(scope, intent.id);
-    const before = await e.manager.getTimelineRows(e.id);
+    const before = await readAllAgentTimelineRows(e.manager, e.id);
     expect(before).toHaveLength(prefix.length);
 
     const fresh = { ...stale, item: { ...stale.item, messageId: "fresh" } };
     resumeWithHistory(e, prefix, false, [fresh, stale]);
     await expect(e.run()).rejects.toThrow(/rewound prompt/i);
-    expect(await e.manager.getTimelineRows(e.id)).toEqual(before);
+    expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(before);
     expect(await e.storage.get(e.id)).toEqual(e.original);
     expect(e.manager.getAgent(e.id)).toBeFalsy();
     expect(e.closeSession).toHaveBeenCalledTimes(1);
@@ -2567,7 +2611,7 @@ test.each(["full", "partial"])(
     expect(recovered.snapshot.id).toBe(e.id);
     expect(recovered.timelineSize).toBe(prefix.length + 1);
     await e.manager.reconcileProviderHistory(e.id);
-    expect(await e.manager.getTimeline(e.id)).toMatchObject([
+    expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
       ...prefix.map((text) => ({ text })),
       fresh.item,
     ]);
@@ -2578,7 +2622,7 @@ test("orphan import: recovery keeps a divergent local timeline intact", async ()
   const e = await orphanFixture();
   resumeWithHistory(e, ["different", "external"]);
   expect((await e.run()).timelineSize).toBe(1);
-  expect(await e.manager.getTimelineRows(e.id)).toEqual(e.rows);
+  expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
 });
 
 test.each(["stream", "commit"] as const)(
@@ -2595,7 +2639,7 @@ test.each(["stream", "commit"] as const)(
     expect(e.closeSession).toHaveBeenCalledTimes(1);
     expect(await e.workspaceRegistry.listActive()).toHaveLength(0);
     await e.intact();
-    expect(await e.manager.getTimelineRows(e.id)).toEqual(e.rows);
+    expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
     resumeWithHistory(e, ["kept", "external"]);
     expect((await e.run()).timelineSize).toBe(2);
   },
@@ -2605,7 +2649,7 @@ test("orphan import: keeps local history when the continuation lacks a provider 
   const e = await orphanFixture();
   resumeWithHistory(e, ["kept", "missing-id"]);
   expect((await e.run()).timelineSize).toBe(1);
-  expect(await e.manager.getTimelineRows(e.id)).toEqual(e.rows);
+  expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
 });
 
 test.each(["provider_switch_open", "rewind_open"] as const)(
@@ -2656,7 +2700,7 @@ test("orphan import: reports projected size and restores child history", async (
   expect((await e.manager.fetchProviderSubagentTimeline(e.id, "second")).rows).toMatchObject([
     { item: { text: "child reply" } },
   ]);
-  expect(result.timelineSize).toBe((await e.manager.getTimeline(e.id)).length);
+  expect(result.timelineSize).toBe((await readAllAgentTimelineItems(e.manager, e.id)).length);
   expect((await e.manager.listProviderSubagents(e.id)).map((child) => child.id)).toEqual([
     "first",
     "second",
@@ -2697,7 +2741,7 @@ test("orphan import: failed close keeps the writer on its original workspace", a
     item: { type: "assistant_message", text: "still live" },
   });
   await vi.waitFor(async () => {
-    expect(await e.manager.getTimeline(e.id)).toMatchObject([
+    expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
       { text: "kept" },
       { text: "still live" },
     ]);
@@ -2750,10 +2794,10 @@ test.each([true, false])(
       );
       await expect(e.run()).rejects.toThrow(/append fault/);
       await e.intact();
-      expect(await e.manager.getTimelineRows(e.id)).toEqual(e.rows);
+      expect(await readAllAgentTimelineRows(e.manager, e.id)).toEqual(e.rows);
     } else {
       expect((await e.run()).timelineSize).toBe(2);
-      expect(await e.manager.getTimeline(e.id)).toMatchObject([
+      expect(await readAllAgentTimelineItems(e.manager, e.id)).toMatchObject([
         { text: "kept" },
         { text: "startup" },
       ]);

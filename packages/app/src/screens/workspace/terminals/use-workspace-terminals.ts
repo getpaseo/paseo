@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { useTranslation } from "react-i18next";
-import { useReplicaQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { workspaceTerminalsPushRoute } from "@/data/push-router";
 import {
   buildTerminalsQueryKey,
@@ -60,26 +60,30 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
   );
   const paneWorkspaceId = normalizedWorkspaceId || undefined;
 
-  const query = useReplicaQuery({
+  const query = useHostQuery({
+    serverId: normalizedServerId,
     queryKey,
     enabled: canCreateNow,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    gcTime: Infinity,
     meta: workspaceTerminalsPushRoute({
       enabled: canCreateNow,
       serverId: normalizedServerId,
       cwd: workspaceDirectory ?? "",
       ...(paneWorkspaceId ? { workspaceId: paneWorkspaceId } : {}),
     }),
-    queryFn: async () => {
+    read: async (hostClient) => {
       await beforeRead?.();
-      if (!client || !workspaceDirectory) {
+      if (!workspaceDirectory) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
       if (paneWorkspaceId) {
-        return await client.listTerminals(workspaceDirectory, undefined, {
+        return await hostClient.listTerminals(workspaceDirectory, undefined, {
           workspaceId: paneWorkspaceId,
         });
       }
-      return await client.listTerminals(workspaceDirectory, undefined, {});
+      return await hostClient.listTerminals(workspaceDirectory, undefined, {});
     },
   });
   const terminals = useMemo(() => query.data?.terminals ?? [], [query.data]);

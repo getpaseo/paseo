@@ -59,6 +59,7 @@ function independent(
     accounts: {
       independentHostPassword: true,
       policy: OPEN,
+      policyCurrent: true,
       accountLabel: "Mo",
       currentCredentialId: null,
       ...accounts,

@@ -299,7 +299,10 @@ export interface WorkspaceRegistry {
     archivedAt: string,
     context?: WorkspaceArchiveContext,
   ): Promise<boolean>;
-  remove(workspaceId: string): Promise<void>;
+  remove(
+    workspaceId: string,
+    canRemove?: (current: PersistedWorkspaceRecord) => boolean,
+  ): Promise<void>;
   /** Central lifecycle seam for daemon-global workspace observers. */
   subscribeToMutations?(
     listener: (mutation: WorkspaceMutation) => void | Promise<void>,

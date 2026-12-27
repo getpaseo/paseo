@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   arrivePanelPosition,
   createPanelPositionSink,
-  getNativeOverlayOpacityInterpolation,
   PANEL_SLIDE_DURATION_MS,
   samplePanelPosition,
   type PanelPosition,
@@ -75,47 +74,33 @@ describe("panel position", () => {
     expect(calls).toEqual(["slide -1"]);
   });
 
-  it("keeps native overlay opacity at 1 on iOS across all anchors while hiding closed Android overlays at center", () => {
-    const iosLeft = getNativeOverlayOpacityInterpolation({
-      docked: false,
-      isLeft: true,
-      platformOs: "ios",
-    });
-    expect(iosLeft.inputRange[0]).toBe(-1);
-    expect(iosLeft.inputRange[2]).toBe(0);
-    expect(iosLeft.outputRange).toEqual([1, 1, 1, 1]);
+  it("skips redundant held sets at the current position while still stopping in-flight slides", () => {
+    const { surface, calls, finishes } = createRecordingSurface();
+    const apply = createPanelPositionSink(surface, () => {}, 0);
 
-    const iosRight = getNativeOverlayOpacityInterpolation({
-      docked: false,
-      isLeft: false,
-      platformOs: "ios",
-    });
-    expect(iosRight.inputRange[1]).toBe(0);
-    expect(iosRight.inputRange[3]).toBe(1);
-    expect(iosRight.outputRange).toEqual([1, 1, 1, 1]);
+    // Already held at initialPosition (0) -> skipped.
+    apply({ seq: 1, from: 0, to: 0, startMs: 0 });
+    expect(calls).toEqual([]);
 
-    const androidLeft = getNativeOverlayOpacityInterpolation({
-      docked: false,
-      isLeft: true,
-      platformOs: "android",
-    });
-    expect(androidLeft.inputRange.length).toBe(androidLeft.outputRange.length);
-    expect(androidLeft.outputRange[androidLeft.inputRange.indexOf(-1)]).toBe(1);
-    expect(androidLeft.outputRange[androidLeft.inputRange.indexOf(0)]).toBe(0);
-    expect(androidLeft.outputRange[androidLeft.inputRange.indexOf(1)]).toBe(0);
+    // Moving to a new held position writes once, then skips duplicates.
+    apply({ seq: 2, from: -0.5, to: -0.5, startMs: 0 });
+    apply({ seq: 3, from: -0.5, to: -0.5, startMs: 0 });
+    expect(calls).toEqual(["set -0.5"]);
 
-    const androidRight = getNativeOverlayOpacityInterpolation({
-      docked: false,
-      isLeft: false,
-      platformOs: "android",
-    });
-    expect(androidRight.outputRange[androidRight.inputRange.indexOf(-1)]).toBe(0);
-    expect(androidRight.outputRange[androidRight.inputRange.indexOf(0)]).toBe(0);
-    expect(androidRight.outputRange[androidRight.inputRange.indexOf(1)]).toBe(1);
+    // Snapping to the slide's target while still in flight must call set to stop the animation.
+    apply({ seq: 4, from: -0.5, to: -1, startMs: 0 });
+    apply({ seq: 5, from: -1, to: -1, startMs: 0 });
+    expect(calls).toEqual(["set -0.5", "slide -1", "set -1"]);
 
-    expect(
-      getNativeOverlayOpacityInterpolation({ docked: true, isLeft: true, platformOs: "android" })
-        .outputRange,
-    ).toEqual([1, 1, 1, 1]);
+    // A stale slide completion firing after seq 5 must not corrupt the held position.
+    finishes[0]();
+    apply({ seq: 6, from: -1, to: -1, startMs: 0 });
+    expect(calls).toEqual(["set -0.5", "slide -1", "set -1"]);
+
+    // Once a slide finishes naturally at its destination, a redundant held set at that anchor skips.
+    apply({ seq: 7, from: -1, to: 0, startMs: 0 });
+    finishes[1]();
+    apply({ seq: 8, from: 0, to: 0, startMs: 0 });
+    expect(calls).toEqual(["set -0.5", "slide -1", "set -1", "slide 0"]);
   });
 });

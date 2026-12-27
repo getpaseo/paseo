@@ -1,9 +1,18 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import type { LayoutChangeEvent, Text, View } from "react-native";
 import { useStore } from "zustand";
-import { createStore } from "zustand/vanilla";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import { isWeb } from "@/constants/platform";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 
 /**
  * A measured width, held outside React state. A panel drag reports a new one on every step; a
@@ -15,12 +24,34 @@ export interface MeasuredWidthReader {
    * width is null while the view has never been laid out, which on screen is never painted.
    */
   useSelection: <T>(select: (width: number | null) => T) => T;
+  /** Reads the current measured (or seeded initial) width imperatively without subscribing. */
+  getWidth: () => number | null;
+  /** Subscribes to width changes for combined external-store selectors. */
+  subscribe: (listener: () => void) => () => void;
 }
 
 export interface MeasuredWidth extends MeasuredWidthReader {
   /** Goes on the measured view, for the resizes that come without a render of its owner. */
   onLayout: (event: LayoutChangeEvent) => void;
 }
+
+const noopUnsubscribe = () => {};
+
+/** Creates a constant `MeasuredWidthReader` for fixed-width containers and tests. */
+export function createStaticMeasuredWidthReader(width: number | null): MeasuredWidthReader {
+  return {
+    useSelection: (select) => select(width),
+    getWidth: () => width,
+    subscribe: () => noopUnsubscribe,
+  };
+}
+
+interface MeasuredWidthState {
+  width: number | null;
+  contentKey: string | undefined;
+}
+
+type MeasuredWidthStore = StoreApi<MeasuredWidthState>;
 
 /**
  * The width `view` was laid out with, read synchronously. Call it from a layout effect, where the
@@ -42,22 +73,77 @@ export function readLayoutWidth(view: View | Text | null): number | null {
   return width > 0 ? width : null;
 }
 
-function createMeasuredWidth(initialWidth: number | null) {
-  const store = createStore<{ width: number | null }>(() => ({ width: initialWidth }));
-  const accept = (width: number | null) => {
-    if (width !== null && width !== store.getState().width) store.setState({ width });
+function createMeasuredWidthHandle(
+  store: MeasuredWidthStore,
+  onLayout: (event: LayoutChangeEvent) => void,
+  contentKey: string | undefined,
+  initialWidth: number | null,
+): MeasuredWidth {
+  const resolveWidth = (state: MeasuredWidthState) =>
+    state.contentKey === contentKey ? state.width : initialWidth;
+  return {
+    onLayout,
+    useSelection: function useSelection(select) {
+      return useStore(store, (state) => select(resolveWidth(state)));
+    },
+    getWidth: () => resolveWidth(store.getState()),
+    subscribe: (listener) => store.subscribe(listener),
+  };
+}
+
+function createMeasuredWidthCore(
+  initialWidth: number | null,
+  initialContentKey: string | undefined,
+  onMeasuredRef: RefObject<((width: number) => void) | undefined>,
+  latestContentKeyRef: RefObject<string | undefined>,
+) {
+  const store = createStore<MeasuredWidthState>(() => ({
+    width: initialWidth,
+    contentKey: initialContentKey,
+  }));
+  const accept = (width: number | null, contentKey: string | undefined) => {
+    if (width === null) return;
+    const current = store.getState();
+    if (current.width !== width || current.contentKey !== contentKey) {
+      store.setState({ width, contentKey });
+    }
   };
   const subscribe = (listener: (width: number) => void) =>
     store.subscribe(({ width }) => {
       if (width !== null) listener(width);
     });
-  const measured: MeasuredWidth = {
-    onLayout: (event) => accept(readMeasuredWidth(event)),
-    useSelection: function useSelection(select) {
-      return useStore(store, (state) => select(state.width));
-    },
+  const onLayout = (event: LayoutChangeEvent) => {
+    const measured = readMeasuredWidth(event);
+    if (measured !== null) {
+      onMeasuredRef.current?.(measured);
+    }
+    accept(measured, latestContentKeyRef.current);
   };
-  return { measured, accept, subscribe };
+  return { store, accept, subscribe, onLayout };
+}
+
+/**
+ * Derives one value from two measured widths without subscribing to either raw pixel width.
+ * Re-renders only when the derived `Object.is` result changes (e.g. fits vs overflows).
+ */
+export function useCombinedMeasuredWidthSelection<T>(
+  first: MeasuredWidthReader,
+  second: MeasuredWidthReader,
+  select: (firstWidth: number | null, secondWidth: number | null) => T,
+): T {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stopFirst = first.subscribe(listener);
+      const stopSecond = second.subscribe(listener);
+      return () => {
+        stopFirst();
+        stopSecond();
+      };
+    },
+    [first, second],
+  );
+  const getSnapshot = () => select(first.getWidth(), second.getWidth());
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /**
@@ -68,19 +154,46 @@ function createMeasuredWidth(initialWidth: number | null) {
  *
  * The measured width must not depend on what the readers render, or measuring never settles.
  *
+ * Pass `contentKey` when the measured view stays mounted while its measured content changes across
+ * workspace switches: until layout measures the new `contentKey`, readers see `initialWidth`
+ * (e.g. a cached or estimated width for the new content) instead of the previous content's width.
+ *
  * `onWidthChange` receives every width the readers do, for a consumer outside React such as a
  * worklet. Keep it stable.
  */
 export function useMeasuredWidth(
   ref: RefObject<View | null>,
-  options: { initialWidth?: number; onWidthChange?: (width: number) => void } = {},
+  options: {
+    initialWidth?: number | null;
+    contentKey?: string;
+    onMeasured?: (width: number) => void;
+    onWidthChange?: (width: number) => void;
+  } = {},
 ): MeasuredWidth {
-  const { initialWidth = null, onWidthChange } = options;
-  const [{ measured, accept, subscribe }] = useState(() => createMeasuredWidth(initialWidth));
+  const { initialWidth = null, contentKey, onMeasured, onWidthChange } = options;
+  const onMeasuredRef = useRef(onMeasured);
+  onMeasuredRef.current = onMeasured;
+  const latestContentKeyRef = useRef(contentKey);
+  const [{ store, accept, subscribe, onLayout }] = useState(() =>
+    createMeasuredWidthCore(initialWidth, contentKey, onMeasuredRef, latestContentKeyRef),
+  );
+  const measured = useMemo(
+    () => createMeasuredWidthHandle(store, onLayout, contentKey, initialWidth),
+    [store, onLayout, contentKey, initialWidth],
+  );
+  const deferral = useLayoutCommitDeferral();
   useLayoutEffect(
     () => (onWidthChange ? subscribe(onWidthChange) : undefined),
     [subscribe, onWidthChange],
   );
-  useLayoutEffect(() => accept(readLayoutWidth(ref.current)));
+  useLayoutEffect(() => {
+    latestContentKeyRef.current = contentKey;
+    const nextWidth = readLayoutWidth(ref.current);
+    if (nextWidth === null) return undefined;
+    onMeasuredRef.current?.(nextWidth);
+    const current = store.getState();
+    if (current.contentKey === contentKey && current.width === nextWidth) return undefined;
+    return applyOrDeferLayoutUpdate(deferral, () => accept(nextWidth, contentKey));
+  });
   return measured;
 }
