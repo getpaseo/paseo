@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
+import { captureNode, connectGpuiDriver, type GpuiDriver } from "./driver-client";
 
 // Runs the daemon-free pane-surface scene in the compiled GPUI app. Bundle
 // pane-surface-regression.fixture.js, start the driver-enabled binary with
@@ -31,31 +31,18 @@ beforeAll(async () => {
 
 afterAll(() => driver?.close());
 
-async function capture(testID: string) {
-  const node = await driver.nodeWithId(testID, true);
-  const { bytes, data, width, height, channels } = await driver.captureElement(node.tag);
-  /** The pixel at a fraction of the element, so the check does not depend on the display scale. */
-  const pixelAt = (x: number, y: number) => {
-    const column = Math.floor(x * (width - 1));
-    const row = Math.floor(y * (height - 1));
-    const offset = (row * width + column) * channels;
-    return [...data.subarray(offset, offset + 3)];
-  };
-  return { bytes, pixelAt };
-}
-
 test.skipIf(!endpoint || !paneSurfaceScene)(
   "the pane page paints surface0 pixels that differ from a surface1 launcher row",
   async () => {
     // Saved first so a failing run still leaves the picture of what was painted.
-    const scene = await capture("scene");
+    const scene = await captureNode(driver, "scene");
     mkdirSync(screenshotDirectory, { recursive: true });
     writeFileSync(path.join(screenshotDirectory, `${screenshotName}.png`), scene.bytes);
 
-    const surface0 = (await capture("surface0-reference")).pixelAt(0.5, 0.5);
-    const surface1 = (await capture("surface1-reference")).pixelAt(0.5, 0.5);
-    const pane = await capture("pane-surface");
-    const row = await capture("launcher-row");
+    const surface0 = (await captureNode(driver, "surface0-reference")).pixelAt(0.5, 0.5);
+    const surface1 = (await captureNode(driver, "surface1-reference")).pixelAt(0.5, 0.5);
+    const pane = await captureNode(driver, "pane-surface");
+    const row = await captureNode(driver, "launcher-row");
 
     // The row has a margin, so the pane's top-left corner shows the page and nothing else.
     expect(pane.pixelAt(0.002, 0.002)).toEqual(surface0);

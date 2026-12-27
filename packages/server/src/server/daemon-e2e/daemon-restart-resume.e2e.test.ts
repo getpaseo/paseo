@@ -1,4 +1,4 @@
-import { AgentStorage } from "../agent/agent-storage.js";
+import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
 import { createTempDir, createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -97,7 +97,8 @@ async function restartFixture(
   });
   const ready = await Promise.race([
     once(child, "message").then(
-      ([message]) => message as { port: number; paseoHome: string; cwd: string },
+      ([message]) =>
+        message as { port: number; paseoHome: string; cwd: string; ownerEndpoint?: string },
     ),
     once(child, "exit").then(([code]) => {
       throw new Error(`Fixture exited ${code}: ${output}`);
@@ -169,11 +170,8 @@ test.each([false, true])(
       await expect
         .poll(
           async () =>
-            (
-              await new AgentStorage(path.join(first.paseoHome, "agents"), createTestLogger()).get(
-                childId,
-              )
-            )?.lastStatus,
+            (await withHomeAgentStorage(first.paseoHome, (storage) => storage.get(childId)))
+              ?.lastStatus,
         )
         .toBe("running");
       expect(await readSavedSubscriptions(first.paseoHome)).toHaveLength(1);
@@ -264,17 +262,13 @@ test.each([undefined, false, true])(
       await expect
         .poll(
           async () =>
-            (
-              await new AgentStorage(path.join(first.paseoHome, "agents"), createTestLogger()).get(
-                working.id,
-              )
-            )?.lastStatus,
+            (await withHomeAgentStorage(first.paseoHome, (storage) => storage.get(working.id)))
+              ?.lastStatus,
         )
         .toBe("running");
-      const original = await new AgentStorage(
-        path.join(first.paseoHome, "agents"),
-        createTestLogger(),
-      ).get(working.id);
+      const original = await withHomeAgentStorage(first.paseoHome, (storage) =>
+        storage.get(working.id),
+      );
       await client.close();
       client = undefined;
       await stopFixture(first.child, false);
@@ -287,15 +281,11 @@ test.each([undefined, false, true])(
       await expect
         .poll(
           async () =>
-            (
-              await new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger()).get(
-                working.id,
-              )
-            )?.resumeOnStartup,
+            (await withHomeAgentStorage(second.paseoHome, (storage) => storage.get(working.id)))
+              ?.resumeOnStartup,
           { timeout: 10000 },
         )
         .toBe(false);
-      const storage = new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger());
       const resumePrompts = async () =>
         (await readFile(path.join(root, "all-prompts.jsonl"), "utf8"))
           .trim()
@@ -304,7 +294,9 @@ test.each([undefined, false, true])(
           .filter((entry) => entry.prompt === settings.resumePrompt);
       await expect.poll(resumePrompts).toHaveLength(enabled ? 1 : 0);
       expect((await client.fetchAgent(idle.id))?.agent.status).toBe("closed");
-      const restored = await storage.get(working.id);
+      const restored = await withHomeAgentStorage(second.paseoHome, (storage) =>
+        storage.get(working.id),
+      );
       expect(restored?.persistence?.sessionId).toBe(original?.persistence?.sessionId);
     } finally {
       await client?.close();
@@ -332,11 +324,8 @@ test("a provider that is slow to reopen does not hold daemon startup", async () 
     await expect
       .poll(
         async () =>
-          (
-            await new AgentStorage(path.join(first.paseoHome, "agents"), createTestLogger()).get(
-              working.id,
-            )
-          )?.lastStatus,
+          (await withHomeAgentStorage(first.paseoHome, (storage) => storage.get(working.id)))
+            ?.lastStatus,
       )
       .toBe("running");
     await client.close();
@@ -419,8 +408,7 @@ async function createBusyAgent(client: DaemonClient, paseoHome: string, cwd: str
   await expect
     .poll(
       async () =>
-        (await new AgentStorage(path.join(paseoHome, "agents"), createTestLogger()).get(agent.id))
-          ?.lastStatus,
+        (await withHomeAgentStorage(paseoHome, (storage) => storage.get(agent.id)))?.lastStatus,
       SETTLE,
     )
     .toBe("running");
@@ -514,6 +502,63 @@ test.each([false, true])(
   },
   60000,
 );
+
+/** Leaves the queue as a crash does between the provider taking a message and its removal. */
+async function saveInterruptedDispatch(
+  paseoHome: string,
+  message: { recipientId: string; id: string; text: string },
+): Promise<void> {
+  const database = openDaemonDatabase({
+    path: path.join(paseoHome, "paseo.db"),
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  });
+  try {
+    const store = createSqliteAgentMessageQueueStore(database);
+    const enqueuedAt = new Date().toISOString();
+    await store.enqueue({
+      ...message,
+      enqueuedAt,
+      attachments: [],
+      source: null,
+      unarchive: true,
+      clearPendingPermissions: false,
+      urgency: null,
+      held: false,
+    });
+    await store.markDispatching(message.recipientId, [message.id], enqueuedAt);
+  } finally {
+    database.close();
+  }
+}
+
+test("after a crash only the dispatch missing from the history is sent again", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: first.cwd,
+      modeId: "full-access",
+    });
+    await client.sendMessage(agent.id, "DELIVERED_NOTE", { messageId: "delivered" });
+    await client.waitForFinish(agent.id, SETTLE.timeout);
+    await client.close();
+    await stopFixture(first.child, true);
+    for (const [id, text] of [
+      ["delivered", "DELIVERED_NOTE"],
+      ["lost", "LOST_NOTE"],
+    ]) {
+      await saveInterruptedDispatch(first.paseoHome, { recipientId: agent.id, id, text });
+    }
+
+    await start();
+    await expect.poll(() => readSavedQueue(first.paseoHome, agent.id), SETTLE).toEqual([]);
+    await expect.poll(() => promptsContaining(root, "LOST_NOTE"), SETTLE).toHaveLength(1);
+
+    expect(await promptsContaining(root, "DELIVERED_NOTE")).toHaveLength(1);
+  });
+}, 60000);
 
 test("Stop holds the queue and its finish notice across a restart until the next prompt", async () => {
   await withDaemons(async ({ root, start, connect }) => {
@@ -647,29 +692,11 @@ test("a message the saved timeline holds is not sent again after a crash mid-dis
     await stopFixture(first.child, false);
     // What a daemon leaves when it dies after the provider took a queued message.
     expect(existsSync(path.join(first.paseoHome, "agent-queues"))).toBe(false);
-    const database = openDaemonDatabase({
-      path: path.join(first.paseoHome, "paseo.db"),
-      modules: [agentMessageQueueSchema],
-      logger: createTestLogger(),
+    await saveInterruptedDispatch(first.paseoHome, {
+      recipientId: agent.id,
+      id: "crashed-delivery",
+      text,
     });
-    try {
-      const store = createSqliteAgentMessageQueueStore(database);
-      await store.enqueue({
-        id: "crashed-delivery",
-        recipientId: agent.id,
-        enqueuedAt: new Date().toISOString(),
-        text,
-        attachments: [],
-        source: null,
-        unarchive: true,
-        clearPendingPermissions: false,
-        urgency: null,
-        held: false,
-      });
-      await store.markDispatching(agent.id, ["crashed-delivery"], new Date().toISOString());
-    } finally {
-      database.close();
-    }
 
     const second = await start();
     const restarted = await connect(second.port);

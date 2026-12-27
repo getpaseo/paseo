@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { ASTNode, NodeType, RendererCallbacks, RenderCapabilities } from '../types';
 import type { MarkdownStyleInternal } from '../../types/MarkdownStyleInternal';
 import type { Styles } from '../styles';
-/** Styles for the nodes that end the document, whose trailing margins are zeroed. */
+/** The nodes that end the document, and the styles they render with. */
 export interface TrailingSpacing {
     nodes: ReadonlySet<ASTNode>;
     style: MarkdownStyleInternal;
@@ -12,7 +12,7 @@ export interface RenderNodeProps {
     node: ASTNode;
     style: MarkdownStyleInternal;
     styles: Styles;
-    trailing?: TrailingSpacing;
+    trailing: TrailingSpacing;
     callbacks: RendererCallbacks;
     capabilities: RenderCapabilities;
     parentType?: NodeType;

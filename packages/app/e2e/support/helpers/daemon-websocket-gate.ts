@@ -1,5 +1,11 @@
-import type { Page, WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import {
+  decodeTerminalStreamFrame,
+  TerminalStreamOpcode,
+} from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { createDroppableSockets } from "./droppable-sockets";
+import { stripServerInfoFeaturesFromText, type ServerFeature } from "./server-features";
 import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
 
 export interface DirectoryBootstrapCounts {
@@ -17,6 +23,7 @@ export interface ClientRequest {
   type?: unknown;
   requestId?: unknown;
   query?: unknown;
+  config?: unknown;
   workspaceId?: unknown;
   workspaceIds?: unknown;
   filter?: { archivedOnly?: unknown };
@@ -26,15 +33,40 @@ export interface ClientRequest {
   payload?: unknown;
   mode?: unknown;
   path?: unknown;
+  cwd?: unknown;
   agentId?: unknown;
   messageId?: unknown;
   text?: unknown;
   activeTurnBehavior?: unknown;
 }
 
+export interface ClientRequestRouteReply {
+  type: string;
+  payload: Record<string, unknown>;
+}
+
 export type ClientRequestRouteDecision = "answer" | "refuse" | "hold";
 
+export type ClientRequestRouteAction =
+  | ClientRequestRouteDecision
+  | { reply: ClientRequestRouteReply };
+
+interface ClientRequestReply {
+  type: "session";
+  message: {
+    type: string;
+    payload: Record<string, unknown>;
+  };
+}
+
+type InternalClientRequestRouteDecision =
+  | ClientRequestRouteDecision
+  | { reply: ClientRequestReply }
+  | { close: { code: number; reason: string } };
+
 export interface ClientRequestRouteHandle {
+  /** Number of requests currently buffered by this route. */
+  heldCount(): number;
   /** Releases held requests onto the server and returns their non-null request IDs. */
   release(): string[];
   /** Stops matching new requests on this route. */
@@ -45,10 +77,19 @@ export interface ClientRequestRouteHandle {
   waitForResponse(requestId: string): Promise<void>;
 }
 
+interface HeldClientRequest {
+  requestId: string | null;
+  send: () => void;
+  /** Answers the request with a host error; the host never sees it. */
+  refuse: (error: string) => void;
+}
+
 interface ClientRequestRouteRule {
-  decide: (request: ClientRequest) => ClientRequestRouteDecision | null;
+  decide: (request: ClientRequest) => InternalClientRequestRouteDecision | null;
   error: string;
-  held: Array<{ requestId: string | null; send: () => void }>;
+  once?: boolean;
+  onMatch?: () => void;
+  held: HeldClientRequest[];
   heldWaiters: Set<() => void>;
 }
 
@@ -138,22 +179,6 @@ function stripAssistantMessageId(
   const event = (envelope.message?.payload ?? envelope.payload)?.event;
   if (event?.type !== "timeline" || event.item?.type !== "assistant_message") return null;
   delete event.item.messageId;
-  return JSON.stringify(envelope);
-}
-
-function stripCanonicalSubmittedPrompts(
-  text: string | null,
-  enabled: boolean,
-  messageType: unknown,
-): string | null {
-  if (!enabled || messageType !== "status" || text === null) return null;
-  const envelope = JSON.parse(text) as {
-    message?: { payload?: { status?: unknown; features?: Record<string, unknown> } };
-    payload?: { status?: unknown; features?: Record<string, unknown> };
-  };
-  const payload = envelope.message?.payload ?? envelope.payload;
-  if (payload?.status !== "server_info" || !payload.features) return null;
-  delete payload.features.canonicalSubmittedPrompts;
   return JSON.stringify(envelope);
 }
 
@@ -306,6 +331,29 @@ function readAgentStreamAssistantText(message: ClientRequest | null): string {
   return typeof item.text === "string" ? item.text : "";
 }
 
+function directoryListingResponseKey(directoryPath: string): string {
+  return `directory-listing-response:${directoryPath}`;
+}
+
+function readDirectoryListingPath(message: ClientRequest | null): string | null {
+  if (
+    message?.type !== "file_explorer_response" ||
+    !message.payload ||
+    typeof message.payload !== "object"
+  ) {
+    return null;
+  }
+  const payload = message.payload as { mode?: unknown; path?: unknown };
+  return payload.mode === "list" && typeof payload.path === "string" ? payload.path : null;
+}
+
+function matchesDirectoryListingResponse(
+  message: ClientRequest | null,
+  directoryPath: string,
+): boolean {
+  return readDirectoryListingPath(message) === directoryPath;
+}
+
 function agentUpdateKey(agentId: string, status: string): string {
   return `agent-update:${agentId}:${status}`;
 }
@@ -345,22 +393,127 @@ function recordClientRequest(
   directoryStarts.total[directory] += 1;
 }
 
+function isFileReadRequestForPath(request: ClientRequest | null, path: string | null): boolean {
+  return (
+    path !== null &&
+    request?.type === "file_explorer_request" &&
+    request.mode === "file" &&
+    request.path === path
+  );
+}
+
+function readFileSubscriptionPath(message: ServerMessage | null): string | null {
+  return message?.type === "fs.file.subscribe.response" &&
+    typeof message.payload?.initial?.path === "string"
+    ? message.payload.initial.path
+    : null;
+}
+
+function createKeyedWaiters() {
+  const waitersByKey = new Map<string, Set<() => void>>();
+  return {
+    wait(key: string): Promise<void> {
+      return new Promise((resolve) => {
+        let waiters = waitersByKey.get(key);
+        if (!waiters) {
+          waiters = new Set();
+          waitersByKey.set(key, waiters);
+        }
+        waiters.add(resolve);
+      });
+    },
+    notify(key: string): void {
+      const waiters = waitersByKey.get(key);
+      if (!waiters) return;
+      waitersByKey.delete(key);
+      for (const resolve of waiters) resolve();
+    },
+  };
+}
+
 /** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
-export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
-  let acceptingConnections = true;
+export async function installDaemonWebSocketGate(
+  page: Page,
+  options: { port?: number; stripServerFeatures?: readonly ServerFeature[] } = {},
+) {
+  const sockets = createDroppableSockets();
+  const strippedServerFeatures = new Set<ServerFeature>(options.stripServerFeatures ?? []);
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
   let forceTimelineEpochReset = false;
   let stripAssistantMessageIds = false;
-  let stripCanonicalSubmittedPromptsFeature = false;
   let shellToolCommandOverride: string | null = null;
   let failingTimelineAgentId: string | null = null;
   let holdingTimelineAgentId: string | null = null;
   const heldTimelineResponses: Array<() => void> = [];
   const heldTimelineResponseWaiters = new Set<() => void>();
+  let holdingTerminalReplay = false;
+  let heldTerminalReplayEnd = false;
+  const heldTerminalFrames: Array<{ browser: WebSocketRoute; frames: Array<string | Buffer> }> = [];
+  const heldTerminalReplayWaiters = new Set<() => void>();
+  const holdTerminalBinaryFrames = (
+    browser: WebSocketRoute,
+    frames: Array<string | Buffer>,
+    binary: Buffer,
+  ): boolean => {
+    if (!holdingTerminalReplay) return false;
+    const frame = decodeTerminalStreamFrame(binary);
+    if (!frame) return false;
+    const isReplayFrame =
+      frame.opcode === TerminalStreamOpcode.ReplayBegin ||
+      frame.opcode === TerminalStreamOpcode.ReplayData ||
+      frame.opcode === TerminalStreamOpcode.ReplayEnd ||
+      frame.opcode === TerminalStreamOpcode.Restore;
+    if (!isReplayFrame && heldTerminalFrames.length === 0) return false;
+    heldTerminalFrames.push({ browser, frames });
+    if (
+      frame.opcode === TerminalStreamOpcode.ReplayEnd ||
+      frame.opcode === TerminalStreamOpcode.Restore
+    ) {
+      heldTerminalReplayEnd = true;
+      for (const resolve of heldTerminalReplayWaiters) resolve();
+      heldTerminalReplayWaiters.clear();
+    }
+    return true;
+  };
   const clientRequestRoutes: ClientRequestRouteRule[] = [];
   const answeredRequestIds = new Set<string>();
-  const responseWaiters = new Map<string, Set<() => void>>();
+  const responseWaiters = createKeyedWaiters();
+  const deliverServerFrames = (
+    browser: WebSocketRoute,
+    frames: Array<string | Buffer>,
+    serverMessage: ClientRequest | null,
+  ): void => {
+    sendWsFrames(browser, frames);
+    recordResponseRequestId(serverMessage);
+    const subscribedPath = readFileSubscriptionPath(serverMessage as ServerMessage | null);
+    if (subscribedPath) {
+      forwardedFileSubscriptions.add(subscribedPath);
+      forwardedFileSubscriptionWaiters.notify(subscribedPath);
+    }
+    const listingPath = readDirectoryListingPath(serverMessage);
+    if (listingPath) forwardedDirectoryListingWaiters.notify(listingPath);
+  };
+  const answerWithHostError = (ws: WebSocketRoute, request: ClientRequest, error: string): void => {
+    try {
+      const errorMessage: ClientRequest = {
+        type: "rpc_error",
+        payload: {
+          requestId: request.requestId,
+          requestType: request.type,
+          error,
+          code: "transport",
+        },
+      };
+      deliverServerFrames(
+        ws,
+        [JSON.stringify({ type: "session", message: errorMessage })],
+        errorMessage,
+      );
+    } catch {
+      sockets.forget(ws);
+    }
+  };
   const handleRoutedRequest = (
     ws: WebSocketRoute,
     server: WebSocketRoute,
@@ -371,6 +524,24 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     for (const rule of clientRequestRoutes) {
       const decision = rule.decide(request);
       if (!decision || decision === "answer") continue;
+      if (rule.once) {
+        const index = clientRequestRoutes.indexOf(rule);
+        if (index >= 0) clientRequestRoutes.splice(index, 1);
+      }
+      rule.onMatch?.();
+      if (typeof decision === "object") {
+        if ("close" in decision) {
+          sockets.forget(ws);
+          void ws.close(decision.close).catch(() => undefined);
+          return true;
+        }
+        try {
+          deliverServerFrames(ws, [JSON.stringify(decision.reply)], decision.reply.message);
+        } catch {
+          sockets.forget(ws);
+        }
+        return true;
+      }
       if (decision === "hold") {
         const requestId = typeof request.requestId === "string" ? request.requestId : null;
         rule.held.push({
@@ -379,32 +550,16 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
             try {
               sendWsFrames(server, frames);
             } catch {
-              activeSockets.delete(ws);
+              sockets.forget(ws);
             }
           },
+          refuse: (error) => answerWithHostError(ws, request, error),
         });
         for (const resolve of rule.heldWaiters) resolve();
         rule.heldWaiters.clear();
         return true;
       }
-      try {
-        sendWsFrames(ws, [
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "rpc_error",
-              payload: {
-                requestId: request.requestId,
-                requestType: request.type,
-                error: rule.error,
-                code: "transport",
-              },
-            },
-          }),
-        ]);
-      } catch {
-        activeSockets.delete(ws);
-      }
+      answerWithHostError(ws, request, rule.error);
       return true;
     }
     return false;
@@ -421,10 +576,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     }
     if (!responseRequestId) return;
     answeredRequestIds.add(responseRequestId);
-    const waiters = responseWaiters.get(responseRequestId);
-    if (!waiters) return;
-    for (const resolve of waiters) resolve();
-    responseWaiters.delete(responseRequestId);
+    responseWaiters.notify(responseRequestId);
   };
   const maybeRewriteHello = (server: WebSocketRoute, text: string | null): boolean => {
     if (!reconnectWithFreshClient || text === null) return false;
@@ -438,12 +590,21 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   };
   type InternalClientRequestRouteHandle = ClientRequestRouteHandle & {
     heldCount(): number;
+    refuse(error: string): void;
   };
   const addClientRequestRoute = (
-    decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
+    decide: (request: ClientRequest) => InternalClientRequestRouteDecision | null,
     error: string,
+    routeOptions: { once?: boolean; onMatch?: () => void } = {},
   ): InternalClientRequestRouteHandle => {
-    const rule: ClientRequestRouteRule = { decide, error, held: [], heldWaiters: new Set() };
+    const rule: ClientRequestRouteRule = {
+      decide,
+      error,
+      once: routeOptions.once,
+      onMatch: routeOptions.onMatch,
+      held: [],
+      heldWaiters: new Set(),
+    };
     clientRequestRoutes.push(rule);
     return {
       release(): string[] {
@@ -453,6 +614,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
           entry.send();
         }
         return requestIds;
+      },
+      refuse(reason: string): void {
+        for (const entry of rule.held.splice(0)) entry.refuse(reason);
       },
       heldCount(): number {
         return rule.held.length;
@@ -470,16 +634,23 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       },
       async waitForResponse(requestId: string): Promise<void> {
         if (answeredRequestIds.has(requestId)) return;
-        await new Promise<void>((resolve) => {
-          let waiters = responseWaiters.get(requestId);
-          if (!waiters) {
-            waiters = new Set();
-            responseWaiters.set(requestId, waiters);
-          }
-          waiters.add(resolve);
-        });
+        await responseWaiters.wait(requestId);
       },
     };
+  };
+  const addOneShotClientRequestRoute = (
+    matches: (request: ClientRequest) => boolean,
+    decide: (request: ClientRequest) => InternalClientRequestRouteDecision,
+  ): { wait: () => Promise<void> } => {
+    let resolveMatched: (() => void) | undefined;
+    const matched = new Promise<void>((resolve) => {
+      resolveMatched = resolve;
+    });
+    addClientRequestRoute((request) => (matches(request) ? decide(request) : null), "", {
+      once: true,
+      onMatch: () => resolveMatched?.(),
+    });
+    return { wait: () => matched };
   };
   let heldSingleRequestRoute: InternalClientRequestRouteHandle | null = null;
   let dropConnectionServerMessageType: string | null = null;
@@ -498,7 +669,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     dropConnectionServerMessageType = null;
     onDroppedConnectionServerMessage?.();
     onDroppedConnectionServerMessage = null;
-    activeSockets.delete(ws);
+    sockets.forget(ws);
     void ws.close().catch(() => undefined);
     void server.close().catch(() => undefined);
     return true;
@@ -507,13 +678,10 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
   const heldServerMessageWaiters = new Set<() => void>();
+  const forwardedDirectoryListingWaiters = createKeyedWaiters();
   const suppressedServerMessageTypes = new Set<string>();
   const suppressedAgentStreamEventTypes = new Set<string>();
   const suppressedAgentStreamItemTypes = new Set<string>();
-  const activeSockets = new Set<WebSocketRoute>();
-  let blockedConnectionCount = 0;
-  let blockedConnectionCountAtDrop = 0;
-  const blockedConnectionWaiters = new Set<() => void>();
   let latestServer: WebSocketRoute | null = null;
   const directoryStarts: DirectoryRequestStartCounts = {
     subscribed: { agents: 0, workspaces: 0 },
@@ -527,8 +695,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   const agentStreamEventCounts = new Map<string, number>();
   const agentStreamItemCounts = new Map<string, number>();
   const serverMessageWaiters = new Set<() => void>();
-  const subscribedFilePaths = new Set<string>();
-  const fileSubscriptionWaiters = new Map<string, () => void>();
+  const forwardedFileSubscriptions = new Set<string>();
+  const forwardedFileSubscriptionWaiters = createKeyedWaiters();
   const observedFileUpdates = new Set<string>();
   const fileUpdateWaiters = new Map<string, () => void>();
   let fileReadPathToHold: string | null = null;
@@ -569,15 +737,6 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   };
 
   const observeFileMessage = (message: ServerMessage | null): void => {
-    if (
-      message?.type === "fs.file.subscribe.response" &&
-      typeof message.payload?.initial?.path === "string"
-    ) {
-      const path = message.payload.initial.path;
-      subscribedFilePaths.add(path);
-      fileSubscriptionWaiters.get(path)?.();
-      fileSubscriptionWaiters.delete(path);
-    }
     if (message) recordFileUpdate(message);
   };
 
@@ -637,7 +796,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     ) {
       return false;
     }
-    heldReadyFileUpdate = () => sendWsFrames(browser, frames);
+    heldReadyFileUpdate = () =>
+      deliverServerFrames(browser, frames, fileMessage as ClientRequest | null);
     resolveHeldReadyFileUpdate?.();
     return true;
   };
@@ -658,11 +818,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     apply(stripAssistantMessageId(current, stripAssistantMessageIds, serverMessage?.type));
     apply(rewriteShellToolCommand(current, shellToolCommandOverride));
     apply(
-      stripCanonicalSubmittedPrompts(
-        current,
-        stripCanonicalSubmittedPromptsFeature,
-        serverMessage?.type,
-      ),
+      serverMessage?.type === "status"
+        ? stripServerInfoFeaturesFromText(current, strippedServerFeatures)
+        : null,
     );
     if (isTimelineResponse) {
       apply(failTimelineResponse(current, failingTimelineAgentId));
@@ -699,22 +857,14 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       ? daemonWsRoutePattern()
       : wsRoutePatternForPort(String(options.port));
   await page.routeWebSocket(routePattern, (ws) => {
-    if (!acceptingConnections) {
-      blockedConnectionCount += 1;
-      for (const resolve of blockedConnectionWaiters) resolve();
-      blockedConnectionWaiters.clear();
-      void ws.close({ code: 1008, reason: "Blocked by reconnect test." });
-      return;
-    }
-
-    activeSockets.add(ws);
+    if (!sockets.admit(ws)) return;
     const server = ws.connectToServer();
     latestServer = server;
     const assembleClient = createWsFrameAssembler();
     const assembleServer = createWsFrameAssembler();
 
     ws.onMessage((raw) => {
-      if (!acceptingConnections) return;
+      if (sockets.isDropped()) return;
       const assembled = assembleClient(raw);
       if (!assembled) return;
       const text = assembled.text;
@@ -727,11 +877,7 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         clientRequests.set(request.type, requests);
       }
       if (handleRoutedRequest(ws, server, assembled.frames, request)) return;
-      if (
-        request?.type === "file_explorer_request" &&
-        request.mode === "file" &&
-        request.path === fileReadPathToHold
-      ) {
+      if (isFileReadRequestForPath(request, fileReadPathToHold)) {
         heldFileReads.push(() => sendWsFrames(server, assembled.frames));
         resolveHeldFileRead?.();
         return;
@@ -739,14 +885,17 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       try {
         sendWsFrames(server, assembled.frames);
       } catch {
-        activeSockets.delete(ws);
+        sockets.forget(ws);
       }
     });
 
     server.onMessage((raw) => {
-      if (!acceptingConnections) return;
+      if (sockets.isDropped()) return;
       const assembled = assembleServer(raw);
       if (!assembled) return;
+      if (assembled.binary && holdTerminalBinaryFrames(ws, assembled.frames, assembled.binary)) {
+        return;
+      }
       const serverMessage = decodeSessionMessage(assembled.text)?.message ?? null;
       if (maybeDropConnectionOnServerMessage(ws, server, serverMessage)) return;
       const outbound = resolveOutboundServerMessage(assembled, serverMessage);
@@ -757,7 +906,9 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (isTimelineResponse && holdingTimelineAgentId) {
         const payload = (outbound.message as { payload?: { agentId?: unknown } } | null)?.payload;
         if (payload?.agentId === holdingTimelineAgentId) {
-          heldTimelineResponses.push(() => sendWsFrames(ws, outbound.frames));
+          heldTimelineResponses.push(() =>
+            deliverServerFrames(ws, outbound.frames, outbound.message),
+          );
           for (const resolve of heldTimelineResponseWaiters) resolve();
           heldTimelineResponseWaiters.clear();
           return;
@@ -774,16 +925,19 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
         return;
       if (holdReadyFileUpdate(ws, outbound.frames, fileMessage)) return;
       try {
-        sendWsFrames(ws, outbound.frames);
-        recordResponseRequestId(outbound.message);
+        deliverServerFrames(ws, outbound.frames, outbound.message);
       } catch {
-        activeSockets.delete(ws);
+        sockets.forget(ws);
       }
     });
   });
 
   const sendHeldServerMessage = (heldServerMessage: HeldServerMessage): void => {
-    sendWsFrames(heldServerMessage.browser, heldServerMessage.frames);
+    deliverServerFrames(
+      heldServerMessage.browser,
+      heldServerMessage.frames,
+      readSessionMessage(heldServerMessage.text),
+    );
     for (const follower of heldServerMessage.agentStreamFollowers) {
       sendWsFrames(heldServerMessage.browser, follower);
     }
@@ -806,13 +960,21 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
 
   return {
     waitForFileSubscription(path: string): Promise<void> {
-      if (subscribedFilePaths.has(path)) return Promise.resolve();
-      return new Promise((resolve) => fileSubscriptionWaiters.set(path, resolve));
+      if (forwardedFileSubscriptions.has(path)) return Promise.resolve();
+      return forwardedFileSubscriptionWaiters.wait(path);
+    },
+    waitForNextFileSubscription(path: string): Promise<void> {
+      return forwardedFileSubscriptionWaiters.wait(path);
     },
     waitForFileUpdate(path: string, status: "ready" | "missing" | "error"): Promise<void> {
       const key = `${path}:${status}`;
       if (observedFileUpdates.has(key)) return Promise.resolve();
       return new Promise((resolve) => fileUpdateWaiters.set(key, resolve));
+    },
+    getFileReadCount(path: string): number {
+      return (clientRequests.get("file_explorer_request") ?? []).filter((request) =>
+        isFileReadRequestForPath(request, path),
+      ).length;
     },
     holdFileReads(path: string): void {
       fileReadPathToHold = path;
@@ -849,23 +1011,12 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       forward?.();
     },
     async drop(): Promise<void> {
-      blockedConnectionCountAtDrop = blockedConnectionCount;
-      acceptingConnections = false;
-      const sockets = Array.from(activeSockets);
-      activeSockets.clear();
-      await Promise.all(
-        sockets.map((ws) =>
-          ws.close({ code: 1008, reason: "Dropped by reconnect test." }).catch(() => undefined),
-        ),
-      );
+      heldTerminalFrames.length = 0;
+      heldTerminalReplayEnd = false;
+      await sockets.drop();
     },
-    async waitForBlockedConnection(): Promise<void> {
-      if (blockedConnectionCount > blockedConnectionCountAtDrop) return;
-      await new Promise<void>((resolve) => blockedConnectionWaiters.add(resolve));
-    },
-    restore(): void {
-      acceptingConnections = true;
-    },
+    waitForBlockedConnection: sockets.waitForBlockedConnection,
+    restore: sockets.restore,
     failTimelineResponses(agentId: string): void {
       failingTimelineAgentId = agentId;
     },
@@ -884,9 +1035,29 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       holdingTimelineAgentId = null;
       for (const forward of heldTimelineResponses.splice(0)) forward();
     },
+    holdTerminalReplay(): void {
+      holdingTerminalReplay = true;
+      heldTerminalReplayEnd = false;
+      heldTerminalFrames.length = 0;
+    },
+    async waitForHeldTerminalReplay(): Promise<void> {
+      if (heldTerminalReplayEnd) return;
+      await new Promise<void>((resolve) => heldTerminalReplayWaiters.add(resolve));
+    },
+    releaseHeldTerminalReplay(): void {
+      holdingTerminalReplay = false;
+      heldTerminalReplayEnd = false;
+      for (const entry of heldTerminalFrames.splice(0)) {
+        try {
+          sendWsFrames(entry.browser, entry.frames);
+        } catch {
+          sockets.forget(entry.browser);
+        }
+      }
+    },
     restoreFresh(): void {
       reconnectWithFreshClient = true;
-      acceptingConnections = true;
+      sockets.restore();
     },
     holdNextClientRequest(type: string): void {
       heldSingleRequestRoute?.remove();
@@ -901,6 +1072,14 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       if (!heldSingleRequestRoute) throw new Error("No client request hold is active");
       return heldSingleRequestRoute.waitForHeldRequest();
     },
+    refuseHeldClientRequest(error: string): void {
+      if (!heldSingleRequestRoute || heldSingleRequestRoute.heldCount() === 0) {
+        throw new Error("No held client request to refuse");
+      }
+      heldSingleRequestRoute.refuse(error);
+      heldSingleRequestRoute.remove();
+      heldSingleRequestRoute = null;
+    },
     releaseHeldClientRequest(): void {
       if (!heldSingleRequestRoute || heldSingleRequestRoute.heldCount() === 0) {
         throw new Error("No held client request to release");
@@ -913,6 +1092,24 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       pendingServerMessageHolds.set(serverMessageKey(type), {
         matches: (message) => message?.type === type,
       });
+    },
+    holdNextDirectoryListingResponse(directoryPath: string): void {
+      pendingServerMessageHolds.set(directoryListingResponseKey(directoryPath), {
+        matches: (message) => matchesDirectoryListingResponse(message, directoryPath),
+      });
+    },
+    waitForHeldDirectoryListingResponse(directoryPath: string): Promise<void> {
+      return waitForHeldKey(directoryListingResponseKey(directoryPath));
+    },
+    releaseHeldDirectoryListingResponse(directoryPath: string): void {
+      const key = directoryListingResponseKey(directoryPath);
+      releaseFirstHeldMessage(
+        (message) => message.key === key,
+        `No held directory listing response for "${directoryPath}" to release`,
+      );
+    },
+    waitForNextDirectoryListingResponse(directoryPath: string): Promise<void> {
+      return forwardedDirectoryListingWaiters.wait(directoryPath);
     },
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };
@@ -1107,7 +1304,11 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       stripAssistantMessageIds = stripped;
     },
     setCanonicalSubmittedPromptsStripped(stripped: boolean): void {
-      stripCanonicalSubmittedPromptsFeature = stripped;
+      if (stripped) {
+        strippedServerFeatures.add("canonicalSubmittedPrompts");
+      } else {
+        strippedServerFeatures.delete("canonicalSubmittedPrompts");
+      }
     },
     setShellToolCommandOverride(command: string | null): void {
       shellToolCommandOverride = command;
@@ -1164,15 +1365,56 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       }
     },
     async waitForAgentStreamEvent(type: string, count = 1): Promise<void> {
-      while ((agentStreamEventCounts.get(type) ?? 0) < count) {
-        await new Promise<void>((resolve) => serverMessageWaiters.add(resolve));
-      }
+      await expect
+        .poll(() => agentStreamEventCounts.get(type) ?? 0, {
+          message: `Waiting for ${count} "${type}" agent_stream event(s). The daemon sends them only to a client already subscribed to that agent's timeline.`,
+          timeout: 30_000,
+          intervals: [50],
+        })
+        .toBeGreaterThanOrEqual(count);
     },
     routeClientRequests(
-      decide: (request: ClientRequest) => ClientRequestRouteDecision | null,
+      decide: (request: ClientRequest) => ClientRequestRouteAction | null,
       error: string,
     ): ClientRequestRouteHandle {
-      return addClientRequestRoute(decide, error);
+      return addClientRequestRoute((request) => {
+        const decision = decide(request);
+        if (decision && typeof decision === "object" && "reply" in decision) {
+          return {
+            reply: {
+              type: "session",
+              message: decision.reply,
+            },
+          };
+        }
+        return decision;
+      }, error);
+    },
+    replyToNextClientRequest(
+      matches: (request: ClientRequest) => boolean,
+      buildReply: (request: ClientRequest) => { type: string; payload: Record<string, unknown> },
+    ): { wait: () => Promise<void> } {
+      return addOneShotClientRequestRoute(matches, (request) => {
+        const reply = buildReply(request);
+        return {
+          reply: {
+            type: "session",
+            message: {
+              type: reply.type,
+              payload: {
+                ...reply.payload,
+                requestId: request.requestId,
+              },
+            },
+          },
+        };
+      });
+    },
+    closeOnNextClientRequest(
+      matches: (request: ClientRequest) => boolean,
+      close: { code: number; reason: string },
+    ): { wait: () => Promise<void> } {
+      return addOneShotClientRequestRoute(matches, () => ({ close }));
     },
   };
 }

@@ -1,3 +1,5 @@
+export type DrawDistanceStage = "initial" | "idle" | "scroll";
+
 interface InitialDrawDistanceFrames {
   requestFrame(callback: () => void): number;
   cancelFrame(id: number): void;
@@ -5,12 +7,12 @@ interface InitialDrawDistanceFrames {
 
 export function createInitialDrawDistanceExpansion(
   frames: InitialDrawDistanceFrames,
-  expand: () => void,
+  onStageChange: (stage: DrawDistanceStage) => void,
 ) {
   let frame: number | null = null;
   let eligible = false;
   let scrolling = false;
-  let expanded = false;
+  let stage: DrawDistanceStage = "initial";
 
   function cancel() {
     if (frame === null) return;
@@ -18,13 +20,18 @@ export function createInitialDrawDistanceExpansion(
     frame = null;
   }
 
+  function setStage(next: DrawDistanceStage) {
+    if (stage === next) return;
+    stage = next;
+    onStageChange(next);
+  }
+
   function scheduleIfIdle() {
-    if (!eligible || scrolling || expanded || frame !== null) return;
+    if (!eligible || scrolling || stage !== "initial" || frame !== null) return;
     frame = frames.requestFrame(() => {
       frame = frames.requestFrame(() => {
         frame = null;
-        expanded = true;
-        expand();
+        setStage("idle");
       });
     });
   }
@@ -32,17 +39,30 @@ export function createInitialDrawDistanceExpansion(
   return {
     schedule() {
       eligible = true;
-      scheduleIfIdle();
+      if (scrolling) {
+        cancel();
+        setStage("scroll");
+      } else {
+        scheduleIfIdle();
+      }
       return () => {
         eligible = false;
         cancel();
       };
     },
-    pauseForScroll() {
+    collapse() {
+      eligible = false;
+      cancel();
+      setStage("initial");
+    },
+    beginScroll() {
       scrolling = true;
       cancel();
+      if (eligible) {
+        setStage("scroll");
+      }
     },
-    resumeAfterScroll() {
+    endScroll() {
       scrolling = false;
       scheduleIfIdle();
     },

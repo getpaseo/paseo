@@ -2,6 +2,7 @@ import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginAccount, PluginCallOrigin, PluginHookEvents } from "@getpaseo/plugin/server";
 import type { AccessChangeEvent, AccessService } from "../access/index.js";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "../authorization/index.js";
 
 /** Derived directly from `@getpaseo/plugin/server` so daemon audit payloads never drift. */
 export type AccessAuditHookName =
@@ -13,17 +14,6 @@ export type AccessAuditHookName =
   | "access.denied.after";
 
 export type AccessAuditEvents = Pick<PluginHookEvents, AccessAuditHookName>;
-
-/** Fallback account for daemon-initiated hooks until PR 4b-2 wires lifecycle caller propagation. */
-export const SYSTEM_PLUGIN_ACCOUNT: PluginAccount = Object.freeze({
-  id: "system",
-  service: true,
-  label: "System",
-  permissions: Object.freeze([] as DaemonPermission[]),
-  metadata: Object.freeze({}),
-});
-
-export const EMPTY_PLUGIN_ORIGIN: PluginCallOrigin = Object.freeze({});
 
 /** The single daemon-account to `PluginAccount` mapper at the plugin boundary. */
 export function toPluginAccount(account: {

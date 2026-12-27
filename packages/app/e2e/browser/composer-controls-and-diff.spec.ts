@@ -39,6 +39,7 @@ import {
   scrollQueueFrom,
   seedAgentWithOpenTurn,
   sendQueuedMessageNow,
+  withdrawQueuedMessagesOnHost,
 } from "../support/helpers/composer-queue";
 import {
   installDaemonWebSocketGate,
@@ -46,6 +47,7 @@ import {
 } from "../support/helpers/daemon-websocket-gate";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { waitForAgentQueueInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { swipeTouchHorizontal } from "../support/helpers/settings";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
@@ -56,6 +58,7 @@ import {
   openFilesPanel,
   scrollDiffToEnd,
 } from "../support/helpers/workspace-tabs";
+import { setTabVisibility } from "../support/helpers/workspace-ui";
 
 const VOICE_MODE = "Enable Voice mode";
 const SEND = "Send message";
@@ -825,6 +828,48 @@ test.describe("Composer queue", () => {
         await expectDeliveredOnce(page, revised);
         await expectDeliveredImage(page, revised);
         await expect(queuedRows(page)).toHaveCount(0);
+      });
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("cached queued messages render across an offline reload and reconcile on reconnect", async ({
+    page,
+  }) => {
+    const cachedPrompt = "Still visible while the host is unreachable.";
+    const freshPrompt = "Queued on the host while the browser was offline.";
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedAgentWithOpenTurn({
+      repoPrefix: "queue-cold-start-",
+      title: "Queue cold start",
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+
+      await test.step("queue a prompt and wait for it to persist to IndexedDB", async () => {
+        await queueMessage(page, cachedPrompt);
+        await setTabVisibility(page, "hidden");
+        await waitForAgentQueueInReplicaCache(page, agent.agentId, cachedPrompt);
+        await setTabVisibility(page, "visible");
+      });
+
+      await test.step("reload with the host unreachable and verify the cached queue renders offline", async () => {
+        await gate.drop();
+        await page.reload();
+        await gate.waitForBlockedConnection();
+        await expect(queuedRow(page, cachedPrompt)).toBeVisible({ timeout: 30_000 });
+        await expect(queuedRows(page)).toHaveCount(1);
+      });
+
+      await test.step("replace the queue on the host while offline, reconnect, and verify live reconciliation", async () => {
+        await withdrawQueuedMessagesOnHost(agent);
+        await queueThroughHost(agent, [freshPrompt]);
+        gate.restore();
+        await expect(queuedRow(page, freshPrompt)).toBeVisible({ timeout: 30_000 });
+        await expect(queuedRow(page, cachedPrompt)).toHaveCount(0);
+        await expect(queuedRows(page)).toHaveCount(1);
       });
     } finally {
       await agent.cleanup();

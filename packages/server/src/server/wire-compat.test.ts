@@ -1,6 +1,7 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
+  asLiveHeartbeats,
   createMessageReceiptsStub,
   createTestCreationService,
   createTestProjectConfigResources,
@@ -282,6 +283,7 @@ function createSessionForWireCompatTest(options?: {
       (new EmptyWorkspaceRegistry() as unknown as SessionOptions["workspaceRegistry"]),
     directorySync: options?.directorySync,
     scheduleService: {} as SessionOptions["scheduleService"],
+    liveHeartbeats: asLiveHeartbeats(),
     checkoutDiffManager: {
       async scheduleRefreshForCwd() {},
       onWorkspaceStateMayHaveChanged() {},

@@ -26,6 +26,10 @@ class CodeBackgroundSpan(
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
       }
+
+    private val firstLineRadii = floatArrayOf(CORNER_RADIUS, CORNER_RADIUS, 0f, 0f, 0f, 0f, CORNER_RADIUS, CORNER_RADIUS)
+    private val lastLineRadii = floatArrayOf(0f, 0f, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, 0f, 0f)
+    private val middleLineRadii = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
   }
 
   // Reusable drawing objects per instance
@@ -115,17 +119,18 @@ class CodeBackgroundSpan(
     isFirst: Boolean,
     isLast: Boolean,
   ) {
+    if (isFirst && isLast) {
+      canvas.drawRoundRect(rect, CORNER_RADIUS, CORNER_RADIUS, sharedBackgroundPaint)
+      canvas.drawRoundRect(rect, CORNER_RADIUS, CORNER_RADIUS, sharedBorderPaint)
+      return
+    }
+
     val radii = createRadii(isFirst, isLast)
 
     path.reset()
     path.addRoundRect(rect, radii, Path.Direction.CW)
     canvas.drawPath(path, sharedBackgroundPaint)
-
-    if (isFirst && isLast) {
-      canvas.drawPath(path, sharedBorderPaint)
-    } else {
-      drawOpenBorders(canvas, isFirst, isLast)
-    }
+    drawOpenBorders(canvas, isFirst, isLast)
   }
 
   private fun drawOpenBorders(
@@ -162,32 +167,12 @@ class CodeBackgroundSpan(
   private fun createRadii(
     isFirst: Boolean,
     isLast: Boolean,
-  ) = when {
-    isFirst && isLast -> {
-      floatArrayOf(
-        CORNER_RADIUS,
-        CORNER_RADIUS,
-        CORNER_RADIUS,
-        CORNER_RADIUS,
-        CORNER_RADIUS,
-        CORNER_RADIUS,
-        CORNER_RADIUS,
-        CORNER_RADIUS,
-      )
+  ): FloatArray =
+    when {
+      isFirst -> firstLineRadii
+      isLast -> lastLineRadii
+      else -> middleLineRadii
     }
-
-    isFirst -> {
-      floatArrayOf(CORNER_RADIUS, CORNER_RADIUS, 0f, 0f, 0f, 0f, CORNER_RADIUS, CORNER_RADIUS)
-    }
-
-    isLast -> {
-      floatArrayOf(0f, 0f, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, CORNER_RADIUS, 0f, 0f)
-    }
-
-    else -> {
-      floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
-    }
-  }
 
   private fun adjustBottomForMargin(
     text: Spanned,

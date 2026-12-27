@@ -9,7 +9,6 @@ import android.widget.ImageButton
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.uimanager.DisplayMetricsHolder
-import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
 import com.swmansion.enriched.markdown.segments.BlockquoteContainerView
@@ -19,7 +18,6 @@ import com.swmansion.enriched.markdown.segments.SegmentViewConfig
 import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.test.TestAstFactory.paragraph
 import com.swmansion.enriched.markdown.test.TestAstFactory.text
-import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -112,24 +110,7 @@ class CodeBlockCopyButtonConstructionTest {
   }
 
   private fun segmentViewConfig(dynamicProps: DynamicBlockProps): SegmentViewConfig =
-    SegmentViewConfig(
-      context = context,
-      style = styleConfig(),
-      allowFontScaling = false,
-      maxFontSizeMultiplier = 1f,
-      accessibilityLabels = AccessibilityLabels(),
-      selectionMenuConfig = SelectionMenuConfig(),
-      textBreakStrategy = "simple",
-      selectable = true,
-      selectionColor = null,
-      selectionHandleColor = null,
-      contextMenuItemTexts = emptyList(),
-      dynamicProps = dynamicProps,
-      onLinkPress = null,
-      onLinkLongPress = null,
-      onTaskListItemPress = null,
-      onContextMenuItemPress = null,
-    )
+    testSegmentViewConfig(context, styleConfig(), dynamicProps)
 
   private fun CodeBlockContainerView.copyButton(): ImageButton =
     (0 until childCount).map { getChildAt(it) }.filterIsInstance<ImageButton>().single()

@@ -1,6 +1,14 @@
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
-import { createAgentProfileWriteQueue } from "./profile-write-queue";
+import {
+  createAgentProfileWriteQueue,
+  duplicateAgentProfile,
+  moveAgentProfile,
+  orderAgentProfiles,
+  removeAgentProfileById,
+  replaceAgentProfile,
+  type AgentProfileListUpdater,
+} from "./profile-write-queue";
 
 function profile(id: string, name = id): AgentProfile {
   return { id, name, provider: "claude", model: "claude-opus-5" };
@@ -113,30 +121,64 @@ describe("createAgentProfileWriteQueue", () => {
     await expect(succeeding).resolves.toEqual([profile("p0"), profile("p2")]);
   });
 
-  it("skips writing when current profiles are unloaded or the updater returns null", async () => {
-    const queue = createAgentProfileWriteQueue();
-    let writeCalls = 0;
-
-    const unloaded = await queue.enqueue("host-a", {
-      readCurrent: () => null,
-      write: async (next) => {
-        writeCalls += 1;
-        return next;
+  async function writeOnce(input: {
+    serverId?: string | null;
+    current: AgentProfile[] | null;
+    updater: AgentProfileListUpdater;
+  }) {
+    const writes: AgentProfile[][] = [];
+    const written = createAgentProfileWriteQueue().enqueue(
+      input.serverId === undefined ? "host-a" : input.serverId,
+      {
+        readCurrent: () => input.current,
+        write: async (next) => {
+          writes.push(next);
+          return next;
+        },
+        updater: input.updater,
       },
-      updater: (current) => [...current, profile("p1")],
-    });
-    expect(unloaded).toBeNull();
+    );
+    return { written, writes };
+  }
 
-    const noop = await queue.enqueue("host-a", {
-      readCurrent: () => [profile("p0")],
-      write: async (next) => {
-        writeCalls += 1;
-        return next;
-      },
-      updater: () => null,
+  const append: AgentProfileListUpdater = (current) => [...current, profile("p1")];
+
+  it.each([
+    { when: "there is no host", serverId: null, current: [profile("p0")] },
+    { when: "the host's profiles have not arrived", serverId: "host-a", current: null },
+  ])("rejects when $when", async ({ serverId, current }) => {
+    const { written, writes } = await writeOnce({ serverId, current, updater: append });
+
+    await expect(written).rejects.toMatchObject({ reason: "host_unavailable" });
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    {
+      edit: "Save",
+      updater: (current: readonly AgentProfile[]) =>
+        replaceAgentProfile(current, "gone", profile("gone", "Renamed")),
+    },
+    {
+      edit: "Duplicate",
+      updater: (current: readonly AgentProfile[]) =>
+        duplicateAgentProfile(current, "gone", (source) => ({ ...source, id: "copy" })),
+    },
+  ])("rejects $edit of a profile that is gone", async ({ updater }) => {
+    const { written, writes } = await writeOnce({ current: [profile("p0")], updater });
+
+    await expect(written).rejects.toMatchObject({ reason: "profile_missing" });
+    expect(writes).toEqual([]);
+  });
+
+  it("resolves with the list, writing nothing, when the profile to remove is already gone", async () => {
+    const { written, writes } = await writeOnce({
+      current: [profile("p0")],
+      updater: (current) => removeAgentProfileById(current, "gone"),
     });
-    expect(noop).toBeNull();
-    expect(writeCalls).toBe(0);
+
+    await expect(written).resolves.toEqual([profile("p0")]);
+    expect(writes).toEqual([]);
   });
 
   it("does not block writes to a different host", async () => {
@@ -167,5 +209,35 @@ describe("createAgentProfileWriteQueue", () => {
     expect(writeB).toEqual([profile("b1")]);
     hostAGate.resolve();
     await expect(writeA).resolves.toEqual([profile("a1")]);
+  });
+});
+
+describe("orderAgentProfiles", () => {
+  it("keeps an edit and an addition that arrived while the rows were being dragged", () => {
+    const latest = [profile("a", "Renamed"), profile("b"), profile("added")];
+
+    expect(orderAgentProfiles(latest, ["b", "removed", "a"])).toEqual([
+      profile("b"),
+      profile("a", "Renamed"),
+      profile("added"),
+    ]);
+  });
+});
+
+describe("moveAgentProfile", () => {
+  const list = [profile("a"), profile("b"), profile("c")];
+  const ids = (profiles: readonly AgentProfile[]) => profiles.map((entry) => entry.id);
+
+  it("moves one profile up, down or to the top", () => {
+    expect(ids(moveAgentProfile(list, "c", "up"))).toEqual(["a", "c", "b"]);
+    expect(ids(moveAgentProfile(list, "a", "down"))).toEqual(["b", "a", "c"]);
+    expect(ids(moveAgentProfile(list, "c", "top"))).toEqual(["c", "a", "b"]);
+  });
+
+  it("leaves the list as it is for a profile that cannot move", () => {
+    expect(moveAgentProfile(list, "a", "up")).toBe(list);
+    expect(moveAgentProfile(list, "a", "top")).toBe(list);
+    expect(moveAgentProfile(list, "c", "down")).toBe(list);
+    expect(moveAgentProfile(list, "removed", "down")).toBe(list);
   });
 });

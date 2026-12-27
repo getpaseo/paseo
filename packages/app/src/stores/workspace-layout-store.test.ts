@@ -1,4 +1,5 @@
 import { openTabInLayoutFocused } from "./workspace-layout-actions";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@react-native-async-storage/async-storage", () => {
@@ -168,9 +169,14 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
 
   const observed: string[][] = [];
   const sync = createViewedTimelineSync({
+    afterPaint: createManualAfterPaintScheduler(),
     replaceDemandedAgentIds: () => undefined,
-    prepare: async () => undefined,
+    prepare: () => ({ withoutHistory: false, done: Promise.resolve() }),
     isArchived: () => false,
+    isInUse: () => false,
+    hiddenTimelineLimit: Number.POSITIVE_INFINITY,
+    residentAgentIds: [],
+    onMembershipPublished: () => undefined,
     canCheckFreshness: () => false,
     applyCurrentTimeline: () => undefined,
     observe: (agentIds) => {
@@ -184,6 +190,8 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
     reportError: () => undefined,
     onCatchUpOwed: () => undefined,
     onCatchUpSettled: () => undefined,
+    flushStreamAgent: () => false,
+    gapAnswered: () => undefined,
   });
   // The edge session-context.tsx owns. Pointing it at subscription instead would resume every
   // agent behind a restored tab on the daemon.
@@ -1937,6 +1945,37 @@ describe("workspace-layout-store actions", () => {
 
     layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
     expect(findPaneContainingTab(layout.root, "terminal_terminal-1")?.id).toBe("main");
+  });
+
+  it("neither closes nor adds the tab of a pending terminal, and reconciles the others", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    store.openTab({
+      workspaceKey,
+      target: { kind: "terminal", terminalId: "pending-open" },
+      intent: "reveal",
+    });
+    store.openTab({
+      workspaceKey,
+      target: { kind: "terminal", terminalId: "gone" },
+      intent: "reveal",
+    });
+
+    store.reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: [],
+      autoOpenAgentIds: [],
+      knownTerminalIds: ["pending-unopened", "other"],
+      standaloneTerminalIds: ["pending-unopened", "other"],
+      pendingTerminalIds: ["pending-open", "pending-unopened"],
+    });
+
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const terminalIds = collectAllTabs(layout.root).flatMap((tab) =>
+      tab.target.kind === "terminal" ? [tab.target.terminalId] : [],
+    );
+    expect(terminalIds).toEqual(["pending-open", "other"]);
   });
 
   it("keeps non-entity tabs in the focused explorer pane", () => {
@@ -5148,7 +5187,7 @@ describe("compact workspace sheet", () => {
       intent: "reveal",
       asTab: true,
     });
-    store.getState().consumePendingOpen(workspaceKey);
+    store.getState().consumePendingOpen(workspaceKey, { workspaceConfirmed: true });
 
     expect(topSheet(store)).toBeUndefined();
     expect(tabKinds(store)).toContain("agent");
@@ -5855,15 +5894,21 @@ describe("pending workspace opens", () => {
       pin: true,
     });
     await store.persist.rehydrate();
-    expect(store.getState().consumePendingOpen("server:alpha")).toBeNull();
+    expect(
+      store.getState().consumePendingOpen("server:alpha", { workspaceConfirmed: true }),
+    ).toBeNull();
     expect(
       store
         .getState()
         .getWorkspaceTabs("server:alpha")
         .filter((tab) => tab.target.kind === "agent"),
     ).toEqual([]);
-    expect(store.getState().consumePendingOpen("server:beta")).toBe("agent_b");
-    expect(store.getState().consumePendingOpen("server:beta")).toBeNull();
+    expect(store.getState().consumePendingOpen("server:beta", { workspaceConfirmed: true })).toBe(
+      "agent_b",
+    );
+    expect(
+      store.getState().consumePendingOpen("server:beta", { workspaceConfirmed: true }),
+    ).toBeNull();
     expect(
       store
         .getState()
@@ -5873,6 +5918,41 @@ describe("pending workspace opens", () => {
     ).toEqual([{ kind: "agent", agentId: "b" }]);
     expect(store.getState().pinnedAgentIdsByWorkspace["server:beta"]).toEqual(new Set(["b"]));
     expect(store.getState().pendingOpenByWorkspace).toEqual({});
+  });
+
+  it("opens on a cached workspace once and keeps the request until the host confirms it", () => {
+    const store = createWorkspaceLayoutStore();
+    const workspaceKey = "server:cached";
+    const selectedTabId = () => {
+      const layout = store.getState().layoutByWorkspace[workspaceKey];
+      return findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId;
+    };
+    const picked = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "picked" },
+      intent: "reveal",
+    });
+    store.getState().deferOpenTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "linked" },
+      intent: "reveal",
+    });
+
+    const cached = { workspaceConfirmed: false };
+    expect(store.getState().consumePendingOpen(workspaceKey, cached)).toBe("agent_linked");
+    expect(selectedTabId()).toBe("agent_linked");
+
+    store.getState().focusTab(workspaceKey, picked!);
+    expect(store.getState().consumePendingOpen(workspaceKey, cached)).toBeNull();
+    expect(store.getState().pendingOpenByWorkspace[workspaceKey]?.target).toEqual({
+      kind: "agent",
+      agentId: "linked",
+    });
+
+    const confirmed = { workspaceConfirmed: true };
+    expect(store.getState().consumePendingOpen(workspaceKey, confirmed)).toBeNull();
+    expect(store.getState().pendingOpenByWorkspace).toEqual({});
+    expect(selectedTabId()).toBe(picked);
   });
 });
 
