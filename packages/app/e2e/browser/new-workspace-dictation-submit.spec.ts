@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import {
   expectDictationToast,
+  expectNoDictationToast,
   installSyntheticMicrophone,
   sessionMessage,
 } from "../support/helpers/dictation";
@@ -11,6 +12,7 @@ import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
+  checkOutStartingRef,
   openNewWorkspaceComposer,
   selectExistingWorktree,
   selectWorkspaceIsolation,
@@ -174,9 +176,14 @@ function addWorktree(repoPath: string, branch: string): void {
   });
 }
 
-async function dictateAndSend(page: Page, waitForAudio: () => Promise<void>): Promise<void> {
+/** `count` is how many dictations this page has made, this one included. */
+async function dictateAndSend(
+  page: Page,
+  harness: { waitForAudio(count: number): Promise<void> },
+  count = 1,
+): Promise<void> {
   await page.getByRole("button", { name: "Start dictation" }).click();
-  await waitForAudio();
+  await harness.waitForAudio(count);
   await page.getByRole("button", { name: "Insert transcription and send" }).click();
 }
 
@@ -197,7 +204,7 @@ test.describe("New Workspace dictation submit", () => {
       });
       await selectWorkspaceIsolation(page, "local");
 
-      await dictateAndSend(page, harness.waitForAudio);
+      await dictateAndSend(page, harness);
       await harness.waitForCreateRequest();
 
       const composer = page.getByRole("textbox", { name: "Message agent..." });
@@ -214,27 +221,40 @@ test.describe("New Workspace dictation submit", () => {
     }
   });
 
-  test("does not send to a worktree chosen after Insert & Send", async ({ page, onCleanup }) => {
-    const seeded = await seedWorkspace({ repoPrefix: "dictation-worktree-switch-" });
+  test("does not send to a checkout chosen after Insert & Send", async ({ page, onCleanup }) => {
+    const seeded = await seedWorkspace({ repoPrefix: "dictation-checkout-switch-" });
     onCleanup(seeded.cleanup);
     addWorktree(seeded.repoPath, "spoken-for");
     addWorktree(seeded.repoPath, "chosen-later");
     await installSyntheticMicrophone(page);
-    const harness = await installDictationFailureHarness(page, () =>
-      selectExistingWorktree(page, "chosen-later"),
-    );
+    let beforeFinal = () => selectExistingWorktree(page, "chosen-later");
+    const harness = await installDictationFailureHarness(page, () => beforeFinal());
+    const expectSavedToDraft = async () => {
+      await expectDictationToast(page, "Transcription saved to draft");
+      await expectComposerText(composerLocator(page), TRANSCRIPT);
+      await expect(composerLocator(page)).toBeEditable();
+      await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+    };
 
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
     await openNewWorkspaceComposer(page, seeded);
-    await selectWorkspaceIsolation(page, "existing");
-    await selectExistingWorktree(page, "spoken-for");
-    await dictateAndSend(page, harness.waitForAudio);
 
-    await expectDictationToast(page, "Transcription saved to draft");
-    await expectComposerText(composerLocator(page), TRANSCRIPT);
-    await expect(composerLocator(page)).toBeEditable();
-    await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+    await test.step("another existing worktree", async () => {
+      await selectWorkspaceIsolation(page, "existing");
+      await selectExistingWorktree(page, "spoken-for");
+      await dictateAndSend(page, harness);
+      await expectSavedToDraft();
+    });
+
+    await test.step("the default branch itself instead of a new branch from it", async () => {
+      await expectNoDictationToast(page);
+      await fillComposerDraft(page, "");
+      await selectWorkspaceIsolation(page, "worktree");
+      beforeFinal = () => checkOutStartingRef(page);
+      await dictateAndSend(page, harness, 2);
+      await expectSavedToDraft();
+    });
   });
 
   test("keeps each spoken prompt with the input it was spoken into", async ({
@@ -256,7 +276,7 @@ test.describe("New Workspace dictation submit", () => {
 
     await test.step("a terminal chosen meanwhile does not take the chat's", async () => {
       beforeFinal = () => selectLaunchOption(page, PROMPT_PROFILE.id);
-      await dictateAndSend(page, harness.waitForAudio);
+      await dictateAndSend(page, harness);
       await expectDictationToast(page, "Transcription saved to draft");
       await expectComposerText(terminalPromptInput(page), "");
       await expect(page).toHaveURL(/\/new(?:\?.*)?$/);

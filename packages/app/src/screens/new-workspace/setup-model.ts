@@ -148,25 +148,27 @@ export function refActionOf(input: {
  * new worktree starts from counts only when one is created.
  */
 export function placementKeyOf(
-  { pickerSelection, refActions, branch }: SetupState,
+  { refActions, branch }: Pick<SetupState, "refActions" | "branch">,
   screen: {
     createsWorktree: boolean;
     workingDirectory: string | null;
+    /** What a new worktree starts from: the user's pick, else the default. */
+    baseItem: PickerItem | null;
     supportsRefActions: boolean;
   },
 ): string {
   if (!screen.createsWorktree) {
     return JSON.stringify({ directory: screen.workingDirectory });
   }
-  const { selectedItem } = pickerSelection;
+  const { baseItem } = screen;
   const base =
-    selectedItem &&
+    baseItem &&
     pickerItemToCheckoutRequest(
-      selectedItem,
+      baseItem,
       refActionOf({
         refActions,
         supportsRefActions: screen.supportsRefActions,
-        kind: selectedItem.kind,
+        kind: baseItem.kind,
       }),
     );
   return JSON.stringify({ newWorktreeOf: screen.workingDirectory, base, branch });

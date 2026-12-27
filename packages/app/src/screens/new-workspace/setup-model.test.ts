@@ -372,46 +372,54 @@ describe("placement key", () => {
   const NEW_WORKTREE = {
     createsWorktree: true,
     workingDirectory: "/repo",
+    baseItem: branchItem("refs/remotes/origin/main"),
     supportsRefActions: true,
   };
   const IN_PLACE = { ...NEW_WORKTREE, createsWorktree: false };
 
-  function setupWithKey(screen: typeof NEW_WORKTREE) {
-    const setup = createNewWorkspaceSetup(READY, recordingEffects().effects);
-    return { setup, key: () => placementKeyOf(setup.getSnapshot(), screen) };
+  function newSetup() {
+    return createNewWorkspaceSetup(READY, recordingEffects().effects);
   }
 
   it("changes with the directory the workspace works in", () => {
-    const { setup } = setupWithKey(IN_PLACE);
+    const state = newSetup().getSnapshot();
     const keyIn = (workingDirectory: string) =>
-      placementKeyOf(setup.getSnapshot(), { ...IN_PLACE, workingDirectory });
+      placementKeyOf(state, { ...IN_PLACE, workingDirectory });
 
     expect(keyIn("/worktrees/a")).not.toBe(keyIn("/worktrees/b"));
     expect(keyIn("/worktrees/a")).toBe(keyIn("/worktrees/a"));
   });
 
-  it("changes with what a new worktree starts from, and with its branch", async () => {
-    const { setup, key } = setupWithKey(NEW_WORKTREE);
-    const keys = [key()];
+  it("changes with what a new worktree starts from", () => {
+    const state = newSetup().getSnapshot();
+    const keyFrom = (baseItem: PickerItem) => placementKeyOf(state, { ...NEW_WORKTREE, baseItem });
 
-    setup.chooseRef(branchItem("refs/heads/dev"));
-    keys.push(key());
+    expect(keyFrom(branchItem("refs/heads/dev"))).not.toBe(keyFrom(PULL_REQUEST));
+  });
+
+  it("changes when the default base is checked out instead of branched off", () => {
+    const setup = newSetup();
+    const branchedOff = placementKeyOf(setup.getSnapshot(), NEW_WORKTREE);
+
     setup.chooseRefAction("branch", "checkout");
-    keys.push(key());
-    await commandsOf(setup).setBranch("spoken");
-    keys.push(key());
-    setup.chooseRef(PULL_REQUEST);
-    keys.push(key());
 
-    expect(new Set(keys).size).toBe(keys.length);
+    expect(placementKeyOf(setup.getSnapshot(), NEW_WORKTREE)).not.toBe(branchedOff);
+  });
+
+  it("changes with the new branch's name", async () => {
+    const setup = newSetup();
+    const unnamed = placementKeyOf(setup.getSnapshot(), NEW_WORKTREE);
+
+    await commandsOf(setup).setBranch("spoken");
+
+    expect(placementKeyOf(setup.getSnapshot(), NEW_WORKTREE)).not.toBe(unnamed);
   });
 
   it("ignores the starting ref when no worktree is created", () => {
-    const { setup, key } = setupWithKey(IN_PLACE);
-    const before = key();
+    const state = newSetup().getSnapshot();
 
-    setup.dispatchPicker({ type: "picker-selected", item: PULL_REQUEST });
-
-    expect(key()).toBe(before);
+    expect(placementKeyOf(state, { ...IN_PLACE, baseItem: PULL_REQUEST })).toBe(
+      placementKeyOf(state, IN_PLACE),
+    );
   });
 });

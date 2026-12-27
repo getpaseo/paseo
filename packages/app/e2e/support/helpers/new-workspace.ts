@@ -437,6 +437,14 @@ export async function openBranchPicker(page: Page): Promise<void> {
   await trigger.click();
 }
 
+/** Switches Branch off to Check out and leaves the starting ref as it is. */
+export async function checkOutStartingRef(page: Page): Promise<void> {
+  await openBranchPicker(page);
+  await page.getByTestId("new-workspace-ref-picker-checkout").click();
+  await page.keyboard.press("Escape");
+  await expectPickerClosed(page);
+}
+
 export async function selectPickerOptionByKeyboard(page: Page, label: string): Promise<void> {
   const searchInput = page.getByPlaceholder("Search branches");
   await expect(searchInput).toBeVisible({ timeout: 30_000 });

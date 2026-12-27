@@ -1119,33 +1119,6 @@ export function NewWorkspaceScreen({
     existingWorktrees,
     projectDirectory: selectedSourceDirectory,
   });
-  const dictationTarget = useNewWorkspaceDictationTarget({
-    draftKeys: { chat: draftKey, terminal: buildNewWorkspaceTerminalDraftKey(draftId) },
-    launchTarget,
-    selectLaunchTarget: setManualLaunchTarget,
-    currentRoute: {
-      serverId,
-      sourceDirectory: sourceDirectoryProp,
-      projectId,
-      displayName: displayNameProp,
-      draftId,
-      noProject: routeNoProject,
-      launch,
-    },
-    selection: {
-      serverId: selectedServerId,
-      sourceDirectory: selectedSourceDirectory ?? undefined,
-      projectId:
-        (selectedProject && getHostProjectId(selectedProject, selectedServerId)) ?? undefined,
-      displayName: selectedProject?.projectName,
-      noProject: projectChoice.kind === "no-project",
-    },
-    placementKey: placementKeyOf(setupState, {
-      createsWorktree: showRefPicker,
-      workingDirectory,
-      supportsRefActions,
-    }),
-  });
 
   const {
     branchDetails,
@@ -1174,6 +1147,34 @@ export function NewWorkspaceScreen({
       (checkoutStatus ? defaultBasePickerItem(checkoutStatus, workspaceStart) : null),
     [checkoutStatus, selectedItem, workspaceStart],
   );
+  const dictationTarget = useNewWorkspaceDictationTarget({
+    draftKeys: { chat: draftKey, terminal: buildNewWorkspaceTerminalDraftKey(draftId) },
+    launchTarget,
+    selectLaunchTarget: setManualLaunchTarget,
+    currentRoute: {
+      serverId,
+      sourceDirectory: sourceDirectoryProp,
+      projectId,
+      displayName: displayNameProp,
+      draftId,
+      noProject: routeNoProject,
+      launch,
+    },
+    selection: {
+      serverId: selectedServerId,
+      sourceDirectory: selectedSourceDirectory ?? undefined,
+      projectId:
+        (selectedProject && getHostProjectId(selectedProject, selectedServerId)) ?? undefined,
+      displayName: selectedProject?.projectName,
+      noProject: projectChoice.kind === "no-project",
+    },
+    placementKey: placementKeyOf(setupState, {
+      createsWorktree: showRefPicker,
+      workingDirectory,
+      baseItem,
+      supportsRefActions,
+    }),
+  });
   const { options, itemById, selectedOptionId }: PickerOptionData = useMemo(
     () =>
       buildPickerOptionData({
