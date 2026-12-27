@@ -17,7 +17,12 @@ import {
   useHostRuntimeStore,
   type HostRuntimeStore,
 } from "@/runtime/host-runtime";
-import { withFreshness, type LocalQueryInput, type ReadOptions } from "./query";
+import {
+  observeQueryOptions,
+  withFreshness,
+  type LocalQueryInput,
+  type ReadOptions,
+} from "./query";
 
 // Apart from `./query` because these sit on the host runtime, which itself reaches `./query`:
 // one module for both is an import cycle.
@@ -91,6 +96,40 @@ export function hostQueryOptions<
 ): UseQueryOptions<TQueryFnData, TError, TData, TQueryKey> {
   const status = runtime.getSnapshot(input.serverId ?? "")?.connectionStatus;
   return onHost(input, runtime, status === "online");
+}
+
+/** Keeps a host read observed outside React, re-syncing as the host goes online or offline. */
+export function observeHostQuery<
+  TQueryFnData,
+  TError = Error,
+  TData = TQueryFnData,
+  TQueryKey extends QueryKey = QueryKey,
+>(
+  input: HostQueryInput<TQueryFnData, TError, TData, TQueryKey>,
+  runtime: HostRuntimeStore,
+  queryClient: QueryClient,
+  onChange: () => void,
+): () => void {
+  const host = input.serverId ?? "";
+  let stopQuery: (() => void) | null = null;
+  let wasOnline: boolean | null = null;
+  const sync = () => {
+    const online = runtime.getSnapshot(host)?.connectionStatus === "online";
+    if (online === wasOnline) return;
+    wasOnline = online;
+    stopQuery?.();
+    stopQuery = null;
+    if (online && input.enabled !== false) {
+      stopQuery = observeQueryOptions(onHost(input, runtime, true), queryClient, onChange);
+    }
+    onChange();
+  };
+  sync();
+  const unsubscribeHost = runtime.subscribe(host, sync);
+  return () => {
+    unsubscribeHost();
+    stopQuery?.();
+  };
 }
 
 function onHost<TQueryFnData, TError, TData, TQueryKey extends QueryKey>(

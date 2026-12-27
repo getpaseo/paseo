@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Keyboard, Platform, Text, View } from "react-native";
+import { Keyboard, Platform, type ScrollView as RNScrollView, Text, View } from "react-native";
 import type {
   DimensionValue,
   StyleProp,
@@ -23,10 +23,7 @@ import {
 } from "@gorhom/bottom-sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
-import type { LucideIcon } from "lucide-react-native";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import Search from "lucide-react-native/icons/search";
-import X from "lucide-react-native/icons/x";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
@@ -36,6 +33,7 @@ import {
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { useDragScrollContainer } from "@/dnd";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
@@ -53,6 +51,7 @@ import {
   mutedIconColorMapping,
   useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
+import { Icon, type IconSource } from "@/components/ui/icon";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
@@ -370,17 +369,6 @@ function SheetContent({ style, children }: { style: StyleProp<ViewStyle>; childr
 }
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const ThemedHeaderGlyph = withUnistyles(function HeaderGlyph({
-  icon: Icon,
-  size,
-  color,
-}: {
-  icon: LucideIcon;
-  size: number;
-  color?: string;
-}) {
-  return <Icon size={size} color={color} />;
-});
 
 /**
  * The one icon button of a sheet header: the back arrow, the close X, and every action passed
@@ -395,7 +383,7 @@ export function SheetHeaderIconButton({
   disabled = false,
   testID,
 }: {
-  icon: LucideIcon;
+  icon: IconSource;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   onPress: () => void;
@@ -416,7 +404,7 @@ export function SheetHeaderIconButton({
       {busy ? (
         <ThemedLoadingSpinner size={glyphSize} uniProps={mutedIconColorMapping} />
       ) : (
-        <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
+        <Icon source={icon} bareSize="md" />
       )}
     </ToolbarButton>
   );
@@ -429,17 +417,16 @@ export function SheetHeaderMenuButton({
   disabled = false,
   testID,
 }: {
-  icon: LucideIcon;
+  icon: IconSource;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   disabled?: boolean;
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
-  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
-      <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
+      <Icon source={icon} bareSize="md" />
     </ToolbarButton>
   );
 }
@@ -450,7 +437,7 @@ function SheetHeaderBackButton({ back }: { back: SheetHeaderBack }) {
   const button = (
     <ToolbarPill floating={false} testID="sheet-header-back-pill">
       <SheetHeaderIconButton
-        icon={ArrowLeft}
+        icon="back"
         label={back.accessibilityLabel ?? back.label ?? t("common.actions.back")}
         onPress={back.onPress}
         testID="sheet-header-back"
@@ -541,7 +528,7 @@ export function SheetHeaderView({
             {showCloseButton ? (
               <ToolbarPill floating={false} testID="sheet-header-close-pill">
                 <SheetHeaderIconButton
-                  icon={X}
+                  icon="close"
                   label={t("common.actions.close")}
                   onPress={onClose}
                   testID={closeTestID}
@@ -747,6 +734,12 @@ function CompactSheetBody({
   // while a scrollable body without a footer pads its scroll content so items scroll behind the
   // system bar and still clear it at rest.
   const bodyClearanceStyle = useBottomSheetSafeAreaPaddingStyle(scrollable && !footer);
+  const scrollRef = useRef<RNScrollView>(null);
+  const { scrollProps: dragScrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+    disabled: !scrollable,
+  });
   return (
     <SheetVisibleFrame footer={footer} safeAreaInset={scrollable ? "footer" : "frame"}>
       {header ? (
@@ -760,14 +753,18 @@ function CompactSheetBody({
       <View style={[styles.compactStaticContent, bodyStyle]}>
         {scrollable ? (
           <ScrollView
+            ref={scrollRef}
+            {...dragScrollProps}
             style={styles.bottomSheetVisibleScroll}
             contentContainerStyle={SCROLL_CONTENT_GROW}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
-              <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
-            </Animated.View>
+            <ScrollScope>
+              <Animated.View style={[SCROLL_CONTENT_GROW, bodyClearanceStyle]}>
+                <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+              </Animated.View>
+            </ScrollScope>
           </ScrollView>
         ) : (
           <View style={styles.compactStaticContent}>
@@ -1048,6 +1045,13 @@ function AdaptiveModalSheetPresentation({
     onKeyDown: handleOverlayKeyDown,
     initialFocus,
   });
+  const desktopScrollRef = useRef<RNScrollView>(null);
+  const { scrollProps: desktopDragScrollProps, ScrollScope: DesktopScrollScope } =
+    useDragScrollContainer({
+      scrollRef: desktopScrollRef,
+      axis: "vertical",
+      disabled: surface !== "dialog" || !scrollable,
+    });
 
   if (surface === "sheet") {
     return (
@@ -1101,12 +1105,16 @@ function AdaptiveModalSheetPresentation({
       <View style={[scrollable ? styles.desktopScrollContainer : desktopStaticStyle, bodyStyle]}>
         {scrollable ? (
           <ScrollView
+            ref={desktopScrollRef}
+            {...desktopDragScrollProps}
             style={styles.desktopScroll}
             contentContainerStyle={SCROLL_CONTENT_GROW}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator
           >
-            <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+            <DesktopScrollScope>
+              <SheetContent style={[styles.contentGrow, contentStyle]}>{children}</SheetContent>
+            </DesktopScrollScope>
           </ScrollView>
         ) : (
           <SheetContent style={[desktopStaticStyle, contentStyle]}>{children}</SheetContent>
@@ -1117,7 +1125,11 @@ function AdaptiveModalSheetPresentation({
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
             <ToolbarPill floating={false} testID="sheet-header-close-pill">
-              <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+              <SheetHeaderIconButton
+                icon="close"
+                label={t("common.actions.close")}
+                onPress={onClose}
+              />
             </ToolbarPill>
           </View>
         </IconButtonChromeProvider>

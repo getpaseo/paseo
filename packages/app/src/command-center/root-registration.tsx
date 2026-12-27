@@ -13,10 +13,10 @@ import Home from "lucide-react-native/icons/house";
 import Import from "lucide-react-native/icons/import";
 import Keyboard from "lucide-react-native/icons/keyboard";
 import Palette from "lucide-react-native/icons/palette";
-import PanelLeft from "lucide-react-native/icons/panel-left";
 import Plus from "lucide-react-native/icons/plus";
 import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
+import { lucideIcon } from "@/components/ui/icon";
 import { useThemeOptions } from "@/appearance/theme-options";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
@@ -64,7 +64,7 @@ const ThemedFolder = withUnistyles(Folder, (theme) => ({ color: theme.colors.for
 const ThemedCircleDashed = withUnistyles(CircleDashed, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
-const ThemedPanelLeft = withUnistyles(PanelLeft, (theme) => ({
+const ThemedPanelLeft = withUnistyles(lucideIcon("sidebar-left"), (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedArrowLeftRight = withUnistyles(ArrowLeftRight, (theme) => ({

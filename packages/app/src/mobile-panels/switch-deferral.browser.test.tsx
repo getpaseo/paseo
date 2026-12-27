@@ -372,6 +372,7 @@ const EMPTY_TEXT_REPLACEMENT = {
   text: "",
 };
 const NOOP = () => {};
+const DICTATION_TARGET = { key: "agent-1", sendsTo: "agent-1", open: null };
 const ZERO_REVISION = () => 0;
 
 describe("composer deferral during a workspace switch", () => {
@@ -387,6 +388,7 @@ describe("composer deferral during a workspace switch", () => {
               <Composer
                 serverId={SERVER_ID}
                 agentId="agent-1"
+                dictationTarget={DICTATION_TARGET}
                 workspaceId={WORKSPACE.workspaceId}
                 isPaneFocused
                 textSource={EMPTY_TEXT_SOURCE}

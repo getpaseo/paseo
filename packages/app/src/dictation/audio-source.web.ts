@@ -140,7 +140,10 @@ async function finalizeRecorderStoppedPromise(
   }
 }
 
-function createMediaRecorderSession(stream: MediaStream): RecorderSession {
+function createMediaRecorderSession(
+  stream: MediaStream,
+  options?: { onStart?: () => void },
+): RecorderSession {
   const RecorderCtor =
     typeof window !== "undefined"
       ? (window as Window & { MediaRecorder?: typeof MediaRecorder }).MediaRecorder
@@ -161,6 +164,9 @@ function createMediaRecorderSession(stream: MediaStream): RecorderSession {
   recorder.ondataavailable = (event: BlobEvent) => {
     if (event?.data) audioChunks.push(event.data);
   };
+  if (options?.onStart) {
+    recorder.addEventListener("start", options.onStart, { once: true });
+  }
   recorder.addEventListener("error", (event: Event) => stoppedReject?.(event));
   recorder.addEventListener("stop", () => {
     try {
@@ -185,41 +191,51 @@ function createMediaRecorderSession(stream: MediaStream): RecorderSession {
 
 async function disposeCapture(
   capture: ActiveWebCapture,
-  drain?: {
-    canDrain: () => boolean;
-    emitPcmSegments: (pcm: Int16Array) => void;
-    onError: ((err: Error) => void) | undefined;
+  options: {
+    releaseLive: (() => Promise<void>) | null;
+    drain?: {
+      canDrain: () => boolean;
+      emitPcmSegments: (pcm: Int16Array) => void;
+      onError: ((err: Error) => void) | undefined;
+    };
   },
 ): Promise<void> {
   capture.detachEndedListeners();
-  if (drain) {
-    // Keep `processor.onaudioprocess` attached while disconnecting the microphone source,
-    // stopping tracks, and closing the AudioContext so already-queued ScriptProcessorNode
-    // callbacks drain cleanly before teardown.
+  // Step 1: Detach PCM intake so zero freshly unmuted audio bleeds into the recording.
+  if (options.drain) {
+    // Keep `processor.onaudioprocess` attached while disconnecting the microphone source
+    // so already-queued ScriptProcessorNode callbacks still drain cleanly before teardown.
     if (capture.source) ignoreErrors(() => capture.source!.disconnect());
   } else {
     disconnectAudioNodes(capture.processor, capture.source, capture.gain);
   }
-  stopStreamTracks(capture.stream);
   if (capture.recorder) {
     const { recorder, stoppedPromise } = capture.recorder;
     ignoreErrors(() => {
       if (recorder.state === "recording") recorder.stop();
     });
-    if (drain) {
-      await finalizeRecorderStoppedPromise(
-        stoppedPromise,
-        capture.context,
-        drain.emitPcmSegments,
-        drain.canDrain,
-        drain.onError,
-      );
-    } else {
+    if (!options.drain) {
       void stoppedPromise.catch(() => undefined);
     }
   }
+
+  // Step 2: Release output mute and await bounded settlement while mic tracks are still live
+  // (keeping Bluetooth HFP / PipeWire headset-head-unit active during unmute).
+  await options.releaseLive?.();
+
+  // Step 3: Close microphone tracks, finish any recorder decode, and close AudioContext.
+  stopStreamTracks(capture.stream);
+  if (capture.recorder && options.drain) {
+    await finalizeRecorderStoppedPromise(
+      capture.recorder.stoppedPromise,
+      capture.context,
+      options.drain.emitPcmSegments,
+      options.drain.canDrain,
+      options.drain.onError,
+    );
+  }
   await closeAudioContext(capture.context);
-  if (drain) {
+  if (options.drain) {
     disconnectAudioNodes(capture.processor, null, capture.gain);
   }
 }
@@ -230,6 +246,7 @@ export function createDictationAudioSource(
   const lifecycle = new CaptureLifecycle({
     onVolumeChange: config.onVolumeChange,
     onPausedChange: config.onPausedChange,
+    onCaptureLive: config.onCaptureLive,
   });
 
   let activeCapture: ActiveWebCapture | null = null;
@@ -267,16 +284,19 @@ export function createDictationAudioSource(
     activeCapture = null;
 
     try {
-      if (!snapshot) return;
+      if (!snapshot) {
+        await stopHandle.releaseLive?.();
+        return;
+      }
       if (!discard) {
         snapshot.drainStopHandle = stopHandle;
       }
-      await disposeCapture(
-        snapshot,
-        discard
+      await disposeCapture(snapshot, {
+        releaseLive: stopHandle.releaseLive,
+        drain: discard
           ? undefined
           : { canDrain: () => stopHandle.canDrain(), emitPcmSegments, onError: config.onError },
-      );
+      });
       if (stopHandle.canDrain() && snapshot.pending.length > 0) {
         config.onPcmSegment(int16ToUint8(snapshot.pending));
       }
@@ -304,7 +324,10 @@ export function createDictationAudioSource(
     const prior = activeCapture;
     activeCapture = null;
     if (prior) {
-      await disposeCapture(prior);
+      await disposeCapture(prior, { releaseLive: attempt.releasePriorLive });
+      lifecycle.assertStartCurrent(attempt);
+    } else if (attempt.releasePriorLive) {
+      await attempt.releasePriorLive();
       lifecycle.assertStartCurrent(attempt);
     }
 
@@ -376,6 +399,9 @@ export function createDictationAudioSource(
         if (!isActiveSession && !isDrainingSession) return;
         const input = event.inputBuffer.getChannelData(0);
         if (isActiveSession) {
+          if (input.length > 0) {
+            lifecycle.reportCaptureLive(attempt);
+          }
           let sumSquares = 0;
           for (let i = 0; i < input.length; i += 1) sumSquares += input[i] * input[i];
           lifecycle.reportVolume(
@@ -399,10 +425,17 @@ export function createDictationAudioSource(
     }
 
     try {
-      commitSession(
-        { source: null, processor: null, gain: null },
-        createMediaRecorderSession(stream),
-      );
+      let recorderStarted = false;
+      const recording = createMediaRecorderSession(stream, {
+        onStart: () => {
+          recorderStarted = true;
+          lifecycle.reportCaptureLive(attempt);
+        },
+      });
+      commitSession({ source: null, processor: null, gain: null }, recording);
+      if (recorderStarted) {
+        lifecycle.reportCaptureLive(attempt);
+      }
     } catch (error) {
       stopStreamTracks(stream);
       await closeAudioContext(context);

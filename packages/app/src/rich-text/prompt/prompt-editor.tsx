@@ -15,6 +15,8 @@ import {
   type TextStyle,
 } from "react-native";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import { useKeyedState } from "@/hooks/use-keyed-state";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import type {
   PromptEditorHandle,
   PromptEditorProps,
@@ -138,20 +140,47 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
   } = props;
   const inputRef = useRef<EditingTextInputHandle | null>(null);
   const selectionRef = useRef(endOf(initialText));
+  const layoutDeferral = useLayoutCommitDeferral();
   // Native text inputs report no line count, so an invisible copy of the text reports it.
-  const [measuredText, setMeasuredText] = useState(initialText);
+  // Keyed by `resetKey` so draft reloads sync during render without a SyncLane layout setState.
+  const [measuredText, setMeasuredText] = useKeyedState(resetKey, initialText);
+
+  const syncInputText = useCallback(
+    (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
+      // Reloading the text already shown leaves the native caret, and so the snapshot, where it is.
+      const reloadsShownText = selection === undefined && text === inputRef.current?.getText();
+      if (!reloadsShownText) selectionRef.current = selection ?? endOf(text);
+      // Without a requested selection the native input keeps its own caret, as it did before the seam.
+      inputRef.current?.replaceText(text, selection, options);
+    },
+    [],
+  );
+
+  const reloadInputText = useCallback(
+    (text: string): (() => void) | undefined => {
+      const previousText = inputRef.current?.getText() ?? "";
+      syncInputText(text);
+      // Clearing non-empty text on the same native input discards Android's cached multiline
+      // height. Deferring the swap during a split workspace transition keeps Commit 1 free of
+      // SyncLane updates while still clearing text before paint above.
+      if (text === "" && previousText !== "") {
+        return applyOrDeferLayoutUpdate(layoutDeferral, () => {
+          if (inputRef.current?.getText() !== "") return;
+          inputRef.current?.reset();
+        });
+      }
+      return undefined;
+    },
+    [layoutDeferral, syncInputText],
+  );
 
   const replaceText = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
       if (text !== "") onDirty();
-      // Reloading the text already shown leaves the native caret, and so the snapshot, where it is.
-      const reloadsShownText = selection === undefined && text === inputRef.current?.getText();
-      if (!reloadsShownText) selectionRef.current = selection ?? endOf(text);
       setMeasuredText(text);
-      // Without a requested selection the native input keeps its own caret, as it did before the seam.
-      inputRef.current?.replaceText(text, selection, options);
+      syncInputText(text, selection, options);
     },
-    [onDirty],
+    [onDirty, setMeasuredText, syncInputText],
   );
 
   const getSnapshot = useCallback(
@@ -182,10 +211,12 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
         inputRef.current?.reset();
       },
     }),
-    [getSnapshot, onDirty, replaceText],
+    [getSnapshot, onDirty, replaceText, setMeasuredText],
   );
 
-  useResetKey({ resetKey, initialText, replaceText });
+  // Render already synced `pristineEmpty` and `measuredText` for `resetKey`, so layout only
+  // updates the imperative native input (and resets multiline height if clearing non-empty text).
+  useResetKey({ resetKey, initialText, replaceText: reloadInputText });
 
   const handleFocus = useCallback(() => {
     // Once focused, native may queue a keystroke before JS sees it; exclude this instance from
@@ -200,7 +231,7 @@ function DocumentEditor(props: PromptEditorProps & { onDirty: () => void }): Rea
       setMeasuredText(text);
       onChangeText(text);
     },
-    [onChangeText, onDirty],
+    [onChangeText, onDirty, setMeasuredText],
   );
 
   const handleSelectionChange = useCallback(

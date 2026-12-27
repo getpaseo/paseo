@@ -1,7 +1,19 @@
 export interface SortableItemSlot {
   key: string;
+  /** Original index in the list's full `data` array. */
+  index: number;
   start: number;
   size: number;
+}
+
+function findSlotPosition(slots: readonly SortableItemSlot[], fullIndex: number): number {
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    if (slot && slot.index === fullIndex) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 function sortableSourcePrefix(listId: string): string {
@@ -24,25 +36,44 @@ export function sortableListTargetId(listId: string): string {
 }
 
 /**
- * Returns the insertion boundary index in `[0..slots.length]` for `localPointer`
+ * Returns the insertion boundary index in `[0..totalCount]` for `localPointer`
  * (measured relative to the list container's leading edge along the sort axis).
+ * Preserves full-list indices when `slots` is a sparse virtualized window.
  */
 export function computeInsertionIndex(
   localPointer: number,
   slots: readonly SortableItemSlot[],
 ): number {
-  let insertion = 0;
+  if (slots.length === 0) return 0;
+  let pos = 0;
   for (let i = 0; i < slots.length; i += 1) {
     const slot = slots[i];
     if (!slot) continue;
     const midpoint = slot.start + slot.size / 2;
     if (localPointer >= midpoint) {
-      insertion = i + 1;
+      pos = i + 1;
     } else {
       break;
     }
   }
-  return insertion;
+  if (pos === 0) {
+    const first = slots[0];
+    return first ? first.index : 0;
+  }
+  if (pos >= slots.length) {
+    const last = slots[slots.length - 1];
+    return last ? last.index + 1 : slots.length;
+  }
+  const prev = slots[pos - 1];
+  const next = slots[pos];
+  if (!prev || !next) {
+    return next ? next.index : pos;
+  }
+  if (next.index > prev.index + 1) {
+    const gapMid = (prev.start + prev.size + next.start) / 2;
+    return localPointer <= gapMid ? prev.index + 1 : next.index;
+  }
+  return next.index;
 }
 
 /**
@@ -76,34 +107,40 @@ export function moveToIndicatorIndex(fromIndex: number, toIndex: number): number
 }
 
 /**
- * Computes the destination array index in `[0..slots.length - 1]` for `activeIndex`
- * given `localPointer` relative to the list container's leading edge.
+ * Computes the destination array index in `[0..totalCount - 1]` for `activeIndex`
+ * given `localPointer` (or the dragged item's live leading/trailing bounds) relative to
+ * the list container's leading edge.
  * Compares against the original (pre-displacement) slot midpoints so variable-size items
- * never oscillate across frames.
+ * never oscillate across frames, and preserves original list indices when `slots` is a
+ * sparse virtualized measurement window.
  */
 export function computeTargetIndex(
   localPointer: number,
   slots: readonly SortableItemSlot[],
   activeIndex: number,
+  activeBounds?: { start: number; end: number },
 ): number {
-  if (slots.length <= 1 || activeIndex < 0 || activeIndex >= slots.length) {
+  const activePos = findSlotPosition(slots, activeIndex);
+  if (slots.length <= 1 || activePos < 0) {
     return Math.max(0, activeIndex);
   }
+  const forwardProbe = activeBounds ? activeBounds.end : localPointer;
+  const backwardProbe = activeBounds ? activeBounds.start : localPointer;
   let target = activeIndex;
-  for (let i = activeIndex + 1; i < slots.length; i += 1) {
+  for (let i = activePos + 1; i < slots.length; i += 1) {
     const slot = slots[i];
     if (!slot) continue;
-    if (localPointer >= slot.start + slot.size / 2) {
-      target = i;
+    if (forwardProbe >= slot.start + slot.size / 2) {
+      target = slot.index;
     } else {
       break;
     }
   }
-  for (let i = activeIndex - 1; i >= 0; i -= 1) {
+  for (let i = activePos - 1; i >= 0; i -= 1) {
     const slot = slots[i];
     if (!slot) continue;
-    if (localPointer <= slot.start + slot.size / 2) {
-      target = i;
+    if (backwardProbe <= slot.start + slot.size / 2) {
+      target = slot.index;
     } else {
       break;
     }
@@ -128,8 +165,8 @@ function shiftRange(
 
 /**
  * Computes per-item axis translate offsets when moving `fromIndex` to `toIndex`.
- * Accounts for variable item heights/widths and inter-item gaps so displaced siblings
- * land on the exact post-drop layout coordinates.
+ * Accounts for variable item heights/widths, inter-item gaps, and sparse virtualized
+ * measurement windows so displaced siblings land on the exact post-drop layout coordinates.
  */
 export function computeSiblingDisplacements(
   slots: readonly SortableItemSlot[],
@@ -141,16 +178,21 @@ export function computeSiblingDisplacements(
   for (const slot of slots) {
     result.set(slot.key, 0);
   }
-  const activeSlot = slots[fromIndex];
-  const targetSlot = slots[toIndex];
+  const fromPos = findSlotPosition(slots, fromIndex);
+  const toPos = findSlotPosition(slots, toIndex);
+  const activeSlot = fromPos >= 0 ? slots[fromPos] : undefined;
+  const targetSlot = toPos >= 0 ? slots[toPos] : undefined;
   if (!activeSlot || !targetSlot || fromIndex === toIndex) {
     return result;
   }
 
-  if (toIndex > fromIndex) {
-    const nextSlot = slots[fromIndex + 1];
-    const stride = nextSlot ? nextSlot.start - activeSlot.start : activeSlot.size;
-    shiftRange(result, slots, fromIndex + 1, toIndex, -stride);
+  if (toPos > fromPos) {
+    const nextSlot = slots[fromPos + 1];
+    const stride =
+      nextSlot && nextSlot.index === fromIndex + 1
+        ? nextSlot.start - activeSlot.start
+        : activeSlot.size;
+    shiftRange(result, slots, fromPos + 1, toPos, -stride);
     if (options?.includeActive) {
       result.set(
         activeSlot.key,
@@ -160,11 +202,12 @@ export function computeSiblingDisplacements(
     return result;
   }
 
-  const prevSlot = slots[fromIndex - 1];
-  const stride = prevSlot
-    ? activeSlot.start + activeSlot.size - (prevSlot.start + prevSlot.size)
-    : activeSlot.size;
-  shiftRange(result, slots, toIndex, fromIndex - 1, stride);
+  const prevSlot = slots[fromPos - 1];
+  const stride =
+    prevSlot && prevSlot.index === fromIndex - 1
+      ? activeSlot.start + activeSlot.size - (prevSlot.start + prevSlot.size)
+      : activeSlot.size;
+  shiftRange(result, slots, toPos, fromPos - 1, stride);
   if (options?.includeActive) {
     result.set(activeSlot.key, targetSlot.start - activeSlot.start);
   }
@@ -173,23 +216,37 @@ export function computeSiblingDisplacements(
 
 /**
  * Returns the pixel offset along the sort axis for an insertion indicator at `insertionIndex`
- * in `[0..slots.length]`.
+ * in `[0..totalCount]`, mapping full-list indices cleanly against sparse virtualized slots.
  */
 export function computeIndicatorOffset(
   slots: readonly SortableItemSlot[],
   insertionIndex: number,
 ): number {
   if (slots.length === 0) return 0;
-  if (insertionIndex <= 0) {
-    return slots[0]?.start ?? 0;
+  const first = slots[0];
+  if (first && insertionIndex <= first.index) {
+    return first.start;
   }
-  if (insertionIndex >= slots.length) {
-    const last = slots[slots.length - 1];
-    return last ? last.start + last.size : 0;
+  const last = slots[slots.length - 1];
+  if (last && insertionIndex > last.index) {
+    return last.start + last.size;
   }
-  const prev = slots[insertionIndex - 1];
-  const next = slots[insertionIndex];
+  let pos = slots.length;
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    if (slot && slot.index >= insertionIndex) {
+      pos = i;
+      break;
+    }
+  }
+  if (pos <= 0) return first?.start ?? 0;
+  if (pos >= slots.length) return last ? last.start + last.size : 0;
+  const prev = slots[pos - 1];
+  const next = slots[pos];
   if (!prev || !next) return 0;
   const prevEnd = prev.start + prev.size;
+  if (next.index > prev.index + 1) {
+    return insertionIndex <= prev.index + 1 ? prevEnd : next.start;
+  }
   return (prevEnd + next.start) / 2;
 }

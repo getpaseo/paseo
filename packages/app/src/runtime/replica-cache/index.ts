@@ -7,9 +7,9 @@ import {
   AgentOptionControlSchema,
   AgentRuntimeInfoSchema,
   AgentStatusSchema,
-  AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
   ProviderOptionsSchema,
+  ToolCallTimelineItemPayloadSchema,
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
@@ -103,6 +103,13 @@ export interface CachedTimeline {
   hasOlder: boolean;
   /** Set when these messages were captured while a turn was open and not yet caught up. */
   unsettledTurn?: UnsettledTurn;
+}
+
+export type TimelineWarmOutcome = "warmed" | "already_warm" | "miss" | "skipped";
+export type TimelineSyncReadSource = "held" | "sqlite" | "pending" | "miss" | "unavailable";
+
+export interface TimelineSyncReadInfo {
+  source: TimelineSyncReadSource;
 }
 
 const PERSIST_DELAY_MS = 1_000;
@@ -224,7 +231,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("tool_call"),
     provider: AgentProviderSchema,
-    item: AgentTimelineItemPayloadSchema.refine((item) => item.type === "tool_call"),
+    item: ToolCallTimelineItemPayloadSchema,
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -431,7 +438,14 @@ const StoredProjectSchema = z.strictObject({
   projectKind: z.enum(["git", "non_git", "directory"]),
 });
 
+// A saved chat is trusted only when this version wrote it. Builds before #15002 could save a chat
+// with rows missing, repeated or stuck in an old state, under a range the daemon answers as
+// current, so it would never be corrected. Their copies have no version. A rejected chat is read
+// from the daemon when it is next opened; no other row kind is touched.
+const TIMELINE_VERSION = 1 as const;
+
 const StoredTimelineSchema = z.strictObject({
+  version: z.literal(TIMELINE_VERSION),
   agentId: z.string(),
   items: z.array(StoredTimelineItemSchema),
   range: z
@@ -782,9 +796,6 @@ function deserializeAgentToolCall(
   stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
 ): AgentToolCallData {
   const tool = stored.item;
-  if (tool.type !== "tool_call") {
-    throw new Error("Stored tool call contains a non-tool timeline item");
-  }
   return {
     provider: stored.provider,
     callId: tool.callId,
@@ -1014,6 +1025,7 @@ function encodeTimelineEnvelope(
   coverage: Pick<StoredTimeline, "range" | "hasOlder">,
 ) {
   const fields = {
+    version: TIMELINE_VERSION,
     agentId: timeline.agentId,
     ...coverage,
     ...(timeline.unsettledTurn
@@ -1261,6 +1273,9 @@ export class ReplicaCache {
   // Drained batch held only while a persist() write executes, so sync/async reads see in-flight
   // changes without blocking on unrelated keys or retaining payloads after flush.
   private inFlightBatch: PendingReplicaBatch | null = null;
+  // Single decoded timeline pre-read on touch-down, consumed once on the matching readTimelineSync
+  // and cleared whenever that row or host changes.
+  private heldTimeline: { serverId: string; agentId: string; value: CachedTimeline } | null = null;
   private readonly hostMutations = createHostMutationTracker();
   // Hosts whose stored directory was evicted. Only a baseline stores their directory again.
   private readonly invalidatedHosts = new Set<string>();
@@ -1373,18 +1388,59 @@ export class ReplicaCache {
   }
 
   /**
-   * Reads a cached timeline synchronously without retaining payloads in memory. Returns:
-   * - `CachedTimeline` when present in pending writes or SQLite,
+   * Pre-reads a timeline row from SQLite into the single held decoded copy without mutating
+   * persistence state or eviction order. Warming another chat replaces any held copy. Rows waiting
+   * in pending or in-flight writes keep the ordinary pending path and are not held.
+   */
+  warmTimeline(serverId: string, agentId: string): TimelineWarmOutcome {
+    const key: ReplicaRowKey = { serverId, kind: "timeline", id: agentId };
+    if (this.resolveNonStoredRowSync(key, () => null) !== undefined) {
+      this.heldTimeline = null;
+      return "skipped";
+    }
+    if (
+      this.heldTimeline &&
+      this.heldTimeline.serverId === serverId &&
+      this.heldTimeline.agentId === agentId
+    ) {
+      return "already_warm";
+    }
+    this.heldTimeline = null;
+    const stored = this.resolveStoredRowSync(
+      key,
+      (row) => parseTimelineRow(row, agentId) ?? undefined,
+    );
+    if (stored.source !== "sqlite" || !stored.value) return "miss";
+    this.heldTimeline = { serverId, agentId, value: stored.value };
+    return "warmed";
+  }
+
+  /**
+   * Reads a cached timeline synchronously. Holds at most one decoded copy pre-read by
+   * `warmTimeline()`, which is handed over once and cleared immediately on any `readTimelineSync()`
+   * call (and cleared on any mutation to that row or host). Returns:
+   * - `CachedTimeline` when present in pending writes, the single held copy, or SQLite,
    * - `null` when definitely absent (removed host, pending delete, or SQLite miss),
    * - `undefined` when unavailable (store not open, no sync read support, host mutation in flight,
    *   store returned `undefined` / threw, or stored row is unreadable) so callers fall back to
    *   `readTimeline()`.
    */
-  readTimelineSync(serverId: string, agentId: string): CachedTimeline | null | undefined {
+  readTimelineSync(
+    serverId: string,
+    agentId: string,
+    onRead?: (info: TimelineSyncReadInfo) => void,
+  ): CachedTimeline | null | undefined {
+    const held = this.heldTimeline;
+    this.heldTimeline = null;
     return this.readRowSync(
       { serverId, kind: "timeline", id: agentId },
       (row) => (row.kind === "timeline" ? this.parsePendingTimeline(row.value) : undefined),
       (row) => parseTimelineRow(row, agentId) ?? undefined,
+      {
+        consumeHeld: () =>
+          held && held.serverId === serverId && held.agentId === agentId ? held.value : undefined,
+        onSource: onRead ? (source) => onRead({ source }) : undefined,
+      },
     );
   }
 
@@ -1478,29 +1534,78 @@ export class ReplicaCache {
     key: ReplicaRowKey,
     readPending: (row: StructuredReplicaUpsert) => Value | null | undefined,
     parseStored: (row: ReplicaRow) => Value | undefined,
+    hooks?: {
+      consumeHeld?: () => Value | undefined;
+      onSource?: (source: TimelineSyncReadSource) => void;
+    },
   ): Value | null | undefined {
-    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") return undefined;
-    if (!this.activeServerIds.has(key.serverId)) return null;
+    const result = this.resolveRowSync(key, readPending, parseStored, hooks?.consumeHeld);
+    hooks?.onSource?.(result.source);
+    return result.value;
+  }
+
+  private resolvePendingRowSync<Value>(
+    batch: PendingReplicaBatch | null,
+    pendingKey: string,
+    readPending: (row: StructuredReplicaUpsert) => Value | null | undefined,
+  ): { value: Value | null | undefined; source: TimelineSyncReadSource } | undefined {
+    if (!batch) return undefined;
+    if (batch.deletes.has(pendingKey)) return { value: null, source: "miss" };
+    const upsert = batch.upserts.get(pendingKey);
+    if (!upsert) return undefined;
+    const value = readPending(upsert);
+    if (value === undefined) return { value: undefined, source: "unavailable" };
+    if (value === null) return { value: null, source: "miss" };
+    return { value, source: "pending" };
+  }
+
+  private resolveNonStoredRowSync<Value>(
+    key: ReplicaRowKey,
+    readPending: (row: StructuredReplicaUpsert) => Value | null | undefined,
+  ): { value: Value | null | undefined; source: TimelineSyncReadSource } | undefined {
+    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") {
+      return { value: undefined, source: "unavailable" };
+    }
+    if (!this.activeServerIds.has(key.serverId)) return { value: null, source: "miss" };
 
     const pendingKey = pendingRowKey(key);
-    if (this.pending.deletes.has(pendingKey)) return null;
-    const pending = this.pending.upserts.get(pendingKey);
-    if (pending) return readPending(pending);
+    const pendingResult = this.resolvePendingRowSync(this.pending, pendingKey, readPending);
+    if (pendingResult) return pendingResult;
 
-    if (this.hostMutations.has(key.serverId)) return undefined;
+    if (this.hostMutations.has(key.serverId)) return { value: undefined, source: "unavailable" };
 
-    if (this.inFlightBatch?.deletes.has(pendingKey)) return null;
-    const inFlight = this.inFlightBatch?.upserts.get(pendingKey);
-    if (inFlight) return readPending(inFlight);
+    return this.resolvePendingRowSync(this.inFlightBatch, pendingKey, readPending);
+  }
 
+  private resolveRowSync<Value>(
+    key: ReplicaRowKey,
+    readPending: (row: StructuredReplicaUpsert) => Value | null | undefined,
+    parseStored: (row: ReplicaRow) => Value | undefined,
+    consumeHeld?: () => Value | undefined,
+  ): { value: Value | null | undefined; source: TimelineSyncReadSource } {
+    const nonStored = this.resolveNonStoredRowSync(key, readPending);
+    if (nonStored) return nonStored;
+
+    const held = consumeHeld?.();
+    if (held !== undefined) return { value: held, source: "held" };
+
+    return this.resolveStoredRowSync(key, parseStored);
+  }
+
+  private resolveStoredRowSync<Value>(
+    key: ReplicaRowKey,
+    parseStored: (row: ReplicaRow) => Value | undefined,
+  ): { value: Value | null | undefined; source: TimelineSyncReadSource } {
     try {
-      const rows = this.rowStore.readSync(key.serverId, [key.kind], [key.id]);
-      if (rows === undefined) return undefined;
+      const rows = this.rowStore.readSync?.(key.serverId, [key.kind], [key.id]);
+      if (rows === undefined) return { value: undefined, source: "unavailable" };
       const row = rows[0];
-      return row ? parseStored(row) : null;
+      if (!row) return { value: null, source: "miss" };
+      const parsed = parseStored(row);
+      return { value: parsed, source: parsed === undefined ? "unavailable" : "sqlite" };
     } catch {
       // Leave invalid-row deletion to the async read path.
-      return undefined;
+      return { value: undefined, source: "unavailable" };
     }
   }
 
@@ -1631,6 +1736,7 @@ export class ReplicaCache {
     changes: ReplicaRowChanges,
     shouldApply?: () => boolean,
   ): Promise<void> {
+    this.clearHeldTimelineForChanges(changes);
     return this.queueOperation(async () => {
       if (shouldApply && !shouldApply()) return;
       const applied = this.invalidatedHosts.has(serverId) ? { ...changes, upserts: [] } : changes;
@@ -1803,7 +1909,10 @@ export class ReplicaCache {
     const next = new Set(serverIds);
     const removed = [...this.activeServerIds].filter((serverId) => !next.has(serverId));
     const added = [...next].filter((serverId) => !this.activeServerIds.has(serverId));
-    for (const serverId of [...removed, ...added]) this.invalidateHostReads(serverId);
+    for (const serverId of [...removed, ...added]) {
+      this.invalidateHostReads(serverId);
+      this.clearHeldTimelineForHost(serverId);
+    }
     this.activeServerIds.clear();
     for (const serverId of next) this.activeServerIds.add(serverId);
     for (const serverId of removed) {
@@ -1818,6 +1927,8 @@ export class ReplicaCache {
   reconcileServerId(oldServerId: string, newServerId: string): void {
     this.invalidateHostReads(oldServerId);
     this.invalidateHostReads(newServerId);
+    this.clearHeldTimelineForHost(oldServerId);
+    this.clearHeldTimelineForHost(newServerId);
     const rows = this.storedRows.get(oldServerId);
     if (rows) {
       const newRows = this.storedRows.get(newServerId) ?? new Map<string, ReplicaRowSize>();
@@ -1905,6 +2016,7 @@ export class ReplicaCache {
 
   private queueUpsert(row: StructuredReplicaUpsert): void {
     this.invalidateRowReads(row);
+    this.clearHeldTimelineForUpsert(row);
     const key = pendingRowKey(row);
     this.pending.deletes.delete(key);
     this.pending.upserts.set(key, row);
@@ -1912,9 +2024,42 @@ export class ReplicaCache {
 
   private queueDelete(key: ReplicaRowKey): void {
     this.invalidateRowReads(key);
+    this.clearHeldTimelineForDelete(key);
     const pendingKey = pendingRowKey(key);
     this.pending.upserts.delete(pendingKey);
     this.pending.deletes.set(pendingKey, key);
+  }
+
+  private clearHeldTimelineForUpsert(row: ReplicaRowKey): void {
+    if (row.kind === "timeline") this.clearHeldTimelineForRow(row.serverId, row.id);
+  }
+
+  private clearHeldTimelineForDelete(key: ReplicaRowKey): void {
+    if (key.kind === "timeline" || key.kind === "agent") {
+      this.clearHeldTimelineForRow(key.serverId, key.id);
+    }
+  }
+
+  private clearHeldTimelineForRow(serverId: string, agentId: string): void {
+    if (
+      this.heldTimeline &&
+      this.heldTimeline.serverId === serverId &&
+      this.heldTimeline.agentId === agentId
+    ) {
+      this.heldTimeline = null;
+    }
+  }
+
+  private clearHeldTimelineForHost(serverId: string): void {
+    if (this.heldTimeline?.serverId === serverId) {
+      this.heldTimeline = null;
+    }
+  }
+
+  private clearHeldTimelineForChanges(changes: ReplicaRowChanges): void {
+    if (!this.heldTimeline) return;
+    for (const key of changes.deletes) this.clearHeldTimelineForDelete(key);
+    for (const row of changes.upserts) this.clearHeldTimelineForUpsert(row);
   }
 
   private touchSyncRow(serverId: string, partitionKey: string): void {
@@ -2089,6 +2234,7 @@ export class ReplicaCache {
   }
 
   private applyStoredChanges(changes: ReplicaRowChanges): void {
+    this.clearHeldTimelineForChanges(changes);
     const touchedServerIds = new Set<string>();
     for (const key of changes.deletes) {
       const rows = this.storedRows.get(key.serverId);
@@ -2278,6 +2424,7 @@ export class ReplicaCache {
       projectedTotal -= bytes;
       projectedBytes.delete(serverId);
       evicted.add(serverId);
+      this.clearHeldTimelineForHost(serverId);
       if (this.storedRows.has(serverId)) {
         await this.hostMutations.track([serverId], () => this.rowStore.deleteHost(serverId));
       }
@@ -2297,6 +2444,7 @@ export class ReplicaCache {
   }
 
   private removeStoredHost(serverId: string): void {
+    this.clearHeldTimelineForHost(serverId);
     this.totalBytes -= this.hostBytes.get(serverId) ?? 0;
     this.storedRows.delete(serverId);
     this.hostBytes.delete(serverId);
@@ -2343,6 +2491,7 @@ export class ReplicaCache {
         const unknownSyncDeletes: ReplicaRowKey[] = [];
         for (const host of hosts) {
           if (!this.activeServerIds.has(host.serverId)) {
+            this.clearHeldTimelineForHost(host.serverId);
             await this.rowStore.deleteHost(host.serverId);
             continue;
           }

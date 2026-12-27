@@ -1,6 +1,6 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/utils/regexParser";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForgeShorthand } from "@/git/forge-shorthand";
 import { compileMarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { createMarkdownSourcePreparer, prepareMarkdownSource } from "./source";
@@ -117,6 +117,51 @@ describe("prepared source cache", () => {
     const streaming = prepare("streaming", undefined, { cache: false });
     expect(prepare("streaming", undefined, { cache: false })).not.toBe(streaming);
     expect(prepare("settled")).toBe(settled);
+  });
+
+  it("looks up cached multi-KB sources without JSON.stringify copying the markdown", () => {
+    const { prepare } = createCountingPreparer();
+    const bigSource = "Paragraph with `src/app.ts` and text.\n\n".repeat(400);
+    const commands = new Set(["review", "commit"]);
+    const first = prepare(bigSource, "/repo", { commandNames: commands });
+
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    try {
+      expect(prepare(bigSource, "/repo", { commandNames: commands })).toBe(first);
+      expect(prepare(bigSource, "/repo", { commandNames: new Set(["commit", "review"]) })).toBe(
+        first,
+      );
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it("avoids cache key collisions across delimiter characters and preserves matcher order", () => {
+    const { prepare } = createCountingPreparer();
+    const a = compileMarkdownMatcherPattern(/\bENG-\d+\b/);
+    const b = compileMarkdownMatcherPattern(/\bOPS-\d+\b/);
+    if (!a.ok || !b.ok) throw new Error("Expected valid matcher patterns");
+
+    const inputs: Parameters<typeof prepare>[] = [
+      [source, undefined, { forgeReferencePattern: "a|b" }],
+      [source, "a", { forgeReferencePattern: "b" }],
+      [source, "a|b", { forgeReferencePattern: undefined }],
+      [source, "", { forgeReferencePattern: undefined }],
+      [source, "/repo", { matcherPatterns: [a.pattern, b.pattern] }],
+      [source, "/repo", { matcherPatterns: [b.pattern, a.pattern] }],
+    ];
+    const results = inputs.map((input) => prepare(...input));
+    expect(new Set(results).size).toBe(inputs.length);
+  });
+
+  it("keeps the replacement variant cached when eviction deletes the same source's old bucket", () => {
+    const { prepare } = createCountingPreparer(2);
+    prepare(source, "/repo-a");
+    prepare("other", "/repo-a");
+    const repoBFirst = prepare(source, "/repo-b");
+    const repoBSecond = prepare(source, "/repo-b");
+    expect(repoBSecond).toBe(repoBFirst);
   });
 });
 

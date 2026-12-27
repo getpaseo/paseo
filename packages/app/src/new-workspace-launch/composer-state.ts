@@ -6,7 +6,10 @@ import {
   substitutePrompt,
 } from "@getpaseo/protocol/terminal-profiles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import { resolveLaunchProfile, type LaunchTarget } from "./target";
+import type { AgentInputDraft } from "@/composer/draft/input-draft";
+import type { ComposerTextSource } from "@/composer/text-source";
+import type { TextReplacement } from "@/composer/types";
+import { formatLaunchTarget, resolveLaunchProfile, type LaunchTarget } from "./target";
 
 export interface TerminalComposerState {
   isTerminalLaunch: boolean;
@@ -14,8 +17,8 @@ export interface TerminalComposerState {
   selectedTerminalProfile: TerminalProfile | null;
   /** False when there is nothing to type, which puts the composer in read-only. */
   terminalTakesPrompt: boolean;
-  /** The composer's content: the typed text, or the resolved command when read-only. */
-  terminalComposerValue: string;
+  /** The resolved command to show in place of a prompt. Null when there is something to type. */
+  terminalCommand: string | null;
   /** Placeholder for the editable cases. Empty when read-only, which shows a command instead. */
   terminalPlaceholder: string;
   /**
@@ -34,20 +37,15 @@ export interface TerminalComposerState {
 export interface ResolveTerminalComposerStateInput {
   launchTarget: LaunchTarget;
   terminalProfiles: readonly TerminalProfile[];
-  terminalPromptText: string;
   commandPlaceholder: string;
   promptPlaceholder: (profileName: string) => string;
   submitLabel: string;
 }
 
-function launchKey(target: LaunchTarget): string {
-  return target.kind === "chat" ? "chat" : `terminal:${target.profileId}`;
-}
-
 export function resolveTerminalComposerState(
   input: ResolveTerminalComposerStateInput,
 ): TerminalComposerState {
-  const { launchTarget, terminalProfiles, terminalPromptText } = input;
+  const { launchTarget, terminalProfiles } = input;
   const selectedTerminalProfile = resolveLaunchProfile(launchTarget, terminalProfiles);
   const isTerminalLaunch = launchTarget.kind === "terminal";
 
@@ -59,10 +57,10 @@ export function resolveTerminalComposerState(
       isTerminalLaunch,
       selectedTerminalProfile: null,
       terminalTakesPrompt: true,
-      terminalComposerValue: terminalPromptText,
+      terminalCommand: null,
       terminalPlaceholder: input.commandPlaceholder,
       terminalSubmitLabel: undefined,
-      launchFocusKey: launchKey(launchTarget),
+      launchFocusKey: formatLaunchTarget(launchTarget),
     };
   }
 
@@ -71,12 +69,12 @@ export function resolveTerminalComposerState(
     isTerminalLaunch,
     selectedTerminalProfile,
     terminalTakesPrompt: takesPrompt,
-    terminalComposerValue: takesPrompt
-      ? terminalPromptText
-      : formatResolvedCommand(substitutePrompt(selectedTerminalProfile, terminalPromptText)),
+    terminalCommand: takesPrompt
+      ? null
+      : formatResolvedCommand(substitutePrompt(selectedTerminalProfile, "")),
     terminalPlaceholder: takesPrompt ? input.promptPlaceholder(selectedTerminalProfile.name) : "",
     terminalSubmitLabel: takesPrompt ? undefined : input.submitLabel,
-    launchFocusKey: launchKey(launchTarget),
+    launchFocusKey: formatLaunchTarget(launchTarget),
   };
 }
 
@@ -84,20 +82,46 @@ export function resolveTerminalComposerState(
 export function useTerminalComposerState(input: {
   launchTarget: LaunchTarget;
   terminalProfiles: readonly TerminalProfile[];
-  terminalPromptText: string;
 }): TerminalComposerState {
   const { t } = useTranslation();
-  const { launchTarget, terminalProfiles, terminalPromptText } = input;
+  const { launchTarget, terminalProfiles } = input;
   return useMemo(
     () =>
       resolveTerminalComposerState({
         launchTarget,
         terminalProfiles,
-        terminalPromptText,
         commandPlaceholder: t("newWorkspace.launch.commandPlaceholder"),
         promptPlaceholder: (name) => t("newWorkspace.launch.promptPlaceholder", { name }),
         submitLabel: t("newWorkspace.launch.submit"),
       }),
-    [launchTarget, terminalProfiles, terminalPromptText, t],
+    [launchTarget, terminalProfiles, t],
   );
+}
+
+/**
+ * What the terminal composer shows: the prompt's draft, or the command of a profile that takes no
+ * prompt. Each launch target loads the text again, because the same composer shows them all.
+ */
+export function useTerminalComposerText({
+  draft,
+  command,
+  launchFocusKey,
+}: {
+  draft: Pick<AgentInputDraft, "textSource" | "textReplacement">;
+  command: string | null;
+  launchFocusKey: string;
+}): { source: ComposerTextSource; replacement: TextReplacement } {
+  const { textSource, textReplacement } = draft;
+  return useMemo(() => {
+    const source =
+      command === null ? textSource : { getSnapshot: () => command, subscribe: () => () => {} };
+    return {
+      source,
+      replacement: {
+        ...textReplacement,
+        key: `${launchFocusKey}:${textReplacement.key}`,
+        text: source.getSnapshot(),
+      },
+    };
+  }, [command, launchFocusKey, textReplacement, textSource]);
 }

@@ -1,5 +1,4 @@
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import type { WorkspaceRef } from "@/workspace/ref";
 import {
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
@@ -26,11 +25,6 @@ export interface RouteLocationStore {
    * pre-flush overrides, so skipped/cancelled switches never pollute recent visit history).
    */
   getCommittedActiveWorkspace(): ActiveWorkspaceSelection | null;
-  /**
-   * Non-subscribing read of an optimistic Case-1 same-host workspace override whose deferred
-   * `REPLACE_PARAMS` has not yet committed in React Navigation, or `null` when RN is in sync.
-   */
-  getPendingSameHostWorkspace(): WorkspaceRef | null;
   subscribe(listener: () => void): () => void;
   subscribeCommitted(listener: () => void): () => void;
 }
@@ -133,7 +127,6 @@ export const EMPTY_ROUTE_LOCATION_STORE: RouteLocationStore = {
   getSnapshot: () => EMPTY_ROUTE_LOCATION,
   getCurrentLocation: () => EMPTY_ROUTE_LOCATION,
   getCommittedActiveWorkspace: () => null,
-  getPendingSameHostWorkspace: () => null,
   subscribe: () => () => {},
   subscribeCommitted: () => () => {},
 };
@@ -213,15 +206,6 @@ export function createNavigationRouteLocationStore(
     getCommittedActiveWorkspace() {
       return committedWorkspace;
     },
-    getPendingSameHostWorkspace() {
-      const pending = getPendingSameHostWorkspace(source);
-      if (!pending) return null;
-      const rawState = readRawNavigationState(source);
-      const base = deriveRouteLocationFromRootState(rawState);
-      const { location, stale } = applyPendingSameHostWorkspace(rawState, base, pending);
-      if (stale) return null;
-      return stabilizeRouteLocation(snapshot, location).activeWorkspaceRef;
-    },
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -300,7 +284,6 @@ export function createMemoryRouteLocationStore(
     getSnapshot: () => snapshot,
     getCurrentLocation: () => snapshot,
     getCommittedActiveWorkspace: () => snapshot.activeWorkspace,
-    getPendingSameHostWorkspace: () => null,
     subscribe(listener) {
       listeners.add(listener);
       return () => {
