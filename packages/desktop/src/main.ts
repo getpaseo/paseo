@@ -438,6 +438,12 @@ ipcMain.handle("paseo:agent-navigation:ready", (event) => {
 const profileCatalog = createBrowserProfileCatalog(app.getPath("userData"));
 let startupProfilePrune: Promise<void> = Promise.resolve();
 ipcMain.handle("paseo:browser:list-profiles", () => profileCatalog.list());
+ipcMain.handle("paseo:browser:get-profile-zoom", (_event, input: unknown) =>
+  profileCatalog.getZoomLevel(input),
+);
+ipcMain.handle("paseo:browser:set-profile-zoom", (_event, input: unknown) =>
+  profileCatalog.setZoomLevel(input),
+);
 ipcMain.handle("paseo:browser:create-profile", async (_event, input: unknown) => {
   await startupProfilePrune;
   return profileCatalog.create(input);

@@ -801,6 +801,17 @@ export const en = {
         submit: "Attach",
         cancel: "Cancel",
       },
+      find: {
+        label: "Find in page",
+        previous: "Previous match",
+        next: "Next match",
+        close: "Close find",
+      },
+      zoom: {
+        in: "Zoom in",
+        out: "Zoom out",
+        reset: "Reset zoom",
+      },
       devices: {
         label: "Device size",
         responsive: "Responsive",

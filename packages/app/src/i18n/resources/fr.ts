@@ -809,6 +809,17 @@ export const fr: TranslationResources = {
         submit: "Joindre",
         cancel: "Annuler",
       },
+      find: {
+        label: "Rechercher sur la page",
+        previous: "Correspondance précédente",
+        next: "Correspondance suivante",
+        close: "Fermer la recherche",
+      },
+      zoom: {
+        in: "Zoomer",
+        out: "Dézoomer",
+        reset: "Réinitialiser le zoom",
+      },
       devices: {
         label: "Taille de l’appareil",
         responsive: "Adaptatif",

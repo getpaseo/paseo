@@ -111,6 +111,31 @@ export function parseBrowserKeyboardPolicy(value: unknown): BrowserKeyboardPolic
   return menuPrefixes && prefixes ? { menuPrefixes, prefixes } : null;
 }
 
+export interface BrowserFindOpenInput {
+  browserId: string;
+  open: boolean;
+}
+
+/** Validates a renderer report that a pane's find bar opened or closed. */
+export function parseBrowserFindOpenInput(value: unknown): BrowserFindOpenInput | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== 2 ||
+    !keys.includes("browserId") ||
+    !keys.includes("open") ||
+    typeof value.browserId !== "string" ||
+    value.browserId.length === 0 ||
+    value.browserId.length > 256 ||
+    typeof value.open !== "boolean"
+  ) {
+    return null;
+  }
+  return { browserId: value.browserId, open: value.open };
+}
+
 export function parseBrowserShortcutInput(value: unknown): BrowserShortcutInput | null {
   if (!isRecord(value)) {
     return null;

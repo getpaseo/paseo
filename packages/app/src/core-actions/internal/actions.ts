@@ -106,4 +106,11 @@ export const CORE_ACTIONS: readonly CoreActionDefinition[] = [
   { id: "paseo/message-input.voice-mute-toggle", title: "Mute voice mode", context: "agent" },
   { id: "paseo/message-input.dictation-toggle", title: "Start/stop dictation", context: "agent" },
   { id: "paseo/message-input.dictation-confirm", title: "Confirm dictation", context: "agent" },
+
+  // Browser pane (handlers live in the Electron browser pane; bindings are
+  // scoped to browser focus so they never fire on chat or terminal panes)
+  { id: "paseo/browser.find.open", title: "Find in page", context: "workspace" },
+  { id: "paseo/browser.zoom.in", title: "Zoom browser in", context: "workspace" },
+  { id: "paseo/browser.zoom.out", title: "Zoom browser out", context: "workspace" },
+  { id: "paseo/browser.zoom.reset", title: "Reset browser zoom", context: "workspace" },
 ];

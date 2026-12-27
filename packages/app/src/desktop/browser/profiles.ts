@@ -6,6 +6,7 @@ import {
   type BrowserProfileEntry,
 } from "@/desktop/host";
 import { IDENTITY_COLOR_NAMES } from "@/styles/identity-colors";
+import { BROWSER_ZOOM_DEFAULT_PERCENT, clampBrowserZoomPercent } from "@/desktop/browser/find-zoom";
 
 export const DEFAULT_BROWSER_PROFILE_SLUG = "default";
 export const PASEO_BROWSER_DEFAULT_PARTITION = "persist:paseo-browser";
@@ -53,6 +54,36 @@ export function resolveBrowserProfile(
     name: defaultName,
     color: null,
   };
+}
+
+/**
+ * Persisted per-profile pane zoom (Q-D2), owned by the desktop-main profile
+ * catalog. Fail-safe: without the bridge or on any error the pane keeps the
+ * session zoom and reports the 100% default on restore.
+ */
+export async function getBrowserProfileZoom(slug: string): Promise<number> {
+  const getProfileZoom = getDesktopHost()?.browser?.getProfileZoom;
+  if (typeof getProfileZoom !== "function") {
+    return BROWSER_ZOOM_DEFAULT_PERCENT;
+  }
+  try {
+    const percent = await getProfileZoom({ slug });
+    return percent === null ? BROWSER_ZOOM_DEFAULT_PERCENT : clampBrowserZoomPercent(percent);
+  } catch {
+    return BROWSER_ZOOM_DEFAULT_PERCENT;
+  }
+}
+
+export async function setBrowserProfileZoom(slug: string, percent: number): Promise<number | null> {
+  const setProfileZoom = getDesktopHost()?.browser?.setProfileZoom;
+  if (typeof setProfileZoom !== "function") {
+    return null;
+  }
+  try {
+    return await setProfileZoom({ slug, percent: clampBrowserZoomPercent(percent) });
+  } catch {
+    return null;
+  }
 }
 
 /** One catalog cache shared across browser panes and Settings. */

@@ -29,10 +29,14 @@ import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
 import Camera from "lucide-react-native/icons/camera";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
 import Maximize from "lucide-react-native/icons/maximize";
+import Minus from "lucide-react-native/icons/minus";
 import Monitor from "lucide-react-native/icons/monitor";
 import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
+import Plus from "lucide-react-native/icons/plus";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Search from "lucide-react-native/icons/search";
 import Smartphone from "lucide-react-native/icons/smartphone";
 import Tablet from "lucide-react-native/icons/tablet";
 import Wrench from "lucide-react-native/icons/wrench";
@@ -80,15 +84,26 @@ import {
   useBrowserStore,
 } from "@/desktop/browser/store";
 import {
+  applyBrowserZoomPercent,
   applyInactiveBrowserWebviewViewport,
+  BROWSER_ZOOM_DEFAULT_PERCENT,
+  getBrowserZoomPercent,
   getResidentBrowserWebviewPartition,
   prepareBrowserWebview,
   presentBrowserWebview,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
   removeResidentBrowserWebview,
+  resetBrowserZoom,
+  startBrowserFind,
+  stepBrowserZoom,
+  stopBrowserFind,
+  subscribeBrowserFind,
   takeResidentBrowserWebview,
+  type BrowserFindState,
 } from "../resident-webviews";
+import { getBrowserProfileZoom, setBrowserProfileZoom } from "../profiles";
+import { useActionHandler } from "@/actions";
 import { useHostBrowserProxy, type BrowserProxyPaneState } from "../proxy";
 import { isAgentInputMovingFocus } from "../automation/focus-guard";
 import {
@@ -109,6 +124,10 @@ type ElectronWebview = HTMLElement & {
   getURL?: () => string;
   isLoading?: () => boolean;
   executeJavaScript?: (code: string) => Promise<unknown>;
+  findInPage?: (text: string, options?: { forward?: boolean; findNext?: boolean }) => number;
+  stopFindInPage?: (action?: string) => void;
+  getZoomLevel?: () => number;
+  setZoomLevel?: (level: number) => void;
   focus?: () => void;
   addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
   removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => void;
@@ -429,7 +448,7 @@ function getTextInputNativeElement(
   return native instanceof HTMLInputElement ? native : null;
 }
 
-function isBrowserShortcutKey(event: KeyboardEvent, key: "l" | "r"): boolean {
+function isBrowserShortcutKey(event: KeyboardEvent, key: string): boolean {
   if (event.altKey || event.shiftKey) {
     return false;
   }
@@ -445,7 +464,16 @@ function isDesktopBrowserShortcutEvent(payload: unknown): payload is DesktopBrow
     return false;
   }
   const event = payload as Partial<DesktopBrowserShortcutEvent>;
-  return event.action === "focus-url";
+  if (event.action === "focus-url") {
+    return event.browserId === undefined || typeof event.browserId === "string";
+  }
+  // close-find is only forwarded by main while this browser's find bar is
+  // open, and always carries the originating browserId.
+  return (
+    event.action === "close-find" &&
+    typeof event.browserId === "string" &&
+    event.browserId.length > 0
+  );
 }
 
 function ToolbarButton({
@@ -865,6 +893,28 @@ export function BrowserPane({
   const toast = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  // Find and zoom state is per pane instance: each BrowserPane owns its own
+  // bar, query, match count, and displayed zoom percent, and every operation
+  // resolves this pane's resident webview by browserId.
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findState, setFindState] = useState<BrowserFindState>({
+    activeMatchOrdinal: 0,
+    matches: 0,
+  });
+  const [zoomPercent, setZoomPercent] = useState(BROWSER_ZOOM_DEFAULT_PERCENT);
+  const findInputRef = useRef<EditingTextInputHandle | null>(null);
+  const findQueryRef = useRef("");
+  findQueryRef.current = findQuery;
+  const findOpenRef = useRef(false);
+  findOpenRef.current = findOpen;
+  const isInteractiveRef = useRef(Boolean(isInteractive));
+  isInteractiveRef.current = Boolean(isInteractive);
+  // Bumped on every user-driven zoom change; a persisted-zoom restore only
+  // applies when the revision it captured is still current after its await.
+  const zoomRevisionRef = useRef(0);
+  const profileSlugRef = useRef(profileSlug);
+  profileSlugRef.current = profileSlug;
   const [pendingSelection, setPendingSelection] = useState<BrowserElementSelection | null>(null);
   // Screenshot is captured at selection time (overlay already torn down, no
   // scroll drift) and reused when the annotation card is submitted.
@@ -1281,6 +1331,209 @@ export function BrowserPane({
     webviewRef.current?.reload?.();
   }, [browser?.isLoading, browserId, updateBrowser]);
 
+  const runBrowserFind = useCallback(
+    (query: string, options?: { forward?: boolean; findNext?: boolean }) => {
+      if (query.trim().length === 0) {
+        stopBrowserFind(browserIdRef.current);
+        setFindState({ activeMatchOrdinal: 0, matches: 0 });
+        return;
+      }
+      const requestId = startBrowserFind(browserIdRef.current, query, options);
+      if (requestId === null) {
+        setFindState({ activeMatchOrdinal: 0, matches: 0 });
+      }
+    },
+    [],
+  );
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    stopBrowserFind(browserIdRef.current);
+    // Never steal focus into a backgrounded pane's guest.
+    if (!isInteractiveRef.current) {
+      return;
+    }
+    try {
+      webviewRef.current?.focus?.();
+    } catch {
+      // The guest may not be attached yet; closing the bar still succeeded.
+    }
+  }, []);
+
+  const openFind = useCallback(() => {
+    setFindOpen(true);
+    window.setTimeout(() => {
+      const input = findInputRef.current;
+      input?.focus();
+      getTextInputNativeElement(input)?.select();
+    }, 0);
+  }, []);
+
+  const toggleFind = useCallback(() => {
+    if (findOpen) {
+      closeFind();
+      return;
+    }
+    openFind();
+  }, [closeFind, findOpen, openFind]);
+
+  // Electron findInPage: findNext:true begins a new finding session (typed
+  // query), findNext:false is a follow-up that moves within the session.
+  const handleFindQueryChange = useCallback(
+    (text: string) => {
+      setFindQuery(text);
+      runBrowserFind(text, { forward: true, findNext: true });
+    },
+    [runBrowserFind],
+  );
+
+  const handleFindNext = useCallback(() => {
+    runBrowserFind(findQueryRef.current, { forward: true, findNext: false });
+  }, [runBrowserFind]);
+
+  const handleFindPrevious = useCallback(() => {
+    runBrowserFind(findQueryRef.current, { forward: false, findNext: false });
+  }, [runBrowserFind]);
+
+  const persistZoomPercent = useCallback((percent: number) => {
+    zoomRevisionRef.current += 1;
+    setZoomPercent(percent);
+    void setBrowserProfileZoom(profileSlugRef.current, percent).catch(() => undefined);
+  }, []);
+
+  const stepPaneZoom = useCallback(
+    (direction: 1 | -1) => {
+      const applied = stepBrowserZoom(browserIdRef.current, direction);
+      if (applied !== null) {
+        persistZoomPercent(applied);
+      }
+    },
+    [persistZoomPercent],
+  );
+
+  const handleZoomIn = useCallback(() => {
+    stepPaneZoom(1);
+  }, [stepPaneZoom]);
+
+  const handleZoomOut = useCallback(() => {
+    stepPaneZoom(-1);
+  }, [stepPaneZoom]);
+
+  const resetPaneZoom = useCallback(() => {
+    const applied = resetBrowserZoom(browserIdRef.current);
+    if (applied !== null) {
+      persistZoomPercent(applied);
+    }
+  }, [persistZoomPercent]);
+
+  // Pane-scoped actions: enabled only while this pane is the interactive
+  // one, so Cmd/Ctrl+F and the zoom chords never fire on chat/terminal panes
+  // or on a backgrounded browser pane. Guest-focused keys arrive through the
+  // browser keyboard policy (bindings scoped to browser focus); when the
+  // pane chrome itself has focus, the window keydown handler below covers
+  // the same chords, mirroring Cmd/Ctrl+L/R.
+  useActionHandler(
+    "paseo/browser.find.open",
+    () => {
+      openFind();
+    },
+    { enabled: Boolean(isInteractive) },
+  );
+  useActionHandler(
+    "paseo/browser.zoom.in",
+    () => {
+      stepPaneZoom(1);
+    },
+    { enabled: Boolean(isInteractive) },
+  );
+  useActionHandler(
+    "paseo/browser.zoom.out",
+    () => {
+      stepPaneZoom(-1);
+    },
+    { enabled: Boolean(isInteractive) },
+  );
+  useActionHandler(
+    "paseo/browser.zoom.reset",
+    () => {
+      resetPaneZoom();
+    },
+    { enabled: Boolean(isInteractive) },
+  );
+
+  // Match counts arrive on this pane's webview only. Re-subscribe (and
+  // resume the open search) when the resident webview is replaced.
+  useEffect(() => {
+    const unsubscribe = subscribeBrowserFind(browserId, (state) => {
+      setFindState(state);
+    });
+    if (findQueryRef.current.trim().length > 0) {
+      startBrowserFind(browserId, findQueryRef.current, { forward: true, findNext: true });
+    }
+    return unsubscribe;
+  }, [activePartition, browserId]);
+
+  // Restore this profile's persisted zoom onto the resident webview whenever
+  // it attaches or is replaced, so zoom survives surface recreation.
+  useEffect(() => {
+    let cancelled = false;
+    const applyStoredZoom = () => {
+      const capturedRevision = zoomRevisionRef.current;
+      void (async () => {
+        const percent = await getBrowserProfileZoom(profileSlugRef.current);
+        // A user zoom change landed while the stored value was in flight;
+        // the newer choice wins over this restore.
+        if (cancelled || zoomRevisionRef.current !== capturedRevision) {
+          return;
+        }
+        const webview = webviewRef.current;
+        if (!webview) {
+          return;
+        }
+        const applied = applyBrowserZoomPercent(webview, percent);
+        if (applied !== null) {
+          setZoomPercent(applied);
+        }
+      })();
+    };
+    applyStoredZoom();
+    const webview = webviewRef.current;
+    webview?.addEventListener("dom-ready", applyStoredZoom);
+    webview?.addEventListener("paseo-profile-registered", applyStoredZoom);
+    return () => {
+      cancelled = true;
+      webview?.removeEventListener("dom-ready", applyStoredZoom);
+      webview?.removeEventListener("paseo-profile-registered", applyStoredZoom);
+    };
+  }, [activePartition, browserId, profileSlug]);
+
+  // Keep the displayed percent in sync with the webview when it attaches.
+  useEffect(() => {
+    const current = getBrowserZoomPercent(browserId);
+    if (current !== null) {
+      setZoomPercent(current);
+    }
+  }, [activePartition, browserId]);
+
+  // Esc closes the find bar and stops highlighting on this webview only.
+  // Guarded by interactivity so a backgrounded pane never eats Escape.
+  useEffect(() => {
+    if (!findOpen || !isInteractive) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFind();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+    };
+  }, [closeFind, findOpen, isInteractive]);
+
   useEffect(() => {
     if (!isElectronRuntime() || !isInteractive) {
       return;
@@ -1299,6 +1552,35 @@ export function BrowserPane({
         event.stopPropagation();
         event.stopImmediatePropagation();
         handleRefresh();
+        return;
+      }
+      // Find and pane zoom while the pane chrome (not the guest) has focus.
+      // Guest-focused presses arrive through the keyboard registry instead.
+      if (isBrowserShortcutKey(event, "f")) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        openFind();
+        return;
+      }
+      if (event.altKey || event.shiftKey || (!event.metaKey && !event.ctrlKey)) {
+        return;
+      }
+      if (event.key === "=" || event.code === "Equal") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        stepPaneZoom(1);
+      } else if (event.key === "-" || event.code === "Minus") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        stepPaneZoom(-1);
+      } else if (event.key === "0" || event.code === "Digit0") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        resetPaneZoom();
       }
     };
 
@@ -1306,7 +1588,7 @@ export function BrowserPane({
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [focusUrlBar, handleRefresh, isInteractive]);
+  }, [focusUrlBar, handleRefresh, isInteractive, openFind, resetPaneZoom, stepPaneZoom]);
 
   useEffect(() => {
     if (!isElectronRuntime()) {
@@ -1314,6 +1596,12 @@ export function BrowserPane({
     }
     const unsubscribe = getDesktopHost()?.events?.on?.("browser-shortcut", (payload) => {
       if (!isDesktopBrowserShortcutEvent(payload)) {
+        return;
+      }
+      if (payload.action === "close-find") {
+        if (payload.browserId === browserIdRef.current && findOpenRef.current) {
+          closeFind();
+        }
         return;
       }
       if (payload.browserId) {
@@ -1335,7 +1623,21 @@ export function BrowserPane({
     return () => {
       void unsubscribe?.then((dispose) => dispose());
     };
-  }, [focusUrlBar, isInteractive]);
+  }, [closeFind, focusUrlBar, isInteractive]);
+
+  // Tell main while this pane's find bar is open, so Escape pressed inside
+  // the guest is forwarded here instead of reaching the page. Synced on
+  // mount and on every change.
+  useEffect(() => {
+    if (!isElectronRuntime()) {
+      return;
+    }
+    const setBrowserFindOpen = getDesktopHost()?.browser?.setBrowserFindOpen;
+    if (typeof setBrowserFindOpen !== "function") {
+      return;
+    }
+    void setBrowserFindOpen({ browserId, open: findOpen }).catch(() => undefined);
+  }, [browserId, findOpen]);
 
   const handleSubmitUrlBar = useCallback(() => {
     navigate(urlInputRef.current?.getText() ?? "");
@@ -1620,6 +1922,13 @@ export function BrowserPane({
     ],
     [],
   );
+  const zoomPercentButtonStyle = useCallback(
+    ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
+      styles.zoomPercentButton,
+      (hovered || pressed) && styles.iconButtonHovered,
+    ],
+    [],
+  );
   const profileTriggerStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
       styles.profileTriggerButton,
@@ -1800,6 +2109,40 @@ export function BrowserPane({
           refresh={refreshProfiles}
         />
         <View style={styles.chromeRight}>
+          <ToolbarButton
+            label={t("workspace.browser.find.label")}
+            active={findOpen}
+            onPress={toggleFind}
+            style={baseIconButtonStyle}
+          >
+            <Search
+              size={16}
+              color={findOpen ? theme.colors.accent : theme.colors.foregroundMuted}
+            />
+          </ToolbarButton>
+          <View style={styles.zoomControls}>
+            <ToolbarButton
+              label={t("workspace.browser.zoom.out")}
+              onPress={handleZoomOut}
+              style={baseIconButtonStyle}
+            >
+              <Minus size={16} color={theme.colors.foregroundMuted} />
+            </ToolbarButton>
+            <ToolbarButton
+              label={`${zoomPercent}% — ${t("workspace.browser.zoom.reset")}`}
+              onPress={resetPaneZoom}
+              style={zoomPercentButtonStyle}
+            >
+              <Text style={styles.zoomPercentText}>{`${zoomPercent}%`}</Text>
+            </ToolbarButton>
+            <ToolbarButton
+              label={t("workspace.browser.zoom.in")}
+              onPress={handleZoomIn}
+              style={baseIconButtonStyle}
+            >
+              <Plus size={16} color={theme.colors.foregroundMuted} />
+            </ToolbarButton>
+          </View>
           <DeviceSizeMenu
             selectedId={selectedDeviceSizeId}
             onSelect={handleSelectDeviceSize}
@@ -1848,6 +2191,50 @@ export function BrowserPane({
           </ToolbarButton>
         </View>
       </View>
+      {findOpen ? (
+        <View style={styles.findBar} testID="browser-find-bar">
+          <View style={styles.findInputWrap}>
+            <TextInput
+              accessibilityLabel={t("workspace.browser.find.label")}
+              autoCapitalize="none"
+              autoCorrect={false}
+              onChangeText={handleFindQueryChange}
+              onSubmitEditing={handleFindNext}
+              placeholder={t("workspace.browser.find.label")}
+              ref={findInputRef}
+              style={urlInputStyle}
+              initialValue={findQuery}
+              resetKey={browserId}
+            />
+          </View>
+          <Text style={styles.findCountText} testID="browser-find-count">
+            {`${findState.matches === 0 ? 0 : findState.activeMatchOrdinal}/${findState.matches}`}
+          </Text>
+          <ToolbarButton
+            label={t("workspace.browser.find.previous")}
+            disabled={findState.matches === 0}
+            onPress={handleFindPrevious}
+            style={baseIconButtonStyle}
+          >
+            <ChevronUp size={16} color={theme.colors.foregroundMuted} />
+          </ToolbarButton>
+          <ToolbarButton
+            label={t("workspace.browser.find.next")}
+            disabled={findState.matches === 0}
+            onPress={handleFindNext}
+            style={baseIconButtonStyle}
+          >
+            <ChevronDown size={16} color={theme.colors.foregroundMuted} />
+          </ToolbarButton>
+          <ToolbarButton
+            label={t("workspace.browser.find.close")}
+            onPress={closeFind}
+            style={baseIconButtonStyle}
+          >
+            <X size={16} color={theme.colors.foregroundMuted} />
+          </ToolbarButton>
+        </View>
+      ) : null}
       {catalog.error || browser?.lastError ? (
         <View style={styles.errorRow}>
           <Text numberOfLines={1} style={errorTextStyle}>
@@ -2053,6 +2440,50 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     paddingVertical: 0,
     paddingHorizontal: 0,
+  },
+  findBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0,
+  },
+  findInputWrap: {
+    flex: 1,
+    minWidth: 0,
+    height: 28,
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[2],
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: theme.colors.surface1,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  findCountText: {
+    minWidth: 48,
+    textAlign: "center",
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  zoomControls: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  zoomPercentButton: {
+    minWidth: 44,
+    height: 28,
+    paddingHorizontal: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  zoomPercentText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   errorRow: {
     flexDirection: "row",

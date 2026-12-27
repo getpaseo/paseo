@@ -807,6 +807,17 @@ export const ptBR: TranslationResources = {
         submit: "Anexar",
         cancel: "Cancelar",
       },
+      find: {
+        label: "Localizar na página",
+        previous: "Correspondência anterior",
+        next: "Próxima correspondência",
+        close: "Fechar localização",
+      },
+      zoom: {
+        in: "Ampliar",
+        out: "Reduzir",
+        reset: "Redefinir zoom",
+      },
       devices: {
         label: "Tamanho do dispositivo",
         responsive: "Responsivo",

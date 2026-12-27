@@ -5,6 +5,7 @@ import {
   classifyBrowserReservedShortcut,
   matchesBrowserShortcutPrefixes,
   matchesBrowserShortcutPolicy,
+  parseBrowserFindOpenInput,
   parseBrowserKeyboardPolicy,
   parseBrowserShortcutInput,
 } from "./policy.js";
@@ -17,6 +18,11 @@ const POLICY_REQUEST_CHANNEL = "paseo:browser-keyboard-policy-request";
 const SHORTCUT_INPUT_CHANNEL = "paseo:browser-shortcut-input";
 const SHORTCUT_OUTPUT_CHANNEL = "paseo:event:browser-shortcut-input";
 const RESERVED_SHORTCUT_OUTPUT_CHANNEL = "paseo:event:browser-shortcut";
+const FIND_OPEN_INPUT_CHANNEL = "paseo:browser:set-find-open";
+
+function findOpenKey(hostWebContentsId: number, browserId: string): string {
+  return `${hostWebContentsId}:${browserId}`;
+}
 
 interface BrowserKeyboardContentsIdentity {
   readonly id: number;
@@ -60,12 +66,19 @@ interface BrowserKeyboardGuest {
 export class BrowserKeyboard {
   private readonly attachedGuestsByWebContentsId = new Map<number, BrowserKeyboardGuest>();
   private readonly policiesByHostWebContentsId = new Map<number, BrowserKeyboardPolicy>();
+  // Browsers (per host window) whose pane find bar is currently open. Only
+  // these guests have Escape intercepted and routed back to their pane;
+  // every other guest keeps the page's own Escape handling.
+  private readonly findOpenKeys = new Set<string>();
 
   public constructor(private readonly browserRegistry: PaseoBrowserWebviewRegistry) {}
 
   public registerIpc(): void {
     ipcMain.handle(POLICY_INPUT_CHANNEL, (event, rawPolicy: unknown) => {
       this.publish(event.sender.id, rawPolicy);
+    });
+    ipcMain.handle(FIND_OPEN_INPUT_CHANNEL, (event, rawInput: unknown) => {
+      this.setFindOpen(event.sender.id, rawInput);
     });
     ipcMain.on(SHORTCUT_INPUT_CHANNEL, (event, rawInput: unknown) => {
       this.forwardShortcutInput(event.sender, rawInput);
@@ -100,6 +113,9 @@ export class BrowserKeyboard {
     input.contents.once("destroyed", () => {
       if (this.attachedGuestsByWebContentsId.get(webContentsId) === guest) {
         this.attachedGuestsByWebContentsId.delete(webContentsId);
+        this.findOpenKeys.delete(
+          findOpenKey(registration.hostWebContentsId, registration.browserId),
+        );
       }
     });
     input.contents.on("dom-ready", () => {
@@ -161,6 +177,40 @@ export class BrowserKeyboard {
 
   public detachHost(hostWebContentsId: number): void {
     this.policiesByHostWebContentsId.delete(hostWebContentsId);
+    const prefix = `${hostWebContentsId}:`;
+    for (const key of this.findOpenKeys) {
+      if (key.startsWith(prefix)) {
+        this.findOpenKeys.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Records a pane's find-bar visibility report from its host renderer.
+   * Only accepted for a browser actually registered to that host window.
+   * Returns whether the report was applied.
+   */
+  public setFindOpen(hostWebContentsId: number, rawInput: unknown): boolean {
+    const parsed = parseBrowserFindOpenInput(rawInput);
+    if (!parsed) {
+      return false;
+    }
+    for (const [webContentsId, guest] of this.attachedGuestsByWebContentsId) {
+      const registration = this.registrationForGuest(webContentsId, guest);
+      if (
+        registration?.hostWebContentsId === hostWebContentsId &&
+        registration.browserId === parsed.browserId
+      ) {
+        const key = findOpenKey(hostWebContentsId, parsed.browserId);
+        if (parsed.open) {
+          this.findOpenKeys.add(key);
+        } else {
+          this.findOpenKeys.delete(key);
+        }
+        return true;
+      }
+    }
+    return false;
   }
 
   private handleGuestInput(
@@ -186,6 +236,23 @@ export class BrowserKeyboard {
     guest.contents.setIgnoreMenuShortcuts(
       (!input.control && !input.meta) || belongsToBrowserPolicy || belongsToMenuPolicy,
     );
+    // Escape closes the pane find bar while it is open on this guest. With
+    // no find bar open the key falls through to the page untouched.
+    if (
+      input.type === "keyDown" &&
+      !input.isAutoRepeat &&
+      input.key === "Escape" &&
+      this.findOpenKeys.has(findOpenKey(registration.hostWebContentsId, registration.browserId))
+    ) {
+      event.preventDefault();
+      if (!guest.hostContents.isDestroyed()) {
+        guest.hostContents.send(RESERVED_SHORTCUT_OUTPUT_CHANNEL, {
+          action: "close-find",
+          browserId: registration.browserId,
+        });
+      }
+      return;
+    }
     const reservedShortcut = classifyBrowserReservedShortcut(input, {
       isMac: process.platform === "darwin",
     });
