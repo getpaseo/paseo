@@ -12,7 +12,7 @@ const READMES = [
   { readme: "README.ja.md", sponsorPage: "https://paseo.sh/sponsor" },
   { readme: "README.ko.md", sponsorPage: "https://paseo.sh/sponsor" },
 ];
-const README_SPONSOR_CELLS = 3;
+const README_CELLS_PER_ROW = 2;
 
 const ACME = {
   name: "Acme",
@@ -57,9 +57,9 @@ describe("SPONSORS", () => {
   });
 
   it.each(READMES)(
-    "fill the sponsors table in $readme, followed by invitations",
+    "fill the sponsors table in $readme, inviting the next one in a row left short",
     ({ readme, sponsorPage }) => {
-      const openCells = Math.max(0, README_SPONSOR_CELLS - SPONSORS.length);
+      const openCells = SPONSORS.length % README_CELLS_PER_ROW;
 
       expect(readmeSponsorCells(readme)).toEqual([
         ...SPONSORS.map((sponsor) => ({
