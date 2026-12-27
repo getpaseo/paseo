@@ -62,6 +62,10 @@ const gatedCiJobs = new Map([
   ],
   ["desktop-tests-ubuntu", { name: "desktop-tests (ubuntu-latest)", contract: "desktop" }],
   ["desktop-tests-windows", { name: "desktop-tests (windows-latest)", contract: "desktop" }],
+  [
+    "desktop-tests-macos",
+    { name: "desktop-tests (macos-latest, output mute)", contract: "desktop", optional: true },
+  ],
   ["app-tests", { name: "app-tests", contract: "app" }],
   ["web-bundle", { name: "web-bundle", contract: "browser", optional: true }],
   ["playwright-1", { name: "playwright (shard 1/8)", contract: "browser" }],
@@ -1263,6 +1267,7 @@ test("workflows avoid retired macOS 14 runners", () => {
 test("macOS jobs use latest runners while preserving release architectures", () => {
   for (const [workflow, jobId] of [
     [ciWorkflowPath, "server-tests-macos"],
+    [ciWorkflowPath, "desktop-tests-macos"],
     [nixWorkflowPath, "build-desktop-darwin"],
   ]) {
     assert.match(

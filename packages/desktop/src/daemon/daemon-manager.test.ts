@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createDesktopAttachmentManager } from "../features/attachments";
-import type { OutputMuteController } from "../features/output-mute/index";
+import type { OutputMuteReconciler } from "../features/output-mute/index";
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
 import { ExternalCliCommandError } from "./cli/external";
 import {
@@ -145,9 +145,8 @@ describe("daemon-manager commands", () => {
     rmSync(fixtureRoot, { recursive: true, force: true });
   });
 
-  const noopOutputMute: OutputMuteController = {
-    mute: async () => {},
-    restore: async () => {},
+  const noopOutputMute: OutputMuteReconciler = {
+    syncWindowLeases: async () => {},
     restoreAll: async () => {},
   };
 
@@ -324,8 +323,7 @@ describe("daemon-manager commands", () => {
 
     const handlers = createDaemonCommandHandlers({
       outputMute: {
-        mute: async () => {},
-        restore: async () => {},
+        syncWindowLeases: async () => {},
         restoreAll: async () => {
           events.push("restore-mute:start");
           markRestoreStarted();
@@ -349,25 +347,19 @@ describe("daemon-manager commands", () => {
     ]);
   });
 
-  it("registers arg-less mute_output and restore_output commands keyed on senderWebContentsId", async () => {
-    const calls: string[] = [];
+  it("hands a window's output mute leases to the reconciler", async () => {
+    const calls: unknown[] = [];
     const handlers = createDaemonCommandHandlers({
       outputMute: {
-        mute: async (windowId) => {
-          calls.push(`mute:${windowId}`);
+        syncWindowLeases: async (windowId, leaseIds) => {
+          calls.push([windowId, leaseIds]);
         },
-        restore: async (windowId) => {
-          calls.push(`restore:${windowId}`);
-        },
-        restoreAll: async () => {
-          calls.push("restoreAll");
-        },
+        restoreAll: async () => {},
       },
     });
 
-    await handlers.mute_output?.({ windowId: 999 }, { senderWebContentsId: 7 });
-    await handlers.restore_output?.({ windowId: 999 }, { senderWebContentsId: 7 });
-    expect(calls).toEqual(["mute:7", "restore:7"]);
+    await handlers.sync_output_mute_leases?.({ leaseIds: ["a"] }, { senderWebContentsId: 7 });
+    expect(calls).toEqual([[7, ["a"]]]);
   });
 });
 
@@ -514,8 +506,7 @@ describe("desktop stops and terminals", () => {
       const handlers = createDaemonCommandHandlers({
         attachments,
         outputMute: {
-          mute: async () => {},
-          restore: async () => {},
+          syncWindowLeases: async () => {},
           restoreAll: async () => {},
         },
       });

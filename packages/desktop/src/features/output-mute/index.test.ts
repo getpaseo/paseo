@@ -1,61 +1,11 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import {
-  createSystemOutputMutePlatform,
-  type CommandOptions,
-  type CommandResult,
-  type CommandRunner,
-} from "./adapters";
-import {
   createOutputMuteCommandHandlers,
-  createOutputMuteController,
+  createOutputMuteReconciler,
+  createSystemOutputMuteReconciler,
   registerOutputMuteWindow,
-  type OutputMutePlatform,
-  type OutputMuteRestore,
 } from "./index";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-
-interface WarnEntry {
-  message: string;
-  details: unknown;
-}
-
-class FakePlatform implements OutputMutePlatform {
-  calls: string[] = [];
-  muted = false;
-  shouldMute = true;
-  muteThrows = false;
-  restoreThrows = false;
-  onMuteIfUnmuted?: () => Promise<OutputMuteRestore | null>;
-
-  async muteIfUnmuted(): Promise<OutputMuteRestore | null> {
-    this.calls.push("muteIfUnmuted");
-    if (this.onMuteIfUnmuted) {
-      return this.onMuteIfUnmuted();
-    }
-    if (this.muteThrows) {
-      throw new Error("mute failed");
-    }
-    if (!this.shouldMute || this.muted) {
-      return null;
-    }
-    this.muted = true;
-    return async () => {
-      this.calls.push("restore");
-      if (this.restoreThrows) {
-        throw new Error("restore failed");
-      }
-      this.muted = false;
-    };
-  }
-}
 
 class FakeWebContents extends EventEmitter {
   constructor(public readonly id: number) {
@@ -63,551 +13,193 @@ class FakeWebContents extends EventEmitter {
   }
 }
 
-function createFakeRunner(
-  respond: (command: string, args: readonly string[], options: CommandOptions) => CommandResult,
-): {
-  calls: Array<{ command: string; args: readonly string[]; options: CommandOptions }>;
-  run: CommandRunner;
-} {
-  const calls: Array<{ command: string; args: readonly string[]; options: CommandOptions }> = [];
-  return {
+function createHost() {
+  const calls: boolean[] = [];
+  const warnings: string[] = [];
+  const host = {
     calls,
-    run: async (command, args, options) => {
-      calls.push({ command, args, options });
-      return respond(command, args, options);
-    },
-  };
-}
-
-function createWarnRecorder() {
-  const warnings: WarnEntry[] = [];
-  return {
     warnings,
-    warn: (message: string, details?: unknown) => {
-      warnings.push({ message, details });
+    fails: false,
+    // Set to hold the next backend call open.
+    gate: null as Promise<void> | null,
+  };
+  const reconciler = createOutputMuteReconciler({
+    backend: {
+      async setDesiredMuted(desiredMuted) {
+        calls.push(desiredMuted);
+        await host.gate;
+        if (host.fails) {
+          throw new Error("audio service unavailable");
+        }
+      },
     },
-  };
+    log: { info: () => {}, warn: (message) => warnings.push(message) },
+  });
+  return Object.assign(host, { reconciler });
 }
 
-function formatCalls(
-  calls: ReadonlyArray<{ command: string; args: readonly string[] }>,
-): string[][] {
-  return calls.map((call) => [call.command].concat(call.args));
+function createGate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
 }
 
-const WPCTL_SPEAKERS_INSPECT = [
-  "id 47, type PipeWire:Interface:Node",
-  '    node.name = "alsa_output.pci-0000_00_1f.3.analog-stereo"',
-].join("\n");
-
-const WPCTL_HEADSET_INSPECT = [
-  "id 47, type PipeWire:Interface:Node",
-  '    node.name = "bluez_output.AA_BB_CC_DD_EE_FF.1"',
-].join("\n");
-
-interface LinuxAudioState {
-  wpctl?: {
-    inspectOutputs?: CommandResult[];
-    volumeOutput?: string;
-    setMuteResult?: CommandResult;
-  };
-  pactl?: {
-    defaultSink: string;
-    sinkMuteOutput: string;
-    setSinkMuteResult?: CommandResult;
-  };
-}
-
-function createLinuxAudioFake(state: LinuxAudioState) {
-  let inspectIndex = 0;
-  return createFakeRunner((command, args) => {
-    if (command === "wpctl") {
-      if (!state.wpctl) {
-        return { ok: false, stdout: "", stderr: "not found" };
-      }
-      if (args[0] === "inspect") {
-        const outputs = state.wpctl.inspectOutputs ?? [
-          { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" },
-        ];
-        const result = outputs[Math.min(inspectIndex, outputs.length - 1)]!;
-        inspectIndex += 1;
-        return result;
-      }
-      if (args[0] === "get-volume") {
-        return { ok: true, stdout: state.wpctl.volumeOutput ?? "Volume: 0.45\n", stderr: "" };
-      }
-      if (args[0] === "set-mute") {
-        return state.wpctl.setMuteResult ?? { ok: true, stdout: "", stderr: "" };
-      }
-    }
-    if (command === "pactl" && state.pactl) {
-      if (args[0] === "get-default-sink") {
-        return { ok: true, stdout: state.pactl.defaultSink, stderr: "" };
-      }
-      if (args[0] === "get-sink-mute") {
-        return { ok: true, stdout: state.pactl.sinkMuteOutput, stderr: "" };
-      }
-      if (args[0] === "set-sink-mute") {
-        return state.pactl.setSinkMuteResult ?? { ok: true, stdout: "", stderr: "" };
-      }
-    }
-    throw new Error(`Unexpected OS command: ${command} ${args.join(" ")}`);
-  });
-}
-
-describe("createOutputMuteController", () => {
-  it("mutes on first window claim and runs the bound restore callback on last release", async () => {
-    const platform = new FakePlatform();
-    const controller = createOutputMuteController({ platform });
-
-    await controller.mute(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted"]);
-    expect(platform.muted).toBe(true);
-
-    await controller.restore(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
-    expect(platform.muted).toBe(false);
+describe("createOutputMuteReconciler", () => {
+  it("mutes while any window holds a lease", async () => {
+    const { reconciler, calls } = createHost();
+    await reconciler.syncWindowLeases(1, ["a"]);
+    await reconciler.syncWindowLeases(2, ["a", "b"]);
+    await reconciler.syncWindowLeases(1, []);
+    await reconciler.syncWindowLeases(2, ["b"]);
+    expect(calls).toEqual([true]);
+    await reconciler.syncWindowLeases(2, []);
+    expect(calls).toEqual([true, false]);
   });
 
-  it("ref-counts across multiple windows and never re-mutes if the user unmuted manually", async () => {
-    const platform = new FakePlatform();
-    const controller = createOutputMuteController({ platform });
-
-    await controller.mute(1);
-    // User unmutes manually mid-dictation before window 2 starts dictating.
-    platform.muted = false;
-    await controller.mute(2);
-    expect(platform.calls).toEqual(["muteIfUnmuted"]);
-    expect(platform.muted).toBe(false);
-
-    await controller.restore(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted"]);
-
-    await controller.restore(2);
-    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
+  it("never touches the output for a lease released before its turn", async () => {
+    const { reconciler, calls } = createHost();
+    await Promise.all([
+      reconciler.syncWindowLeases(1, ["a"]),
+      reconciler.syncWindowLeases(1, []),
+      reconciler.syncWindowLeases(2, []),
+    ]);
+    expect(calls).toEqual([]);
   });
 
-  it("ignores duplicate mute calls, duplicate restore calls, and restore without mute", async () => {
-    const platform = new FakePlatform();
-    const controller = createOutputMuteController({ platform });
+  it("applies only the latest state after a slow call, one call at a time", async () => {
+    const host = createHost();
+    const gate = createGate();
+    host.gate = gate.opened;
+    const muted = host.reconciler.syncWindowLeases(1, ["a"]);
+    await expect.poll(() => host.calls).toEqual([true]);
 
-    await controller.restore(99);
-    expect(platform.calls).toEqual([]);
+    const flapping = [
+      host.reconciler.syncWindowLeases(1, []),
+      host.reconciler.syncWindowLeases(1, ["b"]),
+      host.reconciler.syncWindowLeases(1, []),
+      host.reconciler.syncWindowLeases(1, ["c"]),
+    ];
+    expect(host.calls).toEqual([true]);
+    gate.open();
+    await Promise.all([muted, ...flapping]);
+    expect(host.calls).toEqual([true]);
 
-    await controller.mute(1);
-    await controller.mute(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted"]);
-
-    await controller.restore(1);
-    await controller.restore(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
+    await host.reconciler.syncWindowLeases(1, []);
+    expect(host.calls).toEqual([true, false]);
   });
 
-  it("preserves output that was already muted before dictation", async () => {
-    const platform = new FakePlatform();
-    platform.muted = true;
-    const controller = createOutputMuteController({ platform });
+  it("restoreAll settles only once a mute already under way has been undone", async () => {
+    const host = createHost();
+    const gate = createGate();
+    host.gate = gate.opened;
+    const synced = [
+      host.reconciler.syncWindowLeases(1, ["a"]),
+      host.reconciler.syncWindowLeases(2, ["b"]),
+    ];
+    await expect.poll(() => host.calls).toEqual([true]);
 
-    await controller.mute(1);
-    await controller.restore(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted"]);
-    expect(platform.muted).toBe(true);
+    let settled = false;
+    const restored = host.reconciler.restoreAll().then(() => {
+      settled = true;
+      return undefined;
+    });
+    expect(settled).toBe(false);
+    gate.open();
+    await Promise.all([restored, ...synced]);
+    expect(host.calls).toEqual([true, false]);
   });
 
-  it("handles unsupported or no-mute-switch devices gracefully", async () => {
-    const platform = new FakePlatform();
-    platform.shouldMute = false;
-    const controller = createOutputMuteController({ platform });
+  it("leaves nothing behind when the output cannot be muted", async () => {
+    const host = createHost();
+    host.fails = true;
+    await host.reconciler.syncWindowLeases(1, ["a"]);
+    expect(host.calls).toEqual([true]);
+    expect(host.warnings).toHaveLength(1);
 
-    await controller.mute(1);
-    await controller.restore(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted"]);
+    // Whether the failed mute took effect is unknown, so releasing still asks for unmuted.
+    host.fails = false;
+    await host.reconciler.syncWindowLeases(1, []);
+    expect(host.calls).toEqual([true, false]);
+
+    // The failed window is not still counted: the next one mutes and unmutes by itself.
+    await host.reconciler.syncWindowLeases(2, ["b"]);
+    await host.reconciler.syncWindowLeases(2, []);
+    expect(host.calls).toEqual([true, false, true, false]);
+    expect(host.warnings).toHaveLength(1);
   });
 
-  it("serializes rapid mute-then-restore in FIFO order", async () => {
-    const muteStarted = deferred<void>();
-    const releaseMute = deferred<void>();
-    const order: string[] = [];
-    const platform = new FakePlatform();
-    platform.onMuteIfUnmuted = async () => {
-      order.push("mute:start");
-      muteStarted.resolve();
-      await releaseMute.promise;
-      order.push("mute:done");
-      return async () => {
-        order.push("restore");
-      };
-    };
-
-    const controller = createOutputMuteController({ platform });
-    const mutePromise = controller.mute(1);
-    await muteStarted.promise;
-
-    const restorePromise = controller.restore(1);
-    releaseMute.resolve();
-    await Promise.all([mutePromise, restorePromise]);
-
-    expect(order).toEqual(["mute:start", "mute:done", "restore"]);
-  });
-
-  it("restoreAll clears all active windows and invokes restore once", async () => {
-    const platform = new FakePlatform();
-    const controller = createOutputMuteController({ platform });
-
-    await controller.mute(1);
-    await controller.mute(2);
-    await controller.restoreAll();
-    await controller.restore(1);
-    await controller.restore(2);
-
-    expect(platform.calls).toEqual(["muteIfUnmuted", "restore"]);
-    expect(platform.muted).toBe(false);
-  });
-
-  it("logs thrown restore errors once inside the module and keeps subsequent recordings working", async () => {
-    const platform = new FakePlatform();
-    const { warnings, warn } = createWarnRecorder();
-    platform.restoreThrows = true;
-    const controller = createOutputMuteController({ platform, warn });
-
-    await controller.mute(1);
-    await expect(controller.restore(1)).resolves.toBeUndefined();
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain("restore");
-
-    platform.restoreThrows = false;
-    platform.muted = false;
-    await controller.mute(1);
-    await controller.restore(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted", "restore", "muteIfUnmuted", "restore"]);
-    expect(warnings).toHaveLength(1);
-  });
-
-  it("logs thrown mute errors once inside the module and keeps subsequent recordings working", async () => {
-    const platform = new FakePlatform();
-    const { warnings, warn } = createWarnRecorder();
-    platform.muteThrows = true;
-    const controller = createOutputMuteController({ platform, warn });
-
-    await expect(controller.mute(1)).resolves.toBeUndefined();
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain("mute");
-
-    await controller.restore(1);
-    platform.muteThrows = false;
-    await controller.mute(1);
-    await controller.restore(1);
-    expect(platform.calls).toEqual(["muteIfUnmuted", "muteIfUnmuted", "restore"]);
-    expect(warnings).toHaveLength(1);
+  it("asks again when leases change after a failed unmute", async () => {
+    const host = createHost();
+    await host.reconciler.syncWindowLeases(1, ["a"]);
+    host.fails = true;
+    await expect(host.reconciler.syncWindowLeases(1, [])).resolves.toBeUndefined();
+    host.fails = false;
+    await host.reconciler.restoreAll();
+    expect(host.calls).toEqual([true, false, false]);
   });
 });
 
-describe("registerOutputMuteWindow and command handlers", () => {
-  it("restores on main-frame navigation, render-process-gone, and destroyed only", async () => {
-    const platform = new FakePlatform();
-    const controller = createOutputMuteController({ platform });
+describe("output mute windows", () => {
+  it("drops a window's leases when its document ends, whichever way it ends", async () => {
+    const { reconciler, calls } = createHost();
     const contents = new FakeWebContents(42);
-    registerOutputMuteWindow(contents, controller);
+    registerOutputMuteWindow(contents, reconciler);
 
-    await controller.mute(42);
+    await reconciler.syncWindowLeases(42, ["a"]);
     contents.emit("did-start-navigation", {}, "https://example.com#hash", true, true);
     contents.emit("did-start-navigation", {}, "https://example.com/iframe", false, false);
-    // Flush queue with an unrelated window release; same-document and subframe navigations must be ignored.
-    await controller.restore(999);
-    expect(platform.muted).toBe(true);
-    expect(platform.calls).toEqual(["muteIfUnmuted"]);
+    await reconciler.syncWindowLeases(7, []);
+    expect(calls).toEqual([true]);
 
-    contents.emit("did-start-navigation", {}, "https://example.com/reload", false, true);
-    await controller.mute(42);
-    expect(platform.calls).toEqual(["muteIfUnmuted", "restore", "muteIfUnmuted"]);
-
-    contents.emit("render-process-gone", {}, { reason: "crashed" });
-    await controller.mute(42);
-    expect(platform.calls).toEqual([
-      "muteIfUnmuted",
-      "restore",
-      "muteIfUnmuted",
-      "restore",
-      "muteIfUnmuted",
-    ]);
-
-    contents.emit("destroyed");
-    await controller.mute(7);
-    expect(platform.calls).toEqual([
-      "muteIfUnmuted",
-      "restore",
-      "muteIfUnmuted",
-      "restore",
-      "muteIfUnmuted",
-      "restore",
-      "muteIfUnmuted",
-    ]);
+    const endings = [
+      () => contents.emit("did-start-navigation", {}, "https://example.com/reload", false, true),
+      () => contents.emit("render-process-gone", {}, { reason: "crashed" }),
+      () => contents.emit("destroyed"),
+    ];
+    for (const end of endings) {
+      calls.length = 0;
+      await reconciler.syncWindowLeases(42, ["a"]);
+      end();
+      await reconciler.syncWindowLeases(7, []);
+      expect(calls.at(-1)).toBe(false);
+    }
   });
 
-  it("keys arg-less mute_output and restore_output commands solely on senderWebContentsId", async () => {
-    const platform = new FakePlatform();
-    const controller = createOutputMuteController({ platform });
-    const handlers = createOutputMuteCommandHandlers({ controller });
+  it("identifies the window by the sender, not by anything the renderer claims", async () => {
+    const { reconciler, calls } = createHost();
+    const { sync_output_mute_leases: sync } = createOutputMuteCommandHandlers({ reconciler });
 
-    await handlers.mute_output?.({ windowId: 999 }, undefined);
-    expect(platform.calls).toEqual([]);
+    await sync({ leaseIds: ["a"], windowId: 10 }, undefined);
+    expect(calls).toEqual([]);
+    await sync({ leaseIds: ["a"] }, { senderWebContentsId: 10 });
+    await sync({ leaseIds: [], windowId: 10 }, { senderWebContentsId: 999 });
+    expect(calls).toEqual([true]);
+    await sync({ leaseIds: [] }, { senderWebContentsId: 10 });
+    expect(calls).toEqual([true, false]);
+  });
 
-    await handlers.mute_output?.({ windowId: 999 }, { senderWebContentsId: 10 });
-    expect(platform.muted).toBe(true);
-
-    // Ignoring spoofed args means window 999 cannot release window 10's mute claim.
-    await handlers.restore_output?.({ windowId: 10 }, { senderWebContentsId: 999 });
-    expect(platform.muted).toBe(true);
-
-    await handlers.restore_output?.(undefined, { senderWebContentsId: 10 });
-    expect(platform.muted).toBe(false);
+  it("rejects malformed lease lists", () => {
+    const { reconciler, calls } = createHost();
+    const { sync_output_mute_leases: sync } = createOutputMuteCommandHandlers({ reconciler });
+    for (const args of [undefined, {}, { leaseIds: "a" }, { leaseIds: [1] }]) {
+      expect(() => sync(args, { senderWebContentsId: 10 })).toThrow("leaseIds");
+    }
+    expect(calls).toEqual([]);
   });
 });
 
-describe("createSystemOutputMutePlatform", () => {
-  it("macOS mutes in a single osascript call and restores default output", async () => {
-    const { warnings, warn } = createWarnRecorder();
-    const runner = createFakeRunner(() => ({ ok: true, stdout: "muted\n", stderr: "" }));
-    const platform = createSystemOutputMutePlatform({
-      platform: "darwin",
-      runCommand: runner.run,
-      warn,
+describe("createSystemOutputMuteReconciler", () => {
+  it("does nothing on platforms without a backend", async () => {
+    const warnings: string[] = [];
+    const reconciler = createSystemOutputMuteReconciler({
+      platform: "win32",
+      macOsHelperPath: "/nonexistent",
+      log: { info: () => {}, warn: (message) => warnings.push(message) },
     });
-
-    const restore = await platform.muteIfUnmuted();
-    expect(restore).not.toBeNull();
-    expect(runner.calls).toHaveLength(1);
-    expect(runner.calls[0]?.command).toBe("osascript");
-    expect(runner.calls[0]?.args).toEqual([
-      "-e",
-      "if output muted of (get volume settings) is false then",
-      "-e",
-      "set volume output muted true",
-      "-e",
-      'return "muted"',
-      "-e",
-      "end if",
-    ]);
-    expect(runner.calls[0]?.options.env.LC_ALL).toBe("C");
-    expect(runner.calls[0]?.options.timeoutMs).toBeGreaterThan(0);
-
-    await restore?.();
-    expect(runner.calls).toHaveLength(2);
-    expect(runner.calls[1]?.command).toBe("osascript");
-    expect(runner.calls[1]?.args).toEqual(["-e", "set volume output muted false"]);
+    await reconciler.syncWindowLeases(1, ["a"]);
+    await reconciler.restoreAll();
     expect(warnings).toEqual([]);
-  });
-
-  it("macOS returns null without warning when output is already muted", async () => {
-    const { warnings, warn } = createWarnRecorder();
-    const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
-    const platform = createSystemOutputMutePlatform({
-      platform: "darwin",
-      runCommand: runner.run,
-      warn,
-    });
-
-    expect(await platform.muteIfUnmuted()).toBeNull();
-    expect(runner.calls).toHaveLength(1);
-    expect(warnings).toEqual([]);
-  });
-
-  it("macOS logs non-zero restore failure once through the controller", async () => {
-    const { warnings, warn } = createWarnRecorder();
-    let callCount = 0;
-    const runner = createFakeRunner(() => {
-      callCount += 1;
-      if (callCount === 1) {
-        return { ok: true, stdout: "muted\n", stderr: "" };
-      }
-      return { ok: false, stdout: "", stderr: "audio service unavailable" };
-    });
-    const platform = createSystemOutputMutePlatform({
-      platform: "darwin",
-      runCommand: runner.run,
-      warn,
-    });
-    const controller = createOutputMuteController({ platform, warn });
-
-    await controller.mute(1);
-    await expect(controller.restore(1)).resolves.toBeUndefined();
-    expect(warnings).toHaveLength(1);
-    expect(String(warnings[0]?.details)).toContain("audio service unavailable");
-  });
-
-  it("Linux wpctl verifies node.name before unmuting the pinned numeric ID", async () => {
-    const { warnings, warn } = createWarnRecorder();
-    const runner = createLinuxAudioFake({ wpctl: {} });
-    const platform = createSystemOutputMutePlatform({
-      platform: "linux",
-      runCommand: runner.run,
-      warn,
-    });
-
-    const restore = await platform.muteIfUnmuted();
-    expect(restore).not.toBeNull();
-    expect(formatCalls(runner.calls)).toEqual([
-      ["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"],
-      ["wpctl", "get-volume", "47"],
-      ["wpctl", "set-mute", "47", "1"],
-    ]);
-
-    await restore?.();
-    expect(formatCalls(runner.calls.slice(3))).toEqual([
-      ["wpctl", "inspect", "47"],
-      ["wpctl", "set-mute", "47", "0"],
-    ]);
-    expect(warnings).toEqual([]);
-  });
-
-  it("Linux wpctl skips unmute and warns once when node.name changed (reused PipeWire ID)", async () => {
-    const { warnings, warn } = createWarnRecorder();
-    const runner = createLinuxAudioFake({
-      wpctl: {
-        inspectOutputs: [
-          { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" },
-          { ok: true, stdout: WPCTL_HEADSET_INSPECT, stderr: "" },
-        ],
-      },
-    });
-    const platform = createSystemOutputMutePlatform({
-      platform: "linux",
-      runCommand: runner.run,
-      warn,
-    });
-    const controller = createOutputMuteController({ platform, warn });
-
-    await controller.mute(1);
-    await controller.restore(1);
-
-    expect(formatCalls(runner.calls)).toEqual([
-      ["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"],
-      ["wpctl", "get-volume", "47"],
-      ["wpctl", "set-mute", "47", "1"],
-      ["wpctl", "inspect", "47"],
-    ]);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain("identity");
-  });
-
-  it("Linux wpctl skips unmute and warns once when re-inspect fails", async () => {
-    const { warnings, warn } = createWarnRecorder();
-    const runner = createLinuxAudioFake({
-      wpctl: {
-        inspectOutputs: [
-          { ok: true, stdout: WPCTL_SPEAKERS_INSPECT, stderr: "" },
-          { ok: false, stdout: "", stderr: "Object 47 not found" },
-        ],
-      },
-    });
-    const platform = createSystemOutputMutePlatform({
-      platform: "linux",
-      runCommand: runner.run,
-      warn,
-    });
-    const controller = createOutputMuteController({ platform, warn });
-
-    await controller.mute(1);
-    await controller.restore(1);
-
-    expect(runner.calls.some((c) => c.args[0] === "set-mute" && c.args[2] === "0")).toBe(false);
-    expect(warnings).toHaveLength(1);
-  });
-
-  it("Linux wpctl preserves an already-muted sink", async () => {
-    const runner = createLinuxAudioFake({
-      wpctl: {
-        inspectOutputs: [
-          {
-            ok: true,
-            stdout: 'id 47, type PipeWire:Interface:Node\n  * node.name = "sink.default"\n',
-            stderr: "",
-          },
-        ],
-        volumeOutput: "Volume: 0.45 [MUTED]\n",
-      },
-    });
-    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
-
-    expect(await platform.muteIfUnmuted()).toBeNull();
-    expect(formatCalls(runner.calls)).toEqual([
-      ["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"],
-      ["wpctl", "get-volume", "47"],
-    ]);
-  });
-
-  it("Linux falls back to pactl with LC_ALL=C, anchored Mute parsing, and pinned sink name", async () => {
-    const { warnings, warn } = createWarnRecorder();
-    const runner = createLinuxAudioFake({
-      pactl: {
-        defaultSink: "alsa_output.usb-DAC\n",
-        sinkMuteOutput: "Other Mute: yes\nMute: no\n",
-      },
-    });
-    const platform = createSystemOutputMutePlatform({
-      platform: "linux",
-      runCommand: runner.run,
-      warn,
-    });
-
-    const restore = await platform.muteIfUnmuted();
-    expect(restore).not.toBeNull();
-    for (const call of runner.calls) {
-      expect(call.options.env.LC_ALL).toBe("C");
-      expect(call.options.timeoutMs).toBeGreaterThan(0);
-    }
-
-    await restore?.();
-    expect(formatCalls(runner.calls.filter((c) => c.command === "pactl"))).toEqual([
-      ["pactl", "get-default-sink"],
-      ["pactl", "get-sink-mute", "alsa_output.usb-DAC"],
-      ["pactl", "set-sink-mute", "alsa_output.usb-DAC", "1"],
-      ["pactl", "set-sink-mute", "alsa_output.usb-DAC", "0"],
-    ]);
-    expect(warnings).toEqual([]);
-  });
-
-  it("Linux pactl rejects non-anchored Mute substrings", async () => {
-    const runner = createLinuxAudioFake({
-      pactl: {
-        defaultSink: "alsa_output.usb-DAC\n",
-        sinkMuteOutput: "Other Mute: no\n",
-      },
-    });
-    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
-
-    expect(await platform.muteIfUnmuted()).toBeNull();
-    expect(runner.calls.some((c) => c.args[0] === "set-sink-mute")).toBe(false);
-  });
-
-  it("Linux falls back to pactl when wpctl inspect omits node.name", async () => {
-    const runner = createLinuxAudioFake({
-      wpctl: {
-        inspectOutputs: [{ ok: true, stdout: "id 47, type PipeWire:Interface:Node\n", stderr: "" }],
-      },
-      pactl: {
-        defaultSink: "alsa_output.usb-DAC\n",
-        sinkMuteOutput: "Mute: no\n",
-      },
-    });
-    const platform = createSystemOutputMutePlatform({ platform: "linux", runCommand: runner.run });
-
-    const restore = await platform.muteIfUnmuted();
-    expect(restore).not.toBeNull();
-    await restore?.();
-    expect(runner.calls.filter((c) => c.command === "pactl").map((c) => c.args[0])).toEqual([
-      "get-default-sink",
-      "get-sink-mute",
-      "set-sink-mute",
-      "set-sink-mute",
-    ]);
-  });
-
-  it("returns null on unsupported platforms without spawning commands", async () => {
-    const runner = createFakeRunner(() => ({ ok: true, stdout: "", stderr: "" }));
-    const platform = createSystemOutputMutePlatform({ platform: "win32", runCommand: runner.run });
-
-    expect(await platform.muteIfUnmuted()).toBeNull();
-    expect(runner.calls).toEqual([]);
   });
 });

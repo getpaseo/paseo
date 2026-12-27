@@ -41,7 +41,7 @@ import {
 } from "../settings/desktop-settings-commands.js";
 import {
   createOutputMuteCommandHandlers,
-  type OutputMuteController,
+  type OutputMuteReconciler,
 } from "../features/output-mute/index.js";
 import type { DesktopSettings } from "../settings/desktop-settings.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
@@ -499,12 +499,12 @@ async function resolveRequestedReleaseChannel(
 
 export function createDaemonCommandHandlers(options: {
   attachments?: DesktopAttachmentManager;
-  outputMute: OutputMuteController;
+  outputMute: OutputMuteReconciler;
 }): Record<string, DesktopCommandHandler> {
   const attachments = options.attachments ?? createDesktopAttachmentManager();
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
-    ...createOutputMuteCommandHandlers({ controller: options.outputMute }),
+    ...createOutputMuteCommandHandlers({ reconciler: options.outputMute }),
     desktop_get_runtime_info: () => ({
       appVersion: resolveDesktopAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
@@ -590,7 +590,7 @@ export function createDaemonCommandHandlers(options: {
 
 export function registerDaemonManager(options: {
   attachments?: DesktopAttachmentManager;
-  outputMute: OutputMuteController;
+  outputMute: OutputMuteReconciler;
 }): void {
   const handlers = createDaemonCommandHandlers(options);
 

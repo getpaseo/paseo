@@ -1,20 +1,34 @@
 import { describe, expect, it } from "vitest";
+import type { OutputMute } from "@/audio/output-mute";
 import {
   createDictationStoreHarness,
   dictationStatusOf,
   whenDictationStatus,
 } from "@/test-utils/dictation-store-harness";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
-import { installSyntheticMicrophone } from "@/test-utils/synthetic-microphone";
+import {
+  installSyntheticMicrophone,
+  type SyntheticMicrophone,
+} from "@/test-utils/synthetic-microphone";
 import { createDictationAudioSource } from "./audio-source";
-import { selectDictation } from "./store";
+import { selectDictation, type DictationStore } from "./store";
 
 function createWebHarness(daemon = createFakeDictationDaemon()) {
   const mic = installSyntheticMicrophone();
+  const muteEvents: string[] = [];
+  const outputMute: OutputMute = {
+    isSupported: true,
+    acquire() {
+      const [track] = mic.openedStreams.at(-1)!.getAudioTracks();
+      muteEvents.push("mute");
+      return { release: () => muteEvents.push(`unmute with the microphone ${track.readyState}`) };
+    },
+  };
   const harness = createDictationStoreHarness(daemon, {
     createAudioSource: createDictationAudioSource,
+    outputMute,
   });
-  return { ...harness, mic, daemon };
+  return { ...harness, mic, daemon, muteEvents };
 }
 
 describe("dictation with the browser's microphone", () => {
@@ -33,12 +47,39 @@ describe("dictation with the browser's microphone", () => {
     expect(atob(daemon.chunkPayloads[0].audio).length).toBeGreaterThan(0);
   });
 
-  it("restores muted audio and frees the microphone when its track ends", async () => {
-    const { store, mic, outputMute, notices, input } = createWebHarness();
-    await store.start(input("A", { muteOutput: true }));
-    expect(outputMute.calls).toEqual(["mute"]);
+  it.each<[string, (store: DictationStore, mic: SyntheticMicrophone) => Promise<void> | void]>([
+    ["is confirmed", (store) => store.confirm("A", { autoSend: false })],
+    ["is cancelled", (store) => store.cancel("A")],
+    ["loses its microphone", (_store, mic) => mic.endLatestTrack()],
+  ])(
+    "mutes once audio flows and unmutes before the microphone closes when it %s",
+    async (_label, end) => {
+      const { store, mic, muteEvents, input } = createWebHarness();
+      await store.start(input("A", { muteOutput: true }));
+      mic.deliverPcmFrame({ fill: 0 });
+      expect(muteEvents).toEqual([]);
+      mic.deliverPcmFrame();
+      expect(muteEvents).toEqual(["mute"]);
+      await end(store, mic);
+      expect(muteEvents).toEqual(["mute", "unmute with the microphone live"]);
+      expect(store.getState().activeCaptureTargetKey).toBeNull();
+    },
+  );
+
+  it("never mutes when it is cancelled while the microphone opens", async () => {
+    const { store, mic, muteEvents, input } = createWebHarness();
+    const permission = mic.holdNextPermission();
+    const started = store.start(input("A", { muteOutput: true }));
+    const cancelled = store.cancel("A");
+    permission.release();
+    await Promise.all([started, cancelled]);
+    expect(muteEvents).toEqual([]);
+  });
+
+  it("reports an interruption when its track ends", async () => {
+    const { store, mic, notices, input } = createWebHarness();
+    await store.start(input("A"));
     mic.endLatestTrack();
-    expect(outputMute.calls).toEqual(["mute", "restore"]);
     expect(notices).toEqual([{ kind: "interrupted" }]);
     expect(store.getState().activeCaptureTargetKey).toBeNull();
   });

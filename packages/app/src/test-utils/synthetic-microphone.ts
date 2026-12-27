@@ -25,6 +25,8 @@ export interface SyntheticMicrophone {
   holdNextClose(): CloseHandle;
   deliverPcmFrame(options?: { fill?: number; processorIndex?: number }): void;
   hasAudioProcessHandler(processorIndex?: number): boolean;
+  /** Whether the latest recording's microphone node still feeds its audio graph. */
+  isIntakeConnected(): boolean;
   endLatestTrack(): void;
 }
 
@@ -42,6 +44,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
   const OriginalAudioContext = window.AudioContext;
   const originalCreateScriptProcessor = OriginalAudioContext.prototype.createScriptProcessor;
   const originalClose = OriginalAudioContext.prototype.close;
+  const originalCreateMediaStreamSource = OriginalAudioContext.prototype.createMediaStreamSource;
   const openedStreams: MediaStream[] = [];
   const openedContexts: AudioContext[] = [];
   const tracks: MediaStreamTrack[] = [];
@@ -50,6 +53,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
   const heldCloses: HeldCloseEntry[] = [];
   const unheldCloses: Array<Promise<void>> = [];
   const processors: ScriptProcessorNode[] = [];
+  let intakeConnected = false;
 
   const openClonedStream = () => {
     const opening = stream.clone();
@@ -81,6 +85,17 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
     return processor;
   };
 
+  OriginalAudioContext.prototype.createMediaStreamSource = function (...args) {
+    const source = originalCreateMediaStreamSource.apply(this, args);
+    const disconnect = source.disconnect.bind(source) as () => void;
+    intakeConnected = true;
+    source.disconnect = () => {
+      intakeConnected = false;
+      disconnect();
+    };
+    return source;
+  };
+
   OriginalAudioContext.prototype.close = function () {
     const pending = closeQueue.shift();
     if (!pending) {
@@ -106,6 +121,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
     ]);
     window.AudioContext = OriginalAudioContext;
     OriginalAudioContext.prototype.createScriptProcessor = originalCreateScriptProcessor;
+    OriginalAudioContext.prototype.createMediaStreamSource = originalCreateMediaStreamSource;
     OriginalAudioContext.prototype.close = originalClose;
     if (originalGetUserMedia) {
       Object.defineProperty(navigator.mediaDevices, "getUserMedia", originalGetUserMedia);
@@ -154,6 +170,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
         processorIndex !== undefined ? processors[processorIndex] : processors.at(-1);
       return Boolean(processor?.onaudioprocess);
     },
+    isIntakeConnected: () => intakeConnected,
     endLatestTrack() {
       tracks.at(-1)?.dispatchEvent(new Event("ended"));
     },

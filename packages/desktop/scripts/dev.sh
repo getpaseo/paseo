@@ -32,6 +32,8 @@ export PASEO_DAEMON_ENDPOINT="$DAEMON_ENDPOINT"
 export PASEO_CORS_ORIGINS="${PASEO_CORS_ORIGINS:-*}"
 
 npm --prefix "$DESKTOP_DIR" run build:main
+npm --prefix "$DESKTOP_DIR" run build:native ||
+  echo "Dictation will not mute audio: the macOS helper needs the Xcode Command Line Tools." >&2
 
 echo "══════════════════════════════════════════════════════"
 echo "  Paseo Desktop Dev"

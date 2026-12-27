@@ -355,6 +355,28 @@ Run the startup regression on Linux with an isolated display:
 xvfb-run -a npm run test:e2e:window-startup --workspace=@getpaseo/desktop
 ```
 
+### Desktop output mute during dictation
+
+A Bluetooth headset keeps a separate mute for its music and call profiles. Opening
+the microphone switches it to the call profile, and it switches back about two
+seconds after the microphone closes. macOS shows both profiles as one device, so a
+mute set in one and undone in the other leaves the headset silent. Keep these rules
+when you change anything here:
+
+- The renderer holds a lease only while audio is being captured. It takes the lease
+  once the microphone delivers sound and releases it before closing the microphone,
+  so the mute and its undo both reach the call profile.
+- Electron main mutes while any window holds a lease
+  (`packages/desktop/src/features/output-mute/index.ts`).
+- The backend tracks what it muted per profile, and waits up to ten seconds for a
+  profile to come back so it can unmute it.
+
+macOS uses a CoreAudio helper in `packages/desktop/native/output-mute`. `dev:desktop`
+and packaging compile it with `npm run build:native --workspace=@getpaseo/desktop`,
+which needs the Xcode Command Line Tools. Its state machine has no macOS
+dependencies, so the desktop unit tests run it against a simulated headset on Linux
+too. Search `main.log` for `[output-mute]` to see each transition.
+
 ### Daemon logs
 
 Check `$PASEO_HOME/daemon.log` for daemon logs. The default level is `info`; set

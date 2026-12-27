@@ -1,5 +1,4 @@
 import type { OutputMute } from "@/audio/output-mute";
-import { createDictationMuteController } from "./audio-source-mute";
 import type {
   DictationAudioSourceConfig,
   DictationAudioSourceController,
@@ -36,11 +35,6 @@ export function createDictationMicrophone(deps: {
   // Kept once opened: starting a recording must not wait for the native engine to initialize again.
   let source: DictationAudioSourceController | null = null;
 
-  const mute = createDictationMuteController({
-    outputMute: deps.outputMute,
-    isEnabled: () => holder?.muteOutput ?? false,
-  });
-
   function hold(next: MicrophoneHolder): void {
     holder = next;
     deps.onHolderChange(next.targetKey);
@@ -65,10 +59,15 @@ export function createDictationMicrophone(deps: {
         if (!interrupted) {
           return;
         }
-        mute.handleInterruption(() => {
-          release(interrupted);
-          interrupted.onInterruption();
-        });
+        release(interrupted);
+        interrupted.onInterruption();
+      },
+      onCaptureLive: () => {
+        if (!holder?.muteOutput) {
+          return undefined;
+        }
+        const lease = deps.outputMute.acquire();
+        return () => lease.release();
       },
     });
     return source;
@@ -84,7 +83,7 @@ export function createDictationMicrophone(deps: {
       hold(next);
       const activeSource = openSource();
       try {
-        await mute.start(() => activeSource.start());
+        await activeSource.start();
       } catch (error) {
         if (holder === next) {
           await activeSource.stop({ discard: true }).catch(() => undefined);
@@ -100,7 +99,7 @@ export function createDictationMicrophone(deps: {
       }
       const activeSource = openSource();
       try {
-        await mute.stop(() => activeSource.stop(options));
+        await activeSource.stop(options);
       } finally {
         release(current);
       }

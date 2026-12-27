@@ -19,6 +19,7 @@ export function createDictationAudioSource(
   const lifecycle = new CaptureLifecycle({
     onVolumeChange: config.onVolumeChange,
     onPausedChange: config.onPausedChange,
+    onCaptureLive: config.onCaptureLive,
   });
 
   let engine: AudioEngine | null = null;
@@ -34,7 +35,9 @@ export function createDictationAudioSource(
     engine ??= createEngine(
       {
         onCaptureData: (pcm) => {
-          if (lifecycle.canDrain() && pcm.byteLength > 0) config.onPcmSegment(pcm);
+          if (!lifecycle.canDrain() || pcm.byteLength === 0) return;
+          lifecycle.reportCaptureLive();
+          config.onPcmSegment(pcm);
         },
         onVolumeLevel: (level) => lifecycle.reportVolume(level),
         onInterruption: () => {

@@ -35,7 +35,7 @@ import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
-  createSystemOutputMuteController,
+  createSystemOutputMuteReconciler,
   registerOutputMuteWindow,
 } from "./features/output-mute/index.js";
 import {
@@ -148,9 +148,10 @@ const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
 const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTarget>();
 const desktopAttachments = createDesktopAttachmentManager();
-const outputMute = createSystemOutputMuteController({
+const outputMute = createSystemOutputMuteReconciler({
   platform: process.platform,
-  warn: (message, details) => log.warn(message, details),
+  macOsHelperPath: getMacOsOutputMuteHelperPath(),
+  log,
 });
 
 // A second-instance launch can arrive before the packaged protocol handler,
@@ -724,6 +725,14 @@ function getAppDistDir(): string {
   }
 
   return path.resolve(__dirname, "../../app/dist");
+}
+
+function getMacOsOutputMuteHelperPath(): string {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, "bin", "paseo-output-mute");
+  }
+
+  return path.resolve(__dirname, "../native/output-mute/build/paseo-output-mute");
 }
 
 function getWindowIconCandidates(): string[] {

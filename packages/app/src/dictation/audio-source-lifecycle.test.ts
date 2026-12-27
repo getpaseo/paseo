@@ -125,4 +125,55 @@ describe("CaptureLifecycle", () => {
     ]).toEqual(["idle", 0, false, false]);
     expect(lifecycle.beginInterruption(attempt)).toBe(false);
   });
+
+  it("runs onCaptureLive once per capture and its cleanup before every way that capture ends", () => {
+    const events: string[] = [];
+    let captures = 0;
+    const lifecycle = new CaptureLifecycle({
+      onCaptureLive: () => {
+        captures += 1;
+        const name = `capture ${captures}`;
+        events.push(`${name} live`);
+        return () => events.push(`${name} closing in ${lifecycle.getPhase()}`);
+      },
+    });
+    const startLive = () => {
+      const attempt = lifecycle.beginStart();
+      lifecycle.reportCaptureLive(attempt);
+      lifecycle.commitStart(attempt);
+      lifecycle.reportCaptureLive(attempt);
+      lifecycle.reportCaptureLive(attempt);
+      return attempt;
+    };
+
+    startLive();
+    const draining = lifecycle.beginStop();
+    lifecycle.beginStop({ discard: true }).finish();
+    draining.finish();
+    startLive();
+    lifecycle.beginStop({ discard: true }).finish();
+    const interrupted = startLive();
+    lifecycle.beginInterruption(interrupted);
+    lifecycle.reportCaptureLive(interrupted);
+    const replaced = startLive();
+    const pending = lifecycle.beginStart();
+    lifecycle.reportCaptureLive(replaced);
+    lifecycle.failStart(pending);
+
+    expect(events).toEqual([
+      "capture 1 live",
+      "capture 1 closing in active",
+      "capture 2 live",
+      "capture 2 closing in active",
+      "capture 3 live",
+      "capture 3 closing in active",
+      "capture 4 live",
+      "capture 4 closing in active",
+    ]);
+
+    // A capture that never delivered audio has nothing to clean up.
+    lifecycle.commitStart(lifecycle.beginStart());
+    lifecycle.beginStop().finish();
+    expect(events).toHaveLength(8);
+  });
 });

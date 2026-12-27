@@ -1,10 +1,12 @@
 import { AttemptCancelledError, AttemptGuard } from "@/utils/attempt-guard";
+import type { CaptureLiveCleanup } from "./audio-source.types";
 
 export type CaptureLifecyclePhase = "idle" | "starting" | "active" | "stopping";
 
 export interface CaptureLifecycleCallbacks {
   onVolumeChange?: (volume: number) => void;
   onPausedChange?: (isPaused: boolean) => void;
+  onCaptureLive?: () => CaptureLiveCleanup;
 }
 
 export interface CaptureAttempt {
@@ -36,6 +38,7 @@ export class CaptureLifecycle {
   private pendingStops = 0;
   private volume = 0;
   private paused = false;
+  private live: { cleanup: CaptureLiveCleanup } | null = null;
 
   constructor(private readonly callbacks: CaptureLifecycleCallbacks = {}) {}
 
@@ -44,6 +47,7 @@ export class CaptureLifecycle {
   isPaused = (): boolean => this.paused;
 
   beginStart(): CaptureAttempt {
+    this.endLive();
     const activeGeneration = this.activeGuard.next();
     const drainGeneration = this.drainGuard.next();
     this.currentDrainGeneration = drainGeneration;
@@ -92,6 +96,12 @@ export class CaptureLifecycle {
     if (this.isActive(attempt)) this.setPaused(paused);
   }
 
+  /** The microphone delivered audio. Only the first report of the active capture counts. */
+  reportCaptureLive(attempt?: CaptureAttempt): void {
+    if (this.live || !this.isActive(attempt)) return;
+    this.live = { cleanup: this.callbacks.onCaptureLive?.() };
+  }
+
   beginInterruption(attempt?: CaptureAttempt): boolean {
     if (!this.isActive(attempt)) return false;
     this.invalidateAll();
@@ -99,6 +109,7 @@ export class CaptureLifecycle {
   }
 
   beginStop(options?: { discard?: boolean }): CaptureStopHandle {
+    this.endLive();
     const discard = options?.discard ?? false;
     const previousPhase = this.phase;
     const cancelledPendingStart = previousPhase === "starting";
@@ -138,7 +149,14 @@ export class CaptureLifecycle {
     };
   }
 
+  private endLive(): void {
+    const ending = this.live;
+    this.live = null;
+    ending?.cleanup?.();
+  }
+
   private invalidateAll(): void {
+    this.endLive();
     this.activeGuard.cancel();
     this.drainGuard.cancel();
     this.currentDrainGeneration = 0;

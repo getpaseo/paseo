@@ -1,55 +1,98 @@
 import { describe, expect, it } from "vitest";
-import { createGpuiOutputMute, type GpuiSystemOutputMuteModule } from "./output-mute.gpui";
+import { createDeferred } from "@/test-utils/deferred";
+import { createGpuiOutputMute } from "./output-mute.gpui";
+
+function createSystem() {
+  const calls: string[] = [];
+  const waiters: Array<() => void> = [];
+  let respond = async (): Promise<void> => {};
+  let loads = 0;
+  const record = (name: string) => {
+    calls.push(name);
+    for (const wake of waiters.splice(0)) wake();
+    return respond();
+  };
+  return {
+    calls,
+    loads: () => loads,
+    load: () => {
+      loads += 1;
+      return {
+        muteOutput: () => record("muteOutput"),
+        restoreOutput: () => record("restoreOutput"),
+      };
+    },
+    respondWith: (next: () => Promise<void>) => {
+      respond = next;
+    },
+    nextCall: () => new Promise<void>((resolve) => waiters.push(resolve)),
+  };
+}
 
 describe("createGpuiOutputMute", () => {
-  it("reports isSupported without eagerly loading the native module and delegates mute/restore", async () => {
-    const calls: string[] = [];
-    let loadCount = 0;
-    const systemModule: GpuiSystemOutputMuteModule = {
-      async muteOutput() {
-        calls.push("muteOutput");
-      },
-      async restoreOutput() {
-        calls.push("restoreOutput");
-      },
-    };
-
-    const outputMute = createGpuiOutputMute(() => {
-      loadCount += 1;
-      return systemModule;
-    });
-
+  it("loads the native module on first use and holds one native mute across overlapping leases", async () => {
+    const system = createSystem();
+    const outputMute = createGpuiOutputMute(system.load);
     expect(outputMute.isSupported).toBe(true);
-    expect(loadCount).toBe(0);
+    expect(system.loads()).toBe(0);
 
-    await outputMute.mute();
-    await outputMute.restore();
-    await outputMute.mute();
-    await outputMute.restore();
+    let call = system.nextCall();
+    const first = outputMute.acquire();
+    const second = outputMute.acquire();
+    await call;
+    first.release();
+    first.release();
+    call = system.nextCall();
+    second.release();
+    await call;
 
-    expect(loadCount).toBe(1);
-    expect(calls).toEqual(["muteOutput", "restoreOutput", "muteOutput", "restoreOutput"]);
+    call = system.nextCall();
+    outputMute.acquire();
+    await call;
+    expect(system.calls).toEqual(["muteOutput", "restoreOutput", "muteOutput"]);
+    expect(system.loads()).toBe(1);
   });
 
-  it("swallows native rejections and loader errors so dictation never crashes", async () => {
-    const failingCalls = createGpuiOutputMute(() => ({
-      async muteOutput() {
-        throw new Error("CoreAudio unavailable");
-      },
-      async restoreOutput() {
-        throw new Error("CoreAudio unavailable");
-      },
-    }));
+  it("makes no native call for a lease released at once, and restores one released mid-mute", async () => {
+    const system = createSystem();
+    const outputMute = createGpuiOutputMute(system.load);
+    outputMute.acquire().release();
 
-    await expect(failingCalls.mute()).resolves.toBeUndefined();
-    await expect(failingCalls.restore()).resolves.toBeUndefined();
+    const muting = createDeferred<void>();
+    system.respondWith(() => muting.promise);
+    let call = system.nextCall();
+    const lease = outputMute.acquire();
+    await call;
+    expect(system.calls).toEqual(["muteOutput"]);
 
-    const failingLoader = createGpuiOutputMute(() => {
+    lease.release();
+    call = system.nextCall();
+    muting.resolve();
+    await call;
+    expect(system.calls).toEqual(["muteOutput", "restoreOutput"]);
+  });
+
+  it("survives native rejections and a module that cannot load", async () => {
+    const system = createSystem();
+    const outputMute = createGpuiOutputMute(system.load);
+    system.respondWith(async () => {
+      throw new Error("CoreAudio unavailable");
+    });
+    let call = system.nextCall();
+    outputMute.acquire().release();
+    outputMute.acquire();
+    await call;
+
+    system.respondWith(async () => {});
+    call = system.nextCall();
+    outputMute.acquire();
+    await call;
+    expect(system.calls).toEqual(["muteOutput", "muteOutput"]);
+
+    const missing = createGpuiOutputMute(() => {
       throw new Error("@react-native-gpui/system not linked");
     });
-
-    expect(failingLoader.isSupported).toBe(true);
-    await expect(failingLoader.mute()).resolves.toBeUndefined();
-    await expect(failingLoader.restore()).resolves.toBeUndefined();
+    expect(missing.isSupported).toBe(true);
+    missing.acquire().release();
   });
 });

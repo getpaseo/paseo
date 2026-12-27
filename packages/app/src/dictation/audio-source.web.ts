@@ -183,6 +183,13 @@ function createMediaRecorderSession(stream: MediaStream): RecorderSession {
   return { recorder, stoppedPromise };
 }
 
+/** Stops taking in microphone audio while leaving the microphone itself open. */
+function detachIntake({ source, recorder }: ActiveWebCapture): void {
+  if (source) ignoreErrors(() => source.disconnect());
+  if (recorder?.recorder.state === "recording") ignoreErrors(() => recorder.recorder.stop());
+}
+
+/** Closes a capture whose intake is already detached. */
 async function disposeCapture(
   capture: ActiveWebCapture,
   drain?: {
@@ -192,20 +199,14 @@ async function disposeCapture(
   },
 ): Promise<void> {
   capture.detachEndedListeners();
-  if (drain) {
-    // Keep `processor.onaudioprocess` attached while disconnecting the microphone source,
-    // stopping tracks, and closing the AudioContext so already-queued ScriptProcessorNode
-    // callbacks drain cleanly before teardown.
-    if (capture.source) ignoreErrors(() => capture.source!.disconnect());
-  } else {
+  // When draining, keep `processor.onaudioprocess` attached while stopping tracks and closing
+  // the AudioContext so already-queued ScriptProcessorNode callbacks drain before teardown.
+  if (!drain) {
     disconnectAudioNodes(capture.processor, capture.source, capture.gain);
   }
   stopStreamTracks(capture.stream);
   if (capture.recorder) {
-    const { recorder, stoppedPromise } = capture.recorder;
-    ignoreErrors(() => {
-      if (recorder.state === "recording") recorder.stop();
-    });
+    const { stoppedPromise } = capture.recorder;
     if (drain) {
       await finalizeRecorderStoppedPromise(
         stoppedPromise,
@@ -230,6 +231,7 @@ export function createDictationAudioSource(
   const lifecycle = new CaptureLifecycle({
     onVolumeChange: config.onVolumeChange,
     onPausedChange: config.onPausedChange,
+    onCaptureLive: config.onCaptureLive,
   });
 
   let activeCapture: ActiveWebCapture | null = null;
@@ -262,9 +264,11 @@ export function createDictationAudioSource(
 
   async function stop(options?: DictationAudioSourceStopOptions): Promise<void> {
     const discard = options?.discard ?? false;
-    const stopHandle = lifecycle.beginStop({ discard });
     const snapshot = activeCapture;
     activeCapture = null;
+    // Before `beginStop()`, which ends the live capture: output may become audible from there on.
+    if (snapshot) detachIntake(snapshot);
+    const stopHandle = lifecycle.beginStop({ discard });
 
     try {
       if (!snapshot) return;
@@ -299,10 +303,10 @@ export function createDictationAudioSource(
       throw new AudioCaptureStartError("unsupported", "Browser audio capture is unavailable.");
     }
 
-    const attempt = lifecycle.beginStart();
-
     const prior = activeCapture;
     activeCapture = null;
+    if (prior) detachIntake(prior);
+    const attempt = lifecycle.beginStart();
     if (prior) {
       await disposeCapture(prior);
       lifecycle.assertStartCurrent(attempt);
@@ -378,6 +382,9 @@ export function createDictationAudioSource(
         if (isActiveSession) {
           let sumSquares = 0;
           for (let i = 0; i < input.length; i += 1) sumSquares += input[i] * input[i];
+          // Chromium runs this callback on the output clock and pads with zeros until the device
+          // delivers, so a callback alone does not mean the microphone is open.
+          if (sumSquares > 0) lifecycle.reportCaptureLive(attempt);
           lifecycle.reportVolume(
             Math.min(1, Math.max(0, Math.sqrt(sumSquares / Math.max(1, input.length)) * 2)),
             attempt,
@@ -399,10 +406,9 @@ export function createDictationAudioSource(
     }
 
     try {
-      commitSession(
-        { source: null, processor: null, gain: null },
-        createMediaRecorderSession(stream),
-      );
+      const recording = createMediaRecorderSession(stream);
+      recording.recorder.addEventListener("start", () => lifecycle.reportCaptureLive(attempt));
+      commitSession({ source: null, processor: null, gain: null }, recording);
     } catch (error) {
       stopStreamTracks(stream);
       await closeAudioContext(context);

@@ -1,6 +1,7 @@
+import { createOutputMuteLeases } from "./output-mute-leases";
 import type { OutputMute } from "./output-mute.types";
 
-export type { OutputMute } from "./output-mute.types";
+export type { OutputMute, OutputMuteLease } from "./output-mute.types";
 
 /** The output mute surface of `@react-native-gpui/system`. */
 export interface GpuiSystemOutputMuteModule {
@@ -24,30 +25,23 @@ export function loadGpuiSystemOutputMuteModule(): GpuiSystemOutputMuteModule {
 export function createGpuiOutputMute(
   loadSystem: () => GpuiSystemOutputMuteModule = loadGpuiSystemOutputMuteModule,
 ): OutputMute {
-  let systemModule: GpuiSystemOutputMuteModule | null = null;
+  let system: GpuiSystemOutputMuteModule | null = null;
+  // The native module counts its claims, so this holds at most one however many leases exist.
+  let holdsNativeMute = false;
 
-  function getSystemModule(): GpuiSystemOutputMuteModule {
-    systemModule ??= loadSystem();
-    return systemModule;
-  }
-
-  async function run(action: (system: GpuiSystemOutputMuteModule) => Promise<void>): Promise<void> {
-    try {
-      await action(getSystemModule());
-    } catch {
-      // Output mute is best-effort; never interrupt dictation when the native module fails.
+  const acquire = createOutputMuteLeases(async (leaseIds) => {
+    const shouldMute = leaseIds.length > 0;
+    if (shouldMute === holdsNativeMute) return;
+    system ??= loadSystem();
+    if (shouldMute) {
+      await system.muteOutput();
+    } else {
+      await system.restoreOutput();
     }
-  }
+    holdsNativeMute = shouldMute;
+  });
 
-  return {
-    isSupported: true,
-    mute() {
-      return run((system) => system.muteOutput());
-    },
-    restore() {
-      return run((system) => system.restoreOutput());
-    },
-  };
+  return { isSupported: true, acquire };
 }
 
 export const outputMute: OutputMute = createGpuiOutputMute();

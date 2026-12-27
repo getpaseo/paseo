@@ -194,6 +194,63 @@ describe("createDictationAudioSource (native)", () => {
 });
 
 describe("createDictationAudioSource (GPUI)", () => {
+  it("goes live on the first captured chunk and ends live before the device closes on every exit", async () => {
+    const fake = fakeAudioCapture({ holdStop: true });
+    const source = createGpuiSource(fake.module, {
+      onPcmSegment: () => fake.log.push("pcm"),
+      onInterruption: () => fake.log.push("interrupted"),
+      onCaptureLive: () => {
+        fake.log.push("live");
+        return () => fake.log.push("closing");
+      },
+    });
+    const chunk = new Uint8Array([1, 2]);
+    const startLive = async () => {
+      await source.start();
+      fake.log.length = 0;
+      fake.emitChunk(new Uint8Array());
+      fake.emitChunk(chunk);
+      fake.emitChunk(chunk);
+    };
+    const finish = async (stopping: Promise<void>, begins: Promise<void>) => {
+      await begins;
+      fake.finishStop();
+      await stopping;
+    };
+
+    for (const discard of [false, true]) {
+      await startLive();
+      const begins = fake.nextStopBegins();
+      await finish(source.stop({ discard }), begins);
+      expect(fake.log).toEqual(["live", "pcm", "pcm", "closing", "stop:begin", "stop"]);
+    }
+
+    await startLive();
+    fake.emitFailure("device-lost");
+    expect(fake.log.slice(0, 5)).toEqual(["live", "pcm", "pcm", "closing", "interrupted"]);
+
+    await startLive();
+    const begins = fake.nextStopBegins();
+    await finish(source.destroy(), begins);
+    expect(fake.log).toEqual(["live", "pcm", "pcm", "closing", "stop:begin", "stop"]);
+  });
+
+  it("never goes live when stopped before the device opens", async () => {
+    const fake = fakeAudioCapture({ holdStart: true });
+    const onCaptureLive = vi.fn();
+    const source = createGpuiSource(fake.module, { onPcmSegment: () => {}, onCaptureLive });
+    const startBegins = fake.nextStartBegins();
+    const starting = source.start();
+    await startBegins;
+    fake.emitChunk(new Uint8Array([1, 2]));
+    await source.stop();
+    fake.finishStart();
+    fake.emitChunk(new Uint8Array([1, 2]));
+    await expect(starting).rejects.toThrow(AttemptCancelledError);
+    expect(onCaptureLive).not.toHaveBeenCalled();
+    await source.destroy();
+  });
+
   it("emits raw Uint8Array segments, serializes stop -> start, and cancels pending start cleanly", async () => {
     const fake = fakeAudioCapture({ holdStop: true });
     const segments: Uint8Array[] = [];

@@ -123,6 +123,7 @@ describe("createDictationAudioSource (web)", () => {
       ondataavailable: ((event: BlobEvent) => void) | null = null;
       start() {
         this.state = "recording";
+        queueMicrotask(() => this.dispatchEvent(new Event("start")));
       }
       stop() {
         this.state = "inactive";
@@ -138,11 +139,21 @@ describe("createDictationAudioSource (web)", () => {
     });
 
     const segments: Uint8Array[] = [];
-    const source = createDictationAudioSource({ onPcmSegment: (pcm16) => segments.push(pcm16) });
+    const captureEvents: string[] = [];
+    const source = createDictationAudioSource({
+      onPcmSegment: (pcm16) => segments.push(pcm16),
+      onCaptureLive: () => {
+        captureEvents.push("live");
+        const [track] = mic.openedStreams[0].getAudioTracks();
+        return () => captureEvents.push(`closing: microphone ${track.readyState}`);
+      },
+    });
 
     await source.start();
     expect(disconnectedPartialSource).toBe(true);
+    expect(captureEvents).toEqual(["live"]);
     await source.stop();
+    expect(captureEvents).toEqual(["live", "closing: microphone live"]);
     expect(segments).toHaveLength(1);
     expect(segments[0]).toBeInstanceOf(Uint8Array);
     expect(segments[0].byteLength).toBe(8);
@@ -234,5 +245,68 @@ describe("createDictationAudioSource (web)", () => {
     expect(segments).toEqual([]);
 
     await source.destroy();
+  });
+
+  it("goes live on the first captured sample and ends live between detaching the intake and closing the microphone", async () => {
+    const mic = installSyntheticMicrophone();
+    const events: string[] = [];
+    const source = createDictationAudioSource({
+      onPcmSegment: () => {},
+      onInterruption: () => events.push("interrupted"),
+      onCaptureLive: () => {
+        events.push("live");
+        return () => {
+          const microphone = mic.openedStreams.at(-1)!.getAudioTracks()[0].readyState;
+          const intake = mic.isIntakeConnected() ? "connected" : "detached";
+          events.push(`closing: intake ${intake}, microphone ${microphone}`);
+        };
+      },
+    });
+    const startLive = async () => {
+      await source.start();
+      events.length = 0;
+      // The render clock drives the callback, so silence arrives before the device delivers.
+      mic.deliverPcmFrame({ fill: 0 });
+      expect(events).toEqual([]);
+      mic.deliverPcmFrame();
+      mic.deliverPcmFrame();
+    };
+    const closing = "closing: intake detached, microphone live";
+
+    for (const discard of [false, true]) {
+      await startLive();
+      await source.stop({ discard });
+      expect(events).toEqual(["live", closing]);
+    }
+
+    await startLive();
+    mic.endLatestTrack();
+    expect(events).toEqual(["live", closing, "interrupted"]);
+
+    await startLive();
+    const replacement = mic.holdNextPermission();
+    const [firstTrack] = mic.openedStreams.at(-2)!.getAudioTracks();
+    const restarting = source.start();
+    expect(events).toHaveLength(2);
+    replacement.release();
+    await restarting;
+    expect(firstTrack.readyState).toBe("ended");
+
+    await startLive();
+    await source.destroy();
+    expect(events).toEqual(["live", closing]);
+  });
+
+  it("never goes live when stopped before the microphone opens", async () => {
+    const mic = installSyntheticMicrophone();
+    const onCaptureLive = vi.fn();
+    const source = createDictationAudioSource({ onPcmSegment: () => {}, onCaptureLive });
+    const permission = mic.holdNextPermission();
+    const starting = source.start();
+    await source.stop();
+    permission.release();
+    await expect(starting).rejects.toThrow(AttemptCancelledError);
+    await source.destroy();
+    expect(onCaptureLive).not.toHaveBeenCalled();
   });
 });

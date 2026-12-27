@@ -543,6 +543,26 @@ function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
   });
 }
 
+// Electron finds out that this helper is missing or unsigned only when someone dictates.
+function assertDarwinOutputMuteHelperRuns(appPath) {
+  if (process.platform !== "darwin") {
+    return;
+  }
+
+  const helperPath = path.join(appPath, "Contents", "Resources", "bin", "paseo-output-mute");
+  assertExecutable(helperPath, "Packaged output mute helper");
+  const result = spawnSync(helperPath, [], {
+    input: "set 1 unmuted\n",
+    encoding: "utf8",
+    timeout: EXIT_TIMEOUT_MS,
+  });
+  assert.equal(
+    result.stdout,
+    '{"type":"settled","id":1}\n',
+    `Packaged output mute helper did not answer: ${result.error ?? result.signal ?? result.stderr}`,
+  );
+}
+
 function assertDarwinProcessUsesPluginHelper({ appPath, pid, label }) {
   const mainExecutablePath = getMacMainExecutablePath(appPath);
   const pluginHelperPath = getMacHelperExecutablePath(appPath, " (Plugin)");
@@ -1329,6 +1349,7 @@ async function smokePackagedDesktopApp({
   assertExecutable(executablePath, "Packaged app executable");
   assertLinuxDesktopIdentity(appPath);
   assertDarwinSigningAndLibraryValidation(appPath);
+  assertDarwinOutputMuteHelperRuns(appPath);
   await smokeColdCliDaemonStart({ appPath });
 
   const userData = createTempDir("paseo-smoke-user-data-");

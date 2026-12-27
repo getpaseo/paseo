@@ -17,6 +17,7 @@ export function createFakeDictationAudioSource(): FakeDictationAudioSource {
   let nextStart: (() => Promise<void>) | null = null;
   let nextStop: (() => Promise<void>) | null = null;
   let isPaused = false;
+  let endLive: (() => void) | null = null;
   const stopCalls: Array<{ discard?: boolean } | undefined> = [];
 
   const setPaused = (paused: boolean) => {
@@ -25,6 +26,11 @@ export function createFakeDictationAudioSource(): FakeDictationAudioSource {
     }
     isPaused = paused;
     activeConfig?.onPausedChange?.(paused);
+  };
+
+  const closeCapture = () => {
+    endLive?.();
+    endLive = null;
   };
 
   return {
@@ -40,20 +46,28 @@ export function createFakeDictationAudioSource(): FakeDictationAudioSource {
         },
         async stop(options) {
           stopCalls.push(options);
+          closeCapture();
           const handler = nextStop;
           nextStop = null;
           await handler?.();
           setPaused(false);
         },
-        async destroy() {},
+        async destroy() {
+          closeCapture();
+        },
         getVolume: () => 0,
         isPaused: () => isPaused,
       };
     },
     emitPcm(pcm) {
+      if (!endLive) {
+        const cleanup = activeConfig?.onCaptureLive?.();
+        endLive = () => cleanup?.();
+      }
       activeConfig?.onPcmSegment(pcm);
     },
     triggerInterruption() {
+      closeCapture();
       activeConfig?.onInterruption?.();
     },
     setNextStart(fn) {

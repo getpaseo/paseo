@@ -3,18 +3,17 @@ import {
   onWebContentsDocumentEnd,
   type DocumentLifetimeWebContents,
 } from "../../window/document-lifetime.js";
-import {
-  createSystemOutputMutePlatform,
-  type OutputMuteLogger,
-  type OutputMutePlatform,
-  type OutputMuteRestore,
-} from "./adapters.js";
+import type { OutputMuteBackend, OutputMuteLog } from "./backend.js";
+import { createLinuxOutputMuteBackend } from "./linux-backend.js";
+import { createMacOsOutputMuteBackend } from "./macos-backend.js";
 
-export type { OutputMuteLogger, OutputMutePlatform, OutputMuteRestore };
+export type { OutputMuteLog } from "./backend.js";
 
-export interface OutputMuteController {
-  mute(windowId: number): Promise<void>;
-  restore(windowId: number): Promise<void>;
+/** Keeps this machine's output muted while any window holds a lease. Never rejects. */
+export interface OutputMuteReconciler {
+  /** Replaces everything a window holds. */
+  syncWindowLeases(windowId: number, leaseIds: readonly string[]): Promise<void>;
+  /** Drops every lease and settles once the output has been given back. */
   restoreAll(): Promise<void>;
 }
 
@@ -22,120 +21,118 @@ export interface OutputMuteWebContents extends DocumentLifetimeWebContents {
   readonly id: number;
 }
 
-function defaultWarn(message: string, details?: unknown): void {
-  console.warn(message, details);
-}
-
-export function createOutputMuteController({
-  platform,
-  warn = defaultWarn,
+export function createOutputMuteReconciler({
+  backend,
+  log,
 }: {
-  platform: OutputMutePlatform;
-  warn?: OutputMuteLogger;
-}): OutputMuteController {
-  const activeWindows = new Set<number>();
-  let activeRestore: OutputMuteRestore | null = null;
-  let queue: Promise<void> = Promise.resolve();
+  backend: OutputMuteBackend;
+  log: OutputMuteLog;
+}): OutputMuteReconciler {
+  const windowsHoldingLeases = new Set<number>();
+  // Null once a call fails: whether it took effect is unknown, so the next change asks again.
+  let applied: boolean | null = false;
+  let converging: Promise<void> | null = null;
 
-  function enqueue(operation: () => Promise<void>): Promise<void> {
-    const next = queue.then(operation, operation);
-    queue = next.catch(() => undefined);
-    return next;
+  async function applyLatest(): Promise<void> {
+    // Let the caller's turn finish so an immediate release cancels out.
+    await Promise.resolve();
+    let desiredMuted = windowsHoldingLeases.size > 0;
+    while (applied !== desiredMuted) {
+      const attempted = desiredMuted;
+      try {
+        await backend.setDesiredMuted(attempted);
+        applied = attempted;
+      } catch (error) {
+        applied = null;
+        log.warn(`[output-mute] could not ${attempted ? "mute" : "unmute"} the output`, error);
+      }
+      desiredMuted = windowsHoldingLeases.size > 0;
+      // Retry only for a changed request; a dead backend must not spin.
+      if (applied === null && desiredMuted === attempted) break;
+    }
+    converging = null;
   }
 
-  async function runActiveRestore(): Promise<void> {
-    const restore = activeRestore;
-    activeRestore = null;
-    if (!restore) {
-      return;
-    }
-    try {
-      await restore();
-    } catch (error) {
-      // Single-layer error reporting: callers await restore() / restoreAll() cleanly.
-      warn("[output-mute] failed to restore audio output", error);
-    }
+  function converge(): Promise<void> {
+    converging ??= applyLatest();
+    return converging;
   }
 
   return {
-    mute(windowId) {
-      return enqueue(async () => {
-        if (activeWindows.has(windowId)) {
-          return;
-        }
-        const hadActiveWindows = activeWindows.size > 0;
-        activeWindows.add(windowId);
-        if (hadActiveWindows) {
-          // Another window already holds the mute claim; never re-mute if the user unmuted.
-          return;
-        }
-        try {
-          activeRestore = await platform.muteIfUnmuted();
-        } catch (error) {
-          activeRestore = null;
-          warn("[output-mute] failed to mute audio output", error);
-        }
-      });
-    },
-    restore(windowId) {
-      return enqueue(async () => {
-        if (!activeWindows.delete(windowId)) {
-          return;
-        }
-        if (activeWindows.size > 0) {
-          return;
-        }
-        await runActiveRestore();
-      });
+    syncWindowLeases(windowId, leaseIds) {
+      if (leaseIds.length > 0) {
+        windowsHoldingLeases.add(windowId);
+      } else {
+        windowsHoldingLeases.delete(windowId);
+      }
+      return converge();
     },
     restoreAll() {
-      return enqueue(async () => {
-        activeWindows.clear();
-        await runActiveRestore();
-      });
+      windowsHoldingLeases.clear();
+      return converge();
     },
   };
 }
 
-export function createSystemOutputMuteController({
+export function createSystemOutputMuteReconciler({
   platform,
-  warn = defaultWarn,
+  macOsHelperPath,
+  log,
 }: {
   platform: NodeJS.Platform;
-  warn?: OutputMuteLogger;
-}): OutputMuteController {
-  return createOutputMuteController({
-    platform: createSystemOutputMutePlatform({ platform, warn }),
-    warn,
+  macOsHelperPath: string;
+  log: OutputMuteLog;
+}): OutputMuteReconciler {
+  return createOutputMuteReconciler({
+    backend: createSystemBackend(platform, macOsHelperPath, log),
+    log,
   });
+}
+
+function createSystemBackend(
+  platform: NodeJS.Platform,
+  macOsHelperPath: string,
+  log: OutputMuteLog,
+): OutputMuteBackend {
+  switch (platform) {
+    case "darwin":
+      return createMacOsOutputMuteBackend({ helperPath: macOsHelperPath, log });
+    case "linux":
+      return createLinuxOutputMuteBackend({ log });
+    default:
+      return { setDesiredMuted: async () => {} };
+  }
 }
 
 export function registerOutputMuteWindow(
   contents: OutputMuteWebContents,
-  controller: OutputMuteController,
+  reconciler: OutputMuteReconciler,
 ): void {
+  const windowId = contents.id;
   onWebContentsDocumentEnd(contents, () => {
-    void controller.restore(contents.id);
+    void reconciler.syncWindowLeases(windowId, []);
   });
 }
 
+function readLeaseIds(args: Record<string, unknown> | undefined): string[] {
+  const leaseIds = args?.leaseIds;
+  if (!Array.isArray(leaseIds) || !leaseIds.every((id) => typeof id === "string")) {
+    throw new Error("leaseIds must be a list of strings");
+  }
+  return leaseIds;
+}
+
 export function createOutputMuteCommandHandlers({
-  controller,
+  reconciler,
 }: {
-  controller: OutputMuteController;
-}): Record<string, DesktopCommandHandler> {
+  reconciler: OutputMuteReconciler;
+}): Record<"sync_output_mute_leases", DesktopCommandHandler> {
   return {
-    mute_output: (_args, context) => {
+    sync_output_mute_leases: (args, context) => {
       if (context?.senderWebContentsId === undefined) {
         return;
       }
-      return controller.mute(context.senderWebContentsId);
-    },
-    restore_output: (_args, context) => {
-      if (context?.senderWebContentsId === undefined) {
-        return;
-      }
-      return controller.restore(context.senderWebContentsId);
+      return reconciler.syncWindowLeases(context.senderWebContentsId, readLeaseIds(args));
     },
   };
 }

@@ -53,6 +53,8 @@ mac:
   extraResources:
     - from: bin/paseo
       to: bin/paseo
+    - from: native/output-mute/build/paseo-output-mute
+      to: bin/paseo-output-mute
     - from: assets/icon.png
       to: icon.png
   target:

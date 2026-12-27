@@ -126,6 +126,8 @@ buildNpmPackage {
     ( cd packages/app && PASEO_WEB_PLATFORM=electron npx expo export --platform web )
 
     ${lib.optionalString stdenv.hostPlatform.isDarwin ''
+      npm run build:native --workspace=@getpaseo/desktop -- --host-arch
+
       # Let electron-builder create the native bundle layout (including helper
       # app names and bundle identifiers), but source Electron from nixpkgs
       # instead of downloading a release at build time. electron-builder edits

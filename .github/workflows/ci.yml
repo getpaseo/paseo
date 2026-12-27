@@ -575,6 +575,29 @@ jobs:
       contents: read
     steps: *desktop_test_steps
 
+  # Keep this job scoped to code that only runs on macOS.
+  desktop-tests-macos:
+    name: desktop-tests (macos-latest, output mute)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.desktop != 'false') }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies with retry
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Run macOS desktop tests
+        run: npm run test --workspace=@getpaseo/desktop -- src/features/output-mute
+
   app-tests:
     name: app-tests
     needs: changes

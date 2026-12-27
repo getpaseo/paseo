@@ -103,28 +103,30 @@ describe("the shared microphone", () => {
     expect(statusOf(store, "A")).toBe("recording");
   });
 
-  it("mutes other audio while it captures and restores it when the capture ends", async () => {
+  it("mutes other audio only for a recording that asked for it", async () => {
     const { store, microphone, outputMute, input } = createDictationStoreHarness(
       createFakeDictationDaemon({ connected: false }),
     );
-    await store.start(input("A", { muteOutput: true }));
-    expect(outputMute.calls).toEqual(["mute"]);
+    await store.start(input("A", { muteOutput: false }));
+    microphone.emitPcm(PCM);
     await store.confirm("A", { autoSend: false });
-    expect(outputMute.calls).toEqual(["mute", "restore"]);
+    expect(outputMute.calls).toEqual([]);
 
     await store.start(input("B", { muteOutput: true }));
-    microphone.triggerInterruption();
-    expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
+    microphone.emitPcm(PCM);
+    expect(outputMute.calls).toEqual(["acquire"]);
+    await store.confirm("B", { autoSend: false });
+    expect(outputMute.calls).toEqual(["acquire", "release"]);
   });
 });
 
 describe("a dictation whose composer leaves", () => {
   it("keeps recording, and the composer that returns finds it where it was", async () => {
-    const { store, microphone, input } = createDictationStoreHarness(
+    const { store, microphone, outputMute, input } = createDictationStoreHarness(
       transcribingDaemon("kept going"),
     );
     const first = openComposer(store, dictationTarget("A"));
-    await store.start(input("A"));
+    await store.start(input("A", { muteOutput: true }));
     microphone.emitPcm(PCM);
     expect(selectOffScreenDictationKey(store.getState())).toBeNull();
 
@@ -132,6 +134,7 @@ describe("a dictation whose composer leaves", () => {
     expect(selectOffScreenDictationKey(store.getState())).toBe("A");
     expect(microphone.stopCalls).toEqual([]);
     microphone.emitPcm(PCM);
+    expect(outputMute.calls).toEqual(["acquire"]);
 
     const returned = openComposer(store, dictationTarget("A"));
     expect(statusOf(store, "A")).toBe("recording");
