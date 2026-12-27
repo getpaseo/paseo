@@ -506,7 +506,7 @@ function shareHintText(linkKind: InviteLinkKind, recipient: string | null, t: TF
 
 function submitErrorMessage(error: InviteSubmitError, t: TFunction): string {
   if (error.kind === "noLink") return t("devices.invite.noLink");
-  if (error.kind === "connectionLost") return t("devices.access.changeConnectionLost");
+  if (error.kind === "connectionLost") return t("devices.invite.createConnectionLost");
   return error.message || t("devices.invite.createFailed");
 }
 
