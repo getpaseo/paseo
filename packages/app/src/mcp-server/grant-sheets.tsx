@@ -11,6 +11,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { useMcpServer } from "./host";
 import type { McpServerModel } from "./model";
 import { CopyBlock, DEFAULT_PRESET, PresetPicker } from "./parts";
 
@@ -28,6 +29,7 @@ export function TokenCreator({
   onCreated?(token: string): void;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const [name, setName] = useState(defaultName);
   const [preset, setPreset] = useState<McpServerPermissionPreset>(DEFAULT_PRESET);
   const create = useMutation({
@@ -55,6 +57,14 @@ export function TokenCreator({
   }
   return (
     <View style={styles.body}>
+      {offline ? (
+        <InlineAlert
+          size="sm"
+          variant="warning"
+          title={t("mcpServer.unavailable")}
+          testID="mcp-server-token-offline"
+        />
+      ) : null}
       <Field label={t("mcpServer.token.name")}>
         <FormTextInput
           initialValue={defaultName}
@@ -76,7 +86,7 @@ export function TokenCreator({
         variant="default"
         onPress={submit}
         loading={create.isPending}
-        disabled={create.isPending}
+        disabled={offline || create.isPending}
         testID="mcp-server-token-create"
       >
         {t("mcpServer.token.create")}
@@ -138,6 +148,7 @@ export function ApprovalCodeSheet({
 
 function ApprovalCodeCreator({ model }: { model: McpServerModel }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const [preset, setPreset] = useState<McpServerPermissionPreset>(DEFAULT_PRESET);
   const create = useMutation({
     mutationFn: () => model.createApprovalCode(MCP_SERVER_PERMISSION_PRESETS[preset]),
@@ -156,6 +167,14 @@ function ApprovalCodeCreator({ model }: { model: McpServerModel }) {
         />
       ) : (
         <>
+          {offline ? (
+            <InlineAlert
+              size="sm"
+              variant="warning"
+              title={t("mcpServer.unavailable")}
+              testID="mcp-server-code-offline"
+            />
+          ) : null}
           <PresetPicker value={preset} onChange={setPreset} testID="mcp-server-code-preset" />
           {create.error ? (
             <InlineAlert
@@ -168,7 +187,7 @@ function ApprovalCodeCreator({ model }: { model: McpServerModel }) {
             variant="default"
             onPress={submit}
             loading={create.isPending}
-            disabled={create.isPending}
+            disabled={offline || create.isPending}
             testID="mcp-server-code-create"
           >
             {t("mcpServer.code.create")}

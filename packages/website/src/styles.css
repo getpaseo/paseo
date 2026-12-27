@@ -840,6 +840,7 @@
 }
 
 @theme {
+  --font-mock: -apple-system, BlinkMacSystemFont, var(--font-sans);
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-display:
     "Plus Jakarta Sans Variable", "Geist Variable", ui-sans-serif, system-ui, sans-serif;
@@ -900,7 +901,7 @@
   --color-mock-surface2: #181818;
   --color-mock-surface3: #303030;
   --color-mock-surface4: #454545;
-  --color-mock-surface-diff-empty: #111111;
+  --color-mock-sidebar-selected: #1d1d1d;
   --color-mock-sidebar: #000000;
 
   /* Foregrounds */
@@ -1037,7 +1038,7 @@
   --color-mock-surface2: #f4f4f5;
   --color-mock-surface3: #e4e4e7;
   --color-mock-surface4: #d4d4d8;
-  --color-mock-surface-diff-empty: #f4f4f5;
+  --color-mock-sidebar-selected: #d4d4d5;
   --color-mock-sidebar: #f4f4f5;
 
   --color-mock-fg: #1a1a1e;
@@ -1143,7 +1144,7 @@
     --color-mock-surface2: #f4f4f5;
     --color-mock-surface3: #e4e4e7;
     --color-mock-surface4: #d4d4d8;
-    --color-mock-surface-diff-empty: #f4f4f5;
+    --color-mock-sidebar-selected: #d4d4d5;
     --color-mock-sidebar: #f4f4f5;
     --color-mock-fg: #1a1a1e;
     --color-mock-fg-muted: #71717a;

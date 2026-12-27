@@ -322,23 +322,25 @@ Each entry that extends a provider is a **provider instance**, with its own row,
 
 ### In Settings
 
-Open a host's **Providers** page and choose **Duplicate a provider**, or **Duplicate** on a provider's page. Pick the provider and name it. **Separate folder** (on by default) gives the instance its own provider state, so it can sign in as another account. The host has to support provider instances; on an older one these controls are hidden.
+Open a host's **Providers** page, choose **Add provider**, then **Duplicate one of your providers**, or choose **Duplicate** on a provider's page. Pick the provider and name it. The host has to support provider instances; on an older one you cannot duplicate.
+
+A new provider never takes an ID the host already holds: a copy or a [custom command](#adding-a-generic-acp-provider) is numbered instead, and adding a registry provider that is already there opens it unchanged. The app asks the host at each creation and writes nothing if the host cannot answer. Two devices creating at the same moment can still collide.
 
 The instance's page has:
 
-- **Name** and description. Renaming keeps its models and running agents.
-- The settings the provider declares, such as sign-in method, endpoint and keys.
+- **Rename**, on the pencil after the name or in the menu: its name and its **Description for agents**. Renaming keeps its models and running agents.
+- For Claude and Codex, choose **Config folder**, **Credential source** and **Base URL** independently. **Default** uses the CLI folder. **Managed** creates a private folder and can link instructions and skills. **Custom** points the CLI at a folder you manage. Choose **CLI login** with Managed or Custom to copy the login command.
 - **Sign in from a terminal**, when the instance needs its own login: a command to copy and run on the host. Paseo has no in-app sign-in for built-in providers.
-- **Advanced**: whether it has a separate folder, its launch command and environment variable names. Read-only; edit `config.json` to change them.
-- **Remove**, which deletes the entry, its folder and its saved keys.
+- **Advanced**, also on built-in providers: environment variables you can add, edit and remove, and the launch command. Change the command in `config.json`, or with **Edit command** on a [custom command provider](#adding-a-generic-acp-provider). Agents started after a change get it. Values are stored and shown as plain text.
+- **Remove**, which deletes the entry, any managed folder and its saved keys.
 
-| What                                  | Where on the host                                        |
-| ------------------------------------- | -------------------------------------------------------- |
-| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`                 |
-| Secret settings, such as API keys     | `$PASEO_HOME/provider-secrets.json`, never `config.json` |
-| The separate folder (`instanceDir`)   | `$PASEO_HOME/providers/<id>/`                            |
+| What                                  | Where on the host                           |
+| ------------------------------------- | ------------------------------------------- |
+| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`    |
+| Secret settings, such as API keys     | `$PASEO_HOME/paseo.db`, never `config.json` |
+| Managed folder                        | `$PASEO_HOME/providers/<id>/`               |
 
-Settings come from the provider's instance hooks, so a provider without them (and without `instanceDir` support) shows only its name and the common controls.
+Settings come from the provider's instance hooks, so a provider without them shows only its name and the common controls.
 
 ### In config.json
 
@@ -540,7 +542,17 @@ Paseo also ships an in-app ACP provider catalog for common agents, including Cod
 
 ### Adding a generic ACP provider
 
-Set `extends: "acp"` and provide a `command`:
+In Settings, choose **Add provider**, then **Custom command**, and give it a name and a launch command. Afterwards, the provider's ⋮ menu has **Edit command** for the launch command and **Rename** for the name and **Description for agents**. Agents started after a change run the new command.
+
+The host runs the command without a shell, so `$VAR`, pipes and globs reach the agent as typed. The app refuses a program that starts with `~` or reads as `NAME=value`, because neither would launch. Set environment variables under **Advanced** on the provider's page, or in `config.json`.
+
+The command field splits words like this:
+
+- Spaces separate words. Single quotes keep everything between them as written.
+- Double quotes keep spaces. In front of a double quote, the closing one included, backslashes pair up: `\"` is a quote and `"C:\dir\\"` is `C:\dir\`. Elsewhere between them they stay, so `"\\server\share"` is unchanged.
+- Outside quotes, a backslash keeps a following space or quote. Any other backslash stays.
+
+In `config.json`, set `extends: "acp"` and provide a `command`:
 
 ```json
 {
@@ -770,7 +782,7 @@ Every entry under `agents.providers` accepts these fields:
 | ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
 | `extends`          | `string`                  | Yes (custom only) | Registered provider ID to inherit from, or `"acp"`                 |
 | `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
-| `description`      | `string`                  | No                | Short description shown in the UI                                  |
+| `description`      | `string`                  | No                | Read by agents when they list providers                            |
 | `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
 | `env`              | `Record<string, string>`  | No                | Environment variables to set for the agent process                 |
 | `options`          | `Record<string, unknown>` | No                | Provider-specific options such as `supportsMcpServers: false`      |
@@ -778,9 +790,10 @@ Every entry under `agents.providers` accepts these fields:
 | `additionalModels` | `ProviderProfileModel[]`  | No                | Static model additions (merged with runtime discovery or `models`) |
 | `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
 | `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
-| `order`            | `number`                  | No                | Sort order in the provider list                                    |
-| `instanceDir`      | `true`                    | No                | Give this instance its own provider state folder                   |
+| `order`            | `number`                  | No                | Position in every provider list, lowest first. See below           |
 | `instanceSettings` | `Record<string, JSON>`    | No                | Values for the settings the provider declares. No secrets.         |
+
+Providers with an `order` are listed first. The rest follow as built-ins, plugin providers, then your entries as written, except that a [provider instance](#multiple-instances-of-one-provider) is listed right after the provider it extends. Listing order does not change which provider writes [titles and commit messages](../public-docs/configuration.md#model-selection) in Automatic mode.
 
 ### Model definition
 

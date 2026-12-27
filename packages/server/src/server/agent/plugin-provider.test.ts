@@ -39,6 +39,7 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
@@ -48,6 +49,7 @@ import {
   isStaleProviderSessionError,
   StaleProviderSessionError,
 } from "./stale-provider-session-error.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 test("long concurrent plugin and child streams retain text-sized history through archive and release it on delete", () => {
   const fixture = fileURLToPath(new URL("./test-utils/plugin-stream-memory.ts", import.meta.url));
@@ -399,9 +401,12 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: {
-        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+        work: { extends: harness.registration.id, label: "Work", instanceSettings: {} },
       },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const client = providers.work.createClient(logger);
     expect(client.capabilities.supportsDynamicModes).toBe(false);
@@ -449,7 +454,10 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: { work: { extends: template.id, label: "Work" } },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const { instancePort, createClient } = providers.work;
     const client = createClient(logger);
@@ -686,7 +694,7 @@ async function withRewindAgent(
     { workspaceId: undefined },
   );
   const messages = async () =>
-    (await manager.getTimeline(agent.id)).flatMap((item) =>
+    (await readAllAgentTimelineItems(manager, agent.id)).flatMap((item) =>
       item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
     );
   try {
@@ -4979,7 +4987,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
       expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
     }
 
-    const timeline = await manager.getTimeline(agent.id);
+    const timeline = await readAllAgentTimelineItems(manager, agent.id);
     const firstUser = timeline.find(
       (item) => item.type === "user_message" && item.clientMessageId === "client-img-1",
     );
@@ -5312,6 +5320,7 @@ lines.on("line", (line) => {
       cwd: dir,
       providerHandleId: persistence.sessionId,
       workspaceId: liveAgent.workspaceId ?? "",
+      assertWorkspaceActive: async () => {},
     });
     expect(await manager.listProviderSubagents(imported.id)).toMatchObject([
       { id: "child-1", parentSubagentId: null, status: "completed" },

@@ -18,16 +18,30 @@ export function renderNothing() {
   return null;
 }
 
+/** What a plugin is told about the host and layout it renders in. */
+export function usePluginHostProps(
+  serverId: string,
+  theme: PluginHostProps["theme"],
+): PluginHostProps {
+  const compact = useIsCompactFormFactor();
+  const hosts = useHosts();
+  const label = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  return useMemo(
+    () => ({
+      theme,
+      host: { id: serverId, label },
+      layout: { compact, platform: resolvePluginPlatform() },
+    }),
+    [compact, label, serverId, theme],
+  );
+}
+
 /** What a plugin's items on a host surface (composer, New workspace) share: environment and props. */
 export function usePluginItemHost(
   plugin: InstalledPlugin,
   theme: PluginHostProps["theme"],
 ): { environment: PluginEnvironment; props: PluginHostProps } {
   const toast = useToast();
-  const compact = useIsCompactFormFactor();
-  const hosts = useHosts();
-  const hostLabel =
-    hosts.find((host) => host.serverId === plugin.serverId)?.label ?? plugin.serverId;
   const environment = useMemo<PluginEnvironment>(
     () => ({
       installation: plugin,
@@ -36,14 +50,7 @@ export function usePluginItemHost(
     }),
     [plugin, toast],
   );
-  const props = useMemo<PluginHostProps>(
-    () => ({
-      theme,
-      host: { id: plugin.serverId, label: hostLabel },
-      layout: { compact, platform: resolvePluginPlatform() },
-    }),
-    [compact, hostLabel, plugin.serverId, theme],
-  );
+  const props = usePluginHostProps(plugin.serverId, theme);
   return { environment, props };
 }
 

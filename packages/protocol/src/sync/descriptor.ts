@@ -75,6 +75,15 @@ export interface SyncRequest<TArgs, TPage = SyncPageRequest> {
   page?: TPage;
 }
 
+const SYNC_ERROR_CODES = ["not_found", "forbidden"] as const;
+
+/** Why the host refuses a partition. A client discards what it cached for it. */
+export type SyncErrorCode = (typeof SYNC_ERROR_CODES)[number];
+
+export function isSyncErrorCode(code: string | undefined): code is SyncErrorCode {
+  return SYNC_ERROR_CODES.some((known) => known === code);
+}
+
 export interface SyncResponsePayload<TSnapshot, TDelta> {
   requestId: string;
   subscriptionId?: string;
@@ -82,6 +91,8 @@ export interface SyncResponsePayload<TSnapshot, TDelta> {
   snapshot?: TSnapshot;
   delta?: TDelta;
   error: string | null;
+  /** A `SyncErrorCode` on a refusal. An error with no code, or one not known, is worth retrying. */
+  errorCode?: string;
 }
 
 export interface SyncUpdatePayload<TLive> {

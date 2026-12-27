@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -60,20 +60,24 @@ export function useReconcileWorkspaceTabs(
     isFocused: boolean;
     uiTabs: WorkspaceTab[];
     terminals: WorkspaceTerminals;
-    isTerminalCreateActive: boolean;
     agentVisibility: WorkspaceAgentVisibility;
     agentsHydrated: boolean;
   },
 ): void {
   const { serverId, key } = workspace;
-  const { isFocused, uiTabs, terminals, isTerminalCreateActive } = input;
+  const { isFocused, uiTabs, terminals } = input;
   const { agentVisibility, agentsHydrated } = input;
   const {
     hasSettled,
     isListed: terminalsHydrated,
-    knownTerminalIds,
+    liveTerminalIds,
     standaloneTerminalIds,
   } = terminals;
+  const { pendingCreations } = useWorkspaceScreenModel();
+  const { pendingTerminalIds, hasActivePendingTerminalCreate } = useSyncExternalStore(
+    pendingCreations.subscribe,
+    pendingCreations.getSnapshot,
+  );
   const hasHydratedLayoutStore = useWorkspaceLayoutStoreHydrated();
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
   const reconcileTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);
@@ -101,23 +105,25 @@ export function useReconcileWorkspaceTabs(
         agentsHydrated,
         terminalsHydrated,
         terminalsSettled: hasSettled,
-        knownTerminalIds,
+        knownTerminalIds: liveTerminalIds,
         standaloneTerminalIds,
-        hasActivePendingTerminalCreate: isTerminalCreateActive,
+        pendingTerminalIds,
+        hasActivePendingTerminalCreate,
         hasActivePendingDraftCreate,
       }),
     );
   }, [
     agentsHydrated,
     hasHydratedLayoutStore,
-    isTerminalCreateActive,
+    hasActivePendingTerminalCreate,
     isFocused,
     serverId,
     pendingByDraftId,
     key,
     reconcileTabs,
-    knownTerminalIds,
+    liveTerminalIds,
     standaloneTerminalIds,
+    pendingTerminalIds,
     terminalsHydrated,
     hasSettled,
     uiTabs,

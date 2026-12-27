@@ -1,322 +1,117 @@
-// Mobile workspace drawer — counterpart of the desktop sidebar. Maps to the
-// "sidebar" reference screenshot: the New workspace / History / Schedules nav,
-// the Pinned project list with identity tiles, and the Workspaces list split
-// into Working and Done groups. Colors come from the `--color-mock-*` tokens.
-
 import {
-  CalendarClock,
+  ChevronDown,
+  CircleAlert,
   CircleCheck,
-  CircleDot,
-  CircleHelp,
-  Columns2,
-  GitPullRequest,
-  History,
-  House,
+  Contrast,
+  Ellipsis,
+  EllipsisVertical,
+  ListFilter,
   Plus,
   Search,
   Server,
   Settings,
-  Settings2,
-  SquarePlus,
-  X,
 } from "lucide-react";
-import type * as React from "react";
+import { SidebarUsage } from "../sidebar-usage";
 import { useTranslation } from "react-i18next";
-import { HOMEPAGE_PR } from "../homepage-pr";
+import { PaseoLockup } from "../../paseo-brand";
 import { LetterTile, PaseoTile } from "./atoms";
 
-// Icons passed as props are hoisted so they are not rebuilt on every render.
-const NEW_WORKSPACE_ICON = <Plus size={19} strokeWidth={2} />;
-const NEW_WORKSPACE_CLOSE = <X size={20} className="text-mock-fg-muted" strokeWidth={1.9} />;
-const HISTORY_ICON = <History size={19} strokeWidth={1.8} />;
-const SCHEDULES_ICON = <CalendarClock size={19} strokeWidth={1.8} />;
-const WORKING_ICON = <CircleDot size={19} className="text-mock-dot-running" strokeWidth={1.9} />;
-const READY_ICON = <CircleCheck size={19} className="text-mock-success" strokeWidth={1.9} />;
-const DONE_ICON = <CircleCheck size={19} className="text-mock-fg-muted" strokeWidth={1.9} />;
-
-function NavRow({
-  icon,
-  label,
-  trailing,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  trailing?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-[14px] px-[20px] py-[11px]">
-      <span className="text-mock-fg-muted">{icon}</span>
-      <span className="flex-1 text-[17px] text-mock-fg">{label}</span>
-      {trailing}
-    </div>
-  );
-}
-
-interface RowData {
-  key: string;
-  icon: React.ReactNode;
-  title: string;
-  time: string;
-  host?: string;
-  pr?: string;
-  passed?: boolean;
-  selected?: boolean;
-}
-
-/** The workspace project icon — the same filled tile as the pinned rows, with
- * an optional running dot. Uses PaseoTile so pinned and workspace icons match. */
-function WorkspaceGlyph({ running, white }: { running?: boolean; white?: boolean }) {
-  return (
-    <span className="relative flex size-[18px] items-center justify-center">
-      {white ? <span className="size-[18px] rounded-[5px] bg-mock-fg" /> : <PaseoTile />}
-      {running ? (
-        <span className="absolute -right-[1px] -bottom-[1px] size-[7px] rounded-full border-[1.5px] border-mock-surface0 bg-mock-dot-running" />
-      ) : null}
-    </span>
-  );
-}
-
-function BlankPageGlyph({ running }: { running?: boolean }) {
-  return (
-    <span className="relative flex size-[18px] items-center justify-center">
-      <img src="/blank-page.svg" alt="" className="size-[18px]" />
-      {running ? (
-        <span className="absolute -right-[1px] -bottom-[1px] size-[7px] rounded-full border-[1.5px] border-mock-surface0 bg-mock-dot-running" />
-      ) : null}
-    </span>
-  );
-}
-
-function WorkspaceMeta({ host, pr, passed }: Pick<RowData, "host" | "pr" | "passed">) {
-  const { t } = useTranslation();
-  if (!host && !pr) return null;
-  return (
-    <span className="mt-[3px] flex items-center gap-[6px] text-[12.5px] text-mock-fg-muted">
-      {host ? (
-        <span className="flex items-center gap-[4px] text-mock-host-teal">
-          <Server size={12} />
-          {host}
-        </span>
-      ) : null}
-      {host && pr ? <span className="text-mock-fg-xmuted">·</span> : null}
-      {pr ? (
-        <span className="flex items-center gap-[4px] tabular-nums">
-          <GitPullRequest size={12} />
-          {pr}
-        </span>
-      ) : null}
-      {passed ? (
-        <>
-          <span className="text-mock-fg-xmuted">·</span>
-          <span className="flex items-center gap-[4px] text-mock-success">
-            <CircleCheck size={13} />
-            {t("landing.mockup.app.checksPassedShort")}
-          </span>
-        </>
-      ) : null}
-    </span>
-  );
-}
-
-const PINNED: RowData[] = [
+const paseo = <PaseoTile />;
+const blank = <img src="/blank-page.svg" alt="" className="size-[20px]" />;
+const dotfiles = <LetterTile letter="D" tone="amber" />;
+const selectedWorkspace = { title: "Paseo homepage", tile: paseo } as const;
+const groups = [
   {
-    key: "skills-dotfiles",
-    icon: <LetterTile letter="S" tone="red" />,
-    title: "skills / dotfiles",
-    time: "1h",
-  },
-];
-
-const WORKING: RowData[] = [
-  {
-    key: "safe-area",
-    icon: <WorkspaceGlyph running />,
-    title: "Fix commit safe area in emulators",
-    time: "4m",
+    label: "needsInput",
+    icon: CircleAlert,
+    tone: "text-mock-dot-warning",
+    rows: [{ title: "Approve the release build", tile: paseo }],
   },
   {
-    key: "blank-page-typing",
-    icon: <BlankPageGlyph running />,
-    title: "Improve editor typing latency",
-    time: "18m",
+    label: "readyToReview",
+    icon: CircleCheck,
+    tone: "text-mock-dot-success",
+    rows: [selectedWorkspace, { title: "Add automatic page titles", tile: blank }],
   },
-];
+  {
+    label: "working",
+    icon: Contrast,
+    tone: "text-mock-dot-running",
+    rows: [
+      { title: "Fix commit safe area in emulators", tile: paseo },
+      { title: "Improve editor typing latency", tile: blank },
+    ],
+  },
+  {
+    label: "done",
+    icon: CircleCheck,
+    tone: "text-mock-fg-muted",
+    rows: [
+      { title: "Add a tmux status line", tile: dotfiles },
+      { title: "Preserve focus between pages", tile: blank },
+      { title: "Design semantic permissions", tile: paseo },
+      { title: "Fix reconnect after sleep", tile: paseo },
+      { title: "Update editor shortcuts", tile: blank },
+      { title: "Add shell completions", tile: dotfiles },
+    ],
+  },
+] as const;
 
-const READY: RowData[] = [
-  {
-    key: "paseo-homepage",
-    icon: <WorkspaceGlyph />,
-    title: "Paseo homepage",
-    time: "now",
-    pr: HOMEPAGE_PR.number,
-    passed: true,
-    selected: true,
-  },
-  {
-    key: "blank-page-titles",
-    icon: <BlankPageGlyph />,
-    title: "Add automatic page titles",
-    time: "12m",
-    pr: "761",
-    passed: true,
-  },
-];
-
-const DONE: RowData[] = [
-  {
-    key: "beta",
-    icon: <WorkspaceGlyph />,
-    title: "Release v0.7.0-beta.2",
-    time: "2h",
-  },
-  {
-    key: "blank-page-focus",
-    icon: <BlankPageGlyph />,
-    title: "Preserve focus between pages",
-    time: "3h",
-    pr: "750",
-    passed: true,
-  },
-  {
-    key: "permissions",
-    icon: <WorkspaceGlyph />,
-    title: "Design semantic permission sy…",
-    time: "7h",
-    host: "my-server",
-    pr: "3974",
-    passed: true,
-  },
-  {
-    key: "modules",
-    icon: <WorkspaceGlyph />,
-    title: "Plan modules and abstractions",
-    time: "1d",
-    pr: "3884",
-    passed: true,
-  },
-  { key: "resume", icon: <WorkspaceGlyph />, title: "Resume in-progress work", time: "3d" },
-  { key: "undefined", icon: <WorkspaceGlyph />, title: "Undefined task", time: "3d" },
-  {
-    key: "diagnose",
-    icon: <WorkspaceGlyph />,
-    title: "Diagnose cloud/Codex issue re…",
-    time: "4d",
-  },
-  {
-    key: "create-workspace",
-    icon: <WorkspaceGlyph />,
-    title: "Diagnose create_workspace 37…",
-    time: "4d",
-  },
-  { key: "taps", icon: <WorkspaceGlyph />, title: "Diagnose tap interactions", time: "4d" },
-  { key: "clarify", icon: <WorkspaceGlyph />, title: "Clarify task requirements", time: "5d" },
-  { key: "abc", icon: <WorkspaceGlyph />, title: "Task for abcdefghi", time: "5d" },
-];
-
-/** One row — every pinned project and every workspace renders through this. */
-function Row({
-  icon,
-  title,
-  time,
-  host,
-  pr,
-  passed,
-  selected,
-  indented = false,
-}: RowData & { indented?: boolean }) {
-  return (
-    <div
-      className={`flex items-center gap-[12px] rounded-[10px] py-[9px] pr-[12px] ${
-        indented ? "pl-[24px]" : "pl-[12px]"
-      } ${selected ? "bg-mock-surface1 ring-1 ring-mock-border-accent" : ""}`}
-    >
-      <span className="flex size-[18px] shrink-0 items-center justify-center">{icon}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[16px] leading-[20px] text-mock-fg">{title}</span>
-        <WorkspaceMeta host={host} pr={pr} passed={passed} />
-      </span>
-      <span className="shrink-0 self-start pt-[2px] text-[13px] text-mock-fg-xmuted">{time}</span>
-    </div>
-  );
-}
-
-function GroupHeader({ icon, label }: { icon: React.ReactNode; label: string }) {
-  return (
-    <div className="flex items-center gap-[11px] px-[20px] pt-[16px] pb-[8px]">
-      {icon}
-      <span className="text-[15px] text-mock-fg-muted">{label}</span>
-    </div>
-  );
-}
+const capsule =
+  "flex h-[48px] items-center gap-[16px] rounded-full border border-mock-border-accent bg-mock-surface2 px-[11px]";
 
 export function MobileSidebar() {
   const { t } = useTranslation();
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-mock-sidebar">
-      <div className="pt-[4px]">
-        <NavRow
-          icon={NEW_WORKSPACE_ICON}
-          label={t("landing.mockup.app.newWorkspace")}
-          trailing={NEW_WORKSPACE_CLOSE}
-        />
-        <NavRow icon={HISTORY_ICON} label={t("landing.mockup.app.history")} />
-        <NavRow icon={SCHEDULES_ICON} label={t("landing.mockup.app.schedules")} />
-      </div>
-
-      <div className="mt-[4px] h-px bg-mock-border" />
-
-      <div className="min-h-0 flex-1 overflow-hidden">
-        <div className="px-[20px] pt-[16px] pb-[6px] text-[15px] text-mock-fg-muted">
-          {t("landing.mockup.app.pinned")}
-        </div>
-
-        <div className="px-[8px]">
-          {PINNED.map(({ key, ...row }) => (
-            <Row key={key} {...row} />
-          ))}
-        </div>
-
-        <div className="flex items-center px-[20px] pt-[26px] pb-[2px]">
-          <span className="flex-1 text-[15px] text-mock-fg-muted">Workspaces</span>
-          <span className="flex items-center gap-[18px] text-mock-fg-muted">
-            <Search size={15} strokeWidth={1.8} />
-            <Settings2 size={15} strokeWidth={1.8} />
-          </span>
-        </div>
-
-        <GroupHeader icon={READY_ICON} label={t("landing.mockup.app.readyToReview")} />
-        <div className="px-[8px]">
-          {READY.map(({ key, ...row }) => (
-            <Row key={key} {...row} indented />
-          ))}
-        </div>
-
-        <GroupHeader icon={WORKING_ICON} label={t("landing.mockup.app.working")} />
-        <div className="px-[8px]">
-          {WORKING.map(({ key, ...row }) => (
-            <Row key={key} {...row} indented />
-          ))}
-        </div>
-
-        <GroupHeader icon={DONE_ICON} label={t("landing.mockup.app.done")} />
-        <div className="px-[8px]">
-          {DONE.map(({ key, ...row }) => (
-            <Row key={key} {...row} indented />
-          ))}
-        </div>
-      </div>
-
-      <div className="h-px shrink-0 bg-mock-border" />
-      <div className="flex h-[64px] shrink-0 items-center px-[20px] pb-[16px] text-mock-fg-muted">
-        <span className="flex flex-1 items-center gap-[10px] text-[16px] text-mock-fg">
-          <SquarePlus size={19} strokeWidth={1.8} />
-          {t("landing.mockup.app.addProject")}
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-mock-sidebar [&>*]:shrink-0 px-[16px] pt-[6px] text-[15px]">
+      <div className="flex items-center justify-between">
+        <PaseoLockup height={22} width={89} />
+        <span className={capsule}>
+          <ListFilter size={24} strokeWidth={1.75} />
+          <Server size={24} strokeWidth={1.75} />
         </span>
-        <span className="flex items-center gap-[22px]">
-          <Columns2 size={20} strokeWidth={1.8} />
-          <House size={20} strokeWidth={1.8} />
-          <CircleHelp size={21} strokeWidth={1.8} />
-          <Settings size={20} strokeWidth={1.8} />
+      </div>
+      <div className="flex h-[56px] items-center">
+        <SidebarUsage meters />
+      </div>
+      <div className="mt-[10px] flex h-[24px] items-center gap-[8px] text-[13px] text-mock-fg-muted">
+        {t("landing.mockup.app.workspaces")} <ChevronDown size={13} />
+      </div>
+      {groups.map(({ label, icon: Icon, tone, rows }) => (
+        <div key={label} className="mb-[14px]">
+          <div className="flex h-[44px] items-center gap-[8px] text-[13px] font-medium text-mock-fg-muted">
+            <Icon className={tone} size={20} strokeWidth={1.75} />
+            {t(`landing.mockup.app.${label}`)}
+            <ChevronDown className="ml-auto" size={16} />
+          </div>
+          {rows.map((row) => (
+            <div
+              key={row.title}
+              className={`-mx-[8px] flex h-[44px] items-center gap-[8px] rounded-[8px] px-[8px] ${row === selectedWorkspace ? "bg-mock-sidebar-selected" : ""}`}
+            >
+              <span className="relative shrink-0">
+                {row.tile}
+                {label !== "done" && (
+                  <span
+                    className={`absolute -right-[2px] -bottom-[2px] rounded-full bg-current ring-2 ring-mock-sidebar ${tone} ${label === "working" ? "size-[9px] border-2 border-mock-sidebar outline outline-current" : "size-[6px]"}`}
+                  />
+                )}
+              </span>
+              <span className="truncate text-mock-fg/80">{row.title}</span>
+              <EllipsisVertical className="ml-auto text-mock-fg-muted" size={16} />
+            </div>
+          ))}
+        </div>
+      ))}
+      <div className="absolute inset-x-0 bottom-0 h-[142px] bg-linear-to-t from-mock-sidebar from-30% to-transparent opacity-70" />
+      <div className="absolute inset-x-[16px] bottom-[46px] flex items-center justify-between">
+        <span className={capsule}>
+          <Search size={24} strokeWidth={1.75} />
+          <Settings size={24} strokeWidth={1.75} />
+          <Ellipsis size={24} />
+        </span>
+        <span className="grid size-[48px] place-items-center rounded-full bg-mock-accent text-white">
+          <Plus size={24} />
         </span>
       </div>
     </div>

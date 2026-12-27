@@ -1,6 +1,7 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
+  AfterWorkspaceSwitch,
   loadingSwitchContent,
   SWITCH_ERROR_CONTENT,
   useSwitchDestination,
@@ -38,12 +39,13 @@ import {
 import { CHAT_COLUMN_RAIL_DATASET, ChatColumnRailSurface } from "@/chat-rail";
 import { ArchivedAgentCallout } from "@/components/archived-agent-callout";
 import { ComposerDock } from "@/composer/dock";
+import { WorkspaceFileDropZone } from "@/attachments/workspace-file-dnd";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { Composer } from "@/composer";
 import type { ComposerInputMode } from "@/composer/input-mode";
-import { AgentCommandsProvider } from "@/agent-commands";
+import { AgentCommandsProvider, useHandOffDraftPrompt } from "@/agent-commands";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -225,6 +227,16 @@ function selectChatAgentState(
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
   };
+}
+
+export function useChatAgentState(serverId: string, agentId: string | undefined) {
+  // The outgoing focus cleanup writes to the store before React swaps subscriptions.
+  // Keep the old and new agent selectors' snapshots separate during that overlap.
+  return useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => selectChatAgentState(state, serverId, agentId),
+    shallow,
+  );
 }
 
 function buildChatAgentFromState(
@@ -644,9 +656,7 @@ function AgentPanelBody({
     (state) => selectAgentProjectPlacement(state, serverId, agentId),
     (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b),
   );
-  const agentState = useSessionStore(
-    useShallow((state) => selectChatAgentState(state, serverId, agentId)),
-  );
+  const agentState = useChatAgentState(serverId, agentId);
   const [lookupState, setLookupState] = useKeyedState<AgentLookupState>(
     `${serverId}:${agentId ?? ""}`,
     IDLE_AGENT_LOOKUP,
@@ -864,9 +874,7 @@ function ChatAgentContent({
     routeKey: string;
     reason: "initial-entry" | "resume";
   } | null>(null);
-  const agentState = useSessionStore(
-    useShallow((state) => selectChatAgentState(state, serverId, agentId)),
-  );
+  const agentState = useChatAgentState(serverId, agentId);
   const projectPlacement = useStoreWithEqualityFn(
     useSessionStore,
     (state) => selectAgentProjectPlacement(state, serverId, agentId),
@@ -935,12 +943,6 @@ function ChatAgentContent({
   const hasHydratedHistoryBefore =
     hasAppliedAuthoritativeHistory || replicaTimelineStatus === "painted";
 
-  const focusRequest = useWorkspaceLayoutStore((state) => {
-    const request = state.focusRequest;
-    return workspace !== null && request?.workspaceKey === workspace.key && request.tabId === tabId
-      ? request
-      : null;
-  });
   const reportAttentionError = useCallback(
     (error: unknown) => {
       toastApi.error(toErrorMessage(error));
@@ -955,7 +957,8 @@ function ChatAgentContent({
     requiresAttention: agentState.requiresAttention,
     attentionReason: agentState.attentionReason,
     isScreenFocused: surfaceClearsAttention(surface, isPaneFocused),
-    focusRequest,
+    workspaceKey: workspace?.key ?? null,
+    tabId,
     onError: reportAttentionError,
   });
   const isArchivingCurrentAgent = Boolean(agentId && isArchivingAgent({ serverId, agentId }));
@@ -1514,13 +1517,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       onRewindComplete={handleRewindComplete}
     >
       {hasAgentComposer ? (
-        <RewindCommandCenterRegistration
-          serverId={serverId}
-          agentId={agentId}
-          capabilities={agentState.capabilities}
-          timelineSync={historyPresentation.timelineSync}
-          enabled={isPaneFocused}
-        />
+        <AfterWorkspaceSwitch key={`${serverId}:${agentId}`}>
+          <RewindCommandCenterRegistration
+            serverId={serverId}
+            agentId={agentId}
+            capabilities={agentState.capabilities}
+            timelineSync={historyPresentation.timelineSync}
+            enabled={isPaneFocused}
+          />
+        </AfterWorkspaceSwitch>
       ) : null}
       <View style={styles.root}>
         {dock}
@@ -1539,6 +1544,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     enabled: hasAgentComposer,
     serverId,
     agentId,
+    workspace,
     editingSession: composerEditingSession,
     children: content,
   });
@@ -1609,6 +1615,7 @@ function useHistoryPresentation({
       hasDraft: draft !== null,
     });
   const onInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
+    if (visible) switchDestination?.measure?.("listReady");
     onInitialHistoryOverlayVisibilityChange(visible);
     if (!switchDestination) return;
     const nextPresentation = resolveHistoryPresentation({
@@ -1757,12 +1764,14 @@ function wrapAgentCommandProvider({
   enabled,
   serverId,
   agentId,
+  workspace,
   editingSession,
   children,
 }: {
   enabled: boolean;
   serverId: string;
   agentId: string;
+  workspace: WorkspaceRef | null;
   editingSession: ComposerEditingSession;
   children: ReactNode;
 }) {
@@ -1770,6 +1779,7 @@ function wrapAgentCommandProvider({
     <AgentCommandsProvider
       serverId={serverId}
       agentId={agentId}
+      workspaceId={workspace?.workspaceId ?? null}
       editingSession={editingSession}
       enabled={enabled}
     >
@@ -1795,7 +1805,9 @@ function ChatSurface({
     <OverlayDismissalScope>
       <ChatColumnRailSurface serverId={serverId}>
         <FileDropZone style={styles.container} disabled={disabled}>
-          <ComposerDock fullscreen={fullscreen}>{children}</ComposerDock>
+          <WorkspaceFileDropZone style={styles.container} disabled={disabled}>
+            <ComposerDock fullscreen={fullscreen}>{children}</ComposerDock>
+          </WorkspaceFileDropZone>
         </FileDropZone>
       </ChatColumnRailSurface>
     </OverlayDismissalScope>
@@ -2000,14 +2012,16 @@ function DraftComposerSection({
 }) {
   const { workspace, commands } = usePaneContext();
   const { openImportSheet, retargetCurrentTab } = commands;
+  const handOffDraftPrompt = useHandOffDraftPrompt();
   const handleCreated = useCallback(
     (agentSnapshot: Parameters<typeof normalizeAgentSnapshot>[0]) => {
       const normalized = normalizeAgentSnapshot(agentSnapshot, serverId);
       const agent = applyLegacyDaemonWorkspaceOwnership({ serverId, agent: normalized });
       getHostRuntimeStore().acceptAgentSnapshot(serverId, agent);
+      handOffDraftPrompt(agentSnapshot.id);
       retargetCurrentTab({ kind: "agent", agentId: agentSnapshot.id });
     },
-    [retargetCurrentTab, serverId],
+    [handOffDraftPrompt, retargetCurrentTab, serverId],
   );
 
   return (

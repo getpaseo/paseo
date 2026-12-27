@@ -29,7 +29,10 @@ Paseo connects to `agy acp` and shows the permission modes that the CLI provides
 | Full access  | Paseo approves tool requests that offer a single **Allow once** action. Antigravity still enforces its own tool policy. |
 | Default      | Paseo shows approval requests for edits and commands that Antigravity policy requires you to approve.                   |
 | Accept edits | Antigravity approves workspace edits automatically and still asks about commands that require approval.                 |
+| Auto         | Antigravity can write files outside the workspace without asking for approval.                                          |
 | Plan         | Antigravity plans before it acts.                                                                                       |
+
+With `agy` 1.6.4, **Auto** can still ask for approval before running an MCP tool.
 
 Finish or stop the current turn before you switch to or from **Full access**.
 
@@ -58,7 +61,7 @@ After an upgrade, an older Hub trigger can report that its Antigravity model is 
 
 ## Troubleshooting
 
-In Paseo, open **Settings → Providers → Antigravity** and select **Diagnostic report**. The report shows the command that Paseo runs, where the daemon found `agy`, the `agy` version, the number of models, and whether `agy` runs in an SSH session.
+In Paseo, open **Settings → Providers → Antigravity** and choose **Diagnostic report** from the ⋮ menu. The report shows the command that Paseo runs, where the daemon found `agy`, the `agy` version, the number of models, and whether `agy` runs in an SSH session.
 
 ### New models are missing
 

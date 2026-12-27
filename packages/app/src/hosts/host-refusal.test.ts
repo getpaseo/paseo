@@ -56,7 +56,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
-      secondaryActions: [],
+      secondaryActions: [{ kind: "pair_link" }],
     });
 
     const incorrectPassword = resolveHostRefusal({
@@ -74,7 +74,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
-      secondaryActions: [],
+      secondaryActions: [{ kind: "pair_link" }],
     });
 
     const incompatibleDesktop = resolveHostRefusal({
@@ -124,7 +124,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Staging: “Rotate your password.”",
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
-      secondaryActions: [],
+      secondaryActions: [{ kind: "pair_link" }],
     });
     expect(isPasswordRefusal({ reason: "password_expired", accepts: ["password"] })).toBe(true);
   });
@@ -171,10 +171,10 @@ describe("resolveHostRefusal", () => {
       canScanQr: true,
     });
     expect(mobile).toEqual({
-      title: "Pairing required",
+      title: "Invite required",
       description: null,
       hostMessage: "Message from Prod Box: “Device access expired.”",
-      shortStatus: "Pairing required",
+      shortStatus: "Invite required",
       primaryAction: { kind: "scan_qr" },
       secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
     });
@@ -190,10 +190,10 @@ describe("resolveHostRefusal", () => {
       canScanQr: false,
     });
     expect(desktop).toEqual({
-      title: "Pairing required",
-      description: "Pair this device with the host again to connect.",
+      title: "Invite required",
+      description: "Ask an owner for a new invite to connect.",
       hostMessage: null,
-      shortStatus: "Pairing required",
+      shortStatus: "Invite required",
       primaryAction: { kind: "pair_link" },
       secondaryActions: [{ kind: "enter_password" }],
     });
@@ -297,11 +297,16 @@ describe("resolveHostRefusal", () => {
       });
     });
 
-    it("keeps the password prompt for a host that only accepts a password", () => {
+    it("keeps the password prompt for a host that only accepts a password, with Paste invite link beside it", () => {
       expect(resolve("auth_required", ["password"])).toMatchObject({
         title: "Password required",
         primaryAction: { kind: "enter_password" },
-        secondaryActions: [],
+        secondaryActions: [{ kind: "pair_link" }],
+      });
+      expect(resolve("password_required", ["password"], { canScanQr: true })).toMatchObject({
+        title: "Password required",
+        primaryAction: { kind: "enter_password" },
+        secondaryActions: [{ kind: "scan_qr" }, { kind: "pair_link" }],
       });
     });
 
@@ -461,7 +466,7 @@ describe("resolveHostRefusal", () => {
         hostMessage: null,
         shortStatus: "Password required",
         primaryAction: { kind: "enter_password" },
-        secondaryActions: [],
+        secondaryActions: [{ kind: "pair_link" }],
       });
     });
 
@@ -628,7 +633,7 @@ describe("resolveHostRefusal", () => {
         t,
       });
       expect(presentation.primaryAction).toEqual({ kind: "enter_password" });
-      expect(presentation.secondaryActions).toEqual([]);
+      expect(presentation.secondaryActions).toEqual([{ kind: "pair_link" }]);
     }
   });
 

@@ -9,6 +9,7 @@ import type {
   JsonObject,
   JsonSchema,
   JsonValue,
+  OutcomeIR,
   TerminalStatus,
   WorkflowIR,
 } from "./ir.js";
@@ -22,6 +23,7 @@ export type {
   JsonObject,
   JsonSchema,
   JsonValue,
+  OutcomeIR,
   TerminalStatus,
   WorkflowIR,
 };
@@ -31,8 +33,14 @@ export {
   validateWorkflowIR,
   WorkflowValidationError,
 } from "./ir.js";
-export type { ExpressionContext, GateEvalState, StepEvalState } from "./ir.js";
+export type {
+  ExpressionContext,
+  GateEvalState,
+  StepEvalState,
+  ValidateWorkflowOptions,
+} from "./ir.js";
 export { buildExpressionContext } from "./internal/expression-context.js";
+export { createIntegrationRegistry } from "./internal/integration-registry.js";
 
 export interface Clock {
   now(): Date;
@@ -192,26 +200,6 @@ export interface IntegrationRegistry {
   list(): readonly WorkflowIntegration[];
 }
 
-export function createIntegrationRegistry(
-  integrations: readonly WorkflowIntegration[],
-): IntegrationRegistry {
-  const byId = new Map<string, WorkflowIntegration>();
-  for (const integration of integrations) {
-    if (byId.has(integration.id)) {
-      throw new Error(`duplicate workflow integration id "${integration.id}"`);
-    }
-    byId.set(integration.id, integration);
-  }
-  return {
-    get(id: string): WorkflowIntegration | undefined {
-      return byId.get(id);
-    },
-    list(): readonly WorkflowIntegration[] {
-      return [...byId.values()];
-    },
-  };
-}
-
 export interface ActiveAuthLease {
   readonly integrationId: string;
   readonly leaseId: string;
@@ -232,7 +220,8 @@ export type StepAttemptStatus =
   | "completed"
   | "failed"
   | "cancelled"
-  | "skipped";
+  | "skipped"
+  | "timed_out";
 
 export type StepWaitSpec =
   | {
@@ -378,15 +367,20 @@ export interface BeginStepAttemptInput {
   readonly now: Date;
 }
 
-export interface CompleteStepAttemptInput {
+/** Only a completed attempt has an outcome. */
+export type CompleteStepAttemptInput = {
   readonly runId: string;
   readonly attemptId: string;
-  readonly status: "completed" | "failed" | "cancelled" | "skipped";
-  readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
   readonly now: Date;
-}
+} & (
+  | { readonly status: "completed"; readonly outcome: string }
+  | {
+      readonly status: "failed" | "cancelled" | "skipped" | "timed_out";
+      readonly outcome?: never;
+    }
+);
 
 export interface TransitionRunInput {
   readonly runId: string;
@@ -498,6 +492,8 @@ export interface AgentStepRequest {
    * when launching the agent. Keep them in memory: runners must never persist them.
    */
   readonly secrets: Readonly<Record<string, string>>;
+  /** The step's declared outcomes. Absent means the agent is not asked for one. */
+  readonly outcomes?: readonly OutcomeIR[];
   readonly outputSchema?: JsonSchema;
   readonly tools?: Readonly<Record<string, JsonValue>>;
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
@@ -603,6 +599,10 @@ export interface WorkflowEngine {
    * Serialize per run (a lease, queue partition or advisory lock) before calling.
    */
   advance(runId: string): Promise<WorkflowRunSnapshot | undefined>;
+  /**
+   * Throws, changing nothing, when `outcome` is not one the step declares, so the agent can call
+   * again. A step that declares none takes no outcome.
+   */
   completeAgentStep(input: CompleteAgentStepInput): Promise<WorkflowRunSnapshot>;
   resolveGate(gateId: string, resolution: GateResolutionInput): Promise<WorkflowRunSnapshot>;
   publishOutput(input: PublishOutputInput): Promise<PublishOutputResult>;

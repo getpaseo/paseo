@@ -34,6 +34,12 @@ export type AgentTimelineFetchDirection = "tail" | "before" | "after";
 
 export interface AgentTimelineFetchOptions {
   wholeTurns?: boolean;
+  /**
+   * When true on a whole-turn `before` request, allow right-extension past `cursor.seq - 1` to
+   * complete the turn anchored at the cursor (used by prompt jumps). Without this flag, `before`
+   * stops cleanly at `cursor.seq - 1`.
+   */
+  mergeWindow?: boolean;
   direction?: AgentTimelineFetchDirection;
   cursor?: AgentTimelineCursor;
   /**
@@ -68,4 +74,6 @@ export interface AgentTimelineFetchResult {
   retirementCount: number;
   /** Seq of the latest active provider_switch marker, or 0 if never switched. */
   activeSegmentStartSeq: number;
+  /** Total active projected entries in this history, read in O(1) from stored metadata. */
+  totalCount: number;
 }

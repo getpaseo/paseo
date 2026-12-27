@@ -277,13 +277,11 @@ export const EnrichedMarkdownText = ({
   }
 
   const children = visibleParsed?.ast?.children ?? [];
-  const trailing = allowTrailingMargin
-    ? undefined
-    : {
-        nodes: trailingNodes(children.at(-1)),
-        style: trailingStyle,
-        styles: trailingStyles,
-      };
+  const trailing = {
+    nodes: trailingNodes(children.at(-1)),
+    style: allowTrailingMargin ? normalizedStyle : trailingStyle,
+    styles: allowTrailingMargin ? styles : trailingStyles,
+  };
 
   return (
     <div
