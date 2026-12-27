@@ -90,7 +90,7 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
     pending.resolve({ status: "failed", message: "Permission denied" });
     await waitFor(() =>
       expect(screen.getByTestId("turn-on-access-control-error").textContent).toBe(
-        "Unable to change access control: Permission denied",
+        "Couldn't update access control: Permission denied",
       ),
     );
   });
@@ -128,7 +128,7 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
     pending.resolve({ status: "failed", message: "Device not found" });
     await waitFor(() =>
       expect(screen.getByTestId("sign-out-device-error").textContent).toBe(
-        "Unable to sign out: Device not found",
+        "Couldn't sign out device: Device not found",
       ),
     );
   });
@@ -166,7 +166,7 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
     pending.resolve({ status: "failed", message: "Owner account cannot be removed" });
     await waitFor(() =>
       expect(screen.getByTestId("remove-person-error").textContent).toBe(
-        "Unable to remove: Owner account cannot be removed",
+        "Couldn't remove account: Owner account cannot be removed",
       ),
     );
   });

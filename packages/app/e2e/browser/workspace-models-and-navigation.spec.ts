@@ -191,7 +191,7 @@ async function chooseDraftControl(
   page: Page,
   query: string,
   choice: string,
-  sublist?: "Switch model" | "Apply profile",
+  sublist?: "Switch model" | "Apply agent profile",
 ): Promise<void> {
   await openCommandCenter(page);
   await chooseCommandCenterAgentControl({ page, sublist, query, choice });

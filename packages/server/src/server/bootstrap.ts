@@ -600,6 +600,12 @@ function isListenOverridden(config: PaseoDaemonConfig): boolean {
   return config.configReload?.overrideControlledPaths.includes("daemon.listen") === true;
 }
 
+function resolveListenOverrideSource(config: PaseoDaemonConfig): string | undefined {
+  if (config.configReload?.cli?.listen !== undefined) return "--listen";
+  if (config.configReload?.env.PASEO_LISTEN !== undefined) return "PASEO_LISTEN";
+  return undefined;
+}
+
 function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): MutableDaemonConfig {
   const providers = config.providerOverrides ?? {};
   const tools = resolveDaemonToolsFromConfigOptions({
@@ -1225,6 +1231,7 @@ async function assemblePaseoDaemon({
     http: httpServer,
     listen: config.listen,
     overridden: isListenOverridden(config),
+    overrideSource: resolveListenOverrideSource(config),
     getMain: () => boundListenTarget,
     getTailscaleNetwork: dependencies.getTailscaleNetwork,
   });

@@ -20,19 +20,23 @@ export interface BulkCloseConfirmationLabels {
   agents: (input: { agents: number }) => string;
 }
 
+function formatCountedNoun(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 export const DEFAULT_BULK_CLOSE_CONFIRMATION_LABELS: BulkCloseConfirmationLabels = {
   all: ({ agents, terminals, tabs }) =>
-    `This will archive ${agents} agent(s), close ${terminals} terminal(s), and close ${tabs} tab(s). Any running process in a closed terminal will be stopped immediately.`,
+    `This will archive ${formatCountedNoun(agents, "agent", "agents")}, close ${formatCountedNoun(terminals, "terminal", "terminals")}, and close ${formatCountedNoun(tabs, "tab", "tabs")}. Running terminal processes will stop.`,
   agentsAndTerminals: ({ agents, terminals }) =>
-    `This will archive ${agents} agent(s) and close ${terminals} terminal(s). Any running process in a closed terminal will be stopped immediately.`,
+    `This will archive ${formatCountedNoun(agents, "agent", "agents")} and close ${formatCountedNoun(terminals, "terminal", "terminals")}. Running terminal processes will stop.`,
   terminalsAndTabs: ({ terminals, tabs }) =>
-    `This will close ${terminals} terminal(s) and close ${tabs} tab(s). Any running process in a closed terminal will be stopped immediately.`,
+    `This will close ${formatCountedNoun(terminals, "terminal", "terminals")} and close ${formatCountedNoun(tabs, "tab", "tabs")}. Running terminal processes will stop.`,
   agentsAndTabs: ({ agents, tabs }) =>
-    `This will archive ${agents} agent(s) and close ${tabs} tab(s).`,
+    `This will archive ${formatCountedNoun(agents, "agent", "agents")} and close ${formatCountedNoun(tabs, "tab", "tabs")}.`,
   terminals: ({ terminals }) =>
-    `This will close ${terminals} terminal(s). Any running process in a closed terminal will be stopped immediately.`,
-  tabs: ({ tabs }) => `This will close ${tabs} tab(s).`,
-  agents: ({ agents }) => `This will archive ${agents} agent(s).`,
+    `This will close ${formatCountedNoun(terminals, "terminal", "terminals")}. Running terminal processes will stop.`,
+  tabs: ({ tabs }) => `This will close ${formatCountedNoun(tabs, "tab", "tabs")}.`,
+  agents: ({ agents }) => `This will archive ${formatCountedNoun(agents, "agent", "agents")}.`,
 };
 
 interface CloseBulkWorkspaceTabsInput {

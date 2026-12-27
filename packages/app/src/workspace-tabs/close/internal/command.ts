@@ -102,16 +102,76 @@ const BULK_CLOSE_PROMPTS = {
   },
 } as const;
 
+function formatBulkCloseMessage(clauses: readonly string[], includesTerminals: boolean): string {
+  let summary: string;
+  if (clauses.length === 1) {
+    summary = i18n.t("workspace.tabs.confirmations.bulk.oneItem", { first: clauses[0] });
+  } else if (clauses.length === 2) {
+    summary = i18n.t("workspace.tabs.confirmations.bulk.twoItems", {
+      first: clauses[0],
+      second: clauses[1],
+    });
+  } else {
+    summary = i18n.t("workspace.tabs.confirmations.bulk.threeItems", {
+      first: clauses[0],
+      second: clauses[1],
+      third: clauses[2],
+    });
+  }
+  return includesTerminals
+    ? `${summary} ${i18n.t("workspace.tabs.confirmations.bulk.terminalWarning")}`
+    : summary;
+}
+
 const BULK_CLOSE_LABELS: BulkCloseConfirmationLabels = {
-  all: (counts) => i18n.t("workspace.tabs.confirmations.bulk.all", counts),
-  agentsAndTerminals: (counts) =>
-    i18n.t("workspace.tabs.confirmations.bulk.agentsAndTerminals", counts),
-  terminalsAndTabs: (counts) =>
-    i18n.t("workspace.tabs.confirmations.bulk.terminalsAndTabs", counts),
-  agentsAndTabs: (counts) => i18n.t("workspace.tabs.confirmations.bulk.agentsAndTabs", counts),
-  terminals: (counts) => i18n.t("workspace.tabs.confirmations.bulk.terminals", counts),
-  tabs: (counts) => i18n.t("workspace.tabs.confirmations.bulk.tabs", counts),
-  agents: (counts) => i18n.t("workspace.tabs.confirmations.bulk.agents", counts),
+  all: ({ agents, terminals, tabs }) =>
+    formatBulkCloseMessage(
+      [
+        i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents }),
+        i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals }),
+        i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs }),
+      ],
+      true,
+    ),
+  agentsAndTerminals: ({ agents, terminals }) =>
+    formatBulkCloseMessage(
+      [
+        i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents }),
+        i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals }),
+      ],
+      true,
+    ),
+  terminalsAndTabs: ({ terminals, tabs }) =>
+    formatBulkCloseMessage(
+      [
+        i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals }),
+        i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs }),
+      ],
+      true,
+    ),
+  agentsAndTabs: ({ agents, tabs }) =>
+    formatBulkCloseMessage(
+      [
+        i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents }),
+        i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs }),
+      ],
+      false,
+    ),
+  terminals: ({ terminals }) =>
+    formatBulkCloseMessage(
+      [i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminals })],
+      true,
+    ),
+  tabs: ({ tabs }) =>
+    formatBulkCloseMessage(
+      [i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabs })],
+      false,
+    ),
+  agents: ({ agents }) =>
+    formatBulkCloseMessage(
+      [i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agents })],
+      false,
+    ),
 };
 
 function getAgent(serverId: string, agentId: string): Agent | null {
