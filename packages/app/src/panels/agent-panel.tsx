@@ -146,6 +146,7 @@ import type { StreamItem } from "@/types/stream";
 import type { ViewedTimelineStatus, ViewedTimelineUiBridge } from "@/timeline/viewed-timeline-sync";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { watchdog } from "@/watchdog";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
@@ -1605,7 +1606,7 @@ function useHistoryPresentation({
       hasDraft: draft !== null,
     });
   const onInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
-    if (visible) switchDestination?.measure?.("listReady");
+    if (visible && switchDestination) watchdog?.workspaceSwitch.listReady(switchDestination.id);
     onInitialHistoryOverlayVisibilityChange(visible);
     if (!switchDestination) return;
     const nextPresentation = resolveHistoryPresentation({
