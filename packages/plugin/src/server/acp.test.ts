@@ -3162,6 +3162,143 @@ describe("ACP streamed message boundaries", () => {
   );
 });
 
+describe("ACP runtime state retention", () => {
+  it("prunes earlier turns' message and tool call state while keeping the current turn", async () => {
+    const toolCallPreviews: Array<{ id: string; previousTitle: string | undefined }> = [];
+    const harness = connectorHarness({
+      promptUpdates: (promptText) => {
+        if (promptText === "first") {
+          return [
+            textChunk("first-", "agent_message_chunk", "repeated-message"),
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "old-tool",
+              title: "Read old",
+              kind: "read",
+              status: "completed",
+            },
+          ];
+        }
+        if (promptText === "second") {
+          return [textChunk("second reply")];
+        }
+        return [
+          textChunk("third", "agent_message_chunk", "repeated-message"),
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "old-tool",
+            title: "Late old update",
+            status: "completed",
+          },
+          {
+            sessionUpdate: "tool_call",
+            toolCallId: "current-tool",
+            title: "Current call",
+            kind: "execute",
+            status: "in_progress",
+          },
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "current-tool",
+            status: "completed",
+          },
+        ];
+      },
+    });
+    const registration = runAcpProvider({
+      id: "state-retention-acp",
+      label: "State Retention ACP",
+      connector: harness.connector,
+      transformers: [
+        {
+          toolCall: (call, { previous }) => {
+            toolCallPreviews.push({ id: call.id, previousTitle: previous?.title });
+            return call;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      const prompt = async (clientMessageId: string) => {
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId,
+            delivery: "auto",
+            input: { type: "message", content: [{ type: "text", text: clientMessageId }] },
+          },
+        });
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === `acp:${clientMessageId}` &&
+            event.state === "completed",
+        );
+      };
+
+      await prompt("first");
+
+      // The turn that just ended is still on screen, so its call state stays mergeable.
+      harness.instances[1]!.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "old-tool",
+          status: "completed",
+        },
+      });
+      await expect
+        .poll(() => {
+          let count = 0;
+          for (const entry of toolCallPreviews) {
+            if (entry.id === "old-tool") count += 1;
+          }
+          return count;
+        })
+        .toBe(2);
+      expect(toolCallPreviews.findLast((entry) => entry.id === "old-tool")?.previousTitle).toBe(
+        "Read old",
+      );
+
+      await prompt("second");
+      await prompt("third");
+
+      const repeatedTexts = events.flatMap((event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "assistant_message" &&
+        event.item.messageId === "repeated-message"
+          ? [event.item.text]
+          : [],
+      );
+      // Earlier turns' accumulated text is gone, so the repeated native id starts fresh.
+      expect(repeatedTexts).toEqual(["first-", "third"]);
+
+      // The old call's state was pruned, so its late update no longer merges the old title.
+      expect(toolCallPreviews.findLast((entry) => entry.id === "old-tool")?.previousTitle).toBe(
+        undefined,
+      );
+
+      // The current turn keeps its own call state while it is being displayed.
+      expect(toolCallPreviews.findLast((entry) => entry.id === "current-tool")?.previousTitle).toBe(
+        "Current call",
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
 function userChunk(text: string, messageId?: string): SessionUpdate {
   return {
     sessionUpdate: "user_message_chunk",

@@ -685,6 +685,10 @@ class AcpRuntime {
   private emit: (event: ProviderEvent) => void;
   private readonly messages = new Map<string, string>();
   private readonly toolCalls = new Map<string, AcpToolCallState>();
+  /** Message ids streamed during the current turn; earlier turns are pruned when a turn ends. */
+  private readonly turnMessageIds = new Set<string>();
+  /** Tool call ids touched during the current turn; earlier calls are pruned when a turn ends. */
+  private readonly turnToolCallIds = new Set<string>();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
   /** IDs of calls that were open when `toolCallTimeline` replaced them; also suppressed on cancel. */
@@ -1172,6 +1176,8 @@ class AcpRuntime {
         throw new Error("ACP session is closed");
       }
     }
+    this.turnMessageIds.clear();
+    this.turnToolCallIds.clear();
     const turnId = `acp:${input.prompt.clientMessageId}`;
     const prompt = this.acceptPrompt(input.prompt, turnId);
     this.emit({
@@ -1291,7 +1297,17 @@ class AcpRuntime {
     this.finishPromptTurn(turnId, "canceled", undefined, {
       suppressTrailingToolEcho: true,
     });
+    // close() kept the turn's state so finishing it above could emit the canceled tool rows.
+    this.clearTurnState();
     if (emitRetired) this.options.onRetired?.(error);
+  }
+
+  /** Drops the per-turn message and tool call maps once no turn needs them to report its end. */
+  private clearTurnState(): void {
+    this.messages.clear();
+    this.toolCalls.clear();
+    this.turnMessageIds.clear();
+    this.turnToolCallIds.clear();
   }
 
   private whenCloseSettles(): Promise<void> | null {
@@ -1577,6 +1593,7 @@ class AcpRuntime {
       ).catch(() => undefined);
     }
     await this.close();
+    this.clearTurnState();
   }
 
   close(options?: { force?: boolean; timeoutMs?: number; killGraceMs?: number }): Promise<void> {
@@ -1600,6 +1617,9 @@ class AcpRuntime {
     const closingObservers = this.closeObservers();
     if (closingObservers) await closingObservers;
     this.settlePendingWork();
+    // A retired turn still needs toolCalls to emit its canceled rows in finalizeRetiredTurn,
+    // which runs after close() resolves; only clear here when no turn is being retired.
+    if (!this.activePrompt) this.clearTurnState();
     await this.closeConnector(options);
     const child = this.child;
     if (!child || this.processFailed) return;
@@ -2033,6 +2053,7 @@ class AcpRuntime {
         this.startPostResponseMessage(this.activePrompt);
       }
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
+      this.turnMessageIds.add(id);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
       this.recordLastAssistantMessage(
@@ -2073,6 +2094,7 @@ class AcpRuntime {
     this.fallbackChunkIds.delete("agent_thought_chunk");
     if (update.content.type !== "text") return;
     const id = this.resolveChunkId("user_message_chunk", update.messageId);
+    this.turnMessageIds.add(id);
     const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
     this.messages.set(id, text);
     this.emit({
@@ -2278,6 +2300,7 @@ class AcpRuntime {
     if (update.sessionUpdate === "tool_call") {
       this.canceledToolCallIds.delete(update.toolCallId);
     }
+    this.turnToolCallIds.add(update.toolCallId);
     const tool = this.toolCalls.get(update.toolCallId);
     const current = tool?.presentation;
     const wasOpenQualifying =
@@ -2645,6 +2668,7 @@ class AcpRuntime {
     for (const observer of this.observers) {
       this.runObserverSync("onTurnEnd", () => observer.onTurnEnd?.(outcome));
     }
+    this.prunePreviousTurns();
     if (state === "failed") {
       this.emit({
         type: "session.turn",
@@ -2661,6 +2685,22 @@ class AcpRuntime {
       turnId,
       state,
     });
+  }
+
+  /**
+   * Drops streamed-message and tool-call state left by earlier turns. The turn that just ended
+   * stays in both maps while it is the one on screen; a later turn's end removes it. Calls still
+   * running in the background (live open tools) are kept so their updates keep merging.
+   */
+  private prunePreviousTurns(): void {
+    for (const id of this.messages.keys()) {
+      if (!this.turnMessageIds.has(id)) this.messages.delete(id);
+    }
+    for (const id of this.toolCalls.keys()) {
+      if (!this.turnToolCallIds.has(id) && !this.liveOpenToolIds.has(id)) {
+        this.toolCalls.delete(id);
+      }
+    }
   }
 
   private acceptPrompt(input: ProviderPrompt, turnId: string): ContentBlock[] {
