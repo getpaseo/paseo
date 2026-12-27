@@ -174,11 +174,19 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
 
 export function useAssistantFileLinkActions(): AssistantFileLinkActions {
   const context = useAssistantFileLinkResolverContext();
-  const actionLink = useFileLink(ACTION_LINK_SOURCE);
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
 
   const open = useStableEvent(
     (source: AssistantFileLinkSource, disposition: OpenFileDisposition) => {
-      actionLink.open(source, disposition);
+      openAssistantFileLink({
+        source,
+        disposition,
+        context,
+        queryClient,
+        formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
+        openFailedMessage: t("workspace.linkActions.openFailed"),
+      });
     },
   );
   const canOpen = useCallback(
@@ -191,9 +199,6 @@ export function useAssistantFileLinkActions(): AssistantFileLinkActions {
       canResolveAssistantFileLinkToFile(source, context.configRef.current),
     [context.configRef],
   );
-
-  const queryClient = useQueryClient();
-  const { t } = useTranslation();
   const inspect = useStableEvent((source: AssistantFileLinkSource) =>
     inspectAssistantFileLink({
       source,
@@ -498,7 +503,3 @@ async function dispatchUnresolvedError(input: {
     testID: "assistant-file-link-not-found-toast",
   });
 }
-
-const ACTION_LINK_SOURCE: AssistantFileLinkSource = {
-  href: "",
-};

@@ -1564,6 +1564,48 @@ it("makes the web Markdown container selectable in Safari as well as unprefixed 
   });
 });
 
+it("caches static markdown styles per theme and variant options", () => {
+  const darkRegular1 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkRegular2 = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompact = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: false,
+    blockGap: 16,
+  });
+  const darkCompactMuted = createMarkdownStyles(darkTheme, {
+    compact: true,
+    muted: true,
+    blockGap: 16,
+  });
+  const darkTightGap = createMarkdownStyles(darkTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 12,
+  });
+  const lightRegular = createMarkdownStyles(lightTheme, {
+    compact: false,
+    muted: false,
+    blockGap: 16,
+  });
+  const clonedDark = createMarkdownStyles({ ...darkTheme }, { compact: false, blockGap: 16 });
+
+  expect(darkRegular2).toBe(darkRegular1);
+  expect(darkRegular2.markdownStyle).toBe(darkRegular1.markdownStyle);
+  expect(darkCompact).not.toBe(darkRegular1);
+  expect(darkCompactMuted).not.toBe(darkCompact);
+  expect(darkTightGap).not.toBe(darkRegular1);
+  expect(lightRegular).not.toBe(darkRegular1);
+  expect(clonedDark).not.toBe(darkRegular1);
+});
+
 it.each([false, true])(
   "scales inline code from theme tokens with its surrounding block (compact: %s)",
   (compact) => {
