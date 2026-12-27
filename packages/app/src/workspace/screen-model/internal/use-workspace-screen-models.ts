@@ -29,11 +29,15 @@ export function useWorkspaceScreenModels(
   const reportTerminal = useStableEvent((notice: WorkspaceTerminalNotice) =>
     showTerminalNotice(toast, t, notice),
   );
+  const reportScriptFailure = useStableEvent((message: string) =>
+    toast.show(message, { variant: "error" }),
+  );
   const [models] = useState(() =>
     createWorkspaceScreenModels((workspace) =>
       createWorkspaceHostPort({
         reportCopy,
         reportTerminal,
+        reportScriptFailure,
         onUserAction: () => {
           if (activeSelectionRef.current === workspace) {
             relinquishWorkspaceSwitch(workspace);

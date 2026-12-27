@@ -70,6 +70,23 @@ This preserves notifications sent with stale presence information.
 
 Native clients have no DOM events, so presence comes from `@/hooks/native-user-activity`: touches on the root `GestureHandlerRootView` and edits in the native `EditingTextInput` refresh `lastActivityAt`. Touches inside a native `Modal` open a separate window and do not reach the root.
 
+## GPUI delivery
+
+The GPUI desktop client has no Electron bridge, DOM, or Expo push. `gpui-notifications`
+owns its delivery through `@react-native-gpui/notifications`, and two `.gpui` seams bind it:
+`utils/os-notifications.gpui.ts` (send, permission) and `notification-open/source.gpui.ts` (taps).
+Tests bind `createGpuiNotifications` to a fake module; only `native.ts` requires the real one.
+
+- Permission is asked on the first send, not at startup: `AppShell` only requests it when
+  `getDesktopHost()` exists, which GPUI never has. Linux and Windows report `granted`; a bundled
+  macOS app prompts on its first notification.
+- The module hands `data` back only while the app that posted the notification is still running,
+  and remembers the 128 most recent notifications. The open target is stored in `data`, so a tap
+  on a notification from an earlier run, or one older than the 128 most recent, opens nothing. An unbundled macOS debug binary posts through AppleScript and reports no taps.
+- Paseo passes no notification id, so every send is its own notification.
+- Plugin notifications are not delivered on GPUI: `session-context` subscribes to them only when
+  `!isNative`, and GPUI counts as native.
+
 ## Startup and verification
 
 Wait for the root navigator, host registry, remembered selection, and startup

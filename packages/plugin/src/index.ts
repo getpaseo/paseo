@@ -42,3 +42,16 @@ export {
   type PluginSerializableIcon,
   type PluginSvgIcon,
 } from "./icons.js";
+export type { SessionScope } from "@getpaseo/protocol/session-scope";
+export type {
+  AgentMetric,
+  AgentMetricTone,
+  AgentPermissionRequest,
+  AgentPermissionResponse,
+  AgentUsage,
+} from "@getpaseo/protocol/agent-types";
+
+export {
+  DirectoryFieldValueSchema,
+  type DirectoryFieldValue,
+} from "@getpaseo/protocol/provider-config";

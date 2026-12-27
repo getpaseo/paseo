@@ -77,7 +77,7 @@ export async function resetReactRenders(page: Page): Promise<void> {
  * Commits and per-component renders since the last reset, read together after the next painted
  * frame. The other readers select from this one, so they all end a measurement the same way.
  */
-export async function readReactCounts(
+async function readReactCounts(
   page: Page,
 ): Promise<{ commits: number; renders: Record<string, number> }> {
   return page.evaluate(async () => {

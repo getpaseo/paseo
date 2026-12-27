@@ -34,7 +34,28 @@ Paseo 将 OpenCode 的 Agent 显示为模式。
 | Build | 允许编辑文件和执行工具。            |
 | Plan  | 只读规划。OpenCode 会避免编辑文件。 |
 
-你在 OpenCode 中定义的主 Agent 也会出现在同一个列表中。
+OpenCode v1 显示未隐藏的 `primary` 和 `all` Agent。OpenCode v2 显示所有未隐藏且模式不是 `subagent` 的 Agent。
+
+## 添加全局协调者 {#add-a-global-coordinator}
+
+使用 OpenCode v1 时，在运行 Paseo daemon 的用户的主目录下创建 `~/.config/opencode/agents/coordinator.md`。
+
+```markdown
+---
+description: Coordinate reviews and summarize findings
+mode: primary
+permission:
+  edit: deny
+  task: deny
+  bash: ask
+---
+
+Summarize findings and delegate edits instead of modifying files directly.
+```
+
+在项目目录外运行 `opencode debug agent coordinator`，确认模式为 `primary`，编辑和原生子 Agent 工具均已禁用，且 `bash` 对所有命令都要求审批。请检查命令参数，即使是 `git diff` 也能通过 `--output` 写入文件。
+
+按照 [Agent 配置指南](/docs/agent-profiles#use-a-custom-mode)操作，确保直接启动和委派时都需要审批 shell 命令。
 
 ## 另请参阅 {#see-also}
 

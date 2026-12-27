@@ -8,9 +8,9 @@ import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Blocks from "lucide-react-native/icons/blocks";
 import GripVertical from "lucide-react-native/icons/grip-vertical";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { DraggableList, DraggableListHandle } from "@/components/draggable-list";
-import type { DraggableRenderItemInfo } from "@/components/draggable-list.types";
+import { DragHandle, SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { Button } from "@/components/ui/button";
+import { lucideIcon } from "@/components/ui/icon";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Switch } from "@/components/ui/switch";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -52,7 +52,7 @@ function NavIcon({ Icon, color = "" }: { Icon: NavIconComponent; color?: string 
 const ThemedNavIcon = withUnistyles(NavIcon);
 
 function navItemIcon(item: SidebarNavItem): NavIconComponent {
-  if (item.kind === "builtin") return builtinSidebarNavIcon(item.id);
+  if (item.kind === "builtin") return lucideIcon(builtinSidebarNavIcon(item.id));
   return item.group.kind === "legacy" ? pluginIconComponent(item.group.icon) : PLUGIN_ICON;
 }
 
@@ -169,20 +169,20 @@ function SidebarDraggableRow({
       onBlur={handleBlur}
     >
       <SidebarNavRow place={place} entry={entry} onMove={onMove} onSetVisible={onSetVisible} />
-      <DraggableListHandle
+      <DragHandle
         accessibilityLabel={t("settings.appearance.sidebar.reorderItem", { name: label })}
         testID={`sidebar-nav-drag-${entry.item.key}`}
         style={gripVisible ? styles.grip : [styles.grip, styles.gripHidden]}
       >
         <ThemedGripVertical size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
-      </DraggableListHandle>
+      </DragHandle>
     </View>
   );
 }
 
 type OnReorder = (place: SidebarPlace, orderedKeys: readonly string[]) => void;
 
-/** Contiguous runs of entries by holding: one DraggableList per run, so drags never cross holdings. */
+/** Contiguous runs of entries by holding: one SortableList per run, so drags never cross holdings. */
 function holdingSegments(place: SidebarPlace): SidebarPlaceEntry[][] {
   const segments: SidebarPlaceEntry[][] = [];
   for (const entry of place.entries) {
@@ -213,7 +213,7 @@ function SidebarHoldingList({
   onSetVisible: SidebarNavRowProps["onSetVisible"];
   onReorder: OnReorder;
 }): ReactElement {
-  const handleDragEnd = useCallback(
+  const handleReorder = useCallback(
     (next: SidebarPlaceEntry[]) =>
       onReorder(
         place,
@@ -222,12 +222,12 @@ function SidebarHoldingList({
     [onReorder, place],
   );
   const renderItem = useCallback(
-    ({ item: entry, index, isActive }: DraggableRenderItemInfo<SidebarPlaceEntry>) => (
+    ({ item: entry, index, isDragging }: SortableListRenderItemInfo<SidebarPlaceEntry>) => (
       <SidebarDraggableRow
         place={place}
         entry={entry}
         index={index}
-        isActive={isActive}
+        isActive={isDragging}
         onMove={onMove}
         onSetVisible={onSetVisible}
       />
@@ -235,13 +235,12 @@ function SidebarHoldingList({
     [onMove, onSetVisible, place],
   );
   return (
-    <DraggableList
+    <SortableList
       data={entries}
       keyExtractor={sidebarEntryKey}
       renderItem={renderItem}
-      onDragEnd={handleDragEnd}
-      scrollEnabled={false}
-      useDragHandle
+      onReorder={handleReorder}
+      handleOnly
       testID={`sidebar-nav-drag-list-${place.id}-${entries[0]?.holdingIndex ?? 0}`}
     />
   );

@@ -25,9 +25,13 @@ agents or workspaces, private helpers and Hub-owned executions retain their own 
 Explicit creation environment overrides are saved with the agent and reapplied when reopening.
 
 Startup chooses candidates before anything else reads or repairs persisted running state, then
-opens connections and resumes every candidate in the background. A provider that is slow to reopen
-holds back only its own agent; a failed reopen is logged. Graceful shutdown records intent before
-closing runtimes.
+opens connections and resumes the candidates in the background, four at a time. A provider that is
+slow to reopen gives up its place after 30 seconds and carries on; a failed reopen is logged.
+Graceful shutdown records intent before closing runtimes, including for agents still in line.
+
+An agent in line counts as working. A prompt replaces its resume once the provider accepts it, or
+once it is queued; Stop, archive and kill cancel it. A refused prompt or a slash command leaves the
+resume in place.
 
 This is best-effort continuation. A crash between saving intent and dispatching a prompt can lose
 or repeat a continuation. Provider resume owns conversation restoration; there is no recovery retry
@@ -160,7 +164,7 @@ Any sender picks `queue`, `steer`, or `interrupt` with `activeTurnBehavior`. Age
 - **`queue`** waits for any running or starting turn (including compaction) to end on its own or fail, then delivers the queued prompts together. The daemon releases it when it observes the recipient settle; a two-second timer also retries. On an idle recipient, agent messages wait two quiet seconds (steady arrivals cannot hold that window open past ten seconds); a non-agent queued message skips that quiet window and starts a turn at once. A non-agent queued message is sent unwrapped when dispatched alone, and in a `kind="user-message"` envelope when it shares a prompt with other messages.
 - **`steer`** from an agent sender enters the running turn without cutting it, carrying earlier agent-queued messages ahead of it while leaving human-queued items untouched in the queue. Finish notifications batch across the two-second quiet window before steering so parallel completions arrive together. If the provider cannot steer (`canSteer` is false, e.g., ACP agents) or rejects steering mid-turn without ending the turn, the daemon keeps the message queued until the turn ends rather than interrupting it.
 - **`interrupt`** is dispatched at admission the same way, replacing the running turn and carrying earlier non-human-queued messages ahead of it.
-- **A person's direct prompt** (`steer` or `interrupt` from app, CLI, plugins, Hub, or top-level MCP) runs immediately by itself and does **not** sweep queued messages. Queued messages stay intact in the queue track and dispatch once the turn settles, unless the queue is behind a staged provider switch (where the switch queues behind items meant for the current provider). When a non-command, non-resume direct human prompt succeeds on a held queue (after Stop or a refused start), it reopens the held queue so remaining queued items resume after the turn ends.
+- **A person's direct prompt** (`steer` or `interrupt` from app, CLI, plugins, Hub, or top-level MCP) runs immediately by itself and does **not** sweep queued messages. Queued messages stay intact in the queue track and dispatch once the turn settles. When a non-command, non-resume direct human prompt succeeds on a held queue (after Stop or a refused start), it reopens the held queue so remaining queued items resume after the turn ends.
 - **Stop** (the stop button, Escape, `cancel_agent`, a Hub interrupt) starts nothing. Messages admitted before the Stop are held, not dropped, including an interrupt whose turn had not started yet. Held items wait until reopened by a direct non-command prompt, a newly admitted message, or explicit Send now (`promote`). A queue step or dispatch decided before the Stop is void, and the queue is held again when the message that reopened it is withdrawn. A replacing prompt, a reload, and a rewind are not a Stop. Neither is `cancel_agent` on a recipient with no running or starting turn: it stops nothing, reports that it canceled no run, and a queued message keeps its quiet window.
 
 The queued receipt carries the applied behavior and guidance text for the sender. The text comes from two facts known at admission: whether the recipient has a running turn, and whether its provider can steer (`AgentManager.canSteer`, which is true when the session offers `steerActiveTurn`). It does not wait for the outcome. Guidance for a message queued behind a running turn tells the sender to send a short `steer` or `interrupt` follow-up instead of resending, because an agent follow-up carries earlier agent-queued messages ahead of it. On non-steering providers, queued `steer` reports as `queue` and notes that `steer` waits until the turn ends. The MCP tool, the WebSocket `send_agent_message_response`, the CLI, and the connected-host path all relay this one text.
@@ -171,13 +175,20 @@ A command the provider accepts out of band is the one exception to admission ord
 
 One provider prompt has one session mode. A batch released by a steer, an interrupt, or a person's prompt uses the latest explicit choice in it, the person's own first. Queued messages with conflicting choices keep separate ordered dispatches.
 
-A provider switch can wait in the queue too (`agent.provider.switch.request` with
-`activeTurnBehavior: "queue"`). The message carries the target provider and settings, shares a prompt
-with nothing, and divides the queue: what is ahead of it goes to the current provider, and it and
-what follows go to the target. A direct provider switch queues right behind any items queued for
-the current provider so those items dispatch first. Promoting the switch cuts the running turn once the target is known to be usable. A chat
-already on the target takes the message and its settings as a plain prompt. A switch that fails keeps
-the message and holds the queue; the reason is in the daemon log.
+A provider switch by itself (`agent.provider.switch.request`) sends no prompt. It takes its turn with
+the recipient's messages, so one admitted while the target opens runs on the target, and queued
+messages stay queued and run there too. The first prompt after it carries the history summary. A
+running turn refuses the switch unless the caller asks to interrupt, and then the turn is cut only
+after the target is known to be available. That cut is not a Stop and does not hold the queue. A
+pending permission refuses the switch either way, because switching would answer it for the user.
+
+A queued message can carry a switch (`send_agent_message_request` with `providerSwitch`, only with
+`activeTurnBehavior: "queue"`). It shares a prompt with nothing and divides the queue: what is ahead
+of it goes to the current provider, and it and what follows go to the target. Promoting it cuts the
+running turn once the target is known to be usable. A chat already on the target takes the message
+and its settings as a plain prompt. A switch that fails keeps the message and holds the queue; the
+reason is in the daemon log. The composer uses this form mid-turn and when an idle chat still has
+queued messages; otherwise it switches, then sends.
 
 The queue is saved in `$PASEO_HOME/paseo.db` ([data model](data-model.md#agent-message-queues)),
 and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the
@@ -438,7 +449,7 @@ Workspace status is an aggregate activity signal computed **per `workspaceId`**.
 
 Running provider-native subagents contribute `running` to the workspace owned by their parent agent. Their completed, failed, and canceled states stay in the parent's subagents track.
 
-Only the parent's current runtime makes a provider child running. A child's stored status is the last report about it, and that report can come from provider history or from a runtime an earlier daemon ran, so a stored `running` child does not make the workspace running or keep the parent's runtime alive. It counts again once the live session reports it running. Closing a runtime cancels the children that runtime reported running; children it never reported keep their stored status.
+Only the parent's current runtime makes a provider child running. A child's stored status is the last report about it, and that report can come from provider history, so a stored `running` child does not make the workspace running or keep the parent's runtime alive. It counts again once the live session reports it running. Closing a runtime cancels the children that runtime reported running; children it never reported keep their stored status. A crash skips that close, so the daemon cancels every child still stored as `running` when it starts, as it closes agents left mid-turn. A child whose provider reports it running again is running again.
 
 A finished or failed workspace can be marked unread after it has been reviewed. The daemon restores
 attention on its newest eligible workspace-root agent, `error` for an agent whose lifecycle is
@@ -527,6 +538,7 @@ Claude Code announces subagent lifecycle on the SDK stream (`task_started` / `ta
 - **Effort is only reachable through hooks.** It appears nowhere on the message stream at any depth, and the level Paseo requests is not necessarily the level that runs — a model that does not support it is silently downgraded. A hook firing inside a subagent reports the active post-downgrade level next to its `agent_id`, which is the same id `task_started` calls `task_id`.
 - **Backgrounded subagents emit no frames carrying `parent_tool_use_id` at all.** Everything keyed off that field sees nothing for one; they are visible only because the task protocol announces them.
 - **Only `system/init` and `result` bracket a main-session turn.** Background subagents emit neither on the main stream, while their task frames, their own background jobs' `task_notification`, and `rate_limit_event` arrive with no `parent_tool_use_id`, the same shape as main-session work. `session_state_changed` stays `running` for as long as any background subagent lives (Claude Code 2.1.280), so it cannot open a turn; its `idle` can close one.
+- **A bracket does not say which prompt it answers; `command_lifecycle` does.** A prompt sent as Claude wakes up on its own is only `queued`: the wake-up runs to its own `result` first, or Claude merges the prompt into it and answers both with one `result`. Output belongs to a prompt from its `started` frame on. `main-session-runs.ts` owns this. Claude Code before 2.1.207 sends no lifecycle frames, so there the newest prompt claims whatever Claude does next.
 - **Nested ownership comes from the launching sidechain, not `spawn_depth` alone.** A sidechain's Agent or Bash tool call records the direct owner of that `tool_use_id`; the following `task_started` inherits it. This routes a grandchild descriptor and child-owned background notifications without relying on labels or flattening them into the managed parent.
 - **On replay, `<session>/subagents/` holds every descendant beside the root.** Resolve the tree one proven generation at a time: the root transcript admits direct children, then each admitted sidechain transcript admits its children by `toolUseId`. `spawnDepth` orders candidates but does not establish ownership. Unresolved sidecars remain excluded as ambient or unrelated work.
 - **Replay `totalTokens` is a context-size reading, not cumulative spend.** Claude Code finalizes a subagent by summing the _last_ assistant message's usage block and shipping that as `usage.total_tokens`. Summing per-entry usage instead multiplies the cached prefix by the turn count and reports a number several times larger than the live path.
@@ -561,13 +573,8 @@ Closing a subagent's tab on one client doesn't affect other clients' layouts. Th
 
 ## Storage
 
-```
-$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json
-```
-
-`{cwd-with-dashes}` is derived from the agent's filesystem `cwd`. It is not the workspace id; agent storage stays cwd-keyed while workspace identity is the opaque workspace id.
-
-Each agent is a single JSON file. Fields relevant to this doc:
+Each agent is one record in the daemon database, keyed by agent id. See
+[data-model.md](data-model.md#1-agent-record). Fields relevant to this doc:
 
 | Field                                        | Type          | Meaning                                                                            |
 | -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------- |

@@ -1,28 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
+import { ToastApiProvider } from "@/contexts/toast-context";
+import { SILENT_TOASTS, surfaceProps } from "./gpui-surface-fixtures";
 import { DiffSurface } from "./surface.gpui";
-import type { DiffPalette, DiffSurfaceProps } from "./types";
-
-const PALETTE: DiffPalette = {
-  surface: "rgb(1, 2, 3)",
-  headerSurface: "rgb(1, 2, 3)",
-  border: "rgb(9, 9, 9)",
-  foreground: "rgb(240, 240, 240)",
-  foregroundMuted: "rgb(120, 120, 120)",
-  addition: "rgb(0, 200, 0)",
-  deletion: "rgb(200, 0, 0)",
-  additionBackground: "rgba(0, 128, 0, 0.15)",
-  deletionBackground: "rgba(128, 0, 0, 0.1)",
-  emptyBackground: "rgb(1, 2, 3)",
-  selection: "rgb(0, 0, 255)",
-  headerActiveSurface: "rgb(4, 5, 6)",
-  headerBorder: "rgb(7, 8, 9)",
-  statusSuccess: "rgb(0, 200, 0)",
-  statusDanger: "rgb(200, 0, 0)",
-  statusWarning: "rgb(200, 200, 0)",
-  syntax: { keyword: "rgb(255, 0, 255)" },
-};
 
 const GREETING_FILE: ParsedDiffFile = {
   path: "src/greeting.ts",
@@ -53,25 +34,13 @@ const GREETING_FILE: ParsedDiffFile = {
   ],
 };
 
-function renderSurface(overrides: Partial<DiffSurfaceProps> = {}): string {
-  const props = {
-    files: [GREETING_FILE],
-    mode: { kind: "commit" },
-    displayPreferences: {
-      layout: "unified",
-      wrapLines: true,
-      codeFontSize: 13,
-      monoFontFamily: "Menlo",
-    },
-    palette: PALETTE,
-    headerTypography: { family: "Inter", size: 14, statSize: 12 },
-    collapsedFilePaths: new Set<string>(),
-    onToggleFile: () => {},
-    selectedPath: null,
-    onSelectPath: () => {},
-    ...overrides,
-  } as DiffSurfaceProps;
-  return renderToStaticMarkup(<DiffSurface {...props} />);
+function renderSurface(overrides: Partial<Parameters<typeof surfaceProps>[0]> = {}): string {
+  const props = surfaceProps({ files: [GREETING_FILE], wrapLines: true, ...overrides });
+  return renderToStaticMarkup(
+    <ToastApiProvider api={SILENT_TOASTS}>
+      <DiffSurface {...props} />
+    </ToastApiProvider>,
+  );
 }
 
 describe("GPUI DiffSurface", () => {
@@ -157,14 +126,7 @@ describe("GPUI DiffSurface", () => {
   });
 
   it("renders split preferences as unified rows", () => {
-    const markup = renderSurface({
-      displayPreferences: {
-        layout: "split",
-        wrapLines: true,
-        codeFontSize: 13,
-        monoFontFamily: "Menlo",
-      },
-    });
+    const markup = renderSurface({ layout: "split" });
 
     expect(markup).toContain('data-testid="diff-line-remove"');
     expect(markup).toContain('data-testid="diff-line-add"');
@@ -175,14 +137,7 @@ describe("GPUI DiffSurface", () => {
   });
 
   it("assigns stable scroll testIDs for vertical and unwrapped horizontal views", () => {
-    const markup = renderSurface({
-      displayPreferences: {
-        layout: "unified",
-        wrapLines: false,
-        codeFontSize: 13,
-        monoFontFamily: "Menlo",
-      },
-    });
+    const markup = renderSurface({ wrapLines: false });
     expect(markup).toContain('data-testid="git-diff-scroll"');
     expect(markup).toContain('data-testid="diff-file-0-horizontal-scroll"');
   });

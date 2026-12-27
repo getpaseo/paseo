@@ -596,6 +596,7 @@ describe("createGitLabService", () => {
       headRepositoryUrl: null,
       isCrossRepository: false,
       headRefKind: "branch",
+      headTrust: { trusted: true },
     });
     expect(calls[0]).toEqual(["mr", "view", "14", "-F", "json"]);
   });
@@ -641,6 +642,7 @@ describe("createGitLabService", () => {
       headOwnerLogin: null,
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
+      headTrust: { trusted: false, headRepository: "unknown repository" },
     });
   });
 

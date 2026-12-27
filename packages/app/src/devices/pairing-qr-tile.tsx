@@ -4,7 +4,7 @@ import { SvgXml } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import type { Theme } from "@/styles/theme";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -15,7 +15,7 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 /** A white tile holding the QR code for `value`, the same wherever a device is paired. */
 export function PairingQrTile({ value }: { value: string }) {
   const { t } = useTranslation();
-  const qr = useFetchQuery({
+  const qr = useLocalQuery({
     queryKey: ["daemon-pairing-offer-qr", value],
     queryFn: () => QRCode.toString(value, { type: "svg", errorCorrectionLevel: "M", margin: 1 }),
     enabled: value.length > 0,

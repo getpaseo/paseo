@@ -14,7 +14,7 @@ Remote sessions are protected by [relay encryption](/docs/security/relay-encrypt
 
 ## Trust boundary
 
-By default, the daemon listens on `127.0.0.1:6767` and runs as your OS user. Without authentication configured, any local process that can reach that socket can control the daemon. If you expose the daemon beyond localhost (such as binding `0.0.0.0`, publishing a Docker port, or adding a reverse proxy), configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or [protected access mode](/docs/server/access-and-permissions#access-modes) and terminate TLS in front of direct connections.
+By default, the daemon listens on `127.0.0.1:6767` and runs as your OS user. Without authentication configured, any local process that can reach that socket can control the daemon. If you expose the daemon beyond localhost (such as binding `0.0.0.0`, publishing a Docker port, or adding a reverse proxy), configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or [access control](/docs/server/access-and-permissions#access-control) and terminate TLS in front of direct connections.
 
 Local CLI commands and Paseo Desktop reach the local daemon over a separate user-private IPC socket (`ownerEndpoint`): a mode `0600` Unix socket inside a `0700` user-owned runtime directory, or a random 128-bit Windows named pipe restricted to the current user, `Administrators`, and `SYSTEM`. Processes that can reach `ownerEndpoint` authenticate as owner without the daemon password. Keep `$PASEO_HOME` private and never forward this socket.
 

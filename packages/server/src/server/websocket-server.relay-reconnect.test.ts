@@ -7,14 +7,15 @@ import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
-import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import {
+  asScheduleService,
   createProviderSnapshotManagerStub,
-  createTestProjectConfigResources,
+  createTestServerAuth,
+  createTestServerResources,
 } from "./test-utils/session-stubs.js";
 import {
   asUint8Array,
@@ -79,6 +80,13 @@ const sessionMock = vi.hoisted(() => {
     setPermissions = (permissions: string[]) => {
       this.args.permissions = permissions;
     };
+    setScope = (scope: unknown) => {
+      this.args.scope = scope;
+    };
+    getScope = () => this.args.scope;
+    applyScope = vi.fn(async (scope: unknown) => {
+      this.args.scope = scope;
+    });
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;
@@ -267,6 +275,7 @@ function createServer(options?: {
     onChange: vi.fn(() => () => {}),
   };
   const logger = options?.logger ?? createLogger();
+  const serverResources = createTestServerResources();
   return new VoiceAssistantWebSocketServer(
     createStub<HTTPServer>({}),
     createStub<pino.Logger>(logger),
@@ -294,11 +303,15 @@ function createServer(options?: {
     {
       allowedOrigins: new Set(),
       startPaused: options?.startPaused,
-      ...createTestProjectConfigResources(),
+      ...serverResources,
     },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
-    options?.auth,
+    createTestServerAuth({
+      database: serverResources.database,
+      password: options?.auth?.password,
+      serverId: "srv_test",
+    }),
     speechReadiness
       ? {
           resolveStt: () => null,
@@ -320,7 +333,7 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    asScheduleService(),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),
@@ -585,8 +598,8 @@ describe("relay external socket reconnect behavior", () => {
         }),
       );
       await vi.waitFor(() => expect(wrongSocket.readyState).toBe(3));
-      expect(wrongSocket.sent).toContain(
-        JSON.stringify({
+      expect(wrongSocket.sent.map((frame) => JSON.parse(frame))).toContainEqual(
+        expect.objectContaining({
           type: "hello.rejected",
           reason: "incorrect_password",
           accepts: ["password"],
@@ -1243,6 +1256,9 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
     expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
     expect(serverInfo.features?.agentMessageQueue).toBe(true);
+    expect(serverInfo.features?.providerInstances).toBe(true);
+    expect(serverInfo.features?.providerOrder).toBe(true);
+    expect(serverInfo.features?.terminalCreateWithId).toBe(true);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
     expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     await server.close();

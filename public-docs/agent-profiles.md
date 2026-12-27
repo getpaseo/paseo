@@ -53,3 +53,16 @@ After [enabling Paseo tools](/docs/orchestration#get-started), ask an agent to d
 The orchestrator calls [`list_profiles`](/docs/reference/mcp#list_profiles), picks matching settings for each task, and launches the subagents. Notes guide which settings to choose; put the subagent's actual assignment in its task prompt.
 
 The bundled [Paseo skill](/docs/skills#paseo-paseo-reference) instructs agents to check saved profiles and read their notes before delegating. If no profile fits, it directs the agent to inspect configured [providers](/docs/providers) and models and tell you which fallback it used.
+
+## Use a custom mode
+
+Profiles apply to the whole host. Paseo loads modes for the profile editor from the daemon user's home directory, so a mode defined only in a project won't appear in the editor.
+
+1. Follow the [OpenCode guide](/docs/providers/opencode#add-a-global-coordinator) to create a global `coordinator` mode.
+2. [Create a profile](#create-an-agent-profile) and select **OpenCode** and the `coordinator` mode.
+3. In **System prompt**, enter “List findings by severity and include a file path and line number for each.”
+4. In **When to use**, enter “Choose this profile to coordinate reviews. Use another profile for direct edits.”
+
+**When you launch the profile yourself**, leave **Auto Accept** off to review shell commands.
+
+**When delegating**, tell the orchestrator to set `settings.features.auto_accept` explicitly to `false` in `create_agent`. An untouched toggle can leave this option out of the saved profile. If an unattended orchestrator omits it, Paseo automatically approves shell commands.

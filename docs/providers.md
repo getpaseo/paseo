@@ -6,7 +6,7 @@ server integrations.
 ## Plugin providers
 
 Keep a bundled provider in `plugins/<id>/` and register it through
-`@getpaseo/plugin/server/provider`. Antigravity and Muse Code follow this pattern. Built-in loading and SDK
+`@getpaseo/plugin/server/provider`. Antigravity, Mistral Vibe and Muse Code follow this pattern. Built-in loading and SDK
 import rules belong to [plugins.md](plugins.md#built-in-plugins); the
 [public provider guide](../public-docs/plugins/providers.md) covers the provider contract.
 
@@ -17,10 +17,11 @@ executable resolution and applies `agents.providers.<provider-id>.command` and `
 connecting. Register the provider's icon with the plugin rather than adding it to the app's
 provider icon map. You do not need a core manifest entry or provider factory.
 
-| Provider    | Transport                                  | Setup and limitations                                  |
-| ----------- | ------------------------------------------ | ------------------------------------------------------ |
-| Antigravity | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/providers/antigravity.md) |
-| Muse Code   | MSP over one `muse serve` host per session | [Muse Code](../public-docs/providers/muse-code.md)     |
+| Provider     | Transport                                  | Setup and limitations                                    |
+| ------------ | ------------------------------------------ | -------------------------------------------------------- |
+| Antigravity  | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/providers/antigravity.md)   |
+| Mistral Vibe | ACP over the installed `vibe-acp` command  | [Mistral Vibe](../public-docs/providers/mistral-vibe.md) |
+| Muse Code    | MSP over one `muse serve` host per session | [Muse Code](../public-docs/providers/muse-code.md)       |
 
 ## Provider-native session options
 
@@ -137,9 +138,7 @@ Implement the `AgentClient` and `AgentSession` interfaces from `agent-sdk-types.
 
 Core direct providers: `claude` (in `providers/claude/agent.ts`), `codex` (`codex-app-server-agent.ts`), `opencode` (`opencode/runtime-client.ts`), `pi` (`providers/pi/agent.ts`), and `omp` (`providers/omp/agent.ts`). The dev-only `mock` provider (`mock-load-test-agent.ts`) is also direct.
 
-Claude first-party model metadata lives in `packages/server/src/server/agent/providers/claude/model-manifest.ts`. When adding or updating a Claude model, update that manifest only; the model picker thinking options and Claude-specific feature gates are derived from the manifest. Do not add model-specific Claude capability lists in feature code.
-
-Keep the curated Claude catalog: `supportedModels()` has historically omitted older versions and carries less metadata. Discovery is only an opt-in visibility gate, not a replacement catalog or an entitlement guarantee. Claude Code v2.1.197 added `resolvedModel` to disambiguate alias rows; a bare family alias does not establish access to a particular version. Explicit user-configured models must remain selectable when discovery fails or omits them.
+Claude discovers its model catalog, version, account `apiProvider`, and per-model capabilities from one `initializationResult()` handshake (`packages/server/src/server/agent/providers/claude/model-discovery.ts`). When discovery succeeds, Claude Code owns which models appear, their exact IDs, default selection, legacy status (`overflow`), effort levels, Thinking Off (`supportsThinkingOff`), and Fast Mode (`supportsFastMode`). `model-manifest.ts` provides enrichment (context windows, default effort, first-party `[1m]` opt-in siblings, COMPAT aliases) and the offline fallback when discovery fails or times out. On unrestricted first-party API-key or pre-2.1.300 alias-only probes, older version-filtered manifest rows fold in as legacy; Bedrock, Vertex, and restricted gateways keep only what Claude Code advertises.
 
 Paseo tools are not implemented as MCP tools internally. They live in a shared tool catalog under `packages/server/src/server/agent/tools/`; MCP is only the fallback adapter. The daemon resolves `agents.providers.<provider>.paseoTools` by the exact provider ID. The catalog policy belongs to the caller: it filters the tools exposed to the current agent. When that agent calls `create_agent`, the child receives the policy for the child provider ID; the caller's policy is not inherited.
 
@@ -148,6 +147,8 @@ A provider that can register runtime tools directly should set `supportsNativePa
 Pi is a process-backed provider. Paseo requires the user to have the `pi` binary installed and talks to it through `pi --mode rpc`; the server package does not embed Pi's SDK/runtime packages.
 
 Pi extension adapters live under `packages/server/src/server/agent/providers/pi/extensions/<extension>/`. Each adapter turns Pi RPC facts into Paseo tool, timeline, subagent, or question mappings through the [extension contract](../packages/server/src/server/agent/providers/pi/extensions/contract.ts). To add one, create its directory, add one entry to `extensions/registry.ts`, and test it with fixtures captured from the real extension in Pi that record package, version, source commit, Pi version, and capture date. `agent.ts`, `history-mapper.ts`, and `tool-call-mapper.ts` never name an extension.
+
+A Pi tool can call other tools, as `codemode` scripts do. Pi announces those calls live with `parentToolCallId` and never saves them as messages, so they get no timeline row of their own: a row would disappear on import, and a script loop would store thousands. The parent's row must describe them. Extension adapters still see every nested call, which keeps questions, todos and subagents working, and a nested shell command emits `command_finished` so the daemon still refreshes workspace state after a push or a new pull request.
 
 Paseo's per-agent and daemon-wide system prompts are appended by its generated Pi integration extension. Paseo deliberately does not pass `--append-system-prompt`, because that flag replaces Pi's automatic `APPEND_SYSTEM.md` discovery instead of composing with it. The extension adds the prompt as a `paseo_system_prompt` section in `before_agent_start`, so sections that Pi's own `mcp` and `codemode` extensions and Pi packages write afterward stay in the prompt. It returns `systemPrompt` only for Pi releases without `systemPromptOptions`, because returning it makes Pi replace the whole prompt for the run.
 
@@ -243,7 +244,24 @@ running sessions, so the bridge cannot close it at the deadline; it sends `reque
 abandoned request instead, and the provider stops that request's work
 ([provider guide](../public-docs/plugins/providers.md#stop-a-request-paseo-cancels)).
 
-Catalogue results stay cached by identity until a refresh or a change to that provider's configuration.
+Catalogue results stay cached by identity until a refresh, a change to that provider's configuration,
+or a change to the local install it was discovered from. A provider reports that install, such as its
+CLI binary and settings file, through optional `AgentClient.getCatalogBinaryFingerprint(options)`. A
+read of a cached catalogue compares it with the token read before the last probe and probes again when
+they differ. It runs on every such read, so it may stat files but must not start a process. A failed
+probe records the token too, so it is not retried until the files change again or a refresh runs.
+
+Only a daemon read runs the comparison. A read that waits for discovery, such as creating an agent,
+gets the new catalogue. Snapshot and model-list requests answer from memory and receive the result as
+an update. The app keeps its snapshot query until an update arrives, so opening its picker is not a
+daemon read. A shim or wrapper that stays the same file across upgrades waits for the next refresh.
+
+A provider whose sessions read the catalogue back commits it in `ProviderCatalog.onPublished`, which
+the manager calls only for a result it accepts. Once the manager has probed a client, a read without a
+refresh context, such as default-model selection, commits nothing either. Committing inside `fetchCatalog` lets a probe that
+finishes late, or whose result is rejected, change sessions and controls while the picker keeps the
+newer rows.
+
 Providers change their model lists on the server without a CLI update, so the daemon refreshes
 each enabled provider about every 30 minutes (`ProviderRefreshSchedule`). One timer ticks
 `30 min / enabled providers` apart, and each tick starts at most one refresh: the provider refreshed

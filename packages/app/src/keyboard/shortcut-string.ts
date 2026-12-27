@@ -13,6 +13,17 @@ export interface KeyCombo {
   repeat?: false;
 }
 
+/** The Ctrl and Meta keys a combo asks for on this platform, with `mod` resolved. */
+export function resolveModifiers(
+  combo: KeyCombo,
+  isMac: boolean,
+): { ctrl: boolean; meta: boolean } {
+  return {
+    ctrl: combo.ctrl === true || (combo.mod === true && !isMac),
+    meta: combo.meta === true || (combo.mod === true && isMac),
+  };
+}
+
 interface KeyMapping {
   code: string;
   key?: string;

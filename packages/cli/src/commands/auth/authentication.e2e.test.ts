@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,10 @@ const example = fileURLToPath(
   new URL("../../../../../plugin-examples/authentication-source", import.meta.url),
 );
 const logPath = join(tmpdir(), "plugin-auth-cli-daemon.log");
+
+// The polls here wait on CLI processes that must boot Node and connect before they print
+// anything. On a loaded CI runner that alone outlasts expect.poll's 1s default.
+vi.setConfig({ expect: { poll: { timeout: 10_000 } } });
 
 async function startAuthTestDaemon(finalizationMs: number, logger: pino.Logger) {
   const paseoHome = await mkdtemp(join(tmpdir(), "paseo-auth-cli-daemon-"));
@@ -692,7 +696,7 @@ test.skipIf(process.platform === "win32")(
         return { terminal, exit, output: () => stripVTControlCharacters(output) };
       }
       const success = login();
-      await expect.poll(success.output, { timeout: 10_000 }).toContain("Compare code: SECRET_CODE");
+      await expect.poll(success.output).toContain("Compare code: SECRET_CODE");
       await expect
         .poll(async () => readFile(capture, "utf8"))
         .toBe("https://example.com/SECRET_CHALLENGE");
@@ -703,9 +707,7 @@ test.skipIf(process.platform === "win32")(
       expect(success.output()).not.toContain("BROWSER_STORED_SECRET");
 
       const cancelled = login();
-      await expect
-        .poll(cancelled.output, { timeout: 10_000 })
-        .toContain("Compare code: SECRET_CODE");
+      await expect.poll(cancelled.output).toContain("Compare code: SECRET_CODE");
       cancelled.terminal.write("\x03");
       expect(await cancelled.exit).toBe(130);
       expect(cancelled.output()).toContain("Cancellation: cancelled");

@@ -1,6 +1,7 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
+  asLiveHeartbeats,
   createMessageReceiptsStub,
   createTestCreationService,
   createTestProjectConfigResources,
@@ -29,6 +30,7 @@ import {
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import { ACTIVE_WORKSPACE_POLICY_DEFAULTS } from "./session/workspace-git-observer/active-workspace-policy.js";
 import type { AgentSnapshotPayload } from "./messages.js";
+import { workspaceReadsFromListAll } from "./test-utils/workspace-reads.js";
 
 interface SessionInternals {
   buildWorkspaceDescriptorMap: () => Promise<Map<string, unknown>>;
@@ -254,6 +256,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     logger: createStub<pino.Logger>(logger),
     downloadTokenStore: createStub<SessionOptions["downloadTokenStore"]>({}),
     pushNotifications: createStub<SessionOptions["pushNotifications"]>({}),
+    liveHeartbeats: asLiveHeartbeats(),
     paseoHome: "/tmp/paseo-test",
     projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
     agentManager: createStub<SessionOptions["agentManager"]>({
@@ -295,7 +298,8 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       isBroadcastDeferred: () => false,
       waitForDeferredPublication: async () => false,
       initialize: async () => {},
-      existsOnDisk: async () => true,
+      hasPersistedState: async () => true,
+      ...workspaceReadsFromListAll,
       listAll: async () => Array.from(workspaces.values()),
       listActive: async () =>
         Array.from(workspaces.values()).filter((record) => !record.archivedAt),

@@ -1,11 +1,12 @@
 import { revealWorkspaceTab } from "./navigation";
 import type { OpenInSidePanePreferences } from "@/hooks/use-settings";
 import {
-  collectAllTabs,
   collectAllPanes,
   DEFAULT_PANE_ID,
   findPaneById,
   findPaneContainingTab,
+  findTabById,
+  findTabMatching,
   selectSheetTab,
   useWorkspaceLayoutStore,
   type WorkspaceTabPlacement,
@@ -32,7 +33,7 @@ interface OpenWorkspaceTargetAtLocationInput extends OpenWorkspaceTargetInput {
   location: WorkspaceTargetOpenLocation;
 }
 
-interface OpenPreferredWorkspacePreviewInput extends OpenPreferredWorkspaceTargetInput {
+export interface OpenPreferredWorkspacePreviewInput extends OpenPreferredWorkspaceTargetInput {
   explorerSidebarPaneId: string | null;
   lastMainPaneId: string | null;
 }
@@ -97,11 +98,11 @@ export function openWorkspaceTargetAtLocation(
 ): string | null {
   const store = useWorkspaceLayoutStore.getState();
   const layout = store.layoutByWorkspace[input.workspaceKey];
-  const targetAlreadyExists = Boolean(
-    layout &&
-    collectAllTabs(layout.root).some((tab) => workspaceTabTargetsEqual(tab.target, input.target)),
-  );
   const shouldOpenBeside = canOpenBeside() && input.location === "side";
+  const targetAlreadyExists =
+    shouldOpenBeside &&
+    layout &&
+    findTabMatching(layout.root, (tab) => workspaceTabTargetsEqual(tab.target, input.target));
   let placement: WorkspaceTabPlacement | undefined;
   if (shouldOpenBeside && !targetAlreadyExists) {
     const paneId = store.ensureSidePane(input.workspaceKey);
@@ -130,7 +131,7 @@ export function openPreferredWorkspacePreview(
   const store = useWorkspaceLayoutStore.getState();
   const layout = store.layoutByWorkspace[input.workspaceKey];
   if (!layout) return null;
-  const existing = collectAllTabs(layout.root).some((tab) =>
+  const existing = findTabMatching(layout.root, (tab) =>
     workspaceTabTargetsEqual(tab.target, input.target),
   );
   // The sheet is already a single replaceable slot, so it needs no preview tab.
@@ -153,9 +154,10 @@ export function openPreferredWorkspacePreview(
   if (!destinationPaneId) return null;
   const nextLayout = useWorkspaceLayoutStore.getState().layoutByWorkspace[input.workspaceKey];
   const destinationPane = nextLayout ? findPaneById(nextLayout.root, destinationPaneId) : null;
-  const activeTab = nextLayout
-    ? collectAllTabs(nextLayout.root).find((tab) => tab.tabId === destinationPane?.focusedTabId)
-    : null;
+  const activeTab =
+    nextLayout && destinationPane?.focusedTabId
+      ? findTabById(nextLayout.root, destinationPane.focusedTabId)
+      : null;
   if (
     activeTab &&
     canReplacePreview({

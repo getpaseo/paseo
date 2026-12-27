@@ -110,7 +110,14 @@ export function resolveHighlightConfig({
   const grammars = readJson(manifestPath).grammars ?? {};
   const defaults = Object.keys(grammars).filter((id) => grammars[id]?.default);
   const { config, watchedFiles: appFiles } = findConsumerConfig(appPackageJsonPaths, warn);
-  const watchedFiles = [...appFiles, manifestPath];
+  const appendedQueries = new Set(
+    Object.values(grammars).flatMap((grammar) => grammar.appendQueries ?? []),
+  );
+  const watchedFiles = [
+    ...appFiles,
+    manifestPath,
+    ...[...appendedQueries].map((file) => path.join(path.dirname(manifestPath), file)),
+  ];
   const disabled = { enabled: false, languages: [], registry: "none", generatedDir: "", watchedFiles };
 
   const { requested, explicit } = resolveEnabled(config, legacyEnable, warn);

@@ -51,3 +51,16 @@ Agent 配置保存在该主机的 `daemon.agentProfiles` 中。可用的设置�
 编排者会调用 [`list_profiles`](/docs/reference/mcp#list_profiles)，为每项任务选择合适的设置并启动子 Agent。说明仅用于指导设置选择，子 Agent 的具体工作内容仍应写在它的任务提示词中。
 
 内置的 [Paseo 技能](/docs/skills#paseo-paseo-reference)会指示 Agent 在委派前查看已保存的配置并阅读说明。如果没有匹配的配置，它会引导 Agent 检查已配置的 [Provider](/docs/providers) 和模型，并向你说明所采用的备选方案。
+
+## 使用自定义模式 {#use-a-custom-mode}
+
+Agent 配置适用于整台主机。Paseo 从 daemon 用户的主目录加载模式，因此仅在项目中定义的模式不会出现在配置编辑器中。
+
+1. 按照 [OpenCode 指南](/docs/providers/opencode#add-a-global-coordinator)创建全局 `coordinator` 模式。
+2. [创建 Agent 配置](#create-an-agent-profile)，选择 **OpenCode** 和 `coordinator` 模式。
+3. 在 **系统提示词** 中填写“按严重程度列出问题，并为每个问题附上文件路径和行号”。
+4. 在 **适用场景** 中填写“用于协调审查，不用于直接修改文件”。
+
+**直接启动时**，保持 **Auto Accept** 关闭，以便审批 shell 命令。
+
+**委派时**，请让编排者调用 `create_agent` 时将 `settings.features.auto_accept` 显式设为 `false`。如果未操作过开关，保存的配置中可能没有这个选项。无人值守的编排者省略该选项时，Paseo 会自动批准 shell 命令。

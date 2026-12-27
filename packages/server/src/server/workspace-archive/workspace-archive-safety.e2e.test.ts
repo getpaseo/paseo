@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -108,6 +109,317 @@ async function runCli(
     };
   }
 }
+
+async function createNestedWorktree(capable: DaemonClient) {
+  const repoDir = createGitRepo();
+  const created = await capable.createPaseoWorktree({
+    cwd: repoDir,
+    worktreeSlug: "nested-e2e",
+    action: "branch-off",
+    refName: "main",
+  });
+  const workspaceId = created.workspace!.id;
+  const worktreePath = created.workspace!.workspaceDirectory;
+  writeFileSync(path.join(repoDir, ".git", "info", "exclude"), ".claude/\n");
+  const nestedPath = path.join(worktreePath, ".claude", "worktrees", "agent-1");
+  execFileSync("git", ["worktree", "add", "-b", "agent-1", nestedPath], {
+    cwd: worktreePath,
+    stdio: "pipe",
+  });
+  return { workspaceId, worktreePath, nestedPath };
+}
+
+test.each(["original", "renamed", "reused", "mixed"])(
+  "archive protects dirty nested worktrees (%s)",
+  async (scenario) => {
+    const capable = await connectCapableClient();
+    try {
+      const {
+        workspaceId,
+        worktreePath,
+        nestedPath: original,
+      } = await createNestedWorktree(capable);
+      const moved = scenario === "renamed" || scenario === "reused";
+      const nestedPath = moved ? original + "-moved" : original;
+      if (moved) renameSync(original, nestedPath);
+      if (scenario === "reused") execFileSync("git", ["init", original], { stdio: "pipe" });
+      if (scenario === "mixed") {
+        const tracked = path.join(worktreePath, "parent.txt");
+        writeFileSync(tracked, "one\ntwo\nthree\n");
+        execFileSync("git", ["add", "parent.txt"], { cwd: worktreePath });
+        execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "track parent"], {
+          cwd: worktreePath,
+        });
+        rmSync(tracked);
+      }
+
+      const unsaved = path.join(nestedPath, "result.txt");
+      writeFileSync(unsaved, "do not lose\n");
+
+      const blocked = await capable.archiveWorkspace(workspaceId);
+      expect(blocked.archivedAt).toBeNull();
+      expect(blocked.warnings).toEqual([
+        {
+          code: "worktree.uncommitted_changes",
+          params:
+            scenario === "mixed"
+              ? { files: 2, additions: 1, deletions: 3 }
+              : { files: 1, additions: 1, deletions: 0 },
+          message:
+            scenario === "mixed"
+              ? "2 files have uncommitted changes that will be deleted."
+              : "1 file has uncommitted changes that will be deleted.",
+        },
+      ]);
+      expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
+
+      // An older client gets no warnings, so the archive keeps the folder instead.
+      const legacy = await ctx.client.archiveWorkspace(workspaceId);
+      expect(legacy.error).toBeNull();
+      expect(legacy.archivedAt).toBeTruthy();
+      expect(legacy.removedDirectory).toBe(false);
+      expect(legacy.directoryLeftBehind?.path).toBe(worktreePath);
+      expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
+    } finally {
+      await capable.close();
+    }
+  },
+  60_000,
+);
+
+function gitWithSubmodules(cwd: string, ...args: string[]): string {
+  const config = [
+    "protocol.file.allow=always",
+    "commit.gpgsign=false",
+    "user.name=Paseo Test",
+    "user.email=test@getpaseo.local",
+  ].flatMap((entry) => ["-c", entry]);
+  return execFileSync("git", [...config, ...args], {
+    cwd,
+    stdio: "pipe",
+    encoding: "utf8",
+  }).trim();
+}
+
+async function createWorktreeWithSubmodule(client: DaemonClient) {
+  const run = gitWithSubmodules;
+  const repoDir = createGitRepo();
+  const source = createGitRepo();
+  // No branch has the pinned commit, so Git fetches it by its id.
+  run(source, "commit", "--allow-empty", "-m", "pinned");
+  run(repoDir, "submodule", "add", source, "lib");
+  run(repoDir, "commit", "-m", "add submodule");
+  run(source, "reset", "--hard", "HEAD~1");
+
+  const created = await client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, branchName: "with-submodule" },
+  });
+  expect(created.error).toBeNull();
+  const worktreePath = created.workspace!.workspaceDirectory;
+  run(worktreePath, "submodule", "update", "--init", "--depth", "1");
+  const lib = path.join(worktreePath, "lib");
+  return {
+    repoDir,
+    workspaceId: created.workspace!.id,
+    worktreePath,
+    lib,
+    libGitDir: run(lib, "rev-parse", "--absolute-git-dir"),
+  };
+}
+
+test.each([
+  "checked out",
+  "tagged",
+  "tagged, without a reflog",
+  "tagged only, without a reflog",
+  "left behind",
+  "deinitialized",
+  "removed",
+  "stashed",
+  "stashed, without a reflog",
+])(
+  "archive warns about commits that exist only in the worktree's submodule (%s)",
+  async (scenario) => {
+    const run = gitWithSubmodules;
+    const capable = await connectCapableClient();
+    try {
+      const { repoDir, workspaceId, worktreePath, lib, libGitDir } =
+        await createWorktreeWithSubmodule(capable);
+      if (scenario.startsWith("stashed")) {
+        writeFileSync(path.join(lib, "draft.txt"), "only here\n");
+        run(lib, "add", "draft.txt");
+        run(lib, "stash");
+      } else {
+        run(lib, "commit", "--allow-empty", "-m", "only here");
+        run(worktreePath, "commit", "-am", "use it");
+      }
+      const commit = run(lib, "rev-parse", scenario.startsWith("stashed") ? "refs/stash" : "HEAD");
+      if (scenario.startsWith("tagged")) run(lib, "tag", "local-tag");
+      if (scenario === "left behind" || scenario === "tagged only, without a reflog") {
+        run(worktreePath, "checkout", "--detach", "HEAD~1");
+        run(worktreePath, "submodule", "update");
+      }
+      if (scenario.endsWith("without a reflog")) {
+        run(lib, "reflog", "expire", "--expire=now", "--all");
+      }
+      if (scenario === "deinitialized") run(worktreePath, "submodule", "deinit", "lib");
+      if (scenario === "removed") {
+        run(worktreePath, "rm", "lib");
+        run(worktreePath, "commit", "-m", "remove submodule");
+      }
+      expect(run(worktreePath, "status", "--porcelain")).toBe("");
+
+      const blocked = await capable.archiveWorkspace(workspaceId);
+      expect(blocked.archivedAt).toBeNull();
+      expect(blocked.warnings).toEqual([
+        {
+          code: "worktree.unpushed_submodule_commits",
+          params: { count: 1 },
+          message: "1 unpushed commit in a submodule will be deleted.",
+        },
+      ]);
+
+      // An older client gets no warnings, so the archive keeps the folder instead.
+      const legacy = await ctx.client.archiveWorkspace(workspaceId);
+      expect(legacy).toMatchObject({
+        error: null,
+        archivedAt: expect.any(String),
+        removedDirectory: false,
+        directoryLeftBehind: { path: worktreePath },
+      });
+      expect(
+        run(repoDir, "--git-dir", libGitDir, "--work-tree", ".", "cat-file", "-t", commit),
+      ).toBe("commit");
+    } finally {
+      await capable.close();
+    }
+  },
+  60_000,
+);
+
+test("archive does not warn about a submodule commit that Git fetched", async () => {
+  const run = gitWithSubmodules;
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, worktreePath, lib } = await createWorktreeWithSubmodule(capable);
+    const expectNoWarnings = async () => {
+      const inspected = await capable.inspectWorkspaceArchive([workspaceId]);
+      expect(inspected.results).toMatchObject([{ error: null, warnings: [] }]);
+    };
+    await expectNoWarnings();
+
+    // The pinned commit is no longer the last thing that was fetched.
+    run(lib, "fetch", "origin");
+    await expectNoWarnings();
+
+    run(lib, "reflog", "expire", "--expire=now", "--all");
+    await expectNoWarnings();
+
+    // Git keeps the repositories of a removed submodule and of one it could not check out.
+    run(worktreePath, "rm", "lib");
+    run(worktreePath, "commit", "-m", "remove submodule");
+    const empty = path.join(makeTempDir("archive-safety-empty-"), "repo");
+    run(tmpdir(), "init", empty);
+    expect(() => run(worktreePath, "submodule", "add", empty, "empty")).toThrow();
+    rmSync(path.join(worktreePath, "empty"), { recursive: true });
+    await expectNoWarnings();
+
+    const archived = await capable.archiveWorkspace(workspaceId);
+    expect(archived).toMatchObject({ error: null, archivedAt: expect.any(String) });
+    expect(existsSync(worktreePath)).toBe(false);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
+test("archive keeps a worktree when Git cannot read a submodule", async () => {
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, worktreePath, libGitDir } = await createWorktreeWithSubmodule(capable);
+    gitWithSubmodules(worktreePath, "submodule", "deinit", "lib");
+    writeFileSync(path.join(libGitDir, "config"), "[broken\n");
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked.archivedAt).toBeNull();
+    expect(blocked.error).toBeTruthy();
+
+    const legacy = await ctx.client.archiveWorkspace(workspaceId);
+    expect(legacy.removedDirectory).toBe(false);
+    expect(existsSync(libGitDir)).toBe(true);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
+test("archive checks a repository that was added in place without .gitmodules", async () => {
+  const repoDir = createGitRepo();
+  const run = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe" });
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, branchName: "with-embedded" },
+    });
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+    const embedded = path.join(worktreePath, "embedded");
+    renameSync(createGitRepo(), embedded);
+    run(worktreePath, "add", "embedded");
+    run(worktreePath, "commit", "-m", "add embedded");
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked).toMatchObject({
+      archivedAt: null,
+      warnings: [{ code: "worktree.unpushed_submodule_commits", params: { count: 1 } }],
+    });
+
+    rmSync(embedded, { recursive: true });
+    mkdirSync(embedded);
+    const archived = await capable.archiveWorkspace(workspaceId);
+    expect(archived).toMatchObject({ error: null, archivedAt: expect.any(String) });
+    expect(existsSync(worktreePath)).toBe(false);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
+test("archive retains a nested worktree when Git cannot read its config", async () => {
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, nestedPath } = await createNestedWorktree(capable);
+    const unsaved = path.join(nestedPath, "result.txt");
+    writeFileSync(unsaved, "keep me\n");
+    execFileSync("git", ["config", "extensions.worktreeConfig", "true"], { cwd: nestedPath });
+    const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+      cwd: nestedPath,
+      encoding: "utf8",
+    }).trim();
+    writeFileSync(path.join(gitDir, "config.worktree"), "[broken\n");
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked.archivedAt).toBeNull();
+    expect(blocked.error).toContain("Git could not check");
+    expect(readFileSync(unsaved, "utf8")).toBe("keep me\n");
+
+    const legacy = await ctx.client.archiveWorkspace(workspaceId);
+    expect(legacy.removedDirectory).toBe(false);
+    expect(readFileSync(unsaved, "utf8")).toBe("keep me\n");
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
+test("archive removes a worktree whose nested worktree is clean", async () => {
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, worktreePath } = await createNestedWorktree(capable);
+    const archived = await capable.archiveWorkspace(workspaceId);
+    expect(archived).toMatchObject({ error: null, archivedAt: expect.any(String) });
+    expect(existsSync(worktreePath)).toBe(false);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
 
 test("dirty worktree non-forced archive blocks capable client with zero mutations, while legacy client keeps legacy behavior", async () => {
   const repoDir = createGitRepo();

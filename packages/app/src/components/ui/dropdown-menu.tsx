@@ -8,6 +8,7 @@ import {
   MenuSeparator,
   MenuSurface,
   MenuTrigger,
+  MenuTriggerButton,
   useMenuContext,
   type MenuSurfaceProps,
   type MenuTriggerProps,
@@ -23,6 +24,7 @@ import {
 
 export { MenuRoot as DropdownMenu };
 export { MenuTrigger as DropdownMenuTrigger };
+export { MenuTriggerButton as DropdownMenuTriggerButton };
 export { MenuItem as DropdownMenuItem };
 export { MenuCheckboxItem as DropdownMenuCheckboxItem };
 export { MenuLabel as DropdownMenuLabel };

@@ -139,7 +139,10 @@ test("takes the first app package.json that has an enriched-markdown block", () 
     const { result } = resolve(work, { appPackageJsonPaths: [bare, app, other] });
 
     assert.deepEqual(result.languages, ["json", "rust"]);
-    assert.deepEqual(result.watchedFiles, [bare, app, other, manifestPath]);
+    const appendedQueries = ["jsx.scm", "typescript.scm"].map((file) =>
+      path.join(here, "queries", file),
+    );
+    assert.deepEqual(result.watchedFiles, [bare, app, other, manifestPath, ...appendedQueries]);
   });
 });
 
