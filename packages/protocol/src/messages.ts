@@ -368,6 +368,12 @@ const MutableRelayConfigSchema = z
     // COMPAT(relayProtectedSecurity): added in v0.13.0, keep optional while old daemons are supported.
     // When true the daemon admits only relay sessions that negotiated protected endpoint security.
     requireProtectedSecurity: z.boolean().optional(),
+    // COMPAT(relayControls): added in v0.23.0, optional while older daemons omit the addresses.
+    // Read-only here: `daemon.relay.set.request` changes them.
+    endpoint: z.string().optional(),
+    publicEndpoint: z.string().optional(),
+    useTls: z.boolean().optional(),
+    publicUseTls: z.boolean().optional(),
   })
   .passthrough();
 
@@ -933,7 +939,7 @@ const ToolCallCanceledPayloadSchema = ToolCallBasePayloadSchema.extend({
   error: z.null(),
 });
 
-const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown> =
+export const ToolCallTimelineItemPayloadSchema: z.ZodType<ToolCallTimelineItem, unknown> =
   z.discriminatedUnion("status", [
     ToolCallRunningPayloadSchema,
     ToolCallCompletedPayloadSchema,
@@ -1843,6 +1849,13 @@ export const SendAgentMessageRequestSchema = z.object({
   messageId: z.string().optional(), // Client-provided ID for deduplication
   /** Non-agent senders default to interrupt; agent senders default to queue. */
   activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
+  /**
+   * Move the agent to this provider when the message's turn in the queue comes, then run it there.
+   * Requires `activeTurnBehavior: "queue"`, and takes its mode from `modeId` instead of
+   * `sessionMode`. Hosts before `features.imperativeProviderSwitch` drop
+   * the field and send to the current provider, so check the feature before sending it.
+   */
+  providerSwitch: QueuedProviderSwitchSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
 });
@@ -1859,6 +1872,19 @@ export const DaemonTailscaleSetRequestSchema = z.object({
   type: z.literal("daemon.tailscale.set.request"),
   requestId: z.string(),
   enabled: z.boolean(),
+  confirmed: z.boolean().optional(),
+});
+
+// Omitted settings keep their value. `endpoint: null` returns to the hosted relay and drops the
+// public address too; `publicEndpoint: null` makes other devices use `endpoint`.
+export const DaemonRelaySetRequestSchema = z.object({
+  type: z.literal("daemon.relay.set.request"),
+  requestId: z.string(),
+  enabled: z.boolean().optional(),
+  endpoint: z.string().nullable().optional(),
+  useTls: z.boolean().optional(),
+  publicEndpoint: z.string().nullable().optional(),
+  publicUseTls: z.boolean().nullable().optional(),
   confirmed: z.boolean().optional(),
 });
 
@@ -2434,14 +2460,14 @@ export const AgentTimelineCursorSchema = z.object({
 });
 
 export const FetchAgentTimelineRequestMessageSchema = z.object({
-  // Keep available turns whole for tail/before pages; after catch-up stays incremental.
+  // Best-effort turn extension on tail/before pages within the host's page budget; after catch-up stays incremental.
   wholeTurns: z.boolean().optional(),
   type: z.literal("fetch_agent_timeline_request"),
   agentId: z.string(),
   requestId: z.string(),
   direction: z.enum(["tail", "before", "after"]).optional(),
   cursor: AgentTimelineCursorSchema.optional(),
-  // 0 means "all matching rows for this query window".
+  // Maximum projected entries to return, capped by the host's page budget. 0 or omitted returns one default bounded page.
   limit: z.number().int().nonnegative().optional(),
   // Default should be projected for app timeline loading.
   projection: z.enum(["projected", "canonical"]).optional(),
@@ -2728,13 +2754,15 @@ export const AgentProviderSwitchRequestSchema = z.object({
   modeId: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(),
-  text: z.string(),
-  messageId: z.string().min(1),
+  /** What happens to a running turn. Defaults to "reject". "queue" is only read with `text`. */
+  activeTurnBehavior: z.enum(["reject", "interrupt", "queue"]).optional(),
+  // COMPAT(legacyCompoundProviderSwitch): added in v0.23.0, remove `text`, `messageId`, `images`,
+  // `attachments` and "queue" after 2027-06-27. Clients before `features.imperativeProviderSwitch`
+  // switch and send one prompt together; a request without `text` only switches.
+  text: z.string().optional(),
+  messageId: z.string().min(1).optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
-  // Switch when the running turn ends instead of now. Hosts before `features.agentMessageQueue`
-  // ignore it and refuse a running agent, so check the feature before sending it.
-  activeTurnBehavior: z.literal("queue").optional(),
 });
 
 export const UpdateAgentResponseMessageSchema = z.object({
@@ -4356,6 +4384,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
   DaemonTailscaleSetRequestSchema,
+  DaemonRelaySetRequestSchema,
   DaemonGetPairingOfferRequestSchema,
   DaemonConfigReloadRequestSchema,
   DaemonAuthPasswordSetRequestSchema,
@@ -4832,6 +4861,8 @@ export const ServerInfoStatusPayloadSchema = z
         speechSettings: z.boolean().optional(),
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         relayConfig: z.boolean().optional(),
+        // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
+        relayControls: z.boolean().optional(),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
@@ -4906,6 +4937,9 @@ export const ServerInfoStatusPayloadSchema = z
         timelineRewindOperations: z.boolean().optional(),
         // COMPAT(providerSwitching): added in v0.18.0, remove gate after 2027-05-25.
         providerSwitching: z.boolean().optional(),
+        // COMPAT(imperativeProviderSwitch): added in v0.23.0, remove gate after 2027-06-27.
+        // The host switches without a prompt and reads `providerSwitch` on a queued message.
+        imperativeProviderSwitch: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
@@ -5487,9 +5521,9 @@ export const AgentStreamMessageSchema = z.object({
     agentId: z.string(),
     event: AgentStreamEventPayloadSchema,
     timestamp: z.string(),
-    // Present for timeline events. Maps 1:1 to canonical in-memory timeline rows.
+    // Present for timeline events. Maps 1:1 to canonical source sequence numbers.
     seq: z.number().int().nonnegative().optional(),
-    // The seq where the row this event updates starts. Absent from hosts that do not send it.
+    // Canonical stored row anchor (`timeline_rows.seq_start`) this event updates. Absent on older hosts.
     seqStart: z.number().int().nonnegative().optional(),
     epoch: z.string().optional(),
   }),
@@ -6571,10 +6605,49 @@ const TailscaleStatusSchema = z.object({
   address: z.string().nullable(),
   state: z.enum(["unavailable", "off", "waiting", "on"]),
   lockedBy: z.enum(["main", "launch"]).optional(),
+  lockedBySource: z.string().optional(),
   // COMPAT(tailscale): keep lockedBy "main" for older clients when the main listener is a socket.
   mainIsSocket: z.literal(true).optional(),
   // Whether turning off Tailscale would disconnect the source of this request.
   disconnectsCurrentConnection: z.boolean().optional(),
+});
+
+// COMPAT(relayControls): added in v0.23.0. Everything after `publicUseTls` is optional because
+// daemons without `features.relayControls` omit it.
+export const DaemonRelayStatusSchema = z.object({
+  enabled: z.boolean(),
+  endpoint: z.string(),
+  publicEndpoint: z.string(),
+  useTls: z.boolean(),
+  publicUseTls: z.boolean(),
+  requireProtectedSecurity: z.boolean().optional(),
+  isDefaultEndpoint: z.boolean().optional(),
+  // The daemon's own connection to the relay. It keeps retrying in "reconnecting" (the connection
+  // dropped) and in "error" (the latest attempt failed).
+  state: z.enum(["off", "connecting", "connected", "reconnecting", "error"]).optional(),
+  lastError: z.string().nullable().optional(),
+  // A launch override owns the setting. The source names it, like "PASEO_RELAY_ENABLED" or
+  // "--no-relay". Each endpoint lock covers the address and its TLS setting together.
+  lockedBy: z.literal("launch").optional(),
+  lockedBySource: z.string().optional(),
+  endpointLockedBy: z.literal("launch").optional(),
+  endpointLockedBySource: z.string().optional(),
+  publicEndpointLockedBy: z.literal("launch").optional(),
+  publicEndpointLockedBySource: z.string().optional(),
+  // Whether turning off or moving the relay would disconnect the source of this request.
+  disconnectsCurrentConnection: z.boolean().optional(),
+  connectedClientCount: z.number().int().nonnegative().optional(),
+});
+
+export const DaemonRelaySetResponseSchema = z.object({
+  type: z.literal("daemon.relay.set.response"),
+  payload: z.object({
+    requestId: z.string(),
+    // True when nothing changed because the request would disconnect clients and was not confirmed.
+    confirmationRequired: z.boolean(),
+    disconnectedSessionCount: z.number().int().nonnegative(),
+    relay: DaemonRelayStatusSchema,
+  }),
 });
 
 const ExtraListenerStatusSchema = z.object({
@@ -6605,16 +6678,7 @@ export const DaemonGetStatusResponseSchema = z.object({
       listen: z.string().nullable(),
       tailscale: TailscaleStatusSchema.optional(),
       extraListeners: z.array(ExtraListenerStatusSchema).optional(),
-      relay: z
-        .object({
-          enabled: z.boolean(),
-          endpoint: z.string(),
-          publicEndpoint: z.string(),
-          useTls: z.boolean(),
-          publicUseTls: z.boolean(),
-        })
-        .nullable()
-        .optional(),
+      relay: DaemonRelayStatusSchema.nullable().optional(),
       providers: z.array(
         z.object({
           provider: z.string(),
@@ -9056,6 +9120,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonTailscaleSetResponseSchema,
+  DaemonRelaySetResponseSchema,
   DaemonGetPairingOfferResponseSchema,
   DaemonConfigReloadResponseSchema,
   DaemonAuthPasswordSetResponseSchema,
@@ -9807,6 +9872,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.providerSnapshotReferences]: z.boolean().optional(),
       [CLIENT_CAPS.timelineReplacementInvalidation]: z.boolean().optional(),
       [CLIENT_CAPS.timelineRewindOperations]: z.boolean().optional(),
+      [CLIENT_CAPS.boundedTimelinePages]: z.boolean().optional(),
       [CLIENT_CAPS.timelineNotifications]: z.boolean().optional(),
       [CLIENT_CAPS.pluginTimelineItems]: z.boolean().optional(),
       [CLIENT_CAPS.timelineProviderSwitches]: z.boolean().optional(),
@@ -9960,3 +10026,6 @@ export function parseServerInfoStatusPayload(payload: unknown): ServerInfoStatus
 
 export type TailscaleStatus = z.infer<typeof TailscaleStatusSchema>;
 export type DaemonTailscaleSetResponse = z.infer<typeof DaemonTailscaleSetResponseSchema>;
+export type DaemonRelayStatus = z.infer<typeof DaemonRelayStatusSchema>;
+export type DaemonRelaySetRequest = z.infer<typeof DaemonRelaySetRequestSchema>;
+export type DaemonRelaySetResponse = z.infer<typeof DaemonRelaySetResponseSchema>;

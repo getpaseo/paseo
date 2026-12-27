@@ -579,9 +579,9 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
 
         // 3. A drawable chat lifts the cover in one step.
         dest.present({ kind: "fallthrough", view: "chat" });
-        expect(controller.getPresentation()).toEqual({ covering: false });
-        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
         expect(controller.getSnapshot()).toBeNull();
+        await expect.poll(() => controller.getPresentation()).toEqual({ covering: false });
+        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
       });
     }
   }
@@ -855,7 +855,9 @@ function CompactSidebarViewport({ children }: PropsWithChildren) {
       <ViewportProvider>
         <CompactViewportContext.Provider value>
           <WindowChromeProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </WindowChromeProvider>
         </CompactViewportContext.Provider>
       </ViewportProvider>

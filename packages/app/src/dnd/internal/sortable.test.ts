@@ -40,9 +40,9 @@ describe("sortable-math", () => {
   it("computes target index, insertion index, and displacements for variable-height gapped vertical items", () => {
     // A: 0..40 (mid 20), gap 10, B: 50..130 (mid 90), gap 10, C: 140..180 (mid 160)
     const slots: SortableItemSlot[] = [
-      { key: "a", start: 0, size: 40 },
-      { key: "b", start: 50, size: 80 },
-      { key: "c", start: 140, size: 40 },
+      { key: "a", index: 0, start: 0, size: 40 },
+      { key: "b", index: 1, start: 50, size: 80 },
+      { key: "c", index: 2, start: 140, size: 40 },
     ];
 
     expect(computeInsertionIndex(15, slots)).toBe(0);
@@ -91,9 +91,9 @@ describe("sortable-math", () => {
   it("computes horizontal variable-width slots and insertion indicator offsets with gaps", () => {
     // Tab 0: 0..80 (mid 40), gap 8, Tab 1: 88..208 (mid 148), gap 8, Tab 2: 216..276 (mid 246)
     const slots: SortableItemSlot[] = [
-      { key: "t1", start: 0, size: 80 },
-      { key: "t2", start: 88, size: 120 },
-      { key: "t3", start: 216, size: 60 },
+      { key: "t1", index: 0, start: 0, size: 80 },
+      { key: "t2", index: 1, start: 88, size: 120 },
+      { key: "t3", index: 2, start: 216, size: 60 },
     ];
 
     expect(computeTargetIndex(150, slots, 0)).toBe(1);
@@ -108,6 +108,26 @@ describe("sortable-math", () => {
     expect(moveWide.get("t1")).toBe(0);
     expect(moveWide.get("t2")).toBe(0);
     expect(moveWide.get("t3")).toBe(-128);
+  });
+
+  it("uses dragged item leading/trailing bounds so bordered rows and header-handle cards swap at halfway regardless of grab offset", () => {
+    // Two 61px rows (e.g. 1px top border + 60px inner row): grabbing row 1 at +31px (0.5px below
+    // midpoint) and dragging up 61px places its top edge at 0 (past row 0 midpoint 30.5).
+    const borderedRows: SortableItemSlot[] = [
+      { key: "r0", index: 0, start: 0, size: 61 },
+      { key: "r1", index: 1, start: 61, size: 61 },
+    ];
+    expect(computeTargetIndex(31, borderedRows, 1, { start: 0, end: 61 })).toBe(0);
+    expect(computeTargetIndex(82, borderedRows, 1, { start: 51, end: 112 })).toBe(1);
+
+    // Tall 150px card grabbed near its top header (+20px) dragged down halfway (+75px) over a
+    // 150px sibling swaps cleanly even though the pointer (95) has not reached the sibling midpoint (225).
+    const tallCards: SortableItemSlot[] = [
+      { key: "c0", index: 0, start: 0, size: 150 },
+      { key: "c1", index: 1, start: 150, size: 150 },
+    ];
+    expect(computeTargetIndex(95, tallCards, 0, { start: 75, end: 225 })).toBe(1);
+    expect(computeTargetIndex(94, tallCards, 0, { start: 74, end: 224 })).toBe(0);
   });
 });
 
@@ -662,5 +682,188 @@ describe("sortable-controller: async preview anchoring & scroll-shifted listRect
       { payload: incoming, insertionIndex: 1 },
       { payload: incoming, insertionIndex: 0 },
     ]);
+  });
+
+  it("defers displacement reset for pointer and keyboard commits when onCommitReorder returns true, and resets immediately when rejected", () => {
+    const { session, ctrl, offsets, reorders } = setupController("vertical");
+    let deferCommit = true;
+    const press = (key: string) => ({ key, preventDefault: () => {} });
+    ctrl.syncProps({
+      axis: "vertical",
+      feedback: "displace",
+      keys: ["a", "b", "c"],
+      disabled: false,
+      onCommitReorder: (key, from, to) => {
+        reorders.push({ key, from, to });
+        return deferCommit;
+      },
+    });
+    const payload: DragPayload = { kind: "sortable-item", groupId: "L1", itemId: "a", index: 0 };
+    const dragId1 = session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
+
+    // Committed pointer drop with deferred host reconciliation holds sibling displacements until post-commit reset.
+    ctrl.handleDrop(mkCtx(payload, 50, 110, { x: 0, y: 0, width: 200, height: 120 }));
+    expect(reorders).toEqual([{ key: "a", from: 0, to: 2 }]);
+    expect([offsets.b.value, offsets.c.value]).toEqual([-40, -40]);
+    ctrl.resetDisplacements();
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    session.cancel(dragId1);
+
+    // Keyboard commit (Space -> ArrowDown -> Enter) shares the exact same defer-until-reconcile path.
+    expect(ctrl.handleKeyDown("a", press(" "))).toBe(true);
+    expect(ctrl.handleKeyDown("a", press("ArrowDown"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    expect(ctrl.handleKeyDown("a", press("Enter"))).toBe(true);
+    expect(reorders.at(-1)).toEqual({ key: "a", from: 0, to: 1 });
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    ctrl.resetDisplacements();
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+
+    // Rejected commits (returns false) reset displacements immediately for both pointer and keyboard.
+    deferCommit = false;
+    const dragId2 = session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect(offsets.b.value).toBe(-40);
+    ctrl.handleDrop(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    session.cancel(dragId2);
+
+    expect(ctrl.handleKeyDown("a", press(" "))).toBe(true);
+    expect(ctrl.handleKeyDown("a", press("ArrowDown"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([40, -40, 0]);
+    expect(ctrl.handleKeyDown("a", press("Enter"))).toBe(true);
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+  });
+
+  it("cancels an active drag and prunes cached layouts when the dragged key is removed from data", () => {
+    const { session, ctrl, offsets, reorders } = setupController("vertical");
+    const payload: DragPayload = { kind: "sortable-item", groupId: "L1", itemId: "a", index: 0 };
+    session.activate({
+      sourceId: sortableSourceId("L1", "a"),
+      payload,
+      axis: "vertical",
+      pointer: { x: 50, y: 20 },
+    });
+    ctrl.beginDrag("a", 0);
+    ctrl.updateFromDropContext(mkCtx(payload, 50, 70, { x: 0, y: 0, width: 200, height: 120 }));
+    expect([session.getStatus(), offsets.b.value]).toEqual(["active", -40]);
+
+    // Removing the dragged item cancels the active session and clears displacements.
+    ctrl.syncProps({
+      axis: "vertical",
+      feedback: "displace",
+      keys: ["b", "c"],
+      disabled: false,
+    });
+    expect(session.getStatus()).toBe("idle");
+    expect([offsets.a.value, offsets.b.value, offsets.c.value]).toEqual([0, 0, 0]);
+    expect(reorders).toEqual([]);
+  });
+
+  it("preserves full-list indices across sparse noncontiguous virtualized measurement windows in displace and indicator modes", () => {
+    const allKeys = Array.from({ length: 100 }, (_, i) => `k${i}`);
+    const rowHeight = 40;
+    const measuredIndices = [
+      ...Array.from({ length: 10 }, (_, i) => i),
+      ...Array.from({ length: 10 }, (_, i) => 80 + i),
+    ];
+
+    const runSparseDrag = (
+      feedback: "displace" | "indicator",
+      fromIndex: number,
+      dropLocalY: number,
+    ) => {
+      const session = createDragSession();
+      let emittedOrder: string[] | null = null;
+      const offsets = new Map<string, DisplacementCell>();
+      const ctrl = createSortableController({
+        listId: `sparse-${feedback}`,
+        session,
+        axis: "vertical",
+        feedback,
+        keys: allKeys,
+        disabled: false,
+        writeDisplacement: (cell, value) => {
+          cell.value = value;
+        },
+        onCommitReorder: (_key, from, to, startKeys) => {
+          emittedOrder = moveItem(startKeys, from, to);
+        },
+      });
+      for (const idx of measuredIndices) {
+        const key = allKeys[idx]!;
+        const cell: DisplacementCell = { value: 0 };
+        offsets.set(key, cell);
+        ctrl.registerRowOffset(key, cell);
+        ctrl.reportRowLayout(key, { x: 0, y: idx * rowHeight, width: 200, height: rowHeight });
+      }
+      const movedKey = allKeys[fromIndex]!;
+      const payload: DragPayload = {
+        kind: "sortable-item",
+        groupId: `sparse-${feedback}`,
+        itemId: movedKey,
+        index: fromIndex,
+      };
+      const listRect: WindowRect = { x: 0, y: 0, width: 200, height: allKeys.length * rowHeight };
+      const dragId = session.activate({
+        sourceId: sortableSourceId(`sparse-${feedback}`, movedKey),
+        payload,
+        axis: "vertical",
+        pointer: { x: 50, y: fromIndex * rowHeight + 20 },
+      });
+      ctrl.beginDrag(movedKey, fromIndex);
+      ctrl.updateFromDropContext(mkCtx(payload, 50, dropLocalY, listRect));
+      const displacementSnapshot = new Map<string, number>();
+      for (const [key, cell] of offsets) {
+        if (cell.value !== 0) displacementSnapshot.set(key, cell.value);
+      }
+      const indicatorSnapshot = ctrl.getIndicatorState();
+      ctrl.handleDrop(mkCtx(payload, 50, dropLocalY, listRect));
+      session.cancel(dragId);
+      return { emittedOrder, displacementSnapshot, indicatorSnapshot };
+    };
+
+    // Displace mode: dragging k84 past k85 (mid 85*40 + 20 = 3420) moves it exactly one slot (84 -> 85).
+    const displaceDown = runSparseDrag("displace", 84, 85 * rowHeight + 25);
+    expect(displaceDown.displacementSnapshot).toEqual(new Map([["k85", -rowHeight]]));
+    expect(displaceDown.emittedOrder).toEqual(moveItem(allKeys, 84, 85));
+
+    // Displace mode: dragging k85 upward past k84 (mid 3380) moves it back one slot (85 -> 84).
+    const displaceUp = runSparseDrag("displace", 85, 84 * rowHeight + 15);
+    expect(displaceUp.displacementSnapshot).toEqual(new Map([["k84", rowHeight]]));
+    expect(displaceUp.emittedOrder).toEqual(moveItem(allKeys, 85, 84));
+
+    // Indicator mode across the same sparse window: 84 -> 85, 85 -> 84, and gap boundaries 8 -> 9, 81 -> 80.
+    const indicatorDown = runSparseDrag("indicator", 84, 85 * rowHeight + 25);
+    expect(indicatorDown.indicatorSnapshot).toEqual({ index: 86, offset: 86 * rowHeight });
+    expect(indicatorDown.emittedOrder).toEqual(moveItem(allKeys, 84, 85));
+
+    const indicatorUp = runSparseDrag("indicator", 85, 84 * rowHeight + 15);
+    expect(indicatorUp.indicatorSnapshot).toEqual({ index: 84, offset: 84 * rowHeight });
+    expect(indicatorUp.emittedOrder).toEqual(moveItem(allKeys, 85, 84));
+
+    // Dragging k8 just past k9's midpoint stays at the end of the top window (index 9), never jumping the gap to 79.
+    const topWindowBoundary = runSparseDrag("indicator", 8, 9 * rowHeight + 25);
+    expect(topWindowBoundary.indicatorSnapshot).toEqual({ index: 10, offset: 10 * rowHeight });
+    expect(topWindowBoundary.emittedOrder).toEqual(moveItem(allKeys, 8, 9));
+
+    // Dragging k81 just above k80's midpoint stays at the start of the bottom window (index 80).
+    const bottomWindowBoundary = runSparseDrag("indicator", 81, 80 * rowHeight + 10);
+    expect(bottomWindowBoundary.indicatorSnapshot).toEqual({ index: 80, offset: 80 * rowHeight });
+    expect(bottomWindowBoundary.emittedOrder).toEqual(moveItem(allKeys, 81, 80));
   });
 });

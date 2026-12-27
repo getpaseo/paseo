@@ -1379,7 +1379,7 @@ test("Settings → Shortcuts capture validates, warns on collisions, and runs th
   page,
 }) => {
   // Linux Chromium is not mac: Toggle command center is Ctrl+K, and Toggle
-  // Explorer sidebar has rows for Ctrl+E and Ctrl+`.
+  // Explorer sidebar is Ctrl+E.
   const commandCenter = "Toggle command center";
   const explorerSidebar = "Toggle Explorer sidebar";
   const modeCycle = "Cycle agent mode";
@@ -1407,28 +1407,17 @@ test("Settings → Shortcuts capture validates, warns on collisions, and runs th
 
   await test.step("warns on a collision on both rows and still saves", async () => {
     await startRebinding(page, commandCenter);
-    await pressCapturedKeys(page, "Control+Backquote");
+    await pressCapturedKeys(page, "Control+E");
     await expect(shortcutRow(page, commandCenter)).toContainText(`Also used by ${explorerSidebar}`);
     await saveRebinding(page, commandCenter);
 
     await expect(shortcutRow(page, commandCenter)).toContainText(`Also used by ${explorerSidebar}`);
-    await expect(shortcutRow(page, explorerSidebar)).toHaveCount(2);
-    await expect(
-      page.getByRole("button", { name: `Actions for ${explorerSidebar} (1/2, Ctrl+E)` }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: `Actions for ${explorerSidebar} (2/2, Ctrl+\`)` }),
-    ).toBeVisible();
-    await expect(shortcutRow(page, explorerSidebar).filter({ hasText: "`" })).toContainText(
-      `Also used by ${commandCenter}`,
-    );
-    await expect(shortcutRow(page, explorerSidebar).filter({ hasNotText: "`" })).not.toContainText(
-      "Also used by",
-    );
+    await expect(shortcutRow(page, explorerSidebar)).toHaveCount(1);
+    await expect(shortcutRow(page, explorerSidebar)).toContainText(`Also used by ${commandCenter}`);
   });
 
   await test.step("runs the user's shortcut, not the default it shares keys with", async () => {
-    await page.keyboard.press("Control+Backquote");
+    await page.keyboard.press("Control+E");
     await expect(page.getByTestId("command-center-panel")).toBeVisible();
   });
 });

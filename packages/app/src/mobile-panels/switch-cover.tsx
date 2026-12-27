@@ -261,7 +261,7 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
  * Returns a stable reader for whether any compact native workspace switch is active.
  * Never subscribes the caller to switch state.
  */
-export function useGetIsWorkspaceSwitchActive(): () => boolean {
+function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(() => controller?.isActive() ?? false, [controller]);
 }
@@ -270,20 +270,13 @@ export function useGetIsWorkspaceSwitchActive(): () => boolean {
  * Returns a stable subscriber notified whenever compact native workspace switch activity flips
  * between idle and active.
  */
-export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
+function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(
     (listener: () => void) =>
       controller ? controller.subscribeActivity(listener) : noopUnsubscribe,
     [controller],
   );
-}
-
-/** True from the start of a compact native workspace switch until its destination has painted. */
-export function useIsWorkspaceSwitchActive(): boolean {
-  const subscribe = useSubscribeToWorkspaceSwitchActivity();
-  const getSnapshot = useGetIsWorkspaceSwitchActive();
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /**

@@ -212,11 +212,11 @@ describe("role selector capabilities", () => {
       },
       {
         kind: "deny",
-        text: "Invite or remove people, or sign in a second device",
+        text: "Invite or remove accounts, or sign in a second device",
       },
       {
         kind: "host",
-        text: "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+        text: "Agents and terminals run as your OS user on this machine, with access to your files, commands, and host settings.",
       },
     ]);
   });
@@ -240,7 +240,7 @@ describe("role selector capabilities", () => {
       },
       {
         kind: "allow",
-        text: "Invite or remove people, and sign in more devices",
+        text: "Invite or remove accounts, and sign in more devices",
       },
       {
         kind: "deny",

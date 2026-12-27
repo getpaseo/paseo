@@ -14,6 +14,7 @@ import {
   FLOATING_CAPSULE_BUTTON_HIT_SLOP,
   FLOATING_CAPSULE_VERTICAL_BUTTON_HIT_SLOP,
 } from "@/components/ui/floating-control";
+import { isWeb } from "@/constants/platform";
 import { ICON_SIZE } from "@/styles/theme";
 
 export { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -177,6 +178,13 @@ export function useIconButtonChromeHitSlop(size: IconButtonChromeSize): Insets |
   const scope = useContext(IconButtonChromeContext);
   const orientation = useContext(IconButtonChromeOrientationContext);
   return iconButtonChromeHitSlop(resolveIconButtonChromeSize(scope, size), orientation);
+}
+
+/** Exposes `aria-expanded` on web for toggle/menu triggers whose `accessibilityState` tracks it. */
+export function webExpandedProps(expanded: boolean | undefined): Record<string, boolean> | null {
+  return isWeb && typeof expanded === "boolean"
+    ? ({ "aria-expanded": expanded } as Record<string, boolean>)
+    : null;
 }
 
 // Icon buttons sit in header and toolbar rows that clip overflow, so the keyboard focus ring

@@ -15,7 +15,7 @@ import {
   type SettingWrite,
 } from "./instance-settings";
 
-/** Plain TypeScript model for the Provider Settings card. See docs/forms.md. */
+/** Plain TypeScript model for the Provider Settings card. */
 export type DirectoryMode = "default" | DirectoryFieldValue["mode"];
 export interface ProviderSettingsFormHost {
   fields: readonly ProviderConfigField[];

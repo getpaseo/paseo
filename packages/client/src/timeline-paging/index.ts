@@ -23,8 +23,8 @@ export interface PaseoAgentTimelinePagesOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   /**
-   * Extends `tail` and `before` pages back to the start of the oldest turn reached when supported
-   * by the host. Ignored for `"after"`.
+   * Extends `tail` and `before` pages back toward the start of the oldest turn reached within the
+   * host's page budget when supported by the host. Ignored for `"after"`.
    */
   wholeTurns?: boolean;
   /** Per-page timeout in milliseconds. */

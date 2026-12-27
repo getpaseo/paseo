@@ -304,16 +304,16 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
   append(scope: TimelineScope, entries: readonly TimelineEntry[]): TimelineBackendAppendResult {
     return this.writeWithTextBudget(scope, (sql, record, textBudgetState) => {
       const timestamp = new Date().toISOString();
-      const rows = entries.map((entry) => {
+      const committed = entries.map((entry) => {
         const row = buildSourceRow(entry, record.next_seq, timestamp);
-        foldSourceRow(sql, record, row, textBudgetState);
+        const seqStart = foldSourceRow(sql, record, row, textBudgetState);
         record.next_seq = row.seq + 1;
         if (record.min_seq === 0) record.min_seq = row.seq;
-        return row;
+        return { row, seqStart };
       });
       saveScopeCounters(sql, record);
       // The rows are built for this call, so the caller can own them.
-      return { rows, head: describe(record) };
+      return { committed, head: describe(record) };
     });
   }
 
@@ -818,13 +818,16 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
   return record;
 }
 
-/** Folds one source row into the stored projection, mirroring `TimelineProjection.append`. */
+/**
+ * Folds one source row into the stored projection, mirroring `TimelineProjection.append`.
+ * Returns the canonical stored row anchor (`seq_start`) that absorbed `row`.
+ */
 function foldSourceRow(
   sql: WriteSql,
   record: ScopeRecord,
   row: AgentTimelineRow,
   textBudgetState: TextBudgetState,
-): void {
+): number {
   const identity = timelineItemIdentity(row.item);
   const identityRecord = identity === null ? undefined : findIdentityRow(sql, record.id, identity);
   if (identityRecord) {
@@ -844,7 +847,7 @@ function foldSourceRow(
         fold.row.seqEnd,
       );
       coverSourceSeq(sql, record, row.seq, fold.row);
-      return;
+      return fold.row.seqStart;
     }
   }
   const lastRow = isTextItemType(row.item.type) ? lastActiveTextRow(sql, record.id) : undefined;
@@ -862,7 +865,7 @@ function foldSourceRow(
     );
     saveRow(sql, record.id, fold.row);
     coverSourceSeq(sql, record, row.seq, fold.row);
-    return;
+    return fold.row.seqStart;
   }
   const continuingAssistant =
     fold.row.item.type === "assistant_message" && fold.row.item.messageId !== undefined
@@ -890,7 +893,7 @@ function foldSourceRow(
       updated.seqEnd,
     );
     coverSourceSeq(sql, record, row.seq, updated);
-    return;
+    return updated.seqStart;
   }
   if (fold.row.item.type === "provider_switch") {
     record.active_segment_start_seq = fold.row.seqStart;
@@ -926,6 +929,7 @@ function foldSourceRow(
   }
   record.active_count += 1;
   coverSourceSeq(sql, record, row.seq, fold.row);
+  return fold.row.seqStart;
 }
 
 /** Records that `seq` is covered by `row`, extending the last source range when contiguous. */
@@ -1366,52 +1370,43 @@ interface PageShapeRecord {
   seq_start: number;
   turn_id: string | null;
   turn_trigger: number;
+  bytes: number;
 }
 
-const PAGE_SHAPE_COLUMNS = "seq_start, turn_id, turn_trigger";
+// `octet_length` reads UTF-8 byte lengths from SQLite's record headers without hydrating row JSON
+// or `timeline_text` payloads into JavaScript. Streamed text rows store `text: ""` in `row` and
+// each chunk as a JSON string in `timeline_text`, so subtracting the 2 quote bytes per chunk yields
+// the serialized JSON UTF-8 byte length of the full projected row.
+const ROW_BYTES_EXPR =
+  "octet_length(r.row) + CASE WHEN r.item_type IN ('assistant_message', 'reasoning') " +
+  "THEN COALESCE((SELECT SUM(octet_length(t.text_json) - 2) FROM timeline_text t " +
+  "WHERE t.scope_id = r.scope_id AND t.seq_start = r.seq_start), 0) ELSE 0 END";
+const PAGE_SHAPE_COLUMNS = `r.seq_start, r.turn_id, r.turn_trigger, ${ROW_BYTES_EXPR} AS bytes`;
 
 function toPageRowShape(record: PageShapeRecord): TimelinePageRowShape {
   return {
     seqStart: record.seq_start,
     turnId: record.turn_id ?? undefined,
     turnTrigger: record.turn_trigger === 1,
+    bytes: record.bytes,
   };
 }
 
 /**
  * Lightweight index-walk adapter over the SQLite timeline tables for the shared page selector.
- * Scans only shape columns (`seq_start`, `turn_id`, `turn_trigger`) and source ranges during
- * selection, hydrating full row payloads and streamed text chunks only for selected rows.
+ * Scans only shape columns (`seq_start`, `turn_id`, `turn_trigger`), record byte lengths, and
+ * source ranges during selection, hydrating full row payloads and streamed text chunks only for
+ * selected rows.
  */
 function createSqlitePageSource(sql: ReadSql, record: ScopeRecord): TimelinePageSource {
   const scopeId = record.id;
   return {
     hasActiveRows: record.active_count > 0,
     hasSourceRanges: () => lastSourceRange(sql, scopeId) !== undefined,
-    firstActiveSeqStart: () =>
-      sql.get<{ seq_start: number }>(
-        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ORDER BY seq_start LIMIT 1`,
-        scopeId,
-      )!.seq_start,
-    nthActiveSeqStartFromEnd: (n: number, atOrBefore = Number.MAX_SAFE_INTEGER) =>
-      sql.get<{ seq_start: number }>(
-        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
-          "ORDER BY seq_start DESC LIMIT 1 OFFSET ?",
-        scopeId,
-        atOrBefore,
-        n - 1,
-      )?.seq_start,
-    spanStartAtOrBefore: (seqStart: number) =>
-      sql.get<{ seq_start: number }>(
-        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND span_start = 1 ` +
-          "AND seq_start <= ? ORDER BY seq_start DESC LIMIT 1",
-        scopeId,
-        seqStart,
-      )!.seq_start,
     *shapesAtOrBefore(atOrBefore: number) {
       for (const row of sql.iterate<PageShapeRecord>(
-        `SELECT ${PAGE_SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
-          "ORDER BY seq_start DESC",
+        `SELECT ${PAGE_SHAPE_COLUMNS} FROM timeline_rows r WHERE r.scope_id = ? AND r.retired_by IS NULL ` +
+          "AND r.seq_start <= ? ORDER BY r.seq_start DESC",
         scopeId,
         atOrBefore,
       )) {
@@ -1420,8 +1415,8 @@ function createSqlitePageSource(sql: ReadSql, record: ScopeRecord): TimelinePage
     },
     *shapesAfter(afterSeq: number) {
       for (const row of sql.iterate<PageShapeRecord>(
-        `SELECT ${PAGE_SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ` +
-          "ORDER BY seq_start",
+        `SELECT ${PAGE_SHAPE_COLUMNS} FROM timeline_rows r WHERE r.scope_id = ? AND r.retired_by IS NULL ` +
+          "AND r.seq_start > ? ORDER BY r.seq_start",
         scopeId,
         afterSeq,
       )) {
@@ -1451,6 +1446,19 @@ function createSqlitePageSource(sql: ReadSql, record: ScopeRecord): TimelinePage
         };
       }
     },
+    rowBytesAt: (seqStart: number) =>
+      sql.get<{ bytes: number }>(
+        `SELECT ${ROW_BYTES_EXPR} AS bytes FROM timeline_rows r WHERE r.scope_id = ? AND r.seq_start = ?`,
+        scopeId,
+        seqStart,
+      )!.bytes,
+    spanStartAtOrBefore: (seqStart: number) =>
+      sql.get<{ seq_start: number }>(
+        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} AND span_start = 1 ` +
+          "AND seq_start <= ? ORDER BY seq_start DESC LIMIT 1",
+        scopeId,
+        seqStart,
+      )!.seq_start,
     hasActiveAnchorIn: (startSeq: number, endSeq: number) =>
       sql.get(
         `SELECT 1 FROM timeline_rows WHERE ${ACTIVE} AND seq_start >= ? AND seq_start < ? LIMIT 1`,

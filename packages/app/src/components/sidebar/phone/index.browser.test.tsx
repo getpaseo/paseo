@@ -19,6 +19,7 @@ import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { CoreActionsProvider } from "@/core-actions";
 import { ToastProvider } from "@/contexts/toast-context";
+import { DragProvider } from "@/dnd";
 import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
 import { getTopOverlayLayer, hasActiveOverlay } from "@/keyboard";
@@ -517,11 +518,13 @@ function LayoutProviders({ children }: { children: ReactNode }) {
     <AddHostProvider>
       <SidebarCalloutProvider>
         <PortalProvider>
-          <ViewportProvider>
-            <WindowChromeProvider>
-              <ShellLayoutProvider intent={COMPACT_INTENT}>{children}</ShellLayoutProvider>
-            </WindowChromeProvider>
-          </ViewportProvider>
+          <DragProvider>
+            <ViewportProvider>
+              <WindowChromeProvider>
+                <ShellLayoutProvider intent={COMPACT_INTENT}>{children}</ShellLayoutProvider>
+              </WindowChromeProvider>
+            </ViewportProvider>
+          </DragProvider>
         </PortalProvider>
       </SidebarCalloutProvider>
     </AddHostProvider>
@@ -671,18 +674,26 @@ const DESKTOP_INTENT: ShellIntent = {
   floatingHeaderEligible: false,
 };
 
+function DesktopViewportProviders({ children }: { children: ReactNode }) {
+  return (
+    <ViewportProvider>
+      <WindowChromeProvider>
+        <ShellLayoutProvider intent={DESKTOP_INTENT}>
+          <MobilePanelsProvider>{children}</MobilePanelsProvider>
+        </ShellLayoutProvider>
+      </WindowChromeProvider>
+    </ViewportProvider>
+  );
+}
+
 function DesktopShellProviders({ children }: { children: ReactNode }) {
   return (
     <AddHostProvider>
       <SidebarCalloutProvider>
         <PortalProvider>
-          <ViewportProvider>
-            <WindowChromeProvider>
-              <ShellLayoutProvider intent={DESKTOP_INTENT}>
-                <MobilePanelsProvider>{children}</MobilePanelsProvider>
-              </ShellLayoutProvider>
-            </WindowChromeProvider>
-          </ViewportProvider>
+          <DragProvider>
+            <DesktopViewportProviders>{children}</DesktopViewportProviders>
+          </DragProvider>
         </PortalProvider>
       </SidebarCalloutProvider>
     </AddHostProvider>
@@ -1316,9 +1327,11 @@ function DuoLayoutProviders({
     <AddHostProvider>
       <SidebarCalloutProvider>
         <PortalProvider>
-          <DuoViewportProviders snapshot={snapshot} layout={layout} intent={intent}>
-            <BottomSheetModalProvider>{children}</BottomSheetModalProvider>
-          </DuoViewportProviders>
+          <DragProvider>
+            <DuoViewportProviders snapshot={snapshot} layout={layout} intent={intent}>
+              <BottomSheetModalProvider>{children}</BottomSheetModalProvider>
+            </DuoViewportProviders>
+          </DragProvider>
         </PortalProvider>
       </SidebarCalloutProvider>
     </AddHostProvider>

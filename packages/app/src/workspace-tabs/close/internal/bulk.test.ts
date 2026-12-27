@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { i18n } from "@/i18n/i18next";
 import {
   buildBulkCloseConfirmationMessage,
   classifyBulkClosableTabs,
@@ -66,7 +67,7 @@ describe("workspace bulk close helpers", () => {
       layoutOnlyAgentTabs: [{ tabId: "agent_child", agentId: "child" }],
     });
     expect(buildBulkCloseConfirmationMessage(groups)).toBe(
-      "This will archive 1 agent(s) and close 1 tab(s).",
+      "This will archive 1 agent and close 1 tab.",
     );
   });
 
@@ -81,7 +82,7 @@ describe("workspace bulk close helpers", () => {
     );
 
     expect(message).toBe(
-      "This will archive 2 agent(s), close 1 terminal(s), and close 1 tab(s). Any running process in a closed terminal will be stopped immediately.",
+      "This will archive 2 agents, close 1 terminal, and close 1 tab. Running terminal processes will stop.",
     );
   });
 
@@ -90,9 +91,27 @@ describe("workspace bulk close helpers", () => {
       classifyBulkClosableTabs([makeTerminalTab("t1")]),
     );
 
-    expect(message).toBe(
-      "This will close 1 terminal(s). Any running process in a closed terminal will be stopped immediately.",
-    );
+    expect(message).toBe("This will close 1 terminal. Running terminal processes will stop.");
+  });
+
+  it("formats bulk-close confirmations in the active locale using pluralized clauses", async () => {
+    await i18n.changeLanguage("es");
+    try {
+      const message = buildBulkCloseConfirmationMessage(
+        classifyBulkClosableTabs([
+          makeAgentTab("a1"),
+          makeTerminalTab("t1"),
+          makeTerminalTab("t2"),
+          makeFileTab("/repo/README.md"),
+        ]),
+      );
+
+      expect(message).toBe(
+        "Esto va a archivar 1 agente, cerrar 2 terminales y cerrar 1 pestaña. Los procesos en ejecución en las terminales se detendrán.",
+      );
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 
   it("closes all tabs in one atomic batch and delegates destructive items to archiveAgentBatch", () => {

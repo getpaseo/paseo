@@ -1,4 +1,8 @@
 import {
+  unstable_ImmediatePriority as ImmediatePriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
+import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
@@ -212,6 +216,9 @@ test("sidebar switch records the destination commit, readiness and root renders 
   advance(20);
   destination.measure?.("listReady");
   destination.present({ kind: "fallthrough", view: "chat" });
+  await new Promise<void>((resolve) => {
+    scheduleTask(ImmediatePriority, () => resolve());
+  });
   render(4);
   advance(18);
   afterPaint.run();
@@ -230,7 +237,7 @@ test("sidebar switch records the destination commit, readiness and root renders 
     { name: "workspace.switch.first_task_end", fields: { switchId: "1", jsMonoMs: "30" } },
     { name: "workspace.switch.probe_laid_out", fields: { switchId: "1", jsMonoMs: "110" } },
     { name: "workspace.switch.list_ready", fields: { switchId: "1", jsMonoMs: "130" } },
-    { name: "workspace.switch.cover_off", fields: { switchId: "1", jsMonoMs: "132" } },
+    { name: "workspace.switch.cover_off", fields: { switchId: "1", jsMonoMs: "130" } },
     {
       name: "workspace.switch.finished",
       fields: { switchId: "1", jsMonoMs: "150", smallCommitCount: "2", smallCommitTotalMs: "7.5" },

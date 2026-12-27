@@ -24,6 +24,8 @@ interface Target {
   renderer: PluginCodeBlockRendererContribution;
 }
 
+const EMPTY_TARGETS: readonly Target[] = [];
+
 /** A publish copies every plugin, so only a new contribution or language is a change. */
 function isSameTargets(a: readonly Target[], b: readonly Target[]): boolean {
   return (
@@ -36,14 +38,18 @@ function isSameTargets(a: readonly Target[], b: readonly Target[]): boolean {
 }
 
 /** A host's renderers in the order they are asked: the plugins' published order, then registration. */
-function useTargets(serverId: string): readonly Target[] {
-  const plugins = useInstalledPlugins();
+function useTargets(serverId: string, enabled: boolean): readonly Target[] {
+  const plugins = useInstalledPlugins(enabled);
   const targets = useMemo(
     () =>
-      plugins
-        .filter((plugin) => plugin.serverId === serverId)
-        .flatMap((plugin) => plugin.codeBlockRenderers.map((renderer) => ({ plugin, renderer }))),
-    [plugins, serverId],
+      enabled
+        ? plugins
+            .filter((plugin) => plugin.serverId === serverId)
+            .flatMap((plugin) =>
+              plugin.codeBlockRenderers.map((renderer) => ({ plugin, renderer })),
+            )
+        : EMPTY_TARGETS,
+    [enabled, plugins, serverId],
   );
   return useUnchangedValue(targets, isSameTargets);
 }
@@ -106,25 +112,42 @@ function codeBlockContext(workspaceId?: string, agentId?: string): PluginCodeBlo
 }
 
 /** The built-in renderers plus the host's plugins, told where the Markdown is shown. */
+export function usePluginCodeBlockRegistry(options: {
+  serverId: string;
+  workspaceId?: string;
+  agentId?: string;
+  theme: PluginHostProps["theme"];
+  enabled?: true;
+}): CodeFenceRegistry;
+export function usePluginCodeBlockRegistry(options: {
+  serverId: string;
+  workspaceId?: string;
+  agentId?: string;
+  theme: PluginHostProps["theme"] | null;
+  enabled: boolean;
+}): CodeFenceRegistry | null;
 export function usePluginCodeBlockRegistry({
   serverId,
   workspaceId,
   agentId,
   theme: currentTheme,
+  enabled = true,
 }: {
   serverId: string;
   workspaceId?: string;
   agentId?: string;
-  theme: PluginHostProps["theme"];
-}): CodeFenceRegistry {
-  const targets = useTargets(serverId);
+  theme: PluginHostProps["theme"] | null;
+  enabled?: boolean;
+}): CodeFenceRegistry | null {
+  const targets = useTargets(serverId, enabled);
   // The mapping that provides the theme rebuilds it on every render.
   const theme = useUnchangedValue(currentTheme);
-  const hostProps = usePluginHostProps(serverId, theme);
+  const hostProps = usePluginHostProps(serverId, theme, enabled);
   return useMemo(() => {
+    if (!enabled || !hostProps) return null;
     const surface = { ...hostProps, ...codeBlockContext(workspaceId, agentId) };
     return createSurfaceCodeFenceRegistry(
       targets.map((target) => toCodeFenceRenderer(target, surface)),
     );
-  }, [agentId, hostProps, targets, workspaceId]);
+  }, [agentId, enabled, hostProps, targets, workspaceId]);
 }

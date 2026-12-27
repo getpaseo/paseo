@@ -30,6 +30,8 @@ interface RegisteredMatcher extends HostMarkdownMatcher {
   readonly contribution: PluginMarkdownMatcher;
 }
 
+const EMPTY_MATCHERS: readonly RegisteredMatcher[] = [];
+
 /** A publish copies every plugin, so only a new contribution is a change. */
 function isSameMatchers(a: readonly RegisteredMatcher[], b: readonly RegisteredMatcher[]): boolean {
   return (
@@ -38,22 +40,24 @@ function isSameMatchers(a: readonly RegisteredMatcher[], b: readonly RegisteredM
   );
 }
 
-function useRegisteredMatchers(serverId: string): readonly RegisteredMatcher[] {
-  const plugins = useInstalledPlugins();
+function useRegisteredMatchers(serverId: string, enabled: boolean): readonly RegisteredMatcher[] {
+  const plugins = useInstalledPlugins(enabled);
   const registered = useMemo(
     () =>
-      plugins
-        .filter((plugin) => plugin.serverId === serverId)
-        .flatMap((plugin) =>
-          plugin.markdownMatchers.map((contribution) => ({
-            pluginId: plugin.id,
-            id: contribution.id,
-            pattern: contribution.pattern,
-            style: contribution.style,
-            contribution,
-          })),
-        ),
-    [plugins, serverId],
+      enabled
+        ? plugins
+            .filter((plugin) => plugin.serverId === serverId)
+            .flatMap((plugin) =>
+              plugin.markdownMatchers.map((contribution) => ({
+                pluginId: plugin.id,
+                id: contribution.id,
+                pattern: contribution.pattern,
+                style: contribution.style,
+                contribution,
+              })),
+            )
+        : EMPTY_MATCHERS,
+    [enabled, plugins, serverId],
   );
   return useUnchangedValue(registered, isSameMatchers);
 }
@@ -76,10 +80,13 @@ function pressContext(
   return { context: "global" as const, ...createPluginCapabilities(plugin, navigation) };
 }
 
-/** Gives the Markdown below the matchers of the host's plugins. */
-export function PluginMarkdownMatchers({ children, ...place }: Place & { children: ReactNode }) {
+/** Computes the matcher set for the host's plugins, or `null` when disabled or empty. */
+export function usePluginMarkdownMatchers({
+  enabled = true,
+  ...place
+}: Place & { enabled?: boolean }): HostMarkdownMatcherSet | null {
   const { serverId } = place;
-  const registered = useRegisteredMatchers(serverId);
+  const registered = useRegisteredMatchers(serverId, enabled);
   const navigate = usePluginNavigate();
   const closeSheet = useCloseSheet();
   const press = useStableEvent((matcher: RegisteredMatcher, text: string, leave: () => void) => {
@@ -98,13 +105,18 @@ export function PluginMarkdownMatchers({ children, ...place }: Place & { childre
     };
     return matcher.contribution.onPress(context);
   });
-  const value = useMemo<HostMarkdownMatcherSet | null>(
+  return useMemo<HostMarkdownMatcherSet | null>(
     () =>
-      registered.length === 0
+      !enabled || registered.length === 0
         ? null
         : { serverId, matchers: createMarkdownMatchers(registered, press) },
-    [serverId, registered, press],
+    [enabled, serverId, registered, press],
   );
+}
+
+/** Gives the Markdown below the matchers of the host's plugins. */
+export function PluginMarkdownMatchers({ children, ...place }: Place & { children: ReactNode }) {
+  const value = usePluginMarkdownMatchers(place);
   return (
     <HostMarkdownMatchersContext.Provider value={value}>
       {children}

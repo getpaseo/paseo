@@ -6,6 +6,7 @@ import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
+import { usePanelStore } from "@/stores/panel-store";
 import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
@@ -18,8 +19,9 @@ import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./st
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const ROW_HEIGHT = 200;
-const ROW_COUNT = 25;
+const ROW_HEIGHT = 120;
+const REVISIT_ROW_STYLE = { height: 200 };
+const ROW_COUNT = 30;
 const VIEWPORT_WIDTH = 390;
 const VIEWPORT_HEIGHT = 400;
 const FILL = { flex: 1 };
@@ -60,8 +62,10 @@ function mountedHistory(rows: StreamItem[]): Pick<StreamRenderInput, "segments" 
 
 let root: Root;
 let host: HTMLDivElement;
+const initialPanelState = usePanelStore.getState();
 
 beforeEach(async () => {
+  usePanelStore.setState(initialPanelState, true);
   await page.viewport(VIEWPORT_WIDTH, VIEWPORT_HEIGHT);
   host = document.createElement("div");
   host.style.cssText = `display:flex;flex-direction:column;width:${VIEWPORT_WIDTH}px;height:${VIEWPORT_HEIGHT}px`;
@@ -73,6 +77,7 @@ afterEach(() => {
   vi.useRealTimers();
   act(() => root.unmount());
   host.remove();
+  usePanelStore.setState(initialPanelState, true);
 });
 
 function countRenderedRows(): number {
@@ -93,8 +98,51 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-// Forty short rows fit inside the draw distance, so scrolling them mounts and unmounts nothing.
-const SHORT_ROW_COUNT = 40;
+function triggerScrollDragEvent(
+  scroller: HTMLElement,
+  eventName: "onScrollBeginDrag" | "onScrollEndDrag",
+) {
+  const fiberKey = Object.keys(scroller).find((key) => key.startsWith("__reactFiber$"));
+  if (!fiberKey) throw new Error("Expected React fiber on scroller element");
+  let fiber = (
+    scroller as unknown as Record<
+      string,
+      { return?: unknown; memoizedProps?: Record<string, unknown> }
+    >
+  )[fiberKey];
+  while (fiber) {
+    const handler = fiber.memoizedProps?.[eventName];
+    if (typeof handler === "function") {
+      handler({
+        nativeEvent: {
+          contentOffset: { x: scroller.scrollLeft, y: scroller.scrollTop },
+          contentSize: { width: scroller.scrollWidth, height: scroller.scrollHeight },
+          layoutMeasurement: { width: scroller.clientWidth, height: scroller.clientHeight },
+        },
+        timeStamp: Date.now(),
+      });
+      return;
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+  throw new Error(`Expected ${eventName} handler in ScrollView fiber tree`);
+}
+
+async function openMobileSidebar() {
+  await act(async () => {
+    usePanelStore.getState().showMobileAgentList();
+  });
+}
+
+async function closeMobileSidebar() {
+  await act(async () => {
+    usePanelStore.getState().showMobileAgent();
+  });
+}
+
+// Twenty short rows (800 px) fit inside the 500 dp idle draw distance (100 px viewport + 750 px
+// top buffer), so scrolling them between thresholds mounts and unmounts nothing.
+const SHORT_ROW_COUNT = 20;
 const SHORT_ROW_STYLE = { height: 40 };
 const SHORT_VIEWPORT_STYLE = { height: 100 };
 
@@ -181,11 +229,13 @@ describe("NativeStreamViewport", () => {
     strategy: ReturnType<typeof createNativeStreamStrategy>;
     agentId: string;
     rows: StreamItem[];
+    rowStyle?: { height: number };
     onInitialHistoryVisibilityChange?: (visible: boolean) => void;
     onNearBottomChange?: (nearBottom: boolean) => void;
     onRenderRow?: (item: StreamItem) => void;
   }) {
     const viewportRef = createRef<StreamViewportHandle | null>();
+    const rowStyle = options.rowStyle ?? ROW_STYLE;
     return act(async () => {
       root.render(
         <Shell>
@@ -198,10 +248,10 @@ describe("NativeStreamViewport", () => {
                   renderHistoryVirtualizedRow: () => null,
                   renderHistoryMountedRow: (item) => {
                     options.onRenderRow?.(item);
-                    return <View testID={`native-row-${item.id}`} style={ROW_STYLE} />;
+                    return <View testID={`native-row-${item.id}`} style={rowStyle} />;
                   },
                   renderLiveHeadRow: (item) => (
-                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                    <View testID={`native-row-${item.id}`} style={rowStyle} />
                   ),
                   renderLiveAuxiliary: () => null,
                 },
@@ -252,16 +302,122 @@ describe("NativeStreamViewport", () => {
       onNearBottomChange: (value) => nearBottomEvents.push(value),
     });
 
-    // Wait for initial visibility transition, then confirm drawDistance expands past it.
+    // Wait for initial visibility transition, then confirm drawDistance expands to the compact idle
+    // reserve (500 dp) rather than the full 2000 dp scroll reserve.
     await expect.poll(() => rowsAtFirstVisibility).not.toBeNull();
     expect(rowsAtFirstVisibility).toBeGreaterThan(0);
     expect(rowsAtFirstVisibility).toBeLessThan(10);
     // Near-bottom events must stay quiet before onReady fires.
     expect(nearBottomCountAtFirstVisibility).toBe(0);
 
-    await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
+    await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 1);
+    await waitForCommitsToStop();
+    const rowsAtIdle = countRenderedRows();
+    expect(rowsAtIdle).toBeLessThan(16);
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
+  });
+
+  it("promotes reserve from idle (500) to full scroll (2000) on drag, collapses to 100 on sidebar open, and restores idle (500) on sidebar close without jump", async () => {
+    const originalOS = Platform.OS;
+    // Use iOS so LegendList attaches native onScrollBeginDrag/onScrollEndDrag while JS scrolls
+    // the DOM scroller to the bottom (Android's nativeInitialEndPin relies on Kotlin ScrollView).
+    (Platform as { OS: string }).OS = "ios";
+    try {
+      const strategy = createNativeStreamStrategy();
+      const rows = makeRows(ROW_COUNT);
+      const lastRowTestId = `native-row-msg-${ROW_COUNT - 1}`;
+      // 30 rows x 120px = 3600px, viewport = 400px -> visible rows ~26..29.
+      // Idle reserve (500dp -> 750px top buffer) covers rows ~20..29; scroll reserve (2000dp -> 3000px) covers rows ~1..29.
+      const idleReserveRowTestId = "native-row-msg-22";
+      const scrollReserveRowTestId = "native-row-msg-14";
+
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-two-stage",
+        rows,
+      });
+
+      const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+      if (!scroller) throw new Error("Expected agent chat scroll container");
+
+      // 1. Settle at compact idle reserve (500 dp): idle-buffer row mounts, far scroll-reserve row stays unmounted.
+      await expect
+        .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
+        .not.toBeNull();
+      await waitForCommitsToStop();
+      const rowsAtIdle = countRenderedRows();
+      expect(host.querySelector(`[data-testid="${scrollReserveRowTestId}"]`)).toBeNull();
+      const scrollBeforeSidebar = scroller.scrollTop;
+      const lastRowRectBeforeSidebar = host
+        .querySelector(`[data-testid="${lastRowTestId}"]`)
+        ?.getBoundingClientRect();
+      expect(lastRowRectBeforeSidebar).toBeDefined();
+
+      // 2. Open sidebar while at idle (500 dp) -> collapses off-screen reserve back to 100 dp.
+      await openMobileSidebar();
+      await expect
+        .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
+        .toBeNull();
+      const rowsCollapsedFromIdle = countRenderedRows();
+      expect(rowsCollapsedFromIdle).toBeLessThan(rowsAtIdle);
+      expect(host.querySelector(`[data-testid="${lastRowTestId}"]`)).not.toBeNull();
+      expect(scroller.scrollTop).toBe(scrollBeforeSidebar);
+      expect(
+        host.querySelector(`[data-testid="${lastRowTestId}"]`)?.getBoundingClientRect().top,
+      ).toBe(lastRowRectBeforeSidebar!.top);
+
+      // 3. Close sidebar WITHOUT switching -> restores compact idle reserve (500 dp) with zero jump.
+      await closeMobileSidebar();
+      await expect
+        .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
+        .not.toBeNull();
+      await waitForCommitsToStop();
+      expect(host.querySelector(`[data-testid="${scrollReserveRowTestId}"]`)).toBeNull();
+      const rowsRestoredIdle = countRenderedRows();
+      expect(rowsRestoredIdle).toBeGreaterThan(rowsCollapsedFromIdle);
+      expect(scroller.scrollTop).toBe(scrollBeforeSidebar);
+      expect(
+        host.querySelector(`[data-testid="${lastRowTestId}"]`)?.getBoundingClientRect().top,
+      ).toBe(lastRowRectBeforeSidebar!.top);
+
+      // 4. Begin user drag -> immediately promotes reserve to full 2000 dp.
+      await act(async () => {
+        triggerScrollDragEvent(scroller, "onScrollBeginDrag");
+      });
+      await expect.poll(countRenderedRows).toBeGreaterThan(rowsRestoredIdle + 6);
+      expect(host.querySelector(`[data-testid="${scrollReserveRowTestId}"]`)).not.toBeNull();
+      const rowsAtScroll = countRenderedRows();
+      await act(async () => {
+        triggerScrollDragEvent(scroller, "onScrollEndDrag");
+      });
+      await waitForCommitsToStop();
+      expect(countRenderedRows()).toBe(rowsAtScroll);
+
+      // 5. Open sidebar while at full scroll reserve (2000 dp) -> collapses back to 100 dp.
+      const scrollAfterDrag = scroller.scrollTop;
+      await openMobileSidebar();
+      await expect
+        .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
+        .toBeNull();
+      expect(host.querySelector(`[data-testid="${scrollReserveRowTestId}"]`)).toBeNull();
+      expect(countRenderedRows()).toBeLessThanOrEqual(rowsCollapsedFromIdle + 1);
+      expect(host.querySelector(`[data-testid="${lastRowTestId}"]`)).not.toBeNull();
+      expect(scroller.scrollTop).toBe(scrollAfterDrag);
+
+      // 6. Close sidebar without switching -> restores compact idle reserve (500 dp), not 2000 dp.
+      await closeMobileSidebar();
+      await expect
+        .poll(() => host.querySelector(`[data-testid="${idleReserveRowTestId}"]`))
+        .not.toBeNull();
+      await waitForCommitsToStop();
+      expect(host.querySelector(`[data-testid="${scrollReserveRowTestId}"]`)).toBeNull();
+      expect(countRenderedRows()).toBeLessThan(rowsAtScroll - 6);
+      expect(countRenderedRows()).toBeLessThanOrEqual(rowsRestoredIdle + 1);
+      expect(scroller.scrollTop).toBe(scrollAfterDrag);
+    } finally {
+      (Platform as { OS: string }).OS = originalOS;
+    }
   });
 
   it("renders fewer distinct rows on a revisit and mounts the last row by placement", async () => {
@@ -272,6 +428,7 @@ describe("NativeStreamViewport", () => {
         strategy: createNativeStreamStrategy({ afterPaint }),
         agentId,
         rows: makeRows(ROW_COUNT),
+        rowStyle: REVISIT_ROW_STYLE,
         onRenderRow: (item) => renderedRowIds.add(item.id),
       });
       await expect.poll(() => afterPaint.scheduledCount()).toBe(1);
@@ -309,7 +466,7 @@ describe("NativeStreamViewport", () => {
 
     act(() => afterPaint.run());
 
-    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 1);
   });
 
   it("keeps the pending commit when the tab retargets to another agent", async () => {
@@ -322,7 +479,7 @@ describe("NativeStreamViewport", () => {
     expect(afterPaint.scheduledCount()).toBe(1);
     act(() => afterPaint.run());
 
-    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 1);
   });
 
   it("drops the pending commit when the list unmounts before the paint", async () => {
@@ -591,13 +748,13 @@ describe("NativeStreamViewport", () => {
 
     // Leaving the end flips following and shows the button.
     const commitsAtEnd = commits;
-    await scrollTo(end() - 400);
+    await scrollTo(end() - 200);
     expect(button()).not.toBeNull();
     expect(commits).toBeGreaterThan(commitsAtEnd);
     await waitForCommitsToStop();
 
     const settledCommits = commits;
-    for (const offset of [420, 460, 520, 600, 700, 640, 560, 500]) {
+    for (const offset of [220, 260, 320, 400, 480, 420, 360, 300]) {
       await scrollTo(end() - offset);
     }
     expect(commits - settledCommits).toBe(0);
