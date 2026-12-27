@@ -5,10 +5,11 @@ import React, { act } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { MessageInput } from "@/composer/input/input";
+import { spyForwardRefRenders } from "@/test/spy-forward-ref-render";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -439,10 +440,7 @@ it("renders MessageInput once during an AgentPanel switch between ready agents",
     root?.render(renderForAgent(AGENT_ID));
   });
 
-  const renderSpy = vi.spyOn(
-    MessageInput as unknown as { render: (...args: unknown[]) => unknown },
-    "render",
-  );
+  const renderSpy = spyForwardRefRenders(MessageInput);
   try {
     renderSpy.mockClear();
     flushSync(() => {

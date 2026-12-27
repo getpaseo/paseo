@@ -404,6 +404,66 @@ describe("useKeyedState", () => {
       resolvePending();
     });
   });
+
+  it("commits the newer initial value if a suspended switch to B retries with updated inputs before B commits", async () => {
+    let committed = "";
+    let resolvePending!: () => void;
+    const pendingPromise = new Promise<void>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    function SuspendOnOld({ label }: { label: string }) {
+      if (label === "old") {
+        use(pendingPromise);
+      }
+      return null;
+    }
+
+    function Probe({ itemKey, initial }: { itemKey: string; initial: string }) {
+      const [value] = useKeyedState(itemKey, initial);
+      useLayoutEffect(() => {
+        committed = value;
+      });
+      return (
+        <>
+          <span>{value}</span>
+          <SuspendOnOld label={initial} />
+        </>
+      );
+    }
+
+    const { root, container } = mountTestRoot();
+    let startOldTransition!: () => void;
+    let renderNewUrgently!: () => void;
+
+    function Host() {
+      const [state, setState] = React.useState({ itemKey: "a", initial: "init-a" });
+      startOldTransition = () => {
+        startTransition(() => setState({ itemKey: "b", initial: "old" }));
+      };
+      renderNewUrgently = () => {
+        setState({ itemKey: "b", initial: "new" });
+      };
+      return (
+        <Suspense fallback={null}>
+          <Probe itemKey={state.itemKey} initial={state.initial} />
+        </Suspense>
+      );
+    }
+
+    await act(async () => root.render(<Host />));
+    expect(committed).toBe("init-a");
+
+    await act(async () => startOldTransition());
+    expect(committed).toBe("init-a");
+
+    await act(async () => {
+      renderNewUrgently();
+      resolvePending();
+    });
+    expect(container.textContent).toBe("new");
+    expect(committed).toBe("new");
+  });
 });
 
 describe("useKeyedObject", () => {
@@ -450,16 +510,19 @@ describe("useKeyedObject", () => {
     expect(observed).not.toBe(objA1);
   });
 
-  it("allocates once per key in React StrictMode without extra retries", () => {
+  it("does not trigger extra render retries in React StrictMode and preserves the committed object", () => {
     let renders = 0;
     let creations = 0;
-    let observed: { id: number } | null = null;
+    let committed: { id: number } | null = null;
 
     function Probe({ itemKey }: { itemKey: string }) {
       renders += 1;
-      observed = useKeyedObject(itemKey, () => {
+      const obj = useKeyedObject(itemKey, () => {
         creations += 1;
         return { id: creations };
+      });
+      useLayoutEffect(() => {
+        committed = obj;
       });
       return null;
     }
@@ -472,9 +535,22 @@ describe("useKeyedObject", () => {
         </StrictMode>,
       ),
     );
-    const objA = observed;
+    const objA = committed;
     expect(renders).toBe(2);
-    expect(creations).toBe(1);
+
+    // Same-key rerender keeps the committed object without calling create again.
+    const creationsAfterA = creations;
+    renders = 0;
+    act(() =>
+      root.render(
+        <StrictMode>
+          <Probe itemKey="a" />
+        </StrictMode>,
+      ),
+    );
+    expect(renders).toBe(2);
+    expect(creations).toBe(creationsAfterA);
+    expect(committed).toBe(objA);
 
     renders = 0;
     act(() =>
@@ -485,8 +561,7 @@ describe("useKeyedObject", () => {
       ),
     );
     expect(renders).toBe(2);
-    expect(creations).toBe(2);
-    expect(observed).not.toBe(objA);
+    expect(committed).not.toBe(objA);
   });
 
   it("preserves the committed object if a concurrent transition to another key aborts", async () => {
@@ -547,5 +622,59 @@ describe("useKeyedObject", () => {
     await act(async () => {
       resolvePending();
     });
+  });
+
+  it("commits the newer created object if a suspended switch to B retries with updated inputs before B commits", async () => {
+    let committed: { label: string } | null = null;
+    let resolvePending!: () => void;
+    const pendingPromise = new Promise<void>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    function SuspendOnOld({ label }: { label: string }) {
+      if (label === "old") {
+        use(pendingPromise);
+      }
+      return null;
+    }
+
+    function Probe({ itemKey, label }: { itemKey: string; label: string }) {
+      const obj = useKeyedObject(itemKey, () => ({ label }));
+      useLayoutEffect(() => {
+        committed = obj;
+      });
+      return <SuspendOnOld label={label} />;
+    }
+
+    const { root } = mountTestRoot();
+    let startOldTransition!: () => void;
+    let renderNewUrgently!: () => void;
+
+    function Host() {
+      const [state, setState] = React.useState({ itemKey: "a", label: "init-a" });
+      startOldTransition = () => {
+        startTransition(() => setState({ itemKey: "b", label: "old" }));
+      };
+      renderNewUrgently = () => {
+        setState({ itemKey: "b", label: "new" });
+      };
+      return (
+        <Suspense fallback={null}>
+          <Probe itemKey={state.itemKey} label={state.label} />
+        </Suspense>
+      );
+    }
+
+    await act(async () => root.render(<Host />));
+    expect(committed).toEqual({ label: "init-a" });
+
+    await act(async () => startOldTransition());
+    expect(committed).toEqual({ label: "init-a" });
+
+    await act(async () => {
+      renderNewUrgently();
+      resolvePending();
+    });
+    expect(committed).toEqual({ label: "new" });
   });
 });

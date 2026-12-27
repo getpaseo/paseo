@@ -24,6 +24,7 @@ import {
 } from "@/test/scheduler-split";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { LayoutCommitDeferralProvider } from "@/utils/layout-commit-deferral";
+import { spyForwardRefRenders } from "@/test/spy-forward-ref-render";
 import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { MessageInput } from "./input";
 
@@ -232,10 +233,7 @@ describe("composer with the native prompt editor", () => {
   });
 
   it("renders MessageInput once per draft switch, hydration, and explicit replacement", () => {
-    const renderSpy = vi.spyOn(
-      MessageInput as unknown as { render: (...args: unknown[]) => unknown },
-      "render",
-    );
+    const renderSpy = spyForwardRefRenders(MessageInput);
     try {
       const composer = renderComposer(draft("a", 0, ""));
       expect(renderSpy).toHaveBeenCalledTimes(1);

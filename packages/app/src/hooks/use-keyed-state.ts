@@ -17,7 +17,6 @@ interface KeyedEntry<T, K> {
 interface KeyedCache<T, K> {
   nextVisit: number;
   committed: KeyedEntry<T, K>;
-  pending: KeyedEntry<T, K> | null;
 }
 
 interface KeyedOverride<T> {
@@ -25,36 +24,37 @@ interface KeyedOverride<T> {
   value: T;
 }
 
-function resolveKeyedEntry<T, K>(
-  cacheRef: MutableRefObject<KeyedCache<T, K> | null>,
+/**
+ * Owns the per-key visit lifecycle for both keyed hooks. Uncommitted renders stay render-local so
+ * aborted or suspended concurrent renders never overwrite or leak speculative values into a later
+ * retry with updated inputs; `useInsertionEffect` promotes the winning entry on commit.
+ */
+function useKeyedVisit<T, K>(
   key: K,
-  initial: T,
-  create?: () => T,
-): KeyedEntry<T, K> {
+  createValue: () => T,
+): { entry: KeyedEntry<T, K>; cacheRef: MutableRefObject<KeyedCache<T, K> | null> } {
+  const cacheRef = useRef<KeyedCache<T, K> | null>(null);
   const cache = cacheRef.current;
-  if (cache === null) {
-    const entry: KeyedEntry<T, K> = {
-      visit: 1,
-      key,
-      value: create ? create() : initial,
-    };
-    cacheRef.current = { nextVisit: 2, committed: entry, pending: null };
-    return entry;
-  }
-  if (Object.is(cache.committed.key, key)) {
-    return cache.committed;
-  }
-  if (cache.pending !== null && Object.is(cache.pending.key, key)) {
-    return cache.pending;
-  }
-  const entry: KeyedEntry<T, K> = {
-    visit: cache.nextVisit,
-    key,
-    value: create ? create() : initial,
-  };
-  cache.nextVisit += 1;
-  cache.pending = entry;
-  return entry;
+  const entry: KeyedEntry<T, K> =
+    cache !== null && Object.is(cache.committed.key, key)
+      ? cache.committed
+      : {
+          visit: cache === null ? 1 : cache.nextVisit,
+          key,
+          value: createValue(),
+        };
+
+  useInsertionEffect(() => {
+    const current = cacheRef.current;
+    if (current === null) {
+      cacheRef.current = { nextVisit: 2, committed: entry };
+    } else if (current.committed !== entry) {
+      current.committed = entry;
+      current.nextVisit = entry.visit + 1;
+    }
+  });
+
+  return { entry, cacheRef };
 }
 
 /**
@@ -64,17 +64,7 @@ function resolveKeyedEntry<T, K>(
  * next owner.
  */
 export function useKeyedState<T, K = string>(key: K, initial: T): [T, Dispatch<SetStateAction<T>>] {
-  const cacheRef = useRef<KeyedCache<T, K> | null>(null);
-  const entry = resolveKeyedEntry(cacheRef, key, initial);
-
-  useInsertionEffect(() => {
-    const cache = cacheRef.current;
-    if (cache) {
-      cache.committed = entry;
-      cache.pending = null;
-    }
-  });
-
+  const { entry, cacheRef } = useKeyedVisit(key, () => initial);
   const [override, setOverride] = useState<KeyedOverride<T> | null>(null);
   const { visit } = entry;
   const set = useCallback<Dispatch<SetStateAction<T>>>(
@@ -95,7 +85,7 @@ export function useKeyedState<T, K = string>(key: K, initial: T): [T, Dispatch<S
         return Object.is(nextValue, initialValue) ? null : { visit, value: nextValue };
       });
     },
-    [visit],
+    [cacheRef, visit],
   );
 
   const value = override !== null && override.visit === visit ? override.value : entry.value;
@@ -104,16 +94,5 @@ export function useKeyedState<T, K = string>(key: K, initial: T): [T, Dispatch<S
 
 /** An object that lives as long as `key` does. The next key gets one from `create`. */
 export function useKeyedObject<T, K = string>(key: K, create: () => T): T {
-  const cacheRef = useRef<KeyedCache<T, K> | null>(null);
-  const entry = resolveKeyedEntry(cacheRef, key, undefined as T, create);
-
-  useInsertionEffect(() => {
-    const cache = cacheRef.current;
-    if (cache) {
-      cache.committed = entry;
-      cache.pending = null;
-    }
-  });
-
-  return entry.value;
+  return useKeyedVisit(key, create).entry.value;
 }
