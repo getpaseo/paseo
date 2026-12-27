@@ -918,8 +918,7 @@ describe("useDictation", () => {
     expect(savedFiles.saved).toHaveLength(1);
     expect(savedFiles.saved[0].mimeType).toBe("audio/wav");
     expect(savedFiles.saved[0].fileName).toMatch(/^dictation-\d{4}-\d{2}-\d{2}-\d{6}\.wav$/);
-    expect(Array.isArray(savedFiles.saved[0].parts)).toBe(true);
-    const parts = savedFiles.saved[0].parts as readonly Uint8Array[];
+    const { parts } = savedFiles.saved[0];
     expect(parts).toHaveLength(3);
     expect(parts[0].byteLength).toBe(44);
     const total = parts.reduce((sum, part) => sum + part.byteLength, 0);

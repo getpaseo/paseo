@@ -136,7 +136,7 @@ function DictationActions({
 >) {
   const { t } = useTranslation();
 
-  if (status.kind === "uploading") {
+  if (status.kind === "uploading" || awaitsDictationDecision(status)) {
     return (
       <>
         {onSaveRecording ? (
@@ -146,30 +146,20 @@ function DictationActions({
             Icon={ThemedDownload}
           />
         ) : null}
-        <View style={styles.button}>
-          <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
-        </View>
-      </>
-    );
-  }
-  if (awaitsDictationDecision(status)) {
-    return (
-      <>
-        {onSaveRecording ? (
-          <SecondaryAccentButton
-            onPress={onSaveRecording}
-            accessibilityLabel={t("message.dictation.saveRecording")}
-            Icon={ThemedDownload}
-          />
-        ) : null}
-        <Pressable
-          onPress={onRetry}
-          accessibilityRole="button"
-          accessibilityLabel={t("message.dictation.retry")}
-          style={[styles.button, styles.primaryButton]}
-        >
-          <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
-        </Pressable>
+        {status.kind === "uploading" ? (
+          <View style={styles.button}>
+            <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
+          </View>
+        ) : (
+          <Pressable
+            onPress={onRetry}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.dictation.retry")}
+            style={[styles.button, styles.primaryButton]}
+          >
+            <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
+          </Pressable>
+        )}
       </>
     );
   }

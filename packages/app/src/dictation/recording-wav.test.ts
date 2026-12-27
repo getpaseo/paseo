@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  buildDictationRecordingWav,
   buildDictationRecordingWavParts,
-  buildPcm16WavHeader,
   dictationRecordingFileName,
   LocalAudioRecording,
-  parseDictationPcmSampleRate,
 } from "@/dictation";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
 
@@ -24,17 +21,6 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   }
   return out;
 }
-
-describe("parseDictationPcmSampleRate", () => {
-  it("extracts sample rate from PCM format strings and falls back to 16000 Hz", () => {
-    expect(parseDictationPcmSampleRate("audio/pcm;rate=16000;bits=16")).toBe(16000);
-    expect(parseDictationPcmSampleRate("audio/pcm;rate=24000;bits=16")).toBe(24000);
-    expect(parseDictationPcmSampleRate("audio/pcm; bits=16; rate=48000")).toBe(48000);
-    expect(parseDictationPcmSampleRate("audio/pcm;bits=16")).toBe(16000);
-    expect(parseDictationPcmSampleRate("audio/pcm;rate=0")).toBe(16000);
-    expect(parseDictationPcmSampleRate(undefined)).toBe(16000);
-  });
-});
 
 describe("buildDictationRecordingWavParts", () => {
   it("prepends a 44-byte RIFF/WAVE header without copying the recorded PCM chunks", () => {
@@ -63,24 +49,26 @@ describe("buildDictationRecordingWavParts", () => {
     expect(recording.getChunks()).toEqual([pcmChunk([1, -2, 3]), pcmChunk([400, -500])]);
   });
 
-  it("derives the WAV sample rate from the recording format", () => {
-    const recording = new LocalAudioRecording({ format: "audio/pcm;rate=24000;bits=16" });
-    recording.start();
-    recording.append(pcmChunk([10, -20]));
-    recording.stopAndSeal();
-
-    const wav = buildDictationRecordingWav(recording.getChunks(), recording.format);
-    const parsed = parsePcm16Wav(wav.buffer as ArrayBuffer);
-    expect(parsed?.sampleRate).toBe(24000);
+  it.each([
+    ["audio/pcm;rate=24000;bits=16", 24000],
+    ["audio/pcm; bits=16; rate=48000", 48000],
+    ["audio/pcm;bits=16", 16000],
+    ["audio/pcm;rate=0", 16000],
+    [undefined, 16000],
+  ])("derives sample rate %s -> %d Hz", (format, expectedRate) => {
+    const parts = buildDictationRecordingWavParts([pcmChunk([10, -20])], format);
+    const assembled = concatBytes(parts);
+    const parsed = parsePcm16Wav(assembled.buffer as ArrayBuffer);
+    expect(parsed?.sampleRate).toBe(expectedRate);
     expect(Array.from(parsed?.samples ?? [])).toEqual([10, -20]);
   });
 
   it("writes a valid empty 44-byte WAV header when nothing was recorded", () => {
-    const header = buildPcm16WavHeader(0);
-    const wav = buildDictationRecordingWav([]);
+    const parts = buildDictationRecordingWavParts([]);
+    expect(parts).toHaveLength(1);
+    const wav = parts[0];
     const view = new DataView(wav.buffer);
 
-    expect(header).toEqual(wav);
     expect(wav.byteLength).toBe(44);
     expect(String.fromCharCode(...wav.subarray(0, 4))).toBe("RIFF");
     expect(String.fromCharCode(...wav.subarray(8, 12))).toBe("WAVE");

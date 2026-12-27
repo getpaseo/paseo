@@ -59,13 +59,13 @@ describe("saveLocalFile", () => {
     ]);
   });
 
-  it("accepts a single Uint8Array and defaults null MIME type to application/octet-stream on web", async () => {
+  it("defaults null MIME type to application/octet-stream on web", async () => {
     const bytes = new Uint8Array([10, 20, 30]);
     const savedBlobs: Array<{ blob: Blob; fileName: string }> = [];
 
     await saveLocalFile(
       {
-        parts: bytes,
+        parts: [bytes],
         fileName: "report.bin",
         mimeType: null,
       },
@@ -118,13 +118,13 @@ describe("saveLocalFile", () => {
     ]);
   });
 
-  it("passes a single Uint8Array straight through to File.write without copying", async () => {
+  it("passes a single-part buffer straight through to File.write without copying", async () => {
     const single = new Uint8Array([7, 8, 9]);
     let received: Uint8Array | null = null;
 
     const uri = await writeLocalFile(
       {
-        parts: single,
+        parts: [single],
         fileName: "sample.bin",
         mimeType: "application/octet-stream",
       },
@@ -154,7 +154,7 @@ describe("saveLocalFile", () => {
     expect(resolved.uri).toBe("file:///cache/bad_name (2).wav");
   });
 
-  it("writes a valid WAV through the GPUI file-system adapter and hands a saveable file URI to sharing", async () => {
+  it("writes a valid WAV through the GPUI file-system adapter and hands its cache URI to sharing", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-local-save-gpui-"));
     tempDirs.push(root);
     const { Directory, File, Paths } = createFileSystem({
@@ -166,8 +166,7 @@ describe("saveLocalFile", () => {
     const pcm = new Uint8Array(new Int16Array([120, -240, 360]).buffer);
     const parts = buildDictationRecordingWavParts([pcm], "audio/pcm;rate=16000;bits=16");
     const fileName = "dictation-2026-01-05-090407.wav";
-    const destination = path.join(root, "exported.wav");
-    let dialogDefaultName: string | undefined;
+    const sharedCalls: Array<{ uri: string; mimeType?: string; dialogTitle: string }> = [];
 
     await saveLocalFile(
       { parts, fileName, mimeType: "audio/wav" },
@@ -179,19 +178,24 @@ describe("saveLocalFile", () => {
             (safeName) => new File(new Directory(Paths.cache), safeName),
           ),
         isSharingAvailable: async () => true,
-        // Mirrors packages/app/gpui/adapters/sharing.js: fileUriToPath -> dialog.save -> copyFile.
-        shareFile: async (uri) => {
-          const source = fileUriToPath(uri);
-          dialogDefaultName = source.split("/").at(-1);
-          await promises.copyFile(source, destination);
+        shareFile: async (uri, options) => {
+          sharedCalls.push({ uri, ...options });
         },
       },
     );
 
-    expect(dialogDefaultName).toBe(fileName);
-    const exported = fs.readFileSync(destination);
+    expect(sharedCalls).toHaveLength(1);
+    expect(sharedCalls[0].mimeType).toBe("audio/wav");
+    expect(sharedCalls[0].dialogTitle).toBe(`Share ${fileName}`);
+
+    const writtenPath = fileUriToPath(sharedCalls[0].uri);
+    expect(path.basename(writtenPath)).toBe(fileName);
+    const writtenBytes = fs.readFileSync(writtenPath);
     const parsed = parsePcm16Wav(
-      exported.buffer.slice(exported.byteOffset, exported.byteOffset + exported.byteLength),
+      writtenBytes.buffer.slice(
+        writtenBytes.byteOffset,
+        writtenBytes.byteOffset + writtenBytes.byteLength,
+      ),
     );
     expect(parsed?.sampleRate).toBe(16000);
     expect(Array.from(parsed?.samples ?? [])).toEqual([120, -240, 360]);

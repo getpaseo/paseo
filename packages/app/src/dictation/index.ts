@@ -16,14 +16,7 @@ export {
   type LocalAudioRecordingOptions,
   type RecordingPhase,
 } from "./local-audio-recording";
-export {
-  buildDictationRecordingWav,
-  buildDictationRecordingWavParts,
-  buildPcm16WavHeader,
-  DEFAULT_DICTATION_WAV_SAMPLE_RATE,
-  dictationRecordingFileName,
-  parseDictationPcmSampleRate,
-} from "./recording-wav";
+export { buildDictationRecordingWavParts, dictationRecordingFileName } from "./recording-wav";
 export {
   DEFAULT_START_TIMEOUT_MS,
   DictationTranscriptionTransport,

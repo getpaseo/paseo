@@ -1,43 +1,19 @@
 const WAV_HEADER_BYTES = 44;
+const DEFAULT_WAV_SAMPLE_RATE = 16000;
 
-export const DEFAULT_DICTATION_WAV_SAMPLE_RATE = 16000;
-
-/**
- * Extracts the integer sample rate from a PCM format string such as
- * `"audio/pcm;rate=16000;bits=16"`, falling back to 16000 Hz when absent or invalid.
- */
-export function parseDictationPcmSampleRate(
-  format: string | undefined,
-  fallback = DEFAULT_DICTATION_WAV_SAMPLE_RATE,
-): number {
+function parsePcmSampleRate(format: string | undefined): number {
   if (!format) {
-    return fallback;
+    return DEFAULT_WAV_SAMPLE_RATE;
   }
   const match = /(?:^|;)\s*rate=(\d+)\b/i.exec(format);
   if (!match) {
-    return fallback;
+    return DEFAULT_WAV_SAMPLE_RATE;
   }
   const parsed = Number.parseInt(match[1], 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_WAV_SAMPLE_RATE;
 }
 
-function resolveSampleRate(sampleRateOrFormat: number | string | undefined): number {
-  if (typeof sampleRateOrFormat === "number") {
-    return Number.isFinite(sampleRateOrFormat) && sampleRateOrFormat > 0
-      ? Math.round(sampleRateOrFormat)
-      : DEFAULT_DICTATION_WAV_SAMPLE_RATE;
-  }
-  return parseDictationPcmSampleRate(sampleRateOrFormat);
-}
-
-/**
- * Builds the 44-byte RIFF/WAVE header for mono 16-bit PCM audio.
- */
-export function buildPcm16WavHeader(
-  dataBytes: number,
-  sampleRateOrFormat?: number | string,
-): Uint8Array {
-  const sampleRate = resolveSampleRate(sampleRateOrFormat);
+function buildPcm16WavHeader(dataBytes: number, sampleRate: number): Uint8Array {
   const header = new Uint8Array(WAV_HEADER_BYTES);
   const view = new DataView(header.buffer);
   const writeAscii = (offset: number, text: string) => {
@@ -67,35 +43,13 @@ export function buildPcm16WavHeader(
  */
 export function buildDictationRecordingWavParts(
   chunks: readonly Uint8Array[],
-  sampleRateOrFormat?: number | string,
+  format?: string,
 ): readonly Uint8Array[] {
   let dataBytes = 0;
   for (const chunk of chunks) {
     dataBytes += chunk.byteLength;
   }
-  return [buildPcm16WavHeader(dataBytes, sampleRateOrFormat), ...chunks];
-}
-
-/**
- * Builds a contiguous mono PCM16 WAV file from recorded PCM chunks.
- * The chunks are copied, never changed.
- */
-export function buildDictationRecordingWav(
-  chunks: readonly Uint8Array[],
-  sampleRateOrFormat?: number | string,
-): Uint8Array {
-  const parts = buildDictationRecordingWavParts(chunks, sampleRateOrFormat);
-  let totalBytes = 0;
-  for (const part of parts) {
-    totalBytes += part.byteLength;
-  }
-  const wav = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const part of parts) {
-    wav.set(part, offset);
-    offset += part.byteLength;
-  }
-  return wav;
+  return [buildPcm16WavHeader(dataBytes, parsePcmSampleRate(format)), ...chunks];
 }
 
 export function dictationRecordingFileName(now: Date = new Date()): string {

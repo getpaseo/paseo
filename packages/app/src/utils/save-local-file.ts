@@ -4,8 +4,8 @@ import { isWeb } from "@/constants/platform";
 import { i18n } from "@/i18n/i18next";
 
 export interface LocalFilePayload {
-  /** Single buffer or ordered chunks (assembled into a zero-copy Blob on web and Electron). */
-  parts: readonly Uint8Array[] | Uint8Array;
+  /** Ordered byte chunks (assembled into a zero-copy Blob on web and Electron). */
+  parts: readonly Uint8Array[];
   fileName: string;
   mimeType: string | null;
 }
@@ -22,10 +22,6 @@ export interface LocalFileSaveDeps {
   resolveTargetFile?: (fileName: string) => LocalTargetFile;
   isSharingAvailable?: () => Promise<boolean>;
   shareFile?: (uri: string, options: { mimeType?: string; dialogTitle: string }) => Promise<void>;
-}
-
-function normalizeParts(parts: readonly Uint8Array[] | Uint8Array): readonly Uint8Array[] {
-  return parts instanceof Uint8Array ? [parts] : parts;
 }
 
 function toBlobPart(part: Uint8Array): BlobPart {
@@ -113,10 +109,9 @@ export async function writeLocalFile(
   { parts, fileName, mimeType }: LocalFilePayload,
   deps: Pick<LocalFileSaveDeps, "isWeb" | "saveBrowserBlob" | "resolveTargetFile"> = {},
 ): Promise<string | null> {
-  const normalized = normalizeParts(parts);
   const web = deps.isWeb ?? isWeb;
   if (web) {
-    const blob = new Blob(normalized.map(toBlobPart), {
+    const blob = new Blob(parts.map(toBlobPart), {
       type: mimeType ?? "application/octet-stream",
     });
     const saveBlob = deps.saveBrowserBlob ?? saveBrowserBlob;
@@ -126,7 +121,7 @@ export async function writeLocalFile(
   // Resolve and write in one tick so two saves of the same name cannot pick the same path.
   const resolveTarget = deps.resolveTargetFile ?? resolveLocalTargetFile;
   const targetFile = resolveTarget(fileName);
-  targetFile.write(concatParts(normalized));
+  targetFile.write(concatParts(parts));
   return targetFile.uri;
 }
 

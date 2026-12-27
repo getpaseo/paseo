@@ -368,7 +368,7 @@ async function saveDownloadedBytes({
   fileName,
   mimeType,
 }: DownloadedBytes): Promise<string | null> {
-  return writeLocalFile({ parts: bytes, fileName, mimeType });
+  return writeLocalFile({ parts: [bytes], fileName, mimeType });
 }
 
 export function formatSpeed(bytesPerSecond: number): string {
