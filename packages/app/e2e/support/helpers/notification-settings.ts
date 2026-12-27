@@ -7,7 +7,10 @@ import { pluginRequirements } from "./plugin-fixture";
 import { openSettingsSection } from "./settings";
 
 const HeartbeatFrame = z.object({
-  message: z.object({ focusedAgentId: z.string().nullable() }),
+  message: z.object({
+    focusedAgentId: z.string().nullable(),
+    windowFocused: z.boolean().optional(),
+  }),
 });
 
 export interface RecordedBrowserNotification {
@@ -303,18 +306,46 @@ export async function expectNotificationSubControlsDisabled(
   }
 }
 
-/** Which agent the app last told the daemon it is showing. Call before the app connects. */
-export function watchReportedAgentFocus(page: Page): () => string | null {
-  let focusedAgentId: string | null = null;
+interface ReportedHeartbeat {
+  count: number;
+  focusedAgentId: string | null;
+  windowFocused: boolean | undefined;
+}
+
+function watchHeartbeats(page: Page): () => ReportedHeartbeat {
+  let latest: ReportedHeartbeat = { count: 0, focusedAgentId: null, windowFocused: undefined };
   page.on("websocket", (socket) => {
     socket.on("framesent", (frame) => {
       if (typeof frame.payload !== "string" || !frame.payload.includes('"client_heartbeat"')) {
         return;
       }
-      focusedAgentId = HeartbeatFrame.parse(JSON.parse(frame.payload)).message.focusedAgentId;
+      const message = HeartbeatFrame.parse(JSON.parse(frame.payload)).message;
+      latest = {
+        count: latest.count + 1,
+        focusedAgentId: message.focusedAgentId,
+        windowFocused: message.windowFocused,
+      };
     });
   });
-  return () => focusedAgentId;
+  return () => latest;
+}
+
+/** Which agent the app last told the daemon it is showing. Call before the app connects. */
+export function watchReportedAgentFocus(page: Page): () => string | null {
+  const latest = watchHeartbeats(page);
+  return () => latest().focusedAgentId;
+}
+
+/** Whether the app reported its window as focused in the last heartbeat. */
+export function watchReportedWindowFocus(page: Page): () => boolean | undefined {
+  const latest = watchHeartbeats(page);
+  return () => latest().windowFocused;
+}
+
+/** How many heartbeats the app has sent, to wait for the one a change triggers. */
+export function watchHeartbeatCount(page: Page): () => number {
+  const latest = watchHeartbeats(page);
+  return () => latest().count;
 }
 
 /** A server-only plugin whose `notify` RPC returns the `notifications.send` result unchanged. */

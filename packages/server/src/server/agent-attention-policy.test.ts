@@ -9,6 +9,7 @@ import {
 function state(overrides: Partial<ClientPresenceState>): ClientPresenceState {
   return {
     appVisible: true,
+    windowFocused: true,
     focusedAgentId: null,
     focusedTerminalId: null,
     lastActivityAtMs: null,
@@ -72,6 +73,56 @@ describe("computeNotificationPlan", () => {
         nowMs,
       }),
     ).toEqual({ inAppRecipientIndex: 0, shouldPush: false, suppressedByFocus: false });
+  });
+
+  it("does not suppress notifications when the app is visible but another window has focus", () => {
+    const visibleInBackground = state({
+      focusedAgentId: "agent-1",
+      windowFocused: false,
+      lastActivityAtMs: presentAtMs,
+    });
+
+    expect(
+      computeNotificationPlan({
+        allStates: [visibleInBackground],
+        focusTarget: { kind: "agent", id: "agent-1" },
+        pushEligible: true,
+        nowMs,
+      }),
+    ).toEqual({ inAppRecipientIndex: 0, shouldPush: false, suppressedByFocus: false });
+  });
+
+  it("does not suppress terminal notifications when the app window is not focused", () => {
+    const visibleInBackground = state({
+      focusedTerminalId: "terminal-1",
+      windowFocused: false,
+      lastActivityAtMs: presentAtMs,
+    });
+
+    expect(
+      computeNotificationPlan({
+        allStates: [visibleInBackground],
+        focusTarget: { kind: "terminal", id: "terminal-1" },
+        pushEligible: true,
+        nowMs,
+      }),
+    ).toEqual({ inAppRecipientIndex: 0, shouldPush: false, suppressedByFocus: false });
+  });
+
+  it("suppresses terminal notifications when the focused window is on that terminal", () => {
+    const focused = state({
+      focusedTerminalId: "terminal-1",
+      lastActivityAtMs: presentAtMs,
+    });
+
+    expect(
+      computeNotificationPlan({
+        allStates: [focused],
+        focusTarget: { kind: "terminal", id: "terminal-1" },
+        pushEligible: true,
+        nowMs,
+      }),
+    ).toEqual({ inAppRecipientIndex: null, shouldPush: false, suppressedByFocus: true });
   });
 
   it("treats present clients focused on different agents as eligible", () => {

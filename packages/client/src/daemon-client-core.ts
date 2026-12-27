@@ -3387,6 +3387,7 @@ export class DaemonClientCore {
     focusedTerminalId?: string | null;
     lastActivityAt: string;
     appVisible: boolean;
+    windowFocused?: boolean;
     appVisibilityChangedAt?: string;
   }): void {
     this.sendSessionMessage({
@@ -3396,6 +3397,7 @@ export class DaemonClientCore {
       focusedTerminalId: params.focusedTerminalId ?? null,
       lastActivityAt: params.lastActivityAt,
       appVisible: params.appVisible,
+      windowFocused: params.windowFocused,
       appVisibilityChangedAt: params.appVisibilityChangedAt,
     });
   }

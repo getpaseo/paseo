@@ -23,7 +23,7 @@ function getDocumentVisible(): boolean {
   return typeof document === "undefined" || document.visibilityState === "visible";
 }
 
-function getWindowFocused(): boolean {
+export function getIsWindowFocused(): boolean {
   return (
     typeof document === "undefined" ||
     typeof document.hasFocus !== "function" ||
@@ -44,6 +44,6 @@ export function getIsAppActivelyVisible(appState: string = AppState.currentState
     appState,
     native: isNative,
     documentVisible: getDocumentVisible(),
-    windowFocused: getWindowFocused(),
+    windowFocused: getIsWindowFocused(),
   });
 }
