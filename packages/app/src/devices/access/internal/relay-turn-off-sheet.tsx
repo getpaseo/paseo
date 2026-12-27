@@ -57,7 +57,8 @@ function DisconnectedDevices({
   const { t } = useTranslation();
   const isOnlyThisDevice = disconnectsThisDevice && deviceCount <= 1;
   let intro: string;
-  if (sessions.length === 0) {
+  // The host may count devices it has not listed yet, or that this user may not see.
+  if (deviceCount > sessions.length) {
     intro = t("devices.relay.turnOff.deviceCount", { count: deviceCount });
   } else {
     intro = t(
@@ -94,7 +95,7 @@ export function useRelayTurnOff({
   enabled: boolean;
 }) {
   const hostName = useHostName(serverId);
-  const { data: status } = useRelayStatus(serverId, enabled);
+  const { data: status, isPending } = useRelayStatus(serverId, enabled);
   const setRelayEnabled = useSetRelayEnabled(serverId);
   const [exclusive] = useState(createChangeLock);
   const [confirming, setConfirming] = useState(false);
@@ -119,5 +120,11 @@ export function useRelayTurnOff({
         onClose={close}
       />
     ) : null;
-  return { relayIsOff, request, sheet };
+  return {
+    relayIsOff,
+    /** Whether Relay is off is known, or cannot be. */
+    isSettled: !enabled || !isPending,
+    request,
+    sheet,
+  };
 }

@@ -605,8 +605,7 @@ describe("server data push router", () => {
     const serverId = "server-1";
     const connectivityKeys = [
       ["daemon-pairing-offer", serverId],
-      ["relay-status", serverId],
-      ["tailscale-status", serverId],
+      ["host-status", serverId],
       ["invite-endpoints-status", serverId],
     ];
     for (const key of connectivityKeys) queryClient.setQueryData(key, {});

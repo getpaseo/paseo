@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { View } from "react-native";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -11,7 +11,6 @@ import {
 } from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-context";
-import { tailscaleStatusQueryKey } from "@/data/host-connectivity";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -20,22 +19,16 @@ import { RefreshButton } from "./refresh-button";
 import { describeTailscale } from "./tailscale-hint";
 import { resolveTailscaleControlState } from "./tailscale-state";
 import { UPDATES_DOCS_URL } from "./updates-docs";
-import { usePolledHostStatus } from "./use-polled-host-status";
+import { useChangeHostStatus, useLiveHostStatus, type HostStatus } from "./use-host-status";
 
 const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 // A product name, the same in every language.
 const LABEL = "Tailscale";
 
-type HostClient = NonNullable<ReturnType<typeof useHostRuntimeClient>>;
-
-async function readTailscaleStatus(client: HostClient) {
-  const { tailscale } = await client.getDaemonStatus({ includeProviders: false });
+function selectTailscale({ tailscale }: HostStatus) {
   if (!tailscale) throw new Error("Host did not report Tailscale status");
   return tailscale;
 }
-
-/** Tailscale can come up after the host does. */
-const tailscalePollIntervalMs = () => 2_000;
 
 /**
  * Turns Tailscale on or off for a host and shows the address a phone on the tailnet adds. Renders
@@ -64,11 +57,7 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   }
   if (serverInfo) {
     return (
-      <TailscaleControl
-        serverId={serverId}
-        client={client}
-        isOnline={Boolean(client && connection === "online")}
-      />
+      <TailscaleControl serverId={serverId} isOnline={Boolean(client && connection === "online")} />
     );
   }
   // Without the host the row shows no value: the switch's space stays empty.
@@ -82,17 +71,9 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   );
 }
 
-function TailscaleControl({
-  serverId,
-  client,
-  isOnline,
-}: {
-  serverId: string;
-  client: HostClient | null;
-  isOnline: boolean;
-}) {
+function TailscaleControl({ serverId, isOnline }: { serverId: string; isOnline: boolean }) {
   const { t } = useTranslation();
-  const tailscale = useTailscale(serverId, client, isOnline);
+  const tailscale = useTailscale(serverId, isOnline);
   const { status } = tailscale;
   const installLinks = useMemo(
     () => [{ href: TAILSCALE_DOWNLOAD_URL, label: t("devices.tailscale.install") }],
@@ -169,24 +150,20 @@ interface TailscaleChange {
  * Turning Tailscale off over the connection it would cut asks first, and nothing changes on screen
  * until the user confirms.
  */
-function useTailscale(serverId: string, client: HostClient | null, isOnline: boolean) {
+function useTailscale(serverId: string, isOnline: boolean) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const queryKey = useMemo(() => tailscaleStatusQueryKey(serverId), [serverId]);
-  const { query, refresh: refreshMutation } = usePolledHostStatus({
+  const changeHostStatus = useChangeHostStatus(serverId);
+  const { query, refresh: refreshMutation } = useLiveHostStatus({
     serverId,
-    queryKey,
-    read: readTailscaleStatus,
-    pollIntervalMs: tailscalePollIntervalMs,
+    select: selectTailscale,
   });
 
   const change = useMutation({
-    mutationFn: async ({ enabled, confirmed }: TailscaleChange) => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      await queryClient.cancelQueries({ queryKey });
-      return client.setTailscaleEnabled(enabled, confirmed);
-    },
-    onSuccess: (result) => queryClient.setQueryData(queryKey, result.tailscale),
+    mutationFn: ({ enabled, confirmed }: TailscaleChange) =>
+      changeHostStatus(
+        (client) => client.setTailscaleEnabled(enabled, confirmed),
+        ({ tailscale }) => ({ tailscale }),
+      ),
   });
 
   const status = query.data;

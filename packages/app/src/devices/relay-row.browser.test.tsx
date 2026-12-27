@@ -1,12 +1,18 @@
 import { act } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
-import type { DaemonRelayStatus, ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
+import type {
+  DaemonRelayStatus,
+  ServerInfoStatusPayload,
+  TailscaleStatus,
+} from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
 import { SettingsCard } from "@/components/settings";
 import { isDisabled, mountWithHost } from "@/test/mount-with-host";
 import type { LiveClients } from "./live-clients";
 import { RelayRow } from "./relay-row";
+import { TailscaleRow } from "./tailscale-row";
 
 type DaemonStatus = Awaited<ReturnType<DaemonClient["getDaemonStatus"]>>;
 type RelayChange = Parameters<DaemonClient["setRelayConfig"]>[0];
@@ -23,6 +29,7 @@ const CONNECTED: DaemonRelayStatus = {
   connectedClientCount: 0,
   disconnectsCurrentConnection: false,
 };
+const LAUNCH_SETTING = "PASEO_RELAY_ENABLED";
 const NOBODY: LiveClients = { status: "ready", sessions: [] };
 const PHONE: DaemonSessionSummary = {
   sessionId: "phone",
@@ -96,7 +103,7 @@ async function mountRelayRow(input: {
       </SettingsCard>
     ),
   });
-  return { connection, changes, asked };
+  return { connection, changes, asked, host };
 }
 
 function relaySwitch(): HTMLElement | null {
@@ -173,6 +180,88 @@ describe("RelayRow", () => {
     await expect.poll(() => asked.count).toBe(1);
     expect(changes).toEqual([{ enabled: false, confirmed: false }]);
     await expect.poll(relayState).toEqual(ON);
+  });
+
+  it("follows a connection that a launch setting keeps on", async () => {
+    const lock = { lockedBy: "launch", lockedBySource: "--relay" } as const;
+    const { host } = await mountRelayRow({
+      serverId: "relay-row-locked-on",
+      relay: { ...CONNECTED, ...lock, state: "connecting" },
+    });
+    await expect.poll(rowText).toBe("RelayConnecting... · Set by --relay");
+    expect(relayState()).toEqual({ on: true, disabled: true });
+
+    host.relay = { ...CONNECTED, ...lock };
+    await expect.poll(rowText).toBe("RelayConnected · Set by --relay");
+    expect(relayState()).toEqual({ on: true, disabled: true });
+  });
+
+  it("shows the whole of what keeps Relay on when the row is as narrow as a phone", async () => {
+    await mountRelayRow({
+      serverId: "relay-row-locked-narrow",
+      relay: { ...CONNECTED, lockedBy: "launch", lockedBySource: LAUNCH_SETTING, state: "error" },
+    });
+    await expect.poll(rowText).toBe(`RelayCan't connect · Set by ${LAUNCH_SETTING}`);
+    await page.viewport(390, 844);
+
+    const hint = [...document.querySelectorAll('[data-testid="devices-relay-row"] *')].find(
+      (element) => element.childElementCount === 0 && element.textContent?.includes(LAUNCH_SETTING),
+    );
+    if (!hint) throw new Error("The row shows no hint");
+    // Text cut to one line overflows its box.
+    expect(hint.scrollWidth).toBeLessThanOrEqual(hint.clientWidth);
+  });
+
+  it("reads the host once for the Relay and Tailscale rows, and changes only its own part", async () => {
+    const serverId = "relay-row-shared";
+    let reads = 0;
+    const relayAt = (read: number): DaemonRelayStatus => ({
+      ...CONNECTED,
+      isDefaultEndpoint: false,
+      endpoint: `relay-${read}.example.com:443`,
+    });
+    await mountWithHost({
+      serverId,
+      features: { relayControls: true, tailscale: true },
+      answers: {
+        getDaemonStatus: async () => {
+          reads += 1;
+          const tailscale: TailscaleStatus = {
+            ip: "100.64.0.1",
+            state: "on",
+            address: `100.64.0.${reads}:6767`,
+            disconnectsCurrentConnection: false,
+          };
+          return { requestId: "status", relay: relayAt(reads), tailscale } as DaemonStatus;
+        },
+        setRelayConfig: async () => ({
+          requestId: "change",
+          confirmationRequired: false,
+          disconnectedSessionCount: 0,
+          relay: { ...relayAt(0), enabled: false, state: "off" },
+        }),
+      },
+      element: (
+        <SettingsCard testID="card">
+          <RelayRow serverId={serverId} connections={NOBODY} onConfirmTurnOff={countCalls().call} />
+          <TailscaleRow serverId={serverId} />
+        </SettingsCard>
+      ),
+    });
+    const shownReads = () => {
+      const text = rowText();
+      return {
+        relay: /relay-(\d+)\.example/.exec(text)?.[1],
+        tailscale: /100\.64\.0\.(\d+):/.exec(text)?.[1],
+      };
+    };
+    await expect.poll(() => shownReads().relay).toBeDefined();
+    const { relay, tailscale } = shownReads();
+    expect(tailscale).toBe(relay);
+
+    await tapRelaySwitch();
+    await expect.poll(rowText).toContain("Off · relay-0.example.com");
+    expect(shownReads().tailscale).toBeDefined();
   });
 
   it("shows what an older host reports, with its switch disabled and how to update", async () => {

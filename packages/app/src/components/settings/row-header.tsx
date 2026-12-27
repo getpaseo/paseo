@@ -305,7 +305,7 @@ function RowTrailing({
   );
 }
 
-/** The line under the label. A hint with a status is always one line. */
+/** The line under the label. A hint with a status is always one line here; see `RowHintLine`. */
 function RowHint({
   hint,
   status,
@@ -328,14 +328,15 @@ function RowHint({
 
 /**
  * The hint with its status mark. The line keeps the hint's own height in every status, so a row
- * does not move when its value arrives or its work starts. A long error is cut to the line; the
- * row's detail says it in full.
+ * does not move when its value arrives or its work starts. A long hint is cut to the line when the
+ * row's detail says it in full; a row with no detail behind it `wraps` instead.
  */
 export function RowHintLine({
   hint,
   status,
   hintStyle,
   flush = false,
+  wraps = false,
 }: {
   hint: string | undefined;
   /** Absent for a line with no mark. */
@@ -343,6 +344,8 @@ export function RowHintLine({
   hintStyle: SettingsRowLayout["hint"];
   /** Drops the space above the line, for a container that spaces its own lines. */
   flush?: boolean;
+  /** Shows the whole hint on as many lines as it needs, with the mark on the first. */
+  wraps?: boolean;
 }) {
   const textStyle = useMemo(
     () => [hintStyle, styles.hintText, status === "error" && styles.hintError],
@@ -360,11 +363,16 @@ export function RowHintLine({
   }
   return (
     <View style={lineStyle}>
-      {status === "busy" ? (
-        <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
+      {status ? (
+        <View style={styles.hintMark}>
+          {status === "busy" ? (
+            <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
+          ) : (
+            <View style={styles.errorDot} testID="settings-row-error-dot" />
+          )}
+        </View>
       ) : null}
-      {status === "error" ? <View style={styles.errorDot} testID="settings-row-error-dot" /> : null}
-      <Text style={textStyle} numberOfLines={1}>
+      <Text style={textStyle} numberOfLines={wraps ? undefined : 1}>
         {hint}
       </Text>
     </View>
@@ -461,9 +469,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   hintLine: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: theme.spacing[1.5],
     marginTop: theme.spacing[1],
+  },
+  // One line of hint text tall, so the mark centers on the first line when the hint wraps.
+  hintMark: {
+    height: Math.round(theme.fontSize.sm * 1.2),
+    justifyContent: "center",
+    flexShrink: 0,
   },
   hintLineFlush: {
     marginTop: 0,

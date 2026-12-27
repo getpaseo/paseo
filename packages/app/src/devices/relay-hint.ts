@@ -17,9 +17,17 @@ function relayHost(endpoint: string): string {
   return endpoint.replace(/:443$/, "");
 }
 
-/** The line under the Relay label for each state the host reports. */
+/** The line under the Relay label: how the connection is doing, then what fixed Relay at startup. */
 export function describeRelay(status: DaemonRelayStatus, t: TFunction): RelayHint {
-  if (status.lockedBy === "launch") return { text: describeRelayLock(status.lockedBySource, t) };
+  const state = describeRelayState(status, t);
+  if (status.lockedBy !== "launch") return state;
+  const lock = describeRelayLock(status.lockedBySource, t);
+  // The switch already says Off, and it cannot be turned on from here.
+  if (!status.enabled) return { text: lock };
+  return { ...state, text: `${state.text} · ${lock}` };
+}
+
+function describeRelayState(status: DaemonRelayStatus, t: TFunction): RelayHint {
   const onServer = (state: string) =>
     status.isDefaultEndpoint === false ? `${state} · ${relayHost(status.endpoint)}` : state;
   if (!status.enabled) return { text: onServer(t("devices.relay.off")) };

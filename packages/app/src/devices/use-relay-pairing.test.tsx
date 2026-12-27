@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { connectReconnectingHost, createHeldRead } from "@/test/reconnecting-host";
 import { useRelayPairing } from "./use-relay-pairing";
@@ -54,6 +54,25 @@ describe("useRelayPairing", () => {
     await waitFor(() => expect(result.current.offer.status).toBe("ready"));
     expect(result.current.enableRelay.lock).toEqual({ source: "PASEO_RELAY_ENABLED" });
     // No render on the way there offered a button the host would refuse.
+    const offeredEnabling = renders.some(
+      (render) => render.offer.status === "ready" && render.canConfigureRelay,
+    );
+    expect(offeredEnabling).toBe(false);
+  });
+
+  it("shows a failed lock read to retry instead of offering to turn on Relay", async () => {
+    let reachable = false;
+    const host = await hostWithRelayOff("relay-lock-unread", async () => {
+      if (!reachable) throw new Error("Status unavailable");
+      return relayOff({ lockedBy: "launch", lockedBySource: "PASEO_RELAY_ENABLED" });
+    });
+    const { result, renders } = host.render(() => useRelayPairing("relay-lock-unread"));
+    await waitFor(() => expect(result.current.offer.status).toBe("error"), { timeout: 3_000 });
+
+    reachable = true;
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.offer.status).toBe("ready"));
+    expect(result.current.enableRelay.lock).toEqual({ source: "PASEO_RELAY_ENABLED" });
     const offeredEnabling = renders.some(
       (render) => render.offer.status === "ready" && render.canConfigureRelay,
     );

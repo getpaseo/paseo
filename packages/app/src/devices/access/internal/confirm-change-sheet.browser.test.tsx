@@ -285,6 +285,13 @@ describe("RelayTurnOffSheet", () => {
       devices: [],
     },
     {
+      name: "more devices than the list has caught up with",
+      effects: { disconnectsThisDevice: false, deviceCount: 2, sessions: [TABLET] },
+      warning: undefined,
+      intro: "2 connected devices will disconnect until you turn Relay back on.",
+      devices: ["iPad ProRelay"],
+    },
+    {
       name: "devices it may not list",
       effects: { disconnectsThisDevice: false, deviceCount: 3, sessions: [] },
       warning: undefined,

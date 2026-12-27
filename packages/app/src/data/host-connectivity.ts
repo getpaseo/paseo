@@ -1,13 +1,13 @@
 import { daemonPairingOfferQueryKey } from "./daemon-pairing";
 
-export function relayStatusQueryKey(serverId: string) {
-  return ["relay-status", serverId] as const;
+export function hostStatusQueryKey(serverId: string) {
+  return ["host-status", serverId] as const;
 }
 
-export function tailscaleStatusQueryKey(serverId: string) {
-  return ["tailscale-status", serverId] as const;
-}
-
+/**
+ * Apart from the host status because the invite sheet makes no invite while this is being read,
+ * and the host status is read every few seconds.
+ */
 export function inviteEndpointsStatusQueryKey(serverId: string) {
   return ["invite-endpoints-status", serverId] as const;
 }
@@ -16,8 +16,7 @@ export function inviteEndpointsStatusQueryKey(serverId: string) {
 export function hostConnectivityQueryKeys(serverId: string) {
   return [
     daemonPairingOfferQueryKey(serverId),
-    relayStatusQueryKey(serverId),
-    tailscaleStatusQueryKey(serverId),
+    hostStatusQueryKey(serverId),
     inviteEndpointsStatusQueryKey(serverId),
   ];
 }

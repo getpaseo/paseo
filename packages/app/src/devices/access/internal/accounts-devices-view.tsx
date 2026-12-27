@@ -400,12 +400,19 @@ export function AccountsDevicesView({
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
   // time instead of a minute less.
   const nowMs = freshestNowMs(data.nowMs, access.state);
+  const mayManageDaemon = canManageDaemon(serverInfo?.permissions);
+  const relayTurnOff = useRelayTurnOff({
+    serverId,
+    connections: data.connections,
+    enabled: mayManageDaemon,
+  });
   // Never treat an offline host with no handshake as a legacy host: wait until `serverInfo` arrives.
-  // Also wait for the first connected-clients read on accounts hosts so `Devices` above `Ways to
-  // connect` settles in one paint instead of shifting the rows below it.
-  const clientsSettled = !data.daemonAccounts || data.clients.status !== "loading";
+  // Also wait on accounts hosts for the first reads of the connected clients and of Relay, whose
+  // callout goes away when it is off, so the page settles in one paint instead of shifting rows.
+  const settled =
+    !data.daemonAccounts || (data.clients.status !== "loading" && relayTurnOff.isSettled);
   const liveModel =
-    isOnline && serverInfo !== null && clientsSettled ? buildModel(data, access, nowMs) : null;
+    isOnline && serverInfo !== null && settled ? buildModel(data, access, nowMs) : null;
   // Keep the last settled screen while the host is away or re-reading after a reconnect so every
   // sheet on this page stays mounted in one structure.
   const model = useRetainedValue(liveModel, liveModel !== null);
@@ -427,12 +434,6 @@ export function AccountsDevicesView({
     model,
     liveModel,
     isOnline,
-  });
-  const mayManageDaemon = canManageDaemon(serverInfo?.permissions);
-  const relayTurnOff = useRelayTurnOff({
-    serverId,
-    connections: data.connections,
-    enabled: mayManageDaemon,
   });
   const accessControl = useAccessControl({
     serverId,

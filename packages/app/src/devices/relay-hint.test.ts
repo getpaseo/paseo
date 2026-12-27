@@ -33,13 +33,33 @@ describe("describeRelay", () => {
       { text: "Off · relay.example.com" },
     ],
     [
-      "locked by a named source",
+      "locked on and connecting",
+      { state: "connecting", lockedBy: "launch", lockedBySource: "--relay" },
+      { text: "Connecting... · Set by --relay", status: "busy" },
+    ],
+    [
+      "locked on and connected",
+      { lockedBy: "launch", lockedBySource: "--relay" },
+      { text: "Connected · Set by --relay" },
+    ],
+    [
+      "locked on and connected to a custom relay",
+      { ...custom, lockedBy: "launch", lockedBySource: "--relay" },
+      { text: "Connected · relay.example.com · Set by --relay" },
+    ],
+    [
+      "locked on and unreachable",
+      { state: "error", lockedBy: "launch", lockedBySource: "--relay" },
+      { text: "Can't connect · Set by --relay", status: "error" },
+    ],
+    [
+      "locked off by a named source",
       { enabled: false, state: "off", lockedBy: "launch", lockedBySource: "PASEO_RELAY_ENABLED" },
       { text: "Set by PASEO_RELAY_ENABLED" },
     ],
     [
-      "locked by an unnamed source",
-      { lockedBy: "launch" },
+      "locked off by an unnamed source",
+      { enabled: false, state: "off", lockedBy: "launch" },
       { text: "Set by PASEO_RELAY_ENABLED or --relay" },
     ],
   ])("describes Relay that is %s", (_name, status, hint) => {
