@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { FONT_WEIGHT } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
@@ -51,7 +51,9 @@ function TabCountGlyph({ count, size, color }: { count: number; size: number; co
       inlineUnistylesStyle({
         color,
         fontSize: typography.fontSize,
-        lineHeight: typography.lineHeight,
+        // iOS sits the baseline at the bottom of a line this tight, which lifts the digits off centre.
+        // Its natural line height centres them.
+        lineHeight: Platform.OS === "ios" ? undefined : typography.lineHeight,
         letterSpacing: typography.letterSpacing,
       }),
     [color, typography.fontSize, typography.letterSpacing, typography.lineHeight],
