@@ -964,47 +964,58 @@ function waitForDeferredFinish(): Promise<void> {
   });
 }
 
-describe("mobile workspace switch", () => {
-  function scenario() {
-    const events: string[] = [];
-    const cover = createRecordingSwitchCover(events);
-    let shouldThrowPrepare = false;
-    let shouldThrowNavigate = false;
-    const controller = createWorkspaceSwitch({
-      cover,
-      prepare: ({ serverId, workspaceId }) => {
-        events.push(`prepare ${serverId}:${workspaceId}`);
-        if (shouldThrowPrepare) throw new Error("prepare boom");
-        return () => events.push(`release ${serverId}:${workspaceId}`);
-      },
-      navigate: ({ serverId, workspaceId }) => {
-        events.push(`open ${serverId}:${workspaceId}`);
-        if (shouldThrowNavigate) throw new Error("navigate boom");
-      },
-      afterPaint: createManualAfterPaintScheduler(),
-    });
-    const begin = (workspaceId: string, serverId = "local") =>
-      controller.begin({ serverId, workspaceId }, () => events.push("close"));
-    return {
-      controller,
-      events,
-      coverLog: () => events.filter((event) => /^(show|lift|force-lift):/.test(event)),
-      begin,
-      failPrepare: () => {
-        shouldThrowPrepare = true;
-      },
-      failNavigate: () => {
-        shouldThrowNavigate = true;
-      },
-    };
-  }
+/** A switch controller over a recording cover, with every call it makes logged in order. */
+function scenario() {
+  const events: string[] = [];
+  const cover = createRecordingSwitchCover(events);
+  const snapshots: Array<string | null> = [];
+  const afterPaint = createManualAfterPaintScheduler();
+  let shouldThrowPrepare = false;
+  let shouldThrowNavigate = false;
+  const controller = createWorkspaceSwitch({
+    cover,
+    prepare: ({ serverId, workspaceId }) => {
+      events.push(`prepare ${serverId}:${workspaceId}`);
+      if (shouldThrowPrepare) throw new Error("prepare boom");
+      return () => events.push(`release ${serverId}:${workspaceId}`);
+    },
+    navigate: ({ serverId, workspaceId }) => {
+      events.push(`open ${serverId}:${workspaceId}`);
+      if (shouldThrowNavigate) throw new Error("navigate boom");
+    },
+    afterPaint,
+  });
+  controller.subscribe(() => {
+    snapshots.push(controller.getSnapshot()?.destination.workspaceId ?? null);
+  });
+  const begin = (workspaceId: string, serverId = "local") =>
+    controller.begin({ serverId, workspaceId }, () => events.push("close"));
+  return {
+    controller,
+    events,
+    coverLog: () => events.filter((event) => /^(show|lift|force-lift):/.test(event)),
+    snapshots,
+    afterPaint,
+    begin,
+    /** Opens a workspace that is laid out and ready, leaving only its deferred finish. */
+    beginReady(workspaceId: string) {
+      begin(workspaceId);
+      const destination = controller.getOpeningDestination("local", workspaceId)!;
+      destination.laidOut();
+      destination.present({ kind: "fallthrough", view: "chat" });
+    },
+    failPrepare: () => {
+      shouldThrowPrepare = true;
+    },
+    failNavigate: () => {
+      shouldThrowNavigate = true;
+    },
+  };
+}
 
+describe("mobile workspace switch", () => {
   it("closes, prepares, opens immediately at t=0, and lifts once layout joins content", async () => {
-    const { controller, events, coverLog, begin } = scenario();
-    const seenDestinations: Array<string | null> = [];
-    const unsub = controller.subscribe(() => {
-      seenDestinations.push(controller.getSnapshot()?.destination.workspaceId ?? null);
-    });
+    const { controller, events, coverLog, snapshots, begin } = scenario();
 
     const firstId = begin("alpha");
     const secondId = begin("bravo");
@@ -1020,8 +1031,8 @@ describe("mobile workspace switch", () => {
       "prepare local:bravo",
       "open local:bravo",
     ]);
-    expect(seenDestinations.at(-1)).toBe("bravo");
-    expect(seenDestinations).toContain("alpha");
+    expect(snapshots.at(-1)).toBe("bravo");
+    expect(snapshots).toContain("alpha");
     expect(controller.getSnapshot()?.destination).toEqual({
       serverId: "local",
       workspaceId: "bravo",
@@ -1046,11 +1057,10 @@ describe("mobile workspace switch", () => {
     expect(controller.getSnapshot()).toBeNull();
     expect(controller.getOpeningDestination("local", "bravo")).toBeNull();
     expect(coverLog()).toEqual(["show:1", "show:2", "lift:2"]);
-    expect(seenDestinations.at(-1)).toBe("bravo");
+    expect(snapshots.at(-1)).toBe("bravo");
 
     await waitForDeferredFinish();
-    expect(seenDestinations.at(-1)).toBeNull();
-    unsub();
+    expect(snapshots.at(-1)).toBeNull();
   });
 
   it("requests one lift for content that arrives before layout and ends the switch on layout", () => {
@@ -1473,90 +1483,52 @@ it("reports idle at once when cancelled between the reveal and the paint", () =>
 });
 
 describe("workspace switch cover commands", () => {
-  function coverScenario() {
-    const cover = createRecordingSwitchCover();
-    const snapshots: Array<string | null> = [];
-    let throwPrepare = false;
-    const afterPaint = createManualAfterPaintScheduler();
-    const controller = createWorkspaceSwitch({
-      cover,
-      prepare: () => {
-        if (throwPrepare) throw new Error("prepare boom");
-        return () => {};
-      },
-      navigate: () => {},
-      afterPaint,
-    });
-    controller.subscribe(() => {
-      snapshots.push(controller.getSnapshot()?.destination.workspaceId ?? null);
-    });
-    const begin = (workspaceId: string) =>
-      controller.begin({ serverId: "srv", workspaceId }, () => {});
-    return {
-      controller,
-      coverLog: cover.log,
-      snapshots,
-      afterPaint,
-      begin,
-      /** Opens a workspace that is laid out and ready, leaving only its deferred finish. */
-      beginReady(workspaceId: string) {
-        begin(workspaceId);
-        const destination = controller.getOpeningDestination("srv", workspaceId)!;
-        destination.laidOut();
-        destination.present({ kind: "fallthrough", view: "chat" });
-      },
-      setThrowPrepare(next: boolean) {
-        throwPrepare = next;
-      },
-    };
-  }
-
   it("shows once per tap, requests one lift for ready content, and forces a lift on cancel", async () => {
-    const { controller, coverLog, begin } = coverScenario();
+    const { controller, events, coverLog, begin } = scenario();
     begin("ws-1");
-    const firstDest = controller.getOpeningDestination("srv", "ws-1")!;
+    const firstDest = controller.getOpeningDestination("local", "ws-1")!;
     firstDest.present({ kind: "waiting", reason: "local" });
     begin("ws-2");
 
     // The replaced destination is ignored.
     firstDest.present({ kind: "fallthrough", view: "chat" });
     firstDest.laidOut();
-    expect(coverLog).toEqual(["show:1", "show:2"]);
+    expect(coverLog()).toEqual(["show:1", "show:2"]);
 
     // The request goes out with the content, so a mount-synchronized cover holds it before the
     // destination mounts. Layout adds nothing.
-    const secondDest = controller.getOpeningDestination("srv", "ws-2")!;
+    const secondDest = controller.getOpeningDestination("local", "ws-2")!;
     secondDest.present({ kind: "fallthrough", view: "chat" });
-    expect(coverLog).toEqual(["show:1", "show:2", "lift:2"]);
+    expect(coverLog()).toEqual(["show:1", "show:2", "lift:2"]);
     secondDest.laidOut();
     await waitForDeferredFinish();
-    expect(coverLog).toEqual(["show:1", "show:2", "lift:2"]);
+    expect(coverLog()).toEqual(["show:1", "show:2", "lift:2"]);
 
     // Cancelling does not wait for a mount, and does nothing once idle.
-    coverLog.length = 0;
+    events.length = 0;
     begin("ws-3");
     controller.cancel();
     controller.cancel();
-    expect(coverLog).toEqual(["show:3", "force-lift:3"]);
+    expect(coverLog()).toEqual(["show:3", "force-lift:3"]);
   });
 
   it("does not finish a replacement when the previous switch still owed its finish", async () => {
-    const { controller, coverLog, begin, beginReady } = coverScenario();
+    const { controller, coverLog, begin, beginReady } = scenario();
     beginReady("ws-1");
     begin("ws-2");
     await waitForDeferredFinish();
-    expect(coverLog).toEqual(["show:1", "lift:1", "show:2"]);
+    expect(coverLog()).toEqual(["show:1", "lift:1", "show:2"]);
     expect(controller.getSnapshot()?.destination.workspaceId).toBe("ws-2");
   });
 
   it("tells subscribers once when a replacement throws before the previous finish", () => {
-    const { coverLog, snapshots, begin, beginReady, setThrowPrepare } = coverScenario();
+    const { coverLog, snapshots, begin, beginReady, failPrepare } = scenario();
     beginReady("ws-1");
     snapshots.length = 0;
-    setThrowPrepare(true);
+    failPrepare();
     expect(() => begin("ws-2")).toThrow("prepare boom");
     expect(snapshots).toEqual([null]);
-    expect(coverLog).toEqual(["show:1", "lift:1", "show:2", "force-lift:2"]);
+    expect(coverLog()).toEqual(["show:1", "lift:1", "show:2", "force-lift:2"]);
   });
 
   it.each([
@@ -1567,17 +1539,17 @@ describe("workspace switch cover commands", () => {
       end: (c: WorkspaceSwitchController) => c.select({ target: "file-explorer", revision: 9 }),
     },
   ])("forces the lift when $by ends the switch before its deferred finish", ({ end }) => {
-    const { controller, coverLog, snapshots, beginReady } = coverScenario();
+    const { controller, coverLog, snapshots, beginReady } = scenario();
     beginReady("ws-1");
     snapshots.length = 0;
     end(controller);
-    expect(coverLog).toEqual(["show:1", "lift:1", "force-lift:1"]);
+    expect(coverLog()).toEqual(["show:1", "lift:1", "force-lift:1"]);
     expect(snapshots).toEqual([null]);
     expect(controller.isActive()).toBe(false);
   });
 
   it("stays active when a subscriber starts a switch from the previous one's finish", () => {
-    const { controller, coverLog, afterPaint, begin, beginReady } = coverScenario();
+    const { controller, coverLog, afterPaint, begin, beginReady } = scenario();
     beginReady("ws-1");
     const stop = controller.subscribe(() => {
       stop();
@@ -1586,6 +1558,6 @@ describe("workspace switch cover commands", () => {
     afterPaint.run();
     expect(controller.getSnapshot()?.destination.workspaceId).toBe("ws-2");
     expect(controller.isActive()).toBe(true);
-    expect(coverLog).toEqual(["show:1", "lift:1", "show:2"]);
+    expect(coverLog()).toEqual(["show:1", "lift:1", "show:2"]);
   });
 });
