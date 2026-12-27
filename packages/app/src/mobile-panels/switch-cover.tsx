@@ -24,7 +24,6 @@ import {
   registerBeforeNavigateToWorkspaceListener,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import type { TimelineWarmOutcome } from "@/runtime/replica-cache";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspaceExists } from "@/stores/session-store-hooks/selectors";
@@ -64,56 +63,31 @@ export type { FirstContent, SwitchDestination, WorkspaceSwitchCommand };
 
 let nextPrepareLeaseId = 0;
 
-function selectSwitchTargetAgentIds(destination: ActiveWorkspaceSelection): string[] {
-  const sessions = useSessionStore.getState();
-  const key = buildWorkspaceTabPersistenceKey(destination);
-  const state = useWorkspaceLayoutStore.getState();
-  const layout = key ? state.layoutByWorkspace[key] : null;
-  return layout && key
-    ? selectVisibleAgentIds({
-        layout,
-        tabs: collectAllTabs(layout.root),
-        routeFocused: true,
-        focusedPaneOnly: true,
-        explorerPaneId: selectExplorerSidebarPaneId(state, key),
-        explorerVisible: false,
-      })
-    : Array.from(
-        createWorkspaceAgentVisibilitySelector(destination)(sessions).autoOpenAgentIds,
-      ).slice(0, 1);
-}
-
-function warmHistory(destination: ActiveWorkspaceSelection): TimelineWarmOutcome {
-  const sessions = useSessionStore.getState();
-  const sync = sessions.sessions[destination.serverId]?.viewedTimelineSync;
-  if (!sync?.warmTimeline) return "skipped";
-  const agentId = selectSwitchTargetAgentIds(destination)[0];
-  if (!agentId) return "skipped";
-  return sync.warmTimeline(agentId);
-}
-
 function prepareHistory(destination: ActiveWorkspaceSelection) {
   const sessions = useSessionStore.getState();
   const sync = sessions.sessions[destination.serverId]?.viewedTimelineSync;
   const key = buildWorkspaceTabPersistenceKey(destination);
-  const ids = selectSwitchTargetAgentIds(destination);
+  const state = useWorkspaceLayoutStore.getState();
+  const layout = key ? state.layoutByWorkspace[key] : null;
+  const ids =
+    layout && key
+      ? selectVisibleAgentIds({
+          layout,
+          tabs: collectAllTabs(layout.root),
+          routeFocused: true,
+          focusedPaneOnly: true,
+          explorerPaneId: selectExplorerSidebarPaneId(state, key),
+          explorerVisible: false,
+        })
+      : Array.from(
+          createWorkspaceAgentVisibilitySelector(destination)(sessions).autoOpenAgentIds,
+        ).slice(0, 1);
   // Share the replica's in-flight read with the destination until its own visibility takes over.
   // Release in a `LowPriority` task (after the commit task ends and `useViewedAgentTimelines`
   // publishes in passive effects at `NormalPriority`) so releasing the lease never fires sync store
   // writes inside the destination commit or drops visibility to zero during handoff.
   const owner = `mobile-switch:${++nextPrepareLeaseId}:${key}`;
-  const diagnostics = watchdog?.workspaceSwitch;
-  sync?.replaceVisibleAgentIds(
-    owner,
-    ids,
-    diagnostics
-      ? {
-          onSyncTimelineRead: (info) => {
-            diagnostics.timelineRead(info);
-          },
-        }
-      : undefined,
-  );
+  sync?.replaceVisibleAgentIds(owner, ids);
   return () => {
     if (!sync) return;
     scheduleTask(LowPriority, () => {
@@ -242,7 +216,6 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
   const [command] = useState<WorkspaceSwitchCommand>(() =>
     createWorkspaceSwitchCommand({
       pressClock: watchdog?.now,
-      diagnostics: watchdog?.workspaceSwitch,
       isCompactNative: () => isNative && stateRef.current.isCompact,
       getController: () => stateRef.current.runtime?.controller ?? null,
       getFocusedWorkspace: getFocusedWorkspaceSelection,
@@ -253,7 +226,6 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
       },
       workspaceExists: ({ serverId, workspaceId }) =>
         selectWorkspaceExists(useSessionStore.getState(), serverId, workspaceId),
-      warmWorkspace: warmHistory,
       navigateToWorkspace: ({ serverId, workspaceId }) => {
         navigateToWorkspace({ serverId, workspaceId });
       },
@@ -289,7 +261,7 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
  * Returns a stable reader for whether any compact native workspace switch is active.
  * Never subscribes the caller to switch state.
  */
-export function useGetIsWorkspaceSwitchActive(): () => boolean {
+function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(() => controller?.isActive() ?? false, [controller]);
 }
@@ -298,20 +270,13 @@ export function useGetIsWorkspaceSwitchActive(): () => boolean {
  * Returns a stable subscriber notified whenever compact native workspace switch activity flips
  * between idle and active.
  */
-export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
+function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) => () => void {
   const controller = useContext(SwitchContext)?.controller ?? null;
   return useCallback(
     (listener: () => void) =>
       controller ? controller.subscribeActivity(listener) : noopUnsubscribe,
     [controller],
   );
-}
-
-/** True from the start of a compact native workspace switch until its destination has painted. */
-export function useIsWorkspaceSwitchActive(): boolean {
-  const subscribe = useSubscribeToWorkspaceSwitchActivity();
-  const getSnapshot = useGetIsWorkspaceSwitchActive();
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /**

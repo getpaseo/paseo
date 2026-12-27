@@ -4,7 +4,6 @@ import {
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import type { SwitchDiagnostics } from "@/watchdog";
-import type { TimelineWarmOutcome } from "@/runtime/replica-cache";
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
@@ -61,14 +60,8 @@ export interface WorkspaceSwitchSnapshot {
   readonly content: FirstContent;
 }
 
-export interface WorkspaceSwitchTouchInput {
-  /** Native touch event timestamp in ms (e.g. Android MotionEvent.eventTime), when available. */
-  nativeTimestampMs?: number;
-}
-
 export interface WorkspaceSwitchCommand {
-  openWorkspace(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput): void;
-  warmWorkspace?(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput): void;
+  openWorkspace(destination: ActiveWorkspaceSelection): void;
 }
 
 export interface WorkspaceSwitchController {
@@ -85,12 +78,7 @@ export interface WorkspaceSwitchController {
   subscribeActivity(listener: () => void): () => void;
   cancel(): void;
   select(selection: MobilePanelSelection): void;
-  begin(
-    next: ActiveWorkspaceSelection,
-    close: () => void,
-    pressMs?: number,
-    fingerUpNativeMs?: number,
-  ): number;
+  begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number;
   beforeExternalNavigation(): void;
   routeAction(noop: boolean): void;
 }
@@ -202,14 +190,14 @@ export function createWorkspaceSwitch(deps: {
     setActivity(false);
   }
 
-  /** Uncover the destination now, and wake deferred work only once that frame is on screen. */
+  /**
+   * End a switch whose destination can be shown, and wake deferred work only once that frame is on
+   * screen. `present()` has already asked the native cover to lift.
+   */
   function finishIfReady(attempt: ActiveSwitch): void {
     if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "fallthrough") return;
     endAttempt();
     pendingSnapshotEmit = true;
-    // Arm the native cover synchronously inside the post-commit microtask so an in-flight CF
-    // mount transaction lifts before draw ahead of passive effects and inbound WebSocket events.
-    deps.onCoverCommand?.({ kind: "uncover", switchId: attempt.id, force: false });
     markCoverDiagnostic(false);
     // Defer JS presentation and `useSyncExternalStore` notifications to an ImmediatePriority
     // macrotask so `emit()` never triggers a synchronous `SyncLane` commit or pulls Commit 1's
@@ -260,9 +248,10 @@ export function createWorkspaceSwitch(deps: {
         if (!active || active.id !== id) return;
         active.content = content;
         if (content.kind === "fallthrough") {
-          // Arm a mount-synchronized cover before `laidOut()` runs in the next task so `CF`'s
-          // mount transaction can lift atomically before draw without triggering a React emit
-          // inside `useLayoutEffect`.
+          // Arm a mount-synchronized cover now, ahead of the post-commit microtask that reports
+          // `laidOut()`, so `CF`'s mount transaction can lift atomically before draw without
+          // triggering a React emit inside `useLayoutEffect`. Native holds the request until the
+          // next cover, so this is the only send.
           deps.onCoverCommand?.({ kind: "uncover", switchId: id, force: false });
         }
         finishIfReady(active);
@@ -332,22 +321,13 @@ export function createWorkspaceSwitch(deps: {
       abandon();
     },
     select,
-    begin(
-      next: ActiveWorkspaceSelection,
-      close: () => void,
-      pressMs?: number,
-      fingerUpNativeMs?: number,
-    ): number {
+    begin(next: ActiveWorkspaceSelection, close: () => void, pressMs?: number): number {
       clearPendingFinish();
       // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
       if (endAttempt()) emit();
       const id = ++nextId;
       lastCoveredId = id;
-      deps.diagnostics?.begin(id, pressMs, {
-        serverId: next.serverId,
-        workspaceId: next.workspaceId,
-        fingerUpNativeMs,
-      });
+      deps.diagnostics?.begin(id, pressMs);
       deps.onCoverCommand?.({ kind: "cover", switchId: id });
       applyPresentation(COVER_PRESENTATION);
       markCoverDiagnostic(true);
@@ -386,7 +366,6 @@ export function createWorkspaceSwitch(deps: {
 
 export interface WorkspaceSwitchCommandDeps {
   pressClock?: () => number;
-  diagnostics?: SwitchDiagnostics;
   isCompactNative(): boolean;
   getController(): WorkspaceSwitchController | null;
   getFocusedWorkspace(): ActiveWorkspaceSelection | null;
@@ -394,68 +373,37 @@ export interface WorkspaceSwitchCommandDeps {
   dismissKeyboard(): void;
   closeWorkspaceSidebar(): void;
   workspaceExists(destination: ActiveWorkspaceSelection): boolean;
-  warmWorkspace?(destination: ActiveWorkspaceSelection): TimelineWarmOutcome;
   navigateToWorkspace(destination: ActiveWorkspaceSelection): void;
-}
-
-function getCompactNativeSwitchEligibility(
-  deps: WorkspaceSwitchCommandDeps,
-  destination: ActiveWorkspaceSelection,
-): { controller: WorkspaceSwitchController; isSameWorkspace: boolean } | null {
-  if (!destination.serverId) return null;
-  const controller = deps.getController();
-  const current = deps.getFocusedWorkspace();
-  if (
-    !deps.isCompactNative() ||
-    !controller ||
-    !current ||
-    deps.getSettledPanel().target !== "agent-list"
-  ) {
-    return null;
-  }
-  const isSameWorkspace =
-    current.serverId === destination.serverId && current.workspaceId === destination.workspaceId;
-  return { controller, isSameWorkspace };
 }
 
 export function createWorkspaceSwitchCommand(
   deps: WorkspaceSwitchCommandDeps,
 ): WorkspaceSwitchCommand {
   return {
-    warmWorkspace(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput) {
-      const eligibility = getCompactNativeSwitchEligibility(deps, destination);
-      if (!eligibility || eligibility.isSameWorkspace || !deps.workspaceExists(destination)) {
-        return;
-      }
-      const warmStartMs = deps.pressClock?.();
-      const outcome = deps.warmWorkspace?.(destination) ?? "skipped";
-      const warmEndMs = deps.pressClock?.();
-      deps.diagnostics?.touchDown({
-        serverId: destination.serverId,
-        workspaceId: destination.workspaceId,
-        touchDownJsMs: warmStartMs,
-        nativeTimestampMs: input?.nativeTimestampMs,
-        warmStartMs,
-        warmEndMs,
-        outcome,
-      });
-    },
-    openWorkspace(destination: ActiveWorkspaceSelection, input?: WorkspaceSwitchTouchInput) {
+    openWorkspace(destination: ActiveWorkspaceSelection) {
       const pressMs = deps.pressClock?.();
       if (!destination.serverId) return;
-      const eligibility = getCompactNativeSwitchEligibility(deps, destination);
-      if (eligibility) {
+      const controller = deps.getController();
+      const current = deps.getFocusedWorkspace();
+      if (
+        deps.isCompactNative() &&
+        controller &&
+        current &&
+        deps.getSettledPanel().target === "agent-list"
+      ) {
         deps.dismissKeyboard();
-        if (eligibility.isSameWorkspace || !deps.workspaceExists(destination)) {
-          eligibility.controller.cancel();
+        const isSameWorkspace =
+          current.serverId === destination.serverId &&
+          current.workspaceId === destination.workspaceId;
+        if (isSameWorkspace || !deps.workspaceExists(destination)) {
+          controller.cancel();
           deps.closeWorkspaceSidebar();
           return;
         }
-        eligibility.controller.begin(
+        controller.begin(
           { serverId: destination.serverId, workspaceId: destination.workspaceId },
           deps.closeWorkspaceSidebar,
           pressMs,
-          input?.nativeTimestampMs,
         );
         return;
       }

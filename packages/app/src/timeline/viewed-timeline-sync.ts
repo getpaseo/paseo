@@ -4,11 +4,7 @@ import {
   planTimelineResumeFetch,
   type ProjectedTimelineForwardFetchPlan,
 } from "./timeline-sync-plan";
-import type {
-  CachedTimeline,
-  TimelineSyncReadInfo,
-  TimelineWarmOutcome,
-} from "@/runtime/replica-cache";
+import type { CachedTimeline } from "@/runtime/replica-cache";
 import {
   selectAgentTimelineState,
   selectAgentUnsettledTurn,
@@ -48,12 +44,7 @@ import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
-  readTimelineSync?(
-    serverId: string,
-    agentId: string,
-    onRead?: (info: TimelineSyncReadInfo) => void,
-  ): CachedTimeline | null | undefined;
-  warmTimeline?(serverId: string, agentId: string): TimelineWarmOutcome;
+  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | null | undefined;
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void;
 }
 
@@ -107,21 +98,8 @@ export interface TimelinePreparation {
   readonly done: Promise<void>;
 }
 
-export interface TimelineSyncReadMeasurement extends TimelineSyncReadInfo {
-  agentId: string;
-  durationMs: number;
-}
-
-export type TimelineSyncReadObserver = (info: TimelineSyncReadMeasurement) => void;
-
-export interface ReplaceVisibleAgentIdsOptions {
-  /** Called for any synchronous replica read performed while making these chats visible. */
-  onSyncTimelineRead?: TimelineSyncReadObserver;
-}
-
 export interface TimelineReplica {
-  prepare(agentId: string, onSyncRead?: TimelineSyncReadObserver): TimelinePreparation;
-  warm(agentId: string): TimelineWarmOutcome;
+  prepare(agentId: string): TimelinePreparation;
   timelineUpdated(agentId: string): void;
   catchUpOwed(agentId: string): void;
   catchUpSettled(agentId: string): void;
@@ -139,7 +117,7 @@ class TimelineReplicaOwner implements TimelineReplica {
     private readonly prepareAgent: (agentId: string) => Promise<void>,
   ) {}
 
-  prepare(agentId: string, onSyncRead?: TimelineSyncReadObserver): TimelinePreparation {
+  prepare(agentId: string): TimelinePreparation {
     const existing = this.preparations.get(agentId);
     if (existing) return existing;
     const before = useSessionStore.getState().sessions[this.serverId];
@@ -150,24 +128,7 @@ class TimelineReplicaOwner implements TimelineReplica {
       return { withoutHistory: false, done: Promise.resolve() };
     }
     if (beforeTimeline.status !== "synced") {
-      const readStartMs = onSyncRead ? performance.now() : undefined;
-      let readInfo: TimelineSyncReadInfo | undefined;
-      const stored = this.storage.readTimelineSync?.(
-        this.serverId,
-        agentId,
-        onSyncRead
-          ? (info) => {
-              readInfo = info;
-            }
-          : undefined,
-      );
-      if (onSyncRead && readStartMs !== undefined && readInfo) {
-        onSyncRead({
-          agentId,
-          source: readInfo.source,
-          durationMs: Math.max(0, performance.now() - readStartMs),
-        });
-      }
+      const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
       // `undefined` means only an asynchronous read can tell.
       if (stored !== undefined) {
         try {
@@ -232,13 +193,6 @@ class TimelineReplicaOwner implements TimelineReplica {
       throw error;
     });
     this.restore(agentId, stored);
-  }
-
-  warm(agentId: string): TimelineWarmOutcome {
-    if (this.preparations.has(agentId)) return "skipped";
-    const before = useSessionStore.getState().sessions[this.serverId];
-    if (selectAgentTimelineState(before, agentId).status !== "cold") return "skipped";
-    return this.storage.warmTimeline?.(this.serverId, agentId) ?? "skipped";
   }
 
   timelineUpdated(agentId: string): void {
@@ -499,7 +453,7 @@ function buildCurrentTimelinePage(
 
 export interface ViewedTimelineSyncPorts {
   /** A chat prepared without history need not wait for `done` before it fetches. */
-  prepare(agentId: string, onSyncRead?: TimelineSyncReadObserver): TimelinePreparation;
+  prepare(agentId: string): TimelinePreparation;
   /**
    * Whether the agent left the active list: it, or its workspace, is archived. A hidden chat
    * of an archived agent leaves the opened chats, so showing it again reads it afresh.
@@ -575,11 +529,7 @@ export type ViewedTimelineStatus =
   | "retrying";
 
 export interface ViewedTimelineUiBridge {
-  replaceVisibleAgentIds(
-    sourceId: string,
-    agentIds: string[],
-    options?: ReplaceVisibleAgentIdsOptions,
-  ): void;
+  replaceVisibleAgentIds(sourceId: string, agentIds: string[]): void;
   subscribe(listener: () => void): () => void;
   getAgentTimelineStatus(agentId: string): ViewedTimelineStatus;
   getAgentTimelineError(agentId: string): string | null;
@@ -593,8 +543,6 @@ export interface ViewedTimelineSync extends ViewedTimelineUiBridge {
    * restored from disk at launch and those tabs are chats the user opened days ago.
    */
   replaceOpenTabAgentIds(agentIds: string[]): void;
-  /** Pre-reads a cold chat into the replica cache's single held copy with zero side effects. */
-  warmTimeline?(agentId: string): TimelineWarmOutcome;
   setActive(active: boolean): void;
   setConnected(connected: boolean): void;
   recoverGap(agentId: string, cursor: { epoch: string; endSeq: number }): void;
@@ -608,8 +556,6 @@ export interface ViewedTimelineMembership extends ViewedTimelineSync {
    * a hidden one does until it is archived or falls past the hidden limit.
    */
   isResident(agentId: string): boolean;
-  /** Whether this owner has already loaded or started loading the chat's cached copy. */
-  hasLoadedCache(agentId: string): boolean;
   /**
    * Whether the chat has all the history it was owed and nothing is under way for it. Only then
    * does a live row that skips ahead mean rows were missed, instead of still on their way.
@@ -722,8 +668,8 @@ export function createViewedTimelineOwner(input: {
     hiddenTimelineLimit: hiddenTimelineRetentionLimit,
     residentAgentIds: initialSession ? selectInheritedTimelineAgentIds(initialSession) : [],
     onMembershipPublished: () => releaseHiddenTimelines(),
-    prepare: (agentId, onSyncRead) => {
-      const preparation = input.replica.prepare(agentId, onSyncRead);
+    prepare: (agentId) => {
+      const preparation = input.replica.prepare(agentId);
       return {
         withoutHistory: preparation.withoutHistory,
         // A cache read that lands after its chat was released paints a chat nobody keeps.
@@ -786,10 +732,6 @@ export function createViewedTimelineOwner(input: {
   });
   return {
     ...sync,
-    warmTimeline(agentId) {
-      if (isArchived(agentId) || sync.hasLoadedCache(agentId)) return "skipped";
-      return input.replica.warm(agentId);
-    },
     applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its chat was released must not bring it back.
       if (!sync.isResident(receivedPayload.agentId)) return "discarded";
@@ -1243,9 +1185,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
   };
 
-  const ensureCacheLoaded = (agentId: string, onSyncRead?: TimelineSyncReadObserver): void => {
+  const ensureCacheLoaded = (agentId: string): void => {
     if (loadedCache.has(agentId) || cacheLoads.has(agentId)) return;
-    const preparation = ports.prepare(agentId, onSyncRead);
+    const preparation = ports.prepare(agentId);
     const load: Promise<void> = preparation.done
       .catch((error) => ports.reportError(error))
       .finally(() => {
@@ -1521,11 +1463,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const commitDesiredMembership = (
     nextDesired: string[],
-    options: {
-      resetCatchUpStatus?: boolean;
-      onSyncTimelineRead?: TimelineSyncReadObserver;
-      observedAgentIds?: ReadonlySet<string>;
-    } = {},
+    options: { resetCatchUpStatus?: boolean } = {},
   ) => {
     let statusChanged = false;
     if (options.resetCatchUpStatus) {
@@ -1562,11 +1500,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         visibilityCatchUpErrors.delete(agentId);
         manualRetries.delete(agentId);
         if (connected && ports.canCheckFreshness()) startFreshnessCheck(agentId);
-        const onSyncRead =
-          options.onSyncTimelineRead && options.observedAgentIds?.has(agentId)
-            ? options.onSyncTimelineRead
-            : undefined;
-        ensureCacheLoaded(agentId, onSyncRead);
+        ensureCacheLoaded(agentId);
       }
     }
     desired = nextDesired;
@@ -1594,20 +1528,16 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const isResident = (agentId: string) =>
     isVisible(agentId) || (!evicted.has(agentId) && !ports.isArchived(agentId));
 
-  const publishVisibleMembership = (options?: {
-    onSyncTimelineRead?: TimelineSyncReadObserver;
-    observedAgentIds?: ReadonlySet<string>;
-  }) => {
+  const publishVisibleMembership = () => {
     const visible = visibleAgentIds();
     endHiddenResidencies(visible);
     openedAgentIds = openedAgentIds.filter(isResident);
-    commitDesiredMembership(normalizeAgentIds([...openedAgentIds, ...visible]), options);
+    commitDesiredMembership(normalizeAgentIds([...openedAgentIds, ...visible]));
     ports.onMembershipPublished();
   };
 
   return {
     isResident,
-    hasLoadedCache: (agentId) => loadedCache.has(agentId) || cacheLoads.has(agentId),
     isCaughtUp,
     shownAgentIds: () => [...shownOrder],
     archiveChanged() {
@@ -1633,7 +1563,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       openedAgentIds = next;
       publishVisibleMembership();
     },
-    replaceVisibleAgentIds(sourceId, agentIds, options) {
+    replaceVisibleAgentIds(sourceId, agentIds) {
       const previouslyVisible = new Set(visibleAgentIds());
       const normalized = normalizeAgentIds(agentIds);
       // Chats leaving this source were on screen until now.
@@ -1645,14 +1575,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         if (!isVisible(agentId)) cancelReadAwaitingPaint(agentId);
       }
       rememberOpenedAgentIds(normalized);
-      publishVisibleMembership(
-        options?.onSyncTimelineRead
-          ? {
-              onSyncTimelineRead: options.onSyncTimelineRead,
-              observedAgentIds: new Set(normalized),
-            }
-          : undefined,
-      );
+      publishVisibleMembership();
       if (active) {
         for (const agentId of normalized) {
           if (!previouslyVisible.has(agentId)) retryFailedCatchUp(agentId);
