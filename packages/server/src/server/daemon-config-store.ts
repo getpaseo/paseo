@@ -626,6 +626,8 @@ function withNormalizedProvidersShownModels(
   );
 }
 
+type PersistedConfigEdit = (source: PersistedConfig) => PersistedConfig;
+
 type MutableRelayConfig = NonNullable<MutableDaemonConfig["relay"]>;
 
 export interface DaemonPasswordReloadOwner {
@@ -767,21 +769,14 @@ export class DaemonConfigStore {
       return this.current;
     }
 
-    const { previous: persistedBeforePatch, knownNext } = await this.persistConfig(
-      patch,
-      removedProviders,
-    );
-    const speechChanged = this.speechPersistedChanged(this.lastKnownPersisted, knownNext);
-    if (configChanged) {
-      try {
-        this.applyReplacement(next, { removedProviders });
-      } catch (error) {
-        await savePersistedConfigAsync(this.paseoHome, persistedBeforePatch, this.logger);
-        throw error;
-      }
+    const knownBefore = this.lastKnownPersisted;
+    await this.commit(this.persistedPatch(patch, removedProviders), () => {
+      if (configChanged) this.applyReplacement(next, { removedProviders });
+      return true;
+    });
+    if (this.speechPersistedChanged(knownBefore, this.lastKnownPersisted)) {
+      this.speechOwner?.apply(this.lastKnownPersisted);
     }
-    this.lastKnownPersisted = knownNext;
-    if (speechChanged) this.speechOwner?.apply(knownNext);
 
     return this.current;
   }
@@ -858,7 +853,8 @@ export class DaemonConfigStore {
 
   /**
    * Saves and applies a relay change as one queued step. `approve` sees the relay settings the
-   * daemon would run with; when it returns false nothing changes and this resolves to false.
+   * daemon would run with, before the change is saved and again before it is applied. When it
+   * returns false nothing changes and this resolves to false.
    */
   public updateRelay(
     change: RelaySettingsChange,
@@ -869,29 +865,23 @@ export class DaemonConfigStore {
       if (!this.reloadSource) {
         throw new Error("Relay settings are unavailable for this daemon instance");
       }
-      const withChange = (source: PersistedConfig): PersistedConfig => ({
+      const edit: PersistedConfigEdit = (source) => ({
         ...source,
         daemon: {
           ...source.daemon,
           relay: applyRelaySettingsChange(source.daemon?.relay ?? {}, change),
         },
       });
-      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
-      const nextPersisted = withChange(persisted);
-      const knownNext = withChange(this.lastKnownPersisted);
-      const relay = this.reloadSource.resolve(knownNext).mutable.relay ?? { enabled: true };
+      const { mutable } = this.reloadSource.resolve(edit(this.lastKnownPersisted));
+      const relay = mutable.relay ?? { enabled: true };
       const next = MutableDaemonConfigSchema.parse({ ...this.current, relay });
       if (!approve(relay)) return false;
-
-      await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
-      try {
+      return this.commit(edit, () => {
+        // A client may have connected while the file was being written.
+        if (!approve(relay)) return false;
         this.applyReplacement(next, { removedProviders: [] });
-      } catch (error) {
-        await savePersistedConfigAsync(this.paseoHome, persisted, this.logger);
-        throw error;
-      }
-      this.lastKnownPersisted = knownNext;
-      return true;
+        return true;
+      });
     });
   }
 
@@ -1132,12 +1122,12 @@ export class DaemonConfigStore {
     );
   }
 
-  private async persistConfig(
+  /** The config.json edit that saves a client's patch. */
+  private persistedPatch(
     patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
     removeProviders: readonly string[],
-  ): Promise<{ previous: PersistedConfig; knownNext: PersistedConfig }> {
-    const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
-    const merge = (source: PersistedConfig) =>
+  ): PersistedConfigEdit {
+    return (source) =>
       mergeMutablePatchIntoPersistedConfig({
         persisted: source,
         patch,
@@ -1148,10 +1138,25 @@ export class DaemonConfigStore {
           ? (persistedSource, speechPatch) => this.speechOwner!.merge(persistedSource, speechPatch)
           : undefined,
       });
-    const nextPersisted = merge(persisted);
-    const knownNext = merge(this.lastKnownPersisted);
+  }
+
+  /**
+   * Saves `edit` to config.json, then applies it. The file goes back to what it was when `apply`
+   * throws or returns false. Edits someone made to the file by hand stay pending until a reload.
+   */
+  private async commit(edit: PersistedConfigEdit, apply: () => boolean): Promise<boolean> {
+    const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+    const nextPersisted = edit(persisted);
+    const knownNext = edit(this.lastKnownPersisted);
     await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
-    return { previous: persisted, knownNext };
+    let applied = false;
+    try {
+      applied = apply();
+    } finally {
+      if (!applied) await savePersistedConfigAsync(this.paseoHome, persisted, this.logger);
+    }
+    if (applied) this.lastKnownPersisted = knownNext;
+    return applied;
   }
 }
 

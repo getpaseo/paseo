@@ -272,11 +272,23 @@ function extractAgentProviderSettings(
     : undefined;
 }
 
+/** A relay setting taken over at launch, and the flag or variable that did it. */
+interface LaunchOverride<T> {
+  value: T;
+  source: string;
+}
+
+interface RelayLaunchOverrides {
+  enabled?: LaunchOverride<boolean>;
+  endpoint?: LaunchOverride<string>;
+  publicEndpoint?: LaunchOverride<string>;
+  useTls?: LaunchOverride<boolean>;
+  publicUseTls?: LaunchOverride<boolean>;
+}
+
 interface ResolveRelayInput {
-  env: NodeJS.ProcessEnv;
+  launch: RelayLaunchOverrides;
   persisted: PersistedConfig;
-  cliRelayEnabled: boolean | undefined;
-  cliRelayUseTls: boolean | undefined;
   enabledFallback: boolean;
 }
 
@@ -320,48 +332,58 @@ function parseTlsEnv(input: { name: string; value: string | undefined }): boolea
   return parsed;
 }
 
-const RELAY_ENDPOINT_ENV = {
-  endpoint: "PASEO_RELAY_ENDPOINT",
-  publicEndpoint: "PASEO_RELAY_PUBLIC_ENDPOINT",
-} as const;
+function launchOverride<T>(source: string, value: T | undefined): LaunchOverride<T> | undefined {
+  return value === undefined ? undefined : { value, source };
+}
 
-function resolveRelayAddresses(input: ResolveRelayInput): ResolvedRelayEndpoints {
-  const { env } = input;
-  const persisted = input.persisted.daemon?.relay;
-  const resolved = resolveRelayEndpoints({
-    endpoint: nonEmptyEnv(env.PASEO_RELAY_ENDPOINT) ?? persisted?.endpoint,
+/** The one place that decides which flag or variable wins for each relay setting. */
+function readRelayLaunchOverrides(
+  env: NodeJS.ProcessEnv,
+  cli: CliConfigOverrides | undefined,
+): RelayLaunchOverrides {
+  const fromEnv = <T>(name: string, parse: (value: string | undefined) => T | undefined) =>
+    launchOverride(name, parse(env[name]));
+  const tlsFromEnv = (name: string) => fromEnv(name, (value) => parseTlsEnv({ name, value }));
+  return {
+    enabled:
+      launchOverride(cli?.relayEnabled ? "--relay" : "--no-relay", cli?.relayEnabled) ??
+      fromEnv("PASEO_RELAY_ENABLED", parseBooleanEnv),
+    endpoint: fromEnv("PASEO_RELAY_ENDPOINT", nonEmptyEnv),
+    publicEndpoint: fromEnv("PASEO_RELAY_PUBLIC_ENDPOINT", nonEmptyEnv),
     useTls:
-      input.cliRelayUseTls ??
-      parseTlsEnv({ name: "PASEO_RELAY_USE_TLS", value: env.PASEO_RELAY_USE_TLS }) ??
-      persisted?.useTls,
-    publicEndpoint: nonEmptyEnv(env.PASEO_RELAY_PUBLIC_ENDPOINT) ?? persisted?.publicEndpoint,
-    publicUseTls:
-      parseTlsEnv({ name: "PASEO_RELAY_PUBLIC_USE_TLS", value: env.PASEO_RELAY_PUBLIC_USE_TLS }) ??
-      persisted?.publicUseTls,
+      launchOverride("--relay-use-tls", cli?.relayUseTls) ?? tlsFromEnv("PASEO_RELAY_USE_TLS"),
+    publicUseTls: tlsFromEnv("PASEO_RELAY_PUBLIC_USE_TLS"),
+  };
+}
+
+function resolveRelayAddresses({ launch, persisted }: ResolveRelayInput): ResolvedRelayEndpoints {
+  const saved = persisted.daemon?.relay;
+  const resolved = resolveRelayEndpoints({
+    endpoint: launch.endpoint?.value ?? saved?.endpoint,
+    useTls: launch.useTls?.value ?? saved?.useTls,
+    publicEndpoint: launch.publicEndpoint?.value ?? saved?.publicEndpoint,
+    publicUseTls: launch.publicUseTls?.value ?? saved?.publicUseTls,
   });
   if (resolved.ok) return resolved;
-  // Loading config.json already rejected a bad saved address, so this one came from the environment.
-  const variable = RELAY_ENDPOINT_ENV[resolved.field];
+  const override = launch[resolved.field];
+  // Loading config.json already rejects a bad saved address.
+  if (!override) throw new Error(`Invalid daemon.relay.${resolved.field}. ${resolved.error}.`);
   throw new EnvConfigError(
-    variable,
+    override.source,
     "invalid_endpoint",
-    `Invalid ${variable} value ${JSON.stringify(env[variable])}. ${resolved.error}.`,
+    `Invalid ${override.source} value ${JSON.stringify(override.value)}. ${resolved.error}.`,
   );
 }
 
 function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
-  const environmentEnabled = parseBooleanEnv(input.env.PASEO_RELAY_ENABLED);
+  const saved = input.persisted.daemon?.relay;
   // COMPAT(relayOptInDefault): daemons whose startup config omitted this field
   // retain relay-on removal semantics until 2027-01-31. Modern homes use false.
-  const enabled =
-    input.cliRelayEnabled ??
-    environmentEnabled ??
-    input.persisted.daemon?.relay?.enabled ??
-    input.enabledFallback;
+  const enabled = input.launch.enabled?.value ?? saved?.enabled ?? input.enabledFallback;
   const { endpoint, publicEndpoint, useTls, publicUseTls } = resolveRelayAddresses(input);
   return {
     enabled,
-    requireProtectedSecurity: input.persisted.daemon?.relay?.requireProtectedSecurity ?? true,
+    requireProtectedSecurity: saved?.requireProtectedSecurity ?? true,
     endpoint,
     publicEndpoint,
     useTls,
@@ -727,10 +749,8 @@ export function resolveReloadableConfig(
   const env = configurationEnvironment(options?.env ?? process.env);
   const cli = options?.cli;
   const relay = resolveRelayConfig({
-    env,
+    launch: readRelayLaunchOverrides(env, cli),
     persisted,
-    cliRelayEnabled: cli?.relayEnabled,
-    cliRelayUseTls: cli?.relayUseTls,
     enabledFallback:
       options?.relayEnabledFallback ?? persisted.daemon?.relay?.enabled === undefined,
   });
@@ -832,26 +852,11 @@ export function resolveRelayLaunchSources(
   sourceEnv: NodeJS.ProcessEnv,
   cli?: CliConfigOverrides,
 ): RelayLaunchSources {
-  const env = configurationEnvironment(sourceEnv);
+  const launch = readRelayLaunchOverrides(configurationEnvironment(sourceEnv), cli);
   const sources: RelayLaunchSources = {};
-  if (cli?.relayEnabled !== undefined) {
-    sources.enabled = cli.relayEnabled ? "--relay" : "--no-relay";
-  } else if (parseBooleanEnv(env.PASEO_RELAY_ENABLED) !== undefined) {
-    sources.enabled = "PASEO_RELAY_ENABLED";
-  }
-  if (nonEmptyEnv(env.PASEO_RELAY_ENDPOINT) !== undefined) {
-    sources.endpoint = "PASEO_RELAY_ENDPOINT";
-  }
-  if (cli?.relayUseTls !== undefined) {
-    sources.useTls = "--relay-use-tls";
-  } else if (nonEmptyEnv(env.PASEO_RELAY_USE_TLS) !== undefined) {
-    sources.useTls = "PASEO_RELAY_USE_TLS";
-  }
-  if (nonEmptyEnv(env.PASEO_RELAY_PUBLIC_ENDPOINT) !== undefined) {
-    sources.publicEndpoint = "PASEO_RELAY_PUBLIC_ENDPOINT";
-  }
-  if (nonEmptyEnv(env.PASEO_RELAY_PUBLIC_USE_TLS) !== undefined) {
-    sources.publicUseTls = "PASEO_RELAY_PUBLIC_USE_TLS";
+  for (const key of ["enabled", "endpoint", "publicEndpoint", "useTls", "publicUseTls"] as const) {
+    const override = launch[key];
+    if (override) sources[key] = override.source;
   }
   return sources;
 }

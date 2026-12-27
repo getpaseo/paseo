@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { ConnectionOfferSchema } from "@getpaseo/protocol/connection-offer";
+import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
 
@@ -14,9 +14,7 @@ async function offeredRelay(
     relayEnabled: true,
     includeQr: false,
   });
-  const encoded = new URL(url!).hash.split("offer=")[1]!;
-  return ConnectionOfferSchema.parse(JSON.parse(Buffer.from(encoded, "base64url").toString()))
-    .relay;
+  return parseConnectionOfferFromUrl(url!)!.relay;
 }
 
 describe("the relay in a pairing offer", () => {

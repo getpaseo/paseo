@@ -1,7 +1,7 @@
 import { DEFAULT_RELAY_ENDPOINT } from "@getpaseo/protocol/daemon-endpoints";
 import type { DaemonRelaySetRequest, DaemonRelayStatus } from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
-import type { RelayRuntime } from "./relay-runtime.js";
+import type { RelayRuntime, RelayRuntimeConfig } from "./relay-runtime.js";
 import { resolveRelayRuntimeConfig, type RelayLocks } from "./relay-settings.js";
 
 export interface RelayControlResult {
@@ -15,8 +15,13 @@ export interface RelayCaller {
   usesRelay: boolean;
 }
 
+export interface RelaySettingsInUse extends RelayRuntimeConfig {
+  requireProtectedSecurity: boolean;
+}
+
 /** What an owner sees and changes about the relay while the daemon runs. */
 export interface RelayControl {
+  settings(): RelaySettingsInUse;
   status(caller: RelayCaller): DaemonRelayStatus;
   set(
     request: Omit<DaemonRelaySetRequest, "type" | "requestId">,
@@ -42,17 +47,19 @@ export function createRelayControl(options: {
     }),
   };
 
+  function settings(): RelaySettingsInUse {
+    return {
+      ...runtime.getConfig(),
+      requireProtectedSecurity: store.get().relay?.requireProtectedSecurity !== false,
+    };
+  }
+
   function status(caller: RelayCaller): DaemonRelayStatus {
-    const { enabled, endpoint, publicEndpoint, useTls, publicUseTls } = runtime.getConfig();
+    const inUse = settings();
     const { state, lastError, connectedClientCount } = runtime.status();
     return {
-      enabled,
-      endpoint,
-      publicEndpoint,
-      useTls,
-      publicUseTls,
-      requireProtectedSecurity: store.get().relay?.requireProtectedSecurity !== false,
-      isDefaultEndpoint: endpoint === DEFAULT_RELAY_ENDPOINT,
+      ...inUse,
+      isDefaultEndpoint: inUse.endpoint === DEFAULT_RELAY_ENDPOINT,
       state,
       lastError,
       ...lockFields,
@@ -63,10 +70,12 @@ export function createRelayControl(options: {
   }
 
   return {
+    settings,
     status,
     async set({ confirmed, ...change }, caller) {
       let disconnectedSessionCount = 0;
       const applied = await store.updateRelay(change, (next) => {
+        disconnectedSessionCount = 0;
         if (!runtime.interruptsClients(resolveRelayRuntimeConfig(next))) return true;
         const { connectedClientCount } = runtime.status();
         if (connectedClientCount > 0 && confirmed !== true) return false;

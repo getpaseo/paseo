@@ -68,9 +68,25 @@ describe("applyRelaySettingsChange", () => {
     });
   });
 
-  test("clearing only the public TLS setting makes it follow the relay's", () => {
-    const next = applyRelaySettingsChange({ ...CUSTOM, useTls: false }, { publicUseTls: null });
-    expect(next).not.toHaveProperty("publicUseTls");
+  test.each([true, false])(
+    "clearing only the public TLS setting makes it follow the relay's (useTls=%s)",
+    (useTls) => {
+      const saved = { ...CUSTOM, useTls, publicEndpoint: "public.example.test:8443" };
+      const next = applyRelaySettingsChange(saved, { publicUseTls: null });
+      expect(next).not.toHaveProperty("publicUseTls");
+      expect(resolveRelayRuntimeConfig(next).publicUseTls).toBe(useTls);
+    },
+  );
+
+  test("a public address that says nothing about TLS is saved without a TLS setting", () => {
+    const next = applyRelaySettingsChange(CUSTOM, { publicEndpoint: "edge.example.test:8443" });
+    expect(next).toEqual({
+      enabled: true,
+      endpoint: CUSTOM.endpoint,
+      useTls: true,
+      publicEndpoint: "edge.example.test:8443",
+    });
+    expect(resolveRelayRuntimeConfig(next).publicUseTls).toBe(true);
   });
 
   test.each([{ endpoint: "relay.example.test:0" }, { publicEndpoint: "relay.example.test:0" }])(
@@ -107,6 +123,14 @@ describe("relay launch locks", () => {
       "The public relay address is set by PASEO_RELAY_PUBLIC_ENDPOINT.",
     );
     expect(() => assertRelayChangeUnlocked({ enabled: false }, locks)).not.toThrow();
+  });
+
+  test("refuses a reset that would clear a locked public address", () => {
+    const locks = resolveRelayLocks({ publicUseTls: "PASEO_RELAY_PUBLIC_USE_TLS" });
+    expect(() => assertRelayChangeUnlocked({ endpoint: null }, locks)).toThrow(
+      "The public relay address is set by PASEO_RELAY_PUBLIC_USE_TLS.",
+    );
+    expect(() => assertRelayChangeUnlocked({ endpoint: "10.0.0.5:8080" }, locks)).not.toThrow();
   });
 
   test("refuses turning the relay on or off when a flag set it", () => {

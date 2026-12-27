@@ -1,18 +1,17 @@
 import {
+  parseRelayAddress,
   parseRelayEndpointInput,
   resolveRelayEndpoints,
-  type RelayEndpointSettings,
 } from "@getpaseo/protocol/daemon-endpoints";
 import type { DaemonRelaySetRequest } from "@getpaseo/protocol/messages";
+import type { PersistedConfig } from "./persisted-config.js";
 import type { RelayRuntimeConfig } from "./relay-runtime.js";
 
-/** The `daemon.relay` settings that a person can save and a launch override can take over. */
-export interface SavedRelaySettings extends RelayEndpointSettings {
-  enabled?: boolean;
-}
+/** `daemon.relay` as config.json holds it. A missing setting has its default. */
+export type SavedRelaySettings = NonNullable<NonNullable<PersistedConfig["daemon"]>["relay"]>;
 
 /** The environment variable or CLI flag behind each relay setting that a launch override owns. */
-export type RelayLaunchSources = Partial<Record<keyof SavedRelaySettings, string>>;
+export type RelayLaunchSources = Partial<Record<keyof RelayRuntimeConfig, string>>;
 
 /** An address and its TLS setting are one choice, so overriding either locks both. */
 export interface RelayLocks {
@@ -60,16 +59,21 @@ export function assertRelayChangeUnlocked(change: RelaySettingsChange, locks: Re
   if (change.endpoint !== undefined || change.useTls !== undefined) {
     assertUnlocked("The relay address", locks.endpoint);
   }
-  if (change.publicEndpoint !== undefined || change.publicUseTls !== undefined) {
+  // Resetting the address clears the public address too.
+  const changesPublicAddress =
+    change.endpoint === null ||
+    change.publicEndpoint !== undefined ||
+    change.publicUseTls !== undefined;
+  if (changesPublicAddress) {
     assertUnlocked("The public relay address", locks.publicEndpoint);
   }
 }
 
-/** The saved settings after `change`, with addresses stored as `host:port` plus an explicit TLS setting. */
-export function applyRelaySettingsChange<T extends SavedRelaySettings>(
-  saved: T,
+/** The saved settings after `change`, with addresses stored as `host:port`. */
+export function applyRelaySettingsChange(
+  saved: SavedRelaySettings,
   change: RelaySettingsChange,
-): T {
+): SavedRelaySettings {
   const next = { ...saved };
   if (change.enabled !== undefined) next.enabled = change.enabled;
   applyEndpointChange(next, change);
@@ -101,15 +105,13 @@ function applyPublicEndpointChange(next: SavedRelaySettings, change: RelaySettin
     delete next.publicUseTls;
   }
   if (typeof change.publicEndpoint === "string") {
-    const resolved = resolveRelayEndpoints({
-      endpoint: next.endpoint,
-      useTls: next.useTls,
-      publicEndpoint: change.publicEndpoint,
-      publicUseTls: change.publicUseTls ?? undefined,
-    });
-    if (!resolved.ok) throw new RelaySettingsError("invalid_input", resolved.error);
-    next.publicEndpoint = resolved.publicEndpoint;
-    next.publicUseTls = resolved.publicUseTls;
+    const parsed = parseRelayAddress(change.publicEndpoint);
+    if (!parsed.ok) throw new RelaySettingsError("invalid_input", parsed.error);
+    next.publicEndpoint = parsed.endpoint;
+    const useTls = change.publicUseTls ?? parsed.impliedUseTls;
+    // Unset, it follows the daemon's own TLS setting, which a launch override may decide.
+    if (useTls === null) delete next.publicUseTls;
+    else next.publicUseTls = useTls;
     return;
   }
   if (change.publicUseTls === null) delete next.publicUseTls;

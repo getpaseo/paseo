@@ -4,7 +4,7 @@ import {
   buildRelayWebSocketUrl,
   DEFAULT_RELAY_ENDPOINT,
 } from "@getpaseo/protocol/daemon-endpoints";
-import { ConnectionOfferSchema } from "@getpaseo/protocol/connection-offer";
+import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import type {
   DaemonRelaySetRequest,
   DaemonRelaySetResponse,
@@ -54,8 +54,7 @@ function connectDirectly(host: TestPaseoDaemon) {
 
 async function readOffer(client: DaemonClient) {
   const { url } = await client.getDaemonPairingOffer();
-  const encoded = new URL(url!).hash.split("offer=")[1]!;
-  return ConnectionOfferSchema.parse(JSON.parse(Buffer.from(encoded, "base64url").toString()));
+  return parseConnectionOfferFromUrl(url!)!;
 }
 
 /** Connects the way a paired phone does, from the pairing offer alone. */
@@ -157,8 +156,8 @@ describe("relay controls", () => {
       await expectRelayState(direct, "connected");
 
       await relay.close();
-      await expectRelayState(direct, "reconnecting");
-      // The next attempt finds nothing listening.
+      // "reconnecting" lasts only until the next attempt, which finds nothing listening. The
+      // transport test covers it with a fake clock.
       await expectRelayState(direct, "error");
       expect((await relayStatus(direct)).lastError).toContain("ECONNREFUSED");
 
@@ -433,6 +432,26 @@ describe("relay controls", () => {
 
       const { relay: changed } = await setRelay(direct, { publicEndpoint: "relay.example.test" });
       expect(changed.publicEndpoint).toBe("relay.example.test:443");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "offers a new public address with the TLS setting the daemon was launched with",
+    async () => {
+      const relay = await startRelay();
+      const host = await startHost({
+        relayEndpoint: `127.0.0.1:${relay.port}`,
+        relayEnv: { PASEO_RELAY_ENABLED: "true", PASEO_RELAY_USE_TLS: "true" },
+      });
+      const direct = await connectDirectly(host);
+
+      await setRelay(direct, { publicEndpoint: "relay.example.test:8443" });
+
+      expect((await readOffer(direct)).relay).toEqual({
+        endpoint: "relay.example.test:8443",
+        useTls: true,
+      });
     },
     TEST_TIMEOUT_MS,
   );

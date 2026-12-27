@@ -355,7 +355,7 @@ const RELAY_SCHEME_TLS = new Map([
   ["http", false],
 ]);
 
-type RelayAddressResult =
+export type RelayAddressResult =
   | { ok: true; endpoint: string; impliedUseTls: boolean | null }
   | { ok: false; error: string };
 
@@ -395,7 +395,7 @@ function findRelayAddressMistake(address: string): string | null {
 }
 
 /** `impliedUseTls` is null when neither the scheme nor the port says whether the relay uses TLS. */
-function parseRelayAddress(raw: string): RelayAddressResult {
+export function parseRelayAddress(raw: string): RelayAddressResult {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: false, error: "Enter a relay address" };
 

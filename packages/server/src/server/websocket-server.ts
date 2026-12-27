@@ -3617,7 +3617,7 @@ export class VoiceAssistantWebSocketServer {
     return (
       this.advertiseDaemonStatusRpc &&
       this.advertiseRelayConfig &&
-      this.daemonRuntimeConfig?.relayControl !== undefined
+      this.daemonRuntimeConfig?.relay != null
     );
   }
 

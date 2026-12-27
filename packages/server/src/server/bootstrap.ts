@@ -841,8 +841,6 @@ async function assemblePaseoDaemon({
     logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
   });
   const relaySecurityLogger = logger.child({ module: "relay-security" });
-  const requireProtectedRelaySecurity = () =>
-    daemonConfigStore.get().relay?.requireProtectedSecurity !== false;
   const relayRuntime = createRelayRuntime({
     config: resolveRelayRuntimeConfig(daemonConfigStore.get().relay ?? {}),
     logger,
@@ -852,7 +850,7 @@ async function assemblePaseoDaemon({
         {
           daemonKeyPair: daemonKeyPair.keyPair,
           logger: relaySecurityLogger,
-          requireProtectedMode: requireProtectedRelaySecurity,
+          requireProtectedMode: () => relayControl.settings().requireProtectedSecurity,
         },
         async (secured) => {
           if (!wsServer) throw new Error("WebSocket server is not ready");
@@ -2502,11 +2500,7 @@ async function assemblePaseoDaemon({
                   return appBaseUrl;
                 },
                 desktopManaged: config.desktopManaged === true,
-                getRelayConfig: () => ({
-                  ...relayRuntime.getConfig(),
-                  requireProtectedSecurity: requireProtectedRelaySecurity(),
-                }),
-                relayControl,
+                relay: relayControl,
               },
               browserToolsBroker,
               hubRelationships,

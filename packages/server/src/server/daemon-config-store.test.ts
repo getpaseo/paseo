@@ -1915,6 +1915,21 @@ describe("DaemonConfigStore reload", () => {
     expect(loadPersistedConfig(paseoHome).daemon?.relay).toEqual({ enabled: true });
   });
 
+  test("asks again once the relay change is saved, and puts the file back when refused", async () => {
+    const { paseoHome, store } = createReloadableStore({
+      initialPersisted: { version: 1, daemon: { relay: { enabled: true } } },
+    });
+    const before = store.get();
+    // A phone connects while the file is being written.
+    const answers = [true, false];
+
+    expect(await store.updateRelay({ enabled: false }, () => answers.shift()!)).toBe(false);
+
+    expect(answers).toEqual([]);
+    expect(store.get()).toEqual(before);
+    expect(loadPersistedConfig(paseoHome).daemon?.relay).toEqual({ enabled: true });
+  });
+
   test("restores the saved relay settings when applying them fails", async () => {
     const { paseoHome, store } = createReloadableStore({
       initialPersisted: { version: 1, daemon: { relay: { enabled: true } } },
