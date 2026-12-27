@@ -24,6 +24,14 @@ function describeProblem(
       ? { message: t("message.dictation.empty.noAudio"), variant: "warning" }
       : { message: t("message.dictation.empty.noTranscript"), variant: "info" };
   }
+  if (problem.kind === "save_failed") {
+    return {
+      message: problem.reason
+        ? t("message.dictation.saveFailedReason", { reason: problem.reason })
+        : t("message.dictation.saveFailed"),
+      variant: "error",
+    };
+  }
   return {
     message: problem.reason
       ? t("message.dictation.transcriptionFailedReason", { reason: problem.reason })

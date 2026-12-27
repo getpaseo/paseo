@@ -16,6 +16,7 @@ export {
   type LocalAudioRecordingOptions,
   type RecordingPhase,
 } from "./local-audio-recording";
+export { buildDictationRecordingWavParts, dictationRecordingFileName } from "./recording-wav";
 export {
   DEFAULT_START_TIMEOUT_MS,
   DictationTranscriptionTransport,

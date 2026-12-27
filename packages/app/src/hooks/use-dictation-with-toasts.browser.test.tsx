@@ -13,6 +13,7 @@ import {
   type FakeDictationAudioSource,
 } from "@/test-utils/fake-dictation-audio-source";
 import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
+import type { LocalFilePayload } from "@/utils/save-local-file";
 
 type FakeDaemon = ReturnType<typeof createFakeDictationDaemon>;
 
@@ -32,9 +33,11 @@ afterEach(() => {
 function Probe({
   daemon,
   microphone,
+  saveLocalFile,
 }: {
   daemon: FakeDaemon;
   microphone: FakeDictationAudioSource;
+  saveLocalFile?: (file: LocalFilePayload) => Promise<void>;
 }) {
   latest.toast = useToast();
   latest.dictation = useDictationWithToasts({
@@ -43,17 +46,23 @@ function Probe({
     onTranscript: NOOP,
     muteAudioWhileDictating: false,
     createAudioSource: microphone.factory,
+    saveLocalFile,
   });
   return null;
 }
 
-function mountDictation(daemon: FakeDaemon) {
+function mountDictation(
+  daemon: FakeDaemon,
+  options: { saveLocalFile?: (file: LocalFilePayload) => Promise<void> } = {},
+) {
   const microphone = createFakeDictationAudioSource();
   const tree = (present: boolean) => (
     <I18nextProvider i18n={i18n}>
       <SafeAreaProvider>
         <ToastProvider>
-          {present ? <Probe daemon={daemon} microphone={microphone} /> : null}
+          {present ? (
+            <Probe daemon={daemon} microphone={microphone} saveLocalFile={options.saveLocalFile} />
+          ) : null}
         </ToastProvider>
       </SafeAreaProvider>
     </I18nextProvider>
@@ -200,5 +209,36 @@ describe("useDictationWithToasts", () => {
 
     act(dismissNewer);
     expect(toastTexts()).toEqual([]);
+  });
+
+  it("shows an error toast when saving the WAV fails without discarding the buffered recording", async () => {
+    const daemon = createFakeDictationDaemon({
+      finishDictationStream: () =>
+        Promise.reject(new DictationStreamError("Speech model missing", { retryable: false })),
+    });
+    let failWith: Error | string = new Error("Disk full");
+    const { microphone } = mountDictation(daemon, {
+      saveLocalFile: async () => {
+        throw failWith;
+      },
+    });
+    const hasFinished = () => daemon.finishing.length === 1;
+    await start();
+    act(() => microphone.emitPcm(PCM));
+    await confirm();
+    await act(() => daemon.waitFor(hasFinished));
+    expect(latest.dictation!.status).toEqual({ kind: "failed" });
+    expect(latest.dictation!.canSaveRecording).toBe(true);
+
+    await act(() => latest.dictation!.saveDictationRecording());
+    expect(toastTexts()).toEqual(["Could not save recording: Disk full"]);
+    expect(latest.dictation!.status).toEqual({ kind: "failed" });
+    expect(latest.dictation!.hasBufferedAudio).toBe(true);
+    expect(latest.dictation!.canSaveRecording).toBe(true);
+
+    failWith = "";
+    await act(() => latest.dictation!.saveDictationRecording());
+    expect(toastTexts()).toEqual(["Could not save recording"]);
+    expect(latest.dictation!.hasBufferedAudio).toBe(true);
   });
 });

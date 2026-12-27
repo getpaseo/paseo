@@ -1,8 +1,9 @@
-import { View, Text, Pressable } from "react-native";
+import { View, Text, Pressable, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Download from "lucide-react-native/icons/download";
 import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -19,8 +20,11 @@ interface DictationOverlayProps {
   onAccept: () => void;
   onAcceptAndSend: () => void;
   onRetry: () => void;
+  onSaveRecording?: () => void;
   onDiscard: () => void;
 }
+
+type AccentPressableState = PressableStateCallbackType & { hovered?: boolean };
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -40,6 +44,7 @@ export function DictationOverlay({
   onAccept,
   onAcceptAndSend,
   onRetry,
+  onSaveRecording,
   onDiscard,
 }: DictationOverlayProps) {
   const { t } = useTranslation();
@@ -80,9 +85,42 @@ export function DictationOverlay({
           onAccept={onAccept}
           onAcceptAndSend={onAcceptAndSend}
           onRetry={onRetry}
+          onSaveRecording={onSaveRecording}
         />
       </View>
     </View>
+  );
+}
+
+function SecondaryAccentButton({
+  onPress,
+  accessibilityLabel,
+  Icon,
+}: {
+  onPress: () => void;
+  accessibilityLabel: string;
+  Icon: typeof ThemedDownload | typeof ThemedPencil;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      style={styles.button}
+    >
+      {({ hovered, pressed }: AccentPressableState) => (
+        <>
+          <View
+            style={[
+              styles.secondaryFill,
+              hovered && styles.secondaryFillHovered,
+              pressed && styles.secondaryFillPressed,
+            ]}
+          />
+          <Icon uniProps={onAccentIconMapping} strokeWidth={2.5} />
+        </>
+      )}
+    </Pressable>
   );
 }
 
@@ -91,39 +129,47 @@ function DictationActions({
   onAccept,
   onAcceptAndSend,
   onRetry,
-}: Pick<DictationOverlayProps, "status" | "onAccept" | "onAcceptAndSend" | "onRetry">) {
+  onSaveRecording,
+}: Pick<
+  DictationOverlayProps,
+  "status" | "onAccept" | "onAcceptAndSend" | "onRetry" | "onSaveRecording"
+>) {
   const { t } = useTranslation();
 
-  if (status.kind === "uploading") {
+  if (status.kind === "uploading" || awaitsDictationDecision(status)) {
     return (
-      <View style={styles.button}>
-        <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
-      </View>
-    );
-  }
-  if (awaitsDictationDecision(status)) {
-    return (
-      <Pressable
-        onPress={onRetry}
-        accessibilityRole="button"
-        accessibilityLabel={t("message.dictation.retry")}
-        style={[styles.button, styles.primaryButton]}
-      >
-        <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
-      </Pressable>
+      <>
+        {onSaveRecording ? (
+          <SecondaryAccentButton
+            onPress={onSaveRecording}
+            accessibilityLabel={t("message.dictation.saveRecording")}
+            Icon={ThemedDownload}
+          />
+        ) : null}
+        {status.kind === "uploading" ? (
+          <View style={styles.button}>
+            <ThemedLoadingSpinner uniProps={onAccentColorMapping} size="small" />
+          </View>
+        ) : (
+          <Pressable
+            onPress={onRetry}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.dictation.retry")}
+            style={[styles.button, styles.primaryButton]}
+          >
+            <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
+          </Pressable>
+        )}
+      </>
     );
   }
   return (
     <>
-      <Pressable
+      <SecondaryAccentButton
         onPress={onAccept}
-        accessibilityRole="button"
         accessibilityLabel={t("message.dictation.insert")}
-        style={styles.button}
-      >
-        <View style={styles.secondaryFill} />
-        <ThemedPencil uniProps={onAccentIconMapping} strokeWidth={2.5} />
-      </Pressable>
+        Icon={ThemedPencil}
+      />
       <Pressable
         onPress={onAcceptAndSend}
         accessibilityRole="button"
@@ -138,6 +184,7 @@ function DictationActions({
 
 const ThemedX = withUnistyles(X);
 const ThemedArrowUp = withUnistyles(ArrowUp);
+const ThemedDownload = withUnistyles(Download);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedRefreshCcw = withUnistyles(RefreshCcw);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -211,5 +258,11 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.accentForeground,
     opacity: 0.25,
+  },
+  secondaryFillHovered: {
+    opacity: 0.35,
+  },
+  secondaryFillPressed: {
+    opacity: 0.45,
   },
 }));
