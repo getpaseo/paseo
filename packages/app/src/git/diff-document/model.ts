@@ -962,7 +962,7 @@ export function resolveRelayoutScrollTop(
   for (const file of next.files) {
     if (!byPath.has(file.path)) byPath.set(file.path, file);
   }
-  let changed: DiffFileSection | undefined;
+  let changed: { previous: DiffFileSection; next: DiffFileSection } | undefined;
   for (const file of previous.files) {
     const nextFile = byPath.get(file.path);
     if (!nextFile || nextFile.isCollapsed === file.isCollapsed) continue;
@@ -970,12 +970,14 @@ export function resolveRelayoutScrollTop(
       changed = undefined;
       break;
     }
-    changed = file;
+    changed = { previous: file, next: nextFile };
   }
   if (changed) {
     const headerDelta =
-      changed.top <= scrollTop && scrollTop < changed.bottom ? 0 : changed.top - scrollTop;
-    return Math.max(0, byPath.get(changed.path)!.top - headerDelta);
+      changed.previous.top <= scrollTop && scrollTop < changed.previous.bottom
+        ? 0
+        : changed.previous.top - scrollTop;
+    return Math.max(0, changed.next.top - headerDelta);
   }
   const anchor = captureScrollAnchor(previous, scrollTop);
   return anchor ? resolveScrollAnchor(next, anchor) : scrollTop;
