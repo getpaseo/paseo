@@ -30,7 +30,7 @@ export const daemonReloadSchema: OutputSchema<DaemonReloadResult> = {
     if (result.data.overrideControlledPaths.length > 0) {
       lines.push(
         "",
-        "Warning: These settings are controlled by daemon launch overrides:",
+        "Warning: Environment variables or flags set when the daemon started override these settings:",
         ...result.data.overrideControlledPaths.map((path) => `  ${path}`),
       );
     }

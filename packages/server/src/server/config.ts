@@ -41,6 +41,13 @@ export {
   editPersistedConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
+export {
+  applyRelaySettingsChange,
+  assertRelayChangeUnlocked,
+  RelaySettingsError,
+  type RelayLocks,
+  type RelaySettingsChange,
+} from "./relay-settings.js";
 export { getMainListenAddress } from "./listeners.js";
 
 const DEFAULT_APP_BASE_URL = "https://app.paseo.sh";
