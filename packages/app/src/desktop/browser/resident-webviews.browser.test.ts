@@ -19,6 +19,10 @@ import {
   setCommandCenterFocusRestoreElement,
   takeCommandCenterFocusRestoreElement,
 } from "../../utils/command-center-focus-restore";
+import {
+  startSurfaceFrameProbe,
+  summarizeSurfaceSwitchSamples,
+} from "../../../../desktop/src/features/browser-surface-bench";
 
 const RESIDENT_HOST_ID = "paseo-browser-resident-webviews";
 const attachedBrowsers: Array<{
@@ -675,5 +679,72 @@ describe("guest viewport confirmation", () => {
       () => id,
     );
     await expectTimeout(results);
+  });
+});
+
+// PERF-01 harness math only. Browser-mode Chromium is NOT the Electron
+// surface; fixture values below are arithmetic inputs, not measurements.
+describe("surface bench harness math (not Electron measurements)", () => {
+  it("summarizes fixed fixture samples with median and nearest-rank p95", () => {
+    const timeToPaintMs = [40, 12, 24, 18, 30, 22, 26, 16, 34, 20];
+    const longFrames = [0, 1, 2, 0, 1, 0, 2, 1, 0, 2];
+    const summary = summarizeSurfaceSwitchSamples(
+      timeToPaintMs.map((value, index) => ({
+        switchIndex: index + 1,
+        timeToPaintMs: value,
+        longFrames: longFrames[index] as number,
+        framesObserved: 600,
+      })),
+    );
+
+    expect(summary).toEqual({
+      sampleCount: 10,
+      medianTimeToPaintMs: 23,
+      p95TimeToPaintMs: 40,
+      totalLongFrames: 9,
+      totalFramesObserved: 6000,
+      longFrameRate: 9 / 6000,
+    });
+  });
+
+  it("returns null instead of inventing a summary for zero samples", () => {
+    expect(summarizeSurfaceSwitchSamples([])).toBeNull();
+  });
+
+  it("rejects negative fixture values instead of summarizing them", () => {
+    expect(() =>
+      summarizeSurfaceSwitchSamples([
+        { switchIndex: 1, timeToPaintMs: -1, longFrames: 0, framesObserved: 60 },
+      ]),
+    ).toThrow(RangeError);
+  });
+
+  it("counts long frames from a deterministic fake rAF cadence", () => {
+    let pending: ((timeMs: number) => void) | null = null;
+    const probe = startSurfaceFrameProbe({
+      requestAnimationFrame: (callback) => {
+        pending = callback;
+      },
+      now: () => 0,
+    });
+    const tick = (timeMs: number) => {
+      const callback = pending;
+      pending = null;
+      if (!callback) {
+        throw new Error("Expected a scheduled frame callback");
+      }
+      callback(timeMs);
+    };
+
+    tick(16);
+    tick(32);
+    tick(120);
+    tick(136);
+
+    expect(probe.stop()).toEqual({
+      framesObserved: 4,
+      longFrames: 1,
+      frameDeltasMs: [16, 16, 88, 16],
+    });
   });
 });
