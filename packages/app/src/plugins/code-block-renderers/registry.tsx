@@ -1,4 +1,4 @@
-import { isValidElement, useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { isValidElement, useCallback, useMemo, type ReactNode } from "react";
 import type {
   PluginCodeBlockContext,
   PluginCodeBlockRendererContribution,
@@ -16,7 +16,7 @@ import { RenderErrorBoundary } from "@/components/render-error-boundary";
 import { useUnchangedValue } from "@/hooks/use-unchanged-value";
 import { PluginInstallationProvider } from "../installation-provider";
 import { usePluginHostProps } from "../item-host";
-import { pluginRegistry } from "../registry";
+import { useInstalledPlugins } from "../registry";
 import type { InstalledPlugin } from "../types";
 
 interface Target {
@@ -24,9 +24,6 @@ interface Target {
   renderer: PluginCodeBlockRendererContribution;
 }
 
-const NO_SUBSCRIBE = () => () => {};
-const EMPTY_PLUGINS: InstalledPlugin[] = [];
-const GET_EMPTY_PLUGINS = () => EMPTY_PLUGINS;
 const EMPTY_TARGETS: readonly Target[] = [];
 
 /** A publish copies every plugin, so only a new contribution or language is a change. */
@@ -42,11 +39,7 @@ function isSameTargets(a: readonly Target[], b: readonly Target[]): boolean {
 
 /** A host's renderers in the order they are asked: the plugins' published order, then registration. */
 function useTargets(serverId: string, enabled: boolean): readonly Target[] {
-  const plugins = useSyncExternalStore(
-    enabled ? pluginRegistry.subscribe : NO_SUBSCRIBE,
-    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_PLUGINS,
-    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_PLUGINS,
-  );
+  const plugins = useInstalledPlugins(enabled);
   const targets = useMemo(
     () =>
       enabled

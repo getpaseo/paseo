@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { PluginMarkdownMatcherPressContext } from "@getpaseo/plugin/client";
 import {
   HostMarkdownMatchersContext,
@@ -15,7 +15,7 @@ import {
 } from "../actions";
 import { createPluginClientStateSource } from "../client-state/source";
 import { createPluginNavigation, usePluginNavigate } from "../navigation";
-import { pluginRegistry } from "../registry";
+import { pluginRegistry, useInstalledPlugins } from "../registry";
 import type { InstalledPlugin } from "../types";
 import type { PluginMarkdownMatcher } from "./contribution";
 
@@ -30,9 +30,6 @@ interface RegisteredMatcher extends HostMarkdownMatcher {
   readonly contribution: PluginMarkdownMatcher;
 }
 
-const NO_SUBSCRIBE = () => () => {};
-const EMPTY_PLUGINS: InstalledPlugin[] = [];
-const GET_EMPTY_PLUGINS = () => EMPTY_PLUGINS;
 const EMPTY_MATCHERS: readonly RegisteredMatcher[] = [];
 
 /** A publish copies every plugin, so only a new contribution is a change. */
@@ -44,11 +41,7 @@ function isSameMatchers(a: readonly RegisteredMatcher[], b: readonly RegisteredM
 }
 
 function useRegisteredMatchers(serverId: string, enabled: boolean): readonly RegisteredMatcher[] {
-  const plugins = useSyncExternalStore(
-    enabled ? pluginRegistry.subscribe : NO_SUBSCRIBE,
-    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_PLUGINS,
-    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_PLUGINS,
-  );
+  const plugins = useInstalledPlugins(enabled);
   const registered = useMemo(
     () =>
       enabled

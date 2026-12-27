@@ -239,6 +239,7 @@ describe("PluginMarkdownSurface", () => {
 
   it("propagates runtime theme changes to active plugin renderers", () => {
     const initialTheme = UnistylesRuntime.themeName;
+    const initialAdaptive = UnistylesRuntime.hasAdaptiveThemes;
     const targetTheme = initialTheme === "light" ? "dark" : "light";
     const seenThemes: (string | undefined)[] = [];
 
@@ -269,11 +270,12 @@ describe("PluginMarkdownSurface", () => {
       expect(seenThemes.at(-1)).toBe(targetTheme);
       expect(seenThemes.at(-1)).not.toBe(initialAppearance);
     } finally {
-      if (initialTheme) {
-        act(() => {
+      act(() => {
+        if (initialTheme) {
           UnistylesRuntime.setTheme(initialTheme);
-        });
-      }
+        }
+        UnistylesRuntime.setAdaptiveThemes(initialAdaptive);
+      });
     }
   });
 });

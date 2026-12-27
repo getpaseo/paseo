@@ -1,8 +1,8 @@
-import { useCallback, useMemo, useSyncExternalStore, type ComponentType } from "react";
+import { useMemo, type ComponentType } from "react";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
-import { useHostRuntimeStore, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "./client-state/source";
 import { resolvePluginPlatform } from "./platform";
@@ -10,10 +10,6 @@ import type { PluginEnvironment } from "./popover";
 import { SurfaceErrorBoundary } from "./surface-error-boundary";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
-
-const NO_SUBSCRIBE = () => () => {};
-const EMPTY_HOSTS: ReturnType<HostRuntimeStore["getHosts"]> = [];
-const GET_EMPTY_HOSTS = () => EMPTY_HOSTS;
 
 /** `withUnistyles` mapping that hands a host the plugin theme. */
 export const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
@@ -39,17 +35,7 @@ export function usePluginHostProps(
   enabled = true,
 ): PluginHostProps | null {
   const compact = useIsCompactFormFactor();
-  const store = useHostRuntimeStore();
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => store.subscribeHostList(onStoreChange),
-    [store],
-  );
-  const getHosts = useCallback(() => store.getHosts(), [store]);
-  const hosts = useSyncExternalStore(
-    enabled ? subscribe : NO_SUBSCRIBE,
-    enabled ? getHosts : GET_EMPTY_HOSTS,
-    enabled ? getHosts : GET_EMPTY_HOSTS,
-  );
+  const hosts = useHosts(enabled);
   const label = enabled
     ? (hosts.find((host) => host.serverId === serverId)?.label ?? serverId)
     : serverId;
