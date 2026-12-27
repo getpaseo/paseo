@@ -1012,6 +1012,8 @@ test("timeline pages are bounded only for clients that advertise support", async
   for (const callId of callIds) {
     await daemon.daemon.agentManager.appendTimelineItem(agent.id, toolCall(callId));
   }
+  // The first tool gets a late update, so its anchor and its latest seq differ.
+  await daemon.daemon.agentManager.appendTimelineItem(agent.id, toolCall(callIds[0]!));
   provider.session.push({
     type: "provider_subagent",
     provider: "mock",
@@ -1039,6 +1041,7 @@ test("timeline pages are bounded only for clients that advertise support", async
   });
   expect(toolCallIds(legacyTail.entries.map((row) => row.item))).toEqual(callIds);
   expect(legacyTail.hasOlder).toBe(false);
+  expect(legacyTail.entries[0]).toMatchObject({ seqStart: 1, seqEnd: 251 });
   const boundedTail = await capable.client.fetchAgentTimeline(agent.id, {
     direction: "tail",
     limit: 0,
@@ -1076,10 +1079,18 @@ test("timeline pages are bounded only for clients that advertise support", async
   await legacy.barrier("pages-rewind");
   const replayed = legacy.messages.flatMap((message) =>
     message.type === "agent_stream" && message.payload.event.type === "timeline"
-      ? [message.payload.event.item]
+      ? [
+          {
+            item: message.payload.event.item,
+            seqStart: message.payload.seqStart,
+            seq: message.payload.seq,
+          },
+        ]
       : [],
   );
-  expect(toolCallIds(replayed)).toEqual(callIds);
+  expect(replayed).toEqual(
+    legacyTail.entries.map(({ item, seqStart, seqEnd }) => ({ item, seqStart, seq: seqEnd })),
+  );
 }, 30_000);
 
 async function createAttentionWorkspace(client: DaemonClient): Promise<string> {

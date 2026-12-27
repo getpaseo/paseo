@@ -111,7 +111,7 @@ export {
  */
 export class DeferredTimelineBackend implements AgentTimelineBackend {
   readonly appends: TimelineEntry[][] = [];
-  /** Fetches with `limit: 0`, which load every row only with `legacyPages`. */
+  /** Reads that load every row: a fetch with `limit: 0` and no page budget. */
   fullHistoryReads = 0;
   failNextAppend = false;
   failNextRetire = false;
@@ -238,7 +238,7 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     scope: TimelineScope,
     options: AgentTimelineFetchOptions,
   ): Promise<AgentTimelineFetchResult> {
-    if (options.limit === 0) this.fullHistoryReads += 1;
+    if (options.limit === 0 && options.legacyPages) this.fullHistoryReads += 1;
     return this.defer(() => this.inner.fetch(scope, options));
   }
   rowsBefore(
