@@ -1,4 +1,4 @@
-import { Children, createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, isValidElement, useContext, useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
@@ -22,6 +22,24 @@ export {
 
 const ToolbarStyleContext = createContext<ToolbarStyle | null>(null);
 
+/** Zero-allocation equivalent of `Children.toArray(node).length > 0`, including generic iterables. */
+export function hasRenderableChild(node: ReactNode): boolean {
+  if (node === null || node === undefined || typeof node === "boolean") return false;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      if (hasRenderableChild(node[i])) return true;
+    }
+    return false;
+  }
+  if (typeof node === "object" && !isValidElement(node) && Symbol.iterator in node) {
+    for (const item of node as Iterable<ReactNode>) {
+      if (hasRenderableChild(item)) return true;
+    }
+    return false;
+  }
+  return true;
+}
+
 export function useToolbarStyle(override?: ToolbarStyle): ToolbarStyle {
   const inherited = useContext(ToolbarStyleContext);
   const touchPrimaryPointer = useIsTouchPrimaryPointer();
@@ -36,20 +54,39 @@ export interface ToolbarChromeProps {
   bareChromeScope?: Exclude<IconButtonChromeScope, "pill">;
 }
 
+function ToolbarChromeAuto({
+  children,
+  bareChromeScope,
+}: {
+  children: ReactNode;
+  bareChromeScope: Exclude<IconButtonChromeScope, "pill">;
+}) {
+  const touchPrimaryPointer = useIsTouchPrimaryPointer();
+  return (
+    <ToolbarChrome
+      toolbarStyle={resolveToolbarStyle(touchPrimaryPointer)}
+      bareChromeScope={bareChromeScope}
+    >
+      {children}
+    </ToolbarChrome>
+  );
+}
+
 /** Establishes pill chrome on touch-primary devices and preserves bare icons on pointer devices. */
 export function ToolbarChrome({
   children,
   toolbarStyle,
   bareChromeScope = "default",
 }: ToolbarChromeProps) {
-  const touchPrimaryPointer = useIsTouchPrimaryPointer();
-  const resolvedStyle = toolbarStyle ?? resolveToolbarStyle(touchPrimaryPointer);
-  const chromeScope: IconButtonChromeScope = resolvedStyle === "pill" ? "pill" : bareChromeScope;
-  return (
-    <ToolbarStyleContext.Provider value={resolvedStyle}>
-      <IconButtonChromeProvider value={chromeScope}>{children}</IconButtonChromeProvider>
-    </ToolbarStyleContext.Provider>
-  );
+  if (toolbarStyle !== undefined) {
+    const chromeScope: IconButtonChromeScope = toolbarStyle === "pill" ? "pill" : bareChromeScope;
+    return (
+      <ToolbarStyleContext.Provider value={toolbarStyle}>
+        <IconButtonChromeProvider value={chromeScope}>{children}</IconButtonChromeProvider>
+      </ToolbarStyleContext.Provider>
+    );
+  }
+  return <ToolbarChromeAuto bareChromeScope={bareChromeScope}>{children}</ToolbarChromeAuto>;
 }
 
 export interface ToolbarPillGroupProps {
@@ -72,14 +109,13 @@ export function ToolbarPillGroup({
 }: ToolbarPillGroupProps) {
   const toolbarStyle = useToolbarStyle();
   const isVertical = orientation === "vertical";
-  const groupStyle = useMemo(
-    () => [
-      isVertical ? styles.verticalGroup : styles.horizontalGroup,
-      toolbarStyle === "pill" ? { gap: spacing } : styles.bareGroup,
-      style,
-    ],
-    [isVertical, spacing, style, toolbarStyle],
-  );
+  const groupStyle = useMemo(() => {
+    let gapStyle: StyleProp<ViewStyle> = styles.bareGroup;
+    if (toolbarStyle === "pill") {
+      gapStyle = spacing === FLOATING_GAP ? styles.defaultPillGap : { gap: spacing };
+    }
+    return [isVertical ? styles.verticalGroup : styles.horizontalGroup, gapStyle, style];
+  }, [isVertical, spacing, style, toolbarStyle]);
 
   if (toolbarStyle === "pill") {
     return (
@@ -103,8 +139,7 @@ export interface ToolbarCapsuleProps {
   testID?: string;
 }
 
-/** Wraps adjacent triggers in a 48pt `FloatingCapsule` (`40pt` pitch) on touch, or bare container on pointer. */
-export function ToolbarCapsule({
+function useToolbarCapsuleElement({
   children,
   orientation = "horizontal",
   floating = true,
@@ -113,31 +148,30 @@ export function ToolbarCapsule({
 }: ToolbarCapsuleProps) {
   const toolbarStyle = useToolbarStyle();
   const isVertical = orientation === "vertical";
-  const bareStyle = useMemo(
-    () => [isVertical ? styles.bareVerticalCapsule : styles.bareHorizontalCapsule, style],
-    [isVertical, style],
-  );
+  const bareStyle = useMemo(() => {
+    const baseStyle = isVertical ? styles.bareVerticalCapsule : styles.bareHorizontalCapsule;
+    return style ? [baseStyle, style] : baseStyle;
+  }, [isVertical, style]);
 
-  if (Children.toArray(children).length === 0) return null;
-  if (toolbarStyle === "pill") {
+  if (!hasRenderableChild(children)) return null;
+  if (toolbarStyle !== "pill") {
     return (
-      <IconButtonChromeProvider value="pill">
-        <FloatingCapsule
-          floating={floating}
-          orientation={orientation}
-          style={style}
-          testID={testID}
-        >
-          {children}
-        </FloatingCapsule>
-      </IconButtonChromeProvider>
+      <View style={bareStyle} testID={testID}>
+        {children}
+      </View>
     );
   }
+
   return (
-    <View style={bareStyle} testID={testID}>
+    <FloatingCapsule floating={floating} orientation={orientation} style={style} testID={testID}>
       {children}
-    </View>
+    </FloatingCapsule>
   );
+}
+
+/** Wraps adjacent triggers in a 48pt `FloatingCapsule` (`40pt` pitch) on touch, or bare container on pointer. */
+export function ToolbarCapsule(props: ToolbarCapsuleProps) {
+  return useToolbarCapsuleElement(props);
 }
 
 export interface ToolbarPillProps {
@@ -149,16 +183,13 @@ export interface ToolbarPillProps {
 
 /** Wraps a standalone icon trigger (Menu, Back, Close) in a 48×48 pill on touch, or bare on pointer. */
 export function ToolbarPill({ children, floating = true, style, testID }: ToolbarPillProps) {
-  return (
-    <ToolbarCapsule floating={floating} style={style} testID={testID}>
-      {children}
-    </ToolbarCapsule>
-  );
+  return useToolbarCapsuleElement({ children, floating, style, testID });
 }
 
 const styles = StyleSheet.create((theme) => ({
   horizontalGroup: { flexDirection: "row", alignItems: "center" },
   verticalGroup: { flexDirection: "column", alignItems: "center" },
+  defaultPillGap: { gap: FLOATING_GAP },
   bareGroup: { gap: theme.spacing[1] },
   bareHorizontalCapsule: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   bareVerticalCapsule: { flexDirection: "column", alignItems: "center", gap: theme.spacing[1] },

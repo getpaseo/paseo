@@ -1,16 +1,8 @@
-import {
-  createContext,
-  useContext,
-  useMemo,
-  useRef,
-  useState,
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-} from "react";
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GestureResponderEvent } from "react-native";
 import type { LinkContextMenuEvent } from "react-native-enriched-markdown";
-import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
+import { ContextMenu } from "@/components/ui/context-menu";
+import type { Rect } from "@/components/ui/menu";
 import { isWeb } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { LinkMenuSurface } from "./internal/surface";
@@ -21,13 +13,19 @@ export type { LinkMenuSubject, LinkMenuWorkspace } from "./internal/types";
 /** Opens the menu for a link. False when the link has none, so the platform's own menu stays. */
 type OpenLinkMenu = (link: LinkMenuLink, point: Point) => boolean;
 
+interface LinkMenuSession {
+  link: OpenedLink;
+  anchorRect: Rect;
+  open: boolean;
+}
+
 const LinkMenuContext = createContext<OpenLinkMenu | null>(null);
 
 export function useOpenLinkMenu(): OpenLinkMenu | null {
   return useContext(LinkMenuContext);
 }
 
-/** One menu for every link in a piece of Markdown. Adds no view of its own. */
+/** One menu for every link in a piece of Markdown. Adds no view or menu root while closed. */
 export function LinkMenu({
   describeLink,
   children,
@@ -35,53 +33,54 @@ export function LinkMenu({
   describeLink: (link: LinkMenuLink) => LinkMenuSubject | null;
   children: ReactNode;
 }) {
-  const [opened, setOpened] = useState<OpenedLink | null>(null);
-  // The surface holds its workspace's hooks, so it lives only as long as the menu is open.
-  const handleOpenChange = useStableEvent((open: boolean) => {
-    if (!open) setOpened(null);
-  });
-  return (
-    <ContextMenu onOpenChange={handleOpenChange}>
-      <LinkMenuHost describeLink={describeLink} setOpened={setOpened}>
-        {children}
-      </LinkMenuHost>
-      {opened ? <LinkMenuSurface link={opened} /> : null}
-    </ContextMenu>
-  );
-}
-
-function LinkMenuHost({
-  describeLink,
-  setOpened,
-  children,
-}: {
-  describeLink: (link: LinkMenuLink) => LinkMenuSubject | null;
-  setOpened: Dispatch<SetStateAction<OpenedLink | null>>;
-  children: ReactNode;
-}) {
-  const menu = useContextMenu();
+  const [session, setSession] = useState<LinkMenuSession | null>(null);
 
   const open = useStableEvent((link: LinkMenuLink, point: Point) => {
     const subject = describeLink(link);
     if (!subject) return false;
+    const anchorRect: Rect = { ...point, width: 0, height: 0 };
     if (subject.kind === "link") {
-      setOpened(subject);
+      setSession({ link: subject, anchorRect, open: true });
     } else {
       // The menu opens on what the link says and settles on what the host finds.
       const lookup = subject.inspection.lookup();
-      setOpened({ ...subject, lookup, found: null });
+      setSession({ link: { ...subject, lookup, found: null }, anchorRect, open: true });
       void lookup.then((found) =>
-        setOpened((current) =>
-          current?.kind === "path" && current.lookup === lookup ? { ...current, found } : current,
+        setSession((current) =>
+          current?.link.kind === "path" && current.link.lookup === lookup
+            ? { ...current, link: { ...current.link, found } }
+            : current,
         ),
       );
     }
-    menu.setAnchorRect({ ...point, width: 0, height: 0 });
-    menu.setOpen(true);
     return true;
   });
 
-  return <LinkMenuContext.Provider value={open}>{children}</LinkMenuContext.Provider>;
+  const handleOpenChange = useStableEvent((nextOpen: boolean) => {
+    if (!nextOpen) {
+      setSession((current) => (current ? { ...current, open: false } : null));
+    }
+  });
+
+  const handleDismissed = useStableEvent(() => {
+    setSession((current) => (current?.open ? current : null));
+  });
+
+  return (
+    <LinkMenuContext.Provider value={open}>
+      {children}
+      {session ? (
+        <ContextMenu
+          open={session.open}
+          anchorRect={session.anchorRect}
+          enabledOnMobile
+          onOpenChange={handleOpenChange}
+        >
+          <LinkMenuSurface link={session.link} onDismissed={handleDismissed} />
+        </ContextMenu>
+      ) : null}
+    </LinkMenuContext.Provider>
+  );
 }
 
 /**

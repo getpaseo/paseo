@@ -4,14 +4,17 @@ import {
   isValidElement,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { View, type GestureResponderEvent } from "react-native";
-import { GestureDetector } from "react-native-gesture-handler";
+import { Gesture, GestureDetector, type PanGesture } from "react-native-gesture-handler";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import type {
   PointerDragGroupProps,
   PointerDragHandleProps,
@@ -78,10 +81,42 @@ function createTouchProps(handler: HandleTouchHandler) {
 
 const NativeHandleContext = createContext<HandleTouchHandler | null>(null);
 
+function RetainedGestureDetector({
+  panGesture,
+  retainedGestureHost,
+  gestureHostPresented,
+  onHidden,
+  children,
+}: {
+  panGesture: PanGesture;
+  retainedGestureHost: boolean;
+  gestureHostPresented?: boolean;
+  onHidden: () => void;
+  children: ReactElement;
+}): ReactElement {
+  const panelActive = useRetainedPanelActive({
+    subscribe: retainedGestureHost && gestureHostPresented === undefined,
+  });
+  const presented = gestureHostPresented ?? panelActive;
+  useEffect(() => {
+    if (!presented) onHidden();
+  }, [onHidden, presented]);
+  // Changing the gesture count reattaches handlers when a retained native tag reappears. A config
+  // update alone leaves RNGH's old attachment in place.
+  const gesture = useMemo(
+    () =>
+      presented ? panGesture : Gesture.Simultaneous(panGesture, Gesture.Manual().enabled(false)),
+    [panGesture, presented],
+  );
+  return <GestureDetector gesture={gesture}>{children}</GestureDetector>;
+}
+
 export function PointerDragGroup({
   axis,
   disabled = false,
   simultaneousGestureRef,
+  retainedGestureHost = false,
+  gestureHostPresented,
   overlayX,
   overlayY,
   children,
@@ -112,13 +147,21 @@ export function PointerDragGroup({
 
   return (
     <NativeDragGroupContext.Provider value={controller}>
-      <GestureDetector gesture={panGesture}>{detectorChild}</GestureDetector>
+      <RetainedGestureDetector
+        panGesture={panGesture}
+        retainedGestureHost={retainedGestureHost}
+        gestureHostPresented={gestureHostPresented}
+        onHidden={controller.dispose}
+      >
+        {detectorChild}
+      </RetainedGestureDetector>
     </NativeDragGroupContext.Provider>
   );
 }
 
 function GroupedPointerDriverHost({
   source,
+  preserveActiveOnUnmount = false,
   style,
   testID,
   session,
@@ -129,6 +172,10 @@ function GroupedPointerDriverHost({
 }: PointerDriverHostProps & { controller: NativeDragGroupController }): ReactElement {
   const [rowToken] = useState(() => controller.allocateRowToken());
   const overlay = useMemo<OverlayPair>(() => ({ x: overlayX, y: overlayY }), [overlayX, overlayY]);
+  const preserveActiveRef = useRef(preserveActiveOnUnmount);
+  useLayoutEffect(() => {
+    preserveActiveRef.current = preserveActiveOnUnmount;
+  }, [preserveActiveOnUnmount]);
 
   useLayoutEffect(() => {
     controller.upsertRow(rowToken, { source, session, overlay });
@@ -136,7 +183,7 @@ function GroupedPointerDriverHost({
 
   useLayoutEffect(
     () => () => {
-      controller.unregisterRow(rowToken);
+      controller.unregisterRow(rowToken, { preserveActive: preserveActiveRef.current });
     },
     [controller, rowToken],
   );
@@ -205,10 +252,19 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 
 export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const onHandleTouch = useContext(NativeHandleContext);
+  const disabled = Boolean(props.disabled);
   const touchProps = useMemo(
-    () => (onHandleTouch ? createTouchProps(onHandleTouch) : undefined),
-    [onHandleTouch],
+    () => (!disabled && onHandleTouch ? createTouchProps(onHandleTouch) : undefined),
+    [disabled, onHandleTouch],
   );
+
+  if (props.variant === "container") {
+    return (
+      <View collapsable={false} {...touchProps} style={props.style} testID={props.testID}>
+        {props.children}
+      </View>
+    );
+  }
 
   return (
     <View

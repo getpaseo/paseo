@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import Check from "lucide-react-native/icons/check";
@@ -12,19 +12,17 @@ import {
   FULL_SHEET_SNAP_POINTS,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
-import { SettingsCard } from "@/components/settings";
-import { useSettingsRowLayout } from "@/components/settings/row-density";
+import { SettingsCard, SettingsChoiceRow } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ALERT_ICON_SIZE, CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { CopyableLink } from "@/devices/copyable-link";
 import { PairingQrTile } from "@/devices/pairing-qr-tile";
-import { ICON_SIZE } from "@/styles/theme";
+import { describeRelayLock } from "@/devices/relay-hint";
 import type { InviteExpiry } from "./model";
 import {
   INVITE_ROLE_CAPABILITIES,
@@ -49,6 +47,10 @@ const CONNECT_SNAP_POINTS: string[] = ["72%", "92%"];
 // A product name, the same in every language.
 const TAILSCALE_LABEL = "Tailscale";
 const ROLES: readonly InviteRole[] = ["collaborator", "owner"];
+const ROLE_LABEL_KEYS: Record<InviteRole, string> = {
+  collaborator: "devices.access.roleCollaborator",
+  owner: "devices.access.roleOwner",
+};
 
 const ThemedCheck = withUnistyles(Check);
 const ThemedX = withUnistyles(X);
@@ -59,8 +61,6 @@ const HIDDEN_SIZER_ACCESSIBILITY = {
   importantForAccessibility: "no-hide-descendants" as const,
   "aria-hidden": true,
 };
-
-type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
 export interface PairOrInviteModalProps {
   serverId: string;
@@ -230,12 +230,15 @@ function InviteSomeoneFormStep({ form, onSubmit }: { form: InviteForm; onSubmit:
       <Field label={t("devices.invite.role")}>
         <SettingsCard testID="pair-or-invite-role">
           {ROLES.map((role) => (
-            <RoleOptionRow
+            <SettingsChoiceRow
               key={role}
-              role={role}
+              value={role}
+              label={t(ROLE_LABEL_KEYS[role])}
+              hint={t(INVITE_ROLE_CAPABILITIES[role].summaryKey)}
               selected={state.role === role}
               disabled={busy}
               onSelect={model.setRole}
+              testID={`pair-or-invite-role-${role}`}
             />
           ))}
         </SettingsCard>
@@ -255,60 +258,6 @@ function InviteSomeoneFormStep({ form, onSubmit }: { form: InviteForm; onSubmit:
         <RelayOffAlert enableRelay={enableRelay} />
       ) : null}
     </View>
-  );
-}
-
-function RoleOptionRow({
-  role,
-  selected,
-  disabled,
-  onSelect,
-}: {
-  role: InviteRole;
-  selected: boolean;
-  disabled: boolean;
-  onSelect: (role: InviteRole) => void;
-}) {
-  const { t } = useTranslation();
-  const layout = useSettingsRowLayout();
-  const label =
-    role === "owner" ? t("devices.access.roleOwner") : t("devices.access.roleCollaborator");
-  const summary = t(INVITE_ROLE_CAPABILITIES[role].summaryKey);
-  const handlePress = useCallback(() => onSelect(role), [onSelect, role]);
-  const accessibilityState = useMemo(() => ({ checked: selected, disabled }), [disabled, selected]);
-  const rowStyle = useCallback(
-    ({ hovered, pressed }: HoverState) => [
-      layout.row,
-      styles.radioRow,
-      Boolean(hovered) && !disabled && styles.radioHovered,
-      pressed && !disabled && styles.radioPressed,
-      disabled && styles.disabled,
-    ],
-    [disabled, layout],
-  );
-
-  return (
-    <PressHighlight
-      accessibilityRole="radio"
-      accessibilityLabel={label}
-      accessibilityState={accessibilityState}
-      aria-checked={selected}
-      disabled={disabled}
-      onPress={handlePress}
-      style={rowStyle}
-      highlightStyle={styles.radioPressed}
-      testID={`pair-or-invite-role-${role}`}
-    >
-      <View style={styles.radioText}>
-        <Text style={layout.title}>{label}</Text>
-        <Text style={[layout.hint, styles.radioHint]}>{summary}</Text>
-      </View>
-      <View style={styles.radioCheckSlot}>
-        {selected ? (
-          <ThemedCheck size={ICON_SIZE.sm} uniProps={foregroundIconColorMapping} />
-        ) : null}
-      </View>
-    </PressHighlight>
   );
 }
 
@@ -506,13 +455,24 @@ function shareHintText(linkKind: InviteLinkKind, recipient: string | null, t: TF
 
 function submitErrorMessage(error: InviteSubmitError, t: TFunction): string {
   if (error.kind === "noLink") return t("devices.invite.noLink");
-  if (error.kind === "connectionLost") return t("devices.access.changeConnectionLost");
+  if (error.kind === "connectionLost") return t("devices.invite.createConnectionLost");
   return error.message || t("devices.invite.createFailed");
 }
 
 function RelayOffAlert({ enableRelay }: { enableRelay: InviteForm["enableRelay"] }) {
   const { t } = useTranslation();
-  const { enable, isPending, error } = enableRelay;
+  const { lock, enable, isPending, error } = enableRelay;
+  if (lock) {
+    return (
+      <Alert
+        size="sm"
+        variant="info"
+        title={t("devices.invite.relayOff")}
+        description={describeRelayLock(lock.source, t)}
+        testID="pair-or-invite-relay-off"
+      />
+    );
+  }
   return (
     <Alert
       size="sm"
@@ -593,33 +553,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   form: {
     gap: theme.spacing[4],
-  },
-  radioRow: {
-    flexWrap: "nowrap",
-    gap: theme.spacing[3],
-  },
-  radioText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  radioHint: {
-    lineHeight: Math.round(theme.fontSize.sm * 1.35),
-  },
-  radioCheckSlot: {
-    width: ICON_SIZE.sm,
-    height: ICON_SIZE.sm,
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  radioHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  radioPressed: {
-    backgroundColor: theme.colors.surface3,
-  },
-  disabled: {
-    opacity: theme.opacity[50],
   },
   capabilitiesStack: {
     position: "relative",

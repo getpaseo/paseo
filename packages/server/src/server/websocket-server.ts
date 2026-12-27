@@ -330,6 +330,11 @@ interface PendingChallengeState {
 
 type HelloAnswer = AccessHelloAnswer<SessionAdmission>;
 
+interface SocketClose {
+  code: number;
+  reason: string;
+}
+
 interface SocketDetachDetails {
   code?: number;
   reason?: unknown;
@@ -850,6 +855,9 @@ const WS_CLOSE_HELLO_TIMEOUT = 4001;
 const WS_CLOSE_INVALID_HELLO = 4002;
 const WS_CLOSE_INCOMPATIBLE_PROTOCOL = 4003;
 const WS_CLOSE_SERVER_SHUTDOWN = 1001;
+// "Service restart", which the hosted relay also sends. The client's access still stands, so it
+// keeps its sign-in and reconnects.
+const WS_CLOSE_RELAY_LEFT = 1012;
 const WS_PROTOCOL_VERSION = 1;
 const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
 
@@ -2499,6 +2507,7 @@ export class VoiceAssistantWebSocketServer {
       mcpServer: this.mcpServer,
       getSourceLocalEndpoint: (source) => this.socketLocalEndpoints.get(source),
       isSourceLocalClient: (source) => this.isSourceLocalClient(source),
+      isSourceOnRelay: (source) => this.isSourceOnRelay(source),
       sourceId: options.sourceId,
       browserToolsBroker: this.browserToolsBroker,
       clientId: options.clientId,
@@ -3604,6 +3613,14 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  private offersRelayControls(): boolean {
+    return (
+      this.advertiseDaemonStatusRpc &&
+      this.advertiseRelayConfig &&
+      this.daemonRuntimeConfig?.relay != null
+    );
+  }
+
   private buildServerInfoStatusPayload(connection: SessionConnection): ServerInfoStatusPayload {
     const machineKind = getCachedHostMachineKind();
     const session = connection.session;
@@ -3716,6 +3733,8 @@ export class VoiceAssistantWebSocketServer {
         speechSettings: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
+        // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
+        ...(this.offersRelayControls() ? { relayControls: true } : {}),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: true,
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
@@ -3777,6 +3796,8 @@ export class VoiceAssistantWebSocketServer {
         timelineRewindOperations: true,
         // COMPAT(providerSwitching): added in v0.18.0, remove gate after 2027-05-25.
         providerSwitching: true,
+        // COMPAT(imperativeProviderSwitch): added in v0.23.0, remove gate after 2027-06-27.
+        imperativeProviderSwitch: true,
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: true,
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
@@ -4303,6 +4324,57 @@ export class VoiceAssistantWebSocketServer {
     return false;
   }
 
+  /** A session that also has a direct socket keeps working without the relay. */
+  private dependsOnRelay(connection: SessionConnection): boolean {
+    if (connection.sockets.size === 0) return connection.lastIdentity?.transport === "relay";
+    return [...connection.sockets].every((socket) => this.isSourceOnRelay(socket));
+  }
+
+  private isSourceOnRelay(source: object | undefined): boolean {
+    return (
+      source !== undefined &&
+      this.socketIdentities.get(source as WebSocketLike)?.transport === "relay"
+    );
+  }
+
+  /** Clients that the daemon would disconnect by leaving its relay, without those in reconnect grace. */
+  public countRelayClients(): number {
+    return this.snapshotSessionConnections().filter(
+      (connection) =>
+        connection.sockets.size > 0 &&
+        !isScopedPluginConnection(connection) &&
+        this.dependsOnRelay(connection),
+    ).length;
+  }
+
+  /**
+   * Ends every session and tunnel that needs the relay, including sessions waiting for a client to
+   * reconnect. Sockets close before this returns. Accounts and device sign-ins are untouched.
+   */
+  public disconnectRelayClients(): void {
+    this.networkTunnel.revokeRelay();
+    const connections = this.snapshotSessionConnections();
+    const sessionIds = connections
+      .filter((connection) => this.dependsOnRelay(connection))
+      .map((connection) => connection.session.getSessionId());
+    void this.evictInBackground(
+      this.evictSessionsMatching({
+        shouldEvict: (connection) =>
+          sessionIds.some(
+            (sessionId) =>
+              connection.session.getSessionId() === sessionId ||
+              isScopedPluginConnectionOf(connection, sessionId),
+          ),
+        shouldEvictPending: (_ws, pending) => pending.identity.transport === "relay",
+        closeCode: WS_CLOSE_RELAY_LEFT,
+        closeReason: "Relay disconnected",
+        logReason: "Session ended because the daemon left its relay",
+        auditReason: "disconnect",
+        broadcastServerInfo: false,
+      }),
+    );
+  }
+
   private isProtectedPendingExempt(ws: WebSocketLike, pending: PendingConnection): boolean {
     return (
       // A device sign-in that nothing has admitted yet is judged against the new policy once its
@@ -4418,6 +4490,7 @@ export class VoiceAssistantWebSocketServer {
   private async evictSessionsMatching(options: {
     shouldEvict: (connection: SessionConnection) => boolean;
     shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
+    closeCode?: number;
     closeReason: string;
     logReason: string;
     auditReason: PluginAccessSessionCloseReason;
@@ -4431,12 +4504,17 @@ export class VoiceAssistantWebSocketServer {
     evictedConnections: SessionConnection[],
     options: {
       shouldEvictPending?: (ws: WebSocketLike, pending: PendingConnection) => boolean;
+      closeCode?: number;
       closeReason: string;
       logReason: string;
       auditReason: PluginAccessSessionCloseReason;
       broadcastServerInfo?: boolean;
     },
   ): Promise<number> {
+    const close: SocketClose = {
+      code: options.closeCode ?? WS_CLOSE_DAEMON_AUTH_FAILED,
+      reason: options.closeReason,
+    };
     if (options.shouldEvictPending) {
       for (const [ws, pending] of Array.from(this.pendingConnections.entries())) {
         if (!options.shouldEvictPending(ws, pending)) {
@@ -4446,7 +4524,7 @@ export class VoiceAssistantWebSocketServer {
         this.socketIdentities.delete(ws);
         this.applicationSocketLease.release(ws);
         try {
-          ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, options.closeReason);
+          ws.close(close.code, close.reason);
         } catch {
           // ignore close errors on already-closing sockets
         }
@@ -4456,7 +4534,7 @@ export class VoiceAssistantWebSocketServer {
     // Every matching session loses its sockets and tunnels before any cleanup is awaited, so a
     // slow or failing cleanup cannot leave a later session usable.
     for (const connection of evictedConnections) {
-      this.detachEvictedSessionConnection(connection, options.closeReason);
+      this.detachEvictedSessionConnection(connection, close);
     }
     const cleanups = await Promise.allSettled(
       evictedConnections.map((connection) =>
@@ -4484,7 +4562,7 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
-  private detachEvictedSessionConnection(connection: SessionConnection, closeReason: string): void {
+  private detachEvictedSessionConnection(connection: SessionConnection, close: SocketClose): void {
     if (connection.lifecycle === "reconnectable") {
       if (connection.externalDisconnectCleanupTimeout) {
         clearTimeout(connection.externalDisconnectCleanupTimeout);
@@ -4501,7 +4579,7 @@ export class VoiceAssistantWebSocketServer {
       this.socketIdentities.delete(socket);
       this.applicationSocketLease.release(socket);
       try {
-        socket.close(WS_CLOSE_DAEMON_AUTH_FAILED, closeReason);
+        socket.close(close.code, close.reason);
       } catch {
         // ignore close errors
       }

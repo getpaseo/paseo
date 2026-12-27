@@ -39,7 +39,6 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
-import Settings from "lucide-react-native/icons/settings";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
@@ -136,7 +135,7 @@ function ProviderSettingsAction({
 
   return (
     <SheetHeaderIconButton
-      icon={Settings}
+      icon="settings"
       label={label}
       onPress={handlePress}
       disabled={!serverId}

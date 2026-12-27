@@ -114,8 +114,20 @@ function useGpuiKeyboardProps(
 }
 
 export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
-  const { source, keyboard, style, testID, session, children } = props;
+  const {
+    source,
+    keyboard,
+    preserveActiveOnUnmount = false,
+    style,
+    testID,
+    session,
+    children,
+  } = props;
   const viewRef = useRef<View>(null);
+  const preserveActiveRef = useRef(preserveActiveOnUnmount);
+  useLayoutEffect(() => {
+    preserveActiveRef.current = preserveActiveOnUnmount;
+  }, [preserveActiveOnUnmount]);
 
   const [ctrl] = useState(() =>
     createGpuiPointerController(
@@ -142,7 +154,7 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
   );
 
   useLayoutEffect(() => ctrl.updateConfig(source), [ctrl, source]);
-  useEffect(() => () => ctrl.dispose(), [ctrl]);
+  useEffect(() => () => ctrl.dispose({ preserveActive: preserveActiveRef.current }), [ctrl]);
 
   const onPointerDown = useCallback(
     (event: PointerEvent) => ctrl.onPointerDown(toSample(event), false),
@@ -184,17 +196,35 @@ export function PointerDriverHost(props: PointerDriverHostProps): ReactElement {
 
 export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
   const ctrl = useContext(GpuiHandleContext);
+  const isContainer = props.variant === "container";
+  const disabled = Boolean(props.disabled);
 
   const onPointerDown = useCallback(
     (event: PointerEvent) => {
-      if (!ctrl) return;
+      if (!ctrl || disabled) return;
       event.stopPropagation();
       ctrl.onPointerDown(toSample(event), true);
     },
-    [ctrl],
+    [ctrl, disabled],
   );
 
-  const gpuiKeyProps = useGpuiKeyboardProps(props.keyboard, { includeFocusable: true });
+  const gpuiKeyProps = useGpuiKeyboardProps(disabled ? null : props.keyboard, {
+    includeFocusable: !isContainer,
+  });
+
+  if (isContainer) {
+    return (
+      <View
+        collapsable={false}
+        onPointerDown={disabled ? undefined : onPointerDown}
+        {...gpuiKeyProps}
+        style={props.style}
+        testID={props.testID}
+      >
+        {props.children}
+      </View>
+    );
+  }
 
   return (
     <View
@@ -202,7 +232,7 @@ export function PointerDragHandle(props: PointerDragHandleProps): ReactElement {
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       collapsable={false}
-      onPointerDown={onPointerDown}
+      onPointerDown={disabled ? undefined : onPointerDown}
       {...gpuiKeyProps}
       style={props.style}
       testID={props.testID}

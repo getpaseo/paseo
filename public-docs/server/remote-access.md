@@ -59,9 +59,12 @@ Relay is disabled on new installations until you enable it.
 
 ### Enable relay from Paseo Desktop
 
-1. Open **Settings → your host → Devices → Relay**.
-2. Select **Enable relay**.
-3. Scan the QR code with Paseo on your phone, or copy the pairing link and paste it into the phone app.
+1. Open **Settings → your host → Devices**.
+2. Under **Ways to connect**, turn on **Relay**.
+3. Select **Connect another device**.
+4. Scan the QR code with Paseo on your phone, or copy the pairing link and paste it into the phone app.
+
+Turning **Relay** off disconnects the devices that use it. Paseo lists them and asks first.
 
 ### Enable relay from the CLI
 
@@ -74,6 +77,61 @@ paseo daemon pair --relay
 Once relay is enabled, run `paseo daemon pair` at any time to print the QR code and pairing link again. Scan the QR code with Paseo on your phone, or select **Paste pairing link** in the phone app.
 
 Treat the pairing link and QR code like a secret. To require additional authentication beyond possession of the pairing link, configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or enable [access control](/docs/server/access-and-permissions#access-control).
+
+### Use your own relay
+
+If you run your own Paseo relay, point the daemon at it:
+
+```bash
+paseo daemon config set daemon.relay.endpoint wss://relay.example.com
+paseo daemon pair --relay
+```
+
+The daemon applies the address without a restart and disconnects clients that are connected through the old relay. Devices paired with the old address cannot follow the daemon to the new one, so pair them again with the new link. The relay must answer at `/ws` on the root of its host; an address with any other path is refused.
+
+`paseo daemon status` shows whether the daemon is connected to the relay, and the error when it is not.
+
+To edit `config.json` yourself instead, set the address and run `paseo daemon reload`:
+
+```json
+{
+  "daemon": {
+    "relay": {
+      "enabled": true,
+      "endpoint": "relay.example.com:443"
+    }
+  }
+}
+```
+
+For a container or a service that you configure through the environment, set `PASEO_RELAY_ENDPOINT=wss://relay.example.com` for `paseo daemon run`. A setting that comes from the environment wins over `config.json`, and `paseo daemon config` refuses to change it while the daemon runs.
+
+#### TLS
+
+A `wss://` or `https://` address uses TLS, and a `ws://` or `http://` address does not. Without a scheme, port 443 uses TLS and other ports do not, except that a public endpoint on another port follows the daemon's TLS setting.
+
+Use `wss://` with a certificate that your devices trust. The web app at `https://app.paseo.sh` cannot connect to a plain `ws://` relay, so keep `ws://` for testing.
+
+`PASEO_RELAY_USE_TLS`, then `daemon.relay.useTls` in `config.json`, override what the address implies. Check them if `PASEO_RELAY_ENDPOINT` does not use the TLS setting you expect.
+
+#### A different address for other devices
+
+Behind Docker or a reverse proxy, the daemon and your phone may reach the same relay at different addresses. Set the address that your phone uses as the public endpoint:
+
+```bash
+paseo daemon config set daemon.relay.endpoint ws://relay:8787
+paseo daemon config set daemon.relay.publicEndpoint wss://relay.example.com
+```
+
+The environment variable is `PASEO_RELAY_PUBLIC_ENDPOINT`. Pairing links carry the public endpoint. See the [`daemon.relay` settings](/docs/reference/configuration) for every option.
+
+#### Return to the hosted relay
+
+```bash
+paseo daemon config unset daemon.relay.endpoint
+```
+
+This also removes the public endpoint and both TLS settings, so the daemon uses `relay.paseo.sh:443` again. Pair your devices again.
 
 ## Tailscale
 

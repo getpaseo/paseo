@@ -20,7 +20,7 @@ import { toErrorMessage } from "@/utils/error-messages";
  * The invite sheet's model: either "Connect another device" (for your own account or another
  * person's account, opening straight on creating & sharing a QR code) or "Invite someone" (name
  * and honest role selector, then QR code). Plain data and commands with no React, so the whole
- * flow is testable with a fake `createInvitation`. See docs/forms.md.
+ * flow is testable with a fake `createInvitation`.
  */
 
 export type InviteRole = AccessPermissionPreset;
@@ -84,8 +84,8 @@ export interface InviteEndpoints {
   current: boolean;
   /** The relay pairing URL, when relay is on. */
   relayPairingUrl: string | null;
-  /** Relay is off and the caller may turn it on. */
-  canEnableRelay: boolean;
+  /** Relay is off and the sheet can say so: with a way to turn it on, or what keeps it off. */
+  showsRelayOff: boolean;
   /** Every TCP address the host listens on except Tailscale's, best first. */
   directEndpoints: DirectEndpoint[];
   /** The host's address on the tailnet, when Tailscale is on. */
@@ -275,7 +275,7 @@ function availableConnections(endpoints: InviteEndpoints | null): Connections {
   const ready = CONNECTION_ORDER.filter((connection) => links[connection] !== undefined);
   const offered = CONNECTION_ORDER.filter(
     (connection) =>
-      ready.includes(connection) || (connection === "relay" && endpoints.canEnableRelay),
+      ready.includes(connection) || (connection === "relay" && endpoints.showsRelayOff),
   );
   return { offered, ready };
 }

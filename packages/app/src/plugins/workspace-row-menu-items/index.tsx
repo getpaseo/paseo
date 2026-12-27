@@ -23,6 +23,9 @@ export {
  * Plugin items in a workspace row's menu. Only an open menu mounts them, so the sidebar's rows
  * never subscribe to the plugin registry on their behalf. No wrapper views: the menu spaces its
  * direct children, and an item that renders nothing must leave no gap.
+ *
+ * Render these last. An item can appear late, once its data loads, and above Archive it would move
+ * Archive under the pointer. They get no separator, because nothing here knows whether any will draw.
  */
 export function PluginWorkspaceRowMenuItems({
   serverId,

@@ -5,44 +5,20 @@ import type {
 } from "expo-router/react-navigation";
 import { router, type Href } from "expo-router";
 import {
-  applyPendingSameHostWorkspace,
-  buildPendingReplaceParamsAction,
-  cancelPendingSameHostWorkspace,
-  consumePendingSameHostWorkspace,
-  deriveRouteLocationFromRootState,
+  EMPTY_ROUTE_LOCATION,
   findFocusedHostStack,
-  findFocusedHostWorkspaceRoute,
-  getFocusedRouteFromNavigationState,
-  getPendingSameHostWorkspace,
+  findStackKeyWithRoute,
   HOST_WORKSPACE_ROUTE_NAME,
-  isNavigationStateLike,
-  notifyCommittedSameHostWorkspace,
-  readLiveRouteLocation,
+  hostWorkspaceRouteParams,
   ROOT_HOST_ROUTE_NAME,
-  setPendingSameHostWorkspace,
-  type PendingSameHostWorkspace,
+  sameHostNavigation,
   type RouteLocation,
 } from "@/navigation/route-location";
 import {
-  encodeWorkspaceIdForPathSegment,
   getHostWorkspaceOpenParamFromPathname,
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
-
-// Every action-dispatching method on React Navigation's container object (CommonActions methods in
-// BaseNavigationContainer close over the local `dispatch`, so wrapping `dispatch` alone is not
-// enough to catch `navigation.navigate(...)`, `navigation.goBack()`, etc.).
-const BARRIER_METHODS = [
-  "dispatch",
-  "resetRoot",
-  "navigate",
-  "goBack",
-  "reset",
-  "setParams",
-  "replaceParams",
-  "preload",
-  "popTo",
-] as const;
+import { workspaceRef } from "@/workspace/ref";
 
 interface NavigateToHostWorkspaceRouteDeps {
   dismissTo(route: string): void;
@@ -52,182 +28,19 @@ const defaultNavigateToHostWorkspaceRouteDeps: NavigateToHostWorkspaceRouteDeps 
   dismissTo: (route) => router.dismissTo(route as Href),
 };
 
-interface DispatchBarrier {
-  readonly nav: NavigationContainerRef<ReactNavigation.RootParamList>;
-  readonly originalDispatch: (action: NavigationAction) => void;
-  flushing: boolean;
-  restore(): void;
-}
-
 let rootNavigationRef: NavigationContainerRefWithCurrent<ReactNavigation.RootParamList> | null =
   null;
 let pendingIntent: { route: string; deps: NavigateToHostWorkspaceRouteDeps } | null = null;
-const barrierByNav = new WeakMap<object, DispatchBarrier>();
-
-function flushPendingSameHostReplaceParams(
-  navigation: NavigationContainerRef<ReactNavigation.RootParamList>,
-): void {
-  const pending = consumePendingSameHostWorkspace(navigation);
-  if (!pending) return;
-
-  const rootState = navigation.getRootState?.() ?? navigation.getState?.();
-  const base = deriveRouteLocationFromRootState(rootState);
-  if (applyPendingSameHostWorkspace(rootState, base, pending).stale) {
-    return;
-  }
-
-  const barrier = barrierByNav.get(navigation);
-  const dispatchAction = barrier
-    ? barrier.originalDispatch
-    : (action: NavigationAction) => navigation.dispatch(action);
-  if (barrier) {
-    barrier.flushing = true;
-  }
-  try {
-    dispatchAction(buildPendingReplaceParamsAction(pending));
-    notifyCommittedSameHostWorkspace(navigation, {
-      serverId: pending.serverId,
-      workspaceId: pending.workspaceId,
-    });
-  } finally {
-    if (barrier) {
-      barrier.flushing = false;
-    }
-  }
-}
-
-function installDispatchBarrier(
-  nav: NavigationContainerRef<ReactNavigation.RootParamList>,
-): DispatchBarrier {
-  const existing = barrierByNav.get(nav);
-  if (existing) {
-    return existing;
-  }
-
-  const navRecord = nav as unknown as Record<string, unknown>;
-  const savedMethods = new Map<string, (...args: unknown[]) => unknown>();
-  const rawDispatch = navRecord.dispatch as ((action: NavigationAction) => void) | undefined;
-  const originalDispatch = rawDispatch ? rawDispatch.bind(nav) : () => {};
-
-  const barrier: DispatchBarrier = {
-    nav,
-    originalDispatch,
-    flushing: false,
-    restore() {
-      for (const [name, fn] of savedMethods) {
-        navRecord[name] = fn;
-      }
-      savedMethods.clear();
-      unsubscribeAction();
-      barrierByNav.delete(nav);
-    },
-  };
-
-  for (const name of BARRIER_METHODS) {
-    const candidate = navRecord[name];
-    if (typeof candidate !== "function") continue;
-    const original = candidate as (...args: unknown[]) => unknown;
-    savedMethods.set(name, original);
-    navRecord[name] = (...args: unknown[]) => {
-      if (!barrier.flushing) {
-        flushPendingSameHostReplaceParams(nav);
-      }
-      return original.apply(nav, args);
-    };
-  }
-
-  // Safety net for actions dispatched via a nested screen's `useNavigation()` directly (bypassing
-  // the root container ref). If a pending same-host override is still queued, either drop it when
-  // the incoming action already replaced that route's params, or flush it in a microtask so the
-  // underlying host stack entry still records the active workspace.
-  const unsubscribeAction = nav.addListener("__unsafe_action__", (event) => {
-    if (barrier.flushing) return;
-    const pending = getPendingSameHostWorkspace(nav);
-    if (!pending) return;
-    const action = (event as { data?: { action?: NavigationAction } })?.data?.action;
-    if (
-      action &&
-      action.type === "REPLACE_PARAMS" &&
-      action.target === pending.hostStackKey &&
-      action.source === pending.routeKey
-    ) {
-      cancelPendingSameHostWorkspace(nav, false);
-      return;
-    }
-    queueMicrotask(() => {
-      const stillPending = consumePendingSameHostWorkspace(nav);
-      if (!stillPending) return;
-      const rootState = nav.getRootState?.() ?? nav.getState?.();
-      if (!hasMountedHostWorkspaceRoute(rootState, stillPending)) return;
-      barrier.flushing = true;
-      try {
-        originalDispatch(buildPendingReplaceParamsAction(stillPending));
-        notifyCommittedSameHostWorkspace(nav, {
-          serverId: stillPending.serverId,
-          workspaceId: stillPending.workspaceId,
-        });
-      } finally {
-        barrier.flushing = false;
-      }
-    });
-  });
-
-  barrierByNav.set(nav, barrier);
-  return barrier;
-}
-
-function hasMountedHostWorkspaceRoute(state: unknown, pending: PendingSameHostWorkspace): boolean {
-  if (!isNavigationStateLike(state)) return false;
-  const routes = state.routes as readonly unknown[];
-  if (state.key === pending.hostStackKey) {
-    return routes.some(
-      (route) =>
-        !!route &&
-        typeof route === "object" &&
-        (route as { key?: unknown; name?: unknown }).key === pending.routeKey &&
-        (route as { name?: unknown }).name === HOST_WORKSPACE_ROUTE_NAME,
-    );
-  }
-  for (const route of routes) {
-    if (route && typeof route === "object") {
-      if (hasMountedHostWorkspaceRoute((route as { state?: unknown }).state, pending)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
 
 export function registerWorkspaceRouteNavigationRef(
   ref: NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>,
 ): () => void {
   rootNavigationRef = ref;
-  let activeBarrier: DispatchBarrier | null = null;
-  const ensureBarrier = () => {
-    const nav = ref.current;
-    if (!nav) return;
-    if (activeBarrier && activeBarrier.nav !== nav) {
-      activeBarrier.restore();
-      activeBarrier = null;
-    }
-    if (!activeBarrier) {
-      activeBarrier = installDispatchBarrier(nav);
-    }
-  };
-  const onReady = () => {
-    ensureBarrier();
-    flushPendingIntent();
-  };
-  const unsubscribe = ref.addListener("ready", onReady);
-  onReady();
+  const unsubscribe = ref.addListener("ready", flushPendingIntent);
+  flushPendingIntent();
   return () => {
     unsubscribe();
-    const nav = activeBarrier?.nav ?? ref.current;
-    if (nav) {
-      cancelPendingSameHostWorkspace(nav, false);
-    }
-    activeBarrier?.restore();
-    activeBarrier = null;
+    sameHostNavigation(ref)?.cancel();
     if (rootNavigationRef === ref) {
       rootNavigationRef = null;
     }
@@ -239,11 +52,7 @@ export function registerWorkspaceRouteNavigationRef(
  * Never subscribes React components.
  */
 export function getCurrentRouteLocation(): RouteLocation {
-  const nav = rootNavigationRef?.current;
-  if (!nav) {
-    return deriveRouteLocationFromRootState(undefined);
-  }
-  return readLiveRouteLocation(nav, nav.getRootState?.() ?? nav.getState?.());
+  return sameHostNavigation(rootNavigationRef)?.read() ?? EMPTY_ROUTE_LOCATION;
 }
 
 /**
@@ -253,104 +62,6 @@ export function getCurrentRouteLocation(): RouteLocation {
  */
 export function getFocusedWorkspaceSelection(): { serverId: string; workspaceId: string } | null {
   return getCurrentRouteLocation().activeWorkspace;
-}
-
-interface MountedRouteStack {
-  key: string;
-  focusedRouteName: string | null;
-}
-
-function findStackWithMountedRouteName(
-  state: unknown,
-  routeName: string,
-): MountedRouteStack | null {
-  if (!isNavigationStateLike(state)) {
-    return null;
-  }
-  const routes = state.routes as readonly unknown[];
-
-  if (
-    typeof state.key === "string" &&
-    routes.some(
-      (route) =>
-        !!route && typeof route === "object" && (route as { name?: unknown }).name === routeName,
-    )
-  ) {
-    const focusedRoute = getFocusedRouteFromNavigationState(state);
-    const focusedRouteName =
-      focusedRoute && typeof focusedRoute.name === "string" ? focusedRoute.name : null;
-    return {
-      key: state.key,
-      focusedRouteName,
-    };
-  }
-
-  for (const route of routes) {
-    if (!route || typeof route !== "object") {
-      continue;
-    }
-    const childStack = findStackWithMountedRouteName(
-      (route as { state?: unknown }).state,
-      routeName,
-    );
-    if (childStack) {
-      return childStack;
-    }
-  }
-
-  return null;
-}
-
-function dispatchSameHostWorkspaceSwitch(input: {
-  navigation: NavigationContainerRef<ReactNavigation.RootParamList>;
-  focusedWorkspace: NonNullable<ReturnType<typeof findFocusedHostWorkspaceRoute>>;
-  selection: { serverId: string; workspaceId: string };
-  encodedWorkspaceId: string;
-  open: string | undefined;
-  leafParams: { serverId: string; workspaceId: string; open?: string };
-}): void {
-  const { navigation, focusedWorkspace, selection, encodedWorkspaceId, open, leafParams } = input;
-  if (open === undefined && focusedWorkspace.open === undefined) {
-    if (focusedWorkspace.encodedWorkspaceId === encodedWorkspaceId) {
-      cancelPendingSameHostWorkspace(navigation);
-      return;
-    }
-    const pending = getPendingSameHostWorkspace(navigation);
-    if (
-      pending &&
-      pending.hostStackKey === focusedWorkspace.hostStackKey &&
-      pending.routeKey === focusedWorkspace.routeKey &&
-      pending.encodedWorkspaceId === encodedWorkspaceId
-    ) {
-      return;
-    }
-    setPendingSameHostWorkspace(
-      navigation,
-      {
-        serverId: selection.serverId,
-        workspaceId: selection.workspaceId,
-        hostStackKey: focusedWorkspace.hostStackKey,
-        routeKey: focusedWorkspace.routeKey,
-      },
-      () => flushPendingSameHostReplaceParams(navigation),
-    );
-    return;
-  }
-
-  if (
-    focusedWorkspace.encodedWorkspaceId === encodedWorkspaceId &&
-    focusedWorkspace.open === open
-  ) {
-    cancelPendingSameHostWorkspace(navigation);
-    return;
-  }
-  cancelPendingSameHostWorkspace(navigation, false);
-  navigation.dispatch({
-    type: "REPLACE_PARAMS",
-    target: focusedWorkspace.hostStackKey,
-    source: focusedWorkspace.routeKey,
-    payload: { params: leafParams },
-  } as NavigationAction);
 }
 
 function dispatchHostWorkspaceNavigation(
@@ -363,50 +74,36 @@ function dispatchHostWorkspaceNavigation(
   }
 
   const rootState = navigation.getRootState() ?? navigation.getState();
-  const hostStack = findStackWithMountedRouteName(rootState, ROOT_HOST_ROUTE_NAME);
-  if (!hostStack) {
+  const rootStackKey = findStackKeyWithRoute(
+    rootState,
+    ({ name }) => name === ROOT_HOST_ROUTE_NAME,
+  );
+  if (!rootStackKey) {
     return false;
   }
 
-  const encodedWorkspaceId = encodeWorkspaceIdForPathSegment(selection.workspaceId);
-  const open = getHostWorkspaceOpenParamFromPathname(route) ?? undefined;
-  const leafParams = {
-    serverId: selection.serverId,
-    workspaceId: encodedWorkspaceId,
-    ...(open ? { open } : {}),
-  };
+  const workspace = workspaceRef(selection.serverId, selection.workspaceId);
+  const openIntent = getHostWorkspaceOpenParamFromPathname(route) ?? undefined;
 
   // Case 1: Same-host and already focused on workspace/[workspaceId]/index -> REPLACE_PARAMS.
-  // For standard switches without `?open=`, update RouteLocationStore optimistically at t=0 and
-  // defer the 77-component RN-nav REPLACE_PARAMS commit past the destination workspace render.
-  // Any non-Case-1 dispatch or Back action flushes the pending REPLACE_PARAMS synchronously first.
-  const focusedWorkspace = findFocusedHostWorkspaceRoute(rootState);
-  if (focusedWorkspace && focusedWorkspace.hostServerId === selection.serverId) {
-    dispatchSameHostWorkspaceSwitch({
-      navigation,
-      focusedWorkspace,
-      selection,
-      encodedWorkspaceId,
-      open,
-      leafParams,
-    });
+  if (sameHostNavigation(navigation)?.open(workspace, openIntent)) {
     return true;
   }
 
+  const leafParams = hostWorkspaceRouteParams(workspace, openIntent);
+
   // Case 2: Same-host focused on another host leaf (e.g. plugin/agent/index) -> POP_TO inside hostStack.
-  if (focusedWorkspace === null) {
-    const focusedHost = findFocusedHostStack(rootState);
-    if (focusedHost && focusedHost.serverId === selection.serverId) {
-      navigation.dispatch({
-        type: "POP_TO",
-        target: focusedHost.hostStackKey,
-        payload: {
-          name: HOST_WORKSPACE_ROUTE_NAME,
-          params: leafParams,
-        },
-      } as NavigationAction);
-      return true;
-    }
+  const focusedHost = findFocusedHostStack(rootState);
+  if (focusedHost?.serverId === workspace.serverId) {
+    navigation.dispatch({
+      type: "POP_TO",
+      target: focusedHost.hostStackKey,
+      payload: {
+        name: HOST_WORKSPACE_ROUTE_NAME,
+        params: leafParams,
+      },
+    } as NavigationAction);
+    return true;
   }
 
   // Case 3 & 4: Cross-host switch OR returning from an app-wide route (/settings, /new, /schedules).
@@ -414,11 +111,11 @@ function dispatchHostWorkspaceNavigation(
   // HostRouteProvider, and usePreventRemove on Settings/New all run normally.
   const action: NavigationAction = {
     type: "POP_TO",
-    target: hostStack.key,
+    target: rootStackKey,
     payload: {
       name: ROOT_HOST_ROUTE_NAME,
       params: {
-        serverId: selection.serverId,
+        serverId: workspace.serverId,
         screen: HOST_WORKSPACE_ROUTE_NAME,
         params: leafParams,
         // React Navigation consumes this nested hint when resolving the host child screen.
@@ -447,7 +144,6 @@ function flushPendingIntent(): void {
   const { route, deps } = pendingIntent;
   pendingIntent = null;
   if (!dispatchHostWorkspaceNavigation(route, navigation)) {
-    flushPendingSameHostReplaceParams(navigation);
     deps.dismissTo(route);
   }
 }

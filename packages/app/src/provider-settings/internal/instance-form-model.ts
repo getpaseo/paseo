@@ -1,8 +1,7 @@
 import type { NewInstance } from "./instance";
 
 /**
- * The Duplicate form for one visit to it. Plain data and commands with no React. See
- * docs/forms.md.
+ * The Duplicate form for one visit to it. Plain data and commands with no React.
  */
 
 export interface InstanceFormHost {
