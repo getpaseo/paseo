@@ -62,15 +62,20 @@ async function mountRelayRow(input: {
   features?: ServerInfoStatusPayload["features"];
   connections?: LiveClients;
   arrivesBeforeChange?: number;
+  statusFails?: boolean;
 }) {
   const host = { relay: input.relay ?? CONNECTED };
   const changes: RelayChange[] = [];
   const asked = countCalls();
+  const opened = countCalls();
   const { connection } = await mountWithHost({
     serverId: input.serverId,
     features: input.features ?? RELAY_CONTROLS,
     answers: {
-      getDaemonStatus: async () => ({ requestId: "status", relay: host.relay }) as DaemonStatus,
+      getDaemonStatus: async () => {
+        if (input.statusFails) throw new Error("The host cannot read its status");
+        return { requestId: "status", relay: host.relay } as DaemonStatus;
+      },
       setRelayConfig: async (change) => {
         changes.push(change);
         const connectedClientCount = input.arrivesBeforeChange ?? 0;
@@ -99,11 +104,12 @@ async function mountRelayRow(input: {
           serverId={input.serverId}
           connections={input.connections ?? NOBODY}
           onConfirmTurnOff={asked.call}
+          onOpenServer={opened.call}
         />
       </SettingsCard>
     ),
   });
-  return { connection, changes, asked, host };
+  return { connection, changes, asked, opened, host };
 }
 
 function relaySwitch(): HTMLElement | null {
@@ -114,6 +120,12 @@ function relayState() {
   const toggle = relaySwitch();
   if (!toggle) return null;
   return { on: toggle.getAttribute("aria-checked") === "true", disabled: isDisabled(toggle) };
+}
+
+function serverButton(): HTMLElement {
+  const button = document.querySelector<HTMLElement>('[role="button"][aria-label="Relay server"]');
+  if (!button) throw new Error("The row has no Relay server button");
+  return button;
 }
 
 function rowText(): string {
@@ -243,7 +255,12 @@ describe("RelayRow", () => {
       },
       element: (
         <SettingsCard testID="card">
-          <RelayRow serverId={serverId} connections={NOBODY} onConfirmTurnOff={countCalls().call} />
+          <RelayRow
+            serverId={serverId}
+            connections={NOBODY}
+            onConfirmTurnOff={countCalls().call}
+            onOpenServer={countCalls().call}
+          />
           <TailscaleRow serverId={serverId} />
         </SettingsCard>
       ),
@@ -298,7 +315,12 @@ describe("RelayRow", () => {
       },
       element: (
         <SettingsCard testID="card">
-          <RelayRow serverId={serverId} connections={NOBODY} onConfirmTurnOff={countCalls().call} />
+          <RelayRow
+            serverId={serverId}
+            connections={NOBODY}
+            onConfirmTurnOff={countCalls().call}
+            onOpenServer={countCalls().call}
+          />
           <TailscaleRow serverId={serverId} />
         </SettingsCard>
       ),
@@ -341,5 +363,40 @@ describe("RelayRow", () => {
 
     await act(async () => connection.reconnect());
     await expect.poll(relayState).toEqual(ON);
+  });
+
+  it.each([
+    { name: "on", relay: CONNECTED },
+    { name: "off", relay: { ...CONNECTED, enabled: false, state: "off" } },
+    { name: "locked", relay: { ...CONNECTED, lockedBy: "launch", lockedBySource: "--relay" } },
+  ] as const)("opens the relay server in one tap while Relay is $name", async ({ name, relay }) => {
+    const { opened } = await mountRelayRow({ serverId: `relay-row-server-${name}`, relay });
+    await expect.poll(() => isDisabled(serverButton())).toBe(false);
+    await act(async () => serverButton().click());
+    expect(opened.count).toBe(1);
+  });
+
+  it("disables the relay server button while the host is away", async () => {
+    const { connection } = await mountRelayRow({ serverId: "relay-row-server-offline" });
+    await expect.poll(() => isDisabled(serverButton())).toBe(false);
+    await act(async () => connection.disconnect());
+    await expect.poll(() => isDisabled(serverButton())).toBe(true);
+  });
+
+  it("disables the relay server button on an older host", async () => {
+    await mountRelayRow({ serverId: "relay-row-server-old", features: {} });
+    await expect.poll(relayState).toEqual({ on: true, disabled: true });
+    expect(isDisabled(serverButton())).toBe(true);
+  });
+
+  it("disables the relay server button while there is no relay status to show", async () => {
+    const { opened } = await mountRelayRow({
+      serverId: "relay-row-server-unread",
+      statusFails: true,
+    });
+    await expect.element(page.getByTestId("devices-relay-error")).toBeVisible();
+    expect(isDisabled(serverButton())).toBe(true);
+    await act(async () => serverButton().click());
+    expect(opened.count).toBe(0);
   });
 });

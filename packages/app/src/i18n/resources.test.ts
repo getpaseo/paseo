@@ -286,6 +286,7 @@ describe("translation resources", () => {
       "workspace.tabs.confirmations.bulk.closeTerminals",
       "workspace.tabs.confirmations.bulk.closeTabs",
       "devices.relay.turnOff.deviceCount",
+      "devices.relay.server.deviceCount",
     ] as const;
 
     const arabic = i18n.getFixedT("ar");

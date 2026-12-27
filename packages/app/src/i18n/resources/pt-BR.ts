@@ -2211,6 +2211,43 @@ export const ptBR: TranslationResources = {
         deviceCount_other:
           "{{count}} dispositivos conectados ficarão desconectados até você reativar o relay.",
       },
+      server: {
+        title: "Servidor de relay",
+        default: "Padrão",
+        defaultHint: "relay.paseo.sh (hospedado pelo Paseo)",
+        custom: "Personalizado",
+        customHint: "Seu próprio servidor de relay",
+        encryption: "O tráfego é criptografado de ponta a ponta. O relay não consegue lê-lo.",
+        encryptionDocs: "Como funciona a criptografia do relay",
+        endpoint: "Endereço",
+        endpointEmpty: "Digite o endereço de um relay",
+        endpointTls: "Usa wss://{{endpoint}} (TLS)",
+        endpointNoTls: "Usa ws://{{endpoint}} (sem TLS)",
+        publicDisclosure: "Endereço diferente para outros dispositivos",
+        publicEndpoint: "Endereço para outros dispositivos",
+        publicTls: "Os links de convite usarão wss://{{endpoint}} (TLS)",
+        publicNoTls: "Os links de convite usarão ws://{{endpoint}} (sem TLS)",
+        saving: "Salvando...",
+        saveError: "Não foi possível salvar o servidor de relay",
+        needsNewInvite: {
+          onlyThisDevice:
+            "Este dispositivo será desconectado e precisará de um novo link de convite para se reconectar.",
+          thisDevice:
+            "Este dispositivo e os listados abaixo serão desconectados e precisarão de um novo link de convite para se reconectar.",
+          devices:
+            "Estes dispositivos serão desconectados e precisarão de um novo link de convite para se reconectar.",
+        },
+        reconnects: {
+          onlyThisDevice:
+            "Este dispositivo será desconectado brevemente enquanto o host se reconecta.",
+          thisDevice:
+            "Este dispositivo e os listados abaixo serão desconectados brevemente enquanto o host se reconecta.",
+          devices:
+            "Estes dispositivos serão desconectados brevemente enquanto o host se reconecta.",
+        },
+        deviceCount_one: "{{count}} dispositivo está conectado pelo relay.",
+        deviceCount_other: "{{count}} dispositivos estão conectados pelo relay.",
+      },
     },
     tailscale: {
       hint: "Conexão direta pela sua tailnet, digite um endereço",

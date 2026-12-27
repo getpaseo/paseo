@@ -6,7 +6,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { AccessControlEffects } from "./access-control-effects";
 import { AccessControlSheet } from "./access-control-sheet";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
-import type { RelayTurnOffEffects } from "@/devices/relay-turn-off";
+import type { RelayDisconnects } from "@/devices/relay-disconnects";
 import type { SheetOutcome } from "./change-lock";
 import { RelayTurnOffSheet } from "./relay-turn-off-sheet";
 import type { SignOutEffects } from "./sign-out-effects";
@@ -79,12 +79,12 @@ function relaySession(
 
 const THIS_DEVICE = relaySession("Pixel 10", { isCurrentSession: true });
 const TABLET = relaySession("iPad Pro");
-const TABLET_ONLY: RelayTurnOffEffects = {
+const TABLET_ONLY: RelayDisconnects = {
   disconnectsThisDevice: false,
   deviceCount: 1,
   sessions: [TABLET],
 };
-const NOBODY_LEFT: RelayTurnOffEffects = {
+const NOBODY_LEFT: RelayDisconnects = {
   disconnectsThisDevice: false,
   deviceCount: 0,
   sessions: [],
@@ -316,7 +316,7 @@ describe("RelayTurnOffSheet", () => {
   });
 
   it("keeps naming the devices it asked about after they leave", () => {
-    const sheet = (effects: RelayTurnOffEffects) => (
+    const sheet = (effects: RelayDisconnects) => (
       <CoreRegistriesProvider>
         <RelayTurnOffSheet
           hostName="devbox"

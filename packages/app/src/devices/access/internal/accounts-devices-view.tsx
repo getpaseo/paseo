@@ -32,6 +32,7 @@ import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-ro
 import type { AccessControlChange, AccessControlEffects } from "./access-control-effects";
 import { AccessControlSheet } from "./access-control-sheet";
 import type { SheetOutcome } from "./change-lock";
+import { useRelayServer } from "./relay-server-sheet";
 import { useRelayTurnOff } from "./relay-turn-off-sheet";
 import type { SignOutEffects } from "./sign-out-effects";
 import { SignOutSheet } from "./sign-out-sheet";
@@ -300,6 +301,7 @@ function OwnerDevicesBody({
   signOutActions,
   showConnectivity,
   onConfirmRelayTurnOff,
+  onOpenRelayServer,
   onEditProfile,
   onConnectAnotherDevice,
   onInviteSomeone,
@@ -313,6 +315,7 @@ function OwnerDevicesBody({
   signOutActions: AccountsSectionActions;
   showConnectivity: boolean;
   onConfirmRelayTurnOff: () => void;
+  onOpenRelayServer: () => void;
   onEditProfile: () => void;
   onConnectAnotherDevice: () => void;
   onInviteSomeone: () => void;
@@ -373,6 +376,7 @@ function OwnerDevicesBody({
           serverId={serverId}
           connections={data.connections}
           onConfirmTurnOff={onConfirmRelayTurnOff}
+          onOpenServer={onOpenRelayServer}
         />
       ) : null}
       <HostsSectionIfAny data={data} />
@@ -402,6 +406,11 @@ export function AccountsDevicesView({
   const nowMs = freshestNowMs(data.nowMs, access.state);
   const mayManageDaemon = canManageDaemon(serverInfo?.permissions);
   const relayTurnOff = useRelayTurnOff({
+    serverId,
+    connections: data.connections,
+    enabled: mayManageDaemon,
+  });
+  const relayServer = useRelayServer({
     serverId,
     connections: data.connections,
     enabled: mayManageDaemon,
@@ -490,6 +499,7 @@ export function AccountsDevicesView({
             serverId={serverId}
             connections={data.connections}
             onConfirmTurnOff={relayTurnOff.request}
+            onOpenServer={relayServer.open}
           />
         ) : null}
       </>
@@ -505,6 +515,7 @@ export function AccountsDevicesView({
         signOutActions={signOut.rowActions}
         showConnectivity={mayManageDaemon}
         onConfirmRelayTurnOff={relayTurnOff.request}
+        onOpenRelayServer={relayServer.open}
         onEditProfile={editProfile}
         onConnectAnotherDevice={handleConnectAnotherDevice}
         onInviteSomeone={handleInviteSomeone}
@@ -523,6 +534,7 @@ export function AccountsDevicesView({
       {accessControl.sheet}
       {signOut.sheet}
       {relayTurnOff.sheet}
+      {relayServer.sheet}
     </View>
   );
 }

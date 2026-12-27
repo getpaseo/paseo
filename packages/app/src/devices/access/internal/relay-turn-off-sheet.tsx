@@ -4,12 +4,14 @@ import { Alert } from "@/components/ui/alert";
 import type { LiveClients } from "@/devices/live-clients";
 import {
   disconnectsAnyone,
-  relayTurnOffEffects,
-  type RelayTurnOffEffects,
-} from "@/devices/relay-turn-off";
+  disconnectsOnlyThisDevice,
+  hasUnlistedDevices,
+  relayDisconnects,
+  type RelayDisconnects,
+} from "@/devices/relay-disconnects";
 import { SessionCard } from "@/devices/session-card";
 import { useHostName } from "@/devices/use-host-name";
-import { useRelayStatus, useSetRelayEnabled } from "@/devices/use-relay-status";
+import { useRelayStatus, useSetRelayConfig } from "@/devices/use-relay-status";
 import { useRetainedValue } from "@/hooks/use-retained-value";
 import { createChangeLock, runFromSheet, type SheetOutcome } from "./change-lock";
 import { ConfirmChangeSheet, SheetIntro } from "./confirm-change-sheet";
@@ -24,7 +26,7 @@ export function RelayTurnOffSheet({
   onClose,
 }: {
   hostName: string;
-  effects: RelayTurnOffEffects;
+  effects: RelayDisconnects;
   onConfirm: () => Promise<SheetOutcome>;
   onClose: () => void;
 }) {
@@ -49,16 +51,12 @@ export function RelayTurnOffSheet({
   );
 }
 
-function DisconnectedDevices({
-  effects: { disconnectsThisDevice, deviceCount, sessions },
-}: {
-  effects: RelayTurnOffEffects;
-}) {
+function DisconnectedDevices({ effects }: { effects: RelayDisconnects }) {
   const { t } = useTranslation();
-  const isOnlyThisDevice = disconnectsThisDevice && deviceCount <= 1;
+  const { disconnectsThisDevice, deviceCount, sessions } = effects;
+  const isOnlyThisDevice = disconnectsOnlyThisDevice(effects);
   let intro: string;
-  // The host may count devices it has not listed yet, or that this user may not see.
-  if (deviceCount > sessions.length) {
+  if (hasUnlistedDevices(effects)) {
     intro = t("devices.relay.turnOff.deviceCount", { count: deviceCount });
   } else {
     intro = t(
@@ -96,14 +94,14 @@ export function useRelayTurnOff({
 }) {
   const hostName = useHostName(serverId);
   const { data: status, isPending } = useRelayStatus(serverId, enabled);
-  const setRelayEnabled = useSetRelayEnabled(serverId);
+  const setRelayConfig = useSetRelayConfig(serverId);
   const [exclusive] = useState(createChangeLock);
   const [confirming, setConfirming] = useState(false);
   const request = useCallback(() => setConfirming(true), []);
   const close = useCallback(() => setConfirming(false), []);
   const confirm = useCallback(
-    () => runFromSheet(exclusive, () => setRelayEnabled({ enabled: false, confirmed: true })),
-    [exclusive, setRelayEnabled],
+    () => runFromSheet(exclusive, () => setRelayConfig({ enabled: false, confirmed: true })),
+    [exclusive, setRelayConfig],
   );
 
   const relayIsOff = status?.enabled === false;
@@ -115,7 +113,7 @@ export function useRelayTurnOff({
     confirming && status ? (
       <RelayTurnOffSheet
         hostName={hostName}
-        effects={relayTurnOffEffects(status, connections)}
+        effects={relayDisconnects(status, connections)}
         onConfirm={confirm}
         onClose={close}
       />

@@ -1,7 +1,12 @@
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonRelayStatus } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
-import { disconnectsAnyone, relayTurnOffEffects } from "./relay-turn-off";
+import {
+  disconnectsAnyone,
+  disconnectsOnlyThisDevice,
+  hasUnlistedDevices,
+  relayDisconnects,
+} from "./relay-disconnects";
 
 const status: DaemonRelayStatus = {
   enabled: true,
@@ -36,9 +41,9 @@ function session(
 
 const FORBIDDEN = { status: "unavailable", reason: "forbidden" } as const;
 
-describe("relayTurnOffEffects", () => {
+describe("relayDisconnects", () => {
   it("cuts nobody off when only local and already dropped devices are listed", () => {
-    const effects = relayTurnOffEffects(status, {
+    const effects = relayDisconnects(status, {
       status: "ready",
       sessions: [
         session("laptop", { transport: "local", isCurrentSession: true }),
@@ -52,7 +57,7 @@ describe("relayTurnOffEffects", () => {
   it("lists this device before the others", () => {
     const phone = session("phone");
     const thisDevice = session("laptop", { isCurrentSession: true });
-    const effects = relayTurnOffEffects(
+    const effects = relayDisconnects(
       { ...status, connectedClientCount: 2, disconnectsCurrentConnection: true },
       { status: "ready", sessions: [phone, thisDevice] },
     );
@@ -64,14 +69,28 @@ describe("relayTurnOffEffects", () => {
   });
 
   it("asks about a device the live list has and the last status does not", () => {
-    const effects = relayTurnOffEffects(status, { status: "ready", sessions: [session("phone")] });
+    const effects = relayDisconnects(status, { status: "ready", sessions: [session("phone")] });
     expect(effects.deviceCount).toBe(1);
     expect(disconnectsAnyone(effects)).toBe(true);
   });
 
   it("counts devices it may not list", () => {
-    const effects = relayTurnOffEffects({ ...status, connectedClientCount: 3 }, FORBIDDEN);
+    const effects = relayDisconnects({ ...status, connectedClientCount: 3 }, FORBIDDEN);
     expect(effects).toEqual({ disconnectsThisDevice: false, deviceCount: 3, sessions: [] });
     expect(disconnectsAnyone(effects)).toBe(true);
+  });
+
+  it("tells this device alone from this device and others it may not list", () => {
+    const onRelay = { ...status, disconnectsCurrentConnection: true };
+    const alone = relayDisconnects(
+      { ...onRelay, connectedClientCount: 1 },
+      { status: "ready", sessions: [session("laptop", { isCurrentSession: true })] },
+    );
+    expect(disconnectsOnlyThisDevice(alone)).toBe(true);
+    expect(hasUnlistedDevices(alone)).toBe(false);
+
+    const withOthers = relayDisconnects({ ...onRelay, connectedClientCount: 3 }, FORBIDDEN);
+    expect(disconnectsOnlyThisDevice(withOthers)).toBe(false);
+    expect(hasUnlistedDevices(withOthers)).toBe(true);
   });
 });

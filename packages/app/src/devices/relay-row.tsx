@@ -1,9 +1,10 @@
 import { useCallback, useMemo } from "react";
+import Settings from "lucide-react-native/icons/settings";
 import { View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { SettingsRow, SettingsSwitch } from "@/components/settings";
+import { SettingsIconButton, SettingsRow } from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -11,9 +12,9 @@ import type { LiveClients } from "./live-clients";
 import { RefreshButton } from "./refresh-button";
 import { describeRelay } from "./relay-hint";
 import { resolveRelayControlState, type RelayControlError } from "./relay-state";
-import { disconnectsAnyone, relayTurnOffEffects } from "./relay-turn-off";
+import { disconnectsAnyone, relayDisconnects } from "./relay-disconnects";
 import { UPDATES_DOCS_URL } from "./updates-docs";
-import { useLiveRelayStatus, useRelayStatus, useSetRelayEnabled } from "./use-relay-status";
+import { useLiveRelayStatus, useRelayStatus, useSetRelayConfig } from "./use-relay-status";
 
 export interface RelayRowProps {
   serverId: string;
@@ -21,6 +22,8 @@ export interface RelayRowProps {
   connections: LiveClients;
   /** Turning Relay off would disconnect someone, so the owner of the page asks first. */
   onConfirmTurnOff: () => void;
+  /** Shows which relay the host uses and lets the user change it. */
+  onOpenServer: () => void;
 }
 
 /** Turns Relay on or off for a host and shows how its connection is doing. A row in a `SettingsCard`. */
@@ -33,12 +36,13 @@ export function RelayRow(props: RelayRowProps) {
     // Without the host the row shows no value: the switch's space stays empty.
     const lost = connection === "offline" || connection === "error";
     return (
-      <SettingsSwitch
+      <SettingsRow
         label={t("devices.relay.title")}
         hint={lost ? t("workspace.terminal.hostDisconnected") : undefined}
         hintStatus={lost ? undefined : "pending"}
-        value={null}
-      />
+      >
+        <UnavailableRelayControls value={null} />
+      </SettingsRow>
     );
   }
   // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
@@ -54,12 +58,33 @@ function RelayUpdateRequired({ serverId }: { serverId: string }) {
   const { data: status } = useRelayStatus(serverId, true);
   const links = useMemo(() => [{ href: UPDATES_DOCS_URL, label: t("devices.updateDocs") }], [t]);
   return (
-    <SettingsSwitch
-      label={t("devices.relay.title")}
-      hint={t("devices.relay.update")}
-      links={links}
-      value={status?.enabled ?? null}
-      disabled
+    <SettingsRow label={t("devices.relay.title")} hint={t("devices.relay.update")} links={links}>
+      <UnavailableRelayControls value={status?.enabled ?? null} />
+    </SettingsRow>
+  );
+}
+
+/** The row's controls while the host cannot be changed from here. */
+function UnavailableRelayControls({ value }: { value: boolean | null }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.controls}>
+      <RelayServerButton onPress={null} />
+      <Switch value={value} disabled accessibilityLabel={t("devices.relay.title")} />
+    </View>
+  );
+}
+
+/** `onPress` is null while there is no relay to show. */
+function RelayServerButton({ onPress }: { onPress: (() => void) | null }) {
+  const { t } = useTranslation();
+  return (
+    <SettingsIconButton
+      icon={Settings}
+      label={t("devices.relay.server.title")}
+      placement="beforeControl"
+      {...(onPress ? { onPress } : { disabled: true })}
+      testID="devices-relay-server"
     />
   );
 }
@@ -68,6 +93,7 @@ function RelayControl({
   serverId,
   connections,
   onConfirmTurnOff,
+  onOpenServer,
   isOnline,
 }: RelayRowProps & { isOnline: boolean }) {
   const { t } = useTranslation();
@@ -101,6 +127,7 @@ function RelayControl({
             testID="devices-relay-refresh"
           />
         ) : null}
+        <RelayServerButton onPress={isOnline && shown ? onOpenServer : null} />
         {control.showSwitch ? (
           <Switch
             value={control.value}
@@ -127,9 +154,13 @@ function relayErrorText(
  * shows where it is going, so a tap answers at once; the host's answer then settles it. Turning
  * Relay off changes nothing here when it would cut someone off: `onConfirmTurnOff` asks.
  */
-function useRelayControl({ serverId, connections, onConfirmTurnOff }: RelayRowProps) {
+function useRelayControl({
+  serverId,
+  connections,
+  onConfirmTurnOff,
+}: Omit<RelayRowProps, "onOpenServer">) {
   const { query, refresh: refreshStatus } = useLiveRelayStatus(serverId);
-  const change = useMutation({ mutationFn: useSetRelayEnabled(serverId) });
+  const change = useMutation({ mutationFn: useSetRelayConfig(serverId) });
   const status = query.data;
   const control = resolveRelayControlState({
     status,
@@ -148,7 +179,7 @@ function useRelayControl({ serverId, connections, onConfirmTurnOff }: RelayRowPr
   const setEnabled = useCallback(
     (enabled: boolean) => {
       resetRefresh();
-      if (!enabled && status && disconnectsAnyone(relayTurnOffEffects(status, connections))) {
+      if (!enabled && status && disconnectsAnyone(relayDisconnects(status, connections))) {
         resetChange();
         onConfirmTurnOff();
         return;

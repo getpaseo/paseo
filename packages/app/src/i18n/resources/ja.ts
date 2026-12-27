@@ -2211,6 +2211,38 @@ export const ja: TranslationResources = {
         deviceCount_other:
           "リレーをオンに戻すまで、接続中の {{count}} 台のデバイスが切断されます。",
       },
+      server: {
+        title: "リレーサーバー",
+        default: "デフォルト",
+        defaultHint: "relay.paseo.sh（Paseo がホスト）",
+        custom: "カスタム",
+        customHint: "自分のリレーサーバー",
+        encryption: "通信はエンドツーエンドで暗号化されます。リレーは内容を読み取れません。",
+        encryptionDocs: "リレーの暗号化の仕組み",
+        endpoint: "エンドポイント",
+        endpointEmpty: "リレーのアドレスを入力してください",
+        endpointTls: "wss://{{endpoint}} を使用（TLS）",
+        endpointNoTls: "ws://{{endpoint}} を使用（TLS なし）",
+        publicDisclosure: "他のデバイス用に別のアドレスを使う",
+        publicEndpoint: "他のデバイス用のアドレス",
+        publicTls: "招待リンクは wss://{{endpoint}} を使用します（TLS）",
+        publicNoTls: "招待リンクは ws://{{endpoint}} を使用します（TLS なし）",
+        saving: "保存中...",
+        saveError: "リレーサーバーを保存できませんでした",
+        needsNewInvite: {
+          onlyThisDevice: "このデバイスは切断され、再接続には新しい招待リンクが必要です。",
+          thisDevice:
+            "このデバイスと以下のデバイスは切断され、再接続には新しい招待リンクが必要です。",
+          devices: "これらのデバイスは切断され、再接続には新しい招待リンクが必要です。",
+        },
+        reconnects: {
+          onlyThisDevice: "ホストが再接続する間、このデバイスは一時的に切断されます。",
+          thisDevice: "ホストが再接続する間、このデバイスと以下のデバイスは一時的に切断されます。",
+          devices: "ホストが再接続する間、これらのデバイスは一時的に切断されます。",
+        },
+        deviceCount_one: "{{count}} 台のデバイスがリレー経由で接続しています。",
+        deviceCount_other: "{{count}} 台のデバイスがリレー経由で接続しています。",
+      },
     },
     tailscale: {
       hint: "tailnet 経由で直接接続、アドレスを入力",
