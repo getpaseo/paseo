@@ -23,7 +23,7 @@ The panels follow paseo.sh:
 - **Device:** dark-mode captures in a plain black frame; the iPhone frame has a Dynamic Island. The device starts a fixed gap below the text and runs just off the bottom edge, so a taller canvas gets a larger device instead of a larger gap. A canvas too narrow for that, like a 3:4 iPad on Google's 9:16 tablet canvas, shows the whole device at full width with the text and device centred.
 - **Callouts:** a callout lifts one region of a capture out of the device, larger than the device around it, so the detail reads at store thumbnail size. On tablets, place callouts over empty screen so they do not hide the context they explain.
 
-Everything on screen is real app UI showing one story. The hero agent adds jitter to the reconnect backoff in this repository. Its diff, test run and terminal come from a real worktree. The other workspaces fill the sidebar's status groups.
+Everything on screen is real app UI showing one story. The hero agent adds jitter to the reconnect backoff in this repository. Its diff, test run and terminal come from a real worktree, cloned at the commit in `demo/stage.mts` that the change applies to. The other workspaces fill the sidebar's status groups.
 
 Panel 3 shows a real plugin. `demo/preview-deploys/` is a trusted local plugin that adds a Deploys composer pill; its popover opens as a sheet on phones and as a popover on tablets. The deploys it lists are sample data. The demo host installs it, and a scripted agent in the "Build a preview deploys plugin" workspace plays the turn that writes it.
 
@@ -72,10 +72,12 @@ Callout crops are in native capture pixels. To find them, overlay a 100 px grid 
    ssh -o ExitOnForwardFailure=yes -R <port>:127.0.0.1:<port> -R 7791:127.0.0.1:7791 <mac-host>
    ```
 
-3. On the simulator, install and open the dev client (`sh.paseo.debug`) at `http://127.0.0.1:<port>`. Use an iPhone 16 Pro Max for the phone set and an iPad Pro 13-inch (M4) in portrait for the tablet set.
-   - Set dark appearance and override the status bar to 9:41 with full battery and signal (`xcrun simctl status_bar <device> override`).
+3. On the simulator, install and open the dev client (`sh.paseo.debug`) at `http://127.0.0.1:<port>`. Use an iPhone 16 Pro Max for the phone set and an iPad Pro 13-inch (M4) in portrait for the tablet set. If the Mac has no such simulator, create one with `xcrun simctl create`.
+   - Set dark appearance and keep the app on the System theme, which resolves to Pure Black.
+   - Override the status bar to 9:41 with full signal (`xcrun simctl status_bar <device> override`). Use `--batteryState discharging --batteryLevel 100`; any other state draws a green or charging battery.
+   - On iPad, select Full Screen Apps in Settings → Multitasking & Gestures. Windowed apps draw window controls over the header.
    - On first launch, accept the open-in-app dialog, decline notifications, turn off the dev client's Tools button, and close any error toast. `agent-device react-native dismiss-overlay` clears overlays.
-   - Set the sidebar badge to Hidden under Settings → Hosts → Appearance.
+   - Set the sidebar badge to Hidden under Settings → Hosts → the host → Appearance.
    - Allow the local preview-deploys plugin for the plugin captures. Check that the Deploys pill is visible before capturing the chat and the sheet.
    - Group the sidebar by status.
    - If you reset the simulator, reinstall the dev client.
