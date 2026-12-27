@@ -25,6 +25,7 @@ import {
   useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
 import {
+  hasRenderableChild,
   resolveWideTouchTopRowPadding,
   ToolbarCapsule,
   ToolbarChrome,
@@ -32,6 +33,7 @@ import {
   ToolbarPillGroup,
   useToolbarStyle,
 } from "@/components/ui/toolbar-chrome";
+import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import {
   BAR_HEIGHT,
   compactHeaderInnerHeight,
@@ -42,16 +44,17 @@ import { usesCompactHeaderTitlebarHeight } from "@/shell-layout/solver";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import {
+  useHasOwnedWindowChromeObstruction,
   useOwnedTopBandTrailingObstructionWidth,
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
-  filterPresentVerticalBarGroups,
   useTopBand,
   useVerticalBarUse,
   VerticalBarSlot,
   type VerticalBarGroupSpec,
+  type VerticalBarTriggerItem,
 } from "@/window-layout";
 
 const ThemedArrowLeft = withUnistyles(ArrowLeft);
@@ -101,8 +104,42 @@ export const CenterVerticalBarSlot = memo(function CenterVerticalBarSlot({
   return <VerticalBarSlot active={active} navigation={navigation} bottomGroups={bottomGroups} />;
 });
 
+function filterPresentBarGroups(
+  groups: readonly VerticalBarGroupSpec<ReactNode>[],
+): readonly VerticalBarGroupSpec<ReactNode>[] {
+  let present: VerticalBarGroupSpec<ReactNode>[] | null = null;
+  for (let i = 0; i < groups.length; i++) {
+    const group = groups[i];
+    let filteredTriggers: VerticalBarTriggerItem<ReactNode>[] | null = null;
+    for (let j = 0; j < group.triggers.length; j++) {
+      const trigger = group.triggers[j];
+      if (!hasRenderableChild(trigger.node)) {
+        if (filteredTriggers === null) {
+          filteredTriggers = group.triggers.slice(0, j);
+        }
+      } else if (filteredTriggers !== null) {
+        filteredTriggers.push(trigger);
+      }
+    }
+    const resolvedTriggers = filteredTriggers ?? group.triggers;
+    if (resolvedTriggers.length === 0) {
+      if (present === null) present = groups.slice(0, i);
+      continue;
+    }
+    const resolvedGroup =
+      filteredTriggers === null ? group : { ...group, triggers: resolvedTriggers };
+    if (present !== null) {
+      present.push(resolvedGroup);
+    } else if (resolvedGroup !== group) {
+      present = groups.slice(0, i);
+      present.push(resolvedGroup);
+    }
+  }
+  return present ?? groups;
+}
+
 function InlineBarGroups({ groups }: { groups: readonly VerticalBarGroupSpec<ReactNode>[] }) {
-  const presentGroups = useMemo(() => filterPresentVerticalBarGroups(groups), [groups]);
+  const presentGroups = useMemo(() => filterPresentBarGroups(groups), [groups]);
 
   if (presentGroups.length === 0) return null;
 
@@ -145,7 +182,7 @@ export function WideHeaderBarGroups({
 }) {
   const toolbarStyle = useToolbarStyle();
   const presentGroups = useMemo(
-    () => (barGroups ? filterPresentVerticalBarGroups(barGroups) : EMPTY_BAR_GROUPS),
+    () => (barGroups ? filterPresentBarGroups(barGroups) : EMPTY_BAR_GROUPS),
     [barGroups],
   );
   if (!rightContent && presentGroups.length === 0) return null;
@@ -215,6 +252,8 @@ export function CompactHeader({
   const isCompactFormFactor = useIsCompactFormFactor();
   const inTopBand = useTopBand() !== null;
   const topBandTrailingObstructionWidth = useOwnedTopBandTrailingObstructionWidth();
+  const hasTopLeftObstruction = useHasOwnedWindowChromeObstruction("top-left");
+  const hasTopRightObstruction = useHasOwnedWindowChromeObstruction("top-right");
   const barUse = useVerticalBarUse("center");
   const toolbarStyle = useToolbarStyle();
   const navigationInBar = barUse === "everything";
@@ -245,10 +284,10 @@ export function CompactHeader({
     usesTitlebarHeight,
     usesWideTouchClearance,
   ]);
-  const navigationNode = useMemo(
-    () => (navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />),
-    [navigation, onBack],
-  );
+  const navigationNode = useMemo(() => {
+    if (!navigationInBar && navigation === "menu") return null;
+    return navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />;
+  }, [navigation, navigationInBar, onBack]);
   const inlineNavigationNode = useMemo(() => {
     if (navigationInBar) return null;
     if (navigation === "menu") {
@@ -274,31 +313,44 @@ export function CompactHeader({
     [fontScale, inDesktopTitlebar, titlebarHeight, usesTitlebarHeight],
   );
 
-  return (
-    <>
-      <CompactHeaderChrome>
-        <View style={rootStyle} testID={testID}>
-          <View style={rowStyle}>
-            {inlineNavigationNode}
-            <View style={styles.titleGroup}>
-              <CompactHeaderTitle
-                loading={loading}
-                title={title}
-                titleTestID={titleTestID}
-                subtitle={subtitle}
-              />
-            </View>
-            {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
-              <View style={styles.actionsIsland}>
-                {actions}
-                {!actionsInBar && resolvedBarGroups.length > 0 ? (
-                  <InlineBarGroups groups={resolvedBarGroups} />
-                ) : null}
-              </View>
+  let headerBody: ReactNode = (
+    <View style={rootStyle} testID={testID}>
+      <View style={rowStyle}>
+        {inlineNavigationNode}
+        <View style={styles.titleGroup}>
+          <CompactHeaderTitle
+            loading={loading}
+            title={title}
+            titleTestID={titleTestID}
+            subtitle={subtitle}
+          />
+        </View>
+        {actions || (!actionsInBar && resolvedBarGroups.length > 0) ? (
+          <View style={styles.actionsIsland}>
+            {actions}
+            {!actionsInBar && resolvedBarGroups.length > 0 ? (
+              <InlineBarGroups groups={resolvedBarGroups} />
             ) : null}
           </View>
-        </View>
-      </CompactHeaderChrome>
+        ) : null}
+      </View>
+    </View>
+  );
+
+  if (hasTopLeftObstruction || hasTopRightObstruction) {
+    headerBody = <WindowChromeSafeArea placement="inline">{headerBody}</WindowChromeSafeArea>;
+  }
+  if (inDesktopTitlebar || desktopWindowChromeHost.getSnapshot().mode !== null) {
+    headerBody = (
+      <TitlebarDragSurface style={styles.chromeContainer}>{headerBody}</TitlebarDragSurface>
+    );
+  }
+
+  return (
+    <>
+      <ToolbarChrome toolbarStyle={toolbarStyle} bareChromeScope="header-island">
+        {headerBody}
+      </ToolbarChrome>
       {actionsInBar ? (
         <CenterVerticalBarSlot
           activeOverride={verticalBarActive}
@@ -307,16 +359,6 @@ export function CompactHeader({
         />
       ) : null}
     </>
-  );
-}
-
-function CompactHeaderChrome({ children }: { children: ReactNode }) {
-  return (
-    <ToolbarChrome bareChromeScope="header-island">
-      <TitlebarDragSurface style={styles.chromeContainer}>
-        <WindowChromeSafeArea placement="inline">{children}</WindowChromeSafeArea>
-      </TitlebarDragSurface>
-    </ToolbarChrome>
   );
 }
 

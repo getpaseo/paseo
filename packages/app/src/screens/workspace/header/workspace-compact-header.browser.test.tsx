@@ -22,6 +22,7 @@ import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-wo
 import type { OverflowableHeaderAction } from "@/screens/workspace/compact-workspace-header";
 import { WorkspaceCenterHeader } from "@/screens/workspace/shell/workspace-center";
 import { usePanelStore } from "@/stores/panel-store";
+import { useSessionStore } from "@/stores/session-store";
 import { VerticalBarSlotHost, type WindowLayout } from "@/window-layout";
 import { WindowLayoutContext } from "@/window-layout/context";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
@@ -84,6 +85,7 @@ const container = document.createElement("div");
 document.body.appendChild(container);
 const root = createRoot(container);
 const initialPanel = usePanelStore.getState();
+const initialSessions = useSessionStore.getState();
 
 // Panel presentation only hides window actions on a phone-sized window.
 beforeEach(() => setViewport(PHONE));
@@ -95,7 +97,9 @@ async function setViewport({ width, height }: typeof PHONE) {
 
 afterEach(async () => {
   await act(async () => root.render(null));
+  queryClient.clear();
   usePanelStore.setState(initialPanel, true);
+  useSessionStore.setState(initialSessions, true);
 });
 
 const TOUCH_SOURCE = createNativePointerCapabilitiesSource();
@@ -414,4 +418,147 @@ it("keeps its menu button mounted and closed when rebound to another workspace",
   await renderHeader({ paneTabs: PANE_TABS, workspace: NEXT_WORKSPACE });
   await expect.element(menu).toHaveAttribute("aria-expanded", "false");
   expect(menu.element()).toBe(mounted);
+});
+
+it("keeps tab switcher and mobile menu content unmounted while closed across workspace switches, preserving the closed scripts attention dot and single-pass switch renders", async () => {
+  await showPanel("showMobileAgent");
+
+  let switcherOptionMapCalls = 0;
+  const makeTrackedPaneTabs = (draftId: string): WorkspaceCompactHeaderTabs => {
+    const tabs: WorkspaceCompactHeaderTabs["tabs"] = [
+      {
+        key: draftId,
+        tabId: draftId,
+        kind: "draft",
+        target: { kind: "draft", draftId },
+      },
+    ];
+    // `MobileWorkspaceTabSwitcher` maps `tabs` into Combobox options on mount; the closed trigger
+    // only reads `tabs.length`. Wrapping `.map` (non-enumerable) avoids React dev prop-diffing.
+    const originalMap = tabs.map.bind(tabs);
+    Object.defineProperty(tabs, "map", {
+      value: (...args: Parameters<typeof tabs.map>) => {
+        switcherOptionMapCalls += 1;
+        return originalMap(...args);
+      },
+    });
+    return {
+      tabs,
+      activeTabKey: draftId,
+      actions: { closeAbove: noop, closeBelow: noop, closeOthers: noop },
+    };
+  };
+
+  const modelA = models.get(WORKSPACE)!;
+  const modelB = models.get(NEXT_WORKSPACE)!;
+  const subscribeSpyA = vi.spyOn(modelA.scripts, "subscribe");
+  const subscribeSpyB = vi.spyOn(modelB.scripts, "subscribe");
+
+  try {
+    // Seed an unhealthy running service on WORKSPACE so the closed trigger must show the dot.
+    act(() => {
+      useSessionStore.setState((state) => ({
+        ...state,
+        sessions: {
+          ...state.sessions,
+          [WORKSPACE.serverId]: {
+            ...state.sessions[WORKSPACE.serverId],
+            workspaces: new Map([
+              [
+                WORKSPACE.workspaceId,
+                {
+                  id: WORKSPACE.workspaceId,
+                  name: "Fix login",
+                  workspaceDirectory: "/tmp/ws-header",
+                  scripts: [
+                    {
+                      scriptName: "api",
+                      command: "npm run api",
+                      type: "service",
+                      lifecycle: "running",
+                      health: "unhealthy",
+                      port: 3000,
+                      terminalId: null,
+                      exitCode: null,
+                      tunnel: null,
+                    },
+                  ],
+                },
+              ],
+              [
+                NEXT_WORKSPACE.workspaceId,
+                {
+                  id: NEXT_WORKSPACE.workspaceId,
+                  name: "Next workspace",
+                  workspaceDirectory: "/tmp/ws-next",
+                  scripts: [],
+                },
+              ],
+            ]),
+          } as never,
+        },
+      }));
+    });
+
+    const tabsA = makeTrackedPaneTabs("draft-a");
+    const tabsB = makeTrackedPaneTabs("draft-b");
+
+    await renderHeader({ paneTabs: tabsA, workspace: WORKSPACE });
+
+    // Attention dot must render while closed without mounting menu hooks or Combobox.
+    await expect.element(page.getByTestId("workspace-header-menu-attention")).toBeVisible();
+    expect(switcherOptionMapCalls).toBe(0);
+    expect(subscribeSpyA).not.toHaveBeenCalled();
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: ["daemon-config", WORKSPACE.serverId] }),
+    ).toHaveLength(0);
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: ["tunnel-providers", WORKSPACE.serverId] }),
+    ).toHaveLength(0);
+
+    // Switching workspaces while both sheets are closed must not mount Combobox or menu hooks,
+    // and must render WorkspaceCompactHeader only once (no render-phase useKeyedState retry).
+    const rendersBeforeSwitch = headerRenders;
+    await renderHeader({ paneTabs: tabsB, workspace: NEXT_WORKSPACE });
+    expect(headerRenders - rendersBeforeSwitch).toBe(1);
+    expect(container.querySelector('[data-testid="workspace-header-menu-attention"]')).toBeNull();
+    expect(switcherOptionMapCalls).toBe(0);
+    expect(subscribeSpyB).not.toHaveBeenCalled();
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: ["daemon-config", WORKSPACE.serverId] }),
+    ).toHaveLength(0);
+
+    // Opening the menu on WORKSPACE mounts its full content (including scripts row & workspace actions).
+    await setViewport(WIDE);
+    await renderHeader({ paneTabs: tabsA, workspace: WORKSPACE, layout: WIDE_WINDOW });
+    expect(switcherOptionMapCalls).toBe(0);
+    expect(subscribeSpyA).not.toHaveBeenCalled();
+
+    const menuTrigger = page.getByTestId("workspace-header-menu-trigger");
+    await act(async () => (menuTrigger.element() as HTMLElement).click());
+    await expect.element(page.getByTestId("workspace-header-menu")).toBeVisible();
+    await expect.element(page.getByTestId("workspace-header-scripts")).toBeVisible();
+    await expect.element(page.getByTestId("workspace-header-copy-path")).toBeVisible();
+    expect(subscribeSpyA).toHaveBeenCalled();
+
+    // Opening the tab switcher mounts Combobox and renders its actions.
+    await act(async () => (menuTrigger.element() as HTMLElement).click());
+    const tabTrigger = page.getByTestId("workspace-tab-switcher-trigger");
+    await act(async () => (tabTrigger.element() as HTMLElement).click());
+    await expect.element(page.getByTestId("workspace-tab-switcher-new-agent")).toBeVisible();
+    expect(switcherOptionMapCalls).toBeGreaterThan(0);
+
+    // Switching to NEXT_WORKSPACE unmounts both lazily-opened hosts cleanly.
+    const mapCallsBeforeSecondSwitch = switcherOptionMapCalls;
+    const subscribesBeforeSecondSwitch = subscribeSpyB.mock.calls.length;
+    await renderHeader({ paneTabs: tabsB, workspace: NEXT_WORKSPACE, layout: WIDE_WINDOW });
+    await expect
+      .element(page.getByTestId("workspace-tab-switcher-new-agent"))
+      .not.toBeInTheDocument();
+    expect(switcherOptionMapCalls).toBe(mapCallsBeforeSecondSwitch);
+    expect(subscribeSpyB.mock.calls.length).toBe(subscribesBeforeSecondSwitch);
+  } finally {
+    subscribeSpyA.mockRestore();
+    subscribeSpyB.mockRestore();
+  }
 });
