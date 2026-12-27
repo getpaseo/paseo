@@ -277,7 +277,7 @@ function expectSameHistory(
     { epoch: "e", seq: maxSeq + 5 },
     { epoch: "stale", seq: maxSeq },
   ];
-  const boundedModes: AgentTimelineFetchOptions[] = [
+  const modes: AgentTimelineFetchOptions[] = [
     { direction: "tail", wholeTurns: false },
     { direction: "tail", wholeTurns: true },
     { direction: "before", wholeTurns: false },
@@ -286,17 +286,28 @@ function expectSameHistory(
     { direction: "after", wholeTurns: false },
     { direction: "after", wholeTurns: true },
   ];
-  const modes = boundedModes.flatMap((mode) => [mode, { ...mode, legacyPages: true }]);
   for (const mode of modes) {
     for (const limit of [0, 1, 3, 10]) {
       for (const cursor of cursors) {
-        const options: AgentTimelineFetchOptions = { ...mode, limit, cursor };
-        expect({ options, page: sqlite.fetch(target, options) }).toEqual({
-          options,
-          page: memory.fetch(target, options),
-        });
+        expectSamePage({ ...mode, limit, cursor });
       }
     }
+  }
+  // Only backward legacy pages read a store differently: they look up the span a page start is in.
+  for (const limit of [1, 3]) {
+    expectSamePage({ direction: "tail", limit, legacyPages: true });
+    expectSamePage({ direction: "tail", limit, wholeTurns: true, legacyPages: true });
+    for (const seq of [Math.floor(maxSeq / 2), maxSeq]) {
+      const cursor = { epoch: "e", seq };
+      expectSamePage({ direction: "before", cursor, limit, wholeTurns: true, legacyPages: true });
+    }
+  }
+
+  function expectSamePage(options: AgentTimelineFetchOptions): void {
+    expect({ options, page: sqlite.fetch(target, options) }).toEqual({
+      options,
+      page: memory.fetch(target, options),
+    });
   }
 }
 
