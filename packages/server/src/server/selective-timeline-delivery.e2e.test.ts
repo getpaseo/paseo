@@ -983,8 +983,15 @@ test("timeline pages are bounded only for clients that advertise support", async
   await daemon.close();
   const provider = new CompatibilityProvider();
   daemon = await createTestPaseoDaemon({ isDev: true, agentClients: { mock: provider } });
-  // Two sockets of one session, so each request follows its own socket's capabilities.
+  // Sockets of one session, so each request follows its own socket's capabilities.
   const legacy = await connect({ clientId: "pages-shared", selective: false });
+  // Released clients apply replacements and rewinds, and still expect complete pages.
+  const released = await connect({
+    clientId: "pages-shared",
+    selective: false,
+    timelineReplacementInvalidation: true,
+    timelineRewindOperations: true,
+  });
   const capable = await connect({
     clientId: "pages-shared",
     selective: false,
@@ -1042,6 +1049,12 @@ test("timeline pages are bounded only for clients that advertise support", async
   expect(toolCallIds(legacyTail.entries.map((row) => row.item))).toEqual(callIds);
   expect(legacyTail.hasOlder).toBe(false);
   expect(legacyTail.entries[0]).toMatchObject({ seqStart: 1, seqEnd: 251 });
+  const releasedTail = await released.client.fetchAgentTimeline(agent.id, {
+    direction: "tail",
+    limit: 0,
+  });
+  expect(releasedTail.entries).toEqual(legacyTail.entries);
+  expect(releasedTail.hasOlder).toBe(false);
   const boundedTail = await capable.client.fetchAgentTimeline(agent.id, {
     direction: "tail",
     limit: 0,
@@ -1052,13 +1065,11 @@ test("timeline pages are bounded only for clients that advertise support", async
   // Older clients catch up on a child without a limit and expect every newer row.
   const { epoch } = await capable.client.fetchProviderSubagentTimeline(agent.id, "child");
   const childCatchUp = { direction: "after" as const, cursor: { epoch, seq: 0 } };
-  const legacyChild = await legacy.client.fetchProviderSubagentTimeline(
-    agent.id,
-    "child",
-    childCatchUp,
-  );
-  expect(toolCallIds(legacyChild.rows.map((row) => row.item))).toEqual(callIds);
-  expect(legacyChild.hasNewer).toBe(false);
+  for (const { client } of [legacy, released]) {
+    const child = await client.fetchProviderSubagentTimeline(agent.id, "child", childCatchUp);
+    expect(toolCallIds(child.rows.map((row) => row.item))).toEqual(callIds);
+    expect(child.hasNewer).toBe(false);
+  }
   const boundedChild = await capable.client.fetchProviderSubagentTimeline(
     agent.id,
     "child",
