@@ -13,6 +13,8 @@ import {
 /** What `--tail` counts: raw timeline items (`--json`) or curated transcript entries. */
 export type LogView = "items" | "transcript";
 
+type TimelineEntry = FetchAgentTimelinePayload["entries"][number];
+
 export interface LogHistoryQuery {
   tail: number | undefined;
   filter: string | undefined;
@@ -62,8 +64,9 @@ export function selectLogTail(
 /**
  * Matching history, oldest first, read newest page first only as far back as `tail` needs.
  *
- * `--since` never ends the walk by itself: an entry keeps its place but carries the time of its
- * latest update, so an older page can hold newer timestamps than the page after it.
+ * An entry keeps its place but carries the time of its latest update, so a tool call that started
+ * long before `--since` can finish after it. Once a whole page is older than `--since`, reading
+ * forward from that page finds those entries by their updates instead of walking to the start.
  */
 export async function readLogHistory(
   client: Pick<DaemonClient, "fetchAgentTimelinePages">,
@@ -74,9 +77,9 @@ export async function readLogHistory(
   const { tail, filter, sinceTimestampMs, view } = query;
   if (tail === 0) return [];
 
-  const matches = (entry: FetchAgentTimelinePayload["entries"][number]) =>
-    (sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs) &&
-    matchesFilter(entry.item, filter);
+  const isRecent = (entry: TimelineEntry) =>
+    sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs;
+  const matches = (entry: TimelineEntry) => isRecent(entry) && matchesFilter(entry.item, filter);
   const pageOptions: PaseoAgentTimelinePagesOptions = { projection: "projected", timeoutMs };
   // Small pages only when every row counts; a selective query may have to read far back.
   const selective = filter !== undefined || sinceTimestampMs !== undefined;
@@ -87,9 +90,11 @@ export async function readLogHistory(
       : Math.min(DEFAULT_TIMELINE_PAGE_LIMIT, tail + lookBehind);
 
   const countSettled = view === "transcript" ? createSettledActivityCounter() : undefined;
-  const pages: FetchAgentTimelinePayload["entries"][] = [];
+  const rows = new Map<number, TimelineEntry>();
+  let pagesRead = 0;
   let covered = 0;
   let newest: FetchAgentTimelinePayload["endCursor"] = null;
+  let cutoff: FetchAgentTimelinePayload["startCursor"] = null;
   for await (const page of client.fetchAgentTimelinePages(agentId, {
     ...pageOptions,
     direction: "tail",
@@ -97,26 +102,46 @@ export async function readLogHistory(
   })) {
     newest ??= page.endCursor;
     const matched = page.entries.filter(matches);
-    pages.push(matched);
-    if (tail === undefined) continue;
-    covered = countSettled
-      ? countSettled(matched.map((entry) => entry.item))
-      : covered + matched.length;
-    if (covered >= tail) break;
+    for (const entry of matched) rows.set(entry.seqStart, entry);
+    pagesRead += 1;
+    if (tail !== undefined) {
+      covered = countSettled
+        ? countSettled(matched.map((entry) => entry.item))
+        : covered + matched.length;
+      if (covered >= tail) break;
+    }
+    // A page can come back empty when this client cannot show its rows. That says nothing about time.
+    if (page.hasOlder && page.entries.length > 0 && !page.entries.some(isRecent)) {
+      cutoff = page.startCursor;
+      break;
+    }
   }
-  let entries = pages.toReversed().flat();
 
-  if (catchUp && pages.length > 1 && newest) {
-    const rows = new Map(entries.map((entry) => [entry.seqStart, entry]));
+  const forwardFrom = cutoff ?? (catchUp && pagesRead > 1 ? newest : null);
+  if (forwardFrom) {
     for await (const page of client.fetchAgentTimelinePages(agentId, {
       ...pageOptions,
       direction: "after",
-      cursor: newest,
+      cursor: forwardFrom,
     })) {
+      removeRewoundRows(rows, page.retirements);
       for (const entry of page.entries.filter(matches)) rows.set(entry.seqStart, entry);
     }
-    entries = [...rows.values()].sort((left, right) => left.seqStart - right.seqStart);
   }
 
-  return entries.map((entry) => entry.item);
+  return [...rows.values()]
+    .sort((left, right) => left.seqStart - right.seqStart)
+    .map((entry) => entry.item);
+}
+
+/** A rewind keeps the epoch, so rows read before it would otherwise stay in the output. */
+function removeRewoundRows(
+  rows: Map<number, TimelineEntry>,
+  retirements: FetchAgentTimelinePayload["retirements"] = [],
+): void {
+  for (const { seq, retireFromSeq } of retirements) {
+    for (const seqStart of rows.keys()) {
+      if (seqStart >= retireFromSeq && seqStart < seq) rows.delete(seqStart);
+    }
+  }
 }
