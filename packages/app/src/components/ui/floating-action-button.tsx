@@ -125,15 +125,22 @@ export function FloatingCapsule({
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
+  const isVertical = orientation === "vertical";
   const capsuleStyle = useMemo(
-    () => [orientation === "vertical" ? styles.verticalCapsule : styles.capsule, style],
-    [orientation, style],
+    () => [isVertical ? styles.verticalCapsule : styles.capsule, style],
+    [isVertical, style],
+  );
+  // Horizontal is the default orientation context; only vertical capsules need a provider.
+  const content = isVertical ? (
+    <IconButtonChromeOrientationProvider value="vertical">
+      {children}
+    </IconButtonChromeOrientationProvider>
+  ) : (
+    children
   );
   return (
     <PillSurface floating={floating} style={capsuleStyle} testID={testID}>
-      <IconButtonChromeOrientationProvider value={orientation}>
-        {children}
-      </IconButtonChromeOrientationProvider>
+      {content}
     </PillSurface>
   );
 }
