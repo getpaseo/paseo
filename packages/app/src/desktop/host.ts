@@ -200,6 +200,56 @@ export interface DesktopBrowserProxyTicketRequestEvent {
   serverId: string;
 }
 
+export type DesktopBrowserDownloadStatus =
+  | "waiting-for-location"
+  | "downloading"
+  | "paused"
+  | "completed"
+  | "cancelled"
+  | "failed";
+
+export interface DesktopBrowserDownloadEvent {
+  id: string;
+  partition: string;
+  profileSlug: string | null;
+  browserId: string | null;
+  filename: string;
+  status: DesktopBrowserDownloadStatus;
+  progressPercent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  savePath: string | null;
+  error: string | null;
+  notice: "folder-fallback" | null;
+  canResume: boolean;
+}
+
+export interface DesktopBrowserDownloadSettings {
+  folderPath: string | null;
+  askWhere: boolean;
+  defaultFolderPath: string;
+}
+
+export type DesktopBrowserDownloadAction = "open" | "show" | "cancel" | "dismiss" | "retry";
+
+export interface DesktopBrowserBasicAuthChallenge {
+  challengeId: string;
+  browserId: string;
+  partition: string;
+  origin: string;
+  realm: string;
+  firstAuthAttempt: boolean;
+}
+
+export interface DesktopBrowserBasicAuthOutcome {
+  challengeId: string;
+  browserId: string;
+  partition: string;
+  origin: string;
+  realm: string;
+  outcome: "submitted" | "cancelled" | "timeout";
+}
+
 export interface DesktopBrowserBridge {
   readonly profilePartition?: string;
   listProfiles?: () => Promise<BrowserProfileCatalogEntry[]>;
@@ -254,6 +304,23 @@ export interface DesktopBrowserBridge {
   ) => Promise<string | null>;
   /** Copy element text and/or an image to the system clipboard from main. */
   copyElement?: (payload: { text?: string; imageDataUrl?: string }) => Promise<boolean>;
+  listDownloads?: () => Promise<DesktopBrowserDownloadEvent[]>;
+  getDownloadSettings?: () => Promise<DesktopBrowserDownloadSettings>;
+  setDownloadSettings?: (input: {
+    folderPath: string | null;
+    askWhere: boolean;
+  }) => Promise<{ ok: boolean; code: string }>;
+  pickDownloadFolder?: () => Promise<{ ok: boolean; code: string; folderPath: string | null }>;
+  actOnDownload?: (input: {
+    id: string;
+    action: DesktopBrowserDownloadAction;
+  }) => Promise<{ ok: boolean; code: string }>;
+  replyBasicAuthChallenge?: (input: {
+    challengeId: string;
+    username?: string;
+    password?: string;
+    cancelled?: boolean;
+  }) => Promise<boolean>;
 }
 
 export interface DesktopInvokeBridge {

@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { Switch } from "@/components/ui/switch";
 import { IdentityIconBadge } from "@/components/ui/identity-icon-badge";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useToast } from "@/contexts/toast-context";
@@ -26,6 +27,7 @@ import {
   type BrowserProfileCatalogEntry,
   type BrowserProfileColor,
   type BrowserProfileMutationError,
+  type DesktopBrowserDownloadSettings,
 } from "@/desktop/host";
 import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webviews";
 import { useBrowserStore } from "@/desktop/browser/store";
@@ -355,6 +357,88 @@ export function BrowserDataSection() {
   const [clearingSlug, setClearingSlug] = useState<string | null>(null);
   const [removingSlug, setRemovingSlug] = useState<string | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
+  const [downloadSettings, setDownloadSettings] = useState<DesktopBrowserDownloadSettings | null>(
+    null,
+  );
+  const [downloadSettingsPending, setDownloadSettingsPending] = useState(false);
+  const [downloadSettingsError, setDownloadSettingsError] = useState<string | null>(null);
+
+  const refreshDownloadSettings = useCallback(async () => {
+    try {
+      const next = await getDesktopHost()?.browser?.getDownloadSettings?.();
+      if (next) {
+        setDownloadSettings(next);
+      }
+    } catch {
+      setDownloadSettingsError(t("workspace.browser.downloads.saveFailed"));
+    }
+  }, [t]);
+
+  useEffect(() => {
+    void refreshDownloadSettings();
+  }, [refreshDownloadSettings]);
+
+  const handlePickDownloadFolder = useCallback(async () => {
+    if (downloadSettingsPending) return;
+    setDownloadSettingsPending(true);
+    setDownloadSettingsError(null);
+    try {
+      const result = await getDesktopHost()?.browser?.pickDownloadFolder?.();
+      if (result && !result.ok && result.code === "invalid_folder") {
+        setDownloadSettingsError(t("workspace.browser.downloads.folderInvalid"));
+      } else if (result && !result.ok && result.code !== "cancelled") {
+        setDownloadSettingsError(t("workspace.browser.downloads.saveFailed"));
+      }
+      await refreshDownloadSettings();
+    } catch {
+      setDownloadSettingsError(t("workspace.browser.downloads.saveFailed"));
+    } finally {
+      setDownloadSettingsPending(false);
+    }
+  }, [downloadSettingsPending, refreshDownloadSettings, t]);
+
+  const handleResetDownloadFolder = useCallback(async () => {
+    if (downloadSettingsPending || !downloadSettings) return;
+    setDownloadSettingsPending(true);
+    setDownloadSettingsError(null);
+    try {
+      const result = await getDesktopHost()?.browser?.setDownloadSettings?.({
+        folderPath: null,
+        askWhere: downloadSettings.askWhere,
+      });
+      if (!result?.ok) {
+        setDownloadSettingsError(t("workspace.browser.downloads.saveFailed"));
+      }
+      await refreshDownloadSettings();
+    } catch {
+      setDownloadSettingsError(t("workspace.browser.downloads.saveFailed"));
+    } finally {
+      setDownloadSettingsPending(false);
+    }
+  }, [downloadSettings, downloadSettingsPending, refreshDownloadSettings, t]);
+
+  const handleToggleAskWhere = useCallback(
+    async (askWhere: boolean) => {
+      if (downloadSettingsPending || !downloadSettings) return;
+      setDownloadSettingsPending(true);
+      setDownloadSettingsError(null);
+      try {
+        const result = await getDesktopHost()?.browser?.setDownloadSettings?.({
+          folderPath: downloadSettings.folderPath,
+          askWhere,
+        });
+        if (!result?.ok) {
+          setDownloadSettingsError(t("workspace.browser.downloads.saveFailed"));
+        }
+        await refreshDownloadSettings();
+      } catch {
+        setDownloadSettingsError(t("workspace.browser.downloads.saveFailed"));
+      } finally {
+        setDownloadSettingsPending(false);
+      }
+    },
+    [downloadSettings, downloadSettingsPending, refreshDownloadSettings, t],
+  );
 
   const openTabCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -546,6 +630,61 @@ export function BrowserDataSection() {
           />
         </SettingsCard>
       </SettingsSection>
+      {downloadSettings ? (
+        <SettingsSection title={t("workspace.browser.downloads.title")}>
+          <SettingsCard testID="settings-browser-downloads-card">
+            <SettingsRow
+              label={t("workspace.browser.downloads.folderLabel")}
+              hint={
+                downloadSettings.folderPath ??
+                `${t("workspace.browser.downloads.folderDefault")} — ${downloadSettings.defaultFolderPath}`
+              }
+              testID="settings-browser-download-folder-row"
+            >
+              <View style={styles.downloadFolderActions}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  loading={downloadSettingsPending}
+                  disabled={downloadSettingsPending}
+                  onPress={handlePickDownloadFolder}
+                  testID="settings-browser-download-folder-choose"
+                >
+                  {t("workspace.browser.downloads.chooseFolder")}
+                </Button>
+                {downloadSettings.folderPath ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={downloadSettingsPending}
+                    onPress={handleResetDownloadFolder}
+                    testID="settings-browser-download-folder-reset"
+                  >
+                    {t("workspace.browser.downloads.resetFolder")}
+                  </Button>
+                ) : null}
+              </View>
+            </SettingsRow>
+            <SettingsRow
+              label={t("workspace.browser.downloads.askWhereLabel")}
+              testID="settings-browser-download-ask-where-row"
+            >
+              <Switch
+                value={downloadSettings.askWhere}
+                disabled={downloadSettingsPending}
+                onValueChange={handleToggleAskWhere}
+                accessibilityLabel={t("workspace.browser.downloads.askWhereLabel")}
+                testID="settings-browser-download-ask-where-switch"
+              />
+            </SettingsRow>
+            {downloadSettingsError ? (
+              <SettingsRow testID="settings-browser-download-error-row">
+                <Text style={styles.downloadErrorText}>{downloadSettingsError}</Text>
+              </SettingsRow>
+            ) : null}
+          </SettingsCard>
+        </SettingsSection>
+      ) : null}
       <BrowserProfileEditorModal
         target={editorTarget}
         onClose={handleCloseEditor}
@@ -584,6 +723,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   busyHintText: {
     color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  downloadFolderActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  downloadErrorText: {
+    color: theme.colors.destructive,
     fontSize: theme.fontSize.sm,
   },
   modalBody: {

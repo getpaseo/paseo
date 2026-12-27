@@ -23,12 +23,13 @@ import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
-import { FormTextInput } from "@/components/ui/form-field";
+import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { LucideIcon } from "lucide-react-native";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import ArrowRight from "lucide-react-native/icons/arrow-right";
 import Camera from "lucide-react-native/icons/camera";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Download from "lucide-react-native/icons/download";
 import Maximize from "lucide-react-native/icons/maximize";
 import Monitor from "lucide-react-native/icons/monitor";
 import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
@@ -70,8 +71,19 @@ import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geome
 import {
   getDesktopHost,
   isElectronRuntime,
+  type DesktopBrowserBasicAuthChallenge,
+  type DesktopBrowserBasicAuthOutcome,
+  type DesktopBrowserDownloadAction,
+  type DesktopBrowserDownloadEvent,
   type DesktopBrowserShortcutEvent,
 } from "@/desktop/host";
+import {
+  activeDownloadCount,
+  downloadsForPartition,
+  isBrowserDownloadEvent,
+  isTerminalDownloadStatus,
+  useBrowserDownloadsStore,
+} from "../downloads-store";
 import {
   type BrowserViewport,
   createFixedBrowserViewport,
@@ -804,6 +816,290 @@ function rememberResolvedBrowserWebviewSize(browserId: string, webview: HTMLElem
   rememberBrowserWebviewSize({ browserId, width: bounds.width, height: bounds.height });
 }
 
+function isBrowserBasicAuthChallenge(
+  payload: unknown,
+): payload is DesktopBrowserBasicAuthChallenge {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return false;
+  }
+  const record = payload as Record<string, unknown>;
+  return (
+    typeof record.challengeId === "string" &&
+    record.challengeId.length > 0 &&
+    typeof record.browserId === "string" &&
+    record.browserId.length > 0 &&
+    typeof record.partition === "string" &&
+    typeof record.origin === "string" &&
+    record.origin.length > 0 &&
+    typeof record.realm === "string" &&
+    typeof record.firstAuthAttempt === "boolean"
+  );
+}
+
+function isBrowserBasicAuthOutcome(payload: unknown): payload is DesktopBrowserBasicAuthOutcome {
+  if (!isBrowserBasicAuthChallenge(payload)) {
+    return false;
+  }
+  const outcome = (payload as unknown as DesktopBrowserBasicAuthOutcome).outcome;
+  return outcome === "submitted" || outcome === "cancelled" || outcome === "timeout";
+}
+
+const DOWNLOAD_STATUS_KEYS = {
+  "waiting-for-location": "workspace.browser.downloads.waitingForLocation",
+  downloading: "workspace.browser.downloads.downloading",
+  paused: "workspace.browser.downloads.paused",
+  completed: "workspace.browser.downloads.completed",
+  cancelled: "workspace.browser.downloads.cancelled",
+  failed: "workspace.browser.downloads.failed",
+} as const;
+
+function DownloadActionButton({
+  label,
+  downloadId,
+  action,
+  onAction,
+}: {
+  label: string;
+  downloadId: string;
+  action: DesktopBrowserDownloadAction;
+  onAction: (id: string, action: DesktopBrowserDownloadAction) => Promise<void>;
+}) {
+  const handlePress = useCallback(() => {
+    void onAction(downloadId, action);
+  }, [action, downloadId, onAction]);
+  return (
+    <Button variant="ghost" size="sm" onPress={handlePress}>
+      {label}
+    </Button>
+  );
+}
+
+function DownloadRow({
+  download,
+  onAction,
+}: {
+  download: DesktopBrowserDownloadEvent;
+  onAction: (id: string, action: DesktopBrowserDownloadAction) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const terminal = isTerminalDownloadStatus(download.status);
+  const showProgress = download.status === "downloading" || download.status === "paused";
+  return (
+    <View style={styles.downloadRow} testID={`browser-download-${download.id}`}>
+      <View style={styles.downloadRowMain}>
+        <Text numberOfLines={1} style={styles.downloadFilename}>
+          {download.filename}
+        </Text>
+        <Text style={styles.downloadMeta}>
+          {t(DOWNLOAD_STATUS_KEYS[download.status])}
+          {showProgress
+            ? ` · ${t("workspace.browser.downloads.progress", { percent: download.progressPercent })}`
+            : ""}
+        </Text>
+        {download.notice === "folder-fallback" ? (
+          <Text style={styles.downloadNotice}>
+            {t("workspace.browser.downloads.folderFallbackNotice")}
+          </Text>
+        ) : null}
+        {!terminal ? (
+          <View style={styles.downloadProgressTrack}>
+            <View
+              style={[styles.downloadProgressFill, { width: `${download.progressPercent}%` }]}
+            />
+          </View>
+        ) : null}
+      </View>
+      <View style={styles.downloadRowActions}>
+        {download.status === "completed" ? (
+          <>
+            <DownloadActionButton
+              label={t("workspace.browser.downloads.open")}
+              downloadId={download.id}
+              action="open"
+              onAction={onAction}
+            />
+            <DownloadActionButton
+              label={t("workspace.browser.downloads.showInFolder")}
+              downloadId={download.id}
+              action="show"
+              onAction={onAction}
+            />
+          </>
+        ) : null}
+        {!terminal ? (
+          <DownloadActionButton
+            label={t("workspace.browser.downloads.cancelDownload")}
+            downloadId={download.id}
+            action="cancel"
+            onAction={onAction}
+          />
+        ) : null}
+        {download.status === "failed" ? (
+          <DownloadActionButton
+            label={t("workspace.browser.downloads.retryDownload")}
+            downloadId={download.id}
+            action="retry"
+            onAction={onAction}
+          />
+        ) : null}
+        {terminal ? (
+          <DownloadActionButton
+            label={t("workspace.browser.downloads.dismissDownload")}
+            downloadId={download.id}
+            action="dismiss"
+            onAction={onAction}
+          />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function BrowserDownloadsPopover({ partition }: { partition: string | null }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const downloadsById = useBrowserDownloadsStore((state) => state.downloadsById);
+  const dismissDownload = useBrowserDownloadsStore((state) => state.dismiss);
+  const entries = useMemo(
+    () => downloadsForPartition(downloadsById, partition),
+    [downloadsById, partition],
+  );
+
+  const handleAction = useCallback(
+    async (id: string, action: DesktopBrowserDownloadAction) => {
+      try {
+        const result = await getDesktopHost()?.browser?.actOnDownload?.({ id, action });
+        if (action === "dismiss" && result?.ok) {
+          dismissDownload(id);
+        }
+      } catch {
+        toast.error(t("workspace.browser.downloads.failed"));
+      }
+    },
+    [dismissDownload, t, toast],
+  );
+
+  return (
+    <View style={styles.downloadsPopover} testID="browser-downloads-popover">
+      <Text style={styles.downloadsPopoverTitle}>{t("workspace.browser.downloads.title")}</Text>
+      {entries.length === 0 ? (
+        <Text style={styles.downloadsEmpty}>{t("workspace.browser.downloads.empty")}</Text>
+      ) : (
+        entries.map((download: DesktopBrowserDownloadEvent) => (
+          <DownloadRow key={download.id} download={download} onAction={handleAction} />
+        ))
+      )}
+    </View>
+  );
+}
+
+function BrowserBasicAuthDialog({
+  challenge,
+  onSubmit,
+  onCancel,
+}: {
+  challenge: DesktopBrowserBasicAuthChallenge;
+  onSubmit: (username: string, password: string) => Promise<boolean>;
+  onCancel: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [pending, setPending] = useState(false);
+  // Synchronous guard: pending state alone cannot stop a second submit in
+  // the same tick (double Enter / tap), which would race a false stale
+  // error onto a successful first submit.
+  const submitGuardRef = useRef(false);
+
+  const handleSubmit = useCallback(async () => {
+    if (submitGuardRef.current || pending || !username || !password) {
+      return;
+    }
+    submitGuardRef.current = true;
+    setPending(true);
+    try {
+      await onSubmit(username, password);
+    } finally {
+      // Credentials never outlive the submit attempt in this component.
+      setPassword("");
+      setPending(false);
+    }
+  }, [onSubmit, password, pending, username]);
+
+  const handleSubmitVoid = useCallback(() => {
+    void handleSubmit();
+  }, [handleSubmit]);
+
+  const handleCancel = useCallback(() => {
+    if (pending) {
+      return;
+    }
+    void onCancel();
+  }, [onCancel, pending]);
+
+  return (
+    <View style={styles.authPanel} testID="browser-basic-auth-dialog">
+      <Text style={styles.authTitle}>{t("workspace.browser.auth.title")}</Text>
+      <Text style={styles.authOrigin}>
+        {t("workspace.browser.auth.originRealm", {
+          origin: challenge.origin,
+          realm: challenge.realm,
+        })}
+      </Text>
+      {!challenge.firstAuthAttempt ? (
+        <Text style={styles.authHint}>{t("workspace.browser.auth.rejectedHint")}</Text>
+      ) : null}
+      <Field label={t("workspace.browser.auth.username")}>
+        <FormTextInput
+          initialValue=""
+          resetKey={challenge.challengeId}
+          onChangeText={setUsername}
+          onSubmitEditing={handleSubmitVoid}
+          editable={!pending}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel={t("workspace.browser.auth.username")}
+          testID="browser-basic-auth-username"
+        />
+      </Field>
+      <Field label={t("workspace.browser.auth.password")}>
+        <FormTextInput
+          initialValue=""
+          resetKey={challenge.challengeId}
+          onChangeText={setPassword}
+          onSubmitEditing={handleSubmitVoid}
+          editable={!pending}
+          secureTextEntry
+          revealable
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel={t("workspace.browser.auth.password")}
+          testID="browser-basic-auth-password"
+        />
+      </Field>
+      <View style={styles.authActions}>
+        <Button
+          variant="ghost"
+          disabled={pending}
+          onPress={handleCancel}
+          testID="browser-basic-auth-cancel"
+        >
+          {t("common.actions.cancel")}
+        </Button>
+        <Button
+          variant="default"
+          loading={pending}
+          disabled={pending || !username || !password}
+          onPress={handleSubmitVoid}
+          testID="browser-basic-auth-submit"
+        >
+          {t("workspace.browser.auth.submit")}
+        </Button>
+      </View>
+    </View>
+  );
+}
+
 // eslint-disable-next-line complexity
 export function BrowserPane({
   browserId,
@@ -866,6 +1162,174 @@ export function BrowserPane({
   const toastRef = useRef(toast);
   toastRef.current = toast;
   const [pendingSelection, setPendingSelection] = useState<BrowserElementSelection | null>(null);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [authChallenge, setAuthChallenge] = useState<DesktopBrowserBasicAuthChallenge | null>(null);
+  const [authError, setAuthError] = useState<DesktopBrowserBasicAuthOutcome | null>(null);
+  const authChallengeRef = useRef<DesktopBrowserBasicAuthChallenge | null>(null);
+  authChallengeRef.current = authChallenge;
+  const downloadsById = useBrowserDownloadsStore((state) => state.downloadsById);
+  const applyDownloadEvent = useBrowserDownloadsStore((state) => state.applyEvent);
+  const downloadsActiveCount = useMemo(
+    () => activeDownloadCount(downloadsById, activePartition),
+    [activePartition, downloadsById],
+  );
+
+  useEffect(() => {
+    if (!isElectronRuntime()) {
+      return;
+    }
+    const events = getDesktopHost()?.events?.on;
+    if (!events) {
+      return;
+    }
+    const unsubscribes: Array<Promise<() => void> | (() => void)> = [];
+    const subscribe = (event: string, handler: (payload: unknown) => void) => {
+      const unsubscribe = events(event, handler);
+      if (unsubscribe) {
+        unsubscribes.push(unsubscribe);
+      }
+    };
+    subscribe("browser-download-state", (payload) => {
+      if (isBrowserDownloadEvent(payload)) {
+        applyDownloadEvent(payload);
+      }
+    });
+    subscribe("browser-auth-challenge", (payload) => {
+      if (!isBrowserBasicAuthChallenge(payload)) {
+        return;
+      }
+      // Only the originating pane may render (and answer) this challenge.
+      if (payload.browserId !== browserIdRef.current) {
+        return;
+      }
+      setAuthChallenge(payload);
+      setAuthError(null);
+    });
+    subscribe("browser-auth-outcome", (payload) => {
+      if (!isBrowserBasicAuthOutcome(payload)) {
+        return;
+      }
+      if (payload.browserId !== browserIdRef.current) {
+        return;
+      }
+      if (authChallengeRef.current?.challengeId === payload.challengeId) {
+        setAuthChallenge(null);
+      }
+      if (payload.outcome === "cancelled" || payload.outcome === "timeout") {
+        setAuthError(payload);
+      }
+    });
+    return () => {
+      for (const unsubscribe of unsubscribes) {
+        if (typeof unsubscribe === "function") {
+          unsubscribe();
+        } else {
+          void unsubscribe.then((dispose) => dispose());
+        }
+      }
+    };
+  }, [applyDownloadEvent]);
+
+  // Snapshot on mount: recovers terminal download events that were sent
+  // while this pane was not listening (guest destroyed, pane closed).
+  useEffect(() => {
+    if (!isElectronRuntime()) {
+      return;
+    }
+    let cancelled = false;
+    void getDesktopHost()
+      ?.browser?.listDownloads?.()
+      .then((list): undefined => {
+        if (!cancelled && Array.isArray(list)) {
+          for (const payload of list) {
+            if (isBrowserDownloadEvent(payload)) {
+              applyDownloadEvent(payload);
+            }
+          }
+        }
+        return undefined;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [applyDownloadEvent]);
+
+  // Orphan cleanup: if this pane unmounts while a challenge is pending,
+  // cancel it in main (fail-closed) instead of leaving the callback hanging
+  // until timeout.
+  useEffect(() => {
+    return () => {
+      const challenge = authChallengeRef.current;
+      if (challenge) {
+        void getDesktopHost()
+          ?.browser?.replyBasicAuthChallenge?.({
+            challengeId: challenge.challengeId,
+            cancelled: true,
+          })
+          .catch(() => undefined);
+      }
+    };
+  }, []);
+
+  const handleAuthSubmit = useCallback(
+    async (username: string, password: string): Promise<boolean> => {
+      const challenge = authChallengeRef.current;
+      if (!challenge) {
+        return false;
+      }
+      try {
+        const accepted =
+          (await getDesktopHost()?.browser?.replyBasicAuthChallenge?.({
+            challengeId: challenge.challengeId,
+            username,
+            password,
+          })) ?? false;
+        if (accepted) {
+          setAuthChallenge(null);
+        } else {
+          setAuthChallenge(null);
+          setAuthError({ ...challenge, outcome: "cancelled" });
+        }
+        return accepted;
+      } catch {
+        setAuthChallenge(null);
+        setAuthError({ ...challenge, outcome: "cancelled" });
+        return false;
+      }
+    },
+    [],
+  );
+
+  const handleAuthCancel = useCallback(async (): Promise<void> => {
+    const challenge = authChallengeRef.current;
+    setAuthChallenge(null);
+    if (!challenge) {
+      return;
+    }
+    setAuthError({ ...challenge, outcome: "cancelled" });
+    try {
+      await getDesktopHost()?.browser?.replyBasicAuthChallenge?.({
+        challengeId: challenge.challengeId,
+        cancelled: true,
+      });
+    } catch {
+      // The visible error above is the user feedback; main already failed closed.
+    }
+  }, []);
+
+  const handleAuthRetry = useCallback(() => {
+    setAuthError(null);
+    webviewRef.current?.reload?.();
+  }, []);
+
+  const handleDismissAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  const handleToggleDownloads = useCallback(() => {
+    setDownloadsOpen((open) => !open);
+  }, []);
   // Screenshot is captured at selection time (overlay already torn down, no
   // scroll drift) and reused when the annotation card is submitted.
   const pendingScreenshotRef = useRef<AttachmentMetadata | undefined>(undefined);
@@ -1800,6 +2264,21 @@ export function BrowserPane({
           refresh={refreshProfiles}
         />
         <View style={styles.chromeRight}>
+          <ToolbarButton
+            label={t("workspace.browser.downloads.title")}
+            active={downloadsOpen}
+            onPress={handleToggleDownloads}
+            style={baseIconButtonStyle}
+          >
+            <View>
+              <Download size={16} color={theme.colors.foregroundMuted} />
+              {downloadsActiveCount > 0 ? (
+                <View style={styles.downloadsBadge}>
+                  <Text style={styles.downloadsBadgeText}>{downloadsActiveCount}</Text>
+                </View>
+              ) : null}
+            </View>
+          </ToolbarButton>
           <DeviceSizeMenu
             selectedId={selectedDeviceSizeId}
             onSelect={handleSelectDeviceSize}
@@ -1848,6 +2327,35 @@ export function BrowserPane({
           </ToolbarButton>
         </View>
       </View>
+      {downloadsOpen ? <BrowserDownloadsPopover partition={activePartition} /> : null}
+      {authChallenge && authChallenge.browserId === browserId ? (
+        <BrowserBasicAuthDialog
+          key={authChallenge.challengeId}
+          challenge={authChallenge}
+          onSubmit={handleAuthSubmit}
+          onCancel={handleAuthCancel}
+        />
+      ) : null}
+      {authError ? (
+        <View style={styles.errorRow} testID="browser-basic-auth-error">
+          <Text numberOfLines={1} style={errorTextStyle}>
+            {authError.outcome === "timeout"
+              ? t("workspace.browser.auth.timeoutError")
+              : t("workspace.browser.auth.cancelledError")}
+          </Text>
+          <Button
+            variant="ghost"
+            size="sm"
+            onPress={handleAuthRetry}
+            testID="browser-basic-auth-retry"
+          >
+            {t("workspace.browser.auth.retry")}
+          </Button>
+          <Button variant="ghost" size="sm" onPress={handleDismissAuthError}>
+            {t("workspace.browser.downloads.dismissDownload")}
+          </Button>
+        </View>
+      ) : null}
       {catalog.error || browser?.lastError ? (
         <View style={styles.errorRow}>
           <Text numberOfLines={1} style={errorTextStyle}>
@@ -2214,5 +2722,109 @@ const styles = StyleSheet.create((theme) => ({
   proxyAlertFrame: {
     width: "100%",
     maxWidth: 420,
+  },
+  downloadsBadge: {
+    position: "absolute",
+    top: -6,
+    right: -8,
+    minWidth: 14,
+    height: 14,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 3,
+  },
+  downloadsBadgeText: {
+    fontSize: 9,
+    lineHeight: 11,
+    color: theme.colors.surface0,
+    fontWeight: "600",
+  },
+  downloadsPopover: {
+    position: "absolute",
+    top: theme.spacing[12],
+    right: theme.spacing[2],
+    width: 360,
+    maxHeight: 420,
+    zIndex: 20,
+    backgroundColor: theme.colors.surface1,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.lg,
+    padding: theme.spacing[3],
+    gap: theme.spacing[2],
+  },
+  downloadsPopoverTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: "600",
+    color: theme.colors.foreground,
+  },
+  downloadsEmpty: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  downloadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingVertical: theme.spacing[1.5],
+  },
+  downloadRowMain: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  downloadFilename: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
+  },
+  downloadMeta: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  downloadNotice: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.palette.amber[500],
+  },
+  downloadProgressTrack: {
+    height: 4,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface2,
+    overflow: "hidden",
+  },
+  downloadProgressFill: {
+    height: "100%",
+    backgroundColor: theme.colors.accent,
+  },
+  downloadRowActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  authPanel: {
+    padding: theme.spacing[3],
+    gap: theme.spacing[3],
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0,
+  },
+  authTitle: {
+    fontSize: theme.fontSize.base,
+    fontWeight: "600",
+    color: theme.colors.foreground,
+  },
+  authOrigin: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  authHint: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.palette.red[500],
+  },
+  authActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
   },
 }));
