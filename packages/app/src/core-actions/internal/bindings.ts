@@ -427,14 +427,45 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   {
     id: "workspace-terminal-new-cmd-shift-t-mac",
     actionId: "paseo/workspace.terminal.new",
-    combo: "Ctrl+Shift+`",
+    combo: "Cmd+J",
     when: { mac: true, commandCenter: false },
   },
   {
     id: "workspace-terminal-new-ctrl-shift-t-non-mac",
     actionId: "paseo/workspace.terminal.new",
+    combo: "Ctrl+J",
+    when: { mac: false, commandCenter: false },
+    defaultWhen: { mac: false, commandCenter: false, terminal: false },
+  },
+  // Silent compat/muscle-memory aliases: never advertised, conflict-free, and
+  // suppressed when the platform's primary binding is overridden or unassigned.
+  {
+    id: "workspace-terminal-new-ctrl-shift-backquote-mac",
+    actionId: "paseo/workspace.terminal.new",
+    combo: "Ctrl+Shift+`",
+    when: { mac: true, commandCenter: false },
+    silent: true,
+  },
+  {
+    id: "workspace-terminal-new-ctrl-backquote-mac",
+    actionId: "paseo/workspace.terminal.new",
+    combo: "Ctrl+`",
+    when: { mac: true, commandCenter: false },
+    silent: true,
+  },
+  {
+    id: "workspace-terminal-new-ctrl-shift-backquote-non-mac",
+    actionId: "paseo/workspace.terminal.new",
     combo: "Ctrl+Shift+`",
     when: { mac: false, commandCenter: false },
+    silent: true,
+  },
+  {
+    id: "workspace-terminal-new-ctrl-backquote-non-mac",
+    actionId: "paseo/workspace.terminal.new",
+    combo: "Ctrl+`",
+    when: { mac: false, commandCenter: false },
+    silent: true,
   },
   // --- Command center ---
   {
@@ -494,12 +525,6 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     actionId: "paseo/sidebar.toggle.right",
     combo: "Ctrl+E",
     when: { mac: false, commandCenter: false, terminal: false },
-  },
-  {
-    id: "sidebar-toggle-right-ctrl-backquote",
-    actionId: "paseo/sidebar.toggle.right",
-    combo: "Ctrl+`",
-    when: { commandCenter: false },
   },
   // --- Toggle both sidebars ---
   {
