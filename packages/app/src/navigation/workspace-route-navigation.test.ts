@@ -5,7 +5,9 @@ import {
   unstable_scheduleCallback as scheduleTask,
 } from "scheduler";
 import type { NavigationContainerRefWithCurrent } from "expo-router/react-navigation";
+import { sameHostNavigation } from "@/navigation/route-location";
 import { encodeWorkspaceIdForPathSegment } from "@/utils/host-routes";
+import { workspaceRef } from "@/workspace/ref";
 import {
   getCurrentRouteLocation,
   getFocusedWorkspaceSelection,
@@ -19,9 +21,50 @@ function waitForSchedulerPriority(priority: number): Promise<void> {
   });
 }
 
-async function flushDeferredNavigation(): Promise<void> {
+async function drainScheduler(): Promise<void> {
   await waitForSchedulerPriority(LowPriority);
   await waitForSchedulerPriority(IdlePriority);
+}
+
+/** What `PresentedWorkspaceProvider` reports once a workspace's commit is on screen. */
+async function putOnScreen(
+  navigationRef: NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>,
+  workspaceId: string,
+): Promise<void> {
+  sameHostNavigation(navigationRef)?.reportPresented(workspaceRef("server-1", workspaceId));
+  await drainScheduler();
+}
+
+const ON_WORKSPACE_A = {
+  key: "root-stack",
+  index: 0,
+  routes: [
+    {
+      key: "host-server-1",
+      name: "h/[serverId]",
+      params: { serverId: "server-1" },
+      state: {
+        key: "host-stack-1",
+        index: 0,
+        routes: [
+          {
+            key: "ws-route-1",
+            name: "workspace/[workspaceId]/index",
+            params: { serverId: "server-1", workspaceId: "workspace-a" },
+          },
+        ],
+      },
+    },
+  ],
+};
+
+function recordedSwitch(workspaceId: string) {
+  return {
+    type: "REPLACE_PARAMS",
+    target: "host-stack-1",
+    source: "ws-route-1",
+    payload: { params: { serverId: "server-1", workspaceId } },
+  };
 }
 
 function createNavigationRef(
@@ -203,7 +246,7 @@ describe("navigateToHostWorkspaceRoute", () => {
     });
     expect(dispatch).not.toHaveBeenCalled();
 
-    await flushDeferredNavigation();
+    await putOnScreen(navigationRef, "/repo/space dir");
 
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       type: "REPLACE_PARAMS",
@@ -257,7 +300,7 @@ describe("navigateToHostWorkspaceRoute", () => {
       isWorkspaceRoute: true,
     });
 
-    await flushDeferredNavigation();
+    await putOnScreen(navigationRef, "workspace-b");
 
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       type: "REPLACE_PARAMS",
@@ -309,7 +352,7 @@ describe("navigateToHostWorkspaceRoute", () => {
     });
     expect(dispatch).not.toHaveBeenCalled();
 
-    await flushDeferredNavigation();
+    await putOnScreen(navigationRef, "workspace-c");
 
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({
       type: "REPLACE_PARAMS",
@@ -322,6 +365,37 @@ describe("navigateToHostWorkspaceRoute", () => {
         },
       },
     });
+  });
+
+  it("records a same-host switch only once its destination is on screen", async () => {
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
+    registerWorkspaceRouteNavigationRef(navigationRef);
+    await putOnScreen(navigationRef, "workspace-a");
+
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
+    await drainScheduler();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    // workspace-b's commit arrives after a second press already moved on to workspace-c.
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-c");
+    await putOnScreen(navigationRef, "workspace-b");
+    expect(dispatch).not.toHaveBeenCalled();
+
+    await putOnScreen(navigationRef, "workspace-c");
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(recordedSwitch("workspace-c"));
+  });
+
+  it("records a switch back to the workspace still on screen, which commits nothing new", async () => {
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
+    registerWorkspaceRouteNavigationRef(navigationRef);
+
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
+    sameHostNavigation(navigationRef)?.reportPresented(workspaceRef("server-1", "workspace-b"));
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-c");
+    navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
+    await drainScheduler();
+
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(recordedSwitch("workspace-b"));
   });
 
   it("cancels deferred REPLACE_PARAMS when bouncing back wsA -> wsB -> wsA before flush", async () => {
@@ -360,7 +434,7 @@ describe("navigateToHostWorkspaceRoute", () => {
       workspaceId: "workspace-a",
     });
 
-    await flushDeferredNavigation();
+    await drainScheduler();
 
     expect(dispatch).not.toHaveBeenCalled();
   });
@@ -412,7 +486,7 @@ describe("navigateToHostWorkspaceRoute", () => {
     });
 
     // No duplicate deferred flush afterwards.
-    await flushDeferredNavigation();
+    await drainScheduler();
     expect(dispatch).toHaveBeenCalledTimes(2);
 
     // Same barrier holds for goBack().
@@ -786,7 +860,7 @@ describe("getFocusedWorkspaceSelection", () => {
       serverId: "server-1",
       workspaceId: "workspace-next",
     });
-    await flushDeferredNavigation();
+    await putOnScreen(navigationRef, "workspace-next");
     expect(dispatch).toHaveBeenCalledWith({
       type: "REPLACE_PARAMS",
       target: "host-stack-1",
