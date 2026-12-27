@@ -18,7 +18,7 @@ function renderIcon(Component: ProviderIconComponent) {
 }
 
 describe("useProviderIcon", () => {
-  it.each(["devin", "hermes", "kiro", "antigravity"])(
+  it.each(["devin", "hermes", "kiro", "antigravity", "mistral-vibe"])(
     "#7087: %s has a provider mark before a host snapshot arrives",
     (provider) => {
       const Icon = renderHook(() => useProviderIcon(provider)).result.current;

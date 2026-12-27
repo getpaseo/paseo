@@ -12,6 +12,7 @@ function makeSession(schedule: { [K in keyof ScheduleService]?: unknown }) {
     host: { emit: (message) => emitted.push(message) },
     scheduleService: createStub<ScheduleService>(schedule),
     logger: pino({ level: "silent" }),
+    flushLiveHeartbeats: async () => {},
   });
   return { session, emitted };
 }

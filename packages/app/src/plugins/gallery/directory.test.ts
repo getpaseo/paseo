@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import type { PluginListing, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
+import {
+  directoryFailures,
+  directoryReader,
+  knownIndexes,
+  mergeDirectories,
+  type HostDirectory,
+} from "./directory";
+
+function listing(id: string, name = id): PluginListing {
+  return {
+    id,
+    name,
+    description: "",
+    categories: ["utils"],
+    author: { github: "acme" },
+    repository: { url: `https://github.com/${id}` },
+    artifact: { kind: "git", commit: "a".repeat(40) },
+    media: [],
+    submittedAt: "2026-10-01T00:00:00.000Z",
+    reviewedAt: "2026-10-02T00:00:00.000Z",
+    updatedAt: "2026-10-02T00:00:00.000Z",
+    publishedAt: "2026-10-02T00:00:00.000Z",
+  };
+}
+
+function directory(
+  registry: string,
+  plugins: PluginListing[],
+  overrides: Partial<PluginListingIndex> = {},
+): PluginListingIndex {
+  return {
+    schemaVersion: 1,
+    generatedAt: "2026-10-02T00:00:00.000Z",
+    registry: { name: registry, url: `https://${registry}.example.com` },
+    categories: [{ slug: "utils", label: "Utilities" }],
+    plugins,
+    featured: [],
+    ...overrides,
+  };
+}
+
+const main = directory("main", [listing("acme/notes"), listing("acme/timer")], {
+  featured: ["acme/timer"],
+});
+const team = directory("team", [listing("acme/timer", "Team timer"), listing("team/deploy")], {
+  featured: ["team/deploy", "acme/timer"],
+  categories: [
+    { slug: "utils", label: "Tools" },
+    { slug: "ops", label: "Operations" },
+  ],
+});
+
+describe("mergeDirectories", () => {
+  it("lists every host's plugins once, as the first host that has them lists them", () => {
+    const merged = mergeDirectories([main, team])!;
+    expect(merged.plugins.map(({ id, name }) => [id, name])).toEqual([
+      ["acme/notes", "acme/notes"],
+      ["acme/timer", "acme/timer"],
+      ["team/deploy", "team/deploy"],
+    ]);
+  });
+
+  it("features and files plugins the way any of the hosts do", () => {
+    const merged = mergeDirectories([main, team])!;
+    expect(merged.featured).toEqual(["acme/timer", "team/deploy"]);
+    expect(merged.categories.map(({ slug, label }) => [slug, label])).toEqual([
+      ["utils", "Utilities"],
+      ["ops", "Operations"],
+    ]);
+  });
+
+  it("is a single host's directory unchanged, and nothing before one has answered", () => {
+    expect(mergeDirectories([main])).toBe(main);
+    expect(mergeDirectories([])).toBeUndefined();
+  });
+});
+
+describe("directoryFailures", () => {
+  it("names a host that could not refresh, even while its earlier listings still show", () => {
+    const directories = [
+      { serverId: "laptop", pending: false, index: main, error: "Registry unavailable" },
+      { serverId: "desk", pending: false, index: team },
+      { serverId: "box", pending: true },
+    ];
+    expect(directoryFailures(directories)).toEqual([
+      { serverId: "laptop", error: "Registry unavailable" },
+    ]);
+    expect(mergeDirectories(knownIndexes(directories))!.plugins).toHaveLength(3);
+  });
+});
+
+describe("directoryReader", () => {
+  const answered = (serverId: string, index?: PluginListingIndex) => ({
+    serverId,
+    pending: false,
+    index,
+  });
+
+  it("reads a listing from the first host that lists it, under that host's registry", () => {
+    const directories = [answered("laptop", main), answered("desk", team)];
+    expect(directoryReader(directories, "acme/timer")?.serverId).toBe("laptop");
+    expect(directoryReader(directories, "team/deploy")).toMatchObject({
+      serverId: "desk",
+      listing: { name: "team/deploy" },
+      registry: { name: "team" },
+    });
+  });
+
+  it("waits for an earlier host instead of changing its answer later", () => {
+    const directories = [{ serverId: "laptop", pending: true }, answered("desk", team)];
+    expect(directoryReader(directories, "acme/timer")).toBeUndefined();
+  });
+
+  it("shows no listing before its reader is known", () => {
+    const shownFrom = (desk: HostDirectory) => {
+      const directories = [answered("laptop", directory("own", [])), desk, answered("box", main)];
+      const shown = mergeDirectories(knownIndexes(directories))!.plugins;
+      return shown.map(({ id, name }) => [name, directoryReader(directories, id)?.serverId]);
+    };
+    expect(shownFrom({ serverId: "desk", pending: true })).toEqual([]);
+    expect(shownFrom(answered("desk", team))).toEqual([
+      ["Team timer", "desk"],
+      ["team/deploy", "desk"],
+      ["acme/notes", "box"],
+    ]);
+  });
+
+  it("reads an installed plugin's listing from its own host, when that host lists it", () => {
+    const directories = [answered("laptop", main), answered("desk", team)];
+    expect(directoryReader(directories, "acme/timer", "desk")).toMatchObject({
+      serverId: "desk",
+      listing: { name: "Team timer" },
+      registry: { name: "team" },
+    });
+    expect(directoryReader(directories, "acme/notes", "desk")?.serverId).toBe("laptop");
+    expect(directoryReader(directories, "acme/timer", "offline")?.serverId).toBe("laptop");
+  });
+
+  it("asks the first host about a listing no directory has", () => {
+    const directories = [answered("laptop", main), answered("desk")];
+    expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("laptop");
+    expect(directoryReader([], "acme/unknown")).toBeUndefined();
+  });
+});

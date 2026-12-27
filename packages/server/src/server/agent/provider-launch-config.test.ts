@@ -239,6 +239,20 @@ describe("createProviderEnv", () => {
     expect(Object.keys(env).length).toBeGreaterThanOrEqual(3);
   });
 
+  test("unsetEnv removes ambient keys first, so configured env can set them again", () => {
+    const base = { PATH: "/usr/bin", ANTHROPIC_API_KEY: "ambient", CLAUDE_CONFIG_DIR: "/ambient" };
+    const runtime: ProviderRuntimeSettings = {
+      unsetEnv: ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"],
+      env: { CLAUDE_CONFIG_DIR: "/instance" },
+    };
+
+    const env = createProviderEnv({ baseEnv: base, runtimeSettings: runtime });
+
+    expect(env.PATH).toBe("/usr/bin");
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env.CLAUDE_CONFIG_DIR).toBe("/instance");
+  });
+
   test("runtimeSettings env wins over base env", () => {
     const base = { PATH: "/usr/bin" };
     const runtime: ProviderRuntimeSettings = { env: { PATH: "/custom/path" } };

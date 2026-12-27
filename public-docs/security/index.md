@@ -14,7 +14,7 @@ Remote sessions are protected by [relay encryption](/docs/security/relay-encrypt
 
 ## Trust boundary
 
-By default, the daemon listens on `127.0.0.1:6767` and runs as your OS user. Without authentication configured, any local process that can reach that socket can control the daemon. If you expose the daemon beyond localhost (such as binding `0.0.0.0`, publishing a Docker port, or adding a reverse proxy), configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or [protected access mode](/docs/server/access-and-permissions#access-modes) and terminate TLS in front of direct connections.
+By default, the daemon listens on `127.0.0.1:6767` and runs as your OS user. Without authentication configured, any local process that can reach that socket can control the daemon. If you expose the daemon beyond localhost (such as binding `0.0.0.0`, publishing a Docker port, or adding a reverse proxy), configure a [daemon password](/docs/server/access-and-permissions#daemon-password) or [access control](/docs/server/access-and-permissions#access-control) and terminate TLS in front of direct connections.
 
 Local CLI commands and Paseo Desktop reach the local daemon over a separate user-private IPC socket (`ownerEndpoint`): a mode `0600` Unix socket inside a `0700` user-owned runtime directory, or a random 128-bit Windows named pipe restricted to the current user, `Administrators`, and `SYSTEM`. Processes that can reach `ownerEndpoint` authenticate as owner without the daemon password. Keep `$PASEO_HOME` private and never forward this socket.
 
@@ -66,6 +66,16 @@ Paseo wraps local agent [providers](/docs/providers) such as Claude Code, Codex,
 - Each provider reads its own credentials (for example `~/.claude/`, `~/.codex/`, or provider environment variables).
 - Launched agents inherit the OS user's permissions and can read any files or environment variables available to that user. Use a dedicated OS user, Docker container, or VM when you need a stricter filesystem boundary.
 - For git forges, Paseo talks only to known cloud forges or self-hosted endpoints that the forge CLI is already authenticated against.
+
+## Mobile push notifications
+
+Mobile push notifications go directly from your daemon to Expo (`exp.host`), which forwards them through Apple APNs or Google FCM. They do not travel over the end-to-end encrypted [relay](/docs/security/relay-encryption).
+
+By default, these push payloads include short previews such as permission tool details, terminal names and paths, plugin notification text, and, when enabled, assistant message snippets. Desktop and web notifications stay local over the end-to-end encrypted WebSocket, and F-Droid builds exclude push services.
+
+To keep sensitive text and paths off push servers, enable **Settings → Notifications → Hide notification previews** in the mobile app. The daemon then strips previews and paths before sending, leaving only generic alert titles and routing identifiers (plus `pluginId` and the target `open` identifier for plugin notifications).
+
+The daemon does the stripping, so every daemon you connect must run a version that supports this setting. An older daemon ignores it and still sends full previews. The app shows a warning when a connected daemon is too old.
 
 ## Docker and Hub
 

@@ -218,7 +218,7 @@ PASEO_TRUSTED_PROXIES=loopback,172.16.0.0/12 PASEO_WEB_UI_ENABLED=true paseo dae
 ## 另请参阅 {#see-also}
 
 - [Docker](/docs/server/docker)：默认启用内置 Web UI 的官方容器镜像。
-- [访问与权限](/docs/server/access-and-permissions)：daemon 密码、受保护访问模式和设备邀请。
+- [访问与权限](/docs/server/access-and-permissions)：daemon 密码、访问控制和设备邀请。
 - [配置](/docs/configuration)：`config.json` 配置项和环境变量。
 - [CLI 参考](/docs/reference/cli)：完整的 `paseo daemon` 命令。
 - [社区项目](/docs/community)：社区构建的自托管工具。

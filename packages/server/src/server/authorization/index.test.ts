@@ -150,6 +150,20 @@ describe("SessionAuthorization", () => {
     expect(authorization.allowsOutbound(outboundMessage("agent_update"))).toBe(false);
   });
 
+  test("whoever may resume or import an agent receives the reply", () => {
+    const resumed = {
+      type: "status",
+      payload: { status: "agent_resumed", requestId: "test" },
+    } as SessionOutboundMessage;
+    const writer = new SessionAuthorization(["workspace.write"]);
+
+    expect(writer.allowsInbound(inboundMessage("resume_agent_request"))).toBe(true);
+    expect(writer.allowsInbound(inboundMessage("import_agent_request"))).toBe(true);
+    expect(writer.allowsOutbound(resumed)).toBe(true);
+    expect(new SessionAuthorization(["workspace.read"]).allowsOutbound(resumed)).toBe(false);
+    expect(new SessionAuthorization(["hub.execute"]).allowsOutbound(resumed)).toBe(false);
+  });
+
   test("correlated authorization errors can always be emitted", () => {
     const authorization = new SessionAuthorization([]);
 
@@ -252,5 +266,34 @@ describe("SessionAuthorization", () => {
       "hub.execute",
       "workspace.write",
     ]);
+  });
+
+  test("gates access.account.upsert_external and access.session.evict on access.manage", () => {
+    const collaborator = new SessionAuthorization(["workspace.read"]);
+    expect(
+      collaborator.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      false,
+    );
+
+    const accessManager = new SessionAuthorization(["access.manage"]);
+    expect(
+      accessManager.allowsInbound(inboundMessage("access.account.upsert_external.request")),
+    ).toBe(true);
+    expect(
+      accessManager.allowsOutbound(outboundMessage("access.account.upsert_external.response")),
+    ).toBe(true);
+    expect(accessManager.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(true);
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.evict.response"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.set_scope.response"))).toBe(
+      true,
+    );
   });
 });

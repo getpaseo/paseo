@@ -55,6 +55,51 @@ describe("copilot usage source", () => {
     for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
     for (const key in originalEnv) process.env[key] = originalEnv[key];
   });
+  it("reports bounded chat and completion windows without a disabled premium window", async () => {
+    process.env["COPILOT_TOKEN"] = "fixture";
+    const resetsAt = "2027-01-01T00:00:00.000Z";
+    const report = await fetchFirst(async () =>
+      jsonResponse({
+        copilot_plan: "individual",
+        access_type_sku: "free_limited_copilot",
+        quota_reset_date_utc: resetsAt,
+        quota_snapshots: {
+          chat: {
+            has_quota: true,
+            unlimited: false,
+            entitlement: 200,
+            percent_remaining: 100,
+            token_based_billing: true,
+          },
+          completions: {
+            has_quota: true,
+            unlimited: false,
+            entitlement: 2000,
+            percent_remaining: 100,
+          },
+          premium_interactions: {
+            has_quota: false,
+            unlimited: false,
+            entitlement: 0,
+            percent_remaining: 0,
+          },
+        },
+      }),
+    );
+    expect(report).toMatchObject({
+      status: "available",
+      windows: [
+        { id: "chat", label: "Chat credits", remainingPct: 100, resetsAt },
+        {
+          id: "completions",
+          label: "Inline completions",
+          remainingPct: 100,
+          resetsAt,
+        },
+      ],
+    });
+  });
+
   function service(
     _options: {
       platform?: typeof process.platform;

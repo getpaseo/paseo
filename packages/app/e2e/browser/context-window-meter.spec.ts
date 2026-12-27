@@ -850,7 +850,7 @@ test("turn stats paint above two browser panes", async ({ page }) => {
     await page.setViewportSize(DESKTOP);
     await openAgent(page, session);
 
-    const trigger = page.getByRole("button", { name: "Turn stats" }).last();
+    const trigger = page.getByRole("button", { name: "Turn stats", exact: true }).last();
     const gap = await presentBrowsersAroundTrigger(page, trigger);
     await trigger.hover();
     const card = page.getByRole("dialog", { name: "Turn stats" });

@@ -71,7 +71,7 @@ paseo daemon pair --relay
 
 启用中继后，随时可以再次运行 `paseo daemon pair` 打印二维码和配对链接。用手机上的 Paseo 扫描二维码，或在手机应用中选择 **粘贴配对链接**。
 
-请像对待密钥一样保管配对链接和二维码。如果希望在持有配对链接之外要求额外认证，请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或启用[受保护访问模式](/docs/server/access-and-permissions#access-modes)。
+请像对待密钥一样保管配对链接和二维码。如果希望在持有配对链接之外要求额外认证，请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或启用[访问控制](/docs/server/access-and-permissions#access-control)。
 
 ## Tailscale {#tailscale}
 

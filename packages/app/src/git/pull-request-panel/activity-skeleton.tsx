@@ -1,3 +1,4 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
@@ -6,15 +7,16 @@ const ROW_KEYS = [0, 1, 2].map((i) => `pr-activity-skeleton-row-${i}`);
 
 export function PrActivitySkeleton() {
   const pulse = useSkeletonPulse();
+  const fill = useSidebarSurfaceStyles().selected;
 
   return (
     <View style={styles.container} testID="pr-pane-activity-skeleton">
       {ROW_KEYS.map((key) => (
         <View key={key} style={styles.row}>
-          <SkeletonPulse pulse={pulse} style={styles.avatar} />
+          <SkeletonPulse pulse={pulse} style={[styles.avatar, fill]} />
           <View style={styles.lines}>
-            <SkeletonPulse pulse={pulse} style={styles.lineWide} />
-            <SkeletonPulse pulse={pulse} style={styles.lineNarrow} />
+            <SkeletonPulse pulse={pulse} style={[styles.lineWide, fill]} />
+            <SkeletonPulse pulse={pulse} style={[styles.lineNarrow, fill]} />
           </View>
         </View>
       ))}
@@ -36,7 +38,6 @@ const styles = StyleSheet.create((theme) => ({
     width: 20,
     height: 20,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   lines: {
     flex: 1,
@@ -46,12 +47,10 @@ const styles = StyleSheet.create((theme) => ({
     width: "70%",
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   lineNarrow: {
     width: "45%",
     height: 10,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
 }));

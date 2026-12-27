@@ -27,11 +27,13 @@ type NewWorkspaceDaemonClient = Pick<
   | "getDaemonConfig"
   | "installDirectoryPlugin"
   | "installPluginSource"
+  | "deleteWorkspaceLabel"
   | "disablePlugin"
   | "enablePlugin"
   | "inspectWorkspaceRecovery"
   | "listProjects"
   | "listTerminals"
+  | "listWorkspaceLabels"
   | "on"
   | "patchDaemonConfig"
   | "removeProject"
@@ -260,33 +262,6 @@ export async function expectNewWorkspaceProjectSelected(
   const projectPicker = page.getByRole("button", { name: "Workspace project" });
   await expect(projectPicker).toBeVisible({ timeout: 30_000 });
   await expect(projectPicker).toContainText(projectDisplayName);
-}
-
-export async function expectNewWorkspaceTriggerLabelsAligned(
-  page: Page,
-  input: { projectLabel: string; hostLabel: string },
-): Promise<void> {
-  const projectTrigger = page.getByRole("button", { name: "Workspace project" });
-  const hostTrigger = page.getByRole("button", { name: "Host", exact: true });
-  const projectLabel = projectTrigger.getByText(input.projectLabel, { exact: true });
-  const hostLabel = hostTrigger.getByText(input.hostLabel, { exact: true });
-  await Promise.all([
-    expect(projectLabel).toBeVisible({ timeout: 30_000 }),
-    expect(hostLabel).toBeVisible({ timeout: 30_000 }),
-  ]);
-  const [projectTriggerBox, projectLabelBox, hostTriggerBox, hostLabelBox] = await Promise.all([
-    projectTrigger.boundingBox(),
-    projectLabel.boundingBox(),
-    hostTrigger.boundingBox(),
-    hostLabel.boundingBox(),
-  ]);
-  if (!projectTriggerBox || !projectLabelBox || !hostTriggerBox || !hostLabelBox) {
-    throw new Error("New Workspace trigger geometry could not be measured");
-  }
-
-  const projectLabelInset = projectLabelBox.x - projectTriggerBox.x;
-  const hostLabelInset = hostLabelBox.x - hostTriggerBox.x;
-  expect(hostLabelInset).toBeCloseTo(projectLabelInset, 0);
 }
 
 export async function fillNewWorkspaceDraft(page: Page, draft: string): Promise<void> {
@@ -738,8 +713,10 @@ export async function delayBrowserWorkspaceCreatedResponse(
 
 export interface BranchSuggestionsControl {
   release(): void;
-  waitForRequest(): Promise<void>;
-  waitForResponse(): Promise<void>;
+  /** Queues responses again until the next `release()`. */
+  hold(): void;
+  /** Resolves once, when the daemon first replies. A later `hold()` does not re-arm it. */
+  waitForFirstResponse(): Promise<void>;
 }
 
 /**
@@ -755,12 +732,8 @@ export async function watchBrowserBranchSuggestions(
   const daemonPortPattern = daemonWsRoutePattern();
   const delayedForwards: Array<() => void> = [];
   let releaseRequested = !options.hold;
-  let resolveRequest: (() => void) | null = null;
   let resolveResponse: (() => void) | null = null;
-  const requestSeen = new Promise<void>((resolve) => {
-    resolveRequest = resolve;
-  });
-  const responseSeen = new Promise<void>((resolve) => {
+  const firstResponseSeen = new Promise<void>((resolve) => {
     resolveResponse = resolve;
   });
 
@@ -768,10 +741,6 @@ export async function watchBrowserBranchSuggestions(
     const server = ws.connectToServer();
 
     ws.onMessage((message) => {
-      const sessionMessage = frames.client(message);
-      if (sessionMessage?.type === "branch_suggestions_request") {
-        resolveRequest?.();
-      }
       server.send(message);
     });
 
@@ -795,8 +764,10 @@ export async function watchBrowserBranchSuggestions(
         forward();
       }
     },
-    waitForRequest: () => requestSeen,
-    waitForResponse: () => responseSeen,
+    hold() {
+      releaseRequested = false;
+    },
+    waitForFirstResponse: () => firstResponseSeen,
   };
 }
 

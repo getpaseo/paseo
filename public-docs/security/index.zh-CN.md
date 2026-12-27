@@ -12,7 +12,7 @@ Paseo 是本地优先的客户端-服务器系统。daemon 运行在你的机器
 
 ## 信任边界 {#trust-boundary}
 
-daemon 默认监听 `127.0.0.1:6767`，并以你的操作系统用户身份运行。未配置身份验证时，任何能访问该套接字的本地进程都可以控制 daemon。如果你将 daemon 暴露到 localhost 之外（例如绑定 `0.0.0.0`、发布 Docker 端口或置于反向代理后），请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或[受保护访问模式](/docs/server/access-and-permissions#access-modes)，并在直连前端终止 TLS。
+daemon 默认监听 `127.0.0.1:6767`，并以你的操作系统用户身份运行。未配置身份验证时，任何能访问该套接字的本地进程都可以控制 daemon。如果你将 daemon 暴露到 localhost 之外（例如绑定 `0.0.0.0`、发布 Docker 端口或置于反向代理后），请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或[访问控制](/docs/server/access-and-permissions#access-control)，并在直连前端终止 TLS。
 
 本地 CLI 命令和 Paseo 桌面端通过独立的用户私有 IPC 套接字（`ownerEndpoint`）连接本地 daemon：Unix 下是位于 `0700` 用户目录中的 `0600` 套接字，Windows 下是仅限当前用户、`Administrators` 和 `SYSTEM` 访问的 128 位随机命名管道。能够访问 `ownerEndpoint` 的进程会以 owner 身份认证，无需输入 daemon 密码。请妥善保护 `$PASEO_HOME`，切勿转发该套接字。
 
@@ -64,6 +64,16 @@ Paseo 在 daemon 用户上下文中封装本地 Agent [Provider](/docs/providers
 - 每个 Provider 自行读取其凭据（例如 `~/.claude/`、`~/.codex/` 或 Provider 环境变量）。
 - 启动的 Agent 会继承该操作系统用户的权限，能够读取该用户可访问的任意文件和环境变量。需要更严格的文件系统边界时，请使用独立的操作系统用户、Docker 容器或虚拟机。
 - 对于 Git 托管平台，Paseo 仅与已知云端平台或相应 CLI 已完成认证的自托管端点通信。
+
+## 移动推送通知 {#mobile-push-notifications}
+
+移动推送通知会直接从你的 daemon 发送到 Expo (`exp.host`)，再由其通过 Apple APNs 或 Google FCM 转发。它们不经过端到端加密的[中继](/docs/security/relay-encryption)。
+
+默认情况下，推送负载包含简短预览，例如权限工具详情、终端名称与路径、插件通知文本，以及（在启用时）助手消息片段。桌面端和网页端通知则保留在端到端加密的 WebSocket 上本地送达，F-Droid 构建版本不包含推送服务。
+
+若希望将敏感文本和路径保留在本地设备，请在移动端开启 **设置 → 通知 → 隐藏通知预览**。开启后，daemon 会在发送前移除预览和路径，只保留通用提醒标题和路由标识符（插件通知还会保留 `pluginId` 与目标 `open` 标识符）。
+
+移除操作由 daemon 完成，因此你连接的每个 daemon 都必须升级到支持此设置的版本。旧版 daemon 会忽略该设置，仍会发送完整预览。当已连接的 daemon 版本过旧时，应用会显示警告。
 
 ## Docker 与 Hub {#docker-and-hub}
 

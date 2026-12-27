@@ -1,14 +1,16 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { replicaQueryOptions } from "./query";
+import { withFreshness } from "./query";
 
 function setup() {
   const queryClient = new QueryClient();
   const queryKey = ["replica", "value"] as const;
   let fetches = 0;
-  const options = replicaQueryOptions({
+  const options = withFreshness({
     queryKey,
-    pushEvent: "value_update",
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    gcTime: Infinity,
     queryFn: async () => {
       fetches++;
       return `fetch-${fetches}`;
@@ -17,7 +19,7 @@ function setup() {
   return { queryClient, queryKey, options, fetchCount: () => fetches };
 }
 
-describe("replicaQueryOptions mount behavior", () => {
+describe("untilInvalidated mount behavior", () => {
   it("does not refetch on mount while the cached value is not invalidated", async () => {
     const { queryClient, queryKey, options, fetchCount } = setup();
     queryClient.setQueryData(queryKey, "cached");

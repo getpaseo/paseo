@@ -1,11 +1,12 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Dialog, type Locator, type Page } from "@playwright/test";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
+import { buildAgentProfileSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
+import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
-import { openSettingsHost } from "./settings";
+import { openSettingsHost, selectSettingsHost } from "./settings";
 
 // ─── Daemon-side seeding ───────────────────────────────────────────────────
 
@@ -44,6 +45,39 @@ export async function seedAgentProfiles(profiles: AgentProfile[]): Promise<HostS
       await client.close().catch(() => undefined);
     },
   };
+}
+
+/** Changes the host's profiles the way a second client would, over its own connection. */
+async function changeAgentProfilesElsewhere(
+  change: (current: AgentProfile[]) => AgentProfile[],
+): Promise<void> {
+  const client = await connectAgentProfilesClient();
+  try {
+    const current = (await client.getDaemonConfig()).config.agentProfiles ?? [];
+    await client.patchDaemonConfig({ agentProfiles: change(current) });
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+export async function removeAgentProfileElsewhere(profileId: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.filter((profile) => profile.id !== profileId),
+  );
+}
+
+export async function renameAgentProfileElsewhere(profileId: string, name: string): Promise<void> {
+  await changeAgentProfilesElsewhere((current) =>
+    current.map((profile) => (profile.id === profileId ? { ...profile, name } : profile)),
+  );
+}
+
+/** Keeps every host config write unanswered until released. Install the gate before navigating. */
+export function holdHostConfigWrites(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "set_daemon_config_request" ? "hold" : null),
+    "Config write held",
+  );
 }
 
 export async function stageLegacyFavoritesForHostMigration(
@@ -136,15 +170,32 @@ export async function seedModelProvider(input: {
 
 // ─── Settings: navigation ──────────────────────────────────────────────────
 
-/** Reach agent profiles through the same visible Settings path a person uses. */
-export async function openAgentProfileSettings(page: Page): Promise<void> {
+async function navigateToAgentProfileSettings(page: Page): Promise<void> {
   const serverId = getServerId();
-  await gotoAppShell(page);
   await openSettings(page);
   await openSettingsHost(page, serverId);
   await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
   await expectAppRoute(page, buildSettingsHostSectionRoute(serverId, "agent-profiles"));
-  await expect(page.getByTestId("agent-profiles-card")).toBeVisible({ timeout: 30_000 });
+  await expect(agentProfileList(page).getByTestId("agent-profiles-card")).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+/** Reach agent profiles through the same visible Settings path a person uses. */
+export async function openAgentProfileSettings(page: Page): Promise<void> {
+  await gotoAppShell(page);
+  await navigateToAgentProfileSettings(page);
+}
+
+/** Reach agent profiles from an already-open workspace without reloading the app shell. */
+export async function openAgentProfileSettingsFromWorkspace(page: Page): Promise<void> {
+  await navigateToAgentProfileSettings(page);
+}
+
+/** Leave Settings using the sidebar's back-to-workspace button. */
+export async function leaveSettingsForWorkspace(page: Page): Promise<void> {
+  await page.getByTestId("settings-back-to-workspace").filter({ visible: true }).click();
+  await expect(page).not.toHaveURL(/\/settings(\/|$)/, { timeout: 15_000 });
 }
 
 /** Reach agent profiles on a compact viewport so Open project -> Settings -> Agent profiles are pushed. */
@@ -158,11 +209,13 @@ export async function openCompactAgentProfileSettings(page: Page): Promise<void>
   await expect(page).toHaveURL(/\/settings(?:\?|$)/, { timeout: 30_000 });
   await page.getByRole("button", { name: "Agent profiles", exact: true }).click();
   await expectAppRoute(page, buildSettingsHostSectionRoute(serverId, "agent-profiles"));
-  await expect(page.getByTestId("agent-profiles-card")).toBeVisible({ timeout: 30_000 });
+  await expect(agentProfileList(page).getByTestId("agent-profiles-card")).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 export async function expectNoAgentProfiles(page: Page): Promise<void> {
-  const card = page.getByTestId("agent-profiles-card");
+  const card = agentProfileList(page).getByTestId("agent-profiles-card");
   await expect(card.getByTestId("agent-profiles-empty")).toBeVisible();
   await expect(card.getByRole("button", { name: "New profile", exact: true })).toBeVisible();
 }
@@ -170,9 +223,22 @@ export async function expectNoAgentProfiles(page: Page): Promise<void> {
 // ─── Settings: the profile list ────────────────────────────────────────────
 
 export function agentProfileRow(page: Page, name: string): Locator {
-  return page
+  return agentProfileList(page)
     .locator('[data-testid^="agent-profile-row-"]')
     .filter({ has: page.getByText(name, { exact: true }) });
+}
+
+/** The New profile action in the list's title bar (label when alone, icon-only in the split column). */
+export function agentProfileAddButton(page: Page): Locator {
+  return page.getByTestId("agent-profiles-add-button").filter({ visible: true });
+}
+
+export function agentProfileSearchInput(page: Page): Locator {
+  return agentProfileList(page).getByTestId("agent-profiles-search-input");
+}
+
+export function selectedAgentProfileRows(page: Page): Locator {
+  return agentProfileList(page).locator('[aria-current="true"]');
 }
 
 export async function expectAgentProfile(
@@ -249,7 +315,44 @@ export async function removeAgentProfile(page: Page, name: string): Promise<void
   await expect(agentProfileRow(page, name)).toHaveCount(0, { timeout: 30_000 });
 }
 
-// ─── Settings: the inspector drawer / edit sheet ───────────────────────────
+export async function duplicateAgentProfileFromRow(page: Page, name: string): Promise<void> {
+  await openRowActionMenu(page, name);
+  await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
+}
+
+export async function openAgentProfileRowWithConfirm(
+  page: Page,
+  name: string,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => agentProfileRow(page, name).click());
+}
+
+export async function openNewAgentProfileWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => agentProfileAddButton(page).click());
+}
+
+export async function backToWorkspaceWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () =>
+    page.getByTestId("settings-back-to-workspace").filter({ visible: true }).click(),
+  );
+}
+
+export async function duplicateAgentProfileFromRowWithConfirm(
+  page: Page,
+  name: string,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => duplicateAgentProfileFromRow(page, name));
+}
+
+// ─── Settings: the profile page, and the model picker's edit sheet ─────────
 
 export interface AgentProfileDraft {
   name?: string;
@@ -261,10 +364,79 @@ export interface AgentProfileDraft {
   notes?: string;
 }
 
+/** The profile page in front. The pages under it in the stack stay mounted, hidden. */
+export function agentProfilePage(page: Page): Locator {
+  return page.getByTestId("agent-profile-page").filter({ visible: true });
+}
+
+/** The profile editor on screen: the Settings page, or the model picker's sheet. */
 function editSurface(page: Page): Locator {
-  return page.locator(
-    '[data-testid="agent-profile-drawer"], [data-testid="agent-profile-edit-modal"]',
+  return page
+    .locator('[data-testid="agent-profile-page"], [data-testid="agent-profile-edit-modal"]')
+    .filter({ visible: true });
+}
+
+/** The URL a person would type or paste to reach a profile; `null` is the new-profile page. */
+export function agentProfilePagePath(profileId: string | null): string {
+  return buildAgentProfileSettingsRoute(getServerId(), profileId);
+}
+
+/** Goes back to the list with the page's own header link. */
+export async function pressAgentProfileBack(page: Page): Promise<void> {
+  await agentProfilePage(page).getByTestId("agent-profile-back").click();
+}
+
+/** The list in front. Settings can keep an earlier copy of it mounted, hidden. */
+export function agentProfileList(page: Page): Locator {
+  return page.getByTestId("agent-profiles-page").filter({ visible: true });
+}
+
+export async function expectAgentProfileList(page: Page): Promise<void> {
+  await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "agent-profiles"));
+  await expect(agentProfileList(page)).toBeVisible({ timeout: 30_000 });
+  await expect(agentProfilePage(page)).toHaveCount(0);
+  await expect(selectedAgentProfileRows(page)).toHaveCount(0);
+}
+
+async function expectAgentProfileRoute(page: Page, profileId: string): Promise<void> {
+  // Expo Router keeps `:` unencoded in path segments (RFC 3986 pchar) while `encodeURIComponent`
+  // encodes it as `%3A`. For IDs without `:`, assert the full path and query via `expectAppRoute`.
+  if (!profileId.includes(":")) {
+    await expectAppRoute(page, agentProfilePagePath(profileId));
+    return;
+  }
+  const prefix = `${buildSettingsHostSectionRoute(getServerId(), "agent-profiles")}/`;
+  await expect
+    .poll(() => {
+      const current = new URL(page.url());
+      if (current.search !== "" || !current.pathname.startsWith(prefix)) return null;
+      const segment = current.pathname.slice(prefix.length);
+      if (segment.includes("/")) return null;
+      return decodeURIComponent(segment);
+    })
+    .toBe(profileId);
+}
+
+export async function expectAgentProfileBesideList(
+  page: Page,
+  profile: { id: string; name: string },
+): Promise<void> {
+  await expectAgentProfileRoute(page, profile.id);
+  await expect(agentProfilePage(page)).toBeVisible({ timeout: 30_000 });
+  await expect(agentProfileList(page)).toBeVisible({ timeout: 30_000 });
+  await expect(selectedAgentProfileRows(page)).toHaveCount(1);
+  await expect(selectedAgentProfileRows(page)).toHaveAccessibleName(
+    new RegExp(`^${escapeForRegex(profile.name)},`),
   );
+}
+
+export async function expectAgentProfilePageAlone(
+  page: Page,
+  profile: { id: string; name: string },
+): Promise<void> {
+  await expectAgentProfileRoute(page, profile.id);
+  await expect(agentProfilePage(page)).toBeVisible({ timeout: 30_000 });
+  await expect(agentProfileList(page)).toHaveCount(0);
 }
 
 async function chooseSelectFieldOption(
@@ -354,12 +526,12 @@ async function fillAgentProfileForm(page: Page, draft: AgentProfileDraft): Promi
 }
 
 async function saveAgentProfile(page: Page): Promise<void> {
-  await page.getByTestId("agent-profile-save-button").click();
+  await pressSaveAgentProfile(page);
   await expect(editSurface(page)).toHaveCount(0, { timeout: 30_000 });
 }
 
 export async function createAgentProfile(page: Page, draft: AgentProfileDraft): Promise<void> {
-  await page.getByTestId("agent-profiles-add-button").click();
+  await agentProfileAddButton(page).click();
   await expect(editSurface(page)).toBeVisible({ timeout: 30_000 });
   await fillAgentProfileForm(page, draft);
   await saveAgentProfile(page);
@@ -369,7 +541,7 @@ export async function createAgentProfileFromEmptyState(
   page: Page,
   draft: AgentProfileDraft,
 ): Promise<void> {
-  await page
+  await agentProfileList(page)
     .getByTestId("agent-profiles-card")
     .getByRole("button", { name: "New profile", exact: true })
     .click();
@@ -395,50 +567,115 @@ export async function openAgentProfileEditor(page: Page, name: string): Promise<
 }
 
 export async function openCreateAgentProfileEditor(page: Page): Promise<void> {
-  await page.getByTestId("agent-profiles-add-button").click();
+  await agentProfileAddButton(page).click();
   await expect(editSurface(page)).toBeVisible({ timeout: 30_000 });
 }
 
 export async function fillAgentProfileName(page: Page, name: string): Promise<void> {
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  await editSurface(page).getByRole("textbox", { name: "Name", exact: true }).fill(name);
 }
 
 export async function expectAgentProfileNameDraft(page: Page, name: string): Promise<void> {
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
+  await expect(editSurface(page).getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
+    name,
+    { timeout: 30_000 },
+  );
 }
 
 export async function toggleAgentProfileCustomize(page: Page): Promise<void> {
-  await page.getByTestId("agent-profile-customize-toggle").click();
+  await editSurface(page).getByTestId("agent-profile-customize-toggle").click();
 }
 
 export async function fillAgentProfileNotes(page: Page, notes: string): Promise<void> {
-  await page.getByRole("textbox", { name: "When to use", exact: true }).fill(notes);
+  await editSurface(page).getByRole("textbox", { name: "When to use", exact: true }).fill(notes);
 }
 
 export async function expectAgentProfileNotesDraft(page: Page, notes: string): Promise<void> {
-  await expect(page.getByRole("textbox", { name: "When to use", exact: true })).toHaveValue(notes);
+  await expect(
+    editSurface(page).getByRole("textbox", { name: "When to use", exact: true }),
+  ).toHaveValue(notes);
 }
 
 export async function saveOpenAgentProfile(page: Page): Promise<void> {
   await saveAgentProfile(page);
 }
 
+export async function pressSaveAgentProfile(page: Page): Promise<void> {
+  await editSurface(page).getByTestId("agent-profile-save-button").click();
+}
+
+async function chooseFromPageMenu(page: Page, item: "duplicate" | "remove"): Promise<void> {
+  await agentProfilePage(page).getByTestId("agent-profile-page-more").click();
+  await page.getByTestId(`agent-profile-page-${item}`).click();
+}
+
+/** Duplicates from the open page when it holds no unsaved changes, so nothing is asked. */
+export async function duplicateOpenAgentProfile(page: Page): Promise<void> {
+  await chooseFromPageMenu(page, "duplicate");
+}
+
+/** Answers the one question `ask` raises and resolves with what it said. */
+async function answerDialog(
+  page: Page,
+  decision: "accept" | "dismiss",
+  ask: () => Promise<unknown>,
+): Promise<string> {
+  const asked = page.waitForEvent("dialog").then(async (dialog) => {
+    const message = dialog.message();
+    await dialog[decision]();
+    return message;
+  });
+  await ask();
+  return asked;
+}
+
+/** Answers the page's Remove question and resolves with what it asked. */
+export async function removeOpenAgentProfileWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<string> {
+  return answerDialog(page, decision, () => chooseFromPageMenu(page, "remove"));
+}
+
+/**
+ * Asks to remove until the question names `name`, then keeps the profile. The question reads the
+ * host's current list, so this is how the open page shows that a change elsewhere has reached it.
+ */
+export async function expectRemoveToAskAbout(page: Page, name: string): Promise<void> {
+  await expect
+    .poll(() => removeOpenAgentProfileWithConfirm(page, "dismiss"), { timeout: 30_000 })
+    .toContain(`Remove "${name}"?`);
+}
+
+/** The open editor, page or sheet, shows why its last write failed and stays open. */
+export async function expectOpenAgentProfileError(page: Page, message: string): Promise<void> {
+  await expect(editSurface(page).getByTestId("agent-profile-submit-error")).toContainText(message, {
+    timeout: 30_000,
+  });
+}
+
+export async function expectPageWritesOpen(page: Page): Promise<void> {
+  const surface = agentProfilePage(page);
+  await expect(surface.getByTestId("agent-profile-save-button")).toBeEnabled();
+  await expect(surface.getByTestId("agent-profile-page-more")).toBeEnabled();
+}
+
+export async function expectPageWritesLocked(page: Page): Promise<void> {
+  const surface = agentProfilePage(page);
+  await expect(surface.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(surface.getByTestId("agent-profile-page-more")).toBeDisabled();
+}
+
+export async function expectModalWritesLocked(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-profile-save-button")).toBeDisabled();
+  await expect(page.getByTestId("agent-profile-modal-remove-button")).toBeDisabled();
+}
+
 export async function duplicateOpenAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByTestId("agent-profile-drawer-more").click();
-  await page.getByTestId("agent-profile-drawer-duplicate").click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () => duplicateOpenAgentProfile(page));
 }
 
 export async function openEditProfileFromModelRow(
@@ -459,17 +696,10 @@ export async function removeOpenModalAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByTestId("agent-profile-modal-remove-button").click();
-  expect(await dialogMessage).toMatch(/remove/i);
+  const asked = await answerDialog(page, decision, () =>
+    page.getByTestId("agent-profile-modal-remove-button").click(),
+  );
+  expect(asked).toMatch(/remove/i);
 }
 
 export async function switchSettingsSectionWithConfirm(
@@ -477,34 +707,31 @@ export async function switchSettingsSectionWithConfirm(
   sectionName: string,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByRole("button", { name: sectionName, exact: true }).click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.getByRole("button", { name: sectionName, exact: true }).click(),
+  );
+}
+
+export async function switchSettingsHostWithConfirm(
+  page: Page,
+  serverId: string,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => selectSettingsHost(page, serverId));
+}
+
+export async function pressAgentProfileBackWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => pressAgentProfileBack(page));
 }
 
 export async function browserBackWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.goBack();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () => page.goBack());
 }
 
 export async function browserHistoryJumpWithConfirm(
@@ -512,25 +739,51 @@ export async function browserHistoryJumpWithConfirm(
   delta: number,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.evaluate((step) => window.history.go(step), delta);
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.evaluate((step) => window.history.go(step), delta),
+  );
 }
 
-/** Opens the inspector for a profile purely to read back what it stored. */
+/**
+ * Collects the questions asked from now until the returned function is called, so a journey can
+ * prove it asked exactly once.
+ */
+export function recordDiscardQuestions(page: Page): () => string[] {
+  const questions: string[] = [];
+  const record = (dialog: Dialog) => questions.push(dialog.message());
+  page.on("dialog", record);
+  return () => {
+    page.off("dialog", record);
+    return questions;
+  };
+}
+
+export async function answerDiscardQuestion(
+  page: Page,
+  decision: "accept" | "dismiss",
+  attempt: () => Promise<unknown>,
+): Promise<void> {
+  const asked: string[] = [];
+  // An extra question is dismissed, so the click that raised it returns and the assertion reports it.
+  const answer = (dialog: Dialog) => {
+    asked.push(dialog.message());
+    void (asked.length === 1 ? dialog[decision]() : dialog.dismiss());
+  };
+  page.on("dialog", answer);
+  try {
+    await attempt();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+  } finally {
+    page.off("dialog", answer);
+  }
+  expect(asked).toEqual([expect.stringMatching(/discard|unsaved/i)]);
+}
+
+/** Opens a profile's page purely to read back what it stored. */
 export async function expectAgentProfileForm(
   page: Page,
   name: string,
   expected: {
-    provider?: string;
     model?: string;
     mode?: string;
     systemPrompt?: string;
@@ -550,13 +803,6 @@ export async function expectAgentProfileForm(
   );
   if (expected.model) {
     await expect(surface.getByTestId("agent-profile-model-trigger")).toContainText(expected.model);
-  } else if (expected.provider) {
-    await expect(surface.getByTestId("agent-profile-model-trigger")).toContainText(
-      expected.provider,
-    );
-  }
-  if (expected.provider) {
-    await expect(surface).toContainText(expected.provider);
   }
   if (expected.mode) {
     await expect(surface.getByTestId("agent-profile-mode-trigger")).toContainText(expected.mode);
@@ -571,8 +817,8 @@ export async function expectAgentProfileForm(
       expected.notes,
     );
   }
-  await surface.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(editSurface(page)).toHaveCount(0, { timeout: 30_000 });
+  await pressAgentProfileBack(page);
+  await expectAgentProfileList(page);
 }
 
 // ─── The model picker ──────────────────────────────────────────────────────
@@ -585,6 +831,15 @@ function pickerViewport(page: Page): Locator {
 export async function openModelPicker(page: Page): Promise<void> {
   await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
   await expect(pickerViewport(page)).toBeVisible({ timeout: 30_000 });
+}
+
+/** Compact reaches the model list through the model sheet's Model row. */
+export async function openCompactModelPage(page: Page): Promise<Locator> {
+  await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+  await page.getByTestId("agent-controls-model").click();
+  const modelPage = page.getByTestId("mobile-model-page");
+  await expect(modelPage).toBeVisible({ timeout: 30_000 });
+  return modelPage;
 }
 
 /** Escape clears a typed query first; the next Escape closes the picker. */

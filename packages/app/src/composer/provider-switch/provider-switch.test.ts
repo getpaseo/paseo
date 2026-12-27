@@ -153,6 +153,7 @@ describe("app provider switching integration", () => {
       client: {
         sendAgentMessage,
         switchAgentProvider,
+        isRelayed: false,
         uploadFile: vi.fn(),
         getLastServerInfoMessage: () => null,
       },
@@ -198,6 +199,7 @@ describe("app provider switching integration", () => {
         client: {
           sendAgentMessage,
           switchAgentProvider,
+          isRelayed: false,
           uploadFile: vi.fn(),
           getLastServerInfoMessage: () => null,
         },
@@ -222,6 +224,7 @@ describe("app provider switching integration", () => {
         client: {
           sendAgentMessage,
           switchAgentProvider,
+          isRelayed: false,
           uploadFile: vi.fn(),
           getLastServerInfoMessage: () => null,
         },
@@ -417,7 +420,7 @@ describe("app provider switching integration", () => {
       ],
       isLatestTurnOpen: false,
       expandedHostIds: new Set(),
-      unfoldedHostIds: new Set(),
+      unfoldedCallIds: new Set(),
       getGroupedCalls: () => undefined,
       previousSummaryRowsByHostId: new Map(),
     });

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { groupArchivedWorkspaces } from "./history";
 
 const T0 = Date.parse("2026-11-01T10:00:00.000Z");
@@ -8,32 +7,24 @@ const minutes = (count: number) => new Date(T0 + count * 60_000);
 function historyAgent(input: {
   id: string;
   serverId?: string;
-  workspaceId?: string | null;
+  workspaceId?: string;
   title?: string | null;
   activeAt: number;
   archivedAt?: number | null;
   workspaceName?: string | null;
   branch?: string | null;
   cwd?: string;
-}): AggregatedAgent {
+}): Parameters<typeof groupArchivedWorkspaces>[0]["agents"][number] {
   const cwd = input.cwd ?? "/repos/payments";
   return {
     id: input.id,
     serverId: input.serverId ?? "host-a",
-    serverLabel: input.serverId ?? "host-a",
     title: input.title ?? null,
-    status: "closed",
-    turn: { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null },
     lastActivityAt: minutes(input.activeAt),
     cwd,
-    workspaceId: input.workspaceId === undefined ? "ws-1" : input.workspaceId,
+    workspaceId: "workspaceId" in input ? input.workspaceId : "ws-1",
     provider: "claude",
-    requiresAttention: false,
-    attentionReason: null,
-    attentionTimestamp: null,
     archivedAt: input.archivedAt == null ? null : minutes(input.archivedAt),
-    createdAt: minutes(0),
-    labels: {},
     projectPlacement: {
       projectKey: "prj-payments",
       projectName: "payments",
@@ -48,7 +39,7 @@ function historyAgent(input: {
         mainRepoRoot: null,
       },
     },
-  } as AggregatedAgent;
+  };
 }
 
 const NO_ACTIVE = new Map<string, ReadonlySet<string>>();
@@ -109,7 +100,7 @@ describe("groupArchivedWorkspaces", () => {
   it("skips agents with no workspace and names an unnamed workspace after its folder", () => {
     const workspaces = groupArchivedWorkspaces({
       agents: [
-        historyAgent({ id: "loose", workspaceId: null, activeAt: 1, archivedAt: 2 }),
+        historyAgent({ id: "loose", workspaceId: undefined, activeAt: 1, archivedAt: 2 }),
         historyAgent({
           id: "a",
           workspaceName: null,

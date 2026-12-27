@@ -1,11 +1,10 @@
-export { ClaudeIcon, CodexIcon, SourceControlIcon } from "./icons";
-export { ToolCallRow } from "./chat";
-export type { ToolCall } from "./script";
-export { DESIGN_HEIGHT, DESIGN_WIDTH } from "./geometry";
+export { CodexIcon } from "./icons";
+export { AppDemo, type AppDemoLayout } from "./app-demo";
+export { WindowEdge } from "./desktop";
 export { PhoneFrame } from "./mobile/frame";
 export { MobileChat } from "./mobile/chat";
 export { MobileDiff } from "./mobile/diff";
 export { MobileSidebar } from "./mobile/sidebar";
 export { MOCKUP_STATES, type MockupStateId } from "./states";
-export { createMockupPlayer, MockupWindow, useMockupScene } from "./window";
-export { ScaledMockup } from "./scaled-mockup";
+export { usePlayOnScreen } from "./on-screen";
+export { createMockupPlayer, useMockupScene } from "./window";

@@ -1,8 +1,7 @@
 import { useCallback } from "react";
-import { useTranslation } from "react-i18next";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
-import { useFetchQuery } from "@/data/query";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostQuery } from "@/data/host-query";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { isLocalModelBusy } from "./voice-settings";
 
 const DOWNLOAD_POLL_INTERVAL_MS = 1000;
@@ -21,18 +20,13 @@ export interface LocalSpeechModels {
 // The daemon reports download progress through the list, so the list polls while any
 // model is downloading or extracting.
 export function useLocalSpeechModels(serverId: string): LocalSpeechModels {
-  const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey: localSpeechModelsQueryKey(serverId),
-    enabled: Boolean(client && isConnected),
     dataShape: "list",
     staleTimeMs: 0,
-    queryFn: () => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      return client.listLocalSpeechModels();
-    },
+    read: (hostClient) => hostClient.listLocalSpeechModels(),
     refetchInterval: (current) =>
       current.state.data?.some(isLocalModelBusy) ? DOWNLOAD_POLL_INTERVAL_MS : false,
   });

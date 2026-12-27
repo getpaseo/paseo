@@ -14,6 +14,34 @@ export interface OverlayScrollbarMetrics {
   contentSize: number;
 }
 
+/**
+ * The scroller's metrics and the one way to update them: report what a measurement read and the
+ * rest is kept. Reporting values that match the current ones keeps the same object, so a resize
+ * that leaves the scroller's height, offset and content alone (a sidebar drag changes only its
+ * width) does not re-render the scrollbar.
+ */
+export function useOverlayScrollbarMetrics(): [
+  OverlayScrollbarMetrics,
+  (measured: Partial<OverlayScrollbarMetrics>) => void,
+] {
+  const [metrics, setMetrics] = useState<OverlayScrollbarMetrics>({
+    offset: 0,
+    viewportSize: 0,
+    contentSize: 0,
+  });
+  const report = useCallback((measured: Partial<OverlayScrollbarMetrics>) => {
+    setMetrics((previous) => {
+      const next = { ...previous, ...measured };
+      return next.offset === previous.offset &&
+        next.viewportSize === previous.viewportSize &&
+        next.contentSize === previous.contentSize
+        ? previous
+        : next;
+    });
+  }, []);
+  return [metrics, report];
+}
+
 interface PointerLikeEvent {
   clientY?: number;
   nativeEvent?: { clientY?: number; preventDefault?: () => void };

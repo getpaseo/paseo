@@ -132,6 +132,7 @@ describe("hardware source adapter", () => {
       const releaseFocus = focusSurfaces.declare("message-input");
       const { pipeline, ranIds } = createCorePipeline({ isMac });
       const detach = createHardwareKeyboardSource({
+        claimPolicy: "typing-keys",
         subscribe(handler) {
           events.add(handler);
           return () => {
@@ -170,6 +171,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -262,6 +264,7 @@ describe("hardware source adapter", () => {
     const blurListeners = new Set<() => void>();
     let blurCalls = 0;
     const detach = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       subscribeBlur(listener) {
         blurListeners.add(listener);
@@ -293,6 +296,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -337,6 +341,7 @@ describe("hardware source adapter", () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -407,6 +412,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -475,6 +481,7 @@ describe("hardware source adapter", () => {
     let sharedOverlayKeys: readonly string[] = [];
     let sharedClaims: readonly { code: string }[] = [];
     const shared = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys(keys) {
         sharedOverlayKeys = keys;
@@ -502,6 +509,7 @@ describe("hardware source adapter", () => {
       },
     });
     const ios = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys: bridge.setOverlayKeys,
       setClaimedShortcuts: bridge.setClaimedShortcuts,

@@ -77,6 +77,26 @@ async function testStatus() {
     }
 
     {
+      console.log("Test 3b: a client outside the daemon home is asked for PASEO_PASSWORD");
+      // A missing or wrong password must never be answered with "start the daemon".
+      for (const { password, code, message } of [
+        { password: "", code: "AUTH_REQUIRED", message: /Password required/ },
+        { password: "wrong-secret", code: "AUTH_FAILED", message: /Incorrect password/ },
+      ]) {
+        const result = await runLocalPaseo(["ls", "--json"], {
+          PASEO_HOST: `127.0.0.1:${daemon.port}`,
+          PASEO_PASSWORD: password,
+        });
+        assert.notStrictEqual(result.exitCode, 0, "ls should fail without a valid password");
+        const { error } = JSON.parse(result.stderr);
+        assert.strictEqual(error.code, code);
+        assert.match(error.message, message);
+        assert.match(error.details, /PASEO_PASSWORD/);
+        assert.doesNotMatch(error.details, /daemon start/);
+      }
+    }
+
+    {
       console.log("Regression: workspace ls preserves connection errors");
       const env = {
         PASEO_HOME: daemon.paseoHome,

@@ -1,9 +1,13 @@
 import * as RN from "react-native";
+import TextInputState from "react-native/Libraries/Components/TextInput/TextInputState";
 import { createUnistylesElement } from "./unistyles";
 export const View = createUnistylesElement(RN.View);
 export const Text = createUnistylesElement(RN.Text);
 export const ScrollView = createUnistylesElement(RN.ScrollView);
 export const TextInput = createUnistylesElement(RN.TextInput);
+// Shared code asks `TextInput.State` which input has focus. The GPUI renderer tracks that
+// but does not set the static, and the wrapper above would not carry it.
+TextInput.State = TextInputState;
 export const Pressable = createUnistylesElement(RN.Pressable);
 export const Image = createUnistylesElement(RN.Image);
 export const ImageBackground = createUnistylesElement(RN.ImageBackground);

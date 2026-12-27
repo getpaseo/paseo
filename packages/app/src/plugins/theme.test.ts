@@ -8,6 +8,7 @@ import { collectPluginThemes, rememberPluginThemeHost, resolveContributedTheme }
 import { buildPluginTheme, parsePluginThemeContribution } from "./themes/palette";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const MOCHA: PluginThemeContribution = {
   id: "mocha",
@@ -48,6 +49,7 @@ const LATTE: PluginThemeContribution = {
 
 function installed(serverId: string, themes: PluginThemeContribution[]): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "catppuccin",
     cleanup: () => undefined,
     serverId,
@@ -61,33 +63,14 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     subscribe: () => {
       throw new Error("Subscriptions are not used here");
     },
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
     themes,
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
   };
 }
 
 describe("toPluginTheme", () => {
-  it("maps the app theme into the plugin color and fontSize tokens", () => {
+  it("maps the app theme into the plugin appearance, color and fontSize tokens", () => {
     expect(toPluginTheme(lightTheme)).toEqual({
+      appearance: "light",
       colors: {
         surface0: lightTheme.colors.surface0,
         surface1: lightTheme.colors.surface1,
@@ -113,6 +96,13 @@ describe("toPluginTheme", () => {
         code: lightTheme.fontSize.code,
       },
     });
+  });
+
+  it("reports the appearance of built-in and plugin-contributed themes", () => {
+    expect(toPluginTheme(lightTheme).appearance).toBe("light");
+    expect(toPluginTheme(darkTheme).appearance).toBe("dark");
+    expect(toPluginTheme(buildPluginTheme(LATTE)).appearance).toBe("light");
+    expect(toPluginTheme(buildPluginTheme(MOCHA)).appearance).toBe("dark");
   });
 
   it("preserves scaled interface, content, and code font sizes", () => {
