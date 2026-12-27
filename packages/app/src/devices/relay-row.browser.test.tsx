@@ -264,6 +264,64 @@ describe("RelayRow", () => {
     expect(shownReads().tailscale).toBeDefined();
   });
 
+  it("drops a refresh that a change to the other row overtakes", async () => {
+    const serverId = "relay-row-refresh-race";
+    const host = { tailscale: { state: "off" } as TailscaleStatus };
+    const pendingReads: PromiseWithResolvers<void>[] = [];
+    let holdReads = false;
+    const holdRead = () => {
+      const pending = Promise.withResolvers<void>();
+      pendingReads.push(pending);
+      return pending.promise;
+    };
+    const answerHeldReads = () => {
+      for (const read of pendingReads) read.resolve();
+    };
+    await mountWithHost({
+      serverId,
+      features: { relayControls: true, tailscale: true },
+      answers: {
+        getDaemonStatus: async () => {
+          const status = { relay: { ...CONNECTED, state: "error" }, tailscale: host.tailscale };
+          if (holdReads) await holdRead();
+          return { requestId: "status", ...status } as DaemonStatus;
+        },
+        setTailscaleEnabled: async () => {
+          host.tailscale = { ...host.tailscale, state: "on" };
+          return {
+            requestId: "change",
+            confirmationRequired: false,
+            tailscale: host.tailscale,
+            extraListeners: [],
+          };
+        },
+      },
+      element: (
+        <SettingsCard testID="card">
+          <RelayRow serverId={serverId} connections={NOBODY} onConfirmTurnOff={countCalls().call} />
+          <TailscaleRow serverId={serverId} />
+        </SettingsCard>
+      ),
+    });
+    const tailscale = () =>
+      document.querySelector<HTMLElement>('[role="switch"][aria-label="Tailscale"]');
+    await expect.poll(() => tailscale()?.getAttribute("aria-checked")).toBe("false");
+
+    holdReads = true;
+    const refresh = document.querySelector<HTMLElement>('[data-testid="devices-relay-refresh"]');
+    await act(async () => refresh?.click());
+    await expect.poll(() => pendingReads.length).toBeGreaterThan(0);
+    await act(async () => tailscale()?.click());
+    await expect.poll(() => tailscale()?.getAttribute("aria-checked")).toBe("true");
+
+    // The refresh answers with what was true before the change. By the next read, still held, the
+    // row would have taken that answer.
+    const readsBefore = pendingReads.length;
+    await act(async () => answerHeldReads());
+    await expect.poll(() => pendingReads.length, { timeout: 8_000 }).toBeGreaterThan(readsBefore);
+    expect(tailscale()?.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("shows what an older host reports, with its switch disabled and how to update", async () => {
     const { state: _state, isDefaultEndpoint: _isDefault, ...olderStatus } = CONNECTED;
     await mountRelayRow({ serverId: "relay-row-old", relay: olderStatus, features: {} });

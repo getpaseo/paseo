@@ -25,22 +25,22 @@ interface HostStatusInput<Part> {
   select: (status: HostStatus) => Part;
 }
 
-/** Part of the host's status, read once and again when the daemon's config changes. */
-export function useHostStatus<Part>({
-  serverId,
-  select,
-  enabled,
-}: HostStatusInput<Part> & { enabled: boolean }) {
-  return useHostQuery({
+/** The one read of a host's status, whoever asks for it and why. */
+function hostStatusQuery<Part>({ serverId, select }: HostStatusInput<Part>) {
+  return {
     serverId,
     queryKey: hostStatusQueryKey(serverId),
     read: readHostStatus,
     select,
-    enabled,
     staleTimeMs: 0,
     dataShape: "value",
     retry: 1,
-  });
+  } as const;
+}
+
+/** Part of the host's status, read once and again when the daemon's config changes. */
+export function useHostStatus<Part>(input: HostStatusInput<Part> & { enabled: boolean }) {
+  return useHostQuery({ ...hostStatusQuery(input), enabled: input.enabled });
 }
 
 /**
@@ -48,30 +48,15 @@ export function useHostStatus<Part>({
  * polled while on screen, read again on returning to the window, and `refresh` for reading it by
  * hand. Rows on the same page share each read.
  */
-export function useLiveHostStatus<Part>({ serverId, select }: HostStatusInput<Part>) {
-  const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
-  const queryClient = useQueryClient();
-  const queryKey = hostStatusQueryKey(serverId);
+export function useLiveHostStatus<Part>(input: HostStatusInput<Part>) {
   const query = useHostQuery({
-    serverId,
-    queryKey,
-    read: readHostStatus,
-    select,
+    ...hostStatusQuery(input),
     refetchInterval: ({ state }) => pollIntervalMs(state.data),
     refetchOnWindowFocus: true,
-    staleTimeMs: 0,
-    dataShape: "value",
-    retry: 1,
   });
-  const refresh = useMutation({
-    mutationFn: async () => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      await queryClient.cancelQueries({ queryKey });
-      return readHostStatus(client);
-    },
-    onSuccess: (status) => queryClient.setQueryData(queryKey, status),
-  });
+  const { refetch } = query;
+  // Only tells a read the user asked for, and its failure, from the ones that run on their own.
+  const refresh = useMutation({ mutationFn: () => refetch({ throwOnError: true }) });
   return { query, refresh };
 }
 
