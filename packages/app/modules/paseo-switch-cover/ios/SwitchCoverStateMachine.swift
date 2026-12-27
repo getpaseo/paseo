@@ -79,9 +79,9 @@ final class SwitchCoverStateMachine {
     }
   }
 
-  func onDidMountItems(pendingUncoverSwitchId: Int = 0) {
+  func onDidMountItems(consumePendingUncover: (Int) -> Bool = { _ in false }) {
     guard isCovering else { return }
-    if pendingUncoverSwitchId > 0, pendingUncoverSwitchId == activeSwitchId {
+    if liftRequestedSwitchId != activeSwitchId, consumePendingUncover(activeSwitchId) {
       liftRequestedSwitchId = activeSwitchId
     }
     guard canLiftActiveSwitch() else { return }

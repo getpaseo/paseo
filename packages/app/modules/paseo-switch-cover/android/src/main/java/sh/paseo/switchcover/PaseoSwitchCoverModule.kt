@@ -102,12 +102,10 @@ class PaseoSwitchCoverModule : Module() {
 }
 
 internal interface SwitchCoverHost {
-  val isCovering: Boolean
-  val activeSwitchId: Int
   fun cover(switchId: Int)
   fun requestUncover(switchId: Int, force: Boolean)
   fun noteMounted(switchId: Int, liftOnMount: Boolean)
-  fun onDidMountItems(pendingUncoverSwitchId: Int)
+  fun onDidMountItems(consumePendingUncover: (Int) -> Boolean)
   fun destroyCoverState()
 }
 
@@ -153,15 +151,9 @@ internal class SwitchCoverCoordinator(
   }
 
   fun onDidMountItems() {
-    val activeHost = host ?: return
-    val activeId = activeHost.activeSwitchId
-    val pendingUncover =
-      if (activeHost.isCovering && activeId > 0 && pendingUncoverSwitchId.compareAndSet(activeId, 0)) {
-        activeId
-      } else {
-        0
-      }
-    activeHost.onDidMountItems(pendingUncover)
+    host?.onDidMountItems { switchId ->
+      switchId > 0 && pendingUncoverSwitchId.compareAndSet(switchId, 0)
+    }
   }
 
   fun destroy() {
@@ -359,12 +351,6 @@ class SwitchCoverHostView(
     overlay.deckContainer.removeView(child)
   }
 
-  override val isCovering: Boolean
-    get() = stateMachine.isCovering
-
-  override val activeSwitchId: Int
-    get() = stateMachine.activeSwitchId
-
   override fun cover(switchId: Int) {
     stateMachine.cover(switchId)
   }
@@ -377,8 +363,8 @@ class SwitchCoverHostView(
     stateMachine.noteMounted(switchId, liftOnMount)
   }
 
-  override fun onDidMountItems(pendingUncoverSwitchId: Int) {
-    stateMachine.onDidMountItems(pendingUncoverSwitchId)
+  override fun onDidMountItems(consumePendingUncover: (Int) -> Boolean) {
+    stateMachine.onDidMountItems(consumePendingUncover)
   }
 
   override fun destroyCoverState() {

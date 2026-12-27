@@ -211,19 +211,14 @@ class SwitchCoverStateMachineTest {
   private class StateMachineHost(
     val sm: SwitchCoverStateMachine,
   ) : SwitchCoverHost {
-    override val isCovering: Boolean
-      get() = sm.isCovering
-
-    override val activeSwitchId: Int
-      get() = sm.activeSwitchId
-
     override fun cover(switchId: Int) = sm.cover(switchId)
 
     override fun requestUncover(switchId: Int, force: Boolean) = sm.requestUncover(switchId, force)
 
     override fun noteMounted(switchId: Int, liftOnMount: Boolean) = sm.noteMounted(switchId, liftOnMount)
 
-    override fun onDidMountItems(pendingUncoverSwitchId: Int) = sm.onDidMountItems(pendingUncoverSwitchId)
+    override fun onDidMountItems(consumePendingUncover: (Int) -> Boolean) =
+      sm.onDidMountItems(consumePendingUncover)
 
     override fun destroyCoverState() = sm.reset()
   }

@@ -55,12 +55,10 @@ public class PaseoSwitchCoverModule: Module {
 }
 
 protocol SwitchCoverHost: AnyObject {
-  var isCovering: Bool { get }
-  var activeSwitchId: Int { get }
   func cover(switchId: Int)
   func requestUncover(switchId: Int, force: Bool)
   func noteMounted(switchId: Int, liftOnMount: Bool)
-  func onDidMountItems(pendingUncoverSwitchId: Int)
+  func onDidMountItems(consumePendingUncover: (Int) -> Bool)
   func destroyCoverState()
 }
 
@@ -150,18 +148,14 @@ final class SwitchCoverCoordinator {
   }
 
   func onDidMountItems() {
-    guard let activeHost = host else { return }
-    let activeId = activeHost.activeSwitchId
-    var pendingUncover = 0
-    if activeHost.isCovering, activeId > 0 {
+    host?.onDidMountItems { switchId in
+      guard switchId > 0 else { return false }
       pendingUncoverLock.lock()
-      if pendingUncoverSwitchId == activeId {
-        pendingUncoverSwitchId = 0
-        pendingUncover = activeId
-      }
-      pendingUncoverLock.unlock()
+      defer { pendingUncoverLock.unlock() }
+      guard pendingUncoverSwitchId == switchId else { return false }
+      pendingUncoverSwitchId = 0
+      return true
     }
-    activeHost.onDidMountItems(pendingUncoverSwitchId: pendingUncover)
   }
 
   func destroy() {
@@ -242,14 +236,6 @@ final class SwitchCoverHostView: ExpoView, SwitchCoverEffects, SwitchCoverHost {
     }
   }
 
-  var isCovering: Bool {
-    stateMachine.isCovering
-  }
-
-  var activeSwitchId: Int {
-    stateMachine.activeSwitchId
-  }
-
   func cover(switchId: Int) {
     stateMachine.cover(switchId: switchId)
   }
@@ -266,8 +252,8 @@ final class SwitchCoverHostView: ExpoView, SwitchCoverEffects, SwitchCoverHost {
     scheduleBeforeCommitMountCheck()
   }
 
-  func onDidMountItems(pendingUncoverSwitchId: Int) {
-    stateMachine.onDidMountItems(pendingUncoverSwitchId: pendingUncoverSwitchId)
+  func onDidMountItems(consumePendingUncover: (Int) -> Bool) {
+    stateMachine.onDidMountItems(consumePendingUncover: consumePendingUncover)
   }
 
   func destroyCoverState() {
