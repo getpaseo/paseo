@@ -218,7 +218,7 @@ Listing needs the `workspace.read` permission. Importing needs `workspace.write`
 | `applyConfig(patch, options?)`                           | `Promise<{ notice }>`                      | Changes model, mode, thinking, and provider options together. See [Change a running agent](#change-a-running-agent).                                                                                                           |
 | `rewind(options)`                                        | `Promise<void>`                            | Returns the conversation, files, or both to an earlier user message.                                                                                                                                                           |
 | `buildForkContext(options?)`                             | `Promise<PaseoAgentForkContextResult>`     | Packages the agent's history as an attachment for a new agent.                                                                                                                                                                 |
-| `switchProvider(options)`                                | `Promise<PaseoAgentSwitchProviderResult>`  | Moves the chat to another provider and sends it `text`.                                                                                                                                                                        |
+| `switchProvider(options)`                                | `Promise<PaseoAgentSwitchProviderResult>`  | Moves the chat to another provider without sending a prompt.                                                                                                                                                                   |
 | `respondToPermission(options)`                           | `Promise<void>`                            | Answers a pending permission by `requestId` with an allow or deny `response`.                                                                                                                                                  |
 | `setOptions(patch)`                                      | `Promise<void>`                            | Updates the agent's own provider options. Top-level keys replace; `null` removes a key so `config.json` or provider defaults apply again. Rejects if the provider cannot apply a key live.                                     |
 | `setMetadata(patch)`                                     | `Promise<void>`                            | Sets top-level plugin metadata keys on the agent; `null` removes a key. Requires host feature `entityMetadata`.                                                                                                                |
@@ -244,9 +244,9 @@ Listing needs the `workspace.read` permission. Importing needs `workspace.write`
 
 ### Timeline handle {#timeline-handle}
 
-`agent.timeline.refetch(options?)` fetches a single page. Options are `direction`, `cursor`, `limit`, `projection`, `wholeTurns`, `requestId`, `timeoutMs`, and `signal`. `wholeTurns: true` extends a `tail` or `before` page back to the start of the oldest turn it reaches, so `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn. It requires `features.wholeTurnTimeline`; older hosts ignore it and return a page of `limit` items.
+`agent.timeline.refetch(options?)` fetches a single bounded page (up to 200 rows and 512 KiB, always at least one whole row). Options are `direction`, `cursor`, `limit`, `projection`, `wholeTurns`, `requestId`, `timeoutMs`, and `signal`. Omitting `limit` or passing `0` returns one default bounded page with `hasOlder: true` when earlier history exists. `wholeTurns: true` extends a `tail` or `before` page back toward the start of the oldest turn it reaches within the host's page budget; large turns can span multiple pages, so follow `startCursor` with `before` requests or use `pages()` to read earlier entries. Older hosts without `features.wholeTurnTimeline` ignore `wholeTurns` and return a page of `limit` items.
 
-`agent.timeline.pages(options?)` returns an `AsyncIterable` that walks bounded pages one RPC at a time without issuing `limit: 0`. With no `cursor`, it starts at `"tail"` and walks backward through `"before"`; with a `cursor` and no `direction`, or with `direction: "after"`, it walks forward through `"after"`. Options are `direction`, `cursor`, `limit` (default `200`; must be a positive integer), `projection`, `wholeTurns` (backward walks only), `timeoutMs`, and `signal`. Iteration rejects if the host returns non-monotonic cursors, reports a reset, stale cursor, or gap, or changes epoch mid-walk.
+`agent.timeline.pages(options?)` returns an `AsyncIterable` that walks bounded pages one RPC at a time without issuing `limit: 0`. With no `cursor`, it starts at `"tail"` and walks backward through `"before"`; with a `cursor` and no `direction`, or with `direction: "after"`, it walks forward through `"after"`. Options are `direction`, `cursor`, `limit` (default `200`; must be a positive integer, capped by the host's page budget), `projection`, `wholeTurns` (backward walks only), `timeoutMs`, and `signal`. Iteration rejects if the host returns non-monotonic cursors, reports a reset, stale cursor, or gap, or changes epoch mid-walk.
 
 `agent.timeline.fetchAll(options?)` walks `pages()` backward from the tail and returns `{ agentId, agent, epoch, projection, entries, window, startCursor, endCursor, hasOlder, truncated, pageCount, totalCount? }` with `entries` in chronological order. Options are `pageSize` (default `200`), `maxEntries`, `projection`, `timeoutMs`, and `signal`. Avoid `fetchAll()` on long chats because it buffers entries in memory and issues one RPC per page; use `refetch()` for a recent window or `pages()` to stream and stop early.
 
@@ -274,7 +274,21 @@ if (notice) console.log(notice.message);
 
 `buildForkContext` takes `{ boundaryCursor?, boundaryMessageId? }` to stop at a point in the history. It returns `{ attachment, itemCount, boundaryMessageId, boundaryCursor }`; pass `attachment` in `attachments` when creating the new agent. It is `null` when there is no history. Requires `features.agentForkContext`, and `features.agentForkContextCursor` for `boundaryCursor`.
 
-`switchProvider` takes `{ provider, text, model?, modeId?, thinkingOptionId?, options?, messageId?, images?, attachments?, activeTurnBehavior? }`. `provider` is a provider ID, and `model` is passed separately. `activeTurnBehavior: "queue"` waits for the running turn. The result's `deliveryStatus` is `switched` or `queued`. A rejected switch throws `AgentProviderSwitchError`. Requires `features.providerSwitching`.
+`switchProvider` takes `{ provider, model?, modeId?, thinkingOptionId?, options?, activeTurnBehavior? }` and returns `{ agent }`. `provider` is a provider ID, and `model` is passed separately. It sends no prompt: the next prompt runs on the new provider and carries a summary of the earlier conversation. Messages waiting in the queue also run there. While a turn is running the switch is rejected, unless you pass `activeTurnBehavior: "interrupt"`, which checks that the provider is available and then stops the turn. An agent waiting for a permission answer always rejects the switch. A rejected switch throws `AgentProviderSwitchError`. Requires `features.imperativeProviderSwitch`.
+
+```ts
+await agent.switchProvider({ provider: "codex", model: "gpt-5.5" });
+await agent.send("Continue where we left off.");
+```
+
+To switch when the running turn ends, queue a message with `providerSwitch`, which takes the same provider and settings. Messages queued before it run on the current provider; it and later messages run on the new one. `send` and `run` reject `providerSwitch` with any other `activeTurnBehavior`, or with `sessionMode`; set the mode in `providerSwitch.modeId`.
+
+```ts
+await agent.send("Review what you see so far.", {
+  activeTurnBehavior: "queue",
+  providerSwitch: { provider: "codex", model: "gpt-5.5" },
+});
+```
 
 `respondToPermission` resolves once the answer is sent. Pass `wait: true` to resolve once the host confirms it, within `timeoutMs` (default 15 seconds).
 

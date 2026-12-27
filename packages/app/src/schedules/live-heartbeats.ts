@@ -6,7 +6,7 @@ import {
 import { countedBackgroundWork, isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { useHostSchedules } from "@/hooks/use-schedules";
 import { useHostFeatureAvailability } from "@/runtime/host-features";
@@ -26,7 +26,7 @@ import {
   type HostSyncStore,
   type SyncClient,
 } from "@/sync";
-import { selectAgentHeartbeats } from "./agent-heartbeats";
+import { isVisibleAgentHeartbeat, selectAgentHeartbeats } from "./agent-heartbeats";
 import { hostSchedulesQueryKey } from "./aggregated-schedules";
 
 /**
@@ -121,6 +121,28 @@ export interface AgentHeartbeatsState {
 
 const NO_SUBSCRIPTION = () => () => {};
 const NO_SNAPSHOT = () => null;
+
+/**
+ * Lightweight presence check sharing the compatibility gate and visibility predicate of
+ * `useAgentHeartbeats`. Legacy hosts without `liveHeartbeats` return `true` so the full track
+ * mounts its fallback schedule query.
+ */
+export function useHasAgentHeartbeats(serverId: string, agentId: string): boolean {
+  const runtime = useHostRuntimeStore();
+  // COMPAT(liveHeartbeats): added in v0.23.0, remove fallback after 2027-06-26.
+  const useLegacyFallback = useHostFeatureAvailability(serverId, "liveHeartbeats") === false;
+  const store = useMemo(
+    () => (useLegacyFallback ? null : liveHeartbeatsStoreOf(serverId, runtime)),
+    [runtime, serverId, useLegacyFallback],
+  );
+  const getSnapshot = useCallback(() => {
+    if (useLegacyFallback) return true;
+    const items = store?.getSnapshot()?.data?.items;
+    if (!items) return false;
+    return items.some((schedule) => isVisibleAgentHeartbeat(schedule, agentId));
+  }, [agentId, store, useLegacyFallback]);
+  return useSyncExternalStore(store?.subscribe ?? NO_SUBSCRIPTION, getSnapshot, getSnapshot);
+}
 
 /**
  * Live heartbeats for one agent on a host: reads the host-wide `LiveHeartbeatCollection`

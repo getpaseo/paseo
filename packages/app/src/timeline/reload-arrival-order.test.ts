@@ -125,6 +125,7 @@ function describeItem(item: StreamItem): string {
 class Device {
   saved: CachedTimeline | undefined;
   readonly reads: PendingRead[] = [];
+  private readonly unanswered = new Set<PendingRead>();
   /** Every read asked for, also over connections and pages that are gone. */
   readCount = 0;
   owner!: ViewedTimelineOwner;
@@ -142,15 +143,21 @@ class Device {
       const owner = this.owner;
       return new Promise<TimelinePageResult>((resolve, reject) => {
         this.readCount += 1;
-        this.reads.push({
+        const pending: PendingRead = {
           request,
           deliver: (page) => {
+            this.unanswered.delete(pending);
             const outcome = owner.applyTimelineResponse(page, options);
             if (outcome === "stale") throw new Error("Unexpected stale page");
             resolve({ hasNewer: page.hasNewer, endCursor: page.endCursor, outcome });
           },
-          fail: reject,
-        });
+          fail: (error) => {
+            this.unanswered.delete(pending);
+            reject(error);
+          },
+        };
+        this.reads.push(pending);
+        this.unanswered.add(pending);
       });
     };
     this.owner = createTestTimelineOwner({
@@ -180,6 +187,7 @@ class Device {
   reload(): void {
     this.owner.dispose();
     this.reads.length = 0;
+    this.unanswered.clear();
     useSessionStore.getState().clearSession(SERVER_ID);
     this.open();
   }
@@ -187,6 +195,9 @@ class Device {
   reconnect(): void {
     this.owner.setConnected(false);
     this.reads.length = 0;
+    for (const read of this.unanswered) {
+      read.fail(new DaemonConnectionError("Transport closed", "DAEMON_CONNECTION_LOST"));
+    }
     this.owner.setConnected(true);
   }
 
@@ -498,8 +509,8 @@ describe("a long absence", () => {
   });
 });
 
-describe("a page that starts right after a row still queued", () => {
-  it("keeps the queued row", async () => {
+describe("the latest rows of a history the chat already holds part of", () => {
+  it("replace what is loaded when they start after it, so no earlier row keeps an old state", async () => {
     const daemon = new DaemonHistory();
     await openCurrentChat(daemon);
     device.reconnect();
@@ -510,11 +521,193 @@ describe("a page that starts right after a row still queued", () => {
     daemon.startTurn("turn-2");
     daemon.record(prompt("second"));
 
-    // The newest turn alone: the page starts at seq 3, and only the queued row leads up to it.
+    // The newest turn alone: the page starts at seq 3. It cannot say what became of rows 1 and 2.
     latest.deliver(daemon.page(latest.request, 1));
     await device.settle(daemon);
 
-    expectChat(["prompt: first", "reply(m1): one", "prompt: second"], 3);
+    expectChat(["prompt: second"], 3);
+    expect(device.timeline()).toMatchObject({ range: { startSeq: 3 }, older: "available" });
+  });
+
+  it("never take a chat back behind live rows that overtook them after a long absence", async () => {
+    const daemon = new DaemonHistory();
+    daemon.record(prompt("first"), reply("one", "m1"));
+    await openCurrentChat(daemon);
+    device.reconnect();
+    const probe = await device.nextRead();
+    daemon.startTurn("turn-2");
+    daemon.record(prompt("second"), reply("two ", "m2"));
+    // More rows follow than one page holds, so the app asks for the latest ones instead.
+    probe.deliver(daemon.page(probe.request, 1));
+    const latest = await device.nextRead();
+    expect(latest.request.direction).toBe("tail");
+    const servedBefore = daemon.page(latest.request);
+    daemon.record(reply("three", "m2"));
+    device.live(...daemon.live(3, 4, 5));
+
+    latest.deliver(servedBefore);
+
+    expect(device.timeline().range).toMatchObject({ endSeq: 5 });
+    await device.settle(daemon);
+    expectChat(["prompt: first", "reply(m1): one", "prompt: second", "reply(m2): two three"], 5);
+  });
+
+  it("keep the older turns when the rows they bring have arrived live", async () => {
+    const daemon = new DaemonHistory();
+    daemon.record(prompt("first"), reply("one", "m1"));
+    await openCurrentChat(daemon);
+    daemon.startTurn("turn-2");
+    daemon.record(prompt("second"), reply("two", "m2"));
+    device.receive(...daemon.live(3, 4));
+
+    // The newest turn alone, before the app's next update applies the same rows.
+    device.owner.applyTimelineResponse(daemon.page(planTimelineTailFetch(), 1));
+
+    expectChat(["prompt: first", "reply(m1): one", "prompt: second", "reply(m2): two"], 4);
+  });
+
+  it("install over a saved copy that can only be shown", async () => {
+    const daemon = new DaemonHistory();
+    daemon.record(prompt("first"), reply("one", "m1"));
+    await openCurrentChat(daemon);
+    device.saved = { ...device.saved!, range: null };
+    device.reload();
+    expect(device.timeline()).toMatchObject({ status: "painted", range: null });
+
+    const latest = await device.nextRead();
+    expect(latest.request.direction).toBe("tail");
+    latest.deliver(daemon.page(latest.request));
+    await device.settle(daemon);
+
+    expectChat(["prompt: first", "reply(m1): one"], 2);
+  });
+});
+
+describe("Reload agent", () => {
+  /** The chat is current, but its tool call was saved wrong by an earlier build. */
+  async function openDamagedChat(daemon: DaemonHistory): Promise<void> {
+    daemon.record(prompt("ask"), tool("lookup"));
+    await openCurrentChat(daemon);
+    const [question, call] = device.items();
+    if (call?.kind !== "tool_call" || call.payload.source !== "agent") {
+      throw new Error("Expected the tool call the daemon recorded");
+    }
+    const data = { ...call.payload.data, status: "running" as const, error: null };
+    useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
+      tail: [question, { ...call, payload: { ...call.payload, data } }],
+    });
+    expect(device.shown()).toEqual(["prompt: ask", "tool: lookup running"]);
+  }
+
+  it("shows the daemon's rows even when none is newer than the loaded ones", async () => {
+    const daemon = new DaemonHistory();
+    await openDamagedChat(daemon);
+    const page = daemon.page(planTimelineTailFetch());
+
+    device.owner.applyTimelineResponse(page);
+    expect(device.shown()).toEqual(["prompt: ask", "tool: lookup running"]);
+
+    device.owner.applyTimelineResponse(page, { replaceLoaded: true });
+    await device.settle(daemon);
+    expectChat(["prompt: ask", "tool: lookup completed"], 2);
+  });
+
+  it("reads the rows again that arrived while its page was on the way", async () => {
+    const daemon = new DaemonHistory();
+    await openDamagedChat(daemon);
+    const page = daemon.page(planTimelineTailFetch());
+    daemon.record(reply("one ", "m1"), reply("two", "m1"));
+    device.live(...daemon.live(3, 4));
+
+    device.owner.applyTimelineResponse(page, { replaceLoaded: true });
+    await device.settle(daemon);
+
+    expectChat(["prompt: ask", "tool: lookup completed", "reply(m1): one two"], 4);
+  });
+});
+
+describe("a page the failed catch-up did not ask for", () => {
+  it("shows the waiting rows that follow it", async () => {
+    const daemon = new DaemonHistory();
+    daemon.record(prompt("ask"));
+    await openCurrentChat(daemon);
+    device.reconnect();
+    const catchUp = await device.nextRead();
+    daemon.record(thought("step "), reply("one ", "m1"));
+    const page = daemon.page(planTimelineTailFetch());
+    daemon.record(reply("two", "m1"));
+    device.live(...daemon.live(4));
+    catchUp.fail(new Error("timed out"));
+    (await device.nextRead()).fail(new Error("timed out"));
+    await device.becomes("error");
+
+    device.owner.applyTimelineResponse(page, { replaceLoaded: true });
+
+    expectChat(["prompt: ask", "thought: step ", "reply(m1): one two"], 4);
+  });
+});
+
+describe("a live row whose predecessor never arrived", () => {
+  /** Current up to row 2, then reconnecting: the first catch-up read is on its way. */
+  async function reconnectCurrentChat(daemon: DaemonHistory): Promise<PendingRead> {
+    daemon.record(prompt("ask"), reply("one ", "m1"));
+    await openCurrentChat(daemon);
+    device.reconnect();
+    return device.nextRead();
+  }
+
+  it("is kept when the read already under way was served before it", async () => {
+    const daemon = new DaemonHistory();
+    const catchUp = await reconnectCurrentChat(daemon);
+    const servedBefore = daemon.page(catchUp.request);
+    daemon.record(reply("two ", "m1"), reply("three", "m1"));
+    device.live(...daemon.live(4));
+
+    catchUp.deliver(servedBefore);
+    await device.settle(daemon);
+
+    expectChat(["prompt: ask", "reply(m1): one two three"], 4);
+  });
+
+  it("is kept when a read the chat no longer waits for answers first", async () => {
+    const daemon = new DaemonHistory();
+    const superseded = await reconnectCurrentChat(daemon);
+    const servedFirst = daemon.page(superseded.request);
+    daemon.record(reply("two ", "m1"));
+    device.live(...daemon.live(3));
+    // Coming back to the app reads on from the row that arrived meanwhile.
+    device.owner.setActive(false);
+    device.owner.setActive(true);
+    const catchUp = await device.nextRead();
+    expect(catchUp.request).toMatchObject({ direction: "after", cursor: { seq: 3 } });
+    const servedBefore = daemon.page(catchUp.request);
+    daemon.record(reply("three ", "m1"), reply("four", "m1"));
+    device.live(...daemon.live(5));
+
+    superseded.deliver(servedFirst);
+    catchUp.deliver(servedBefore);
+    await device.settle(daemon);
+
+    expectChat(["prompt: ask", "reply(m1): one two three four"], 5);
+  });
+
+  it("is dropped once the daemon says it has no such row, so the rows after it show", async () => {
+    const daemon = new DaemonHistory();
+    daemon.record(prompt("ask"), reply("one", "m1"));
+    await openCurrentChat(daemon);
+    daemon.record(reply("two", "m2"), reply("three", "m3"));
+    device.live(...daemon.live(4));
+    await device.nextRead();
+
+    // A power loss took the daemon's last rows with it.
+    const restored = new DaemonHistory();
+    restored.record(prompt("ask"), reply("one", "m1"));
+    device.reconnect();
+    await device.settle(restored);
+    restored.record(reply("instead", "m4"));
+    device.live(...restored.live(3));
+
+    expectChat(["prompt: ask", "reply(m1): one", "reply(m4): instead"], 3);
   });
 });
 
@@ -560,6 +753,30 @@ describe("a read that does not answer normally", () => {
     (await device.nextRead()).fail(new Error("timed out"));
     await device.settle(daemon);
     expectChat(["prompt: ask", "reply(m1): one two three four five"], 6);
+  });
+
+  it.each([
+    ["the connection was replaced", () => device.reconnect()],
+    [
+      "the tab was closed and opened again",
+      () => {
+        device.owner.replaceVisibleAgentIds("test", []);
+        device.owner.replaceOpenTabAgentIds([]);
+        device.owner.replaceVisibleAgentIds("test", [AGENT_ID]);
+      },
+    ],
+  ])("starts a new failure streak after %s", async (_name, startOver) => {
+    const daemon = new DaemonHistory();
+    (await openChatWithGap(daemon)).fail(new Error("timed out"));
+    await device.nextRead();
+    startOver();
+    (await device.nextRead()).fail(new Error("timed out"));
+
+    const again = await device.nextRead();
+    expect(device.owner.getAgentTimelineStatus(AGENT_ID)).not.toBe("error");
+    again.deliver(daemon.page(again.request));
+    await device.settle(daemon);
+    expectChat(["prompt: ask", "reply(m1): one two three "], 4);
   });
 
   it("leaves a read that failed with the connection to the reconnect", async () => {

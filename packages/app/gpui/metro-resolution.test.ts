@@ -366,6 +366,14 @@ const CASES = [
     native: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.native.tsx"),
     web: path.join(APP_DIR, "src/dnd/internal/driver/pointer-driver.web.tsx"),
   },
+  {
+    label: "photo capture",
+    origin: path.join(APP_DIR, "src/composer/index.tsx"),
+    specifier: "../photo-capture",
+    gpui: path.join(APP_DIR, "src/photo-capture/index.gpui.ts"),
+    native: path.join(APP_DIR, "src/photo-capture/index.native.ts"),
+    web: path.join(APP_DIR, "src/photo-capture/index.web.ts"),
+  },
 ];
 
 // The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's

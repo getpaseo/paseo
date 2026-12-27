@@ -6,15 +6,7 @@ import {
   EMPTY_ROUTE_LOCATION,
   type RouteLocation,
 } from "./derive-route-location";
-import {
-  applyPendingSameHostWorkspace,
-  getPendingSameHostWorkspace,
-  readLiveRouteLocation,
-  reconcilePendingSameHostWorkspace,
-  resolveNavigationContainerKey,
-  subscribeCommittedSameHostWorkspace,
-  subscribePendingSameHostWorkspace,
-} from "./pending-same-host";
+import { sameHostNavigation, type NavigationSource } from "./same-host-navigation";
 
 export interface RouteLocationStore {
   /** Cached snapshot for `useSyncExternalStore` (referentially stable between updates). */
@@ -26,19 +18,10 @@ export interface RouteLocationStore {
    * pre-flush overrides, so skipped/cancelled switches never pollute recent visit history).
    */
   getCommittedActiveWorkspace(): ActiveWorkspaceSelection | null;
-  /**
-   * Non-subscribing read of an optimistic Case-1 same-host workspace override whose deferred
-   * `REPLACE_PARAMS` has not yet committed in React Navigation, or `null` when RN is in sync.
-   */
-  getPendingSameHostWorkspace(): WorkspaceRef | null;
   subscribe(listener: () => void): () => void;
   subscribeCommitted(listener: () => void): () => void;
-}
-
-export interface NavigationStateSource {
-  getRootState(): unknown;
-  getState?: () => unknown;
-  addListener(event: "state" | "ready", listener: () => void): () => void;
+  /** Call from an effect of the commit that put `workspace` on screen. */
+  reportPresentedWorkspace(workspace: WorkspaceRef | null): void;
 }
 
 export interface MemoryRouteLocationStore extends RouteLocationStore {
@@ -112,30 +95,20 @@ function stabilizeRouteLocation(prev: RouteLocation, next: RouteLocation): Route
   };
 }
 
-function readRawNavigationState(source: NavigationStateSource | null | undefined): unknown {
-  if (!source) return undefined;
-  try {
-    const rootState = source.getRootState();
-    if (rootState !== undefined) {
-      return rootState;
-    }
-  } catch {
-    // Container ref may not be attached yet; fall back to container state.
-  }
-  try {
-    return source.getState?.();
-  } catch {
-    return undefined;
-  }
+function readRecordedWorkspace(
+  source: NavigationSource | null | undefined,
+): ActiveWorkspaceSelection | null {
+  const rootState = source?.getRootState() ?? source?.getState();
+  return deriveRouteLocationFromRootState(rootState).activeWorkspace;
 }
 
 export const EMPTY_ROUTE_LOCATION_STORE: RouteLocationStore = {
   getSnapshot: () => EMPTY_ROUTE_LOCATION,
   getCurrentLocation: () => EMPTY_ROUTE_LOCATION,
   getCommittedActiveWorkspace: () => null,
-  getPendingSameHostWorkspace: () => null,
   subscribe: () => () => {},
   subscribeCommitted: () => () => {},
+  reportPresentedWorkspace: () => {},
 };
 
 export interface ConnectedRouteLocationStore extends RouteLocationStore {
@@ -152,21 +125,19 @@ function areActiveSelectionsEqual(
 }
 
 export function createNavigationRouteLocationStore(
-  source: NavigationStateSource | null | undefined,
+  source: NavigationSource | null | undefined,
 ): ConnectedRouteLocationStore {
   function readLive(): RouteLocation {
-    return readLiveRouteLocation(source, readRawNavigationState(source));
+    return sameHostNavigation(source)?.read() ?? EMPTY_ROUTE_LOCATION;
   }
 
   let snapshot = stabilizeRouteLocation(EMPTY_ROUTE_LOCATION, readLive());
-  let committedWorkspace: ActiveWorkspaceSelection | null = deriveRouteLocationFromRootState(
-    readRawNavigationState(source),
-  ).activeWorkspace;
+  let committedWorkspace = readRecordedWorkspace(source);
   const listeners = new Set<() => void>();
   const committedListeners = new Set<() => void>();
 
-  function emitLive(nextRaw: RouteLocation): void {
-    const next = stabilizeRouteLocation(snapshot, nextRaw);
+  function emitLive(): void {
+    const next = stabilizeRouteLocation(snapshot, readLive());
     if (next === snapshot) {
       return;
     }
@@ -186,21 +157,17 @@ export function createNavigationRouteLocationStore(
     }
   }
 
-  function syncLive(): void {
-    emitLive(readLive());
+  function sync(): void {
+    emitLive();
+    emitCommitted(readRecordedWorkspace(source));
   }
 
-  function reconcileAndSync(): void {
-    const rawState = readRawNavigationState(source);
-    reconcilePendingSameHostWorkspace(source, rawState);
-    const base = deriveRouteLocationFromRootState(rawState);
-    const live = applyPendingSameHostWorkspace(
-      rawState,
-      base,
-      getPendingSameHostWorkspace(source),
-    ).location;
-    emitLive(live);
-    emitCommitted(base.activeWorkspace);
+  function followSameHostSwitches(): () => void {
+    const unsubscribe = sameHostNavigation(source)?.subscribe({
+      onChange: emitLive,
+      onRecorded: ({ serverId, workspaceId }) => emitCommitted({ serverId, workspaceId }),
+    });
+    return unsubscribe ?? (() => {});
   }
 
   return {
@@ -212,15 +179,6 @@ export function createNavigationRouteLocationStore(
     },
     getCommittedActiveWorkspace() {
       return committedWorkspace;
-    },
-    getPendingSameHostWorkspace() {
-      const pending = getPendingSameHostWorkspace(source);
-      if (!pending) return null;
-      const rawState = readRawNavigationState(source);
-      const base = deriveRouteLocationFromRootState(rawState);
-      const { location, stale } = applyPendingSameHostWorkspace(rawState, base, pending);
-      if (stale) return null;
-      return stabilizeRouteLocation(snapshot, location).activeWorkspaceRef;
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -234,39 +192,24 @@ export function createNavigationRouteLocationStore(
         committedListeners.delete(listener);
       };
     },
+    reportPresentedWorkspace(workspace) {
+      sameHostNavigation(source)?.reportPresented(workspace);
+    },
     connect() {
       if (!source) return () => {};
-      let boundContainer = resolveNavigationContainerKey(source);
-      const onFlushedCommitted = (selection: {
-        readonly serverId: string;
-        readonly workspaceId: string;
-      }) => {
-        emitCommitted({ serverId: selection.serverId, workspaceId: selection.workspaceId });
-      };
-      let unsubscribePending = subscribePendingSameHostWorkspace(source, syncLive);
-      let unsubscribeFlushed = subscribeCommittedSameHostWorkspace(source, onFlushedCommitted);
-      const rebindPendingIfNeeded = () => {
-        const nextContainer = resolveNavigationContainerKey(source);
-        if (nextContainer !== boundContainer) {
-          unsubscribePending();
-          unsubscribeFlushed();
-          boundContainer = nextContainer;
-          unsubscribePending = subscribePendingSameHostWorkspace(source, syncLive);
-          unsubscribeFlushed = subscribeCommittedSameHostWorkspace(source, onFlushedCommitted);
-        }
-      };
-      const handleReady = () => {
-        rebindPendingIfNeeded();
-        reconcileAndSync();
-      };
-      const unsubscribeState = source.addListener("state", reconcileAndSync);
-      const unsubscribeReady = source.addListener("ready", handleReady);
-      reconcileAndSync();
+      let unfollow = followSameHostSwitches();
+      const unsubscribeState = source.addListener("state", sync);
+      const unsubscribeReady = source.addListener("ready", () => {
+        // A ref may only now have its container.
+        unfollow();
+        unfollow = followSameHostSwitches();
+        sync();
+      });
+      sync();
       return () => {
         unsubscribeState();
         unsubscribeReady();
-        unsubscribePending();
-        unsubscribeFlushed();
+        unfollow();
       };
     },
   };
@@ -300,7 +243,6 @@ export function createMemoryRouteLocationStore(
     getSnapshot: () => snapshot,
     getCurrentLocation: () => snapshot,
     getCommittedActiveWorkspace: () => snapshot.activeWorkspace,
-    getPendingSameHostWorkspace: () => null,
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -313,6 +255,7 @@ export function createMemoryRouteLocationStore(
         listeners.delete(listener);
       };
     },
+    reportPresentedWorkspace() {},
     setPathname(pathname, nextOptions) {
       publish(
         deriveRouteLocationFromPathname(pathname, {

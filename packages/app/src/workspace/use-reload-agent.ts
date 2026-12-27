@@ -7,8 +7,6 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
-import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 
 /**
  * Why each agent's last Reload agent failed. The toast goes away and the host records nothing on
@@ -29,8 +27,8 @@ export function clearReloadFailure(serverId: string, agentId: string): void {
 }
 
 /**
- * Reloads an agent from its provider and fetches the rows the reload added, reporting by toast. A
- * failure also stays readable through `useReloadFailure`.
+ * Reloads an agent from its provider and shows the host's copy of the chat in place of the loaded
+ * one, reporting by toast. A failure also stays readable through `useReloadFailure`.
  */
 export function useReloadAgent(serverId: string): (agentId: string) => Promise<void> {
   const { t } = useTranslation();
@@ -49,17 +47,7 @@ export function useReloadAgent(serverId: string): (agentId: string) => Promise<v
       toast.show(t("workspace.tabs.toasts.reloadingAgent"), { durationMs: null });
       try {
         const refreshed = await client.refreshAgent(agentId);
-        // Send the existing cursor: Reload agent keeps the history, so the server
-        // returns only the rows it added. When the history was imported again
-        // under a new epoch, the cursor reads as stale and the server resets.
-        const sessionState = useSessionStore.getState().sessions[serverId];
-        const currentCursor = sessionState?.agentTimelineCursor.get(agentId);
-        await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, {
-          ...planTimelineTailFetch(),
-          ...(currentCursor
-            ? { cursor: { epoch: currentCursor.epoch, seq: currentCursor.endSeq } }
-            : {}),
-        });
+        await getHostRuntimeStore().replaceAgentTimeline(serverId, agentId);
         if (refreshed.historyDiverged) {
           toast.show(t("workspace.tabs.toasts.reloadedAgentHistoryDiverged"), {
             variant: "warning",

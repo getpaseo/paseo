@@ -44,7 +44,7 @@ export function useViewedAgentTimelines(
  * and cleared when the workspace loses focus.
  */
 export function useFocusedPaneTarget(
-  { serverId }: WorkspaceRef,
+  { serverId, key }: WorkspaceRef,
   input: { isFocused: boolean; isPaneFocused: boolean; target: WorkspaceTabTarget | null },
 ): void {
   const { isFocused, isPaneFocused, target } = input;
@@ -58,7 +58,7 @@ export function useFocusedPaneTarget(
     }
     setFocusedAgentId(serverId, agentId);
     setFocusedTerminalId(serverId, terminalId);
-  }, [agentId, terminalId, isPaneFocused, serverId, setFocusedAgentId, setFocusedTerminalId]);
+  }, [agentId, terminalId, isPaneFocused, key, serverId, setFocusedAgentId, setFocusedTerminalId]);
   useEffect(() => {
     if (!isFocused) {
       return;
@@ -67,5 +67,5 @@ export function useFocusedPaneTarget(
       setFocusedAgentId(serverId, null);
       setFocusedTerminalId(serverId, null);
     };
-  }, [isFocused, serverId, setFocusedAgentId, setFocusedTerminalId]);
+  }, [isFocused, key, serverId, setFocusedAgentId, setFocusedTerminalId]);
 }

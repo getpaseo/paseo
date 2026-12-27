@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { WebSocket } from "ws";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -57,20 +60,17 @@ describe("a message larger than the daemon accepts", () => {
   }, 30000);
 });
 
-test("a direct client receives progress before its large timeline page completes", async () => {
-  const agent = await ctx.client.createAgent({ provider: "claude", cwd, title: "Large timeline" });
-  const text = "Timeline entry ".repeat(8 * 1024);
-  for (let row = 0; row < 8; row++) {
-    await ctx.daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-      type: "user_message",
-      text,
-    });
+test("a direct client receives progress before a large response completes", async () => {
+  execFileSync("git", ["init", "-q"], { cwd });
+  const content = `${"Diff line content for transport chunking test.\n".repeat(4_000)}`;
+  for (let i = 0; i < 6; i += 1) {
+    writeFileSync(path.join(cwd, `large-${i}.txt`), content, "utf8");
   }
 
   const receivedMessageSizes: number[] = [];
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
-    clientId: "timeline-wire-progress",
+    clientId: "large-response-wire-progress",
     clientType: "browser",
     webSocketFactory: (url) => {
       const ws = new WebSocket(url);
@@ -86,17 +86,14 @@ test("a direct client receives progress before its large timeline page completes
   try {
     await client.connect();
     receivedMessageSizes.length = 0;
-    const timeline = await client.fetchAgentTimeline(agent.id, {
-      direction: "tail",
-      limit: 40,
-      wholeTurns: true,
-    });
-    expect(timeline.entries).toHaveLength(8);
-    for (const { item } of timeline.entries) {
-      expect(item.type === "user_message" && item.text === text).toBe(true);
-    }
+    const diff = await client.getCheckoutDiff(cwd, { mode: "uncommitted" });
+    expect(diff.error).toBeNull();
+    expect(diff.files).toHaveLength(6);
+    const totalDiffBytes = Buffer.byteLength(JSON.stringify(diff), "utf8");
+    expect(totalDiffBytes).toBeGreaterThan(1024 * 1024);
     // The client can only observe liveness when a whole WebSocket message arrives.
-    // A single message carrying the entire page hides progress on slow links.
+    // A single message carrying the entire response hides progress on slow links.
+    expect(receivedMessageSizes.length).toBeGreaterThan(1);
     expect(Math.max(...receivedMessageSizes)).toBeLessThanOrEqual(512 * 1024);
   } finally {
     await client.close();

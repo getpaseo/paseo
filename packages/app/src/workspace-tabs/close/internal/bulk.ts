@@ -10,31 +10,6 @@ export interface BulkClosableTabGroups {
   otherTabs: Array<{ tabId: string; target: WorkspaceTabDescriptor["target"] }>;
 }
 
-export interface BulkCloseConfirmationLabels {
-  all: (input: { agents: number; terminals: number; tabs: number }) => string;
-  agentsAndTerminals: (input: { agents: number; terminals: number }) => string;
-  terminalsAndTabs: (input: { terminals: number; tabs: number }) => string;
-  agentsAndTabs: (input: { agents: number; tabs: number }) => string;
-  terminals: (input: { terminals: number }) => string;
-  tabs: (input: { tabs: number }) => string;
-  agents: (input: { agents: number }) => string;
-}
-
-export const DEFAULT_BULK_CLOSE_CONFIRMATION_LABELS: BulkCloseConfirmationLabels = {
-  all: ({ agents, terminals, tabs }) =>
-    `This will archive ${agents} agent(s), close ${terminals} terminal(s), and close ${tabs} tab(s). Any running process in a closed terminal will be stopped immediately.`,
-  agentsAndTerminals: ({ agents, terminals }) =>
-    `This will archive ${agents} agent(s) and close ${terminals} terminal(s). Any running process in a closed terminal will be stopped immediately.`,
-  terminalsAndTabs: ({ terminals, tabs }) =>
-    `This will close ${terminals} terminal(s) and close ${tabs} tab(s). Any running process in a closed terminal will be stopped immediately.`,
-  agentsAndTabs: ({ agents, tabs }) =>
-    `This will archive ${agents} agent(s) and close ${tabs} tab(s).`,
-  terminals: ({ terminals }) =>
-    `This will close ${terminals} terminal(s). Any running process in a closed terminal will be stopped immediately.`,
-  tabs: ({ tabs }) => `This will close ${tabs} tab(s).`,
-  agents: ({ agents }) => `This will archive ${agents} agent(s).`,
-};
-
 interface CloseBulkWorkspaceTabsInput {
   client: Pick<DaemonClient, "closeItems"> | null;
   groups: BulkClosableTabGroups;
@@ -85,45 +60,48 @@ export function classifyBulkClosableTabs(
   return groups;
 }
 
-export function buildBulkCloseConfirmationMessage(
-  input: BulkClosableTabGroups,
-  labels: BulkCloseConfirmationLabels = DEFAULT_BULK_CLOSE_CONFIRMATION_LABELS,
-): string {
+export function buildBulkCloseConfirmationMessage(input: BulkClosableTabGroups): string {
   const { archiveAgentTabs, layoutOnlyAgentTabs, terminalTabs, pendingTerminalTabs, otherTabs } =
     input;
+  const agentCount = archiveAgentTabs.length;
+  const terminalCount = terminalTabs.length;
   const tabCount = layoutOnlyAgentTabs.length + pendingTerminalTabs.length + otherTabs.length;
-  if (archiveAgentTabs.length > 0 && terminalTabs.length > 0 && tabCount > 0) {
-    return labels.all({
-      agents: archiveAgentTabs.length,
-      terminals: terminalTabs.length,
-      tabs: tabCount,
-    });
+
+  const clauses: string[] = [];
+  if (agentCount > 0) {
+    clauses.push(i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: agentCount }));
   }
-  if (archiveAgentTabs.length > 0 && terminalTabs.length > 0) {
-    return labels.agentsAndTerminals({
-      agents: archiveAgentTabs.length,
-      terminals: terminalTabs.length,
-    });
-  }
-  if (terminalTabs.length > 0 && tabCount > 0) {
-    return labels.terminalsAndTabs({
-      terminals: terminalTabs.length,
-      tabs: tabCount,
-    });
-  }
-  if (archiveAgentTabs.length > 0 && tabCount > 0) {
-    return labels.agentsAndTabs({
-      agents: archiveAgentTabs.length,
-      tabs: tabCount,
-    });
-  }
-  if (terminalTabs.length > 0) {
-    return labels.terminals({ terminals: terminalTabs.length });
+  if (terminalCount > 0) {
+    clauses.push(
+      i18n.t("workspace.tabs.confirmations.bulk.closeTerminals", { count: terminalCount }),
+    );
   }
   if (tabCount > 0) {
-    return labels.tabs({ tabs: tabCount });
+    clauses.push(i18n.t("workspace.tabs.confirmations.bulk.closeTabs", { count: tabCount }));
   }
-  return labels.agents({ agents: archiveAgentTabs.length });
+  if (clauses.length === 0) {
+    clauses.push(i18n.t("workspace.tabs.confirmations.bulk.archiveAgents", { count: 0 }));
+  }
+
+  let summary: string;
+  if (clauses.length === 1) {
+    summary = i18n.t("workspace.tabs.confirmations.bulk.oneItem", { first: clauses[0] });
+  } else if (clauses.length === 2) {
+    summary = i18n.t("workspace.tabs.confirmations.bulk.twoItems", {
+      first: clauses[0],
+      second: clauses[1],
+    });
+  } else {
+    summary = i18n.t("workspace.tabs.confirmations.bulk.threeItems", {
+      first: clauses[0],
+      second: clauses[1],
+      third: clauses[2],
+    });
+  }
+
+  return terminalCount > 0
+    ? `${summary} ${i18n.t("workspace.tabs.confirmations.bulk.terminalWarning")}`
+    : summary;
 }
 
 export function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput): void {

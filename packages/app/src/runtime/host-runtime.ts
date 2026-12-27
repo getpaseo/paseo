@@ -15,6 +15,7 @@ import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import {
   createContext,
   createElement,
+  useCallback,
   useContext,
   useMemo,
   useSyncExternalStore,
@@ -105,6 +106,7 @@ import {
   archiveProviderSubagentsOptimistic,
   type ArchiveProviderSubagentsOptimisticResult,
 } from "@/subagents/provider-store";
+import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
   useSessionStore,
   toDaemonServerInfo,
@@ -142,7 +144,7 @@ import {
   createTimelineReplica,
   createViewedTimelineOwner,
   type TimelineReplica,
-  type TimelineResponseApplyOptions,
+  type TimelineFetchOptions,
   type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
@@ -3978,7 +3980,7 @@ export class HostRuntimeStore {
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
-    options?: TimelineResponseApplyOptions,
+    options?: TimelineFetchOptions,
   ): Promise<{
     page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
     outcome: TimelineSettledOutcome;
@@ -3989,7 +3991,7 @@ export class HostRuntimeStore {
     // A page served before a rewind this client applied is asked for again. Seqs only grow within
     // an epoch, so the next page includes the rewind unless another one landed meanwhile.
     for (let attempt = 1; ; attempt += 1) {
-      const page = await directory.fetchTimeline(agentId, request);
+      const page = await directory.fetchTimeline(agentId, request, options);
       if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
         return { page, outcome: "discarded" };
       }
@@ -4008,6 +4010,14 @@ export class HostRuntimeStore {
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const { page } = await this.fetchAgentTimelinePage(serverId, agentId, request);
     return page;
+  }
+
+  /** Reads the latest rows again and shows them in place of everything the chat has loaded. */
+  async replaceAgentTimeline(serverId: string, agentId: string): Promise<void> {
+    await this.fetchAgentTimelinePage(serverId, agentId, planTimelineTailFetch(), {
+      fresh: true,
+      replaceLoaded: true,
+    });
   }
 
   createViewedTimelineOwner(
@@ -4226,12 +4236,21 @@ export function useHostRuntimeIsDirectoryLoading(serverId: string): boolean {
   );
 }
 
-export function useHosts(): HostProfile[] {
+const NO_HOST_SUBSCRIBE = () => () => {};
+const EMPTY_HOST_LIST: HostProfile[] = [];
+const GET_EMPTY_HOST_LIST = () => EMPTY_HOST_LIST;
+
+export function useHosts(enabled = true): HostProfile[] {
   const store = useHostRuntimeStore();
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => store.subscribeHostList(onStoreChange),
+    [store],
+  );
+  const getHosts = useCallback(() => store.getHosts(), [store]);
   return useSyncExternalStore(
-    (onStoreChange) => store.subscribeHostList(onStoreChange),
-    () => store.getHosts(),
-    () => store.getHosts(),
+    enabled ? subscribe : NO_HOST_SUBSCRIBE,
+    enabled ? getHosts : GET_EMPTY_HOST_LIST,
+    enabled ? getHosts : GET_EMPTY_HOST_LIST,
   );
 }
 

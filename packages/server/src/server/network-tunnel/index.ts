@@ -148,6 +148,11 @@ export class NetworkTunnelService {
     );
   }
 
+  /** Revokes the tickets and tunnels that came through the relay, for a relay the daemon leaves. */
+  revokeRelay(): void {
+    this.revokeWhere((holder) => holder.admission?.viaRelay === true);
+  }
+
   /**
    * Revokes tickets and tunnels that rested on an open policy or on the host password alone,
    * including ones whose issuing control session has since expired.

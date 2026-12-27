@@ -74,7 +74,7 @@ const SCENES = [
     ipad: {
       capture: "plugin",
       body: "This Deploys panel is a plugin an agent wrote.",
-      callout: { from: "plugin-sheet", crop: [673, 1581, 802, 814], zoom: 1.3, shift: -810 },
+      callout: { from: "plugin-sheet", crop: [673, 1572, 802, 814], zoom: 1.3, shift: -810 },
     },
   },
   {
@@ -83,7 +83,7 @@ const SCENES = [
     body: "Every file the agent changed, on its own branch.",
     iphone: {
       capture: "diff",
-      callout: { from: "files", crop: [0, 1070, 1320, 840], zoom: 1.26, shift: 110 },
+      callout: { from: "files", crop: [0, 1070, 1320, 880], zoom: 1.26, shift: 110 },
     },
     ipad: { capture: "diff" },
   },
@@ -97,7 +97,7 @@ const SCENES = [
     },
     ipad: {
       capture: "terminal",
-      callout: { from: "terminal", crop: [645, 614, 858, 316], zoom: 1.5, shift: 860 },
+      callout: { from: "terminal", crop: [645, 645, 858, 316], zoom: 1.5, shift: 860 },
     },
   },
 ];
@@ -303,7 +303,7 @@ function page({ store, shot, frame, screen, callout, calloutImage, font, marks }
   .screen { position: relative; width: ${frame.screenWidth}px; height: ${frame.screenHeight}px; border-radius: ${frame.radius}px; overflow: hidden; }
   .screen img { display: block; width: ${frame.screenWidth}px; height: ${frame.screenHeight}px; }
   .island { position: absolute; left: 50%; background: #000; }
-  .callout.terminal { box-sizing: content-box; padding: ${TERMINAL_INSET}px; margin: -${TERMINAL_INSET}px; background: #181b1a; }
+  .callout.terminal { box-sizing: content-box; padding: ${TERMINAL_INSET}px; margin: -${TERMINAL_INSET}px; background: #000; }
   .callout { position: absolute; display: block; border-radius: 36px; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.14), 0 40px 100px rgba(0, 0, 0, 0.6); }
 </style>
 ${behind}
