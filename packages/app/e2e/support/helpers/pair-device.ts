@@ -699,7 +699,7 @@ export async function expectCollaboratorRoleDetails(page: Page): Promise<Locator
     capabilities.getByText("What the app lets a Collaborator do", { exact: true }),
   ).toBeVisible();
   const hostUserStatement = capabilities.getByText(
-    "Agents and terminals run as the host's own user, not as the Collaborator. They can use that user's files and commands, including ones that change host settings and who has access.",
+    "Agents and terminals run as your OS user on this machine, with access to your files, commands, and host settings.",
     { exact: true },
   );
   await expect(hostUserStatement).toBeVisible();
