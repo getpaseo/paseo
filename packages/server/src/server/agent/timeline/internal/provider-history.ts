@@ -2,8 +2,7 @@ import {
   limitAgentTimelineItemContent,
   limitAgentTimelineText,
 } from "../../agent-timeline-content.js";
-import type { ProjectedTimelineRow } from "../../timeline-projection.js";
-import type { TimelineEntry, TimelinePrompt } from "./backend.js";
+import { toTimelinePrompt, type PromptTimelineRow, type TimelineEntry } from "./backend.js";
 
 export type ProviderHistoryPlan =
   | { kind: "unchanged" }
@@ -31,20 +30,18 @@ interface ProviderPrompt extends Prompt {
  * differently, so neither decides whether an existing turn matches.
  */
 export function planProviderHistory(input: {
-  rows: readonly ProjectedTimelineRow[];
-  prompts: readonly TimelinePrompt[];
+  /** The active user prompt rows, in display order; no other row is compared. */
+  promptRows: readonly PromptTimelineRow[];
   /** Original (unbounded) provider entries with `providerMessageId` resolved. */
   provider: readonly TimelineEntry[];
   activeSegmentStartSeq?: number;
 }): ProviderHistoryPlan {
   const segmentStart = input.activeSegmentStartSeq ?? 0;
   const segmentRows =
-    segmentStart > 0 ? input.rows.filter((row) => row.seqStart > segmentStart) : input.rows;
-  const segmentPrompts =
     segmentStart > 0
-      ? input.prompts.filter((prompt) => prompt.seqStart > segmentStart)
-      : input.prompts;
-  const owned = ownedPrompts(segmentRows, segmentPrompts);
+      ? input.promptRows.filter((row) => row.seqStart > segmentStart)
+      : input.promptRows;
+  const owned = ownedPrompts(segmentRows);
   const provider = providerPrompts(input.provider);
   if ([...owned.prompts, ...provider].some((prompt) => prompt.id === undefined)) {
     return { kind: "diverged", reason: "A prompt has no provider id" };
@@ -75,17 +72,14 @@ export function planProviderHistory(input: {
   return { kind: "append", entries: input.provider.slice(next.start) };
 }
 
-function ownedPrompts(
-  rows: readonly ProjectedTimelineRow[],
-  prompts: readonly TimelinePrompt[],
-): { prompts: OwnedPrompt[]; trailingUndeliveredPrompt: boolean } {
-  const promptsBySeq = new Map(prompts.map((prompt) => [prompt.seqStart, prompt]));
+function ownedPrompts(promptRows: readonly PromptTimelineRow[]): {
+  prompts: OwnedPrompt[];
+  trailingUndeliveredPrompt: boolean;
+} {
   const acknowledged: OwnedPrompt[] = [];
   let trailingUndeliveredPrompt = false;
-  for (const row of rows) {
-    if (row.item.type !== "user_message") continue;
-    const prompt = promptsBySeq.get(row.seqStart);
-    if (!prompt) continue;
+  for (const row of promptRows) {
+    const prompt = toTimelinePrompt(row);
     trailingUndeliveredPrompt = prompt.submitted && !prompt.providerMessageId;
     if (!trailingUndeliveredPrompt) {
       acknowledged.push({

@@ -34,7 +34,6 @@ import { useHostFeature } from "@/runtime/host-features";
 import { usePanelStore } from "@/stores/panel-store";
 import { SPACING } from "@/styles/theme";
 import type { PluginDirectory } from "./directory";
-import { pluginErrorText } from "./error-text";
 import { usePluginActivity, type PluginActivity } from "./host-copy";
 import { HostOfflineAlert } from "./host-states";
 import { PluginHostsCard } from "./hosts-card";
@@ -77,6 +76,7 @@ import { RelatedPluginsSection } from "./related-plugins";
 import { buildPluginListingRoute } from "./routes";
 import { OverviewSkeleton, OverviewSkeletonBody, PluginPageSkeleton } from "./skeletons";
 import type { PluginGallery } from "./use-plugin-gallery";
+import { toErrorMessage } from "@/utils/error-messages";
 
 const ThemedDownload = withUnistyles(Download);
 const PLUGIN_PAGE_STACKED_WIDTH = 700;
@@ -869,7 +869,7 @@ function PluginNotFound({ host, error }: { host: PluginHost | undefined; error: 
       size="sm"
       variant="warning"
       title={t("settings.plugins.gallery.missing")}
-      description={error ? pluginErrorText(error) : undefined}
+      description={error ? toErrorMessage(error) : undefined}
     />
   );
 }

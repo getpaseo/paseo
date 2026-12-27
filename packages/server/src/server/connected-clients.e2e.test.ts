@@ -4,9 +4,8 @@ import {
   createPaseoApi,
   type DaemonClientsSnapshot,
 } from "@getpaseo/client";
-import { createFileDeviceKeyStore, createHostClient } from "@getpaseo/client/node";
+import { createHostClient } from "@getpaseo/client/node";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import { createTempDir } from "../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "./auth.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
@@ -66,15 +65,6 @@ async function connectWithPassword(
   return client;
 }
 
-/** What the app does for a password someone typed: a new key, then the saved one. */
-async function typedPassword(): Promise<Partial<Parameters<typeof createHostClient>[1]>> {
-  const paseoHome = await createTempDir("paseo-typed-password-");
-  return {
-    deviceKeyStore: createFileDeviceKeyStore({ paseoHome }),
-    deviceAuthMode: "enroll",
-  };
-}
-
 async function sessionsSeenBy(client: Awaited<ReturnType<typeof connectWithPassword>>) {
   const { sessions } = await client.listConnectedClients();
   // The host lists the asker first, so order by name to compare.
@@ -84,10 +74,17 @@ async function sessionsSeenBy(client: Awaited<ReturnType<typeof connectWithPassw
 }
 
 describe("a password sign-in that saved nothing", () => {
-  test("leaves one session after a typed password, so a password change counts nobody else", async () => {
+  test("drops a disconnected password session for the same client id, so a password change counts nobody else", async () => {
     const host = await startPasswordDaemon();
 
-    const browser = await connectWithPassword(host, "Browser", await typedPassword());
+    // Older clients tried an ephemeral key first and immediately reconnected with their saved key.
+    const firstAttempt = await connectWithPassword(host, "Browser", {
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+    });
+    await firstAttempt.close();
+    const browser = await connectWithPassword(host, "Browser", {
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+    });
 
     expect(await sessionsSeenBy(browser)).toEqual([{ name: "Browser", socketCount: 1 }]);
     const changed = await browser.setDaemonPassword({

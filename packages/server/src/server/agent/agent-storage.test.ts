@@ -1271,4 +1271,26 @@ describe("AgentStorage", () => {
     expect(await idsIn(agentStorageSchema, "after")).toEqual(["after", "before"]);
     expect(await idsIn(older, "older-again")).toEqual(["after", "before", "older-again"]);
   });
+
+  test("peekSync returns undefined before initialize or after database close, and reads active and archived records synchronously", async () => {
+    const database = openDatabase();
+    const peekStorage = openStorage(database);
+
+    expect(peekStorage.peekSync("active-1")).toBeUndefined();
+
+    await peekStorage.initialize();
+    await peekStorage.upsert({ ...storedRecord("active-1"), workspaceId: "ws-1" });
+    await peekStorage.upsert({
+      ...storedRecord("archived-1"),
+      workspaceId: "ws-1",
+      archivedAt: "2026-01-02T00:00:00.000Z",
+    });
+
+    expect(peekStorage.peekSync("active-1")?.workspaceId).toBe("ws-1");
+    expect(peekStorage.peekSync("archived-1")?.archivedAt).toBe("2026-01-02T00:00:00.000Z");
+    expect(peekStorage.peekSync("missing-1")).toBeNull();
+
+    database.close();
+    expect(peekStorage.peekSync("archived-1")).toBeUndefined();
+  });
 });

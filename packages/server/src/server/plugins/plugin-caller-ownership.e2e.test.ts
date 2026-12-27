@@ -623,9 +623,9 @@ export default function contribute(server) {
     const switched = await alice.switchAgentProvider(agent.id, {
       provider: "codex",
       model: "gpt-5.4-mini",
-      text: "Alice continues on codex",
     });
-    expect(switched.agent?.id).toBe(agent.id);
+    expect(switched.agent.id).toBe(agent.id);
+    await alice.sendAgentMessage(agent.id, "Alice continues on codex");
     await owner.waitForFinish(agent.id, 10_000);
     await waitForHookRecords(
       owner,

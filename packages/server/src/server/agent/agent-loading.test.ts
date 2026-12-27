@@ -27,6 +27,7 @@ import type {
 } from "./agent-sdk-types.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createDaemonTestContext } from "../test-utils/daemon-test-context.js";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 
 test("loads archived records for history and active records with the interactive default", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-purpose-"));
@@ -260,11 +261,20 @@ test("reopening an agent with no resumable session keeps a metadata write that o
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
   const base = createTestAgentClients().codex!;
+  let holdCreate: Promise<void> | null = null;
+  let createEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    createEntered = resolve;
+  });
   // A provider whose sessions leave nothing to resume (Codex before its first prompt).
   const client: AgentClient = {
     provider: base.provider,
     capabilities: base.capabilities,
     createSession: async (config, context) => {
+      if (holdCreate) {
+        createEntered();
+        await holdCreate;
+      }
       const session = await base.createSession(config, context);
       session.describePersistence = () => null;
       const runtimeInfo = session.getRuntimeInfo.bind(session);
@@ -279,25 +289,10 @@ test("reopening an agent with no resumable session keeps a metadata write that o
     fetchCatalog: (options) => base.fetchCatalog(options),
     isAvailable: () => base.isAvailable(),
   };
-  let holdCreate: Promise<void> | null = null;
-  let createEntered!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    createEntered = resolve;
-  });
   const manager = new AgentManager({
     clients: { codex: client },
     registry: storage,
     logger,
-    pluginLifecycle: {
-      emit: () => {},
-      before: async (name, request) => {
-        if (name === "agent.create.before" && holdCreate) {
-          createEntered();
-          await holdCreate;
-        }
-        return request;
-      },
-    },
   });
   const agentId = "00000000-0000-4000-8000-000000000701";
 
@@ -311,7 +306,7 @@ test("reopening an agent with no resumable session keeps a metadata write that o
     await storage.flush();
     expect((await storage.get(agentId))?.persistence ?? null).toBeNull();
 
-    // The reopen is held in its create hook while a plugin writes metadata to the same agent.
+    // The reopen is held while its provider opens and a plugin writes metadata to the same agent.
     let release!: () => void;
     holdCreate = new Promise<void>((resolve) => {
       release = resolve;
@@ -382,7 +377,7 @@ test("reads stored history without starting or requiring the provider, and impor
       workspaceId: "workspace-a",
     });
     await manager.runAgent(agent.id, "hello");
-    const transcript = await manager.getTimeline(agent.id);
+    const transcript = await readAllAgentTimelineItems(manager, agent.id);
     expect(transcript.map((item) => item.type)).toContain("assistant_message");
     await manager.closeAgent(agent.id);
     await manager.flush();
@@ -394,7 +389,7 @@ test("reads stored history without starting or requiring the provider, and impor
       logger,
     });
     expect(stored).toMatchObject({ kind: "stored", record: { id: agentId } });
-    expect(await manager.getTimeline(agentId)).toEqual(transcript);
+    expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(transcript);
     expect(manager.getAgent(agentId)).toBeNull();
     // Stored history needs no provider, so it still reads once the provider is removed.
     const withoutProvider = startDaemon({}, sharedTimeline);
@@ -425,7 +420,7 @@ test("reads stored history without starting or requiring the provider, and impor
     });
     expect(loaded).toMatchObject({ kind: "live", agent: { id: agentId } });
     expect(resumes).toBe(1);
-    expect((await restarted.getTimeline(agentId)).map((item) => item.type)).toEqual(
+    expect((await readAllAgentTimelineItems(restarted, agentId)).map((item) => item.type)).toEqual(
       transcript.map((item) => item.type),
     );
 
@@ -492,7 +487,7 @@ test.each([false, true])(
       expect(loaded.id).toBe(agentId);
       // The manager kept the transcript when the agent closed, so the reply the agent gave
       // before the worktree went away is still readable.
-      const replies = (await manager.getTimeline(agentId)).filter(
+      const replies = (await readAllAgentTimelineItems(manager, agentId)).filter(
         (item) => item.type === "assistant_message",
       );
       expect(replies.length).toBeGreaterThan(0);

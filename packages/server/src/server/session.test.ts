@@ -1,3 +1,4 @@
+import { createFixedRelayControl } from "./test-utils/relay-control.js";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
 import {
   createWorkspaceRuntimeStore,
@@ -73,6 +74,7 @@ import {
   asAgentStorage,
   asDownloadTokenStore,
   asPushNotifications,
+  asLiveHeartbeats,
   asScheduleService,
   asCheckoutDiffManager,
   asGitHubService,
@@ -504,6 +506,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     workspaceLabelService: options.workspaceLabelService,
     filesystem: options.filesystem,
     scheduleService: asScheduleService(),
+    liveHeartbeats: asLiveHeartbeats(),
     checkoutDiffManager: asCheckoutDiffManager(checkoutDiffManager),
     github: asGitHubService(github),
     workspaceGitService: asWorkspaceGitService(workspaceGitService),
@@ -2417,7 +2420,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: {
         listProviderAvailability: vi.fn().mockResolvedValue([
           { provider: "claude", available: true },
@@ -2477,7 +2480,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome,
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: { listProviderAvailability: vi.fn().mockResolvedValue([]) },
     });
 
@@ -2502,7 +2505,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome,
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: { listProviderAvailability: vi.fn().mockResolvedValue([]) },
     });
 
@@ -2529,7 +2532,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null },
       agentManager: {
         listProviderAvailability: vi.fn().mockRejectedValue(new Error("provider listing failed")),
       },
@@ -2566,12 +2569,13 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       daemonRuntimeConfig: {
         listen: "127.0.0.1:6767",
-        getRelayConfig: () => ({
+        relay: createFixedRelayControl({
           enabled: false,
           endpoint: "relay.paseo.sh:443",
           publicEndpoint: "relay.paseo.sh:443",
           useTls: true,
           publicUseTls: true,
+          requireProtectedSecurity: true,
         }),
       },
     });
@@ -7317,6 +7321,46 @@ test("unsupported provider persists null on first request and returns empty list
   }
 });
 
+test("reload and resume report the stored row count without reading the whole history", async () => {
+  const backend = new DeferredTimelineBackend();
+  const h = await createRealSessionCommandsHarness({ timelineBackend: backend });
+  try {
+    const agent = await h.manager.createAgent(
+      { provider: "claude", cwd: h.workdir },
+      h.randomUUID(),
+      { workspaceId: undefined },
+    );
+    await h.manager.runAgent(agent.id, "Say hello", { clientMessageId: "hello" });
+    const stored = await h.manager.fetchTimeline(agent.id, { limit: 0 });
+    expect(stored.rows).toHaveLength(2);
+    const persistence = h.manager.getAgent(agent.id)!.persistence!;
+    const readsBefore = backend.fullHistoryReads;
+
+    await h.session.handleMessage({
+      type: "refresh_agent_request",
+      agentId: agent.id,
+      requestId: "req-reload",
+    });
+    await h.session.handleMessage({
+      type: "resume_agent_request",
+      handle: persistence,
+      requestId: "req-resume",
+    });
+
+    const replies = h.messages.flatMap((message) =>
+      message.type === "status" ? [message.payload] : [],
+    );
+    expect(replies).toMatchObject([
+      { status: "agent_refreshed", requestId: "req-reload", timelineSize: 2 },
+      // Resume by handle opens a new agent holding the fake provider's replay.
+      { status: "agent_resumed", requestId: "req-resume", timelineSize: 1 },
+    ]);
+    expect(backend.fullHistoryReads).toBe(readsBefore);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("committed provider switch crash reconciles before trusting stored commands", async () => {
   const h = await createRealSessionCommandsHarness();
   try {
@@ -7909,6 +7953,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
         expect(findByType(messages, "agent.queue.sync.response")?.payload).toEqual({
           requestId: `bad-${index}`,
           error: expect.any(String),
+          errorCode: "not_found",
         });
       }
     } finally {
@@ -8239,6 +8284,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       expect(findByType(subscribedMessages, "agent.queue.sync.response")?.payload).toEqual({
         requestId: "sub-internal",
         error: "Unknown agent 'internal-1'",
+        errorCode: "not_found",
       });
       await agentMessages.enqueue({
         recipientId: "internal-1",
@@ -8820,7 +8866,7 @@ describe("session agent_update and agent_stream ordering", () => {
           await reconcileGate;
           return { kind: "unchanged" };
         },
-        getTimeline: async () => [],
+        describeTimeline: async () => ({ size: 0 }),
         archiveAgentForClient: async (_agentId: string) => {
           const archivedAt = "2026-12-01T10:05:00.000Z";
           liveAgent = null;
@@ -9159,7 +9205,7 @@ describe("session agent_update and agent_stream ordering", () => {
           reconciledOnce = true;
           return { kind: "unchanged" };
         },
-        getTimeline: async () => [],
+        describeTimeline: async () => ({ size: 0 }),
         getRegisteredProviderIds: () => ["codex"],
       },
       agentStorage: {

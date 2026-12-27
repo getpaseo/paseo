@@ -190,6 +190,8 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
     reportError: () => undefined,
     onCatchUpOwed: () => undefined,
     onCatchUpSettled: () => undefined,
+    flushStreamAgent: () => false,
+    gapAnswered: () => undefined,
   });
   // The edge session-context.tsx owns. Pointing it at subscription instead would resume every
   // agent behind a restored tab on the daemon.

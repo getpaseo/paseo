@@ -495,16 +495,18 @@ export interface AgentTimelineRewind {
   seq: number;
 }
 
-export type AgentTimelineState =
-  | { status: "cold" }
-  | { status: "painted"; items: StreamItem[] }
-  | {
-      status: "synced";
-      items: StreamItem[];
-      range: AgentTimelineCursorState | null;
-      older: "available" | "none";
-      newer: "available" | "none";
-    };
+/** What of the daemon's history is loaded. A live row can start `range` before the first page. */
+interface AgentTimelineCoverage {
+  range: AgentTimelineCursorState | null;
+  older: "available" | "none";
+}
+
+export type AgentTimelineState = AgentTimelineCoverage &
+  (
+    | { status: "cold" }
+    | { status: "painted"; items: StreamItem[] }
+    | { status: "synced"; items: StreamItem[]; newer: "available" | "none" }
+  );
 
 /** The agent's cached history has been read, so a cold timeline now waits on the host. */
 export function hasRestoredCachedTimeline(
@@ -541,18 +543,34 @@ export function selectAgentTimelineState(
   session: SessionState | undefined,
   agentId: string,
 ): AgentTimelineState {
-  if (!session) return { status: "cold" };
+  if (!session) return { status: "cold", range: null, older: "none" };
   const items = session.agentStreamTail.get(agentId) ?? [];
+  const coverage: AgentTimelineCoverage = {
+    range: session.agentTimelineCursor.get(agentId) ?? null,
+    older: session.agentTimelineHasOlder.get(agentId) === true ? "available" : "none",
+  };
   if (session.agentAuthoritativeHistoryApplied.get(agentId) === true) {
     return {
       status: "synced",
+      ...coverage,
       items,
-      range: session.agentTimelineCursor.get(agentId) ?? null,
-      older: session.agentTimelineHasOlder.get(agentId) === true ? "available" : "none",
       newer: session.agentTimelineHasNewer.get(agentId) === true ? "available" : "none",
     };
   }
-  return items.length > 0 ? { status: "painted", items } : { status: "cold" };
+  // The first rows of a new chat can still be streaming, with nothing settled below them yet.
+  const isStreamingFirstRows =
+    coverage.range !== null && (session.agentStreamHead.get(agentId)?.length ?? 0) > 0;
+  if (items.length === 0 && !isStreamingFirstRows) return { status: "cold", ...coverage };
+  return { status: "painted", ...coverage, items };
+}
+
+/** Where the loaded history ends, live rows included. A display-only saved copy has no such place. */
+export function selectLoadedTimelineEnd(
+  session: SessionState | undefined,
+  agentId: string,
+): { epoch: string; endSeq: number } | undefined {
+  const { range } = selectAgentTimelineState(session, agentId);
+  return range ? { epoch: range.epoch, endSeq: range.endSeq } : undefined;
 }
 
 /** Text of the loaded user messages, newest first, with back-to-back repeats collapsed. */
@@ -1995,6 +2013,9 @@ export const useSessionStore = create<SessionStore>()(
           if (!session) return prev;
           const committed = commitSessionFields(prev, serverId, {
             agentTimelineHasNewer: withEntry(session.agentTimelineHasNewer, agentId, state.newer),
+            agentAuthoritativeHistoryApplied: state.synchronized
+              ? withEntry(session.agentAuthoritativeHistoryApplied, agentId, true)
+              : session.agentAuthoritativeHistoryApplied,
             agentHistorySyncGeneration: withEntry(
               session.agentHistorySyncGeneration,
               agentId,

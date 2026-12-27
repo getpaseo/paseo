@@ -20,6 +20,14 @@ Antigravity is built into Paseo and enabled by default. You do not need a plugin
 
 If `agy` is outside your daemon PATH, use a [command override](/docs/providers/custom#custom-binary) and keep `acp` in the arguments.
 
+## Updates
+
+Open **Settings → Providers → Antigravity** to check for a newer `agy` CLI release or run `agy update`. Paseo checks the official Antigravity CLI release manifest for your platform and architecture (`linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64`, `windows_amd64`, or `windows_arm64`) only when you open provider settings or refresh the check.
+
+If the manifest cannot be reached, times out, returns an unreadable response, or your host architecture has no published manifest, Paseo reports the update status as unknown.
+
+Clicking **Update** runs `agy update` directly and streams its output. Automatic updates require a direct `agy` command with no extra arguments before `acp`; if you configured a wrapper command or extra pre-`acp` flags, update your CLI manually.
+
 ## Permissions
 
 Paseo connects to `agy acp` and shows the permission modes that the CLI provides. **Full access** is the default mode.
@@ -29,7 +37,10 @@ Paseo connects to `agy acp` and shows the permission modes that the CLI provides
 | Full access  | Paseo approves tool requests that offer a single **Allow once** action. Antigravity still enforces its own tool policy. |
 | Default      | Paseo shows approval requests for edits and commands that Antigravity policy requires you to approve.                   |
 | Accept edits | Antigravity approves workspace edits automatically and still asks about commands that require approval.                 |
+| Auto         | Antigravity can write files outside the workspace without asking for approval.                                          |
 | Plan         | Antigravity plans before it acts.                                                                                       |
+
+With `agy` 1.6.4, **Auto** can still ask for approval before running an MCP tool.
 
 Finish or stop the current turn before you switch to or from **Full access**.
 
@@ -41,11 +52,13 @@ Personal Google sign-in (`oauth-personal`) uses the quota of your Antigravity pl
 
 ## Usage
 
-Paseo shows the quota of your Antigravity plan in **Usage**. To read it, Paseo runs `agy -p "/usage" --output-format json`. This command starts no model turn and uses no model quota, but each run refreshes your quota on Google's backend.
+Paseo shows the quota of your Antigravity plan in **Usage**. On `agy` 1.5.22 or later, Paseo runs `agy usage --output-format json`. On earlier versions (or wrappers without the `usage` subcommand), Paseo falls back to `agy -p "/usage" --output-format json --print-timeout 20s`. Both commands start no model turn and use no model quota, but each run refreshes your quota on Google's backend.
+
+Paseo disables the `agy` background auto-updater during usage checks by setting `AGY_CLI_DISABLE_AUTO_UPDATE=true` unless you already set that variable in the provider environment.
 
 Paseo runs the command only when you select **Refresh** on the Antigravity card or **Refresh all**. It never runs the command when the daemon starts, when you open Usage, or on a schedule. Until your first refresh after the daemon starts, the card says that usage is not checked yet. After a refresh, the card keeps the result until you refresh again.
 
-API-key authentication has no subscription quota, so with an API key the Antigravity card shows a message instead of quota.
+API-key authentication has no subscription quota, so with an API key the Antigravity card shows a message instead of quota. For managed Google Workspace or Gemini Enterprise accounts that return no quota buckets, the card displays the note reported by `agy`.
 
 ## Sessions and tools
 
@@ -104,3 +117,21 @@ To keep both sign-ins and make Paseo use the one from your SSH terminal, set an 
 ```
 
 Run `paseo reload`, then select **Refresh**. The row then shows `SSH session: yes (SSH_CONNECTION)`.
+
+### Keyring errors on headless Linux or SSH hosts
+
+When the OS keyring is locked or unavailable on a headless Linux or SSH host, `agy` can fail to read or save its sign-in. Set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` to `1` for the provider in `~/.paseo/config.json` so `agy` uses file-based token storage instead:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "antigravity": {
+        "env": { "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1" }
+      }
+    }
+  }
+}
+```
+
+Run `paseo reload`, sign in again with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy`, and select **Refresh** in Paseo.

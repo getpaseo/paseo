@@ -8,7 +8,12 @@ import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { ProviderProfileModel } from "@getpaseo/protocol/provider-config";
 import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsRow, SettingsSection } from "@/components/settings";
+import {
+  SettingsIconButton,
+  SettingsIconButtons,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
 import { bySizing, TOUCH_TARGET } from "@/components/ui/control-geometry";
@@ -147,13 +152,14 @@ export function ProviderModels({
         {additionalModels.length > 0 ? (
           <Text style={settingsStyles.sectionHeaderTitle}>{additionalModels.length}</Text>
         ) : null}
-        <Button
-          variant="ghost"
-          leftIcon={Plus}
-          onPress={handleOpenAddSheet}
-          accessibilityLabel={t("settings.providers.models.addModel")}
-          testID="provider-add-model"
-        />
+        <SettingsIconButtons>
+          <SettingsIconButton
+            icon={Plus}
+            label={t("settings.providers.models.addModel")}
+            onPress={handleOpenAddSheet}
+            testID="provider-add-model"
+          />
+        </SettingsIconButtons>
       </View>
     ),
     [additionalModels.length, handleOpenAddSheet, t],
@@ -282,7 +288,9 @@ function DiscoveredTrailing({ count, refresh }: { count: number; refresh: Provid
           {facts}
         </Text>
       ) : null}
-      <ProviderRefreshButton refresh={refresh} />
+      <SettingsIconButtons>
+        <ProviderRefreshButton refresh={refresh} />
+      </SettingsIconButtons>
     </View>
   );
 }

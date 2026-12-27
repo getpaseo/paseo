@@ -41,7 +41,6 @@ import {
   buildBulkCloseConfirmationMessage,
   classifyBulkClosableTabs,
   closeBulkWorkspaceTabs,
-  type BulkCloseConfirmationLabels,
 } from "./bulk";
 import {
   createClosedWorkspaceTabsStore,
@@ -71,6 +70,10 @@ export interface WorkspaceTabClosePorts {
     onUndo: () => void;
     onDismiss: () => void;
   }) => DismissToast;
+  pendingTerminals?: {
+    has(workspaceKey: string, terminalId: string): boolean;
+    cancel(workspaceKey: string, terminalId: string): void;
+  };
   queryClient: QueryClient;
 }
 
@@ -97,18 +100,6 @@ const BULK_CLOSE_PROMPTS = {
     logLabel: "from pane close",
   },
 } as const;
-
-const BULK_CLOSE_LABELS: BulkCloseConfirmationLabels = {
-  all: (counts) => i18n.t("workspace.tabs.confirmations.bulk.all", counts),
-  agentsAndTerminals: (counts) =>
-    i18n.t("workspace.tabs.confirmations.bulk.agentsAndTerminals", counts),
-  terminalsAndTabs: (counts) =>
-    i18n.t("workspace.tabs.confirmations.bulk.terminalsAndTabs", counts),
-  agentsAndTabs: (counts) => i18n.t("workspace.tabs.confirmations.bulk.agentsAndTabs", counts),
-  terminals: (counts) => i18n.t("workspace.tabs.confirmations.bulk.terminals", counts),
-  tabs: (counts) => i18n.t("workspace.tabs.confirmations.bulk.tabs", counts),
-  agents: (counts) => i18n.t("workspace.tabs.confirmations.bulk.agents", counts),
-};
 
 function getAgent(serverId: string, agentId: string): Agent | null {
   const session = useSessionStore.getState().sessions[serverId];
@@ -541,6 +532,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     terminalId: string;
   }): Promise<boolean> {
     const { workspaceKey, serverId, tabId, terminalId } = input;
+    if (ports.pendingTerminals?.has(workspaceKey, terminalId)) {
+      removeTab(workspaceKey, serverId, tabId, { kind: "terminal", terminalId });
+      ports.pendingTerminals.cancel(workspaceKey, terminalId);
+      return true;
+    }
     const confirmed = await ports.confirm({
       title: i18n.t("workspace.tabs.confirmations.closeTerminalTitle"),
       message: i18n.t("workspace.tabs.confirmations.closeTerminalMessage"),
@@ -701,23 +697,28 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       return false;
     }
     const { serverId } = identity;
-    const tabsToClose = pickTabs(workspaceKey, tabIds);
-    if (tabsToClose.length === 0) {
+    const classifyTabs = (tabs: WorkspaceTabDescriptor[]) =>
+      classifyBulkClosableTabs(
+        tabs,
+        (agentId) =>
+          getAgentClosePolicy(serverId, agentId).policy.kind === "layout-only"
+            ? "layout-only"
+            : "archive",
+        (terminalId) => ports.pendingTerminals?.has(workspaceKey, terminalId) ?? false,
+      );
+    const tabsToConfirm = pickTabs(workspaceKey, tabIds);
+    if (tabsToConfirm.length === 0) {
       return true;
     }
     const { titleKey, logLabel } = BULK_CLOSE_PROMPTS[prompt];
 
-    const groups = classifyBulkClosableTabs(tabsToClose, (agentId) =>
-      getAgentClosePolicy(serverId, agentId).policy.kind === "layout-only"
-        ? "layout-only"
-        : "archive",
-    );
-    const modifiedCount = tabsToClose.filter(
+    const promptGroups = classifyTabs(tabsToConfirm);
+    const modifiedCount = tabsToConfirm.filter(
       (tab) =>
         isDraftModified(serverId, tab.target) ||
         getWorkspacePanelAttributes(workspaceKey, tab.tabId).modified,
     ).length;
-    const message = buildBulkCloseConfirmationMessage(groups, BULK_CLOSE_LABELS);
+    const message = buildBulkCloseConfirmationMessage(promptGroups);
     const confirmed = await ports.confirm({
       title: i18n.t(titleKey),
       message:
@@ -731,6 +732,14 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     if (!confirmed) {
       return false;
     }
+
+    // Re-check tabs and pending-vs-live state after confirmation: a starting terminal may have
+    // attached while the dialog was open, so it must be killed rather than cancelled.
+    const tabsToClose = pickTabs(workspaceKey, tabIds);
+    if (tabsToClose.length === 0) {
+      return true;
+    }
+    const groups = classifyTabs(tabsToClose);
 
     const batchId = `batch-${++nextEntryId}`;
     const archivedAgentIds = new Set(groups.archiveAgentTabs.map((item) => item.agentId));
@@ -818,6 +827,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       groups,
       closeLayoutTabs: (targets) => {
         removeTabsBatch(workspaceKey, serverId, targets);
+      },
+      cancelPendingTerminals: (terminalIds) => {
+        for (const terminalId of terminalIds) {
+          ports.pendingTerminals?.cancel(workspaceKey, terminalId);
+        }
       },
       archiveAgentBatch: (agentIds) => {
         const snapshotByAgentId = new Map<string, Agent>();

@@ -82,10 +82,7 @@ function runOsCommand(
   });
 }
 
-function createMacOsOutputMutePlatform(
-  runCommand: CommandRunner,
-  warn: OutputMuteLogger,
-): OutputMutePlatform {
+function createMacOsOutputMutePlatform(runCommand: CommandRunner): OutputMutePlatform {
   return {
     async muteIfUnmuted() {
       const result = await runCommand(
@@ -94,8 +91,7 @@ function createMacOsOutputMutePlatform(
         buildCommandOptions(),
       );
       if (!result.ok) {
-        warn("[output-mute] failed to mute audio output via osascript", result.stderr);
-        return null;
+        throw new Error(`osascript mute failed: ${result.stderr || "command exited non-zero"}`);
       }
       if (result.stdout.trim() !== "muted") {
         return null;
@@ -129,6 +125,7 @@ function parseWpctlNodeName(stdout: string): string | null {
 
 type WpctlOutcome =
   | { kind: "unavailable" }
+  | { kind: "failed"; error: Error }
   | { kind: "handled"; restore: OutputMuteRestore | null };
 
 function createLinuxOutputMutePlatform(
@@ -151,7 +148,15 @@ function createLinuxOutputMutePlatform(
     }
 
     const volume = await runCommand("wpctl", ["get-volume", sinkId], buildCommandOptions());
-    if (!volume.ok || !/^Volume:/i.test(volume.stdout.trim())) {
+    if (!volume.ok) {
+      return {
+        kind: "failed",
+        error: new Error(
+          `wpctl get-volume ${sinkId} failed: ${volume.stderr || "command exited non-zero"}`,
+        ),
+      };
+    }
+    if (!/^Volume:/i.test(volume.stdout.trim())) {
       return { kind: "unavailable" };
     }
     if (/\[MUTED\]/i.test(volume.stdout)) {
@@ -160,11 +165,9 @@ function createLinuxOutputMutePlatform(
 
     const muted = await runCommand("wpctl", ["set-mute", sinkId, "1"], buildCommandOptions());
     if (!muted.ok) {
-      warn("[output-mute] failed to mute audio output via wpctl", {
-        sinkId,
-        stderr: muted.stderr,
-      });
-      return { kind: "handled", restore: null };
+      throw new Error(
+        `wpctl set-mute ${sinkId} 1 failed: ${muted.stderr || "command exited non-zero"}`,
+      );
     }
     return {
       kind: "handled",
@@ -200,16 +203,20 @@ function createLinuxOutputMutePlatform(
   async function tryMuteWithPactl(): Promise<OutputMuteRestore | null> {
     const defaultSink = await runCommand("pactl", ["get-default-sink"], buildCommandOptions());
     if (!defaultSink.ok) {
-      return null;
+      throw new Error(
+        `pactl get-default-sink failed: ${defaultSink.stderr || "command exited non-zero"}`,
+      );
     }
     const sinkName = defaultSink.stdout.trim();
     if (sinkName.length === 0 || sinkName === PACTL_DEFAULT_SINK) {
-      return null;
+      throw new Error("pactl reported no default audio sink");
     }
 
     const state = await runCommand("pactl", ["get-sink-mute", sinkName], buildCommandOptions());
     if (!state.ok) {
-      return null;
+      throw new Error(
+        `pactl get-sink-mute ${sinkName} failed: ${state.stderr || "command exited non-zero"}`,
+      );
     }
     const match = /^Mute:\s*(yes|no)\b/im.exec(state.stdout);
     if (!match || match[1].toLowerCase() !== "no") {
@@ -222,11 +229,9 @@ function createLinuxOutputMutePlatform(
       buildCommandOptions(),
     );
     if (!muted.ok) {
-      warn("[output-mute] failed to mute audio output via pactl", {
-        sinkName,
-        stderr: muted.stderr,
-      });
-      return null;
+      throw new Error(
+        `pactl set-sink-mute ${sinkName} 1 failed: ${muted.stderr || "command exited non-zero"}`,
+      );
     }
     return async () => {
       const unmuted = await runCommand(
@@ -248,7 +253,11 @@ function createLinuxOutputMutePlatform(
       if (wpctl.kind === "handled") {
         return wpctl.restore;
       }
-      return tryMuteWithPactl();
+      try {
+        return await tryMuteWithPactl();
+      } catch (pactlError) {
+        throw wpctl.kind === "failed" ? wpctl.error : pactlError;
+      }
     },
   };
 }
@@ -262,7 +271,7 @@ export function createSystemOutputMutePlatform(options: {
   const warn = options.warn ?? defaultWarn;
   switch (options.platform) {
     case "darwin":
-      return createMacOsOutputMutePlatform(runCommand, warn);
+      return createMacOsOutputMutePlatform(runCommand);
     case "linux":
       return createLinuxOutputMutePlatform(runCommand, warn);
     default:
