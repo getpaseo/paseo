@@ -243,6 +243,81 @@ describe("buildBrowserKeyboardPolicy", () => {
     });
   });
 
+  it("publishes Cmd+J / Ctrl+J and both silent Backquote aliases, dropping the aliases when New terminal is overridden", () => {
+    const macPolicy = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({}),
+      isMac: true,
+      usesDesktopBindings: true,
+    });
+    expect(macPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "KeyJ",
+      control: false,
+      key: "j",
+      meta: true,
+      shift: false,
+    });
+    expect(macPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "Backquote",
+      control: true,
+      key: "`",
+      meta: false,
+      shift: false,
+      shiftedKey: "~",
+    });
+    expect(macPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "Backquote",
+      control: true,
+      key: "`",
+      meta: false,
+      shift: true,
+      shiftedKey: "~",
+    });
+
+    const nonMacPolicy = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({}),
+      isMac: false,
+      usesDesktopBindings: true,
+    });
+    expect(nonMacPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "KeyJ",
+      control: true,
+      key: "j",
+      meta: false,
+      shift: false,
+    });
+    expect(nonMacPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "Backquote",
+      control: true,
+      key: "`",
+      meta: false,
+      shift: false,
+      shiftedKey: "~",
+    });
+    expect(nonMacPolicy.prefixes).toContainEqual({
+      alt: false,
+      code: "Backquote",
+      control: true,
+      key: "`",
+      meta: false,
+      shift: true,
+      shiftedKey: "~",
+    });
+
+    const overriddenPolicy = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({ "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+Alt+Y" }),
+      isMac: false,
+      usesDesktopBindings: true,
+    });
+    expect(
+      overriddenPolicy.prefixes.filter((prefix) => prefix.code === "Backquote" && prefix.control),
+    ).toEqual([]);
+  });
+
   it("publishes the physical code needed for macOS Option shortcuts", () => {
     const bindings = effectiveBindings({});
     const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });

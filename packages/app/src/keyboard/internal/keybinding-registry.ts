@@ -44,6 +44,13 @@ export interface KeybindingInput {
    * browser pane, forward the key-up for it.
    */
   holdRelease?: true;
+  /**
+   * Hidden fallback binding that stays out of badges, shortcut lists, and
+   * conflict warnings. Yields to non-silent bindings on the same key and
+   * disables itself while an overlapping non-silent binding for the same
+   * action is overridden.
+   */
+  silent?: true;
 }
 
 export interface EffectiveKeybinding {
@@ -57,6 +64,7 @@ export interface EffectiveKeybinding {
   readonly preventDefault: boolean;
   readonly stopPropagation: boolean;
   readonly holdRelease: boolean;
+  readonly silent: boolean;
   readonly isOverridden: boolean;
   readonly registeredAt: number;
 }
@@ -150,6 +158,7 @@ export function displayKeysFor(
 ): ShortcutKey[][] | null {
   const binding = bindings.find(
     (candidate) =>
+      !candidate.silent &&
       candidate.actionId === actionId &&
       candidate.parsedChord.length > 0 &&
       whenMatchesPlatform(candidate.when, platform),
@@ -268,6 +277,7 @@ function buildEffective(
     preventDefault: input.preventDefault ?? true,
     stopPropagation: input.stopPropagation ?? true,
     holdRelease: input.holdRelease === true,
+    silent: input.silent === true,
     isOverridden: resolved.isOverridden,
     registeredAt: stored.registeredAt,
   };
@@ -403,12 +413,28 @@ function whenOnPlatform(when: When | undefined, mac: boolean, desktop: boolean |
   return clauses;
 }
 
+function isSuppressedSilentAlias(
+  candidate: EffectiveKeybinding,
+  all: readonly EffectiveKeybinding[],
+): boolean {
+  if (!candidate.silent || candidate.isOverridden) {
+    return false;
+  }
+  return all.some(
+    (other) =>
+      !other.silent &&
+      other.isOverridden &&
+      other.actionId === candidate.actionId &&
+      whenClausesOverlap(candidate.when, other.when),
+  );
+}
+
 function detectConflict(
   left: EffectiveKeybinding,
   right: EffectiveKeybinding,
   options: ConflictQueryOptions | undefined,
 ): KeybindingConflict | null {
-  if (left.id === right.id) {
+  if (left.id === right.id || left.silent || right.silent) {
     return null;
   }
   for (const mac of options?.mac !== undefined ? [options.mac] : [true, false]) {
@@ -436,6 +462,7 @@ export function byPrecedence(left: RankedBinding, right: RankedBinding): number 
   return (
     right.rank - left.rank ||
     Number(right.binding.isOverridden) - Number(left.binding.isOverridden) ||
+    Number(left.binding.silent) - Number(right.binding.silent) ||
     left.binding.registeredAt - right.binding.registeredAt
   );
 }
@@ -508,13 +535,19 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
   function rebuild(): void {
     const previousById = new Map(effectiveById);
     effectiveById.clear();
-    const next: EffectiveKeybinding[] = [];
+    const resolved: EffectiveKeybinding[] = [];
     for (const registrations of registrationsById.values()) {
       const current = registrations[0];
       if (!current) continue;
-      const effective = resolveEffective(current, overrides);
-      effectiveById.set(effective.id, effective);
-      next.push(effective);
+      resolved.push(resolveEffective(current, overrides));
+    }
+    const next: EffectiveKeybinding[] = [];
+    for (const effective of resolved) {
+      const entry = isSuppressedSilentAlias(effective, resolved)
+        ? { ...effective, combo: "", parsedChord: [] }
+        : effective;
+      effectiveById.set(entry.id, entry);
+      next.push(entry);
     }
     effectiveList = next.sort((left, right) => left.registeredAt - right.registeredAt);
 
@@ -638,6 +671,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
       preventDefault: true,
       stopPropagation: true,
       holdRelease: false,
+      silent: false,
       isOverridden: isOverride,
       registeredAt: 0,
     };

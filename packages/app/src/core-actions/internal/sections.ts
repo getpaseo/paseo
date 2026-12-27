@@ -241,7 +241,11 @@ function rowsFor(
 ): ShortcutRow[] {
   const rows: ShortcutRow[] = [];
   for (const binding of bindings) {
-    if (binding.actionId !== definition.actionId || !whenMatchesPlatform(binding.when, platform)) {
+    if (
+      binding.silent ||
+      binding.actionId !== definition.actionId ||
+      !whenMatchesPlatform(binding.when, platform)
+    ) {
       continue;
     }
     const row: ShortcutRow = {

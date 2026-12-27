@@ -742,3 +742,100 @@ describe("KeybindingRegistry capture feedback", () => {
     registry.dispose();
   });
 });
+
+describe("KeybindingRegistry silent aliases", () => {
+  it("stays out of display keys and conflict queries while still dispatching", () => {
+    const { registry, runnable, press, ran } = createHarness();
+    runnable("paseo/workspace.terminal.new");
+    runnable("paseo/other");
+    registry.registerBindings([
+      {
+        id: "terminal-alias",
+        actionId: "paseo/workspace.terminal.new",
+        combo: "Ctrl+`",
+        when: { mac: true },
+        silent: true,
+      },
+      {
+        id: "terminal-primary",
+        actionId: "paseo/workspace.terminal.new",
+        combo: "Cmd+J",
+        when: { mac: true },
+      },
+      {
+        id: "other-binding",
+        actionId: "paseo/other",
+        combo: "Ctrl+`",
+        when: { mac: true },
+      },
+    ]);
+
+    expect(
+      registry.getDisplayKeys("paseo/workspace.terminal.new", {
+        isMac: true,
+        usesDesktopBindings: true,
+      }),
+    ).toEqual([["mod", "J"]]);
+    expect(registry.getConflicts({ mac: true })).toEqual([]);
+    expect(registry.findConflictsForBinding("terminal-alias", { mac: true })).toEqual([]);
+    expect(registry.checkCapture("other-binding", "Ctrl+`", { mac: true })).toEqual({
+      canFire: true,
+      conflicts: [],
+    });
+
+    // Non-silent binding wins at equal scope rank even when registered after the silent alias.
+    const ctrlBackquote = { key: "`", code: "Backquote", ctrlKey: true };
+    expect(press(ctrlBackquote).binding?.id).toBe("other-binding");
+    expect(ran).toEqual(["paseo/other"]);
+    registry.dispose();
+  });
+
+  it("suppresses silent aliases only when an overlapping non-silent binding for the same action is overridden", () => {
+    const { registry, runnable, press } = createHarness();
+    runnable("paseo/workspace.terminal.new");
+    registry.registerBindings([
+      {
+        id: "terminal-mac",
+        actionId: "paseo/workspace.terminal.new",
+        combo: "Cmd+J",
+        when: { mac: true },
+      },
+      {
+        id: "terminal-non-mac",
+        actionId: "paseo/workspace.terminal.new",
+        combo: "Ctrl+J",
+        when: { mac: false },
+      },
+      {
+        id: "terminal-alias-mac",
+        actionId: "paseo/workspace.terminal.new",
+        combo: "Ctrl+`",
+        when: { mac: true },
+        silent: true,
+      },
+      {
+        id: "terminal-alias-non-mac",
+        actionId: "paseo/workspace.terminal.new",
+        combo: "Ctrl+`",
+        when: { mac: false },
+        silent: true,
+      },
+    ]);
+    const ctrlBackquote = { key: "`", code: "Backquote", ctrlKey: true };
+
+    expect(press(ctrlBackquote, { isMac: true }).binding?.id).toBe("terminal-alias-mac");
+    expect(press(ctrlBackquote, { isMac: false }).binding?.id).toBe("terminal-alias-non-mac");
+
+    registry.setOverrides({ "terminal-mac": "Cmd+Alt+T" });
+    expect(press(ctrlBackquote, { isMac: true }).handled).toBe(false);
+    expect(registry.getBinding("terminal-alias-mac")?.parsedChord).toEqual([]);
+    expect(press(ctrlBackquote, { isMac: false }).binding?.id).toBe("terminal-alias-non-mac");
+
+    registry.setOverrides({ "terminal-mac": UNASSIGNED_COMBO });
+    expect(press(ctrlBackquote, { isMac: true }).handled).toBe(false);
+
+    registry.setOverrides({});
+    expect(press(ctrlBackquote, { isMac: true }).binding?.id).toBe("terminal-alias-mac");
+    registry.dispose();
+  });
+});
