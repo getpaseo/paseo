@@ -566,6 +566,10 @@ export const ja: TranslationResources = {
       reasonTailWindow: "ウィンドウ外の古い履歴",
       reasonCharBudget: "文字数上限",
     },
+    forkMarker: {
+      continueFromChat: "チャットから続行",
+      sourceUnavailable: "チャットから続行（元のチャットは利用できません）",
+    },
     compaction: {
       loading: "コンテキストを圧縮中...",
       auto: "コンテキストが自動的に圧縮されました",

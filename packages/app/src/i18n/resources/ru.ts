@@ -568,6 +568,10 @@ export const ru: TranslationResources = {
       reasonTailWindow: "более ранняя история вне окна",
       reasonCharBudget: "лимит символов",
     },
+    forkMarker: {
+      continueFromChat: "Продолжение чата",
+      sourceUnavailable: "Продолжение чата (исходный чат больше недоступен)",
+    },
     compaction: {
       loading: "Сжатие контекста...",
       auto: "Контекст сжат автоматически",

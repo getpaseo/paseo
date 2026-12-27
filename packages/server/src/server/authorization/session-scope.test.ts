@@ -526,3 +526,36 @@ describe("filterOutboundScope worktree lists", () => {
     });
   });
 });
+
+describe("fork source scope", () => {
+  test("refuses a fork whose source agent is outside the session scope", async () => {
+    const root = await makeTempRoot("paseo-fork-scope-");
+    const allowedDir = path.join(root, "dirA");
+    const deniedDir = path.join(root, "dirB");
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["agent.create"], { pathPrefixes: [allowedDir] }),
+      {
+        getAgent: async (agentId) =>
+          agentId === "allowed-source" ? { cwd: allowedDir } : { cwd: deniedDir },
+      },
+    );
+    const forkRequest = (sourceAgentId: string) => ({
+      type: "create_agent_request" as const,
+      requestId: `r-${sourceAgentId}`,
+      config: { provider: "claude", cwd: allowedDir },
+      labels: {},
+      attachments: [
+        {
+          type: "text" as const,
+          mimeType: "text/plain" as const,
+          contextKind: "chat_history",
+          text: "<chat-history-summary></chat-history-summary>",
+          forkSource: { agentId: sourceAgentId, cursor: { epoch: "e", seq: 1 } },
+        },
+      ],
+    });
+
+    expect((await checkInboundScope(forkRequest("allowed-source"), resolver)).allowed).toBe(true);
+    expect((await checkInboundScope(forkRequest("denied-source"), resolver)).allowed).toBe(false);
+  });
+});

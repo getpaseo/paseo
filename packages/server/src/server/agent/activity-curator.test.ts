@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentForkContextAttachment, curateAgentActivity } from "./activity-curator.js";
+import {
+  buildAgentForkContextAttachment,
+  buildForkInheritedTimeline,
+  curateAgentActivity,
+  findForkSource,
+  selectForkInheritedHistory,
+} from "./activity-curator.js";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
@@ -860,4 +866,162 @@ it("fails fork cleanly when a rewind happens mid-walk", async () => {
   await expect(buildAgentForkContextAttachment({ walkBack: rewindingWalk })).rejects.toThrow(
     TimelineHistoryChangedError,
   );
+});
+
+describe("selectForkInheritedHistory", () => {
+  const rows = [
+    row(1, { type: "user_message", text: "First prompt", messageId: "u-1" }),
+    row(2, { type: "reasoning", text: "Thinking" }),
+    row(3, { type: "assistant_message", text: "Looking.", messageId: "a-1" }),
+    row(4, toolCallItem({ callId: "call-1", name: "read_file", status: "completed" })),
+    row(5, { type: "assistant_message", text: "Found it.", messageId: "a-2" }),
+    row(6, { type: "user_message", text: "Second prompt" }),
+    row(7, { type: "assistant_message", text: "Second answer.", messageId: "a-3" }),
+  ];
+
+  it("copies prompts and replies up to the cursor, one reply per prompt", async () => {
+    const result = await selectForkInheritedHistory({
+      walkBack: await seededWalker(rows, "e"),
+      timelineEpoch: "e",
+      boundaryCursor: { epoch: "e", seq: 5 },
+    });
+    expect(result.entries.map((entry) => entry.item)).toEqual([
+      { type: "user_message", text: "First prompt" },
+      { type: "assistant_message", text: "Looking.\n\nFound it.", messageId: "a-2" },
+    ]);
+    expect(result.cursor).toEqual({ epoch: "e", seq: 5 });
+  });
+
+  it("pins the whole timeline when no boundary is given", async () => {
+    const result = await selectForkInheritedHistory({
+      walkBack: await seededWalker(rows, "e"),
+      timelineEpoch: "e",
+    });
+    expect(result.entries).toHaveLength(4);
+    expect(result.cursor).toEqual({ epoch: "e", seq: 7 });
+  });
+
+  it("stops at an assistant message id", async () => {
+    const result = await selectForkInheritedHistory({
+      walkBack: await seededWalker(rows, "e"),
+      timelineEpoch: "e",
+      boundaryMessageId: "a-2",
+    });
+    expect(result.entries.map((entry) => entry.item.text)).toEqual([
+      "First prompt",
+      "Looking.\n\nFound it.",
+    ]);
+    expect(result.cursor).toEqual({ epoch: "e", seq: 5 });
+  });
+
+  it("never reads rows written after the cursor", async () => {
+    const walk = await seededWalker(rows, "e");
+    const visited: number[] = [];
+    async function* trackedWalk(options?: TimelineWalkBackOptions) {
+      for await (const entry of walk(options)) {
+        visited.push(entry.seqStart);
+        yield entry;
+      }
+    }
+    await selectForkInheritedHistory({
+      walkBack: trackedWalk,
+      timelineEpoch: "e",
+      boundaryCursor: { epoch: "e", seq: 3 },
+    });
+    expect(Math.max(...visited)).toBeLessThanOrEqual(3);
+  });
+
+  it("rejects a cursor from another timeline epoch", async () => {
+    await expect(
+      selectForkInheritedHistory({
+        walkBack: await seededWalker(rows, "e"),
+        timelineEpoch: "e-2",
+        boundaryCursor: { epoch: "e", seq: 5 },
+      }),
+    ).rejects.toThrow("Selected timeline position is no longer available.");
+  });
+
+  it("rejects an assistant message id that is no longer on the timeline", async () => {
+    await expect(
+      selectForkInheritedHistory({
+        walkBack: await seededWalker(rows, "e"),
+        timelineEpoch: "e",
+        boundaryMessageId: "a-missing",
+      }),
+    ).rejects.toThrow("Selected assistant message is no longer available.");
+  });
+});
+
+describe("buildForkInheritedTimeline", () => {
+  it("closes the copied messages with a fork marker", () => {
+    const entries = [
+      {
+        item: { type: "user_message" as const, text: "Hi" },
+        timestamp: "2026-06-28T00:00:01.000Z",
+      },
+      {
+        item: { type: "assistant_message" as const, text: "Hello!" },
+        timestamp: "2026-06-28T00:00:02.000Z",
+      },
+    ];
+    const timeline = buildForkInheritedTimeline({
+      entries,
+      sourceAgentId: "source",
+      fromProvider: "claude",
+      fromModel: "opus",
+      toProvider: "codex",
+      toModel: null,
+      timestamp: "2026-06-28T00:01:00.000Z",
+    });
+    expect(timeline.slice(0, 2)).toEqual(entries);
+    expect(timeline[2]).toEqual({
+      item: {
+        type: "provider_switch",
+        fromProvider: "claude",
+        toProvider: "codex",
+        fromModel: "opus",
+        toModel: null,
+        context: { includedItems: 2, truncated: false, charCount: 8, budgetChars: 8 },
+        fork: { sourceAgentId: "source" },
+      },
+      provider: "codex",
+      timestamp: "2026-06-28T00:01:00.000Z",
+    });
+  });
+
+  it("seeds nothing when there is nothing to copy", () => {
+    expect(
+      buildForkInheritedTimeline({
+        entries: [],
+        sourceAgentId: "source",
+        fromProvider: "claude",
+        fromModel: null,
+        toProvider: "claude",
+        toModel: null,
+        timestamp: "2026-06-28T00:01:00.000Z",
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("findForkSource", () => {
+  it("reads the source from a fork's chat history attachment only", () => {
+    const forkSource = { agentId: "source", cursor: { epoch: "e", seq: 5 } };
+    expect(
+      findForkSource([
+        { type: "text", mimeType: "text/plain", text: "note" },
+        {
+          type: "text",
+          mimeType: "text/plain",
+          contextKind: "chat_history",
+          text: "<chat-history-summary>",
+          forkSource,
+        },
+      ]),
+    ).toEqual(forkSource);
+    expect(
+      findForkSource([{ type: "text", mimeType: "text/plain", text: "note", forkSource }]),
+    ).toBeNull();
+    expect(findForkSource(undefined)).toBeNull();
+  });
 });

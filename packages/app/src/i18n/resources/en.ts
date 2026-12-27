@@ -559,6 +559,10 @@ export const en = {
       reasonTailWindow: "older history beyond window",
       reasonCharBudget: "character budget",
     },
+    forkMarker: {
+      continueFromChat: "Continue from chat",
+      sourceUnavailable: "Continue from chat (source chat is no longer available)",
+    },
     compaction: {
       loading: "Compacting...",
       auto: "Context automatically compacted",

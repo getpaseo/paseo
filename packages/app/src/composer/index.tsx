@@ -212,6 +212,7 @@ import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-sla
 import type { WorkspaceFileComposerAttachment } from "@/attachments/types";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
 import { useWorkspaceFileDrop } from "@/attachments/workspace-file-dnd";
+import { isInheritedForkHistory } from "@/attachments/workspace-attachment-utils";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -427,7 +428,10 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
     handleRemoveAttachment,
     labels,
   } = args;
-  if (selectedAttachments.length === 0 && pendingFiles.length === 0) return null;
+  const hasShownAttachment = selectedAttachments.some(
+    (attachment) => !isInheritedForkHistory(attachment),
+  );
+  if (!hasShownAttachment && pendingFiles.length === 0) return null;
   return (
     <ComposerCompactAttachments
       serverId={serverId}
@@ -1278,7 +1282,9 @@ function ComposerContentImpl({
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
   const trayOccupied =
-    selectedAttachments.length > 0 || isUploadingFile || pendingNativeImagePastes > 0;
+    selectedAttachments.some((attachment) => !isInheritedForkHistory(attachment)) ||
+    isUploadingFile ||
+    pendingNativeImagePastes > 0;
   useLayoutEffect(() => {
     editingSession.setAttachmentTrayOccupied(trayOccupied);
     return () => editingSession.setAttachmentTrayOccupied(false);

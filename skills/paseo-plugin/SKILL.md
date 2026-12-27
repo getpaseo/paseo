@@ -61,6 +61,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 | `addTheme`                                      | A light or dark palette under Settings > Appearance                                                                          | Reference > Contribute a theme               | `catppuccin`                        |
 | `addChatFooterItem`                             | Scrolling per-agent cards at the bottom of interactive chats, before turn status and approvals                               | Reference > Chat footer items                | `chat-footer-items`                 |
 | `addCodeBlockRenderer`                          | Drawing fenced code blocks of named languages in chat and other Markdown, such as a table or a chart                         | Reference > Code block renderers             | `code-block-renderers`              |
+| `addForkMenuItem`                               | Your own way of forking from an assistant reply, in its fork menu; `onSelect` gets the reply's timeline boundary             | Reference > Fork menu items                  |                                     |
 | `addTimelineTransformer`, `addTimelineRenderer` | Replacing, splitting, or hiding a built-in timeline item, also while it streams                                              | Reference > Timeline items                   | `inline-thinking`, `timeline-items` |
 
 Examples live in [`plugin-examples/`](https://github.com/getpaseo/paseo/tree/main/plugin-examples).

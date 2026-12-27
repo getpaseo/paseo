@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyStreamEvent,
+  createPendingProviderSwitchItem,
   createUserMessage,
   handoffCreatedAgentUserMessageToStream,
   hydrateStreamState,
@@ -3260,5 +3261,46 @@ describe("batched tool-call history hydration", () => {
     expect(live).not.toBe(first);
     expect((first[0] as AgentToolCallItem).payload.data.status).toBe("running");
     expect(live[1]).toBe(first[1]);
+  });
+});
+
+describe("fork marker", () => {
+  const forkMarker = {
+    type: "provider_switch" as const,
+    fromProvider: "claude",
+    toProvider: "claude",
+    fromModel: null,
+    toModel: null,
+    context: { includedItems: 2, truncated: false, charCount: 8, budgetChars: 8 },
+    fork: { sourceAgentId: "source-agent" },
+  };
+
+  it("keeps the fork's source on the marker", () => {
+    const state = reduceStreamUpdate(
+      [],
+      { type: "timeline", provider: "claude", item: forkMarker },
+      new Date(1),
+    );
+    expect(state).toHaveLength(1);
+    expect(state[0]).toMatchObject({
+      kind: "provider_switch",
+      fork: { sourceAgentId: "source-agent" },
+    });
+  });
+
+  it("never takes the place of a pending provider switch", () => {
+    const pending = createPendingProviderSwitchItem({
+      clientMessageId: "switch-1",
+      fromProvider: "claude",
+      toProvider: "claude",
+      timestamp: new Date(1),
+    });
+    const state = reduceStreamUpdate(
+      [pending],
+      { type: "timeline", provider: "claude", item: forkMarker },
+      new Date(2),
+    );
+    expect(state).toHaveLength(2);
+    expect(state[0]).toBe(pending);
   });
 });

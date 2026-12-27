@@ -10,14 +10,9 @@ import {
   type StreamStrategy,
 } from "./strategy";
 import { resolveAssistantTurnForkBoundary, type AssistantTurnForkBoundary } from "./turn-boundary";
-import {
-  AssistantTurnFooter,
-  LiveElapsed,
-  STREAM_METADATA_FONT_SIZE,
-  type AssistantForkTarget,
-} from "@/components/message";
+import { AssistantTurnFooter, LiveElapsed, STREAM_METADATA_FONT_SIZE } from "@/components/message";
 import type { TurnFooterHost } from "./layout";
-import { AssistantForkMenu } from "@/components/assistant-fork-menu";
+import type { ForkMenuSelection } from "@/components/assistant-fork-menu";
 import { SyncedLoader } from "@/components/synced-loader";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 
@@ -31,22 +26,16 @@ const TURN_FOOTER_CONTENT_HEIGHT = 24;
 
 export type TurnContentStrategy = StreamStrategy;
 export type AssistantTurnForkHandler = (input: {
-  target: AssistantForkTarget;
+  target: ForkMenuSelection;
   boundary: AssistantTurnForkBoundary;
 }) => Promise<void> | void;
-/**
- * Fork handler for the turn that is still streaming. It deliberately takes no
- * boundary: `buildAgentForkContextAttachment` walks back from the newest
- * timeline row when neither boundary field is given, which is what captures the
- * partially streamed text the user is watching. Pinning a boundary here would
- * silently drop the live response — the opposite of what a fork button next to
- * the loader promises.
- *
- * Kept separate from `AssistantTurnForkHandler` (whose `boundary` stays
- * required) so the compiler keeps enforcing that completed turns always pin one.
- */
-export type InFlightTurnForkHandler = (target: AssistantForkTarget) => Promise<void> | void;
 
+/**
+ * The fork menu only appears once a turn has completed: the in-flight footer shows the loader and
+ * elapsed time, nothing else. A fork always pins the boundary of a finished reply, so the copied
+ * history, the draft preview, and the model's context can never disagree about a reply that is
+ * still streaming.
+ */
 export const TurnFooter = memo(function TurnFooter({
   isRunning,
   inFlightTurnStartedAt,
@@ -54,7 +43,6 @@ export const TurnFooter = memo(function TurnFooter({
   strategy,
   supportsTimelineCursor,
   onForkAssistantTurn,
-  onForkInFlightTurn,
 }: {
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
@@ -62,15 +50,11 @@ export const TurnFooter = memo(function TurnFooter({
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
-  onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   if (isRunning) {
     return (
       <TurnFooterRow>
-        <RunningTurnFooter
-          inFlightTurnStartedAt={inFlightTurnStartedAt}
-          onForkInFlightTurn={onForkInFlightTurn}
-        />
+        <RunningTurnFooter inFlightTurnStartedAt={inFlightTurnStartedAt} />
       </TurnFooterRow>
     );
   }
@@ -127,10 +111,8 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
 
 const WorkingIndicator = memo(function WorkingIndicator({
   inFlightTurnStartedAt = null,
-  onForkInFlightTurn,
 }: {
   inFlightTurnStartedAt?: Date | null;
-  onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
   const active = useRetainedPanelActive();
   return (
@@ -138,8 +120,6 @@ const WorkingIndicator = memo(function WorkingIndicator({
       <View style={stylesheet.workingLoader}>
         <ThemedSyncedLoader size={14} uniProps={workingIndicatorColorMapping} />
       </View>
-      {/* Match the completed-turn footer: actions precede timing metadata. */}
-      {onForkInFlightTurn ? <AssistantForkMenu onFork={onForkInFlightTurn} /> : null}
       {inFlightTurnStartedAt ? (
         <LiveElapsed
           startedAt={inFlightTurnStartedAt}
@@ -152,19 +132,10 @@ const WorkingIndicator = memo(function WorkingIndicator({
   );
 });
 
-function RunningTurnFooter({
-  inFlightTurnStartedAt,
-  onForkInFlightTurn,
-}: {
-  inFlightTurnStartedAt: Date | null;
-  onForkInFlightTurn?: InFlightTurnForkHandler;
-}) {
+function RunningTurnFooter({ inFlightTurnStartedAt }: { inFlightTurnStartedAt: Date | null }) {
   return (
     <View style={stylesheet.turnFooterSlot} testID="turn-working-indicator">
-      <WorkingIndicator
-        inFlightTurnStartedAt={inFlightTurnStartedAt}
-        onForkInFlightTurn={onForkInFlightTurn}
-      />
+      <WorkingIndicator inFlightTurnStartedAt={inFlightTurnStartedAt} />
     </View>
   );
 }
@@ -204,7 +175,7 @@ function CompletedTurnFooter({
     supportsTimelineCursor,
   });
   const handleFork = useCallback(
-    (target: AssistantForkTarget) => {
+    (target: ForkMenuSelection) => {
       if (!boundary) {
         return;
       }

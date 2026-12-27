@@ -27,6 +27,7 @@ import type {
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginChatFooterItemContribution,
   PluginCodeBlockRendererContribution,
+  PluginForkMenuItemContribution as SDKPluginForkMenuItemContribution,
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
@@ -47,6 +48,7 @@ type PluginCommandCenterItemContribution =
   | PluginCommandCenterActionItem;
 type PluginClientSlashCommandContribution = SDKPluginClientSlashCommandContribution<PluginText>;
 type PluginComposerPillContribution = SDKPluginComposerPillContribution<PluginText>;
+type PluginForkMenuItemContribution = SDKPluginForkMenuItemContribution<PluginText>;
 type PluginComposerPillItemContribution = SDKPluginComposerPillItemContribution<PluginText>;
 type PluginSidebarContribution = SDKPluginSidebarContribution<PluginText>;
 type PluginSidebarItemContribution = SDKPluginSidebarItemContribution<PluginText> & {
@@ -123,6 +125,7 @@ export interface EvaluatedPlugin {
   chatFooterItems: PluginChatFooterItemContribution[];
   codeBlockRenderers: PluginCodeBlockRendererContribution[];
   markdownMatchers: PluginMarkdownMatcher[];
+  forkMenuItems: PluginForkMenuItemContribution[];
   timelineTransformers: PluginTimelineTransformerContribution[];
   timelineRenderers: PluginTimelineRendererContribution[];
   notificationOpenHandlers: PluginNotificationOpenHandler[];
@@ -154,6 +157,7 @@ export type {
   PluginNewWorkspaceItemContribution,
   PluginComposerPillContribution,
   PluginComposerPillItemContribution,
+  PluginForkMenuItemContribution,
   PluginSidebarContribution,
   PluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemContribution,

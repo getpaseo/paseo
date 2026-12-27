@@ -1026,6 +1026,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
       budgetChars: z.number().int().nonnegative(),
       omittedReasons: z.array(z.string()).optional(),
     }),
+    fork: z.object({ sourceAgentId: z.string() }).optional(),
   }),
 ]);
 
@@ -1553,6 +1554,15 @@ export const TextAttachmentSchema = z
     title: z.string().nullable().optional(),
     text: z.string(),
     externalResource: ExternalResourceAttachmentMetadataSchema.optional(),
+    // On a fork's chat_history attachment: the agent created with it starts with the source
+    // agent's messages up to `cursor` copied into its timeline, closed by a fork marker. Sent only
+    // to hosts advertising `features.agentForkInheritedHistory`; older hosts drop it.
+    forkSource: z
+      .object({
+        agentId: z.string(),
+        cursor: z.object({ epoch: z.string(), seq: z.number().int().nonnegative() }),
+      })
+      .optional(),
   })
   .transform(({ contextKind, ...attachment }) => ({
     ...attachment,
@@ -4948,6 +4958,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
         agentForkContextCursor: z.boolean().optional(),
+        // COMPAT(agentForkInheritedHistory): added after v0.22.2, remove gate after 2027-06-27.
+        agentForkInheritedHistory: z.boolean().optional(),
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added after v0.11.0-beta.5, remove gate after 2027-04-06.
@@ -6390,6 +6402,13 @@ export const AgentForkContextResponseMessageSchema = z.object({
     itemCount: z.number().int().nonnegative(),
     boundaryMessageId: z.string().nullable(),
     boundaryCursor: AgentTimelineCursorSchema.nullable().optional(),
+    // The messages a fork from this boundary copies, and the cursor that pins them. Sent by hosts
+    // advertising `features.agentForkInheritedHistory`.
+    inheritedItems: z.array(AgentTimelineItemPayloadSchema).optional(),
+    // When each inherited item was written, by index, so a preview shows the same turn timing as
+    // the copy.
+    inheritedTimestamps: z.array(z.string()).optional(),
+    inheritedCursor: AgentTimelineCursorSchema.nullable().optional(),
     error: z.string().nullable(),
   }),
 });

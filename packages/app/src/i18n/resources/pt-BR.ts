@@ -565,6 +565,10 @@ export const ptBR: TranslationResources = {
       reasonTailWindow: "histórico anterior além da janela",
       reasonCharBudget: "limite de caracteres",
     },
+    forkMarker: {
+      continueFromChat: "Continuar do chat",
+      sourceUnavailable: "Continuar do chat (o chat de origem não está mais disponível)",
+    },
     compaction: {
       loading: "Compactando...",
       auto: "Contexto compactado automaticamente",

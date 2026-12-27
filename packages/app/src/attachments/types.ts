@@ -3,6 +3,7 @@ import type {
   ForgeSearchItem,
   UploadedFileAttachment,
 } from "@getpaseo/protocol/messages";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginResourceComposerAttachment } from "@/plugins/attachments";
 
 export type AttachmentStorageType = "web-indexeddb" | "desktop-file" | "native-file";
@@ -88,6 +89,18 @@ export interface ChatHistoryContextAttachment {
     boundaryMessageId?: string | null;
     boundaryCursor?: { epoch: string; seq: number } | null;
     itemCount?: number;
+  };
+  /**
+   * The messages the daemon copies into the new agent's timeline, shown inline in the fork draft
+   * instead of as an attachment. Set only by hosts that copy them; the attachment then carries
+   * `forkSource` and stays hidden.
+   */
+  inherited?: {
+    items: Extract<AgentTimelineItem, { type: "user_message" | "assistant_message" }>[];
+    /** When each copied message was written, by index; older hosts don't send them. */
+    timestamps?: string[];
+    /** When the fork was made: the time of messages without their own, and of the fork marker. */
+    forkedAt: string;
   };
 }
 

@@ -44,6 +44,7 @@ import type {
   PluginWorkspacePanelContribution,
   PluginWorkspaceRowBadgeItemContribution,
   PluginComposerPillItemContribution,
+  PluginForkMenuItemContribution,
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
@@ -243,6 +244,7 @@ export function runPluginClientBundle(
   const attachmentSourceIds = new Set<string>();
   const themeIds = new Set<string>();
   const chatFooterItemIds = new Set<string>();
+  const forkMenuItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
   const markdownMatcherIds = new Set<string>();
@@ -942,6 +944,32 @@ export function runPluginClientBundle(
         render: contribution.render,
       });
     },
+    addForkMenuItem(contribution: PluginForkMenuItemContribution) {
+      const normalizedId = requireId(contribution.id, "fork menu item id");
+      if (forkMenuItemIds.has(normalizedId)) {
+        throw new Error(`Duplicate fork menu item: ${normalizedId}`);
+      }
+      const title = normalizePluginText(contribution.title);
+      if (!title) throw new Error(`Fork menu item ${normalizedId} has no title`);
+      const icon =
+        contribution.icon === undefined
+          ? undefined
+          : parsePluginIcon(`Fork menu item ${normalizedId}`, contribution.icon);
+      if (typeof contribution.onSelect !== "function") {
+        throw new Error(`Fork menu item ${normalizedId} has no callback`);
+      }
+      forkMenuItemIds.add(normalizedId);
+      return register(
+        collector.forkMenuItems,
+        {
+          id: normalizedId,
+          title,
+          ...(icon !== undefined ? { icon } : {}),
+          onSelect: contribution.onSelect,
+        },
+        () => forkMenuItemIds.delete(normalizedId),
+      );
+    },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
       const normalizedId = requireId(contribution.id, "timeline transformer id");
       if (timelineTransformerIds.has(normalizedId)) {
@@ -1099,6 +1127,7 @@ export function runPluginClientBundle(
     chatFooterItems: collector.chatFooterItems,
     codeBlockRenderers: collector.codeBlockRenderers,
     markdownMatchers: collector.markdownMatchers,
+    forkMenuItems: collector.forkMenuItems,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

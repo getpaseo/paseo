@@ -433,6 +433,11 @@ export interface ProviderSwitchContextSummary {
   omittedReasons?: string[];
 }
 
+/** Set on the marker that ends the history a fork copied from its source agent. */
+export interface ProviderSwitchForkSource {
+  sourceAgentId: string;
+}
+
 export interface ProviderSwitchTimelineItem {
   type: "provider_switch";
   fromProvider: AgentProvider;
@@ -442,6 +447,11 @@ export interface ProviderSwitchTimelineItem {
   fromSessionId?: string | null;
   toSessionId?: string | null;
   context: ProviderSwitchContextSummary;
+  /**
+   * Present when the marker closes the messages a fork copied from `sourceAgentId`, rather than a
+   * provider switch. Readers that predate it show the marker as a provider switch.
+   */
+  fork?: ProviderSwitchForkSource;
 }
 
 export interface AgentTaskItem {

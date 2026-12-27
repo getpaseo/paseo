@@ -130,6 +130,8 @@ export interface ProviderSwitchItem {
   fromSessionId?: string | null;
   toSessionId?: string | null;
   context?: ProviderSwitchContextSummary;
+  /** Present when the marker closes the messages a fork copied from its source agent. */
+  fork?: { sourceAgentId: string };
 }
 
 export function createPendingProviderSwitchItem(params: {
@@ -973,9 +975,13 @@ function preserveReplacementHead(
 /** Whether `committed` is the daemon's record of the switch `existing` shows optimistically. */
 export function isMatchingPendingProviderSwitch(
   existing: StreamItem,
-  committed: Pick<ProviderSwitchItem, "fromProvider" | "toProvider">,
+  committed: Pick<ProviderSwitchItem, "fromProvider" | "toProvider"> &
+    Partial<Pick<ProviderSwitchItem, "fork">>,
 ): existing is ProviderSwitchItem {
+  // A fork marker is written by the daemon when the agent is created; it never has an
+  // optimistic counterpart to reconcile.
   return (
+    !committed.fork &&
     existing.kind === "provider_switch" &&
     existing.pendingClientMessageId !== undefined &&
     existing.timelineCursor === undefined &&
@@ -2186,6 +2192,7 @@ function reduceTimelineProviderSwitch(
     ...(item.fromSessionId !== undefined ? { fromSessionId: item.fromSessionId } : {}),
     ...(item.toSessionId !== undefined ? { toSessionId: item.toSessionId } : {}),
     context: item.context,
+    ...(item.fork ? { fork: { sourceAgentId: item.fork.sourceAgentId } } : {}),
   };
 
   // Defense in depth: if an unanchored optimistic user message is already at the tail,

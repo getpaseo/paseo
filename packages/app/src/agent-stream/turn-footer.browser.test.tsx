@@ -9,8 +9,9 @@ import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { i18n } from "@/i18n/i18next";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
+import type { TurnFooterHost } from "./layout";
 import { createNativeStreamStrategy } from "./strategy-native";
-import { CompletedTurnFooterRow, type AssistantTurnForkHandler } from "./turn-footer";
+import { CompletedTurnFooterRow, TurnFooter, type AssistantTurnForkHandler } from "./turn-footer";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -226,4 +227,40 @@ it("forks at the closing thought and offers no Copy action without a reply", asy
     target: "tab",
     boundary: { boundaryCursor: { epoch: "e", seq: 4 } },
   });
+});
+
+it("offers no fork menu until the running turn completes", () => {
+  const onFork = vi.fn();
+  const forkableReply: StreamItem = {
+    ...reply,
+    timelineCursor: { epoch: "e", seq: 4, anchorSeq: 4 },
+  };
+  const completedHost: TurnFooterHost = {
+    itemId: forkableReply.id,
+    items: [forkableReply],
+    timing: COMPLETED_TIMING,
+    startIndex: 0,
+  };
+  const strategy = createNativeStreamStrategy();
+  const renderFooter = (isRunning: boolean) =>
+    act(() =>
+      root.render(
+        <TurnFooter
+          isRunning={isRunning}
+          inFlightTurnStartedAt={isRunning ? FRIDAY_NIGHT : null}
+          host={isRunning ? null : completedHost}
+          strategy={strategy}
+          supportsTimelineCursor
+          onForkAssistantTurn={onFork}
+        />,
+      ),
+    );
+
+  renderFooter(true);
+  expect(page.getByTestId("turn-working-indicator").elements()).toHaveLength(1);
+  expect(page.getByRole("button", { name: "Fork chat from here" }).elements()).toHaveLength(0);
+
+  renderFooter(false);
+  expect(page.getByTestId("turn-working-indicator").elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Fork chat from here" }).elements()).toHaveLength(1);
 });

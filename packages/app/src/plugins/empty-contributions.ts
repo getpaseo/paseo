@@ -21,6 +21,7 @@ export function emptyPluginContributions(): Omit<EvaluatedPlugin, "id" | "cleanu
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],
+    forkMenuItems: [],
     codeBlockRenderers: [],
     markdownMatchers: [],
     timelineTransformers: [],

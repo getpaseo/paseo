@@ -401,6 +401,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
   /** Draws fenced code blocks of the given languages in the Markdown of the plugin's host. */
   addCodeBlockRenderer(contribution: PluginCodeBlockRendererContribution): PluginCleanup;
+  /** Adds an item to the fork menu of each assistant reply; see `PluginForkMenuItemContribution`. */
+  addForkMenuItem(contribution: PluginForkMenuItemContribution<PluginText>): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;
@@ -572,6 +574,45 @@ export interface PluginCodeBlockRendererContribution {
    * in the component it returns.
    */
   render(input: PluginCodeBlockRenderInput): ReactElement | null | undefined;
+}
+
+/**
+ * Where a fork stops: the assistant reply whose fork menu the user opened. Paseo resolves it the
+ * same way as its own fork targets.
+ */
+export interface PluginForkBoundary {
+  /**
+   * The reply's row on the agent's projected timeline (`projection: "projected"`): `seq` is the
+   * row's `seqEnd`. Keep the rows of `epoch` whose `seqEnd <= seq`. Absent on hosts without
+   * timeline cursors; use `messageId` there.
+   */
+  readonly cursor?: { readonly epoch: string; readonly seq: number };
+  /** The reply's assistant message ID, when the provider reports one. */
+  readonly messageId?: string;
+}
+
+/** What a fork menu item's `onSelect` receives: the agent command context plus the fork point. */
+export interface PluginForkMenuContext extends PluginAgentCommandContext {
+  /**
+   * The reply the menu was opened on. The fork menu only appears once a reply has completed, so
+   * this always points at a finished reply.
+   */
+  readonly boundary: PluginForkBoundary;
+  /** Opens the agent or workspace the fork created. */
+  readonly navigation: PluginHostNavigationActions;
+}
+
+/**
+ * An item in the fork menu of every assistant reply on the plugin's host, after Paseo's own fork
+ * targets. Read-only agent views have no fork menu, so they show no items.
+ */
+export interface PluginForkMenuItemContribution<Text extends PluginText = string> {
+  id: string;
+  title: Text;
+  /** Defaults to the fork icon of Paseo's own targets. */
+  icon?: PluginIcon;
+  /** The menu stays pending until the promise settles. A throw shows an error toast. */
+  onSelect(context: PluginForkMenuContext): void | Promise<void>;
 }
 
 export type PluginTimelineTransformerContribution<

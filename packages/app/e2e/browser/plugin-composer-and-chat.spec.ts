@@ -3,7 +3,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
-  expectChatHistoryAttachment,
+  expectInlineForkHistory,
   forkMostRecentAssistantTurnToNewTab,
   observeForkAttachment,
 } from "../support/helpers/assistant-fork";
@@ -1521,7 +1521,7 @@ test("assistant plugin receives streaming messages across viewports, keeps foote
 
     await test.step("forking the plugin-transformed turn carries the assistant text", async () => {
       await forkMostRecentAssistantTurnToNewTab(page);
-      await expectChatHistoryAttachment(page);
+      await expectInlineForkHistory(page);
       expect(await forkAttachment.waitForText()).toContain(ASSISTANT_TEXT);
     });
   });

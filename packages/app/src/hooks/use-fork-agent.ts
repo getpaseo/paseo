@@ -4,7 +4,7 @@ import type {
   AgentForkContextOptions,
   DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
-import type { WorkspaceComposerAttachment } from "@/attachments/types";
+import type { ChatHistoryContextAttachment } from "@/attachments/types";
 import type { AssistantForkTarget } from "@/components/assistant-fork-menu";
 import type { ToastApi } from "@/components/toast-host";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
@@ -41,11 +41,10 @@ export type ForkAgentSource = Pick<
 >;
 
 /**
- * Boundary marking where the forked context should stop. Omit it entirely to
- * fork the whole timeline *up to now* — including a partially streamed
- * in-flight turn. `buildAgentForkContextAttachment` walks back from the newest
- * timeline row when neither field is present, which is what makes mid-run
- * forking work.
+ * Boundary marking where the forked context should stop: the completed turn
+ * whose fork menu the user opened. The turn footer only offers forking once a
+ * turn has completed, so the UI always pins one. Omitting it makes
+ * `buildAgentForkContextAttachment` walk back from the newest timeline row.
  */
 export type ForkAgentBoundary = Pick<
   AgentForkContextOptions,
@@ -67,20 +66,62 @@ export interface UseForkAgentInput {
   readOnly?: boolean;
 }
 
-function buildChatHistoryAttachment(input: {
+type ForkContextPayload = Awaited<ReturnType<DaemonClient["buildAgentForkContext"]>>;
+type InheritedForkItem = NonNullable<ChatHistoryContextAttachment["inherited"]>["items"][number];
+
+function isInheritedForkItem(
+  item: NonNullable<ForkContextPayload["inheritedItems"]>[number],
+): item is InheritedForkItem {
+  return item.type === "user_message" || item.type === "assistant_message";
+}
+
+/**
+ * The fork draft's chat_history attachment. When the host copies the forked messages into the new
+ * agent's timeline, the attachment names its source so the daemon can, and carries the messages
+ * so the draft shows them inline; the model still receives the attachment's text.
+ */
+export function buildChatHistoryAttachment(input: {
   draftId: string;
   serverId: string;
   agentId: string;
-  payload: Awaited<ReturnType<DaemonClient["buildAgentForkContext"]>>;
+  payload: ForkContextPayload;
   missingAttachmentMessage: string;
-}): WorkspaceComposerAttachment {
+  /** The host advertises `agentForkInheritedHistory`. */
+  hostCopiesHistory: boolean;
+}): ChatHistoryContextAttachment {
   if (!input.payload.attachment) {
     throw new Error(input.missingAttachmentMessage);
   }
+  const inheritedItems: InheritedForkItem[] = [];
+  const inheritedTimestamps: string[] = [];
+  const payloadTimestamps = input.payload.inheritedTimestamps;
+  for (const [index, item] of (input.payload.inheritedItems ?? []).entries()) {
+    if (!isInheritedForkItem(item)) continue;
+    inheritedItems.push(item);
+    const timestamp = payloadTimestamps?.[index];
+    if (timestamp) inheritedTimestamps.push(timestamp);
+  }
+  const timestampsComplete = inheritedTimestamps.length === inheritedItems.length;
+  const inheritedCursor = input.payload.inheritedCursor;
+  const inherited = input.hostCopiesHistory && inheritedCursor && inheritedItems.length > 0;
   return {
     kind: "chat_history",
     id: `chat_history:${input.draftId}`,
-    attachment: input.payload.attachment,
+    attachment: inherited
+      ? {
+          ...input.payload.attachment,
+          forkSource: { agentId: input.agentId, cursor: inheritedCursor },
+        }
+      : input.payload.attachment,
+    ...(inherited
+      ? {
+          inherited: {
+            items: inheritedItems,
+            ...(timestampsComplete ? { timestamps: inheritedTimestamps } : {}),
+            forkedAt: new Date().toISOString(),
+          },
+        }
+      : {}),
     source: {
       serverId: input.serverId,
       agentId: input.agentId,
@@ -151,10 +192,8 @@ function buildForkDraftTabTarget(
 }
 
 /**
- * Shared fork driver behind both turn-footer fork affordances: the completed
- * turn's footer (which supplies a boundary pinned to that turn) and the
- * in-flight turn's footer next to the progress loader (which omits the boundary
- * so the fork captures the still-streaming response).
+ * Fork driver behind the completed turn's footer fork menu, which supplies a
+ * boundary pinned to that turn. The in-flight turn has no fork menu.
  */
 export function useForkAgent(
   input: UseForkAgentInput,
@@ -164,6 +203,8 @@ export function useForkAgent(
   const router = useRouter();
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const supportsAgentForkContext = useHostFeature(serverId, "agentForkContext") && !readOnly;
+  // COMPAT(agentForkInheritedHistory): added after v0.22.2, remove gate after 2027-06-27.
+  const hostCopiesHistory = useHostFeature(serverId, "agentForkInheritedHistory");
   // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
   const hostCreatesWithNoProject = useHostFeature(serverId, "projectlessWorkspaces");
 
@@ -186,6 +227,7 @@ export function useForkAgent(
           agentId,
           payload,
           missingAttachmentMessage: t("message.actions.forkFailed"),
+          hostCopiesHistory,
         });
         useWorkspaceAttachmentsStore.getState().setWorkspaceAttachments({
           scopeKey: buildDraftWorkspaceAttachmentScopeKey(draftId),

@@ -446,7 +446,7 @@ export const zhCN: TranslationResources = {
       copyCode: "复制代码",
       copyTurn: "复制回合",
       copyMessage: "复制消息",
-      forkMenu: "分叉消息",
+      forkMenu: "Fork对话",
       turnStats: "回合统计",
       forkInNewTab: "分叉到新标签页",
       forkInNewWorkspace: "分叉到新工作区",
@@ -559,6 +559,10 @@ export const zhCN: TranslationResources = {
       trimmed: "已裁剪：{{reasons}}",
       reasonTailWindow: "超出窗口的早期历史",
       reasonCharBudget: "字符预算限制",
+    },
+    forkMarker: {
+      continueFromChat: "从聊天中继续",
+      sourceUnavailable: "从聊天中继续（原聊天已不可用）",
     },
     compaction: {
       loading: "正在压缩...",

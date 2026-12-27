@@ -2,6 +2,7 @@ import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedValue } from "@/hooks/use-retained-value";
+import { ForkContinueMarker } from "@/components/fork-continue-marker";
 import React, {
   forwardRef,
   memo,
@@ -102,9 +103,9 @@ import {
   TurnFooter,
   TURN_FOOTER_BOTTOM_SPACING,
   type AssistantTurnForkHandler,
-  type InFlightTurnForkHandler,
   type TurnContentStrategy,
 } from "./turn-footer";
+import type { AssistantTurnForkBoundary } from "./turn-boundary";
 import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
 import { layoutStream, type StreamLayoutItem } from "./layout";
 import {
@@ -134,6 +135,14 @@ import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
+import {
+  isPluginForkMenuItemKey,
+  toPluginForkBoundary,
+  usePluginForkMenuItems,
+  type PluginForkMenuItemKey,
+} from "@/plugins/fork-menu-items";
+import { ForkMenuPluginItemsContext } from "@/components/assistant-fork-menu";
+import { toErrorMessage } from "@/utils/error-messages";
 import { useInstalledPlugins } from "@/plugins/registry";
 
 function renderLiveAuxiliaryNode(input: {
@@ -541,6 +550,23 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const streamHead = providedStreamHead ?? sessionStreamHead;
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
+    const pluginForkMenuItems = usePluginForkMenuItems({
+      serverId: resolvedServerId,
+      workspaceId: context.workspaceId,
+      agentId,
+    });
+    // Plugin items get the boundary Paseo resolved for its own targets.
+    const runPluginForkMenuItem = useStableEvent(
+      async (key: PluginForkMenuItemKey, boundary: AssistantTurnForkBoundary) => {
+        const item = pluginForkMenuItems.find((candidate) => candidate.key === key);
+        if (!item) return;
+        try {
+          await item.run(toPluginForkBoundary(boundary));
+        } catch (error) {
+          toast?.error(toErrorMessage(error) || t("message.actions.forkFailed"));
+        }
+      },
+    );
     const supportsAgentForkContextCursor = useSessionStore(
       (state) =>
         state.sessions[resolvedServerId]?.serverInfo?.features?.agentForkContextCursor === true,
@@ -626,6 +652,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const handleForkAssistantTurn: AssistantTurnForkHandler = useStableEvent(
       async ({ target, boundary }) => {
+        if (isPluginForkMenuItemKey(target)) {
+          await runPluginForkMenuItem(target, boundary);
+          return;
+        }
         await forkAgent({
           agentId,
           agent: context,
@@ -635,19 +665,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         });
       },
     );
-
-    // The in-flight turn forks with no boundary at all: `buildAgentForkContextAttachment`
-    // walks back from the newest timeline row when neither boundary field is given, so the
-    // fork carries everything up to now, including the response still streaming
-    // in front of the user.
-    const handleForkInFlightTurn: InFlightTurnForkHandler = useStableEvent(async (target) => {
-      await forkAgent({
-        agentId,
-        agent: context,
-        workspaceId: context.workspaceId,
-        target,
-      });
-    });
 
     // Freeze stream presentation while this tab slot is hidden to prevent offscreen
     // cell-window and turn-lifecycle renders from background agents.
@@ -1122,6 +1139,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
 
           case "provider_switch":
+            if (item.fork) {
+              return (
+                <ForkContinueMarker
+                  serverId={resolvedServerId}
+                  sourceAgentId={item.fork.sourceAgentId}
+                />
+              );
+            }
             return (
               <ProviderSwitchMarker
                 serverId={resolvedServerId}
@@ -1201,12 +1226,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}
             onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
-            onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
           />
         ) : null,
       [
         handleForkAssistantTurn,
-        handleForkInFlightTurn,
         readOnly,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
@@ -1371,6 +1394,46 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    // Every fork menu in the chat lists the same plugin items.
+    const stream = (
+      <ForkMenuPluginItemsContext.Provider value={pluginForkMenuItems}>
+        {streamRenderStrategy.render({
+          readingRowReplacements: presentation.readingRowReplacements,
+          agentId,
+          segments: renderModel.segments,
+          historyRowRevision,
+          liveHeadRowRevision: expandedToolCallGroups,
+          boundary,
+          renderers,
+          listEmptyComponent,
+          pluginFooters,
+          viewportRef,
+          routeBottomAnchorRequest,
+          isAuthoritativeHistoryReady,
+          isInitialHistoryLoading,
+          revealInitialHistory,
+          suppressInitialHide,
+          onInitialHistoryVisibilityChange,
+          onNearBottomChange: nearBottom.set,
+          onReadingPositionChange: handleReadingPositionChange,
+          onNearHistoryStart: loadOlder,
+          isLoadingOlderHistory: isLoadingOlder,
+          hasOlderHistory: hasOlder,
+          isLocalHistoryReveal: hasLocalHistory,
+          canAutoLoadOlderHistory,
+          olderHistoryProgressKey: progressKey,
+          scrollEnabled: streamScrollEnabled,
+          listStyle: stylesheet.list,
+          baseListContentContainerStyle: isMobile
+            ? stylesheet.listContentContainerCompact
+            : stylesheet.listContentContainerWide,
+          forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+          contentMaxWidth,
+          outlineInset,
+          bottomOverlayInset,
+        })}
+      </ForkMenuPluginItemsContext.Provider>
+    );
     return (
       <PluginMarkdownSurface
         serverId={resolvedServerId}
@@ -1391,41 +1454,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               <MessageOuterSpacingProvider disableOuterSpacing>
                 <ToolCallExpansionContext.Provider value={toolCallExpansion}>
                   <UserMessageExpansionContext.Provider value={userMessageExpansion}>
-                    {streamRenderStrategy.render({
-                      readingRowReplacements: presentation.readingRowReplacements,
-                      agentId,
-                      segments: renderModel.segments,
-                      historyRowRevision,
-                      liveHeadRowRevision: expandedToolCallGroups,
-                      boundary,
-                      renderers,
-                      listEmptyComponent,
-                      pluginFooters,
-                      viewportRef,
-                      routeBottomAnchorRequest,
-                      isAuthoritativeHistoryReady,
-                      isInitialHistoryLoading,
-                      revealInitialHistory,
-                      suppressInitialHide,
-                      onInitialHistoryVisibilityChange,
-                      onNearBottomChange: nearBottom.set,
-                      onReadingPositionChange: handleReadingPositionChange,
-                      onNearHistoryStart: loadOlder,
-                      isLoadingOlderHistory: isLoadingOlder,
-                      hasOlderHistory: hasOlder,
-                      isLocalHistoryReveal: hasLocalHistory,
-                      canAutoLoadOlderHistory,
-                      olderHistoryProgressKey: progressKey,
-                      scrollEnabled: streamScrollEnabled,
-                      listStyle: stylesheet.list,
-                      baseListContentContainerStyle: isMobile
-                        ? stylesheet.listContentContainerCompact
-                        : stylesheet.listContentContainerWide,
-                      forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                      contentMaxWidth,
-                      outlineInset,
-                      bottomOverlayInset,
-                    })}
+                    {stream}
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
               </MessageOuterSpacingProvider>

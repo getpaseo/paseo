@@ -566,6 +566,10 @@ export const fr: TranslationResources = {
       reasonTailWindow: "historique antérieur hors fenêtre",
       reasonCharBudget: "limite de caractères",
     },
+    forkMarker: {
+      continueFromChat: "Suite de la conversation",
+      sourceUnavailable: "Suite de la conversation (la conversation source n’est plus disponible)",
+    },
     compaction: {
       loading: "Compaction…",
       auto: "Contexte compacté automatiquement",

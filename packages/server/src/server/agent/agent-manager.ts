@@ -817,6 +817,8 @@ export interface CreateAgentOptions {
   background?: boolean;
   /** Initiating caller context for create/open hooks; never pollutes active turn caller. */
   caller?: DaemonCaller;
+  /** History the new agent's timeline starts with, such as the messages a fork copies. */
+  initialHistory?: readonly TimelineEntry[];
 }
 
 interface CreateAgentRegistrationOptions {
@@ -3151,6 +3153,7 @@ export class AgentManager {
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
       publishWhenReady,
+      ...(options.initialHistory ? { initialHistory: options.initialHistory } : {}),
     });
     this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
     if (!agent.internal) {
@@ -8022,6 +8025,8 @@ export class AgentManager {
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
       providerImport?: ProviderImportRegistration;
+      /** Entries a newly created timeline starts with, such as the messages a fork copies. */
+      initialHistory?: readonly TimelineEntry[];
       persistence?: AgentPersistenceHandle;
       /**
        * Without history in the timeline, import the provider's own history into it before the
@@ -8260,6 +8265,7 @@ export class AgentManager {
     options:
       | {
           providerImport?: ProviderImportRegistration;
+          initialHistory?: readonly TimelineEntry[];
           persistence?: AgentPersistenceHandle;
           importMissingHistory?: boolean;
           createdAt?: Date;
@@ -8282,7 +8288,14 @@ export class AgentManager {
     }
     if (await this.timeline.describe(scope)) return { kind: "kept" };
     if (!options?.importMissingHistory) {
-      await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
+      await this.timeline.create(
+        scope,
+        {
+          timestamp: now.toISOString(),
+          ...(options?.initialHistory ? { entries: options.initialHistory } : {}),
+        },
+        { inMemory },
+      );
       return { kind: "created" };
     }
     const history = await this.readProviderHistory(session.streamHistory());

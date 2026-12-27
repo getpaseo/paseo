@@ -115,6 +115,45 @@ function dumpTables(database: DaemonDatabase): Record<string, unknown[]> {
 describe.each(TIMELINE_CONTRACT_BACKENDS)(
   "provider switching timeline contract ($name)",
   ({ create }) => {
+    it("starts a fork's timeline with its copied messages as a previous segment", async () => {
+      const timeline = new AgentTimeline(create());
+      const forkMarker: ProviderSwitchTimelineItem = {
+        ...switchMarker("claude", "claude"),
+        fork: { sourceAgentId: "source-agent" },
+      };
+      await timeline.create(scope, {
+        epoch: "ep-fork",
+        timestamp: TS,
+        entries: [
+          { provider: "claude", timestamp: TS, item: { type: "user_message", text: "Hi" } },
+          {
+            provider: "claude",
+            timestamp: TS,
+            item: { type: "assistant_message", text: "Hello!", messageId: "a-1" },
+          },
+          { provider: "claude", timestamp: TS, item: forkMarker },
+        ],
+      });
+
+      const head = await timeline.describe(scope);
+      expect(head?.activeSegmentStartSeq).toBe(3);
+      const page = await timeline.fetch(scope, { direction: "tail", limit: 0 });
+      expect(page.rows.map((row) => row.item)).toEqual([
+        { type: "user_message", text: "Hi" },
+        { type: "assistant_message", text: "Hello!", messageId: "a-1" },
+        forkMarker,
+      ]);
+
+      // The fork's own first prompt opens the active segment and can be rewound.
+      await timeline.ingest(scope, {
+        provider: "claude",
+        turnId: "t1",
+        item: { type: "user_message", text: "Next", messageId: "f1", clientMessageId: "f1" },
+      });
+      await timeline.attachProviderMessageId(scope, "f1", "claude-f1");
+      await expect(timeline.beginRewind(scope, "f1")).resolves.toBeTruthy();
+    });
+
     it("commits switch marker, scopes rewind to active segment, and protects pre-switch history on null retainedMessageId", async () => {
       const timeline = new AgentTimeline(create());
       await timeline.create(scope, { epoch: "ep-1" });

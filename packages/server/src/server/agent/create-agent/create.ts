@@ -17,6 +17,7 @@ import type { AgentPromptInput, AgentRunOptions, AgentSessionConfig } from "../a
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentOwner } from "../agent-owner.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
+import type { TimelineEntry } from "../timeline/index.js";
 import { startCreatedAgentInitialPrompt } from "../agent-prompt.js";
 import { resolveCreateAgentTitles } from "../create-agent-title.js";
 import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
@@ -83,6 +84,8 @@ export interface CreateAgentFromSessionInput {
   env?: Record<string, string>;
   provisionalTitle: string | null;
   firstAgentContext: FirstAgentContext;
+  /** History the new agent's timeline starts with, such as the messages a fork copies. */
+  initialHistory?: readonly TimelineEntry[];
 }
 
 export interface CreateAgentFromMcpInput {
@@ -295,6 +298,7 @@ async function resolveSessionCreateAgent(
       workspaceId: requireResolvedWorkspaceId(workspaceId),
       background: input.background,
       caller: input.caller,
+      ...(input.initialHistory ? { initialHistory: input.initialHistory } : {}),
     },
     prompt: hasPromptContent ? prompt : undefined,
     ...(uploadedImages.length > 0 ? { uploadedImages } : {}),

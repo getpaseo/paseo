@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { daemonTest, expect, test, type Page } from "../support/fixtures";
 import {
-  expectChatHistoryAttachment,
+  expectInlineForkHistory,
   forkMostRecentAssistantTurnToNewTab,
 } from "../support/helpers/assistant-fork";
 import { seedLeadAwaitingWorkers } from "../support/helpers/awaiting-agents";
@@ -564,7 +564,7 @@ test.describe("Workspace delayed status", () => {
       });
 
       await forkMostRecentAssistantTurnToNewTab(page);
-      await expectChatHistoryAttachment(page);
+      await expectInlineForkHistory(page);
       await submitMessage(page, "Please hold a running shell tool call for 90000ms.");
       let forkId = "";
       await expect

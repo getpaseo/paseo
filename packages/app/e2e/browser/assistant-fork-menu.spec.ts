@@ -1,13 +1,11 @@
 import { expect, test as base } from "../support/fixtures";
 import { awaitAssistantMessage } from "../support/helpers/agent-stream";
 import {
-  expectChatHistoryAttachment,
-  expectInFlightForkAvailable,
+  expectInlineForkHistory,
   expectLiveAssistantText,
-  forkInFlightTurnToNewTab,
+  expectNoInFlightFork,
   forkMostRecentAssistantTurnToNewTab,
   forkMostRecentAssistantTurnToNewWorkspace,
-  observeForkAttachment,
 } from "../support/helpers/assistant-fork";
 import { expectComposerVisible, submitMessage } from "../support/helpers/composer";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
@@ -61,21 +59,16 @@ test.describe("Assistant fork menu", () => {
     });
 
     await forkMostRecentAssistantTurnToNewTab(page);
-    await expectChatHistoryAttachment(page);
+    await expectInlineForkHistory(page, "Emit a synthetic turn failure.");
   });
 
-  test("forks a streaming assistant turn without interrupting it", async ({
+  test("offers no fork menu on an assistant turn that is still streaming", async ({
     page,
     seedForkWorkspace,
   }) => {
-    const visibleBeforeFork = "where the auto-scroll logic actually lives";
-    const visibleAfterFork = "the first useful step is to read the relevant files";
-    const sourceAgentTitle = "Assistant fork in flight";
-    const forkAttachment = observeForkAttachment(page);
-
     const session = await seedForkWorkspace({
       repoPrefix: "assistant-fork-in-flight-",
-      title: sourceAgentTitle,
+      title: "Assistant fork in flight",
       model: "thirty-minute-stream",
     });
 
@@ -83,16 +76,8 @@ test.describe("Assistant fork menu", () => {
     await expectComposerVisible(page);
     await submitMessage(page, "Walk me through the scroll anchor behavior.");
 
-    await expectInFlightForkAvailable(page);
-    await expectLiveAssistantText(page, visibleBeforeFork);
-
-    await forkInFlightTurnToNewTab(page);
-    await expectChatHistoryAttachment(page);
-    expect(await forkAttachment.waitForText()).toContain(visibleBeforeFork);
-    await expect(page.getByRole("button", { name: "Menu backdrop", exact: true })).toHaveCount(0);
-
-    await page.getByRole("button", { name: sourceAgentTitle }).click();
-    await expectLiveAssistantText(page, visibleAfterFork);
+    await expectLiveAssistantText(page, "where the auto-scroll logic actually lives");
+    await expectNoInFlightFork(page);
   });
 
   test("focuses a forked assistant turn in a new workspace draft tab", async ({
@@ -128,10 +113,13 @@ test.describe("Assistant fork menu", () => {
       timeout: 30_000,
     });
     await expect(agentTab).toHaveAttribute("aria-selected", "false");
-    await expectChatHistoryAttachment(page);
+    await expectInlineForkHistory(
+      page,
+      "emit 1 coalesced agent stream updates while this tab is visible.",
+    );
   });
 
-  test("keeps the fork attachment after submitting an existing-workspace draft tab", async ({
+  test("keeps the inherited history after submitting an existing-workspace draft tab", async ({
     page,
     seedForkWorkspace,
   }) => {
@@ -148,16 +136,18 @@ test.describe("Assistant fork menu", () => {
     await session.client.waitForFinish(session.agentId, 45_000);
 
     await forkMostRecentAssistantTurnToNewTab(page);
-    await expectChatHistoryAttachment(page);
+    const inheritedPrompt = "emit 1 coalesced agent stream updates for assistant fork tab submit.";
+    await expectInlineForkHistory(page, inheritedPrompt);
 
-    await submitMessage(page, "");
+    await submitMessage(page, "Continue in the fork.");
 
-    const userMessage = page.getByTestId("user-message").filter({ hasText: "Chat history" }).last();
-    await expect(userMessage).toBeVisible({ timeout: 30_000 });
-    await expect(userMessage).not.toContainText("Source agent:");
+    await expect(
+      page.getByTestId("user-message").filter({ hasText: "Continue in the fork." }),
+    ).toBeVisible({ timeout: 30_000 });
+    await expectInlineForkHistory(page, inheritedPrompt);
   });
 
-  test("forks an assistant turn into New Workspace and keeps the attachment across host changes", async ({
+  test("forks an assistant turn into New Workspace and keeps the inherited history across host changes", async ({
     page,
     seedForkWorkspace,
   }) => {
@@ -193,7 +183,9 @@ test.describe("Assistant fork menu", () => {
     await forkMostRecentAssistantTurnToNewWorkspace(page);
 
     await expect(page).toHaveURL(/\/new\?.*draftId=/, { timeout: 30_000 });
-    await expectChatHistoryAttachment(page);
+    const inheritedPrompt =
+      "emit 1 coalesced agent stream updates for assistant fork new workspace.";
+    await expectInlineForkHistory(page, inheritedPrompt);
 
     // A fork continues the source agent's work, so it starts from the branch that agent is
     // on rather than the repository default a fresh workspace starts from.
@@ -204,10 +196,10 @@ test.describe("Assistant fork menu", () => {
     await page
       .getByTestId("new-workspace-host-picker-option-secondary-assistant-fork-host")
       .click();
-    await expectChatHistoryAttachment(page);
+    await expectInlineForkHistory(page, inheritedPrompt);
   });
 
-  test("keeps the fork attachment after the new agent receives its user message", async ({
+  test("keeps the inherited history after the new agent receives its user message", async ({
     page,
     seedForkWorkspace,
   }) => {
@@ -224,12 +216,12 @@ test.describe("Assistant fork menu", () => {
     await session.client.waitForFinish(session.agentId, 45_000);
 
     await forkMostRecentAssistantTurnToNewWorkspace(page);
-    await expectChatHistoryAttachment(page);
+    const inheritedPrompt = "emit 1 coalesced agent stream updates for assistant fork submit.";
+    await expectInlineForkHistory(page, inheritedPrompt);
 
     await submitNewWorkspaceEmpty(page);
 
-    const userMessage = page.getByTestId("user-message").filter({ hasText: "Chat history" }).last();
-    await expect(userMessage).toBeVisible({ timeout: 30_000 });
-    await expect(userMessage).not.toContainText("Source agent:");
+    await expect(page).not.toHaveURL(/\/new\?/, { timeout: 30_000 });
+    await expectInlineForkHistory(page, inheritedPrompt);
   });
 });

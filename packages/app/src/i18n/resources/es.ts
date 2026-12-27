@@ -566,6 +566,10 @@ export const es: TranslationResources = {
       reasonTailWindow: "historial anterior fuera de la ventana",
       reasonCharBudget: "límite de caracteres",
     },
+    forkMarker: {
+      continueFromChat: "Continuar desde el chat",
+      sourceUnavailable: "Continuar desde el chat (el chat de origen ya no está disponible)",
+    },
     compaction: {
       loading: "Compactando...",
       auto: "Contexto compactado automáticamente",

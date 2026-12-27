@@ -20,7 +20,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - slash commands, [controls](#composer-items), pills, and searchable external resources in the message composer;
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
-- transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
+- transformed and daemon-pushed agent timeline rows, [chat footer items](#chat-footer-items) at the bottom of scrolling chats, and [fork menu items](#fork-menu-items) on assistant replies;
 - [code block renderers](#code-block-renderers) for fenced blocks in Markdown;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
@@ -3314,6 +3314,59 @@ export default function contribute(client: PluginClientContext) {
   };
 }
 ```
+
+## Fork menu items {#fork-menu-items}
+
+`client.addForkMenuItem({ id, title, icon?, onSelect })` adds an item to the fork menu of every
+assistant reply on the plugin's host and returns a cleanup function. Use it to offer your own way of
+forking from a reply, such as a new chat that shows the inherited messages in its timeline instead of
+Paseo's chat history attachment.
+
+Plugin items follow Paseo's **Fork in a new tab** and **Fork in a new workspace**, below a separator,
+in installation then registration order. `icon` takes a Lucide name, `{ svg }`, or a component, and
+defaults to Paseo's fork icon. The menu only shows once a reply has completed: the turn that is
+still running has no fork menu, and neither do read-only subagent views, so they show no items.
+
+`onSelect` receives `PluginForkMenuContext`: the [agent command context](#command-center-items)
+(`agent`, `workspace`, `paseo`, `rpc`, `workspaceLayout`, `openScreen`, ...), `navigation` with
+`openAgent` and `openWorkspace`, and `boundary`, the reply the menu was opened on:
+
+| Field                | Meaning                                                                                                                                                                                       |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `boundary.cursor`    | `{ epoch, seq }` of the reply's row on the agent's projected timeline. `seq` is the row's `seqEnd`: keep the rows of `epoch` whose `seqEnd <= seq`. Absent on hosts without timeline cursors. |
+| `boundary.messageId` | The reply's assistant message ID, when the provider reports one. Use it when `cursor` is absent.                                                                                              |
+
+The menu stays pending until `onSelect` settles, and the other items are disabled meanwhile. A throw
+shows its message in an error toast. Paseo does not create or open anything for a plugin item: open
+the agent your fork created with `navigation.openAgent({ agentId })`. A boundary can stop matching
+after the source agent is rewound, so check that the reply is still on the timeline before forking.
+
+Apps older than this API have no `addForkMenuItem`; guard with `if (!client.addForkMenuItem)` as for
+[chat footer items](#chat-footer-items).
+
+```tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+// input: { agentId: string; boundary: { cursor?: { epoch; seq }; messageId? } }
+// output: { agentId: string }, the new agent
+import { branchChatRpc } from "./shared/branch-chat";
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addForkMenuItem) return () => {};
+  return client.addForkMenuItem({
+    id: "branch-chat",
+    title: "Branch to new chat",
+    icon: "GitBranch",
+    async onSelect({ agent, boundary, rpc, navigation }) {
+      const branch = await rpc(branchChatRpc, { agentId: agent.id, boundary });
+      navigation.openAgent({ agentId: branch.agentId });
+    },
+  });
+}
+```
+
+On the daemon, read the source with
+`paseo.agents.ref(agentId).timeline.refetch({ projection: "projected", ... })` and drop the rows past
+the boundary before writing the new agent.
 
 ## Timeline items
 

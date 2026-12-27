@@ -1,5 +1,6 @@
 import nodePath from "node:path";
 import type { AgentPersistenceHandle } from "@getpaseo/protocol/agent-types";
+import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import {
   normalizeScopePath,
@@ -391,15 +392,32 @@ type InboundChecker<T extends SessionInboundMessage["type"]> =
 const loc = (msg: TypedLocationTarget, ctx: SessionScopeResolver) =>
   checkTypedLocation(msg, ctx, false);
 
-const checkAgentCreate = (
+const checkAgentCreate = async (
   msg: InboundOf<"create_agent_request"> | InboundOf<"agent.create.request">,
   ctx: SessionScopeResolver,
-) =>
-  checkTypedLocation(
+) => {
+  const created = await checkTypedLocation(
     { workspaceId: msg.workspaceId, cwd: msg.config.cwd, callerAgentId: msg.callerAgentId },
     ctx,
     true,
   );
+  return created.allowed ? checkForkSource(msg.attachments, ctx) : created;
+};
+
+/** A fork copies its source agent's messages, so the source must be in scope too. */
+async function checkForkSource(
+  attachments: readonly AgentAttachment[] | undefined,
+  ctx: SessionScopeResolver,
+): Promise<ScopeCheckResult> {
+  for (const attachment of attachments ?? []) {
+    if (attachment.type !== "text" || !attachment.forkSource) continue;
+    const { agentId } = attachment.forkSource;
+    if (!(await ctx.allowsAgentId(agentId))) {
+      return deny(`Agent ${agentId} is outside session scope`);
+    }
+  }
+  return ALLOW;
+}
 
 const isTerminalVisible = (
   terminal: { id: string; cwd?: string },
@@ -725,6 +743,8 @@ export const INBOUND_SCOPE_CHECKERS: {
     if (msg.source.kind === "managed_directory") {
       return deny("Managed directory workspace creation is not allowed under a scoped session");
     }
+    const forkSource = await checkForkSource(msg.agent?.attachments, ctx);
+    if (!forkSource.allowed) return forkSource;
     return checkTypedLocation(
       {
         projectId: msg.source.projectId,

@@ -568,6 +568,10 @@ export const ar: TranslationResources = {
       reasonTailWindow: "سجل أقدم خارج النطاق",
       reasonCharBudget: "حد الأحرف",
     },
+    forkMarker: {
+      continueFromChat: "المتابعة من المحادثة",
+      sourceUnavailable: "المتابعة من المحادثة (المحادثة الأصلية لم تعد متاحة)",
+    },
     compaction: {
       loading: "الضغط...",
       auto: "يتم ضغط السياق تلقائيًا",

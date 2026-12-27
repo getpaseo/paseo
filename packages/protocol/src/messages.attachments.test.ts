@@ -55,6 +55,54 @@ describe("shared messages attachments", () => {
     ).toBeUndefined();
   });
 
+  it("carries a fork's copied messages, its source, and the fork marker", () => {
+    const inheritedCursor = { epoch: "timeline-1", seq: 4 };
+    const response = AgentForkContextResponseMessageSchema.parse({
+      type: "agent.fork_context.response",
+      payload: {
+        requestId: "fork-1",
+        agentId: "agent-1",
+        attachment: null,
+        itemCount: 2,
+        boundaryMessageId: null,
+        inheritedItems: [
+          { type: "user_message", text: "Hi" },
+          { type: "assistant_message", text: "Hello!" },
+        ],
+        inheritedCursor,
+        error: null,
+      },
+    });
+    expect(response.payload.inheritedItems).toHaveLength(2);
+    expect(response.payload.inheritedCursor).toEqual(inheritedCursor);
+
+    const forkSource = { agentId: "agent-1", cursor: inheritedCursor };
+    const request = CreateAgentRequestMessageSchema.parse({
+      type: "create_agent_request",
+      requestId: "create-1",
+      config: { provider: "claude", cwd: "/tmp/repo" },
+      attachments: [
+        {
+          type: "text",
+          mimeType: "text/plain",
+          contextKind: "chat_history",
+          text: "<chat-history-summary></chat-history-summary>",
+          forkSource,
+        },
+      ],
+    });
+    expect(request.attachments?.[0]).toMatchObject({ contextKind: "chat_history", forkSource });
+
+    const marker = AgentTimelineItemPayloadSchema.parse({
+      type: "provider_switch",
+      fromProvider: "claude",
+      toProvider: "claude",
+      context: { includedItems: 2, truncated: false, charCount: 8, budgetChars: 8 },
+      fork: { sourceAgentId: "agent-1" },
+    });
+    expect(marker).toMatchObject({ fork: { sourceAgentId: "agent-1" } });
+  });
+
   it("keeps valid review attachments", () => {
     const parsed = SendAgentMessageRequestSchema.parse({
       type: "send_agent_message_request",

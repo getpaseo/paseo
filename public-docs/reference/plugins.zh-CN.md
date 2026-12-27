@@ -18,7 +18,7 @@ nav: 插件 API
 - 消息 Composer 中的斜杠命令、[控件](#composer-items)、胶囊和可搜索的外部资源；
 - 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
-- 经过转换的、以及由 daemon 推送的 Agent 时间线行，以及随对话滚动的[聊天底部栏项](#chat-footer-items)；
+- 经过转换的、以及由 daemon 推送的 Agent 时间线行，随对话滚动的[聊天底部栏项](#chat-footer-items)，以及助手回复上的[分叉菜单项](#fork-menu-items)；
 - 用于 Markdown 围栏代码块的[代码块渲染器](#code-block-renderers)；
 - 面向活跃客户端或移动推送的[通知](#notifications)以及自定义点击处理函数；
 - 在 daemon 旁运行、经过 schema 校验的 RPC 处理函数和事件流；
@@ -2760,6 +2760,45 @@ export default function contribute(client: PluginClientContext) {
   };
 }
 ```
+
+## 分叉菜单项 {#fork-menu-items}
+
+`client.addForkMenuItem({ id, title, icon?, onSelect })` 会在插件所在主机上每条助手回复的分叉菜单中添加一项，并返回一个清理函数。用它提供自己的分叉方式，例如新建一个把继承的消息直接显示在时间线里的聊天，而不是带上 Paseo 的聊天历史附件。
+
+插件项排在 Paseo 的 **在新标签页中分叉** 和 **在新工作区中分叉** 之后，中间有分隔线，按安装顺序、再按注册顺序排列。`icon` 接受 Lucide 名称、`{ svg }` 或组件，省略时使用 Paseo 的分叉图标。只有回复完成后才显示分叉菜单：仍在运行的回复和只读的子 Agent 视图都没有分叉菜单，因此也不显示插件项。
+
+`onSelect` 收到 `PluginForkMenuContext`：即 [Agent 命令上下文](#command-center-items)（`agent`、`workspace`、`paseo`、`rpc`、`workspaceLayout`、`openScreen` 等），加上带有 `openAgent` 和 `openWorkspace` 的 `navigation`，以及表示菜单所在回复的 `boundary`：
+
+| 字段                 | 含义                                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `boundary.cursor`    | 该回复在 Agent 投影时间线上那一行的 `{ epoch, seq }`。`seq` 是该行的 `seqEnd`：保留 `epoch` 内 `seqEnd <= seq` 的行。主机不支持时间线游标时缺省。 |
+| `boundary.messageId` | 该回复的助手消息 ID，提供方报告时才有。`cursor` 缺省时使用它。                                                                                    |
+
+`onSelect` 结束前菜单保持等待状态，其他项不可选。抛出的错误会以错误提示显示。Paseo 不会为插件项创建或打开任何内容：用 `navigation.openAgent({ agentId })` 打开你的分叉创建的 Agent。来源 Agent 回退后，分叉点可能不再匹配，因此分叉前请确认该回复仍在时间线上。
+
+早于此 API 的应用没有 `addForkMenuItem`；请像[聊天底部栏项](#chat-footer-items)一样使用 `if (!client.addForkMenuItem)` 进行保护。
+
+```tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+// input: { agentId: string; boundary: { cursor?: { epoch; seq }; messageId? } }
+// output: { agentId: string }，即新 Agent
+import { branchChatRpc } from "./shared/branch-chat";
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addForkMenuItem) return () => {};
+  return client.addForkMenuItem({
+    id: "branch-chat",
+    title: "Fork对话",
+    icon: "GitBranch",
+    async onSelect({ agent, boundary, rpc, navigation }) {
+      const branch = await rpc(branchChatRpc, { agentId: agent.id, boundary });
+      navigation.openAgent({ agentId: branch.agentId });
+    },
+  });
+}
+```
+
+在 daemon 侧，用 `paseo.agents.ref(agentId).timeline.refetch({ projection: "projected", ... })` 读取来源，丢弃分叉点之后的行，再写入新 Agent。
 
 ## 时间线条目 {#timeline-items}
 

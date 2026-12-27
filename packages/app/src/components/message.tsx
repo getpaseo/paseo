@@ -3,9 +3,10 @@ import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
+import { AssistantForkMenu, type ForkMenuSelection } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
 import { CompactMessageAttachments } from "@/components/message-attachments";
+import { isSentInheritedForkHistory } from "@/attachments/workspace-attachment-utils";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
   hasRewindCapabilities,
@@ -100,7 +101,6 @@ import { PlanCard } from "./plan-card";
 import { ToolCallDetailsContent } from "./tool-call-details";
 import { useToolCallSheet } from "./tool-call-sheet";
 export type { InlinePathTarget } from "@/assistant-file-links";
-export type { AssistantForkTarget };
 
 interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
@@ -373,14 +373,19 @@ function UserMessageAttachments({
   room,
 }: UserMessageAttachmentsProps) {
   const style = useAttachmentPreviewStyle(hasText);
-  if (images.length === 0 && attachments.length === 0) {
+  // A fork's copied messages show in the timeline above, not as an attachment.
+  const shownAttachments = useMemo(
+    () => attachments.filter((attachment) => !isSentInheritedForkHistory(attachment)),
+    [attachments],
+  );
+  if (images.length === 0 && shownAttachments.length === 0) {
     return null;
   }
   return (
     <View style={style}>
       <CompactMessageAttachments
         images={images}
-        attachments={attachments}
+        attachments={shownAttachments}
         client={client}
         serverId={serverId}
         room={room}
@@ -641,7 +646,7 @@ interface AssistantTurnFooterProps {
   getContent?: () => string;
   completedAt?: Date;
   durationMs?: number | null;
-  onFork?: (target: AssistantForkTarget) => Promise<void> | void;
+  onFork?: (target: ForkMenuSelection) => Promise<void> | void;
   /** What the provider reported about the turn. Without any, the footer has no stats button. */
   metrics?: AgentMetric[];
 }
@@ -748,7 +753,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
     }, TIMESTAMP_REVEAL_MS);
   }, [canSwap, finePointer]);
   const handleFork = useCallback(
-    (target: AssistantForkTarget) => {
+    (target: ForkMenuSelection) => {
       return onFork?.(target);
     },
     [onFork],

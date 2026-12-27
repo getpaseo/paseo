@@ -247,6 +247,34 @@ async function cacheMultiByteTimelineAfterOtherHost(
   await cache.flush();
 }
 
+it("keeps a fork marker's source across cache reopen", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const cached = {
+    ...timeline(),
+    range: { epoch: "epoch-1", startSeq: 1, endSeq: 13 },
+    items: [
+      timelineItem(),
+      {
+        kind: "provider_switch" as const,
+        id: "provider_switch:epoch-1:13",
+        timelineCursor: { epoch: "epoch-1", seq: 13, anchorSeq: 13 },
+        timestamp: new Date("2026-07-18T08:03:00.000Z"),
+        fromProvider: "claude",
+        toProvider: "claude",
+        fromModel: null,
+        toModel: null,
+        context: { includedItems: 1, truncated: false, charCount: 6, budgetChars: 6 },
+        fork: { sourceAgentId: "source-agent" },
+      },
+    ],
+  };
+  writer.commitTimeline(SERVER_ID, "agent-1", cached);
+  await writer.flush();
+
+  expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(cached);
+});
+
 it("keeps the unsettled turn with the cached messages", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);

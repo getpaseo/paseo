@@ -1,4 +1,5 @@
 import type {
+  ChatHistoryContextAttachment,
   ComposerAttachment,
   PullRequestContextAttachment,
   UserComposerAttachment,
@@ -17,6 +18,23 @@ export function isPullRequestContextAttachment(
     attachment?.kind === "github.pull_request_review" ||
     attachment?.kind === "github.pull_request_check"
   );
+}
+
+/**
+ * A fork's chat history whose messages the daemon copies into the new agent's timeline. The draft
+ * shows those messages inline, so the attachment itself is never shown.
+ */
+export function isInheritedForkHistory(
+  attachment: ComposerAttachment | undefined,
+): attachment is ChatHistoryContextAttachment & {
+  inherited: NonNullable<ChatHistoryContextAttachment["inherited"]>;
+} {
+  return attachment?.kind === "chat_history" && attachment.inherited !== undefined;
+}
+
+/** A sent fork chat history whose messages the daemon copied: the timeline shows them instead. */
+export function isSentInheritedForkHistory(attachment: AgentAttachment): boolean {
+  return attachment.type === "text" && attachment.forkSource !== undefined;
 }
 
 export function isWorkspaceAttachment(

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
-import { resolveForkNewWorkspace, type ForkAgentSource } from "./use-fork-agent";
+import {
+  buildChatHistoryAttachment,
+  resolveForkNewWorkspace,
+  type ForkAgentSource,
+} from "./use-fork-agent";
 
 function forkSource(projectPlacement: ForkAgentSource["projectPlacement"]): ForkAgentSource {
   return {
@@ -69,5 +73,66 @@ describe("resolveForkNewWorkspace", () => {
       sourceDirectory: undefined,
       route: buildNewWorkspaceRoute({ serverId: "srv", draftId: "draft-1" }),
     });
+  });
+});
+
+describe("buildChatHistoryAttachment", () => {
+  const payload = {
+    requestId: "r1",
+    agentId: "source-agent",
+    attachment: {
+      type: "text" as const,
+      mimeType: "text/plain" as const,
+      contextKind: "chat_history",
+      title: "Chat history",
+      text: "<chat-history-summary></chat-history-summary>",
+    },
+    itemCount: 2,
+    boundaryMessageId: "a-1",
+    boundaryCursor: { epoch: "e", seq: 2 },
+    inheritedItems: [
+      { type: "user_message" as const, text: "Hi" },
+      { type: "assistant_message" as const, text: "Hello!", messageId: "a-1" },
+    ],
+    inheritedTimestamps: ["2026-05-25T00:00:00.000Z", "2026-05-25T00:00:07.000Z"],
+    inheritedCursor: { epoch: "e", seq: 2 },
+    error: null,
+  };
+  const build = (hostCopiesHistory: boolean, overrides: Partial<typeof payload> = {}) =>
+    buildChatHistoryAttachment({
+      draftId: "draft-1",
+      serverId: "srv",
+      agentId: "source-agent",
+      payload: { ...payload, ...overrides },
+      missingAttachmentMessage: "missing",
+      hostCopiesHistory,
+    });
+
+  it("names the fork's source and carries its messages when the host copies them", () => {
+    const attachment = build(true);
+    expect(attachment.attachment).toEqual({
+      ...payload.attachment,
+      forkSource: { agentId: "source-agent", cursor: { epoch: "e", seq: 2 } },
+    });
+    expect(attachment.inherited?.items).toEqual(payload.inheritedItems);
+    expect(attachment.inherited?.timestamps).toEqual(payload.inheritedTimestamps);
+  });
+
+  it("leaves the messages' times to the fork time when the host sends none", () => {
+    const attachment = build(true, { inheritedTimestamps: undefined });
+    expect(attachment.inherited?.items).toEqual(payload.inheritedItems);
+    expect(attachment.inherited?.timestamps).toBeUndefined();
+  });
+
+  it("keeps the plain attachment on a host that does not copy them", () => {
+    const attachment = build(false);
+    expect(attachment.attachment).toEqual(payload.attachment);
+    expect(attachment.inherited).toBeUndefined();
+  });
+
+  it("keeps the plain attachment when there is nothing to copy", () => {
+    const attachment = build(true, { inheritedItems: [] });
+    expect(attachment.attachment).toEqual(payload.attachment);
+    expect(attachment.inherited).toBeUndefined();
   });
 });

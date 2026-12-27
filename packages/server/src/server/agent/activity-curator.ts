@@ -1,11 +1,11 @@
-import type { AgentTimelineItem, ToolCallTimelineItem } from "./agent-sdk-types.js";
+import type { AgentProvider, AgentTimelineItem, ToolCallTimelineItem } from "./agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normalization";
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
-import type { TimelineHead, TimelineWalkBackOptions } from "./timeline/index.js";
+import type { TimelineEntry, TimelineHead, TimelineWalkBackOptions } from "./timeline/index.js";
 
 const DEFAULT_MAX_ITEMS = 0;
 const MAX_TOOL_INPUT_CHARS = 400;
@@ -585,4 +585,177 @@ export async function buildAgentForkContextAttachment(input: {
     boundaryCursor,
     boundaryMessageId,
   };
+}
+
+export type ForkSource = NonNullable<TextAgentAttachment["forkSource"]>;
+
+/** The source named by a fork's chat_history attachment, whose messages its new agent starts with. */
+export function findForkSource(
+  attachments: readonly AgentAttachment[] | undefined,
+): ForkSource | null {
+  for (const attachment of attachments ?? []) {
+    if (attachment.type === "text" && attachment.contextKind === "chat_history") {
+      if (attachment.forkSource) return attachment.forkSource;
+    }
+  }
+  return null;
+}
+
+export type ForkInheritedItem = Extract<
+  AgentTimelineItem,
+  { type: "user_message" } | { type: "assistant_message" }
+>;
+
+export interface ForkInheritedEntry {
+  item: ForkInheritedItem;
+  timestamp: string;
+  provider?: AgentProvider;
+}
+
+/**
+ * The messages a fork copies into its new agent's timeline, and the cursor that pins them.
+ *
+ * Only user prompts (with their images) and assistant replies are copied, one reply per prompt. A
+ * copied prompt drops its ids: it was never sent to the new agent's provider, and its rewind
+ * belongs to the source. Walks the source timeline back from the boundary, so rows written after
+ * it are never read.
+ */
+export async function selectForkInheritedHistory(input: {
+  walkBack: (options?: TimelineWalkBackOptions) => AsyncIterable<ProjectedTimelineRow>;
+  /** The source timeline's wire epoch, which a cursor must carry. */
+  timelineEpoch: string;
+  head?: Pick<TimelineHead, "epoch" | "retirementCount">;
+  boundaryCursor?: { epoch: string; seq: number } | null;
+  boundaryMessageId?: string | null;
+}): Promise<{ entries: ForkInheritedEntry[]; cursor: { epoch: string; seq: number } }> {
+  const boundaryCursor = input.boundaryCursor ?? null;
+  const boundaryMessageId = boundaryCursor ? null : input.boundaryMessageId?.trim() || null;
+  if (boundaryCursor && boundaryCursor.epoch !== input.timelineEpoch) {
+    throw new Error("Selected timeline position is no longer available.");
+  }
+  let boundarySeq: number | null = boundaryCursor ? boundaryCursor.seq : null;
+  const newestFirst: ForkInheritedEntry[] = [];
+  const walkOptions: TimelineWalkBackOptions = {
+    ...(boundaryCursor ? { beforeSeq: boundaryCursor.seq + 1 } : {}),
+    ...(input.head ? { expected: input.head } : {}),
+  };
+  for await (const row of input.walkBack(walkOptions)) {
+    if (boundarySeq === null) {
+      if (!isForkBoundaryRow(row, boundaryMessageId)) continue;
+      boundarySeq = row.seqEnd;
+    }
+    const entry = copyForkInheritedRow(row, boundarySeq);
+    if (entry) newestFirst.push(entry);
+  }
+  if (boundaryMessageId && boundarySeq === null) {
+    throw new Error("Selected assistant message is no longer available.");
+  }
+  return {
+    entries: joinAdjacentReplies(newestFirst.toReversed()),
+    cursor: { epoch: input.timelineEpoch, seq: boundarySeq ?? 0 },
+  };
+}
+
+/** Without a cursor, the boundary is the named reply, or the newest row when none is named. */
+function isForkBoundaryRow(row: ProjectedTimelineRow, boundaryMessageId: string | null): boolean {
+  if (!boundaryMessageId) return true;
+  return row.item.type === "assistant_message" && row.item.messageId === boundaryMessageId;
+}
+
+/** A row at or before the boundary, as a fork copies it; null when it is not copied. */
+function copyForkInheritedRow(
+  row: ProjectedTimelineRow,
+  boundarySeq: number,
+): ForkInheritedEntry | null {
+  if (row.seqStart > boundarySeq) return null;
+  // A prompt still being written at the cursor was not part of the forked conversation.
+  if (row.item.type === "user_message" && row.seqEnd > boundarySeq) return null;
+  const item = copyForkInheritedItem(row.item);
+  if (!item) return null;
+  return {
+    item,
+    timestamp: row.timestamp,
+    ...(row.provider ? { provider: row.provider } : {}),
+  };
+}
+
+/**
+ * The copy drops the tool calls between a reply's messages. Joined, the messages stay one reply
+ * instead of running together as one stream.
+ */
+function joinAdjacentReplies(oldestFirst: readonly ForkInheritedEntry[]): ForkInheritedEntry[] {
+  const entries: ForkInheritedEntry[] = [];
+  for (const entry of oldestFirst) {
+    const previous = entries.at(-1);
+    if (entry.item.type === "assistant_message" && previous?.item.type === "assistant_message") {
+      previous.item = { ...entry.item, text: `${previous.item.text}\n\n${entry.item.text}` };
+      continue;
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** A prompt or reply as a fork copies it; anything else is not copied. */
+function copyForkInheritedItem(item: AgentTimelineItem): ForkInheritedItem | null {
+  if (item.type === "user_message") {
+    // The daemon stamps uploaded images on prompt rows; the provider-facing type omits them.
+    const images =
+      "images" in item && Array.isArray(item.images) && item.images.length > 0 ? item.images : null;
+    return {
+      type: "user_message",
+      text: item.text,
+      ...(images ? { images } : {}),
+      ...(item.author ? { author: item.author } : {}),
+    };
+  }
+  if (item.type === "assistant_message" && item.text.trim()) {
+    return {
+      type: "assistant_message",
+      text: item.text,
+      ...(item.messageId ? { messageId: item.messageId } : {}),
+    };
+  }
+  return null;
+}
+
+/**
+ * The history a fork's new agent starts with: the copied messages, closed by a fork marker. The
+ * marker is a `provider_switch` row, so the copied messages form a previous segment: rewind,
+ * provider-history reconciliation and tool-call identities treat them as the source's turns.
+ * Nothing is seeded when there is nothing to copy.
+ */
+export function buildForkInheritedTimeline(input: {
+  entries: readonly ForkInheritedEntry[];
+  sourceAgentId: string;
+  fromProvider: AgentProvider;
+  fromModel: string | null;
+  toProvider: AgentProvider;
+  toModel: string | null;
+  timestamp: string;
+}): TimelineEntry[] {
+  if (input.entries.length === 0) return [];
+  const charCount = input.entries.reduce((total, entry) => total + entry.item.text.length, 0);
+  return [
+    ...input.entries,
+    {
+      item: {
+        type: "provider_switch",
+        fromProvider: input.fromProvider,
+        toProvider: input.toProvider,
+        fromModel: input.fromModel,
+        toModel: input.toModel,
+        context: {
+          includedItems: input.entries.length,
+          truncated: false,
+          charCount,
+          // Readers require a positive budget; a fork copies without one.
+          budgetChars: Math.max(charCount, 1),
+        },
+        fork: { sourceAgentId: input.sourceAgentId },
+      },
+      provider: input.toProvider,
+      timestamp: input.timestamp,
+    },
+  ];
 }

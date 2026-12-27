@@ -22,6 +22,7 @@ import {
 } from "@/components/compact-attachments/entries";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { getWorkspaceFileAttachmentKey } from "@/attachments/workspace-file";
+import { isInheritedForkHistory } from "@/attachments/workspace-attachment-utils";
 import { getAttachmentKey } from "@/composer/attachments/workspace-cleanup";
 import { getPluginResourcePillContent } from "@/plugins/attachments/pill";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -110,7 +111,9 @@ function useComposerAttachmentEntries({
     const downloaded = new Map(
       restoredUploads.map((upload, i) => [upload.id, restoredMetadata[i]]),
     );
-    const drafts = attachments.map((attachment, index) => {
+    const drafts = attachments.flatMap((attachment, index) => {
+      // A fork's copied messages show inline in the draft, not as an attachment.
+      if (isInheritedForkHistory(attachment)) return [];
       const upload = restoredUploadedImage(attachment);
       return describeComposerAttachment({
         serverId,

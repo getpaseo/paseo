@@ -126,6 +126,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addTheme({ id: "night", name: "Night", appearance: "dark", colors: { background: "#000", foreground: "#fff", raised: "#111", control: "#222", border: "#333", mutedForeground: "#aaa", ring: "#555" } }),
           plugin.addChatFooterItem({ id: "footer", Component }),
           plugin.addCodeBlockRenderer({ id: "table", languages: ["csv"], render() { return null; } }),
+          plugin.addForkMenuItem({ id: "branch", title: "Branch", onSelect() {} }),
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
           plugin.onNotificationOpen(function handleOpen() {}),
@@ -164,6 +165,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.themes,
         plugin.chatFooterItems,
         plugin.codeBlockRenderers,
+        plugin.forkMenuItems,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
@@ -191,6 +193,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.themes,
         plugin.chatFooterItems,
         plugin.codeBlockRenderers,
+        plugin.forkMenuItems,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
@@ -1688,6 +1691,44 @@ describe("actions and keybindings", () => {
         `),
       ),
     ).toThrow("Duplicate chat footer item: dup");
+  });
+
+  it("collects fork menu items with trimmed titles and validated icons", () => {
+    const plugin = evaluatePluginClientBundle(
+      "fork-items",
+      bundle(`
+        plugin.addForkMenuItem({ id: "branch", title: "  Branch to new chat  ", onSelect() {} });
+        plugin.addForkMenuItem({ id: "summary", title: "Summarize", icon: "GitBranch", onSelect() {} });
+      `),
+    );
+    expect(
+      plugin.forkMenuItems.map(({ id, title, icon }) => ({ id, title, icon: icon ?? null })),
+    ).toEqual([
+      { id: "branch", title: "Branch to new chat", icon: null },
+      { id: "summary", title: "Summarize", icon: "GitBranch" },
+    ]);
+  });
+
+  it.each([
+    [
+      `plugin.addForkMenuItem({ id: "Bad Id", title: "Branch", onSelect() {} });`,
+      "Invalid fork menu item id: Bad Id",
+    ],
+    [
+      `plugin.addForkMenuItem({ id: "dup", title: "Branch", onSelect() {} });
+       plugin.addForkMenuItem({ id: "dup", title: "Branch", onSelect() {} });`,
+      "Duplicate fork menu item: dup",
+    ],
+    [
+      `plugin.addForkMenuItem({ id: "empty", title: "  ", onSelect() {} });`,
+      "Fork menu item empty has no title",
+    ],
+    [
+      `plugin.addForkMenuItem({ id: "silent", title: "Branch" });`,
+      "Fork menu item silent has no callback",
+    ],
+  ])("rejects an invalid fork menu item: %s", (source, message) => {
+    expect(() => evaluatePluginClientBundle("fork-items", bundle(source))).toThrow(message);
   });
 });
 

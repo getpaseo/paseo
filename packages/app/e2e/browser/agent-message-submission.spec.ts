@@ -53,7 +53,7 @@ import {
   workspaceDeckEntryLocator,
 } from "../support/helpers/workspace-ui";
 import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
-import { expectInFlightForkAvailable } from "../support/helpers/assistant-fork";
+import { expectNoInFlightFork } from "../support/helpers/assistant-fork";
 import {
   scrollTimelineToNewestLoadedEdge,
   userScrollsTimelineToHistoryStart,
@@ -386,7 +386,7 @@ async function replaySteeredSleepTurnInBrowser(
 
     await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
     await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(1);
-    await expectInFlightForkAvailable(page);
+    await expectNoInFlightFork(page);
 
     await gate.waitForHeldServerMessage();
     gate.releaseHeldServerMessage();

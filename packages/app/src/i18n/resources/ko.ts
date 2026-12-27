@@ -561,6 +561,10 @@ export const ko: TranslationResources = {
       reasonTailWindow: "창 범위를 벗어난 이전 기록",
       reasonCharBudget: "문자 수 제한",
     },
+    forkMarker: {
+      continueFromChat: "채팅에서 계속",
+      sourceUnavailable: "채팅에서 계속 (원본 채팅을 더 이상 사용할 수 없음)",
+    },
     compaction: {
       loading: "압축하는 중...",
       auto: "컨텍스트가 자동으로 압축되었습니다",
