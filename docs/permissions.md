@@ -13,7 +13,7 @@ principal -> grants
 
 A principal is the durable identity the daemon authorizes. A credential proves that a device or service represents it. Keep them separate so you can rotate credentials, attach more than one device, and revoke a Hub user without inventing daemon user accounts.
 
-Accounts are the principals that people and software sign in as, and they all have one shape. `permissions` is the only thing that says what an account may do. `service` marks an account held by software, so surfaces about people, such as **People** and prompt attribution, leave it out. Do not branch authorization on it. `metadata` is data for plugins: Paseo stores it and never reads a key, and writing it takes `access.manage` even on your own account. The built-in root is the account whose id is `owner`.
+Accounts are the principals that humans and software sign in as, and they all have one shape. `permissions` is the only thing that says what an account may do. `service` marks an account held by software, so non-service account surfaces, such as **Accounts** and prompt attribution, leave it out. Do not branch authorization on it. `metadata` is data for plugins: Paseo stores it and never reads a key, and writing it takes `access.manage` even on your own account. The built-in root is the account whose id is `owner`.
 
 An invite is neither. It is an expiring, single-use exchange that creates a principal and saved sign-in with the permissions selected by its issuer. A spent invite is refused as `invite_used` whether it was redeemed or cancelled: the store records one consumed time for both.
 

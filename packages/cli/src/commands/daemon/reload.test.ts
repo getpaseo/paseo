@@ -28,7 +28,7 @@ describe("daemon reload output", () => {
         "",
         `Run: ${restartCommand}`,
         "",
-        "Warning: Environment variables or flags set when the daemon started override these settings:",
+        "Ignored (set by env var or startup flag):",
         "  app.baseUrl",
       ].join("\n"),
     );
