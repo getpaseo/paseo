@@ -38,10 +38,10 @@ import {
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
-  type SwitchPresentation,
   type WorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
 import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider } from "@/panels/pane-context";
@@ -477,17 +477,13 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
       const fixture: SwitchCellFixture = SIX_CELL_FIXTURES[groupMode][placement];
       it(`orders ack -> cover -> close -> prepare -> open -> usable identically in ${fixture.label}`, async () => {
         const events: string[] = [];
-        const presentations: SwitchPresentation[] = [];
         const focused = { serverId: SERVER_A, workspaceId: "ws-1" };
         const settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
         let revision = 1;
         const opened: Array<{ serverId: string; workspaceId: string }> = [];
 
         const controller = createWorkspaceSwitch({
-          present: (state) => {
-            presentations.push({ ...state });
-            events.push(`present:${state.covering}`);
-          },
+          cover: createRecordingSwitchCover(events),
           prepare: (dest) => {
             events.push(`prepare:${dest.serverId}:${dest.workspaceId}`);
             return () => events.push(`release:${dest.serverId}:${dest.workspaceId}`);
@@ -552,7 +548,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(events).toEqual([
           "ack",
           "dismiss-kb",
-          "present:true",
+          "show:1",
           "close:r2",
           `prepare:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
           `open:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
@@ -560,7 +556,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(opened).toEqual([
           { serverId: fixture.targetServerId, workspaceId: fixture.targetWorkspaceId },
         ]);
-        expect(controller.getPresentation()).toEqual({ covering: true });
 
         // 2. Layout releases the lease once; local placement keeps the whole screen covered.
         const dest = controller.getOpeningDestination(
@@ -570,7 +565,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(dest).not.toBeNull();
         dest.present({ kind: "waiting", reason: "local" });
         dest.laidOut();
-        expect(controller.getPresentation()).toEqual({ covering: true });
+        expect(events).not.toContain("lift:1");
         expect(
           events.filter(
             (e) => e === `release:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
@@ -580,8 +575,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         // 3. A drawable chat lifts the cover in one step.
         dest.present({ kind: "fallthrough", view: "chat" });
         expect(controller.getSnapshot()).toBeNull();
-        await expect.poll(() => controller.getPresentation()).toEqual({ covering: false });
-        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
+        expect(events.at(-1)).toBe("lift:1");
       });
     }
   }
