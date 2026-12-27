@@ -129,6 +129,95 @@ class ImageSpan internal constructor(
     if (available > 0) boxHeight = resolveBoxHeight(available)
   }
 
+  private data class ApplyWidthResult(
+    val boundsChanged: Boolean,
+    val boxHeightChanged: Boolean,
+    val drawableChanged: Boolean,
+  )
+
+  private fun installProcessedBitmapIfChanged(
+    bitmap: Bitmap,
+    targetWidth: Int,
+    targetHeight: Int,
+  ): Boolean {
+    val existing = loadedDrawable as? BitmapDrawable
+    if (existing != null && existing.bitmap === bitmap && existing.bounds.width() == targetWidth && existing.bounds.height() == targetHeight) {
+      return false
+    }
+    loadedDrawable =
+      bitmap.toDrawable(context.resources).apply {
+        setBounds(0, 0, targetWidth, targetHeight)
+      }
+    return true
+  }
+
+  /**
+   * Single sizing and drawable-assignment operation shared by display preparation, view
+   * registration, and async decode completion. Callers decide whether to request a reflow.
+   */
+  private fun applyTargetWidth(
+    targetWidth: Int,
+    sourceUpdated: Boolean = false,
+  ): ApplyWidthResult {
+    val widthChanged = !isInline && cachedWidth != targetWidth
+    val previousHeight = boxHeight
+    val nextHeight = resolveBoxHeight(targetWidth)
+    val boxHeightChanged = nextHeight != previousHeight
+
+    if (!sourceUpdated && !widthChanged && !boxHeightChanged && loadedDrawable != null) {
+      return ApplyWidthResult(boundsChanged = false, boxHeightChanged = false, drawableChanged = false)
+    }
+
+    if (!isInline && targetWidth > 0) {
+      cachedWidth = targetWidth
+    }
+    boxHeight = nextHeight
+
+    val base = sourceDrawable
+    if (base != null) {
+      val cachedBitmap = ImageCache.getProcessed(requestKey, targetWidth, boxHeight, borderRadiusPx, resizeMode)
+      val drawableChanged =
+        if (cachedBitmap != null) {
+          installProcessedBitmapIfChanged(cachedBitmap, targetWidth, boxHeight)
+        } else {
+          loadedDrawable =
+            ScaledImageDrawable(
+              imageDrawable = base,
+              targetWidth = targetWidth,
+              targetHeight = boxHeight,
+              borderRadius = borderRadiusPx,
+              isBlockImage = !isInline,
+              resizeMode = resizeMode,
+              legacySizing = legacySizing,
+              cacheKey = CacheKey(requestKey, targetWidth, boxHeight, borderRadiusPx, resizeMode),
+            )
+          true
+        }
+      return ApplyWidthResult(widthChanged || boxHeightChanged, boxHeightChanged, drawableChanged)
+    }
+
+    if (!isInline && targetWidth > 0 && (!dynamicBoxHeight || aspectRatio > 0f)) {
+      val cachedProcessed = ImageCache.getProcessed(requestKey, targetWidth, boxHeight, borderRadiusPx, resizeMode)
+      if (cachedProcessed != null) {
+        val drawableChanged = installProcessedBitmapIfChanged(cachedProcessed, targetWidth, boxHeight)
+        return ApplyWidthResult(widthChanged || boxHeightChanged, boxHeightChanged, drawableChanged)
+      }
+    }
+
+    var drawableChanged = false
+    if (widthChanged && loadedDrawable != null) {
+      // Processed bitmap from an earlier width no longer matches; drop it and reload original if needed.
+      loadedDrawable = null
+      drawableChanged = true
+      if (!loadStarted) {
+        loadStarted = true
+        loadImage()
+      }
+    }
+
+    return ApplyWidthResult(widthChanged || boxHeightChanged, boxHeightChanged, drawableChanged)
+  }
+
   /**
    * Synchronizes a block image's width, box height, and cached drawable before a display
    * [TextView] builds its layout. Returns true when layout-affecting bounds or a previously
@@ -141,50 +230,8 @@ class ImageSpan internal constructor(
     if (isInline || widthPx <= 0) return false
     val available = availableWidthIn(text, widthPx)
     if (available <= 0) return false
-    val widthChanged = cachedWidth != available
-    val previousHeight = boxHeight
-    val nextHeight = resolveBoxHeight(available)
-    val heightChanged = nextHeight != previousHeight
-
-    if (!widthChanged && !heightChanged && loadedDrawable != null) {
-      return false
-    }
-
-    cachedWidth = available
-    boxHeight = nextHeight
-
-    val base = sourceDrawable
-    if (base != null) {
-      val drawableChanged = assignDrawableForWidth(base, available)
-      return widthChanged || heightChanged || drawableChanged
-    }
-
-    if (!dynamicBoxHeight || aspectRatio > 0f) {
-      val cachedProcessed = ImageCache.getProcessed(requestKey, available, boxHeight, borderRadiusPx, resizeMode)
-      if (cachedProcessed != null) {
-        val existing = loadedDrawable as? BitmapDrawable
-        if (existing != null && existing.bitmap === cachedProcessed && existing.bounds.width() == available && existing.bounds.height() == boxHeight) {
-          return widthChanged || heightChanged
-        }
-        loadedDrawable =
-          cachedProcessed.toDrawable(context.resources).apply {
-            setBounds(0, 0, available, boxHeight)
-          }
-        return true
-      }
-    }
-
-    if (widthChanged && loadedDrawable != null) {
-      // Processed bitmap from an earlier width no longer matches; drop it and reload original if needed.
-      loadedDrawable = null
-      if (!loadStarted) {
-        loadStarted = true
-        loadImage()
-      }
-      return true
-    }
-
-    return widthChanged || heightChanged
+    val result = applyTargetWidth(available)
+    return result.boundsChanged || result.drawableChanged
   }
 
   init {
@@ -197,11 +244,9 @@ class ImageSpan internal constructor(
     if (isInline) {
       val cachedProcessed = ImageCache.getProcessed(requestKey, height, height, borderRadiusPx, resizeMode)
       if (cachedProcessed != null) {
-        loadedDrawable =
-          cachedProcessed.toDrawable(context.resources).apply {
-            setBounds(0, 0, height, height)
-          }
-        requestReflow(boxHeightChanged = false)
+        if (installProcessedBitmapIfChanged(cachedProcessed, height, height)) {
+          requestReflow(boxHeightChanged = false)
+        }
         return
       }
     }
@@ -230,39 +275,8 @@ class ImageSpan internal constructor(
     }
   }
 
-  private fun assignDrawableForWidth(
-    base: Drawable,
-    targetWidth: Int,
-  ): Boolean {
-    val cachedBitmap = ImageCache.getProcessed(requestKey, targetWidth, boxHeight, borderRadiusPx, resizeMode)
-    if (cachedBitmap != null) {
-      val existing = loadedDrawable as? BitmapDrawable
-      if (existing != null && existing.bitmap === cachedBitmap && existing.bounds.width() == targetWidth && existing.bounds.height() == boxHeight) {
-        return false
-      }
-      loadedDrawable =
-        cachedBitmap.toDrawable(context.resources).apply {
-          setBounds(0, 0, targetWidth, boxHeight)
-        }
-      return true
-    }
-
-    loadedDrawable =
-      ScaledImageDrawable(
-        imageDrawable = base,
-        targetWidth = targetWidth,
-        targetHeight = boxHeight,
-        borderRadius = borderRadiusPx,
-        isBlockImage = !isInline,
-        resizeMode = resizeMode,
-        legacySizing = legacySizing,
-        cacheKey = CacheKey(requestKey, targetWidth, boxHeight, borderRadiusPx, resizeMode),
-      )
-    return true
-  }
-
   private fun wrapAndAssignDrawable() {
-    val base = sourceDrawable ?: return
+    if (sourceDrawable == null) return
     val targetWidth =
       if (isInline) {
         height
@@ -270,14 +284,9 @@ class ImageSpan internal constructor(
         val available = viewRef?.get()?.let { getAvailableWidth(it) } ?: cachedWidth
         available.coerceAtLeast(0)
       }
-
-    val previousBoxHeight = boxHeight
-    boxHeight = resolveBoxHeight(targetWidth)
-    val boxHeightChanged = boxHeight != previousBoxHeight
-
-    val drawableChanged = assignDrawableForWidth(base, targetWidth)
-    if (drawableChanged || boxHeightChanged) {
-      requestReflow(boxHeightChanged)
+    val result = applyTargetWidth(targetWidth, sourceUpdated = true)
+    if (result.drawableChanged || result.boxHeightChanged) {
+      requestReflow(result.boxHeightChanged)
     }
   }
 
@@ -348,17 +357,9 @@ class ImageSpan internal constructor(
 
   private fun updateWidthAndRecreate(newWidth: Int) {
     if (newWidth <= 0 || cachedWidth == newWidth) return
-    cachedWidth = newWidth
-    if (sourceDrawable != null) {
-      wrapAndAssignDrawable()
-      return
-    }
-    if (dynamicBoxHeight) {
-      val newBoxHeight = resolveBoxHeight(newWidth)
-      if (newBoxHeight != boxHeight) {
-        boxHeight = newBoxHeight
-        requestReflow(boxHeightChanged = true)
-      }
+    val result = applyTargetWidth(newWidth)
+    if (result.drawableChanged || result.boxHeightChanged) {
+      requestReflow(result.boxHeightChanged)
     }
   }
 

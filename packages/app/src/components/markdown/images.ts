@@ -230,21 +230,31 @@ export function useMarkdownSource(
   );
   const decoded = useLocalQueries(
     displayUrls.map((uri, index) => {
+      const isRemoteUrl = uri !== undefined && /^https?:/i.test(uri);
       const alreadyDecoded =
         uri !== undefined && !preDecodedFlags[index] && !isEphemeral && hasDecodedImageUrl(uri);
       return {
         queryKey: ["markdownImageDecode", occurrenceKey, uri ?? sources[index]],
         refetchOnReconnect: true,
+        refetchOnWindowFocus: false,
         enabled: uri !== undefined && !preDecodedFlags[index],
-        immutableWhen: () => true,
+        // Local/data URLs are retained locally for the cache entry's lifetime; remote HTTP(S)
+        // URLs (such as signed links) render synchronously from the last successful decode and
+        // revalidate in the background so expired links restore their alt-text fallback.
+        ...(isRemoteUrl ? { staleTimeMs: 0 } : { immutableWhen: () => true }),
         dataShape: "value" as const,
         gcTime: 0,
         ...(alreadyDecoded ? { initialData: true as const } : {}),
         queryFn: async () => {
           if (!uri) throw new Error("No image URL to decode");
-          const ok = await decodeMarkdownImage(uri, Image.getSize);
-          if (!isEphemeral) rememberDecodedImageUrl(uri);
-          return ok;
+          try {
+            const ok = await decodeMarkdownImage(uri, Image.getSize);
+            if (!isEphemeral) rememberDecodedImageUrl(uri);
+            return ok;
+          } catch (error) {
+            decodedImageUrls.delete(uri);
+            throw error;
+          }
         },
       };
     }),
@@ -254,7 +264,8 @@ export function useMarkdownSource(
       canAcquire: acquisitions[index] !== null,
       url: displayUrls[index],
       acquisitionFailed: results[index].isError,
-      decodeFailed: !preDecodedFlags[index] && decoded[index].isError,
+      decodeFailed:
+        !preDecodedFlags[index] && (decoded[index].isError || decoded[index].isRefetchError),
       decoded: preDecodedFlags[index] || decoded[index].data === true,
     }),
   );

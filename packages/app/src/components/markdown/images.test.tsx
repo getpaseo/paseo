@@ -36,7 +36,19 @@ const memoryStore: AttachmentStore = {
   async garbageCollect() {},
 };
 
-function createHostFiles() {
+function createValidPngBytes(width = 640, height = 480): Uint8Array {
+  const png = new Uint8Array(45);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(png.buffer);
+  view.setUint32(8, 13, false);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width, false);
+  view.setUint32(20, height, false);
+  png.set([0x49, 0x45, 0x4e, 0x44], 37);
+  return png;
+}
+
+function createHostFiles(bytes: Uint8Array = new Uint8Array([1, 2, 3, 4])) {
   const reads: { cwd: string; path: string }[] = [];
   return {
     reads,
@@ -47,12 +59,20 @@ function createHostFiles() {
         kind: "image" as const,
         path,
         mime: "image/png",
-        size: 4,
+        size: bytes.byteLength,
         modifiedAt: "2026-11-18T00:00:00.000Z",
-        bytes: new Uint8Array([1, 2, 3, 4]),
+        bytes,
       };
     },
   };
+}
+
+function createQueryWrapper() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  return { queryClient, wrapper };
 }
 
 beforeEach(() => {
@@ -311,35 +331,9 @@ it("seeds coordinator snapshots when a live-streamed message completes so older 
 });
 
 it("resolves cached stable workspace images synchronously on revisit without flashing pending or re-fetching", async () => {
-  const png = new Uint8Array(45);
-  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
-  const view = new DataView(png.buffer);
-  view.setUint32(8, 13, false);
-  png.set([0x49, 0x48, 0x44, 0x52], 12);
-  view.setUint32(16, 640, false);
-  view.setUint32(20, 480, false);
-  png.set([0x49, 0x45, 0x4e, 0x44], 37);
-
   const getSizeSpy = vi.spyOn(Image, "getSize");
-  const files = {
-    reads: [] as Array<{ cwd: string; path: string }>,
-    async readFileConditional(cwd: string, path: string) {
-      this.reads.push({ cwd, path });
-      return {
-        status: "modified" as const,
-        kind: "image" as const,
-        path,
-        mime: "image/png",
-        size: png.byteLength,
-        modifiedAt: "2026-12-27T00:00:00.000Z",
-        bytes: png,
-      };
-    },
-  };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  );
+  const files = createHostFiles(createValidPngBytes(640, 480));
+  const firstClient = createQueryWrapper();
 
   // First visit acquires and caches in `urls`.
   const first = renderHook(
@@ -355,7 +349,7 @@ it("resolves cached stable workspace images synchronously on revisit without fla
         {},
         "agent-revisit:msg-1",
       ),
-    { wrapper },
+    { wrapper: firstClient.wrapper },
   );
   await waitFor(() =>
     expect(first.result.current.imageSources).toEqual({ "blob:chart": "shots/revisit-sync.png" }),
@@ -365,10 +359,14 @@ it("resolves cached stable workspace images synchronously on revisit without fla
 
   // TanStack Query drops unmounted queries (gcTime: 0) so QueryCache stays bounded.
   await waitFor(() =>
-    expect(queryClient.getQueryCache().findAll({ queryKey: ["markdownImage"] })).toHaveLength(0),
+    expect(
+      firstClient.queryClient.getQueryCache().findAll({ queryKey: ["markdownImage"] }),
+    ).toHaveLength(0),
   );
 
-  // Revisit must resolve synchronously on render #1 with zero pending flash and zero extra renders.
+  // Revisit with a fresh QueryClient must resolve synchronously on render #1 from the bounded
+  // acquisition cache with zero pending flash and zero network/decode activity.
+  const revisitClient = createQueryWrapper();
   const observedMarkdown: string[] = [];
   const revisit = renderHook(
     () => {
@@ -386,23 +384,22 @@ it("resolves cached stable workspace images synchronously on revisit without fla
       observedMarkdown.push(source.markdown);
       return source;
     },
-    { wrapper },
+    { wrapper: revisitClient.wrapper },
   );
 
   expect(observedMarkdown[0]).not.toContain(PENDING_MARKDOWN_IMAGE);
   expect(observedMarkdown[0]).toContain("blob:chart");
   expect(revisit.result.current.imageSources).toEqual({ "blob:chart": "shots/revisit-sync.png" });
-  expect(queryClient.isFetching()).toBe(0);
-
-  await Promise.resolve();
-  await Promise.resolve();
+  expect(revisitClient.queryClient.isFetching()).toBe(0);
   expect(observedMarkdown).toHaveLength(1);
   expect(files.reads).toHaveLength(1);
   expect(getSizeSpy).not.toHaveBeenCalled();
+  revisit.unmount();
 });
 
-it("resolves previously decoded remote https and non-preDecoded local images synchronously on revisit while retrying failed decodes", async () => {
+it("resolves cached remote and local images synchronously on revisit while expiring dead remote URLs and retrying failed decodes", async () => {
   let failAttempts = 0;
+  let signedUrlExpired = false;
   const getSizeSpy = vi.spyOn(Image, "getSize").mockImplementation((uri, success, failure) => {
     if (uri === "https://example.test/revisit-fail.png" && failAttempts === 0) {
       failAttempts += 1;
@@ -412,15 +409,15 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
     if (uri === "https://example.test/revisit-fail.png") {
       failAttempts += 1;
     }
+    if (uri === "https://example.test/signed-expiring.png" && signedUrlExpired) {
+      failure?.(new Error("403 expired signed URL"));
+      return;
+    }
     success(320, 240);
   });
 
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  );
-
-  // 1. Remote HTTPS image: first visit decodes via Image.getSize.
+  // 1. Valid remote HTTPS image: first visit decodes via Image.getSize.
+  const firstHttpsClient = createQueryWrapper();
   const firstHttps = renderHook(
     () =>
       useMarkdownSource(
@@ -429,7 +426,7 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
         {},
         "agent-https:msg-1",
       ),
-    { wrapper },
+    { wrapper: firstHttpsClient.wrapper },
   );
   await waitFor(() =>
     expect(firstHttps.result.current.markdown).toContain("https://example.test/revisit-ok.png"),
@@ -437,9 +434,11 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
   expect(getSizeSpy).toHaveBeenCalledTimes(1);
   firstHttps.unmount();
 
-  // Revisit resolves synchronously on render #1 without PENDING_MARKDOWN_IMAGE or another Image.getSize.
+  // Revisit with a fresh QueryClient renders synchronously on render #1 (no pending flash)
+  // while revalidating in the background without mutating the rendered markdown.
+  const revisitHttpsClient = createQueryWrapper();
   const observedHttps: string[] = [];
-  renderHook(
+  const revisitHttps = renderHook(
     () => {
       const source = useMarkdownSource(
         "![Remote](https://example.test/revisit-ok.png)",
@@ -450,16 +449,72 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
       observedHttps.push(source.markdown);
       return source;
     },
-    { wrapper },
+    { wrapper: revisitHttpsClient.wrapper },
   );
   expect(observedHttps[0]).toContain("https://example.test/revisit-ok.png");
   expect(observedHttps[0]).not.toContain(PENDING_MARKDOWN_IMAGE);
-  await Promise.resolve();
-  expect(observedHttps).toHaveLength(1);
-  expect(getSizeSpy).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(getSizeSpy).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(revisitHttpsClient.queryClient.isFetching()).toBe(0));
+  expect(new Set(observedHttps)).toEqual(new Set([observedHttps[0]]));
+  revisitHttps.unmount();
 
-  // 2. Non-preDecoded local workspace image (non-raster header bytes).
+  // 2. Expired signed remote HTTPS URL: background revalidation failure restores alt text
+  // and evicts the URL so subsequent visits no longer seed it as decoded.
+  const signedFirstClient = createQueryWrapper();
+  const signedFirst = renderHook(
+    () =>
+      useMarkdownSource(
+        "![Signed](https://example.test/signed-expiring.png)",
+        {},
+        {},
+        "agent-signed:msg-1",
+      ),
+    { wrapper: signedFirstClient.wrapper },
+  );
+  await waitFor(() =>
+    expect(signedFirst.result.current.markdown).toContain(
+      "https://example.test/signed-expiring.png",
+    ),
+  );
+  signedFirst.unmount();
+
+  signedUrlExpired = true;
+  const signedExpiredClient = createQueryWrapper();
+  const signedExpired = renderHook(
+    () =>
+      useMarkdownSource(
+        "![Signed](https://example.test/signed-expiring.png)",
+        {},
+        {},
+        "agent-signed:msg-1",
+      ),
+    { wrapper: signedExpiredClient.wrapper },
+  );
+  await waitFor(() => expect(signedExpired.result.current.markdown).toBe("Signed"));
+  signedExpired.unmount();
+
+  const signedAfterEvictClient = createQueryWrapper();
+  const observedAfterEvict: string[] = [];
+  const signedAfterEvict = renderHook(
+    () => {
+      const source = useMarkdownSource(
+        "![Signed](https://example.test/signed-expiring.png)",
+        {},
+        {},
+        "agent-signed:msg-1",
+      );
+      observedAfterEvict.push(source.markdown);
+      return source;
+    },
+    { wrapper: signedAfterEvictClient.wrapper },
+  );
+  expect(observedAfterEvict[0]).toContain(PENDING_MARKDOWN_IMAGE);
+  await waitFor(() => expect(signedAfterEvict.result.current.markdown).toBe("Signed"));
+  signedAfterEvict.unmount();
+
+  // 3. Non-preDecoded local workspace image (non-raster header bytes).
   const files = createHostFiles();
+  const firstLocalClient = createQueryWrapper();
   const firstLocal = renderHook(
     () =>
       useMarkdownSource(
@@ -468,14 +523,15 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
         {},
         "agent-local:msg-1",
       ),
-    { wrapper },
+    { wrapper: firstLocalClient.wrapper },
   );
   await waitFor(() => expect(firstLocal.result.current.markdown).toContain("blob:chart"));
   const getSizeAfterFirstLocal = getSizeSpy.mock.calls.length;
   firstLocal.unmount();
 
+  const revisitLocalClient = createQueryWrapper();
   const observedLocal: string[] = [];
-  renderHook(
+  const revisitLocal = renderHook(
     () => {
       const source = useMarkdownSource(
         "![Local](shots/non-predecoded.png)",
@@ -486,15 +542,17 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
       observedLocal.push(source.markdown);
       return source;
     },
-    { wrapper },
+    { wrapper: revisitLocalClient.wrapper },
   );
   expect(observedLocal[0]).toContain("blob:chart");
   expect(observedLocal[0]).not.toContain(PENDING_MARKDOWN_IMAGE);
-  await Promise.resolve();
+  expect(revisitLocalClient.queryClient.isFetching()).toBe(0);
   expect(observedLocal).toHaveLength(1);
   expect(getSizeSpy).toHaveBeenCalledTimes(getSizeAfterFirstLocal);
+  revisitLocal.unmount();
 
-  // 3. Failed decode is NOT cached and retries on revisit.
+  // 4. Failed initial decode is NOT cached and retries on revisit.
+  const firstFailClient = createQueryWrapper();
   const firstFail = renderHook(
     () =>
       useMarkdownSource(
@@ -503,11 +561,12 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
         {},
         "agent-fail:msg-1",
       ),
-    { wrapper },
+    { wrapper: firstFailClient.wrapper },
   );
   await waitFor(() => expect(firstFail.result.current.markdown).toBe("Retry"));
   firstFail.unmount();
 
+  const secondFailClient = createQueryWrapper();
   const secondFail = renderHook(
     () =>
       useMarkdownSource(
@@ -516,12 +575,13 @@ it("resolves previously decoded remote https and non-preDecoded local images syn
         {},
         "agent-fail:msg-1",
       ),
-    { wrapper },
+    { wrapper: secondFailClient.wrapper },
   );
   await waitFor(() =>
     expect(secondFail.result.current.markdown).toContain("https://example.test/revisit-fail.png"),
   );
   expect(failAttempts).toBe(2);
+  secondFail.unmount();
 });
 
 it("invalidates on source change, isolates ephemeral mounts, and bounds decoded URL cache growth", async () => {
@@ -529,12 +589,9 @@ it("invalidates on source change, isolates ephemeral mounts, and bounds decoded 
     success(100, 100);
   });
   const files = createHostFiles();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  );
 
   // 1. Source change acquires the new image instead of reusing the previous source.
+  const changeClient = createQueryWrapper();
   const dynamic = renderHook(
     ({ text }: { text: string }) =>
       useMarkdownSource(
@@ -543,7 +600,7 @@ it("invalidates on source change, isolates ephemeral mounts, and bounds decoded 
         {},
         "agent-change:msg-1",
       ),
-    { wrapper, initialProps: { text: "![A](shots/a.png)" } },
+    { wrapper: changeClient.wrapper, initialProps: { text: "![A](shots/a.png)" } },
   );
   await waitFor(() =>
     expect(dynamic.result.current.imageSources).toEqual({ "blob:chart": "shots/a.png" }),
@@ -560,6 +617,7 @@ it("invalidates on source change, isolates ephemeral mounts, and bounds decoded 
 
   // 2. Ephemeral mounts still evict on unmount and re-acquire on reopen.
   const readsBeforeEphemeral = files.reads.length;
+  const eph1Client = createQueryWrapper();
   const eph1 = renderHook(
     () =>
       useMarkdownSource(
@@ -569,14 +627,17 @@ it("invalidates on source change, isolates ephemeral mounts, and bounds decoded 
         "preview:file-1",
         { ephemeral: true },
       ),
-    { wrapper },
+    { wrapper: eph1Client.wrapper },
   );
   await waitFor(() => expect(eph1.result.current.markdown).toContain("blob:chart"));
   eph1.unmount();
   await waitFor(() =>
-    expect(queryClient.getQueryCache().findAll({ queryKey: ["markdownImage"] })).toHaveLength(0),
+    expect(
+      eph1Client.queryClient.getQueryCache().findAll({ queryKey: ["markdownImage"] }),
+    ).toHaveLength(0),
   );
 
+  const eph2Client = createQueryWrapper();
   const eph2 = renderHook(
     () =>
       useMarkdownSource(
@@ -586,42 +647,71 @@ it("invalidates on source change, isolates ephemeral mounts, and bounds decoded 
         "preview:file-1",
         { ephemeral: true },
       ),
-    { wrapper },
+    { wrapper: eph2Client.wrapper },
   );
   await waitFor(() => expect(eph2.result.current.markdown).toContain("blob:chart"));
   expect(files.reads.length).toBe(readsBeforeEphemeral + 2);
   eph2.unmount();
 
-  // 3. Decoded URL cache stays bounded: filling past 256 evicts the oldest entry.
+  // 3. Decoded URL cache stays bounded: recent entries hit synchronously while filling past 256
+  // evicts the oldest entry.
   getSizeSpy.mockClear();
   const totalUrls = 260;
   const manyImagesMarkdown = Array.from(
     { length: totalUrls },
     (_, i) => `![B${i}](https://example.test/bounded-${i}.png)`,
   ).join("\n\n");
+  const manyClient = createQueryWrapper();
   const manyRendered = renderHook(
     () => useMarkdownSource(manyImagesMarkdown, {}, {}, "agent-bound:all"),
-    { wrapper },
+    { wrapper: manyClient.wrapper },
   );
   await waitFor(() =>
     expect(manyRendered.result.current.markdown).not.toContain(PENDING_MARKDOWN_IMAGE),
   );
   expect(getSizeSpy).toHaveBeenCalledTimes(totalUrls);
   manyRendered.unmount();
-  await waitFor(() =>
-    expect(queryClient.getQueryCache().findAll({ queryKey: ["markdownImageDecode"] })).toHaveLength(
-      0,
-    ),
-  );
 
-  // Oldest entry (0) was evicted -> remounting must invoke Image.getSize again.
-  const oldestRemount = renderHook(
-    () => useMarkdownSource("![B0](https://example.test/bounded-0.png)", {}, {}, "agent-bound:0"),
-    { wrapper },
+  // Most recent entry (259) is still cached -> fresh QueryClient renders synchronously on render #1.
+  const recentClient = createQueryWrapper();
+  const observedRecent: string[] = [];
+  const recentRemount = renderHook(
+    () => {
+      const source = useMarkdownSource(
+        "![B259](https://example.test/bounded-259.png)",
+        {},
+        {},
+        "agent-bound:259",
+      );
+      observedRecent.push(source.markdown);
+      return source;
+    },
+    { wrapper: recentClient.wrapper },
   );
+  expect(observedRecent[0]).toContain("https://example.test/bounded-259.png");
+  expect(observedRecent[0]).not.toContain(PENDING_MARKDOWN_IMAGE);
+  await waitFor(() => expect(recentClient.queryClient.isFetching()).toBe(0));
+  recentRemount.unmount();
+
+  // Oldest entry (0) was evicted -> fresh QueryClient starts pending on render #1 before decoding.
+  const oldestClient = createQueryWrapper();
+  const observedOldest: string[] = [];
+  const oldestRemount = renderHook(
+    () => {
+      const source = useMarkdownSource(
+        "![B0](https://example.test/bounded-0.png)",
+        {},
+        {},
+        "agent-bound:0",
+      );
+      observedOldest.push(source.markdown);
+      return source;
+    },
+    { wrapper: oldestClient.wrapper },
+  );
+  expect(observedOldest[0]).toContain(PENDING_MARKDOWN_IMAGE);
   await waitFor(() =>
     expect(oldestRemount.result.current.markdown).toContain("https://example.test/bounded-0.png"),
   );
-  expect(getSizeSpy).toHaveBeenCalledTimes(totalUrls + 1);
   oldestRemount.unmount();
 });

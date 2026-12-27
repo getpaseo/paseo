@@ -259,11 +259,12 @@ class ImageSpanRedrawTest {
     assertEquals(360, frame1Drawable.bounds.width())
     assertEquals(0, counter.changes.get())
 
-    // Even if background original decode finishes later, already-painted bitmap must not reflow again.
-    while (queuedDecodes.isNotEmpty()) {
-      queuedDecodes.removeFirst().run()
-    }
+    // Verify background original decode was queued, actually runs, populates originalCache,
+    // and still triggers zero span reflows because the exact same processed bitmap is painted.
+    assertEquals("Expected one queued original decode on originalCache miss", 1, queuedDecodes.size)
+    queuedDecodes.removeFirst().run()
     Shadows.shadowOf(Looper.getMainLooper()).idle()
+    assertNotNull("Late original decode must populate ImageCache.getOriginal", ImageCache.getOriginal(uri))
     assertEquals("Processed-cache hit must not trigger a duplicate reflow after original reloads", 0, counter.changes.get())
     view.cleanup()
   }
