@@ -24,7 +24,7 @@ const RAW_TEXT_INPUT_SOURCE_RE = /(?:^|\/)components\/ui\/text-input(?:\/|$)/;
 export const NO_RAW_TEXT_INPUT_MESSAGE =
   "A raw EditingTextInput has no form chrome, focus ring, or inner outline suppression. Use " +
   "FormTextInput (@/components/ui/form-field) for forms and textareas, or SearchField " +
-  "(@/components/ui/search-field) for search inputs. See docs/forms.md and docs/design.md §2.";
+  "(@/components/ui/search-field) for search inputs. See docs/design.md §2.";
 
 const SETTINGS_STYLES_SOURCE_RE = /(?:^|\/)styles\/settings(?:\.ts)?$/;
 const RAW_SETTINGS_ROW_PROPS = new Set(["row", "rowContent", "rowTitle", "rowHint"]);
@@ -898,6 +898,35 @@ function staticSpecifier(node) {
   return null;
 }
 
+/** Calls `check` with the source node of every way a module can name another module. */
+function visitModuleSources(check) {
+  return {
+    ImportDeclaration(node) {
+      check(node.source);
+    },
+    ExportNamedDeclaration(node) {
+      check(node.source);
+    },
+    ExportAllDeclaration(node) {
+      check(node.source);
+    },
+    ImportExpression(node) {
+      check(node.source);
+    },
+    TSImportType(node) {
+      check(node.source);
+    },
+    TSExternalModuleReference(node) {
+      check(node.expression);
+    },
+    CallExpression(node) {
+      if (node.callee.type === "Identifier" && node.callee.name === "require") {
+        check(node.arguments[0]);
+      }
+    },
+  };
+}
+
 const richTextBoundary = {
   create(context) {
     const importerAppPath = appSourcePath(context.filename);
@@ -924,31 +953,29 @@ const richTextBoundary = {
       }
     }
 
-    return {
-      ImportDeclaration(node) {
-        check(node.source);
-      },
-      ExportNamedDeclaration(node) {
-        check(node.source);
-      },
-      ExportAllDeclaration(node) {
-        check(node.source);
-      },
-      ImportExpression(node) {
-        check(node.source);
-      },
-      TSImportType(node) {
-        check(node.source);
-      },
-      TSExternalModuleReference(node) {
-        check(node.expression);
-      },
-      CallExpression(node) {
-        if (node.callee.type === "Identifier" && node.callee.name === "require") {
-          check(node.arguments[0]);
-        }
-      },
-    };
+    return visitModuleSources(check);
+  },
+};
+
+// The icon module decides per platform whether an icon is an SF Symbol. Anywhere else, `SymbolView`
+// would draw nothing off iOS, or for a symbol the iOS version lacks.
+const ICON_DIR = "components/ui/icon";
+const SYMBOLS_PACKAGE_RE = /^expo-symbols(?:\/|$)/;
+
+export const SF_SYMBOL_MESSAGE =
+  "expo-symbols loads only inside packages/app/src/components/ui/icon/. Add the symbol to its " +
+  'registry and render `<Icon name="…" />` from "@/components/ui/icon".';
+
+const sfSymbolBoundary = {
+  create(context) {
+    const appPath = appSourcePath(context.filename);
+    if (appPath !== null && isWithin(appPath, ICON_DIR)) return {};
+    return visitModuleSources((sourceNode) => {
+      const specifier = staticSpecifier(sourceNode);
+      if (specifier !== null && SYMBOLS_PACKAGE_RE.test(specifier)) {
+        context.report({ node: sourceNode, message: SF_SYMBOL_MESSAGE });
+      }
+    });
   },
 };
 
@@ -2310,5 +2337,6 @@ export default {
     "no-sync-io": noSyncIo,
     "require-poll-timeout": requirePollTimeout,
     "rich-text-boundary": richTextBoundary,
+    "sf-symbol-boundary": sfSymbolBoundary,
   },
 };

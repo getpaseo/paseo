@@ -57,9 +57,12 @@ Paseo 中继让手机和桌面端可以访问位于 NAT 或防火墙后面的 da
 
 ### 在 Paseo 桌面端启用中继 {#enable-relay-from-paseo-desktop}
 
-1. 打开 **设置 → 你的主机 → 设备 → 中继**。
-2. 选择 **启用中继**。
-3. 用手机上的 Paseo 扫描二维码，或者复制配对链接并粘贴到手机应用中。
+1. 打开 **设置 → 你的主机 → 设备**。
+2. 在 **连接方式** 下打开 **中继**。
+3. 选择 **连接其他设备**。
+4. 用手机上的 Paseo 扫描二维码，或者复制配对链接并粘贴到手机应用中。
+
+关闭 **中继** 会断开使用它的设备。Paseo 会先列出这些设备并请你确认。
 
 ### 在 CLI 中启用中继 {#enable-relay-from-the-cli}
 
@@ -72,6 +75,61 @@ paseo daemon pair --relay
 启用中继后，随时可以再次运行 `paseo daemon pair` 打印二维码和配对链接。用手机上的 Paseo 扫描二维码，或在手机应用中选择 **粘贴配对链接**。
 
 请像对待密钥一样保管配对链接和二维码。如果希望在持有配对链接之外要求额外认证，请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或启用[访问控制](/docs/server/access-and-permissions#access-control)。
+
+### 使用自己的中继 {#use-your-own-relay}
+
+如果你运行自己的 Paseo 中继，让 daemon 指向它：
+
+```bash
+paseo daemon config set daemon.relay.endpoint wss://relay.example.com
+paseo daemon pair --relay
+```
+
+daemon 无需重启即可应用新地址，并断开通过旧中继连接的客户端。用旧地址配对的设备无法跟随 daemon 切换到新地址，请用新链接重新配对。中继必须在其主机根路径下的 `/ws` 提供服务；带有其他路径的地址会被拒绝。
+
+`paseo daemon status` 会显示 daemon 是否已连接到中继，连接失败时显示错误原因。
+
+如果想自己编辑 `config.json`，设置地址后运行 `paseo daemon reload`：
+
+```json
+{
+  "daemon": {
+    "relay": {
+      "enabled": true,
+      "endpoint": "relay.example.com:443"
+    }
+  }
+}
+```
+
+对于通过环境变量配置的容器或服务，为 `paseo daemon run` 设置 `PASEO_RELAY_ENDPOINT=wss://relay.example.com`。来自环境变量的设置优先于 `config.json`，daemon 运行时 `paseo daemon config` 会拒绝修改它。
+
+#### TLS {#tls}
+
+`wss://` 或 `https://` 地址使用 TLS，`ws://` 或 `http://` 地址不使用。没有协议前缀时，443 端口使用 TLS，其他端口不使用；例外是其他端口上的公开地址会沿用 daemon 的 TLS 设置。
+
+请使用 `wss://`，并配置你的设备信任的证书。`https://app.paseo.sh` 上的 Web 应用无法连接明文 `ws://` 中继，因此 `ws://` 仅用于测试。
+
+`PASEO_RELAY_USE_TLS` 以及其次的 `config.json` 中的 `daemon.relay.useTls` 会覆盖地址所隐含的设置。如果 `PASEO_RELAY_ENDPOINT` 的 TLS 行为不符合预期，请检查它们。
+
+#### 为其他设备设置不同的地址 {#a-different-address-for-other-devices}
+
+在 Docker 或反向代理之后，daemon 和你的手机可能通过不同的地址访问同一个中继。把手机使用的地址设为公开地址：
+
+```bash
+paseo daemon config set daemon.relay.endpoint ws://relay:8787
+paseo daemon config set daemon.relay.publicEndpoint wss://relay.example.com
+```
+
+对应的环境变量是 `PASEO_RELAY_PUBLIC_ENDPOINT`。配对链接携带公开地址。全部选项见 [`daemon.relay` 设置](/docs/reference/configuration)。
+
+#### 改回官方托管的中继 {#return-to-the-hosted-relay}
+
+```bash
+paseo daemon config unset daemon.relay.endpoint
+```
+
+该命令同时移除公开地址和两项 TLS 设置，daemon 重新使用 `relay.paseo.sh:443`。请重新配对你的设备。
 
 ## Tailscale {#tailscale}
 

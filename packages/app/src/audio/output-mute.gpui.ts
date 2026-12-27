@@ -1,6 +1,7 @@
+import { createDesiredOutputMute } from "./output-mute-desired";
 import type { OutputMute } from "./output-mute.types";
 
-export type { OutputMute } from "./output-mute.types";
+export type { OutputMute, OutputMuteLease } from "./output-mute.types";
 
 /** The output mute surface of `@react-native-gpui/system`. */
 export interface GpuiSystemOutputMuteModule {
@@ -23,6 +24,7 @@ export function loadGpuiSystemOutputMuteModule(): GpuiSystemOutputMuteModule {
 
 export function createGpuiOutputMute(
   loadSystem: () => GpuiSystemOutputMuteModule = loadGpuiSystemOutputMuteModule,
+  options?: { releaseTimeoutMs?: number },
 ): OutputMute {
   let systemModule: GpuiSystemOutputMuteModule | null = null;
 
@@ -31,23 +33,18 @@ export function createGpuiOutputMute(
     return systemModule;
   }
 
-  async function run(action: (system: GpuiSystemOutputMuteModule) => Promise<void>): Promise<void> {
-    try {
-      await action(getSystemModule());
-    } catch {
-      // Output mute is best-effort; never interrupt dictation when the native module fails.
-    }
-  }
-
-  return {
-    isSupported: true,
-    mute() {
-      return run((system) => system.muteOutput());
+  return createDesiredOutputMute({
+    isSupported: () => true,
+    apply: async (desiredMuted) => {
+      const system = getSystemModule();
+      if (desiredMuted) {
+        await system.muteOutput();
+      } else {
+        await system.restoreOutput();
+      }
     },
-    restore() {
-      return run((system) => system.restoreOutput());
-    },
-  };
+    releaseTimeoutMs: options?.releaseTimeoutMs,
+  });
 }
 
 export const outputMute: OutputMute = createGpuiOutputMute();

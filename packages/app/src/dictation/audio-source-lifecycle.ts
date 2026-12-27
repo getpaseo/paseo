@@ -1,15 +1,22 @@
 import { AttemptCancelledError, AttemptGuard } from "@/utils/attempt-guard";
+import type { CaptureLiveCleanup } from "./audio-source.types";
 
 export type CaptureLifecyclePhase = "idle" | "starting" | "active" | "stopping";
 
 export interface CaptureLifecycleCallbacks {
   onVolumeChange?: (volume: number) => void;
   onPausedChange?: (isPaused: boolean) => void;
+  onCaptureLive?: () => CaptureLiveCleanup | void;
 }
 
 export interface CaptureAttempt {
   readonly activeGeneration: number;
   readonly drainGeneration: number;
+  readonly releasePriorLive: (() => Promise<void>) | null;
+}
+
+export interface CaptureInterruptionHandle {
+  readonly releaseLive: (() => Promise<void>) | null;
 }
 
 export interface CaptureStopHandle {
@@ -17,22 +24,29 @@ export interface CaptureStopHandle {
   readonly cancelledPendingStart: boolean;
   readonly wasActive: boolean;
   readonly shouldCancelDrain: boolean;
+  readonly releaseLive: (() => Promise<void>) | null;
   canDrain(): boolean;
+  /** Permanently closes PCM drain for this capture (e.g. before unmuting speakers). */
+  detachIntake(): void;
   finish(): void;
 }
 
 /**
  * Shared dictation capture lifecycle across Web/Electron and Native/GPUI.
  *
- * Separates `activeGeneration` (controls UI telemetry, interruptions, and active teardown)
- * from `drainGeneration` (controls in-flight PCM drain and fallback decode during non-discard
- * `stop()`), so late telemetry events during `stop()` never stick `volume > 0` or `isPaused`.
+ * Separates `activeGeneration` (controls UI telemetry, interruptions, live-capture hooks,
+ * and active teardown) from `drainGeneration` (controls in-flight PCM drain and fallback
+ * decode during non-discard `stop()`), so late telemetry events during `stop()` never stick
+ * `volume > 0` or `isPaused`.
  */
 export class CaptureLifecycle {
   private phase: CaptureLifecyclePhase = "idle";
   private readonly activeGuard = new AttemptGuard();
   private readonly drainGuard = new AttemptGuard();
+  private currentActiveGeneration = 0;
   private currentDrainGeneration = 0;
+  private liveReportedGeneration = 0;
+  private liveCleanup: (() => Promise<void>) | null = null;
   private pendingStops = 0;
   private volume = 0;
   private paused = false;
@@ -44,12 +58,18 @@ export class CaptureLifecycle {
   isPaused = (): boolean => this.paused;
 
   beginStart(): CaptureAttempt {
+    const releasePriorLive = this.takeLiveCleanup();
     const activeGeneration = this.activeGuard.next();
     const drainGeneration = this.drainGuard.next();
+    this.currentActiveGeneration = activeGeneration;
     this.currentDrainGeneration = drainGeneration;
     this.phase = "starting";
     this.resetTelemetry();
-    return { activeGeneration, drainGeneration };
+    return {
+      activeGeneration,
+      drainGeneration,
+      releasePriorLive,
+    };
   }
 
   isStartCurrent(attempt: CaptureAttempt): boolean {
@@ -84,6 +104,28 @@ export class CaptureLifecycle {
     );
   }
 
+  reportCaptureLive(attempt?: CaptureAttempt): void {
+    if (!this.isActive(attempt)) return;
+    const generation = attempt?.activeGeneration ?? this.currentActiveGeneration;
+    if (this.liveReportedGeneration === generation) return;
+    this.liveReportedGeneration = generation;
+
+    const cleanup = this.callbacks.onCaptureLive?.();
+    if (typeof cleanup !== "function") return;
+
+    let settled: Promise<void> | null = null;
+    this.liveCleanup = () => {
+      if (!settled) {
+        try {
+          settled = Promise.resolve(cleanup()).catch(() => undefined);
+        } catch {
+          settled = Promise.resolve();
+        }
+      }
+      return settled;
+    };
+  }
+
   reportVolume(level: number, attempt?: CaptureAttempt): void {
     if (this.isActive(attempt)) this.setVolume(level);
   }
@@ -92,10 +134,11 @@ export class CaptureLifecycle {
     if (this.isActive(attempt)) this.setPaused(paused);
   }
 
-  beginInterruption(attempt?: CaptureAttempt): boolean {
-    if (!this.isActive(attempt)) return false;
+  beginInterruption(attempt?: CaptureAttempt): CaptureInterruptionHandle | null {
+    if (!this.isActive(attempt)) return null;
+    const releaseLive = this.takeLiveCleanup();
     this.invalidateAll();
-    return true;
+    return { releaseLive };
   }
 
   beginStop(options?: { discard?: boolean }): CaptureStopHandle {
@@ -104,6 +147,7 @@ export class CaptureLifecycle {
     const cancelledPendingStart = previousPhase === "starting";
     const wasActive = previousPhase === "active";
     const shouldCancelDrain = discard && (previousPhase === "stopping" || this.pendingStops > 0);
+    const releaseLive = this.takeLiveCleanup();
 
     this.activeGuard.cancel();
     this.resetTelemetry();
@@ -119,23 +163,34 @@ export class CaptureLifecycle {
     if (wasActive) this.pendingStops += 1;
 
     let finished = false;
+    const detachIntake = () => {
+      if (drainGeneration > 0 && this.drainGuard.isCurrent(drainGeneration)) {
+        this.drainGuard.cancel();
+        this.currentDrainGeneration = 0;
+      }
+    };
     return {
       discard,
       cancelledPendingStart,
       wasActive,
       shouldCancelDrain,
+      releaseLive,
       canDrain: () => !discard && drainGeneration > 0 && this.drainGuard.isCurrent(drainGeneration),
+      detachIntake,
       finish: () => {
         if (finished) return;
         finished = true;
         if (wasActive) this.pendingStops = Math.max(0, this.pendingStops - 1);
-        if (drainGeneration > 0 && this.drainGuard.isCurrent(drainGeneration)) {
-          this.drainGuard.cancel();
-          this.currentDrainGeneration = 0;
-        }
+        detachIntake();
         if (this.phase === "stopping" && this.pendingStops === 0) this.phase = "idle";
       },
     };
+  }
+
+  private takeLiveCleanup(): (() => Promise<void>) | null {
+    const cleanup = this.liveCleanup;
+    this.liveCleanup = null;
+    return cleanup;
   }
 
   private invalidateAll(): void {

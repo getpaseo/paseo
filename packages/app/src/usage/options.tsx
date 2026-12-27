@@ -1,7 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
-import Settings from "lucide-react-native/icons/settings";
-import { withUnistyles } from "react-native-unistyles";
 import { useCallback, useMemo } from "react";
 import {
   DropdownMenu,
@@ -12,10 +10,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { getHostPickerLabel } from "@/components/hosts/host-picker";
-import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
+import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { MenuSettingsRows, SettingsRow, SettingsSwitch } from "@/components/settings";
@@ -31,8 +27,6 @@ import { hasHostChoice, type UsageHostSelection } from "./hosts";
 import type { UsageDisplayAs } from "./preferences";
 import { UsageSourceIcon } from "./source-icon";
 import type { UsageReportEntry } from "./types";
-
-const ThemedSettings = withUnistyles(Settings);
 
 const HOST_PAGE = "host";
 const SOURCES_PAGE = "sources";
@@ -107,7 +101,7 @@ export function UsageOptions({
         compact={compact}
         testID="usage-options-menu"
       >
-        <ThemedSettings size={glyphSize} uniProps={mutedIconColorMapping} />
+        <Icon name="settings" bareSize={glyphSize} />
       </ToolbarButton>
       <DropdownMenuContent
         align="end"

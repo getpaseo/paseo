@@ -2,7 +2,7 @@
 import "./bootstrap";
 import "../src/styles/unistyles";
 import { PortalProvider } from "@gorhom/portal";
-import React, { memo, useCallback, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import { AppRegistry, Pressable, ScrollView, Text, View } from "react-native";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
@@ -14,6 +14,7 @@ import {
   SortableList,
   useDragScrollContainer,
 } from "../src/dnd";
+import { KeyboardRoot, subscribeHardwareKeyboard } from "../src/keyboard";
 
 UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
@@ -109,20 +110,50 @@ const INITIAL_SORTABLE = [
   { id: "s2", label: "Two" },
   { id: "s3", label: "Three" },
 ];
+const INITIAL_SIDEBAR_ROWS = [
+  { id: "sb1", label: "Project Alpha" },
+  { id: "sb2", label: "Project Beta" },
+  { id: "sb3", label: "Project Gamma" },
+];
 const sortableKey = (item) => item.id;
+
+function SidebarFixtureRow({ item, isDragging, onPressRow }) {
+  const handlePress = useCallback(() => onPressRow(item.id), [item.id, onPressRow]);
+  return (
+    <DragHandle variant="container" testID={`sidebar-handle-${item.id}`}>
+      <Pressable onPress={handlePress} style={styles.sortableRow} testID={`sidebar-row-${item.id}`}>
+        <Text style={styles.label}>{`${item.id}:${isDragging ? "dragging" : "idle"}`}</Text>
+      </Pressable>
+    </DragHandle>
+  );
+}
 
 function DndRegressionScene() {
   const [sortableItems, setSortableItems] = useState(INITIAL_SORTABLE);
+  const [sidebarItems, setSidebarItems] = useState(INITIAL_SIDEBAR_ROWS);
   const [state, setState] = useState({
     drops: [],
     cancels: 0,
     handlePresses: 0,
     bodyPresses: 0,
     tabPresses: 0,
+    sidebarPresses: [],
     previewRenders: 0,
     siblingRenders: 0,
     sortableReorders: 0,
+    sidebarReorders: 0,
+    unhandledEscapes: 0,
   });
+
+  useEffect(() => {
+    return subscribeHardwareKeyboard((input) => {
+      if (input.phase !== "down" || input.key !== "Escape") return;
+      setState((prev) => ({
+        ...prev,
+        unhandledEscapes: prev.unhandledEscapes + 1,
+      }));
+    });
+  }, []);
 
   const onSortableReorder = useCallback((next) => {
     setSortableItems(next);
@@ -131,6 +162,28 @@ function DndRegressionScene() {
       sortableReorders: prev.sortableReorders + 1,
     }));
   }, []);
+
+  const onSidebarReorder = useCallback((next) => {
+    setSidebarItems(next);
+    setState((prev) => ({
+      ...prev,
+      sidebarReorders: prev.sidebarReorders + 1,
+    }));
+  }, []);
+
+  const onSidebarRowPress = useCallback((id) => {
+    setState((prev) => ({
+      ...prev,
+      sidebarPresses: [...prev.sidebarPresses, id],
+    }));
+  }, []);
+
+  const renderSidebarItem = useCallback(
+    ({ item, isDragging }) => (
+      <SidebarFixtureRow item={item} isDragging={isDragging} onPressRow={onSidebarRowPress} />
+    ),
+    [onSidebarRowPress],
+  );
 
   const renderSortableItem = useCallback(
     ({ item, isDragging }) => (
@@ -286,10 +339,25 @@ function DndRegressionScene() {
             <Text style={styles.label}>Blur Target</Text>
           </View>
         </View>
+
+        <View style={styles.sidebarBox}>
+          <SortableList
+            data={sidebarItems}
+            keyExtractor={sortableKey}
+            renderItem={renderSidebarItem}
+            onReorder={onSidebarReorder}
+            handleOnly
+            testID="gpui-sidebar-sortable"
+          />
+        </View>
       </View>
       <View style={styles.telemetryBox}>
         <Text testID="dnd-telemetry">
-          {JSON.stringify({ ...state, sortableOrder: sortableItems.map(sortableKey) })}
+          {JSON.stringify({
+            ...state,
+            sortableOrder: sortableItems.map(sortableKey),
+            sidebarOrder: sidebarItems.map(sortableKey),
+          })}
         </Text>
       </View>
     </View>
@@ -299,11 +367,13 @@ function DndRegressionScene() {
 function DndRegressionRoot() {
   return (
     <UnistylesProvider>
-      <PortalProvider>
-        <DragProvider>
-          <DndRegressionScene />
-        </DragProvider>
-      </PortalProvider>
+      <KeyboardRoot>
+        <PortalProvider>
+          <DragProvider>
+            <DndRegressionScene />
+          </DragProvider>
+        </PortalProvider>
+      </KeyboardRoot>
     </UnistylesProvider>
   );
 }
@@ -418,6 +488,12 @@ const styles = StyleSheet.create((theme) => ({
     left: 20,
     top: 170,
     width: 220,
+  },
+  sidebarBox: {
+    position: "absolute",
+    left: 280,
+    top: 340,
+    width: 240,
   },
   sortableRow: {
     height: 40,

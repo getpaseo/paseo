@@ -1,5 +1,5 @@
 import { type HeldChat, type HeldRow, readSavedChat } from "./app";
-import type { StoredRow } from "./daemon";
+import type { FinishedHistory, StoredRow } from "./daemon";
 import type { ReadableRow } from "./exchanges";
 import type { Outcome } from "./simulation";
 import { reopen } from "./starts";
@@ -15,12 +15,13 @@ export interface WrongOrder {
 
 /**
  * Compares the chat on screen and its saved copy with the daemon's finished history: every row
- * once, complete, in order, with unique IDs. A chat that says older history was not loaded
- * answers only for what follows it.
+ * once, complete, in order, with unique IDs, and a loaded end at the daemon's last row. A chat that
+ * says older history was not loaded answers only for what follows it, but no page may drop loaded
+ * rows when it brings nothing new.
  */
 export async function judge(
   outcome: Outcome,
-  finished: readonly StoredRow[],
+  { rows: finished, end }: FinishedHistory,
 ): Promise<WrongOrder | null> {
   const { held, steps } = outcome;
   const reread = outcome.saved && readSavedChat(await reopen(outcome.saved));
@@ -29,19 +30,26 @@ export async function judge(
   const shownWrong = !reads(held, finished);
   // Every chat with rows to read back has to have saved them.
   const savedWrong = saved ? !reads(saved, finished) : expectedRows(held, finished).length > 0;
-  if (!shownWrong && !savedWrong) return null;
+  // A copy that can only be shown says so by naming no end; it is read again from the daemon.
+  const endWrong =
+    !endsAt(held, end) || (saved !== null && saved.loadedEnd !== null && !endsAt(saved, end));
+  const { droppedRowsForNothing } = outcome;
+  if (!shownWrong && !savedWrong && !endWrong && !droppedRowsForNothing) return null;
 
   const story = [
     ...steps.map((step, index) => `  ${index + 1}. ${step}`),
     `  Expected: ${describeRows(expectedRows(held, finished))}`,
-    `  Shown:    ${describeRows(held.rows)}`,
+    `  Shown:    ${describeRows(held.rows)} (${describeEnd(held)}, the daemon's is ${end.seq})`,
   ];
-  if (savedWrong) story.push(`  Saved:    ${describeSaved(saved)}`);
+  if (droppedRowsForNothing) story.push("  A page without new rows took loaded ones away.");
+  if (savedWrong || endWrong) story.push(`  Saved:    ${describeSaved(saved)}`);
   return {
     length: steps.length,
     story: story.join("\n"),
     onlyMissesRows:
-      holdsOnlyHistory(held.rows, finished) && holdsOnlyHistory(saved?.rows ?? [], finished),
+      [held, saved].every((chat) => !chat || (chat.loadedEnd?.seq ?? 0) <= end.seq) &&
+      holdsOnlyHistory(held.rows, finished) &&
+      holdsOnlyHistory(saved?.rows ?? [], finished),
   };
 }
 
@@ -59,8 +67,15 @@ export function describeRows(rows: readonly ReadableRow[]): string {
 
 function describeSaved(saved: HeldChat | null): string {
   if (!saved) return "nothing";
-  const trusted = saved.synced ? "marked complete" : "not marked complete";
-  return `${describeRows(saved.rows)} (${trusted})`;
+  return `${describeRows(saved.rows)} (${describeEnd(saved)})`;
+}
+
+function describeEnd({ loadedEnd }: HeldChat): string {
+  return loadedEnd ? `loaded up to row ${loadedEnd.seq}` : "no loaded end";
+}
+
+function endsAt({ loadedEnd }: HeldChat, end: FinishedHistory["end"]): boolean {
+  return loadedEnd?.epoch === end.epoch && loadedEnd.seq === end.seq;
 }
 
 function reads(chat: HeldChat, finished: readonly StoredRow[]): boolean {

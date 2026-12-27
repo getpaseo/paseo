@@ -24,6 +24,7 @@ import { expectChatLoaded } from "../support/helpers/agent-stream";
 import { openCommandCenter } from "../support/helpers/command-center";
 import {
   chooseCommandCenterAgentControl,
+  type CommandCenterAgentSublist,
   submitDraftAgent,
   waitForDraftComposer,
 } from "../support/helpers/command-center-agent-controls";
@@ -191,7 +192,7 @@ async function chooseDraftControl(
   page: Page,
   query: string,
   choice: string,
-  sublist?: "Switch model" | "Apply profile",
+  sublist?: CommandCenterAgentSublist,
 ): Promise<void> {
   await openCommandCenter(page);
   await chooseCommandCenterAgentControl({ page, sublist, query, choice });

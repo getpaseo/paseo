@@ -1,6 +1,8 @@
 import {
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -11,7 +13,16 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Text, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
+import {
+  FlatList,
+  Text,
+  View,
+  type CellRendererProps,
+  type LayoutChangeEvent,
+  type ListRenderItemInfo,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import Animated, {
   cancelAnimation,
   useAnimatedStyle,
@@ -33,7 +44,7 @@ import type {
   SortableListRenderItemInfo,
 } from "../types";
 import {
-  Draggable,
+  DraggableHost,
   DragHandleKeyboardContext,
   DropDepthContext,
   matchesAccepts,
@@ -43,6 +54,7 @@ import {
 } from "./components";
 import type { DragHandleKeyboardBinding } from "./driver/controllers";
 import { PointerDragGroup, REQUIRES_TRANSFORM_HOST_EPOCH_RESET } from "./driver/pointer-driver";
+import { useDragEscapeOverlay } from "./escape-overlay";
 import { useReorderOrderHold } from "./reorder-order-hold";
 import type { DragSession } from "./session";
 import {
@@ -53,6 +65,44 @@ import {
 import { isSortableSourceForList, sortableListTargetId, sortableSourceId } from "./sortable-math";
 
 const DISPLACE_TIMING = { duration: 150 };
+// Viewports of rows a virtualized SortableList keeps mounted around the outer scroll container's
+// viewport: two above, two below. FlatList's default of 21 would render a long sidebar in full.
+const VIRTUALIZED_WINDOW_SIZE = 5;
+
+interface VirtualizedCellContextValue {
+  controller: SortableController;
+  getKey: (item: unknown, index: number) => string;
+  onItemLayout?: (key: string, layout: SortableItemLayout) => void;
+}
+
+const VirtualizedCellContext = createContext<VirtualizedCellContextValue | null>(null);
+
+function VirtualizedSortableCell<T>({
+  item,
+  index,
+  style,
+  onLayout,
+  children,
+}: CellRendererProps<T>): ReactElement {
+  const ctx = useContext(VirtualizedCellContext);
+  const itemKey = ctx ? ctx.getKey(item, index) : String(index);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onLayout?.(event);
+      if (!ctx) return;
+      const { x, y, width, height } = event.nativeEvent.layout;
+      const box = { x, y, width, height };
+      ctx.controller.reportRowLayout(itemKey, box);
+      ctx.onItemLayout?.(itemKey, box);
+    },
+    [ctx, itemKey, onLayout],
+  );
+  return (
+    <View style={style} onLayout={handleLayout} collapsable={false}>
+      {children}
+    </View>
+  );
+}
 
 function writeDisplacement(cell: DisplacementCell, value: number, animate: boolean): void {
   const shared = cell as SharedValue<number>;
@@ -161,6 +211,7 @@ interface SortableRowProps<T> {
   handleOnly: boolean;
   feedback: SortableFeedback;
   disabled: boolean;
+  virtualized: boolean;
   transformEpoch: number;
   itemStyle?: StyleProp<ViewStyle>;
   session: DragSession;
@@ -174,6 +225,73 @@ interface SortableRowProps<T> {
   onRegisterRowNode: (itemKey: string, node: unknown) => void;
 }
 
+function SortableTransformHost({
+  itemKey,
+  axis,
+  itemStyle,
+  controller,
+  reportLayout,
+  onItemLayout,
+  onRegisterRowNode,
+  children,
+}: {
+  itemKey: string;
+  axis: ScrollAxis;
+  itemStyle?: StyleProp<ViewStyle>;
+  controller: SortableController;
+  reportLayout: boolean;
+  onItemLayout?: (key: string, layout: SortableItemLayout) => void;
+  onRegisterRowNode: (itemKey: string, node: unknown) => void;
+  children: ReactNode;
+}): ReactElement {
+  // Owned per transformEpoch so bumping the epoch on Fabric swaps out the displaced host for a
+  // brand-new Animated.View born at translate = 0 in the same atomic commit as the reordered list.
+  const offset = useSharedValue(0);
+
+  useLayoutEffect(() => {
+    controller.registerRowOffset(itemKey, offset);
+    return () => {
+      controller.unregisterRowOffset(itemKey, offset);
+    };
+  }, [controller, itemKey, offset]);
+
+  const animatedStyle = useAnimatedStyle(
+    () => ({
+      transform:
+        axis === "vertical" ? [{ translateY: offset.value }] : [{ translateX: offset.value }],
+    }),
+    [axis, offset],
+  );
+
+  const attachRowRef = useCallback(
+    (node: unknown) => {
+      onRegisterRowNode(itemKey, node);
+    },
+    [itemKey, onRegisterRowNode],
+  );
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { x, y, width, height } = event.nativeEvent.layout;
+      const box = { x, y, width, height };
+      controller.reportRowLayout(itemKey, box);
+      onItemLayout?.(itemKey, box);
+    },
+    [controller, itemKey, onItemLayout],
+  );
+
+  return (
+    <Animated.View
+      ref={attachRowRef}
+      collapsable={false}
+      onLayout={reportLayout ? handleLayout : undefined}
+      style={[itemStyle, animatedStyle]}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
 function SortableRowInner<T>({
   listId,
   itemKey,
@@ -184,6 +302,7 @@ function SortableRowInner<T>({
   handleOnly,
   feedback,
   disabled,
+  virtualized,
   transformEpoch,
   itemStyle,
   session,
@@ -197,22 +316,14 @@ function SortableRowInner<T>({
   onRegisterRowNode,
 }: SortableRowProps<T>): ReactElement {
   const sourceId = sortableSourceId(listId, itemKey);
-  const offset = useSharedValue(0);
 
-  useLayoutEffect(() => {
-    controller.registerRowOffset(itemKey, offset);
-    return () => {
-      controller.unregisterRowOffset(itemKey, offset);
-      controller.removeRowLayout(itemKey);
-    };
-  }, [controller, itemKey, offset]);
-
-  const animatedStyle = useAnimatedStyle(
-    () => ({
-      transform:
-        axis === "vertical" ? [{ translateY: offset.value }] : [{ translateX: offset.value }],
-    }),
-    [axis, offset],
+  useLayoutEffect(
+    () => () => {
+      if (!virtualized) {
+        controller.removeRowLayout(itemKey);
+      }
+    },
+    [controller, itemKey, virtualized],
   );
 
   const getPointerDragging = useCallback(
@@ -243,23 +354,6 @@ function SortableRowInner<T>({
     [getItemPayload, index, item, itemKey, listId],
   );
 
-  const attachRowRef = useCallback(
-    (node: unknown) => {
-      onRegisterRowNode(itemKey, node);
-    },
-    [itemKey, onRegisterRowNode],
-  );
-
-  const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { x, y, width, height } = event.nativeEvent.layout;
-      const box = { x, y, width, height };
-      controller.reportRowLayout(itemKey, box);
-      onItemLayout?.(itemKey, box);
-    },
-    [controller, itemKey, onItemLayout],
-  );
-
   const handleDragStart = useCallback(() => {
     onStartDrag(itemKey, index);
   }, [index, itemKey, onStartDrag]);
@@ -279,10 +373,11 @@ function SortableRowInner<T>({
     () => ({
       focusable: !disabled,
       isLifted: () => controller.isKeyboardLifted(itemKey),
+      isActive: isKeyboardLifted,
       onKeyDown: (event) => controller.handleKeyDown(itemKey, event),
       onBlur: () => controller.handleBlur(itemKey),
     }),
-    [controller, disabled, itemKey],
+    [controller, disabled, isKeyboardLifted, itemKey],
   );
 
   let slotStyle: ViewStyle | undefined;
@@ -295,29 +390,33 @@ function SortableRowInner<T>({
   );
 
   return (
-    <Animated.View
+    <SortableTransformHost
       key={transformEpoch}
-      ref={attachRowRef}
-      collapsable={false}
-      onLayout={handleLayout}
-      style={[itemStyle, animatedStyle]}
+      itemKey={itemKey}
+      axis={axis}
+      itemStyle={itemStyle}
+      controller={controller}
+      reportLayout={!virtualized}
+      onItemLayout={onItemLayout}
+      onRegisterRowNode={onRegisterRowNode}
     >
       <DragHandleKeyboardContext.Provider value={keyboardBinding}>
-        <Draggable
+        <DraggableHost
           id={sourceId}
           payload={payload}
           axis={dragAxis}
           handleOnly={handleOnly}
           disabled={disabled}
+          preserveActiveOnUnmount={virtualized}
           renderPreview={renderRowPreview}
           onDragStart={handleDragStart}
           onDragEnd={onEndDrag}
           style={draggableStyle}
         >
           {renderItem({ item, index, isDragging: isPointerDragging || isKeyboardLifted })}
-        </Draggable>
+        </DraggableHost>
       </DragHandleKeyboardContext.Provider>
-    </Animated.View>
+    </SortableTransformHost>
   );
 }
 
@@ -334,6 +433,9 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   feedback = "displace",
   disabled = false,
   simultaneousGestureRef,
+  retainedGestureHost = false,
+  gestureHostPresented,
+  virtualized = false,
   getItemPayload,
   externalDrop,
   onItemLayout,
@@ -356,6 +458,8 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     requiresEpochReset: REQUIRES_TRANSFORM_HOST_EPOCH_RESET,
   });
 
+  const [commitSeq, setCommitSeq] = useState(0);
+
   const onReorderRef = useRef(onReorder);
   useLayoutEffect(() => {
     onReorderRef.current = onReorder;
@@ -369,9 +473,10 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
   const handleCommitReorder = useCallback(
     (movedKey: string, fromIndex: number, toIndex: number, dragStartKeys: readonly string[]) => {
       const result = commit({ dragStartKeys, movedKey, fromIndex, toIndex });
-      if (result.committed) {
-        onReorderRef.current(result.nextData, result.movedKey, result.fromIndex, result.toIndex);
-      }
+      if (!result.committed) return false;
+      setCommitSeq((seq) => seq + 1);
+      onReorderRef.current(result.nextData, result.movedKey, result.fromIndex, result.toIndex);
+      return true;
     },
     [commit],
   );
@@ -407,7 +512,29 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     });
   }, [axis, controller, disabled, feedback, handleCommitReorder, handleExternalDrop, keys]);
 
+  useLayoutEffect(() => {
+    if (commitSeq > 0) {
+      controller.resetDisplacements();
+    }
+  }, [commitSeq, controller]);
+
   useEffect(() => () => controller.dispose(), [controller]);
+
+  const isKeyboardLifting = useSyncExternalStore(
+    controller.subscribeKeyboard,
+    controller.hasActiveKeyboardLift,
+    controller.hasActiveKeyboardLift,
+  );
+  const cancelKeyboardLiftOnEscape = useCallback(() => {
+    if (!controller.hasActiveKeyboardLift()) return false;
+    controller.cancelKeyboardLift();
+    return true;
+  }, [controller]);
+  useDragEscapeOverlay({
+    name: "paseo/dnd-keyboard-reorder",
+    active: isKeyboardLifting,
+    onEscape: cancelKeyboardLiftOnEscape,
+  });
 
   const registerRowNode = useCallback((itemKey: string, node: unknown) => {
     if (node) {
@@ -486,14 +613,15 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     [controller],
   );
 
+  const targetId = sortableListTargetId(listId);
   const handleContainerLayout = useCallback(() => {
+    session.remeasureTarget(targetId);
     const seq = controller.resetMeasurementsForResize();
     if (seq !== null) {
       measureListAndRows(seq);
     }
-  }, [controller, measureListAndRows]);
+  }, [controller, measureListAndRows, session, targetId]);
 
-  const targetId = sortableListTargetId(listId);
   const { depth } = useDropTargetRegistration({
     id: targetId,
     accepts,
@@ -505,6 +633,77 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
     onDrop: handleTargetDrop,
   });
 
+  const useVirtualizedList = virtualized && axis === "vertical";
+  const resolvedKeyExtractor = useCallback(
+    (item: T, index: number) => keys[index] ?? keyExtractor(item, index),
+    [keyExtractor, keys],
+  );
+  const virtualizedCellCtx = useMemo<VirtualizedCellContextValue>(
+    () => ({
+      controller,
+      getKey: (item, index) => resolvedKeyExtractor(item as T, index),
+      onItemLayout,
+    }),
+    [controller, onItemLayout, resolvedKeyExtractor],
+  );
+  const renderSortableRow = useCallback(
+    (item: T, index: number): ReactElement => {
+      const itemKey = resolvedKeyExtractor(item, index);
+      return (
+        <SortableRow
+          key={useVirtualizedList ? undefined : itemKey}
+          listId={listId}
+          itemKey={itemKey}
+          item={item}
+          index={index}
+          axis={axis}
+          dragAxis={effectiveDragAxis}
+          handleOnly={handleOnly}
+          feedback={feedback}
+          disabled={disabled}
+          virtualized={useVirtualizedList}
+          transformEpoch={transformEpochs[itemKey] ?? 0}
+          itemStyle={itemStyle}
+          session={session}
+          controller={controller}
+          getItemPayload={getItemPayload}
+          onItemLayout={onItemLayout}
+          renderItem={renderItem}
+          renderPreview={renderPreview}
+          onStartDrag={handleStartDrag}
+          onEndDrag={handleEndDrag}
+          onRegisterRowNode={registerRowNode}
+        />
+      );
+    },
+    [
+      axis,
+      controller,
+      disabled,
+      effectiveDragAxis,
+      feedback,
+      getItemPayload,
+      handleEndDrag,
+      handleOnly,
+      handleStartDrag,
+      itemStyle,
+      listId,
+      onItemLayout,
+      registerRowNode,
+      renderItem,
+      renderPreview,
+      resolvedKeyExtractor,
+      session,
+      transformEpochs,
+      useVirtualizedList,
+    ],
+  );
+  const renderVirtualizedItem = useCallback(
+    ({ item, index }: ListRenderItemInfo<T>) => renderSortableRow(item, index),
+    [renderSortableRow],
+  );
+  const renderVirtualizedFooter = useCallback(() => footer ?? null, [footer]);
+
   const containerStyle = useMemo(
     () => [axis === "horizontal" ? styles.horizontalContainer : styles.container, style],
     [axis, style],
@@ -515,6 +714,8 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
       axis={effectiveDragAxis}
       disabled={disabled}
       simultaneousGestureRef={simultaneousGestureRef}
+      retainedGestureHost={retainedGestureHost}
+      gestureHostPresented={gestureHostPresented}
       overlayX={overlayX}
       overlayY={overlayY}
     >
@@ -526,35 +727,27 @@ export function SortableList<T, K extends keyof DragPayloadMap = keyof DragPaylo
         testID={testID}
       >
         <DropDepthContext.Provider value={depth + 1}>
-          {items.map((item, index) => {
-            const itemKey = keys[index] ?? keyExtractor(item, index);
-            return (
-              <SortableRow
-                key={itemKey}
-                listId={listId}
-                itemKey={itemKey}
-                item={item}
-                index={index}
-                axis={axis}
-                dragAxis={effectiveDragAxis}
-                handleOnly={handleOnly}
-                feedback={feedback}
-                disabled={disabled}
-                transformEpoch={transformEpochs[itemKey] ?? 0}
-                itemStyle={itemStyle}
-                session={session}
-                controller={controller}
-                getItemPayload={getItemPayload}
-                onItemLayout={onItemLayout}
-                renderItem={renderItem}
-                renderPreview={renderPreview}
-                onStartDrag={handleStartDrag}
-                onEndDrag={handleEndDrag}
-                onRegisterRowNode={registerRowNode}
+          {useVirtualizedList ? (
+            <VirtualizedCellContext.Provider value={virtualizedCellCtx}>
+              <FlatList
+                data={items}
+                keyExtractor={resolvedKeyExtractor}
+                renderItem={renderVirtualizedItem}
+                CellRendererComponent={VirtualizedSortableCell}
+                extraData={renderSortableRow}
+                scrollEnabled={false}
+                windowSize={VIRTUALIZED_WINDOW_SIZE}
+                removeClippedSubviews={false}
+                keyboardShouldPersistTaps="handled"
+                ListFooterComponent={footer ? renderVirtualizedFooter : null}
               />
-            );
-          })}
-          {footer}
+            </VirtualizedCellContext.Provider>
+          ) : (
+            <>
+              {items.map(renderSortableRow)}
+              {footer}
+            </>
+          )}
           {feedback === "indicator" ? (
             <SortableInsertionIndicator
               controller={controller}
