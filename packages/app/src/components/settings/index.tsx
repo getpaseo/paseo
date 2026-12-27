@@ -417,6 +417,8 @@ const styles = StyleSheet.create((theme) => ({
   // card rails.
   adaptiveRow: {
     flexWrap: "wrap",
+    // Center single-line rows shorter than `minHeight` (such as device rows with no action button).
+    alignContent: "center",
     columnGap: theme.spacing[3],
     rowGap: theme.spacing[3],
   },

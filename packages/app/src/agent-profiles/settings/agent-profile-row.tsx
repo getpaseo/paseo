@@ -13,7 +13,7 @@ import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { DraggableListHandle } from "@/components/draggable-list";
+import { DragHandle } from "@/dnd";
 import { useSelectedRowRef } from "@/components/settings/item-row";
 import { useRowPointer, useRowSelection } from "@/components/settings/row-header";
 import { useRowAffordanceVisibility } from "@/components/settings/row-header-menu";
@@ -100,6 +100,8 @@ export interface AgentProfileRowProps {
   layout: AgentProfileRowLayout;
   /** Hides the drag handle when showing filtered search results while preserving the rail. */
   reorderable?: boolean;
+  /** Disables host-mutating row actions while the host is disconnected. */
+  disabled?: boolean;
   onEdit: (id: string) => void;
   onDuplicate: (id: string) => void;
   onRemove: (id: string) => void;
@@ -114,6 +116,7 @@ function AgentProfileRowMenu({
   isFirst,
   isLast,
   reorderable,
+  disabled,
   menuProps,
   onEdit,
   onDuplicate,
@@ -127,6 +130,7 @@ function AgentProfileRowMenu({
   isFirst: boolean;
   isLast: boolean;
   reorderable: boolean;
+  disabled: boolean;
   menuProps: { open: boolean; onOpenChange: (open: boolean) => void };
   onEdit: () => void;
   onDuplicate: () => void;
@@ -156,6 +160,7 @@ function AgentProfileRowMenu({
         </DropdownMenuItem>
         <DropdownMenuItem
           leading={duplicateMenuIcon}
+          disabled={disabled}
           onSelect={onDuplicate}
           testID={`agent-profile-duplicate-${profileId}`}
         >
@@ -167,6 +172,7 @@ function AgentProfileRowMenu({
             {!isFirst ? (
               <DropdownMenuItem
                 leading={moveUpMenuIcon}
+                disabled={disabled}
                 onSelect={onMoveUp}
                 testID={`agent-profile-move-up-${profileId}`}
               >
@@ -176,6 +182,7 @@ function AgentProfileRowMenu({
             {!isLast ? (
               <DropdownMenuItem
                 leading={moveDownMenuIcon}
+                disabled={disabled}
                 onSelect={onMoveDown}
                 testID={`agent-profile-move-down-${profileId}`}
               >
@@ -185,6 +192,7 @@ function AgentProfileRowMenu({
             {!isFirst ? (
               <DropdownMenuItem
                 leading={moveTopMenuIcon}
+                disabled={disabled}
                 onSelect={onMoveToTop}
                 testID={`agent-profile-move-top-${profileId}`}
               >
@@ -197,6 +205,7 @@ function AgentProfileRowMenu({
         <DropdownMenuItem
           destructive
           leading={removeMenuIcon}
+          disabled={disabled}
           onSelect={onRemove}
           testID={`agent-profile-remove-${profileId}`}
         >
@@ -335,6 +344,7 @@ export function AgentProfileRow({
   dragging = false,
   layout,
   reorderable = true,
+  disabled = false,
   onEdit,
   onDuplicate,
   onRemove,
@@ -447,7 +457,8 @@ export function AgentProfileRow({
               profileName={profile.name}
               isFirst={isFirst}
               isLast={isLast}
-              reorderable={reorderable}
+              reorderable={reorderable && !disabled}
+              disabled={disabled}
               menuProps={menuProps}
               onEdit={handleEdit}
               onDuplicate={handleDuplicate}
@@ -457,8 +468,8 @@ export function AgentProfileRow({
               onRemove={handleRemove}
             />
           </View>
-          {reorderable ? (
-            <DraggableListHandle
+          {reorderable && !disabled ? (
+            <DragHandle
               accessibilityLabel={t("settings.host.agentProfiles.reorderProfile", {
                 name: profile.name,
               })}
@@ -466,7 +477,7 @@ export function AgentProfileRow({
               testID={`agent-profile-drag-${profile.id}`}
             >
               <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
-            </DraggableListHandle>
+            </DragHandle>
           ) : null}
         </>
       }

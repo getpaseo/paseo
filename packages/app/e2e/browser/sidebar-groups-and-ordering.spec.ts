@@ -107,7 +107,7 @@ async function visibleBoundingBox(row: Locator) {
   return box;
 }
 
-// dnd-kit swallows clicks for a moment after release, so a drag is not over until one gets through.
+// The web pointer driver suppresses trailing clicks right after release, so a drag is not over until one gets through.
 async function expectClicksDelivered(page: Page): Promise<void> {
   await expect
     .poll(() =>

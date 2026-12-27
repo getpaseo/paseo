@@ -254,6 +254,30 @@ describe("GpuiPointerController", () => {
     const second = fake.latest()!;
     ctrl.dispose();
     expect([session.getStatus(), second.stopped, ends]).toEqual(["idle", 1, [false, false]]);
+
+    // Virtualized row unmount (preserveActive: true) keeps capture alive until drop or session cancel.
+    const drops: string[] = [];
+    session.registerTarget({
+      id: "zone",
+      disabled: false,
+      priority: 0,
+      depth: 0,
+      scrollContainerIds: [],
+      measure: (cb) => cb({ x: 0, y: 0, width: 300, height: 300 }),
+      match: (p) => ({ onDrop: () => void drops.push(p.kind) }),
+    });
+    ctrl.onPointerDown(sample(0, 0), false);
+    ctrl.onPointerMove(sample(10, 0, { button: -1 }));
+    const third = fake.latest()!;
+    ctrl.dispose({ preserveActive: true });
+    expect([session.getStatus(), third.stopped]).toEqual(["active", 0]);
+    fake.emitMove(third, 60, 80);
+    fake.emitUp(third, 60, 80);
+    expect([session.getStatus(), drops, ends]).toEqual([
+      "idle",
+      ["workspace-file"],
+      [false, false, true],
+    ]);
   });
 
   it("ignores stale callbacks from a revoked capture after restarting capture on the same controller", () => {

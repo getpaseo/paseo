@@ -579,9 +579,9 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
 
         // 3. A drawable chat lifts the cover in one step.
         dest.present({ kind: "fallthrough", view: "chat" });
-        expect(controller.getPresentation()).toEqual({ covering: false });
-        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
         expect(controller.getSnapshot()).toBeNull();
+        await expect.poll(() => controller.getPresentation()).toEqual({ covering: false });
+        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
       });
     }
   }
@@ -630,6 +630,98 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
       { serverId: SERVER_B, workspaceId: "shared-id" },
       { serverId: SERVER_A, workspaceId: "scratch-a" },
     ]);
+  });
+
+  it("warms on raw touchstart for compact rows and skips select mode, archiving, docked sidebar, and current workspace", async () => {
+    const warmed: Array<{ serverId: string; workspaceId: string }> = [];
+    const opened: Array<{ serverId: string; workspaceId: string }> = [];
+    const hosts: HostFixture[] = [
+      {
+        serverId: SERVER_A,
+        label: "Host A",
+        workspaces: [
+          makeWorkspace({ id: "ws-1", name: "Current" }),
+          makeWorkspace({ id: "ws-2", name: "Target" }),
+          makeWorkspace({
+            id: "ws-archiving",
+            name: "Archiving",
+            archivingAt: "2026-12-10T01:00:00.000Z",
+          }),
+        ],
+      },
+    ];
+
+    const controller = createWorkspaceSwitch({
+      present: () => {},
+      prepare: () => () => {},
+      navigate: (dest) => opened.push(dest),
+      afterPaint: createManualAfterPaintScheduler(),
+    });
+    let compactNative = true;
+    const command = createWorkspaceSwitchCommand({
+      isCompactNative: () => compactNative,
+      getController: () => controller,
+      getFocusedWorkspace: () => ({ serverId: SERVER_A, workspaceId: "ws-1" }),
+      getSettledPanel: () => ({ target: "agent-list", revision: 1 }),
+      dismissKeyboard: () => {},
+      closeWorkspaceSidebar: () => {},
+      workspaceExists: (dest) => hasWorkspaceInHosts(hosts, dest),
+      warmWorkspace: (dest) => {
+        warmed.push(dest);
+        return "warmed";
+      },
+      navigateToWorkspace: (dest) => opened.push(dest),
+    });
+
+    const container = await mountSidebarWithCommand({
+      compact: true,
+      hosts,
+      groupMode: "project",
+      command,
+      readyTestId: `sidebar-workspace-row-${SERVER_A}:ws-2`,
+    });
+
+    const dispatchTouchStart = (workspaceId: string) => {
+      const row = container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-row-${SERVER_A}:${workspaceId}"]`,
+      )!;
+      act(() => {
+        row.dispatchEvent(new Event("touchstart", { bubbles: true, cancelable: true }));
+      });
+    };
+
+    // 1. Touching target row warms it immediately on touchstart.
+    dispatchTouchStart("ws-2");
+    expect(warmed).toEqual([{ serverId: SERVER_A, workspaceId: "ws-2" }]);
+
+    // 2. Touching current workspace skips warm.
+    dispatchTouchStart("ws-1");
+    expect(warmed).toHaveLength(1);
+
+    // 3. Touching an archiving row skips warm.
+    dispatchTouchStart("ws-archiving");
+    expect(warmed).toHaveLength(1);
+
+    // 4. Touching in select mode skips warm.
+    act(() => useSidebarSelectionStore.getState().enter(`${SERVER_A}:ws-2`));
+    dispatchTouchStart("ws-2");
+    expect(warmed).toHaveLength(1);
+    act(() => useSidebarSelectionStore.getState().exit());
+
+    // 5. Docked/desktop sidebar (isCompactNative = false) skips warm.
+    compactNative = false;
+    dispatchTouchStart("ws-2");
+    expect(warmed).toHaveLength(1);
+    compactNative = true;
+
+    // 6. Touching ws-2 then tapping ws-2 opens ws-2 cleanly.
+    const row2 = container.querySelector<HTMLElement>(
+      `[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`,
+    )!;
+    dispatchTouchStart("ws-2");
+    expect(warmed).toHaveLength(2);
+    act(() => row2.click());
+    expect(opened).toEqual([{ serverId: SERVER_A, workspaceId: "ws-2" }]);
   });
 });
 
@@ -855,7 +947,9 @@ function CompactSidebarViewport({ children }: PropsWithChildren) {
       <ViewportProvider>
         <CompactViewportContext.Provider value>
           <WindowChromeProvider>
-            <PortalProvider>{children}</PortalProvider>
+            <PortalProvider>
+              <DragProvider>{children}</DragProvider>
+            </PortalProvider>
           </WindowChromeProvider>
         </CompactViewportContext.Provider>
       </ViewportProvider>

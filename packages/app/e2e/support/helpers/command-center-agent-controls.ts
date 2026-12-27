@@ -7,11 +7,11 @@ import {
 } from "./command-center";
 import { openAgentRoute, type MockAgentWorkspace } from "./mock-agent";
 
-export type CommandCenterAgentSublist = "Switch model" | "Apply profile";
+export type CommandCenterAgentSublist = "Switch model" | "Apply agent profile";
 
 const SUBLIST_PLACEHOLDERS: Record<CommandCenterAgentSublist, string> = {
   "Switch model": "Search models...",
-  "Apply profile": "Search profiles...",
+  "Apply agent profile": "Search profiles...",
 };
 
 export interface CommandCenterAgentControlChoice {

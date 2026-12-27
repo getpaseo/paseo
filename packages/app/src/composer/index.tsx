@@ -15,6 +15,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { PromptReplaceOptions } from "@/rich-text";
 import { buildComposerTargetKey } from "@/composer/target-key";
+import type { DictationTarget } from "@/dictation";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { parseWorkspaceRef } from "@/workspace/ref";
 import { clearReloadFailure, useReloadFailure } from "@/workspace/use-reload-agent";
@@ -575,6 +576,8 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
+  /** What dictating here writes to, also once this composer is gone. */
+  dictationTarget: DictationTarget;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
@@ -1044,6 +1047,7 @@ const ComposerContent = memo(ComposerContentImpl);
 // oxlint-disable-next-line complexity
 function ComposerContentImpl({
   agentId,
+  dictationTarget,
   serverId,
   workspaceId,
   onSubmitMessage,
@@ -2569,6 +2573,7 @@ function ComposerContentImpl({
         activeActionContent={activeActionContent}
         voiceServerId={serverId}
         voiceAgentId={agentId}
+        dictationTarget={dictationTarget}
         isAgentRunning={isAgentRunning}
         defaultSendBehavior={activeSendBehavior}
         sendShortcut={appSettings.sendShortcut}

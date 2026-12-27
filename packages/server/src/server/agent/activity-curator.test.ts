@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentForkContextAttachment, curateAgentActivity } from "./activity-curator.js";
+import {
+  buildAgentForkContextAttachment,
+  createSettledActivityCounter,
+  curateAgentActivity,
+} from "./activity-curator.js";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
@@ -78,6 +82,31 @@ function backgroundTaskItem(input: { status: "running" | "completed"; log: strin
     },
   });
 }
+
+describe("createSettledActivityCounter", () => {
+  it("counts only the entries that older pages can no longer join", () => {
+    const countSettled = createSettledActivityCounter();
+
+    // A notice and the rest of a message: the message's start is still unread.
+    expect(
+      countSettled([
+        { type: "notification", level: "info", message: "note" },
+        { type: "assistant_message", text: "lo", messageId: "msg_1" },
+        { type: "user_message", text: "next" },
+      ]),
+    ).toBe(1);
+    expect(countSettled([{ type: "assistant_message", text: "Hel", messageId: "msg_1" }])).toBe(2);
+    // Nothing older can join a prompt, so everything read so far is settled.
+    expect(countSettled([{ type: "user_message", text: "hi" }])).toBe(4);
+  });
+
+  it("settles entries at once when no older row can join them", () => {
+    const countSettled = createSettledActivityCounter();
+
+    expect(countSettled([{ type: "notification", level: "error", message: "boom" }])).toBe(1);
+    expect(countSettled([{ type: "error", message: "failed" }])).toBe(2);
+  });
+});
 
 describe("curateAgentActivity", () => {
   it("omits error notifications unless requested", () => {

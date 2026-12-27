@@ -2,9 +2,8 @@ import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import type { AttachmentMetadata } from "@/attachments/types";
 import {
@@ -13,24 +12,16 @@ import {
 } from "@/attachments/use-attachment-preview-url";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FLOATING_RAIL } from "@/components/ui/floating-control";
-import {
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
-} from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-import { ToolbarChrome, ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
+import { ToolbarChrome, ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { isWeb } from "@/constants/platform";
-import { SPACING, type Theme } from "@/styles/theme";
+import { SPACING } from "@/styles/theme";
 import { WindowChromeRootRegion } from "@/utils/desktop-window";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
 import type { ViewportSize } from "@/components/zoomable-viewport/geometry";
 import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { WindowSafeArea } from "@/window-layout";
-
-const ThemedX = withUnistyles(X);
-// The lightbox backdrop is always dark (`rgba(0,0,0,0.9)`), so a bare pointer icon needs a light
-// glyph regardless of the active theme; touch pills keep `mutedIconColorMapping` over their fill.
-const lightboxBareIconColorMapping = (theme: Theme) => ({ color: theme.colors.palette.zinc[300] });
 
 export type ImageLightboxSource =
   | { type: "attachment"; metadata: AttachmentMetadata }
@@ -56,14 +47,9 @@ function LightboxTopRow({ label, onClose }: { label: string; onClose: () => void
 const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
 
 function LightboxCloseButton({ label, onClose }: { label: string; onClose: () => void }) {
-  const glyphSize = useIconButtonChromeGlyphSize("large");
-  const toolbarStyle = useToolbarStyle();
   return (
     <ToolbarButton size="large" label={label} onPress={onClose} testID="attachment-lightbox-close">
-      <ThemedX
-        size={glyphSize}
-        uniProps={toolbarStyle === "pill" ? mutedIconColorMapping : lightboxBareIconColorMapping}
-      />
+      <Icon name="close" bareTone="onDarkBackdrop" />
     </ToolbarButton>
   );
 }

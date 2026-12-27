@@ -59,19 +59,19 @@ export function createNativePanHost(options: {
       const current = getOverlay();
       return Boolean(overlay && current && current.x === overlay.x && current.y === overlay.y);
     },
+    seedOverlayOnUI: (x, y) => {
+      const current = getOverlay();
+      if (current) {
+        current.x.value = x;
+        current.y.value = y;
+      }
+    },
     markArmedOnUI: (sid, x, y, sourceAxis, driveOverlay) => {
       state.armedSid.value = sid;
       state.armedAxis.value = sourceAxis;
       state.driveOverlayOnUI.value = driveOverlay;
       state.startX.value = x;
       state.startY.value = y;
-      if (driveOverlay) {
-        const current = getOverlay();
-        if (current) {
-          current.x.value = x;
-          current.y.value = y;
-        }
-      }
       state.armed.value = true;
     },
     disarmOnUI: () => {
@@ -245,35 +245,15 @@ export function createNativeDragGroupController(
   initial?: {
     disabled?: boolean;
     autoClaimRowToken?: () => number | null;
-    onOverlayChange?: (overlay: OverlayPair | null) => void;
   },
 ) {
   let groupDisabled = initial?.disabled ?? false;
   let phase: GroupPhase = { status: "idle" };
   let unclaimedPan: { sid: number; x: number; y: number } | null = null;
-  let selectedOverlay: OverlayPair | null = null;
   let lastPanSid = 0;
   let nextRowToken = 0;
   const rows = new Map<number, NativeGroupRowEntry>();
   const timer = makeTimer(host);
-
-  const syncSelectedOverlay = () => {
-    let next: OverlayPair | null = null;
-    for (const entry of rows.values()) {
-      if (!entry.overlay) continue;
-      if (
-        selectedOverlay &&
-        entry.overlay.x === selectedOverlay.x &&
-        entry.overlay.y === selectedOverlay.y
-      ) {
-        return;
-      }
-      next ??= entry.overlay;
-    }
-    if (next?.x === selectedOverlay?.x && next?.y === selectedOverlay?.y) return;
-    selectedOverlay = next;
-    initial?.onOverlayChange?.(next);
-  };
 
   const cancelPending = () => {
     timer.stop();
@@ -331,6 +311,9 @@ export function createNativeDragGroupController(
       }
       const { source, session, overlay } = entry;
       const driverOwnsOverlay = host.canDriveOverlayOnUI(overlay);
+      if (driverOwnsOverlay) {
+        host.seedOverlayOnUI(panX, panY);
+      }
       phase = { status: "activating", rowToken, sid };
       const dragId = session.activate({
         ...source,
@@ -445,14 +428,15 @@ export function createNativeDragGroupController(
     allocateRowToken: () => ++nextRowToken,
     upsertRow: (rowToken: number, entry: NativeGroupRowEntry) => {
       rows.set(rowToken, entry);
-      syncSelectedOverlay();
       if (entry.source.disabled) {
         cancelRow(rowToken);
       }
     },
-    unregisterRow: (rowToken: number) => {
+    unregisterRow: (rowToken: number, options?: { preserveActive?: boolean }) => {
       rows.delete(rowToken);
-      syncSelectedOverlay();
+      if (options?.preserveActive && phase.status === "active" && phase.rowToken === rowToken) {
+        return;
+      }
       cancelRow(rowToken);
     },
     setDisabled: (disabled: boolean) => {

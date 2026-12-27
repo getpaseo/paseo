@@ -11,19 +11,22 @@ export const MAX_RETRY_ATTEMPTS = 3;
 const RETRY_BACKOFF_BASE_MS = [1_000, 2_000, 4_000] as const;
 const RETRY_JITTER_RATIO = 0.25;
 const MAX_CHUNKS_PER_FLUSH_TURN = 128;
-const FALLBACK_ERROR_REASON = "Dictation transcription failed";
 
 export type TransportEmptyReason = "no-audio" | "no-transcript";
 
+/** Whether the microphone stopped early or the recorded audio could not be transcribed. */
+export type TransportFailureCause = "capture" | "transcription";
+
+/** `reason` is null when a failure came without a message. */
 export type TransportState =
   | { kind: "idle" }
   | { kind: "waiting_for_connection" }
   | { kind: "starting" }
   | { kind: "streaming" }
-  | { kind: "retrying"; attempt: number; maxAttempts: 3; reason: string }
+  | { kind: "retrying"; attempt: number; maxAttempts: 3; reason: string | null }
   | { kind: "finalizing" }
-  | { kind: "paused_after_retries"; reason: string; retryable: boolean }
-  | { kind: "failed"; reason: string; retryable: boolean }
+  | { kind: "paused_after_retries"; reason: string | null; retryable: boolean }
+  | { kind: "failed"; cause: TransportFailureCause; reason: string | null; retryable: boolean }
   | { kind: "empty"; reason: TransportEmptyReason }
   | { kind: "completed"; text: string };
 
@@ -75,10 +78,12 @@ function defaultScheduleTimer(callback: () => void, delayMs: number): () => void
   return () => clearTimeout(handle);
 }
 
-function extractErrorReason(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  const trimmed = message.trim();
-  return trimmed.length > 0 ? trimmed : FALLBACK_ERROR_REASON;
+function normalizeReason(message: string): string | null {
+  return message.trim() || null;
+}
+
+function extractErrorReason(error: unknown): string | null {
+  return normalizeReason(error instanceof Error ? error.message : String(error));
 }
 
 function computeRetryDelayMs(attempt: number, random: () => number): number {
@@ -105,7 +110,7 @@ function isSameTransportState(a: TransportState, b: TransportState): boolean {
     return a.reason === b.reason && a.retryable === b.retryable;
   }
   if (a.kind === "failed" && b.kind === "failed") {
-    return a.reason === b.reason && a.retryable === b.retryable;
+    return a.cause === b.cause && a.reason === b.reason && a.retryable === b.retryable;
   }
   if (a.kind === "empty" && b.kind === "empty") {
     return a.reason === b.reason;
@@ -268,12 +273,12 @@ export class DictationTranscriptionTransport {
       return false;
     }
 
-    const trimmed = reason.trim();
     this.finalizeRequested = true;
     this.retryAttempt = 0;
     this.setState({
       kind: "failed",
-      reason: trimmed.length > 0 ? trimmed : FALLBACK_ERROR_REASON,
+      cause: "capture",
+      reason: normalizeReason(reason),
       retryable: true,
     });
     return true;
@@ -673,7 +678,7 @@ export class DictationTranscriptionTransport {
 
     const retryable = !isNonRetryable;
     if (isFinalizing) {
-      this.setState({ kind: "failed", reason, retryable });
+      this.setState({ kind: "failed", cause: "transcription", reason, retryable });
       return;
     }
     this.setState({ kind: "paused_after_retries", reason, retryable });

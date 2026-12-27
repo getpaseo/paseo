@@ -3,11 +3,11 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import Link from "lucide-react-native/icons/link";
-import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { HostAccountAvatar } from "@/accounts";
 import {
+  SettingsAddRow,
   SettingsCard,
   SettingsCollapsibleRow,
   SettingsRow,
@@ -144,6 +144,7 @@ export function YourAccountSection({
   actions,
   disabled,
   onEditProfile,
+  onConnectAnotherDevice,
 }: {
   serverId: string;
   account: YourAccountView;
@@ -151,6 +152,8 @@ export function YourAccountSection({
   actions: AccountsSectionActions;
   disabled: boolean;
   onEditProfile: () => void;
+  /** Shown for Owners whatever access control and host password are set to. Omitted for Collaborators. */
+  onConnectAnotherDevice?: () => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -166,6 +169,14 @@ export function YourAccountSection({
           onEditProfile={onEditProfile}
         />
         {invitationRows(account.pendingInvitations, actions, disabled)}
+        {onConnectAnotherDevice ? (
+          <SettingsAddRow
+            label={t("devices.access.connectAnotherDevice")}
+            onPress={onConnectAnotherDevice}
+            disabled={disabled}
+            testID="devices-connect-another-device"
+          />
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   );
@@ -178,6 +189,7 @@ export function SharedAccessSection({
   nowMs,
   actions,
   disabled,
+  onInviteSomeone,
   onAddDeviceForAccount,
 }: {
   serverId: string;
@@ -186,11 +198,13 @@ export function SharedAccessSection({
   nowMs: number;
   actions: AccountsSectionActions;
   disabled: boolean;
-  /** Offers `Add device` on each shared account. Without it the button is not drawn. */
+  /** Offers `Invite someone` at the bottom of the card when passed (only while access control is on). */
+  onInviteSomeone?: () => void;
+  /** Offers `Connect another device` inside each shared account. Without it the row is not drawn. */
   onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
 }) {
   const { t } = useTranslation();
-  if (accounts.length === 0 && invitations.length === 0) return null;
+  if (accounts.length === 0 && invitations.length === 0 && !onInviteSomeone) return null;
   return (
     <SettingsSection title={t("devices.access.sharedTitle")}>
       <SettingsCard testID="devices-shared-access-card">
@@ -206,6 +220,14 @@ export function SharedAccessSection({
           />
         ))}
         {invitationRows(invitations, actions, disabled)}
+        {onInviteSomeone ? (
+          <SettingsAddRow
+            label={t("devices.access.inviteSomeone")}
+            onPress={onInviteSomeone}
+            disabled={disabled}
+            testID="devices-invite-someone"
+          />
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   );
@@ -266,6 +288,7 @@ function AccountRow({
   const summary = accountSummary(account, t);
   const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
   const showRemove = account.removal !== null;
+  const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
   const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
   // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
   const editButton = useMemo(
@@ -306,12 +329,19 @@ function AccountRow({
       {account.devices.length === 0 ? (
         <SettingsRow label={t("devices.access.deviceCountNone")} />
       ) : null}
-      {showAddDevice || showRemove ? (
+      {showAddDevice ? (
+        <SettingsAddRow
+          label={t("devices.access.connectAnotherDevice")}
+          onPress={handleAddDevice}
+          disabled={disabled}
+          testID={`devices-add-device-${account.id}`}
+        />
+      ) : null}
+      {showRemove ? (
         <AccountActionsRow
           account={account}
           disabled={disabled}
-          onAddDevice={showAddDevice ? onAddDevice : undefined}
-          onRemove={showRemove ? actions.requestRemoval : undefined}
+          onRemove={actions.requestRemoval}
         />
       ) : null}
     </SettingsCollapsibleRow>
@@ -365,52 +395,36 @@ function DeviceRow({
 }
 
 /**
- * A row of buttons with no label, so a long name shortens its button on the same line.
- * `SettingsRow` keeps room for a label and wraps the buttons under it.
+ * A row for the destructive account button with no label, so a long name shortens its button on
+ * the same line instead of wrapping under a label column.
  */
 function AccountActionsRow({
   account,
   disabled,
-  onAddDevice,
   onRemove,
 }: {
   account: AccountView;
   disabled: boolean;
-  onAddDevice?: (account: InviteTargetAccount) => void;
-  onRemove?: AccountsSectionActions["requestRemoval"];
+  onRemove: AccountsSectionActions["requestRemoval"];
 }) {
   const { t } = useTranslation();
   const layout = useSettingsRowLayout();
   const rowStyle = useMemo(() => [layout.row, styles.actionsRow], [layout]);
-  const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
-  const handleRemove = useCallback(() => onRemove?.(account), [account, onRemove]);
+  const handleRemove = useCallback(() => onRemove(account), [account, onRemove]);
   return (
     <View style={rowStyle} testID={`devices-account-actions-${account.id}`}>
       <ControlSizeProvider size={layout.controlSize}>
-        {onAddDevice ? (
-          <Button
-            variant="outline"
-            leftIcon={Plus}
-            disabled={disabled}
-            onPress={handleAddDevice}
-            testID={`devices-add-device-${account.id}`}
-          >
-            {t("devices.access.addDevice")}
-          </Button>
-        ) : null}
-        {onRemove ? (
-          <Button
-            variant="outline"
-            numberOfLines={1}
-            style={styles.nameButton}
-            textStyle={styles.nameButtonText}
-            disabled={disabled}
-            onPress={handleRemove}
-            testID={`devices-remove-account-${account.id}`}
-          >
-            {t("devices.access.removeTitle", { name: account.label })}
-          </Button>
-        ) : null}
+        <Button
+          variant="outline"
+          numberOfLines={1}
+          style={styles.nameButton}
+          textStyle={styles.nameButtonText}
+          disabled={disabled}
+          onPress={handleRemove}
+          testID={`devices-remove-account-${account.id}`}
+        >
+          {t("devices.access.removeTitle", { name: account.label })}
+        </Button>
       </ControlSizeProvider>
     </View>
   );

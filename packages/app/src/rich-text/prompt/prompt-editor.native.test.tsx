@@ -150,6 +150,22 @@ describe("native prompt editor", () => {
     expect(handle.current?.getText()).toBe("stored draft");
   });
 
+  it("resets the native input only when reloading a non-empty document to empty", () => {
+    // Hydrating an already-empty draft keeps the native input mounted.
+    show("a:0", "a:0", "");
+    const emptyInput = input();
+    show("a:0", "a:1", "");
+    expect(input()).toBe(emptyInput);
+
+    // Reloading non-empty text to empty swaps the native input to drop cached multiline height.
+    show("b:0", "b:0", "line 1\nline 2");
+    const multilineInput = input();
+    show("b:0", "b:1", "");
+    expect(input()).not.toBe(multilineInput);
+    expect(input().value).toBe("");
+    expect(handle.current?.getText()).toBe("");
+  });
+
   it("reuses the input across pristine empty-to-empty switches with unchanged fullscreen", () => {
     show("a:0", "a:0", "");
     const first = input();

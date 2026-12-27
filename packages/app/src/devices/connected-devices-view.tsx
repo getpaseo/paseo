@@ -21,6 +21,7 @@ import {
   type HostRuntimeConnectionStatus,
 } from "@/runtime/host-runtime";
 import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
+import { ICON_SIZE } from "@/styles/theme";
 import {
   formatAppDetail,
   formatAuthMethodLabel,
@@ -42,10 +43,10 @@ const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
 
 const STATUS_DOTS: Record<StatusDotTone, React.ReactNode> = {
-  online: <StatusDot tone="online" />,
-  warning: <StatusDot tone="warning" />,
-  error: <StatusDot tone="error" />,
-  offline: <StatusDot tone="offline" />,
+  online: <StatusDot tone="online" slotWidth={ICON_SIZE.lg} />,
+  warning: <StatusDot tone="warning" slotWidth={ICON_SIZE.lg} />,
+  error: <StatusDot tone="error" slotWidth={ICON_SIZE.lg} />,
+  offline: <StatusDot tone="offline" slotWidth={ICON_SIZE.lg} />,
 };
 
 function useMinuteTick(): number {
@@ -594,7 +595,13 @@ export function useDevicesData(serverId: string): DevicesData {
   };
 }
 
-export function ConnectedClientsSection({ data }: { data: DevicesData }) {
+export function ConnectedClientsSection({
+  data,
+  children,
+}: {
+  data: DevicesData;
+  children?: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <SettingsSection title={t("devices.connected.title")}>
@@ -606,6 +613,7 @@ export function ConnectedClientsSection({ data }: { data: DevicesData }) {
           hostNameBySessionId={data.hostNameBySessionId}
           nowMs={data.nowMs}
         />
+        {children}
       </SettingsCard>
     </SettingsSection>
   );

@@ -58,6 +58,7 @@ export interface DragSessionClock {
 
 export interface OverlaySnapshot {
   dragId: number;
+  startPointer: { x: number; y: number };
   renderPreview: () => ReactNode;
 }
 
@@ -418,6 +419,10 @@ export function createDragSession(options?: {
       }
       return true;
     },
+    remeasureTarget: (id: string) => {
+      const e = targets.get(id);
+      if (e) measureTarget(e);
+    },
     registerContainer: (spec: ScrollContainerSpec) => {
       const e = { token: ++nextToken, spec, m: { offset: 0, content: 0, viewport: 0, echo: null } };
       containers.set(spec.id, e);
@@ -486,7 +491,9 @@ export function createDragSession(options?: {
         sy,
         pointer: { x: sx, y: sy, dx: 0, dy: 0 },
         hovered: null,
-        overlay: renderPreview ? { dragId, renderPreview: () => renderPreview(payload) } : null,
+        overlay: renderPreview
+          ? { dragId, startPointer: { x: sx, y: sy }, renderPreview: () => renderPreview(payload) }
+          : null,
         notifyEnd: onDragEnd ? (dropped) => onDragEnd({ payload, dropped }) : undefined,
         onRevoke: input.onRevoke,
       };

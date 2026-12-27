@@ -69,6 +69,16 @@ export const ptBR: TranslationResources = {
     noCadences: "Nenhuma frequência encontrada",
     retry: "Tentar novamente",
     hostLoadFailed: "Falha ao carregar os agendamentos",
+    deleteScheduleTitle: "Excluir agendamento?",
+    deleteHeartbeatTitle: "Excluir heartbeat?",
+    deleteScheduleMessage: 'Excluir "{{name}}"? As próximas execuções serão interrompidas.',
+    deleteHeartbeatMessage: 'Excluir "{{name}}"? As próximas verificações serão interrompidas.',
+    deleteConfirm: "Excluir",
+  },
+  hostChooser: {
+    searchPlaceholder: "Buscar hosts...",
+    clearSearch: "Limpar busca",
+    empty: "Nenhum host correspondente",
   },
   pluginCombobox: {
     searching: "Pesquisando…",
@@ -138,11 +148,10 @@ export const ptBR: TranslationResources = {
       unableToCopy: "Não foi possível copiar",
       nameRequired: "O nome é obrigatório",
       daemonUnavailable: "Daemon indisponível",
-      daemonClientUnavailable: "Cliente do daemon indisponível",
-      daemonClientDisconnected: "O cliente do daemon está desconectado",
+      daemonClientUnavailable: "Conexão com o host indisponível",
+      daemonClientDisconnected: "O host está desconectado",
       noFileFound: "Nenhum arquivo encontrado para {{token}}",
       folderOutsideWorkspace: "{{path}} está fora deste workspace",
-      unexpectedDictationError: "Ocorreu um erro inesperado ao processar o ditado.",
     },
     connectionStatus: {
       online: "Online",
@@ -192,7 +201,7 @@ export const ptBR: TranslationResources = {
       newAgent: "Novo agente",
       searchFiles: "Pesquisar arquivos",
       switchModel: "Trocar modelo",
-      applyProfile: "Aplicar perfil",
+      applyProfile: "Aplicar perfil de agente",
       changeTheme: "Mudar tema",
       open: "Abrir {{name}}",
       openInSidePane: "Abrir {{name}} no painel lateral",
@@ -307,8 +316,7 @@ export const ptBR: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Remova os anexos para executar /{{command}}.",
       failedToSend: "Falha ao enviar mensagem",
-      sendConnectionLost:
-        "A conexão foi perdida. O Paseo não conseguiu confirmar o envio da sua mensagem.",
+      sendConnectionLost: "Conexão perdida. Reconecte para verificar se sua mensagem foi enviada.",
       failedToCreateAgent: "Falha ao criar agente",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",
@@ -409,21 +417,18 @@ export const ptBR: TranslationResources = {
       timelineSyncFailed: "Não foi possível atualizar o histórico do agente.",
       timelineSyncRetrying: "Tentando novamente…",
       archivingTitle: "Arquivando agente...",
-      archivingSubtitle: "Aguarde enquanto arquivamos este agente.",
     },
     unavailable: {
       selectedHost: "Host selecionado",
       unknownHost:
         "Não é possível abrir este agente porque {{serverLabel}} não está configurado neste dispositivo.",
-      addHost:
-        "Adicione o host nas Configurações ou abra um agente em um servidor configurado para continuar.",
+      addHost: "Adicione este host nas Configurações ou troque para outro host.",
       preparingSession: "Preparando sessão de {{serverLabel}}...",
       connecting: "Conectando a {{serverLabel}}...",
-      showSoon: "Mostraremos este agente em instantes.",
-      showWhenOnline: "Mostraremos este agente quando o host estiver online.",
+      showSoon: "Abrindo agente...",
+      showWhenOnline: "Aguardando {{serverLabel}} ficar online...",
       reconnectingTo: "Reconectando a {{serverLabel}}...",
-      showAgainWhenReachable:
-        "Mostraremos este agente novamente assim que o host estiver acessível.",
+      showAgainWhenReachable: "Aguardando resposta de {{serverLabel}}...",
     },
     archived: {
       callout: "Este agente está arquivado",
@@ -495,17 +500,24 @@ export const ptBR: TranslationResources = {
       noMicrophone: "Conecte um microfone e tente novamente.",
       permissionDenied: "Permita o acesso ao microfone e tente novamente.",
       startFailed: "Não foi possível iniciar o ditado. Tente novamente.",
-      paused: "Microfone interrompido. Aguardando para retomar…",
-      start: "Iniciar ditado por voz",
       cancel: "Cancelar ditado",
+      discard: "Descartar gravação",
       retry: "Tentar ditado novamente",
       insert: "Inserir transcrição",
       insertAndSend: "Inserir transcrição e enviar",
-      failed: "Falha no ditado: {{error}}",
-      failedRetry: "Falha no ditado. Toque para tentar novamente.",
+      saveRecording: "Salvar gravação",
+      saveFailed: "Não foi possível salvar a gravação",
+      saveFailedReason: "Não foi possível salvar a gravação: {{reason}}",
+      transcriptionFailed: "Falha na transcrição",
+      transcriptionFailedReason: "Falha na transcrição: {{reason}}",
+      recordingInterrupted: "Gravação interrompida",
+      recordingPaused: "Gravação pausada",
+      microphoneBusy: "Já há uma gravação em outro chat",
+      savedToDraft: "Transcrição salva no rascunho",
+      returnToChat: "Voltar ao chat",
       empty: {
-        noAudio: "Nenhum áudio foi gravado. Outro app está usando o microfone?",
-        noTranscript: "Nenhuma transcrição foi retornada. Toque para tentar novamente.",
+        noTranscript: "Nenhuma fala detectada",
+        noAudio: "Nenhum áudio captado",
       },
     },
     question: {
@@ -534,7 +546,7 @@ export const ptBR: TranslationResources = {
       dismiss: "Dispensar",
       stop: "Parar",
       stopping: "Parando…",
-      stopError: "Não foi possível confirmar a parada.",
+      stopError: "Não foi possível parar. Verifique se ainda está em execução.",
       label: "Segundo plano",
       title: "Trabalho em segundo plano",
       waiting: "Aguardando os detalhes",
@@ -934,14 +946,14 @@ export const ptBR: TranslationResources = {
         unsavedMessage: "Esta aba tem alterações não salvas. Fechá-la descartará o rascunho.",
         closeWithoutSaving: "Fechar sem salvar",
         closePaneTitle: "Fechar painel?",
-        bulkUnsaved:
-          "{{count}} aba(s) têm alterações não salvas. Fechar descartará esses rascunhos.",
+        bulkUnsaved_one: "{{count}} aba tem alterações não salvas. Fechar descartará o rascunho.",
+        bulkUnsaved_other:
+          "{{count}} abas têm alterações não salvas. Fechar descartará esses rascunhos.",
         close: "Fechar",
         cancel: "Cancelar",
         archive: "Arquivar",
         closeTerminalTitle: "Fechar terminal?",
-        closeTerminalMessage:
-          "Qualquer processo em execução neste terminal será interrompido imediatamente.",
+        closeTerminalMessage: "Os processos em execução neste terminal serão interrompidos.",
         archiveRunningAgentTitle: "Arquivar agente em execução?",
         archiveRunningAgentMessage:
           "Este agente ainda está em execução. Arquivá-lo interromperá o agente e fechará a aba.",
@@ -949,16 +961,16 @@ export const ptBR: TranslationResources = {
         closeTabsRightTitle: "Fechar abas à direita?",
         closeOtherTabsTitle: "Fechar outras abas?",
         bulk: {
-          all: "Isso vai arquivar {{agents}} agente(s), fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
-          agentsAndTerminals:
-            "Isso vai arquivar {{agents}} agente(s) e fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
-          terminalsAndTabs:
-            "Isso vai fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
-          agentsAndTabs: "Isso vai arquivar {{agents}} agente(s) e fechar {{tabs}} aba(s).",
-          terminals:
-            "Isso vai fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
-          tabs: "Isso vai fechar {{tabs}} aba(s).",
-          agents: "Isso vai arquivar {{agents}} agente(s).",
+          archiveAgents_one: "arquivar {{count}} agente",
+          archiveAgents_other: "arquivar {{count}} agentes",
+          closeTerminals_one: "fechar {{count}} terminal",
+          closeTerminals_other: "fechar {{count}} terminais",
+          closeTabs_one: "fechar {{count}} aba",
+          closeTabs_other: "fechar {{count}} abas",
+          oneItem: "Isso vai {{first}}.",
+          twoItems: "Isso vai {{first}} e {{second}}.",
+          threeItems: "Isso vai {{first}}, {{second}} e {{third}}.",
+          terminalWarning: "Os processos em execução nos terminais serão interrompidos.",
         },
       },
     },
@@ -1101,62 +1113,40 @@ export const ptBR: TranslationResources = {
           disabled: "Merge automático desativado",
         },
         unavailable: {
-          viewPrNoForge:
-            "Ver {{noun}} não está disponível agora porque o {{brand}} não está conectado",
-          pullNoRemote:
-            "Pull não está disponível aqui porque esta branch ainda não está conectada a um remoto",
-          pullDirty:
-            "Pull não está disponível enquanto há alterações locais. Faça commit ou stash primeiro",
-          pullUpToDate: "Pull não está disponível porque esta branch já está atualizada",
-          pushNoRemote:
-            "Push não está disponível aqui porque esta branch ainda não está conectada a um remoto",
-          pushBehind:
-            "Push ainda não está disponível porque há alterações mais recentes para trazer primeiro",
-          pushNothing: "Push não está disponível porque não há nada novo para enviar",
-          pushUpstreamGone:
-            "Push não está disponível porque a branch que esta branch acompanha não existe mais",
-          pullAndPushNoRemote:
-            "Pull e push não estão disponíveis aqui porque esta branch ainda não está conectada a um remoto",
+          viewPrNoForge: "Conecte o {{brand}} para ver {{noun}}s.",
+          pullNoRemote: "Nenhum remoto configurado para esta branch.",
+          pullDirty: "Faça commit ou stash das alterações locais antes do pull.",
+          pullUpToDate: "Já está atualizada.",
+          pushNoRemote: "Nenhum remoto configurado para esta branch.",
+          pushBehind: "Faça pull das alterações mais recentes antes do push.",
+          pushNothing: "Nada para enviar no push.",
+          pushUpstreamGone: "A branch remota acompanhada não existe mais.",
+          pullAndPushNoRemote: "Nenhum remoto configurado para esta branch.",
           pullAndPushDirty:
-            "Pull e push não estão disponíveis enquanto há alterações locais. Faça commit ou stash primeiro",
-          pullAndPushNoIncoming:
-            "Pull e push não estão disponíveis porque não há alterações de entrada para puxar primeiro",
-          pullAndPushInSync:
-            "Pull e push não estão disponíveis porque esta branch já está sincronizada",
-          pullAndPushNothingToPush:
-            "Pull e push não estão disponíveis porque não há nada novo para enviar depois do pull",
-          createPrNoForge:
-            "Criar {{noun}} não está disponível agora porque o {{brand}} não está conectado",
-          createPrNoCommits:
-            "Criar PR não está disponível porque esta branch ainda não tem commits novos",
-          mergeNoBase: "Merge não está disponível porque não foi possível determinar a branch base",
-          mergeDirty:
-            "Merge não está disponível enquanto há alterações locais. Faça commit ou stash primeiro",
-          mergeNothing:
-            "Merge não está disponível porque esta branch ainda não tem nada novo para merge",
-          updateNoBase:
-            "Atualizar não está disponível porque não foi possível determinar a branch base",
-          updateDirty:
-            "Atualizar não está disponível enquanto há alterações locais. Faça commit ou stash primeiro",
-          updateCurrent:
-            "Atualizar não está disponível porque esta branch já está atualizada com {{baseRef}}",
-          mergePrNoGithub:
-            "Merge da PR não está disponível agora porque o GitHub não está conectado",
-          archiveNotWorktree:
-            "Arquivar não está disponível aqui porque este workspace não foi criado como um worktree do Paseo",
-          mergePrNoForge:
-            "Merge da {{noun}} não está disponível agora porque o {{brand}} não está conectado",
-          mergePrMissing: "Merge da PR não está disponível porque ainda não há uma pull request",
-          mergePrDraft: "Merge da PR não está disponível porque a pull request ainda é um rascunho",
-          mergePrMerged: "Merge da PR não está disponível porque a pull request já foi mergeada",
-          mergePrClosed: "Merge da PR não está disponível porque a pull request está fechada",
-          mergePrConflicts: "Merge da PR não está disponível porque a pull request tem conflitos",
-          mergePrQueue:
-            "Merge da PR não está disponível aqui porque este repositório usa uma merge queue",
-          mergePrNotReady:
-            "Merge da {{noun}} não está disponível até o {{brand}} informar que a {{noun}} está pronta para merge",
+            "Faça commit ou stash das alterações locais antes de fazer pull e push.",
+          pullAndPushNoIncoming: "Nenhuma alteração recebida para fazer pull.",
+          pullAndPushInSync: "A branch já está sincronizada.",
+          pullAndPushNothingToPush: "Nada para enviar depois do pull.",
+          createPrNoForge: "Conecte o {{brand}} para criar uma {{noun}}.",
+          createPrNoCommits: "Ainda não há novos commits nesta branch.",
+          mergeNoBase: "Não foi possível encontrar a branch base.",
+          mergeDirty: "Faça commit ou stash das alterações locais antes do merge.",
+          mergeNothing: "Nada novo para fazer merge.",
+          updateNoBase: "Não foi possível encontrar a branch base.",
+          updateDirty: "Faça commit ou stash das alterações locais antes de atualizar.",
+          updateCurrent: "Já está atualizada com {{baseRef}}.",
+          mergePrNoGithub: "Conecte o GitHub para fazer merge desta PR.",
+          archiveNotWorktree: "Apenas worktrees do Paseo podem ser arquivados aqui.",
+          mergePrNoForge: "Conecte o {{brand}} para fazer merge desta {{noun}}.",
+          mergePrMissing: "Ainda não há pull request.",
+          mergePrDraft: "A pull request ainda é um rascunho.",
+          mergePrMerged: "A pull request já foi mergeada.",
+          mergePrClosed: "A pull request está fechada.",
+          mergePrConflicts: "A pull request tem conflitos de merge.",
+          mergePrQueue: "Este repositório usa uma merge queue.",
+          mergePrNotReady: "O {{brand}} ainda não marcou esta {{noun}} como pronta para merge.",
           autoMergeCannotDisable:
-            "O merge automático está ativado, mas esta conta não pode desativá-lo",
+            "O merge automático está ativado, mas esta conta não pode desativá-lo.",
         },
         toasts: {
           failedCommit: "Falha ao fazer commit",
@@ -1610,7 +1600,7 @@ export const ptBR: TranslationResources = {
       },
       empty: {
         title: "Nenhum projeto ainda",
-        addProjectDescription: "Abrir uma pasta ou repositório",
+        addProjectDescription: "Adicionar um projeto local",
         importSessionDescription: "Continuar uma sessão anterior do agente",
       },
     },
@@ -1860,7 +1850,7 @@ export const ptBR: TranslationResources = {
         installingTitle: "Instalando atualização",
         failedTitle: "Falha na atualização",
         availableTitle: "Atualização disponível",
-        genericError: "Algo deu errado.",
+        genericError: "Não foi possível atualizar o Paseo. Tente novamente.",
         whatsNew: "Novidades",
         downloadingAction: "Baixando...",
         installingAction: "Instalando...",
@@ -1873,8 +1863,7 @@ export const ptBR: TranslationResources = {
         newVersionAvailable: "Uma nova versão está disponível para download.",
         versionReady: "{{version}} está pronta para instalar.",
         newVersionReady: "Uma nova versão está pronta para instalar.",
-        restartWarning:
-          "Atualizar o app vai interromper agentes em execução e fechar sessões de terminal.",
+        restartWarning: "Atualizar interrompe agentes em execução e fecha terminais abertos.",
       },
     },
     settings: {
@@ -1892,31 +1881,32 @@ export const ptBR: TranslationResources = {
         allowed: "As notificações são permitidas pelo sistema operacional.",
         denied: "As notificações estão negadas nas configurações do sistema.",
         notGranted: "As notificações ainda não foram concedidas.",
-        webOnly: "O status de notificações desktop só está disponível no runtime web.",
+        webOnly: "O status das notificações só está disponível na web e no desktop.",
         supported: "Notificações desktop são compatíveis.",
         unsupported: "Notificações desktop não são compatíveis nesta plataforma.",
-        apiUnavailable: "A Web Notification API não está disponível neste ambiente.",
-        requestsWebOnly: "Solicitações de notificação desktop só estão disponíveis no runtime web.",
-        requestUnavailable: "Web Notification API requestPermission() está indisponível.",
+        apiUnavailable: "As notificações não estão disponíveis neste navegador.",
+        requestsWebOnly: "Solicitações de notificação só estão disponíveis na web e no desktop.",
+        requestUnavailable: "Este navegador não pode solicitar permissão de notificação.",
         requestFailed: "Falha ao solicitar permissão de notificação: {{message}}",
         unexpectedState: "Estado inesperado de permissão de notificação: {{state}}",
       },
       microphone: {
-        webOnly: "O status do microfone desktop só está disponível no runtime web.",
-        navigatorUnavailable: "Navigator não está disponível neste ambiente.",
+        webOnly: "O status do microfone só está disponível na web e no desktop.",
+        navigatorUnavailable: "O acesso ao microfone não está disponível aqui.",
         granted: "O acesso ao microfone foi concedido.",
         denied: "O acesso ao microfone está negado nas configurações do sistema.",
         notGranted: "A permissão do microfone ainda não foi concedida.",
         unexpectedState: "Estado inesperado de permissão do microfone: {{state}}",
         statusApiUnavailable:
-          "A API de status do microfone não está disponível neste runtime. Use Solicitar para verificar o acesso.",
+          "Não é possível verificar o status do microfone aqui. Use Solicitar para verificar o acesso.",
         queryFailed: "Falha ao consultar o status do microfone: {{message}}",
-        captureUnavailable: "A captura do microfone não está disponível neste ambiente.",
+        captureUnavailable: "A captura de microfone não está disponível aqui.",
         permissionApiUnavailable:
-          "A API de status de permissão não está disponível. Use Solicitar para verificar o acesso.",
-        requestsWebOnly: "Solicitações de microfone desktop só estão disponíveis no runtime web.",
-        captureApiUnavailable: "A API de captura do microfone não está disponível neste ambiente.",
-        requestDenied: "A permissão do microfone foi negada pelo usuário ou pelo sistema.",
+          "Não é possível verificar a permissão do microfone aqui. Use Solicitar para verificar o acesso.",
+        requestsWebOnly: "Solicitações de microfone só estão disponíveis na web e no desktop.",
+        captureApiUnavailable: "O acesso ao microfone não está disponível aqui.",
+        requestDenied:
+          "O acesso ao microfone está bloqueado. Permita nas configurações do sistema.",
         noDevice: "Nenhum dispositivo de microfone foi encontrado.",
         requestFailed: "Falha ao solicitar permissão do microfone: {{message}}",
       },
@@ -1943,14 +1933,14 @@ export const ptBR: TranslationResources = {
     },
   },
   rootError: {
-    title: "O Paseo encontrou um problema.",
-    body: "Tente novamente para recarregar o app. Se isso continuar acontecendo, inclua os detalhes abaixo ao relatar o problema.",
+    title: "O Paseo parou de funcionar",
+    body: "Recarregue o app para continuar. Se isso continuar acontecendo, inclua os detalhes abaixo ao relatar o bug.",
     details: "Detalhes",
   },
   startup: {
-    errorTitle: "Algo deu errado",
+    errorTitle: "Não foi possível iniciar o Paseo",
     errorDescription:
-      "O servidor local falhou ao iniciar. Se isso continuar acontecendo, reporte o problema no GitHub e inclua os logs abaixo.",
+      "O daemon local não iniciou. Verifique os logs abaixo ou relate o problema no GitHub com estes logs.",
     logs: {
       loading: "Carregando logs do daemon...",
       unavailable: "Nenhum log do daemon disponível.",
@@ -2046,7 +2036,7 @@ export const ptBR: TranslationResources = {
         projects: {
           label: "Projetos",
           title: "Adicione seus projetos",
-          description: "Onde você quer que seus agentes trabalhem",
+          description: "Escolha os projetos em que seus agentes vão trabalhar",
           addProject: "Adicionar projeto",
           added: "Adicionado",
           suggestions: {
@@ -2083,7 +2073,7 @@ export const ptBR: TranslationResources = {
       npm: {
         install: "Instale o Paseo no seu computador",
         start: "Inicie",
-        getPairingLink: "Ative o relay para obter um link de pareamento",
+        getPairingLink: "Ative o relay para obter um link de convite",
         getQrCode: "Ative o relay para obter um QR code",
       },
       docker: {
@@ -2117,8 +2107,8 @@ export const ptBR: TranslationResources = {
     model: "Modelo",
     editProfiles: "Editar",
     editProfilesLabel: "Editar perfis de agente",
-    createProfile: "Criar perfil",
-    createProfileFromModel: "Criar perfil a partir deste modelo",
+    createProfile: "Criar perfil de agente",
+    createProfileFromModel: "Criar perfil de agente a partir deste modelo",
     profileSaved: 'Salvo "{{name}}"',
     profileSettingsAppliedWithoutPrompt:
       "Configurações de {{name}} aplicadas. Os prompts do sistema se aplicam apenas a novos agentes.",
@@ -2181,13 +2171,13 @@ export const ptBR: TranslationResources = {
   accounts: {
     profile: {
       edit: "Editar",
-      title: "Editar perfil",
+      title: "Editar conta",
       name: "Nome",
       avatar: "Avatar",
       chooseImage: "Escolher imagem",
       useInitials: "Usar iniciais",
       save: "Salvar alterações",
-      saved: "Perfil atualizado",
+      saved: "Conta atualizada",
       imageTooLarge: "A imagem é muito grande",
     },
   },
@@ -2207,9 +2197,10 @@ export const ptBR: TranslationResources = {
       refresh: "Atualizar",
       refreshing: "Atualizando...",
       waiting: "Aguardando o Tailscale iniciar neste host",
-      alwaysOn: "Sempre ativado, porque este host já aceita conexões do Tailscale",
-      socket: "Desativado, porque este host escuta em um socket local",
-      launch: "Controlado pelo comando que inicia este host",
+      alwaysOn: "Sempre ativado. Este host já escuta no Tailscale.",
+      socket: "Indisponível em um socket local",
+      launch: "Definido por PASEO_LISTEN ou --listen",
+      launchSource: "Definido por {{source}}",
       update: "Atualize este host para usar o Tailscale",
       updateDocs: "Como atualizar",
       address: "Em um celular com Tailscale, adicione um host com este endereço",
@@ -2222,17 +2213,26 @@ export const ptBR: TranslationResources = {
       confirmAction: "Desativar",
     },
     invite: {
-      title: "Parear ou convidar",
-      addDeviceTitle: "Adicionar dispositivo para {{name}}",
+      connectDeviceTitle: "Conectar outro dispositivo",
+      connectDeviceForTitle: "Conectar um dispositivo para {{name}}",
+      inviteSomeoneTitle: "Convidar conta",
       shareTitle: "Convidar {{name}}",
-      myDevice: "Meu dispositivo",
-      someoneElse: "Outra pessoa",
       name: "Nome",
       role: "Função",
-      roleHint: "Proprietários podem convidar pessoas e gerenciar o acesso",
-      openRouteWarning:
-        "O controle de acesso está desativado. Qualquer pessoa com este endereço pode se conectar como proprietária até você ativá-lo.",
-      connection: "Conexão",
+      roleSummaryCollaborator: "Trabalha em todos os projetos deste host",
+      roleSummaryOwner: "Trabalha em todos os projetos e gerencia este host",
+      roleHeadingCollaborator: "O que o aplicativo permite a um Colaborador",
+      roleHeadingOwner: "O que o aplicativo permite a um Proprietário",
+      capabilityRunAgents: "Executar agentes, usar terminais e editar arquivos em cada projeto",
+      capabilitySeeChats: "Ver todas as conversas e adicionar ou remover projetos",
+      capabilityHostSettingsCollaborator: "Alterar configurações do host ou instalar plugins",
+      capabilityHostSettingsOwner: "Alterar configurações do host e instalar plugins",
+      capabilityManagePeopleCollaborator:
+        "Convidar ou remover contas, ou conectar um segundo dispositivo",
+      capabilityManagePeopleOwner: "Convidar ou remover contas, e conectar mais dispositivos",
+      capabilityHostUserStatement:
+        "Agentes e terminais são executados como o usuário do seu sistema operacional nesta máquina, com acesso aos seus arquivos, comandos e configurações do host.",
+      capabilityRemoveFirstOwner: "Remover o primeiro Proprietário deste host",
       direct: "Direta",
       create: "Criar convite",
       creating: "Criando...",
@@ -2241,7 +2241,6 @@ export const ptBR: TranslationResources = {
       nameTooLong: "Use {{max}} caracteres ou menos",
       relayOff: "O relay está desativado neste host",
       noAddress: "Este host não tem endereço para compartilhar",
-      connectionLost: "{{connection}} não está mais disponível. Escolha outra conexão.",
       shareHint: "Escaneie com o Paseo ou abra o link",
       shareHintNamed: "{{name}} pode escanear com o Paseo ou abrir o link",
       shareHintAddress: "Escaneie com o Paseo ou cole o link em Adicionar host",
@@ -2252,10 +2251,12 @@ export const ptBR: TranslationResources = {
       expired: "Convite expirado",
       createNew: "Criar novo convite",
       joined: "{{name}} entrou",
-      devicePaired: "Dispositivo pareado",
+      deviceSignedIn: "{{device}} conectado",
+      deviceSignedInFallback: "Dispositivo conectado",
       noLongerActive: "O convite não está mais ativo",
       createFailed: "Não foi possível criar o convite",
-      noLink: "O endereço do host mudou enquanto o convite era criado. Tente novamente.",
+      noLink: "Não foi possível gerar o link de convite. Tente novamente.",
+      createConnectionLost: "Conexão perdida. Reconecte para verificar se o convite foi criado.",
     },
     signIn: {
       notRequired: "Não é preciso entrar",
@@ -2263,7 +2264,7 @@ export const ptBR: TranslationResources = {
       notRequiredOnDirect: "Não é preciso entrar em conexões diretas",
       notRequiredOnDirectHint: "Convite obrigatório pelo relay",
       inviteRequired: "Convite obrigatório",
-      inviteRequiredHint: "Somente as pessoas que você convidar podem conectar",
+      inviteRequiredHint: "Somente contas convidadas podem conectar",
       passwordOrInviteRequired: "Senha do host ou convite obrigatório",
       passwordOrInviteRequiredHint: "Qualquer pessoa com um dos dois pode conectar",
       afterChange: "Depois desta alteração",
@@ -2273,15 +2274,15 @@ export const ptBR: TranslationResources = {
       title: "Acesso",
       passwordLabel: "Senha do host",
       passwordOff: "Desativada",
-      passwordNotSetHint: "Qualquer pessoa com um link de pareamento pode conectar",
+      passwordNotSetHint: "Qualquer pessoa que alcance este host pode conectar",
       passwordOn: "Ativada",
       passwordSetHint: "Obrigatória para conexões remotas",
       passwordEnvHint: "Definida por PASEO_PASSWORD",
       yourAccountTitle: "Sua conta",
-      sharedTitle: "Acesso compartilhado",
+      sharedTitle: "Contas",
       enableLabel: "Controle de acesso",
       enableHint: "Os dispositivos precisam entrar para conectar",
-      enableWithPasswordHint: "Convide pessoas para este host",
+      enableWithPasswordHint: "Convide contas para este host",
       enableLockedHint: "Sempre ativado enquanto este host tiver uma senha",
       relayUpgradeLabel: "Links de relay antigos ainda conectam sem convite.",
       relayUpgradeAction: "Exigir convites pelo relay",
@@ -2295,10 +2296,13 @@ export const ptBR: TranslationResources = {
       online: "Online",
       revoke: "Revogar",
       signOut: "Desconectar",
+      signingOut: "Desconectando...",
       signOutTitle: "Desconectar {{name}}",
       remove: "Remover",
+      removing: "Removendo...",
       removeTitle: "Remover {{name}}",
-      addDevice: "Adicionar dispositivo",
+      connectAnotherDevice: "Conectar outro dispositivo",
+      inviteSomeone: "Convidar conta",
       inviteExpiresMinutes: "O convite expira em {{count}} min",
       inviteExpiresHours: "O convite expira em {{count}} h",
       inviteExpiresDays: "O convite expira em {{count}} d",
@@ -2306,17 +2310,18 @@ export const ptBR: TranslationResources = {
       loading: "Carregando acesso...",
       loadError: "Não foi possível carregar o acesso",
       otherConnectionsTitle: "Outras conexões",
-      revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
+      revokeDeviceMessage: "A sessão deste dispositivo será encerrada e ele será desconectado.",
       revokeAccountMessage:
-        "Todos os dispositivos dessa conta são desconectados e perdem o acesso.",
+        "A sessão de todos os dispositivos desta conta será encerrada e eles serão desconectados.",
       revokeInviteTitle: "Revogar o convite de {{name}}?",
       revokeInviteMessage: "O link do convite deixa de funcionar.",
       revokePasswordNote: "Quem tiver a senha do host ainda pode se conectar.",
-      changeError: "Não foi possível alterar o controle de acesso",
+      changeError: "Não foi possível atualizar o controle de acesso",
       changeBusy: "Outra alteração ainda está sendo salva. Tente novamente.",
-      changeConnectionLost:
-        "A conexão foi perdida. O Paseo não conseguiu confirmar que a alteração foi feita.",
-      revokeError: "Não foi possível revogar",
+      changeConnectionLost: "Conexão perdida. Reconecte para verificar se a alteração foi salva.",
+      signOutError: "Não foi possível desconectar o dispositivo",
+      removeError: "Não foi possível remover a conta",
+      revokeError: "Não foi possível revogar o convite",
     },
     accessControl: {
       turnOnTitle: "Ativar o controle de acesso",
@@ -2331,14 +2336,14 @@ export const ptBR: TranslationResources = {
       intro: {
         turnOnSignsIn: "Este dispositivo entra como {{name}}.",
         turnOnSignsInAndClosesRelay:
-          "Este dispositivo entra como {{name}}. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+          "Este dispositivo entra como {{name}}. Conexões pelo relay passarão a exigir convite permanentemente.",
         turnOnSignsInAndClosesRelayBehindPassword:
-          "Este dispositivo entra como {{name}}. Se você desativar o controle de acesso e remover a senha do host depois, as conexões pelo relay continuarão exigindo convite.",
+          "Este dispositivo entra como {{name}}. Conexões pelo relay passarão a exigir senha ou convite permanentemente.",
         turnOnStaysSignedIn: "Você continua conectado.",
         turnOnStaysSignedInAndClosesRelay:
-          "Você continua conectado. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+          "Você continua conectado. Conexões pelo relay passarão a exigir convite permanentemente.",
         turnOnStaysSignedInAndClosesRelayBehindPassword:
-          "Você continua conectado. Se você desativar o controle de acesso e remover a senha do host depois, as conexões pelo relay continuarão exigindo convite.",
+          "Você continua conectado. Conexões pelo relay passarão a exigir senha ou convite permanentemente.",
         turnOff: "Todos continuam conectados.",
         relaySignsIn: "Isso não pode ser desfeito. Este dispositivo entra como {{name}}.",
         relayStaysSignedIn: "Isso não pode ser desfeito. Você continua conectado.",
@@ -2350,7 +2355,7 @@ export const ptBR: TranslationResources = {
         "Os dispositivos precisam do Paseo {{version}} ou posterior para usar um convite.",
       clientsLoading: "Verificando quem está conectado...",
       clientsUnavailable:
-        "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
+        "Não foi possível carregar os dispositivos conectados. Alguns dispositivos podem ser desconectados.",
     },
     password: {
       setTitle: "Definir senha do host",
@@ -2370,7 +2375,7 @@ export const ptBR: TranslationResources = {
           "Qualquer pessoa com esta senha tem controle total. Uma senha mantém o controle de acesso ativado. Você continua conectado.",
         change: "Todos que usam a senha atual são desconectados. Você continua conectado.",
         changeKeepsSignedInDevices:
-          "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
+          "Dispositivos conectados com conta permanecem conectados. Outros dispositivos são desconectados e precisam da nova senha. Você continua conectado.",
         removeSignsOut: "Todos que usam a senha são desconectados. Você continua conectado.",
         removeSignsOutAndIn:
           "Todos que usam a senha são desconectados. Este dispositivo entra como {{name}}.",
@@ -2383,8 +2388,7 @@ export const ptBR: TranslationResources = {
         removeKeepsAccessControlAndSignsIn:
           "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite. Este dispositivo entra como {{name}}.",
       },
-      removeWarning:
-        "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
+      removeWarning: "Qualquer pessoa que alcance este host poderá conectar sem senha.",
       disconnected: "Desconectados até entrarem",
       fields: {
         current: "Senha atual",
@@ -2400,12 +2404,12 @@ export const ptBR: TranslationResources = {
         mismatch: "As senhas não coincidem.",
       },
       toast: {
-        set: "Senha definida.",
-        setDisconnectedOne: "Senha definida. 1 outro dispositivo desconectado.",
-        setDisconnectedOther: "Senha definida. {{count}} outros dispositivos desconectados.",
-        changed: "Senha alterada.",
-        changedSignedOutOne: "Senha alterada. 1 outra sessão desconectada.",
-        changedSignedOutOther: "Senha alterada. {{count}} outras sessões desconectadas.",
+        set: "Senha do host definida",
+        setDisconnectedOne: "Senha do host definida · 1 dispositivo desconectado",
+        setDisconnectedOther: "Senha do host definida · {{count}} dispositivos desconectados",
+        changed: "Senha do host alterada",
+        changedSignedOutOne: "Senha do host alterada · 1 dispositivo desconectado",
+        changedSignedOutOther: "Senha do host alterada · {{count}} dispositivos desconectados",
         removed: "Senha do host removida",
       },
     },
@@ -2423,7 +2427,7 @@ export const ptBR: TranslationResources = {
       updateTitle: "Atualize este host para ver dispositivos conectados",
       updateHint: "Este host ainda não informa dispositivos conectados",
       permissionTitle: "Gerenciamento de acesso necessário",
-      permissionHint: "Sua sessão não tem permissão para ver dispositivos conectados",
+      permissionHint: "Sua conta não pode ver dispositivos conectados.",
       errorTitle: "Não foi possível carregar os dispositivos",
     },
     hosts: {
@@ -2456,13 +2460,13 @@ export const ptBR: TranslationResources = {
       mobile: "Celular",
       hub: "Hub",
       plugin: "Plugin",
-      client: "Cliente",
+      client: "Dispositivo",
       host: "Host",
     },
     auth: {
       localMachine: "Máquina local",
       password: "Senha",
-      openAccess: "Acesso aberto",
+      openAccess: "Não é preciso entrar",
       hub: "Hub",
     },
     details: {
@@ -2509,8 +2513,8 @@ export const ptBR: TranslationResources = {
         "Este host requer um método de login não suportado por esta versão do Paseo.",
     },
     pairingRequired: {
-      title: "Pareamento necessário",
-      description: "Pareie este dispositivo novamente com o host para conectar.",
+      title: "Convite necessário",
+      description: "Peça um novo convite a um proprietário para conectar.",
     },
     inviteRequired: {
       title: "Convite necessário",
@@ -2518,11 +2522,11 @@ export const ptBR: TranslationResources = {
         "Apenas contas convidadas podem usar {{hostName}}. Peça um convite a um proprietário.",
     },
     accessRevoked: {
-      title: "Acesso revogado",
+      title: "Acesso removido",
       description: "Um proprietário removeu seu acesso a este host. Peça um novo convite.",
     },
     deviceRevoked: {
-      title: "Acesso do dispositivo revogado",
+      title: "Dispositivo desconectado",
       description:
         "Este dispositivo não tem mais acesso a {{hostName}}. Peça um novo convite a um proprietário.",
     },
@@ -2545,16 +2549,16 @@ export const ptBR: TranslationResources = {
         "Este link de convite não pode ser usado. Peça um novo convite a um proprietário.",
     },
     refusedByHost: {
-      title: "Conexão recusada por {{hostName}}",
-      description: "Verifique as configurações deste host e tente novamente.",
+      title: "{{hostName}} recusou esta conexão",
+      description: "Verifique as configurações de acesso em {{hostName}} e tente novamente.",
     },
     messageFromHost: "Mensagem de {{hostName}}: “{{message}}”",
     shortStatus: {
       passwordRequired: "Senha necessária",
       updateRequired: "Atualização necessária",
-      pairingRequired: "Pareamento necessário",
+      pairingRequired: "Convite necessário",
       inviteRequired: "Convite necessário",
-      accessRevoked: "Acesso revogado",
+      accessRevoked: "Acesso removido",
       refused: "Recusado",
     },
     actions: {
@@ -2592,10 +2596,10 @@ export const ptBR: TranslationResources = {
       connect: "Conectar",
       savedHostLabel: "Host salvo",
       replaceLogin: {
-        title: "Substituir seu login?",
+        title: "Substituir a sessão salva?",
         description:
-          "Este link traz um login próprio para “{{label}}”. Usá-lo substitui o login salvo neste dispositivo, e você pode perder o acesso que tem agora.",
-        replace: "Substituir login",
+          "Este convite entra com outra conta em “{{label}}”. Ele substitui a sessão salva neste dispositivo, e você pode perder o acesso que tem agora.",
+        replace: "Substituir sessão",
       },
       keyChanged: {
         title: "A identidade do host mudou",
@@ -2626,7 +2630,7 @@ export const ptBR: TranslationResources = {
         description: "Conexão relay criptografada.",
       },
       pasteLink: {
-        title: "Colar link de pareamento",
+        title: "Colar link de convite",
         description: "Conexão relay criptografada.",
       },
     },
@@ -2643,7 +2647,7 @@ export const ptBR: TranslationResources = {
       modes: {
         form: "Formulário",
         uri: "URI",
-        uriOnlyLink: "Links de pareamento só funcionam como URI",
+        uriOnlyLink: "Links de convite só funcionam como URI",
       },
       passwordVisibility: {
         show: "Mostrar senha",
@@ -2661,15 +2665,15 @@ export const ptBR: TranslationResources = {
         emptyInvite: "O link de convite não contém nenhum convite",
         failedTitle: "Falha na conexão",
         failedToConnect: "Não foi possível conectar a {{endpoint}}.",
-        noAdditionalDetails: "{{detail}} (nenhum detalhe adicional fornecido)",
+        noAdditionalDetails: "{{detail}}",
         timedOut: "A conexão expirou. Verifique o host/porta e sua rede.",
-        refused: "Conexão recusada. O servidor está em execução neste endereço?",
+        refused: "Conexão recusada. Verifique se o Paseo está em execução neste endereço.",
         hostNotFound: "Host não encontrado. Verifique o hostname e tente novamente.",
         hostUnreachable: "Host inacessível. Verifique sua rede e firewall.",
         tlsError:
-          "Erro de TLS. Conexões diretas usam SSL apenas quando há um terminador TLS na frente do daemon.",
+          "Erro de TLS. Desative o SSL, a menos que você tenha HTTPS configurado na frente deste host.",
         unableToConnect:
-          "Não foi possível conectar. Verifique o host/porta e se o daemon está acessível.",
+          "Não é possível conectar. Verifique o endereço, a porta e se este host está acessível.",
         details: "Detalhes: {{detail}}",
       },
     },
@@ -2678,7 +2682,7 @@ export const ptBR: TranslationResources = {
       helper: "Conecte-se a um daemon Paseo no host remoto.",
       fields: {
         target: "Host SSH",
-        password: "Senha do daemon",
+        password: "Senha do host",
         optional: "Opcional",
       },
       passwordVisibility: {
@@ -2697,45 +2701,44 @@ export const ptBR: TranslationResources = {
       },
     },
     link: {
-      title: "Colar link de pareamento",
-      helper: "Cole o link de pareamento do seu servidor.",
-      label: "Link de pareamento",
+      title: "Colar link de convite",
+      helper: "Cole o link de convite do seu host.",
+      label: "Link de convite",
       errors: {
-        required: "Cole um link de pareamento (.../#offer=...)",
+        required: "Cole um link de convite (.../#offer=...)",
         missingOffer: "O link deve incluir #offer=...",
         emptyOffer: "O payload da oferta está vazio",
-        invalid: "Link de pareamento inválido",
-        unableToPair: "Não foi possível parear host",
+        invalid: "Link de convite inválido",
+        unableToPair: "Não foi possível conectar ao host",
       },
       alert: {
-        failedTitle: "Falha no pareamento",
+        failedTitle: "Falha na conexão",
       },
       actions: {
         cancel: "Cancelar",
-        pair: "Parear",
-        pairing: "Pareando...",
+        pair: "Conectar",
+        pairing: "Conectando...",
       },
     },
     scan: {
       title: "Escanear QR",
       webUnavailableTitle: "Indisponível na web",
       webUnavailableBody:
-        'Escanear QR não é compatível com a build web. Use "Colar link" em vez disso.',
+        'A leitura de QR não está disponível na web. Use "Colar link de convite".',
       backToSettings: "Voltar para Configurações",
       cameraPermissionTitle: "Permissão da câmera",
-      cameraPermissionBody:
-        "Permita acesso à câmera para escanear o QR code de pareamento do daemon.",
+      cameraPermissionBody: "Permita acesso à câmera para escanear o QR code do seu host.",
       grantPermission: "Conceder permissão",
-      unableToPair: "Não foi possível parear host",
+      unableToPair: "Não foi possível conectar ao host",
       errorTitle: "Erro",
     },
     device: {
-      loadingOffer: "Carregando oferta de pareamento...",
-      failedToLoadOffer: "Falha ao carregar oferta de pareamento.",
-      relayDisabled: "Relay não está ativado. Ative o relay para parear um dispositivo.",
+      loadingOffer: "Carregando link de conexão...",
+      failedToLoadOffer: "Falha ao carregar link de conexão.",
+      relayDisabled: "Relay não está ativado. Ative o relay para conectar um dispositivo.",
       enableTitle: "Ativar o relay?",
       enableDescription:
-        "O relay permite conectar este dispositivo de qualquer lugar. O tráfego de pareamento é criptografado de ponta a ponta.",
+        "O relay permite conectar este dispositivo de qualquer lugar. O tráfego é criptografado de ponta a ponta.",
       relayDocs: "Como o relay funciona",
       relayDocsAccessibility: "Leia como o relay do Paseo funciona",
       enableRelay: "Ativar relay",
@@ -2746,14 +2749,14 @@ export const ptBR: TranslationResources = {
       tailscaleDocs: "Configurar Tailscale",
       tailscaleDocsAccessibility: "Ler como conectar pelo Tailscale",
       updateRequired: "Atualize o host para ativar o relay pelo Paseo Desktop.",
-      unavailable: "Oferta de pareamento indisponível.",
+      unavailable: "Link de conexão indisponível.",
       hint: "Escaneie este QR code com o Paseo no seu celular ou copie o link abaixo.",
       securityWarning:
-        "Trate este link de pareamento como uma senha. Qualquer pessoa com o link pode acessar este daemon.",
+        "Trate este link como uma senha. Qualquer pessoa com o link pode acessar este host.",
       passwordProtected:
         "Senha obrigatória. Os dispositivos que escanearem este código precisarão inserir a senha deste host.",
       qrUnavailable: "QR code indisponível.",
-      qrAccessibility: "Código QR de pareamento",
+      qrAccessibility: "Código QR de conexão",
       retry: "Tentar novamente",
       copy: "Copiar",
       copied: "Copiado",
@@ -2890,7 +2893,7 @@ export const ptBR: TranslationResources = {
       label: "Pull request",
       subtitle: "Detalhes do pull request",
       emptyTitle: "Ainda não há pull request",
-      emptyDescription: "Crie um pull request para este checkout para ver os detalhes aqui.",
+      emptyDescription: "Crie um pull request para esta branch para ver os detalhes aqui.",
     },
     diff: {
       changesLabel: "Alterações",
@@ -3007,8 +3010,8 @@ export const ptBR: TranslationResources = {
     showInSidebarHint: "Os períodos fixados aparecem no rodapé da barra lateral",
     runToRefresh: "Execute {{command}} para atualizar.",
     signInAgain: "Entre novamente.",
-    loginRejected: "Login rejeitado (HTTP {{status}}). {{remedy}}",
-    loginExpired: "O login expirou {{relativeTime}}. {{remedy}}",
+    loginRejected: "Sessão rejeitada (HTTP {{status}}). {{remedy}}",
+    loginExpired: "A sessão expirou {{relativeTime}}. {{remedy}}",
     title: "Uso do plano",
     refresh: "Atualizar",
     reorderCard: "Reordenar {{source}}",
@@ -3368,7 +3371,7 @@ export const ptBR: TranslationResources = {
         confirmProfileClearTitle: "Limpar dados de {{name}}?",
         confirmProfileClearMessage:
           "Os sites serão desconectados e as abas abertas usando {{name}} serão recarregadas.",
-        confirmRemoveTitle: "Remover o perfil {{name}}?",
+        confirmRemoveTitle: "Remover o perfil do navegador {{name}}?",
         confirmRemoveMessage:
           "Isso exclui permanentemente seus cookies, cache e dados de sites do disco.",
         confirmRemoveWithTabsMessage:
@@ -3727,7 +3730,7 @@ export const ptBR: TranslationResources = {
     },
     host: {
       password: {
-        guidance: "Remova este host e adicione-o novamente com a senha que este daemon pede.",
+        guidance: "Remova este host e adicione-o novamente com a senha dele.",
       },
       appearance: {
         title: "Aparência",
@@ -3802,14 +3805,15 @@ export const ptBR: TranslationResources = {
       connections: {
         title: "Conexões",
         removeTitle: "Remover conexão",
-        removeMessage: "Remover {{name}}? Isso não pode ser desfeito.",
+        removeMessage:
+          "Remover {{name}}? Você precisará adicioná-la novamente para usar esta conexão.",
         removeAction: "Remover",
         removeErrorTitle: "Erro",
         removeErrorMessage: "Não foi possível remover a conexão",
         timeout: "Timeout",
       },
       pairDevices: {
-        rowTitle: "Parear um dispositivo",
+        rowTitle: "Conectar um dispositivo",
       },
       skills: {
         ...en.settings.host.skills,
@@ -3919,7 +3923,7 @@ export const ptBR: TranslationResources = {
       terminalProfiles: {
         unavailable: "Conecte-se a este host para gerenciar perfis de terminal",
         sectionTitle: "Perfis de terminal",
-        editProfile: "Editar perfil",
+        editProfile: "Editar perfil de terminal",
         addProfileTitle: "Adicionar perfil de terminal",
         editProfileTitle: "Editar perfil de terminal",
         namePlaceholder: "Claude Code",
@@ -3933,13 +3937,13 @@ export const ptBR: TranslationResources = {
         argsHint: "Argumentos separados por espaço passados para o comando",
         saving: "Salvando...",
         remove: "Remover",
-        removeConfirmTitle: "Remover perfil?",
+        removeConfirmTitle: "Remover perfil de terminal?",
         removeConfirmMessage: 'Remover "{{name}}"?',
         moveUp: "Mover para cima",
         moveDown: "Mover para baixo",
         save: "Salvar",
         emptyState:
-          "Nenhum perfil ainda. Adicione um para abrir terminais com um comando específico.",
+          "Nenhum perfil de terminal ainda. Adicione um para abrir terminais com um comando específico.",
       },
       agentProfiles: {
         sectionTitle: "Perfis de agente",
@@ -3947,13 +3951,13 @@ export const ptBR: TranslationResources = {
         sectionDescription:
           "Salve configurações de agente para escolher rapidamente e para outros agentes usarem ao delegar trabalho",
         unavailable: "Conecte-se a este host para gerenciar perfis de agente",
-        unsupported: "Este host executa um daemon que ainda não é compatível com perfis de agente",
+        unsupported: "Atualize este host para usar perfis de agente.",
         notFound: "Este perfil não existe mais",
         emptyState:
-          "Nenhum perfil ainda. Adicione um para iniciar agentes a partir de um provedor e modelo salvos.",
+          "Nenhum perfil de agente ainda. Adicione um para iniciar agentes a partir de um provedor e modelo salvos.",
         addProfileTitle: "Adicionar perfil de agente",
-        newProfile: "Novo perfil",
-        editProfile: "Editar perfil",
+        newProfile: "Novo perfil de agente",
+        editProfile: "Editar perfil de agente",
         editProfileTitle: "Editar perfil de agente",
         nameLabel: "Nome",
         namePlaceholder: "Trabalho de UI",
@@ -3980,7 +3984,7 @@ export const ptBR: TranslationResources = {
         save: "Salvar",
         saving: "Salvando...",
         remove: "Remover",
-        removeConfirmTitle: "Remover perfil?",
+        removeConfirmTitle: "Remover perfil de agente?",
         removeConfirmMessage: 'Remover "{{name}}"?',
         moveUp: "Mover para cima",
         moveDown: "Mover para baixo",
@@ -4026,16 +4030,15 @@ export const ptBR: TranslationResources = {
           restarting: "Reiniciando...",
           unableToReconnectTitle: "Não foi possível reconectar",
           unableToReconnectMessage:
-            "{{name}} não voltou a ficar online. Verifique se ele reiniciou.",
+            "{{name}} não voltou a ficar online. Verifique se o Paseo está em execução nessa máquina.",
           unavailableTitle: "Host indisponível",
           unavailableMessage:
             "Este host não está conectado. Aguarde até ele ficar online antes de reiniciar.",
           offlineTitle: "Host offline",
-          offlineMessage:
-            "Este host está offline. O Paseo reconecta automaticamente. Aguarde ele voltar a ficar online antes de reiniciar.",
+          offlineMessage: "Este host está offline. Aguarde ele reconectar e tente reiniciar.",
           requestFailedTitle: "Erro",
           requestFailedMessage:
-            "Falha ao enviar a solicitação de reinício. O Paseo reconecta automaticamente. Tente novamente quando o host aparecer como online.",
+            "Falha ao enviar a solicitação de reinício. Aguarde o host reconectar e tente novamente.",
           closeTerminals: "Reiniciar e fechar terminais",
           closeTerminalsHint: "Reinicia e também fecha todos os terminais abertos neste host.",
           closeTerminalsConfirmMessage:
@@ -4058,7 +4061,7 @@ export const ptBR: TranslationResources = {
           phaseComplete: "Atualização concluída, reiniciando...",
           unableToReconnectTitle: "Não foi possível reconectar",
           unableToReconnectMessage:
-            "{{name}} não voltou a ficar online após a atualização. Verifique se o daemon reiniciou.",
+            "{{name}} não voltou a ficar online após a atualização. Verifique se o Paseo está em execução nessa máquina.",
           unavailableTitle: "Host indisponível",
           unavailableMessage:
             "Este host não está conectado. Aguarde até ele ficar online antes de atualizar.",
@@ -4085,9 +4088,9 @@ export const ptBR: TranslationResources = {
         },
         leave: {
           title: "Sair do host",
-          hint: "Revoga o acesso deste dispositivo e remove as conexões salvas do host",
+          hint: "Desconecta este dispositivo e remove este host",
           confirmMessage:
-            "Sair de {{name}}? Isso revogará o acesso deste dispositivo e excluirá as conexões salvas.",
+            "Sair de {{name}}? Desconecta este dispositivo e remove o host da sua lista.",
         },
       },
     },
@@ -4176,7 +4179,7 @@ export const ptBR: TranslationResources = {
         },
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
-          "Isso exclui o provedor e suas chaves salvas. Não pode ser desfeito.",
+          "Exclui este provedor e as chaves salvas dele. Você precisará digitar as chaves novamente se adicioná-lo de novo.",
       },
       actions: {
         menu: "{{name}} actions",
@@ -4190,7 +4193,8 @@ export const ptBR: TranslationResources = {
       },
       remove: {
         confirmTitle: "Remove {{name}}?",
-        confirmMessage: "This deletes the provider entry from config.json. It cannot be undone.",
+        confirmMessage:
+          "Exclui este provedor do config.json. Você pode adicioná-lo novamente depois.",
         confirm: "Remove",
         errorTitle: "Unable to remove provider",
       },
