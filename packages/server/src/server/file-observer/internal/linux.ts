@@ -77,6 +77,8 @@ type WatchDirectory = (
   listener: (eventType: string, filename: string | null) => void,
 ) => FSWatcher;
 
+// Never `watch(root, { recursive: true })` here: Node implements it on Linux by walking the tree
+// and watching every file and directory, which exhausts watchers.
 const watchDirectory: WatchDirectory = (directory, listener) => watch(directory, listener);
 
 /** The filesystem calls the backend makes, all on string paths it builds itself. */

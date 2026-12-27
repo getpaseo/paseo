@@ -997,7 +997,11 @@ export interface AgentSession {
     requestId: string,
     response: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void>;
-  /** Null until a new provider process could resume this session; see docs/providers.md. */
+  /**
+   * Null until a new provider process could resume this session. Reload, idle runtime collection
+   * and daemon restart resume whatever handle was stored. With no handle, AgentManager stores
+   * `getRuntimeInfo().sessionId` as one, so that ID follows the same rule.
+   */
   describePersistence(): AgentPersistenceHandle | null;
   /**
    * Resolve once every foreground turn that predates this call can no longer run or become active.

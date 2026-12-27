@@ -576,7 +576,7 @@ function NativeStreamViewport(
   );
   const topOverlayInset = useStreamTopOverlayInset();
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
-  // not holding the offset (docs/agent-stream-disclosure.md).
+  // not holding the offset (docs/chat-timeline.md).
   const listContentContainerStyle = useMemo(
     () => [
       baseListContentContainerStyle,

@@ -1,3 +1,4 @@
+// New session subsystems live under `session/<domain>/`, not in this file.
 import {
   findCheckoutWorkspace,
   listCheckoutCandidates,
@@ -3809,6 +3810,8 @@ export class Session {
   }
 
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
+    // A dispatcher in this `??` chain must not be `async`: it would always return a Promise, even
+    // for messages it does not handle, and no later dispatcher would run.
     const promise =
       this.dispatchDomainSessionMessage(msg) ??
       this.dispatchSubscriptionMessage(msg, source) ??
