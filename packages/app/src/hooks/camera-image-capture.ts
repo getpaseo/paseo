@@ -11,8 +11,8 @@ export type CameraCaptureResult =
 export interface CameraCaptureAdapter {
   ensureCameraPermission: () => Promise<boolean>;
   /**
-   * Android can kill the app while the system camera is in front. The photo the
-   * user took is then handed back on the next launch instead of to the original call.
+   * Expo's way to get a photo back after Android kills the app while the camera is open. It returns
+   * null until expo/expo#43913 is fixed, so for now that photo is lost.
    */
   getPendingResult: () => Promise<CameraCaptureResult | null>;
   launchCamera: () => Promise<CameraCaptureResult>;
