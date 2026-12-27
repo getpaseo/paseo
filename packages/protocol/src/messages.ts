@@ -368,6 +368,12 @@ const MutableRelayConfigSchema = z
     // COMPAT(relayProtectedSecurity): added in v0.13.0, keep optional while old daemons are supported.
     // When true the daemon admits only relay sessions that negotiated protected endpoint security.
     requireProtectedSecurity: z.boolean().optional(),
+    // COMPAT(relayControls): added in v0.23.0, optional while older daemons omit the addresses.
+    // Read-only here: `daemon.relay.set.request` changes them.
+    endpoint: z.string().optional(),
+    publicEndpoint: z.string().optional(),
+    useTls: z.boolean().optional(),
+    publicUseTls: z.boolean().optional(),
   })
   .passthrough();
 
@@ -1859,6 +1865,19 @@ export const DaemonTailscaleSetRequestSchema = z.object({
   type: z.literal("daemon.tailscale.set.request"),
   requestId: z.string(),
   enabled: z.boolean(),
+  confirmed: z.boolean().optional(),
+});
+
+// Omitted settings keep their value. `endpoint: null` returns to the hosted relay and drops the
+// public address too; `publicEndpoint: null` makes other devices use `endpoint`.
+export const DaemonRelaySetRequestSchema = z.object({
+  type: z.literal("daemon.relay.set.request"),
+  requestId: z.string(),
+  enabled: z.boolean().optional(),
+  endpoint: z.string().nullable().optional(),
+  useTls: z.boolean().optional(),
+  publicEndpoint: z.string().nullable().optional(),
+  publicUseTls: z.boolean().nullable().optional(),
   confirmed: z.boolean().optional(),
 });
 
@@ -4356,6 +4375,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
   DaemonTailscaleSetRequestSchema,
+  DaemonRelaySetRequestSchema,
   DaemonGetPairingOfferRequestSchema,
   DaemonConfigReloadRequestSchema,
   DaemonAuthPasswordSetRequestSchema,
@@ -4832,6 +4852,8 @@ export const ServerInfoStatusPayloadSchema = z
         speechSettings: z.boolean().optional(),
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         relayConfig: z.boolean().optional(),
+        // COMPAT(relayControls): added in v0.23.0, remove gate after 2027-06-27.
+        relayControls: z.boolean().optional(),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
@@ -6577,6 +6599,44 @@ const TailscaleStatusSchema = z.object({
   disconnectsCurrentConnection: z.boolean().optional(),
 });
 
+// COMPAT(relayControls): added in v0.23.0. Everything after `publicUseTls` is optional because
+// daemons without `features.relayControls` omit it.
+export const DaemonRelayStatusSchema = z.object({
+  enabled: z.boolean(),
+  endpoint: z.string(),
+  publicEndpoint: z.string(),
+  useTls: z.boolean(),
+  publicUseTls: z.boolean(),
+  requireProtectedSecurity: z.boolean().optional(),
+  isDefaultEndpoint: z.boolean().optional(),
+  // The daemon's own connection to the relay. It keeps retrying in "reconnecting" (the connection
+  // dropped) and in "error" (the latest attempt failed).
+  state: z.enum(["off", "connecting", "connected", "reconnecting", "error"]).optional(),
+  lastError: z.string().nullable().optional(),
+  // A launch override owns the setting. The source names it, like "PASEO_RELAY_ENABLED" or
+  // "--no-relay". Each endpoint lock covers the address and its TLS setting together.
+  lockedBy: z.literal("launch").optional(),
+  lockedBySource: z.string().optional(),
+  endpointLockedBy: z.literal("launch").optional(),
+  endpointLockedBySource: z.string().optional(),
+  publicEndpointLockedBy: z.literal("launch").optional(),
+  publicEndpointLockedBySource: z.string().optional(),
+  // Whether turning off or moving the relay would disconnect the source of this request.
+  disconnectsCurrentConnection: z.boolean().optional(),
+  connectedClientCount: z.number().int().nonnegative().optional(),
+});
+
+export const DaemonRelaySetResponseSchema = z.object({
+  type: z.literal("daemon.relay.set.response"),
+  payload: z.object({
+    requestId: z.string(),
+    // True when nothing changed because the request would disconnect clients and was not confirmed.
+    confirmationRequired: z.boolean(),
+    disconnectedSessionCount: z.number().int().nonnegative(),
+    relay: DaemonRelayStatusSchema,
+  }),
+});
+
 const ExtraListenerStatusSchema = z.object({
   address: z.string(),
   state: z.enum(["waiting", "listening"]),
@@ -6605,16 +6665,7 @@ export const DaemonGetStatusResponseSchema = z.object({
       listen: z.string().nullable(),
       tailscale: TailscaleStatusSchema.optional(),
       extraListeners: z.array(ExtraListenerStatusSchema).optional(),
-      relay: z
-        .object({
-          enabled: z.boolean(),
-          endpoint: z.string(),
-          publicEndpoint: z.string(),
-          useTls: z.boolean(),
-          publicUseTls: z.boolean(),
-        })
-        .nullable()
-        .optional(),
+      relay: DaemonRelayStatusSchema.nullable().optional(),
       providers: z.array(
         z.object({
           provider: z.string(),
@@ -9056,6 +9107,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonTailscaleSetResponseSchema,
+  DaemonRelaySetResponseSchema,
   DaemonGetPairingOfferResponseSchema,
   DaemonConfigReloadResponseSchema,
   DaemonAuthPasswordSetResponseSchema,
@@ -9960,3 +10012,6 @@ export function parseServerInfoStatusPayload(payload: unknown): ServerInfoStatus
 
 export type TailscaleStatus = z.infer<typeof TailscaleStatusSchema>;
 export type DaemonTailscaleSetResponse = z.infer<typeof DaemonTailscaleSetResponseSchema>;
+export type DaemonRelayStatus = z.infer<typeof DaemonRelayStatusSchema>;
+export type DaemonRelaySetRequest = z.infer<typeof DaemonRelaySetRequestSchema>;
+export type DaemonRelaySetResponse = z.infer<typeof DaemonRelaySetResponseSchema>;

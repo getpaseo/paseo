@@ -22,6 +22,13 @@ import {
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
+import {
+  applyRelaySettingsChange,
+  assertRelayChangeUnlocked,
+  assertRelayEnabledUnlocked,
+  type RelayLocks,
+  type RelaySettingsChange,
+} from "./relay-settings.js";
 import { resolveDaemonToolsFromMutableConfig } from "./tools-config.js";
 
 export type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
@@ -300,6 +307,10 @@ function isEqualValue(a: unknown, b: unknown): boolean {
 const RELOADABLE_PATHS = [
   "daemon.relay.enabled",
   "daemon.relay.requireProtectedSecurity",
+  "daemon.relay.endpoint",
+  "daemon.relay.publicEndpoint",
+  "daemon.relay.useTls",
+  "daemon.relay.publicUseTls",
   "daemon.mcp.enabled",
   "daemon.mcp.injectIntoAgents",
   "daemon.tools.enabled",
@@ -333,6 +344,10 @@ const RELOADABLE_PATHS = [
 const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.relay.enabled", "relay.enabled"],
   ["daemon.relay.requireProtectedSecurity", "relay.requireProtectedSecurity"],
+  ["daemon.relay.endpoint", "relay.endpoint"],
+  ["daemon.relay.publicEndpoint", "relay.publicEndpoint"],
+  ["daemon.relay.useTls", "relay.useTls"],
+  ["daemon.relay.publicUseTls", "relay.publicUseTls"],
   ["daemon.mcp.enabled", "mcp.enabled"],
   ["daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"],
   ["daemon.tools.enabled", "tools.enabled"],
@@ -372,6 +387,13 @@ const ALIASED_TOOL_RELOAD_PATHS = new Set<string>([
   "daemon.browserTools.enabled",
   "daemon.tools.enabled",
   "daemon.tools.groups.browser",
+]);
+
+// These follow another relay setting when unset, so they can change without anyone editing them.
+const INHERITED_RELAY_PATHS = new Set<string>([
+  "daemon.relay.publicEndpoint",
+  "daemon.relay.useTls",
+  "daemon.relay.publicUseTls",
 ]);
 
 function pathBelongsTo(path: string, owner: string): boolean {
@@ -604,6 +626,8 @@ function withNormalizedProvidersShownModels(
   );
 }
 
+type MutableRelayConfig = NonNullable<MutableDaemonConfig["relay"]>;
+
 export interface DaemonPasswordReloadOwner {
   reloadFromPersisted(persistedHash: string | undefined): { changed: boolean };
 }
@@ -616,7 +640,7 @@ export class DaemonConfigStore {
   private readonly changeListeners = new Set<ConfigListener>();
   private readonly applyListeners = new Set<ConfigApplyListener>();
   private readonly fieldChangeHandlers = new Map<string, Set<FieldChangeHandler>>();
-  private readonly relayEnabledMutable: boolean;
+  private readonly relayLocks: RelayLocks;
   private readonly reloadSource: DaemonConfigReloadSource | undefined;
   private readonly startupPersisted: PersistedConfig;
   private readonly speechOwner: SpeechSettingsOwner | undefined;
@@ -629,7 +653,7 @@ export class DaemonConfigStore {
     initial: MutableDaemonConfig,
     logger?: LoggerLike,
     options: {
-      relayEnabledMutable?: boolean;
+      relayLocks?: RelayLocks;
       reloadSource?: DaemonConfigReloadSource;
       startupPersisted?: PersistedConfig;
       speech?: SpeechSettingsOwner;
@@ -637,7 +661,7 @@ export class DaemonConfigStore {
   ) {
     this.paseoHome = paseoHome;
     this.logger = getLogger(logger);
-    this.relayEnabledMutable = options.relayEnabledMutable ?? true;
+    this.relayLocks = options.relayLocks ?? {};
     this.reloadSource = options.reloadSource;
     this.speechOwner = options.speech;
     this.startupPersisted = options.startupPersisted ?? loadPersistedConfig(paseoHome, this.logger);
@@ -721,11 +745,7 @@ export class DaemonConfigStore {
   private async applySupportedPatch(
     parsedPatch: SupportedMutableConfigPatch,
   ): Promise<MutableDaemonConfig> {
-    if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
-      throw new Error(
-        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
-      );
-    }
+    if (parsedPatch.relay?.enabled !== undefined) assertRelayEnabledUnlocked(this.relayLocks);
     const { removeProviders = [], ...submittedPatch } = parsedPatch;
     const patch = this.foldPatchProfiles(submittedPatch);
     const removedProviders = Array.from(new Set(removeProviders));
@@ -836,6 +856,45 @@ export class DaemonConfigStore {
     });
   }
 
+  /**
+   * Saves and applies a relay change as one queued step. `approve` sees the relay settings the
+   * daemon would run with; when it returns false nothing changes and this resolves to false.
+   */
+  public updateRelay(
+    change: RelaySettingsChange,
+    approve: (next: MutableRelayConfig) => boolean,
+  ): Promise<boolean> {
+    return this.enqueue(async () => {
+      assertRelayChangeUnlocked(change, this.relayLocks);
+      if (!this.reloadSource) {
+        throw new Error("Relay settings are unavailable for this daemon instance");
+      }
+      const withChange = (source: PersistedConfig): PersistedConfig => ({
+        ...source,
+        daemon: {
+          ...source.daemon,
+          relay: applyRelaySettingsChange(source.daemon?.relay ?? {}, change),
+        },
+      });
+      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const nextPersisted = withChange(persisted);
+      const knownNext = withChange(this.lastKnownPersisted);
+      const relay = this.reloadSource.resolve(knownNext).mutable.relay ?? { enabled: true };
+      const next = MutableDaemonConfigSchema.parse({ ...this.current, relay });
+      if (!approve(relay)) return false;
+
+      await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
+      try {
+        this.applyReplacement(next, { removedProviders: [] });
+      } catch (error) {
+        await savePersistedConfigAsync(this.paseoHome, persisted, this.logger);
+        throw error;
+      }
+      this.lastKnownPersisted = knownNext;
+      return true;
+    });
+  }
+
   public reload(): Promise<DaemonConfigReloadResult> {
     return this.enqueue(() => this.reloadPersisted());
   }
@@ -871,7 +930,8 @@ export class DaemonConfigStore {
         return false;
       }
       if (
-        ALIASED_TOOL_RELOAD_PATHS.has(persistedPath) &&
+        (ALIASED_TOOL_RELOAD_PATHS.has(persistedPath) ||
+          INHERITED_RELAY_PATHS.has(persistedPath)) &&
         !changedSinceLastApply.some((path) => pathBelongsTo(path, persistedPath))
       ) {
         return false;
@@ -1082,7 +1142,7 @@ export class DaemonConfigStore {
         persisted: source,
         patch,
         removeProviders,
-        persistRelayEnabled: this.relayEnabledMutable,
+        persistRelayEnabled: this.relayLocks.enabled === undefined,
         pluginsBeforePatch: this.current.plugins ?? {},
         mergeSpeech: this.speechOwner
           ? (persistedSource, speechPatch) => this.speechOwner!.merge(persistedSource, speechPatch)
