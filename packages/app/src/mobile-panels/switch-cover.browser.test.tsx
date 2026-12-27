@@ -19,11 +19,13 @@ import {
   PointerCapabilitiesProvider,
 } from "@/hooks/pointer-capabilities";
 import { i18n } from "@/i18n/i18next";
+import { RouteLocationProvider } from "@/navigation/route-location";
 import { createRealStack } from "@/navigation/route-location/testing";
 import {
   getFocusedWorkspaceSelection,
   registerWorkspaceRouteNavigationRef,
 } from "@/navigation/workspace-route-navigation";
+import { PresentedWorkspaceProvider } from "@/screens/workspace/presented-workspace";
 import { MobilePanelsProvider, useSettledMobilePanel } from "@/mobile-panels/provider";
 import {
   SWITCH_SPINNER_DELAY_MS,
@@ -167,6 +169,29 @@ function SwitchProbe({
   return null;
 }
 
+interface SwitchOverrides {
+  prepare: (dest: ActiveWorkspaceSelection) => () => void;
+  navigate: (dest: ActiveWorkspaceSelection) => void;
+}
+
+function SwitchProviders({
+  overrides,
+  children,
+}: {
+  overrides: SwitchOverrides;
+  children: ReactNode;
+}) {
+  return (
+    <RouteLocationProvider>
+      <PresentedWorkspaceProvider>
+        <MobilePanelsProvider>
+          <WorkspaceSwitchProvider overrides={overrides}>{children}</WorkspaceSwitchProvider>
+        </MobilePanelsProvider>
+      </PresentedWorkspaceProvider>
+    </RouteLocationProvider>
+  );
+}
+
 function HarnessNavigator({
   navRef,
   overrides,
@@ -174,31 +199,26 @@ function HarnessNavigator({
   backPressSource,
 }: {
   navRef: ReturnType<typeof createNavigationContainerRef<ReactNavigation.RootParamList>>;
-  overrides: {
-    prepare: (dest: ActiveWorkspaceSelection) => () => void;
-    navigate: (dest: ActiveWorkspaceSelection) => void;
-  };
+  overrides: SwitchOverrides;
   closeSidebar: () => void;
   backPressSource?: BackPressSource;
 }) {
   return (
     <NavigationContainer ref={navRef}>
-      <MobilePanelsProvider>
-        <WorkspaceSwitchProvider overrides={overrides}>
-          <SwitchProbe closeSidebar={closeSidebar} backPressSource={backPressSource} />
-          <WorkspaceSwitchDeck>
-            <RootStack.Navigator initialRouteName="h/[serverId]">
-              <RootStack.Screen
-                name="h/[serverId]"
-                component={HostRoute}
-                initialParams={INITIAL_HOST_PARAMS}
-              />
-              <RootStack.Screen name="settings/[section]" component={SettingsRoute} />
-              <RootStack.Screen name="new" component={NewWorkspaceRoute} />
-            </RootStack.Navigator>
-          </WorkspaceSwitchDeck>
-        </WorkspaceSwitchProvider>
-      </MobilePanelsProvider>
+      <SwitchProviders overrides={overrides}>
+        <SwitchProbe closeSidebar={closeSidebar} backPressSource={backPressSource} />
+        <WorkspaceSwitchDeck>
+          <RootStack.Navigator initialRouteName="h/[serverId]">
+            <RootStack.Screen
+              name="h/[serverId]"
+              component={HostRoute}
+              initialParams={INITIAL_HOST_PARAMS}
+            />
+            <RootStack.Screen name="settings/[section]" component={SettingsRoute} />
+            <RootStack.Screen name="new" component={NewWorkspaceRoute} />
+          </RootStack.Navigator>
+        </WorkspaceSwitchDeck>
+      </SwitchProviders>
     </NavigationContainer>
   );
 }
