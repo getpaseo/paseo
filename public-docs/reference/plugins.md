@@ -2576,6 +2576,8 @@ export default function contribute(client: PluginClientContext) {
 | `openScreen` | Opens one of this plugin's screens on the screen's host: `{ screenId, params? }`. Unknown screen IDs throw. Requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.                                                                            |
 | `navigation` | Optional client navigation. `openAgent({ agentId, serverId? })` and `openWorkspace({ workspaceId, serverId? })` open targets on `serverId`, or on the selected host when omitted. `openBrowser({ url, workspaceId, serverId? })` is available only on Electron; see [links and browsers](#external-links-and-workspace-browsers). |
 
+Use `navigation.openProviderSubagent?.({ parentAgentId, subagentId, serverId })` to open a read-only transcript tab in the parent agent's workspace. Omit `serverId` to use the selected host. The method throws if the parent is unavailable on that host. Older clients omit the method.
+
 If `navigation?.supportsFocusHost` is true, pass `focusHost: true` to `openAgent` or `openWorkspace`.
 Paseo selects only the destination host in the workspace sidebar, clears the project and label
 filters, and keeps the grouping mode. Omit the option to preserve the existing filters.

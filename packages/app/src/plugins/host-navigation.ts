@@ -36,6 +36,11 @@ export function usePluginHostNavigation(
             workspaceId,
           }),
         onNavigate,
+        resolveAgentWorkspace: ({ serverId: targetServerId, agentId }) => {
+          const session = useSessionStore.getState().sessions[targetServerId];
+          const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+          return agent?.workspaceId ?? null;
+        },
       }),
     [onNavigate, serverId],
   );
