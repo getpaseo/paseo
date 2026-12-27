@@ -2,13 +2,7 @@ import { CompactSidebarTopChrome } from "./desktop/compact-sidebar-top-chrome";
 import { router } from "expo-router";
 import { SidebarViewSlot, useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
-import type { LucideIcon } from "lucide-react-native";
-import Archive from "lucide-react-native/icons/archive";
-import Blocks from "lucide-react-native/icons/blocks";
-import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
-import Server from "lucide-react-native/icons/server";
-import Settings from "lucide-react-native/icons/settings";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -84,7 +78,6 @@ import {
 import {
   iconButtonChromeHang,
   useIconButtonChromeHitSlop,
-  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 import { PillGroup } from "@/components/ui/pill-surface";
@@ -96,7 +89,7 @@ import {
   useToolbarStyle,
 } from "@/components/ui/toolbar-chrome";
 import { useEdgeResize } from "@/components/resize-handle";
-import { DensityIcon } from "@/components/ui/density-icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BAR_HEIGHT, HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative as platformIsNative } from "@/constants/platform";
@@ -117,7 +110,6 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
-  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   builtinSidebarNavShortcutAction,
   shownSidebarItems,
@@ -681,14 +673,14 @@ export function DesktopSidebarTopChrome({
         onPress={handleSearch}
         testID="sidebar-search"
         label={searchLabel}
-        icon={builtinSidebarNavIcon("search")}
+        icon="search"
         shortcutKeys={searchKeys}
       />
       <TopBarIconButton
         onPress={handleNewWorkspace}
         testID="sidebar-global-new-workspace"
         label={newWorkspaceLabel}
-        icon={builtinSidebarNavIcon("new-workspace")}
+        icon="plus"
         shortcutKeys={newWorkspaceKeys}
       />
     </>
@@ -751,10 +743,9 @@ function TopBarIconButton({
   onPress: () => void;
   testID: string;
   label: string;
-  icon: LucideIcon;
+  icon: IconName;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
 }) {
-  const chromeScope = useIconButtonChromeScope();
   const buttonStyle = useIconButtonChromeStyle({ size: "large" });
   const hitSlop = useIconButtonChromeHitSlop("large");
   return (
@@ -771,13 +762,7 @@ function TopBarIconButton({
         dataSet={WINDOW_NO_DRAG_DATASET}
         onPress={onPress}
       >
-        {({ hovered }) => (
-          <DensityIcon
-            icon={icon}
-            size={chromeScope === "pill" ? "lg" : "md"}
-            color={hovered ? "foreground" : "foregroundMuted"}
-          />
-        )}
+        {({ hovered }) => <Icon name={icon} tone={hovered ? "foreground" : undefined} />}
       </TooltipTrigger>
       <TooltipContent side="bottom" align="center" offset={8} testID={`${testID}-tooltip`}>
         <IconTooltipContent label={label} shortcutKeys={shortcutKeys} />
@@ -815,7 +800,7 @@ function SidebarFooterHostPicker({
         onPress={handleOpen}
         testID="sidebar-hosts-trigger"
         label={label}
-        icon={Server}
+        icon="hosts"
         // Server's two boxes fill more of the square than the other glyphs.
         iconSizeAdjustment={-1}
       />
@@ -967,7 +952,7 @@ export function SidebarFooter({
             onPress={handleOpenProject}
             testID="sidebar-add-project"
             label={labels.addProject}
-            icon={FolderPlus}
+            icon="add-project"
             shortcutKeys={newAgentKeys}
           />
         ) : null}
@@ -985,7 +970,7 @@ export function SidebarFooter({
             onPress={handleSchedules}
             testID="sidebar-schedules"
             label={labels.schedules}
-            icon={builtinSidebarNavIcon("schedules")}
+            icon="schedules"
             active={schedulesOpen}
           />
         ) : null}
@@ -994,7 +979,7 @@ export function SidebarFooter({
             onPress={handleArchived}
             testID="sidebar-archived"
             label={labels.archived}
-            icon={Archive}
+            icon="archive"
             active={archivedOpen}
           />
         ) : null}
@@ -1003,7 +988,7 @@ export function SidebarFooter({
             onPress={handlePlugins}
             testID="sidebar-plugins"
             label={labels.plugins}
-            icon={Blocks}
+            icon="plugins"
             active={pluginsOpen}
           />
         ) : null}
@@ -1043,7 +1028,7 @@ export function SidebarFooter({
             onPress={handleSettings}
             testID="sidebar-settings"
             label={labels.settings}
-            icon={Settings}
+            icon="settings"
             shortcutKeys={settingsKeys}
           />
         ) : null}
@@ -1073,12 +1058,7 @@ export function SidebarFooter({
 function SidebarUsageIcon({ label }: { label: string }) {
   const openUsage = useOpenSidebarUsage();
   return (
-    <FooterIconButton
-      onPress={openUsage}
-      testID="sidebar-usage-icon"
-      label={label}
-      icon={builtinSidebarNavIcon("usage")}
-    />
+    <FooterIconButton onPress={openUsage} testID="sidebar-usage-icon" label={label} icon="usage" />
   );
 }
 

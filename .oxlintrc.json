@@ -1259,7 +1259,8 @@
             ]
           }
         ],
-        "paseo/rich-text-boundary": "error"
+        "paseo/rich-text-boundary": "error",
+        "paseo/sf-symbol-boundary": "error"
       }
     },
     {

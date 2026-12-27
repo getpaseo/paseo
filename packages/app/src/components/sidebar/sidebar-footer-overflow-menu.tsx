@@ -5,7 +5,6 @@ import type { PluginSidebarNavItem } from "@/sidebar-nav";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
 import Blocks from "lucide-react-native/icons/blocks";
-import ChevronUp from "lucide-react-native/icons/chevron-up";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Plus from "lucide-react-native/icons/plus";
@@ -241,7 +240,7 @@ export function SidebarFooterOverflowMenu({
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <SidebarFooterMenuTrigger
         buttonRef={triggerRef}
-        icon={ChevronUp}
+        icon="chevron-up"
         label={t("sidebar.actions.moreActions")}
         menuOpen={open}
         testID="sidebar-footer-overflow"

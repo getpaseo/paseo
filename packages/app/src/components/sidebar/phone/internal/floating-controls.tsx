@@ -1,11 +1,8 @@
-import Server from "lucide-react-native/icons/server";
-import Settings from "lucide-react-native/icons/settings";
-import X from "lucide-react-native/icons/x";
 import { memo, useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type ViewStyle } from "react-native";
 import Animated, { type AnimatedStyle } from "react-native-reanimated";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
 import { useOpenNewWorkspace } from "@/components/sidebar/sidebar-nav-rows";
 import type { SidebarListBottomInsets } from "@/components/sidebar/sidebar-list-scroll";
@@ -18,14 +15,10 @@ import {
 } from "@/components/ui/floating-bar";
 import { FloatingCapsule } from "@/components/ui/floating-action-button";
 import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
-import {
-  useIconButtonChromeGlyphSize,
-  useIconButtonChromeStyle,
-} from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
+import { Icon } from "@/components/ui/icon";
+import { useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import {
-  builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
   type PluginSidebarNavItem,
   type SidebarPlace,
@@ -45,11 +38,6 @@ export function phoneFloatingControlsInsets(bottomSafeArea: number): SidebarList
   };
 }
 
-const ThemedSearch = withUnistyles(builtinSidebarNavIcon("search"));
-const ThemedServer = withUnistyles(Server);
-const ThemedSettings = withUnistyles(Settings);
-const ThemedX = withUnistyles(X);
-
 export function PhoneHostsButton({
   onAddHost,
   onManageHosts,
@@ -58,7 +46,6 @@ export function PhoneHostsButton({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   const hostsLabel = t("sidebar.actions.hosts");
   const openHosts = useCallback(() => setOpen(true), []);
 
@@ -80,7 +67,7 @@ export function PhoneHostsButton({
           onPress={openHosts}
           testID="sidebar-hosts-trigger"
         >
-          <ThemedServer size={glyphSize} uniProps={foregroundIconColorMapping} />
+          <Icon name="hosts" />
         </ToolbarButton>
       </View>
     </SidebarHostPicker>
@@ -89,7 +76,6 @@ export function PhoneHostsButton({
 
 export function PhoneCloseButton({ onPress }: { onPress: () => void }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   return (
     <ToolbarButton
       size="floating"
@@ -99,7 +85,7 @@ export function PhoneCloseButton({ onPress }: { onPress: () => void }) {
       testID="sidebar-close"
       nativeID="sidebar-close"
     >
-      <ThemedX size={glyphSize} uniProps={foregroundIconColorMapping} />
+      <Icon name="close" />
     </ToolbarButton>
   );
 }
@@ -108,7 +94,6 @@ export function PhoneSearchButton() {
   const { t } = useTranslation();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const openSearch = useCallback(() => setCommandCenterOpen(true), [setCommandCenterOpen]);
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   return (
     <ToolbarButton
       size="floating"
@@ -117,14 +102,13 @@ export function PhoneSearchButton() {
       onPress={openSearch}
       testID="sidebar-search"
     >
-      <ThemedSearch size={glyphSize} uniProps={foregroundIconColorMapping} />
+      <Icon name="search" />
     </ToolbarButton>
   );
 }
 
 export function PhoneSettingsButton({ onPress }: { onPress: () => void }) {
   const { t } = useTranslation();
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   return (
     <ToolbarButton
       size="floating"
@@ -133,7 +117,7 @@ export function PhoneSettingsButton({ onPress }: { onPress: () => void }) {
       onPress={onPress}
       testID="sidebar-settings"
     >
-      <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
+      <Icon name="settings" />
     </ToolbarButton>
   );
 }
@@ -146,15 +130,7 @@ export function PhoneMoreButton({
   actions: PhoneMoreActions;
 }) {
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
-  const glyphSize = useIconButtonChromeGlyphSize("floating", true);
-  return (
-    <PhoneMoreSheet
-      place={place}
-      actions={actions}
-      triggerStyle={capsuleButtonStyle}
-      glyphSize={glyphSize}
-    />
-  );
+  return <PhoneMoreSheet place={place} actions={actions} triggerStyle={capsuleButtonStyle} />;
 }
 
 /** Shared launcher wiring used by both the horizontal phone bar and folded Duo vertical bar. */

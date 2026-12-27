@@ -83,7 +83,10 @@ describe("MobileWorkspaceTabSwitcherTrigger", () => {
   ])(
     "matches the production Explorer PanelRight glyph size and color in $label",
     async ({ toolbarStyle, expectedChromeSize }) => {
-      const expectedSize = iconButtonChromeGlyphSize(expectedChromeSize);
+      const expectedSize = iconButtonChromeGlyphSize(
+        expectedChromeSize,
+        expectedChromeSize === "floating",
+      );
       await renderPair({ toolbarStyle, tabCount: 1 });
 
       const switcherIcon = container.querySelector(
@@ -135,9 +138,9 @@ describe("MobileWorkspaceTabSwitcherTrigger", () => {
 
   it("matches Explorer PanelRight color across Default Dark, Light, and Pure Black", async () => {
     const themes = [
-      { name: "darkTeal", expected: darkTheme.colors.foregroundMuted },
-      { name: "light", expected: lightTheme.colors.foregroundMuted },
-      { name: "darkPureBlack", expected: darkPureBlackTheme.colors.foregroundMuted },
+      { name: "darkTeal", expected: darkTheme.colors.foreground },
+      { name: "light", expected: lightTheme.colors.foreground },
+      { name: "darkPureBlack", expected: darkPureBlackTheme.colors.foreground },
     ] as const;
 
     for (const { name, expected } of themes) {

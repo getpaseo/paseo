@@ -23,10 +23,7 @@ import {
 } from "@gorhom/bottom-sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
-import type { LucideIcon } from "lucide-react-native";
-import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import Search from "lucide-react-native/icons/search";
-import X from "lucide-react-native/icons/x";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
@@ -54,6 +51,7 @@ import {
   mutedIconColorMapping,
   useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
+import { Icon, type IconComponent, type IconName } from "@/components/ui/icon";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
@@ -371,17 +369,14 @@ function SheetContent({ style, children }: { style: StyleProp<ViewStyle>; childr
 }
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const ThemedHeaderGlyph = withUnistyles(function HeaderGlyph({
-  icon: Icon,
-  size,
-  color,
-}: {
-  icon: LucideIcon;
-  size: number;
-  color?: string;
-}) {
-  return <Icon size={size} color={color} />;
-});
+
+/** An app icon by name, or a component for an action the app has no name for. */
+type SheetHeaderIcon = IconName | IconComponent;
+
+function HeaderGlyph({ icon }: { icon: SheetHeaderIcon }) {
+  if (typeof icon === "string") return <Icon name={icon} bareSize="md" />;
+  return <Icon glyph={icon} bareSize="md" />;
+}
 
 /**
  * The one icon button of a sheet header: the back arrow, the close X, and every action passed
@@ -396,7 +391,7 @@ export function SheetHeaderIconButton({
   disabled = false,
   testID,
 }: {
-  icon: LucideIcon;
+  icon: SheetHeaderIcon;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   onPress: () => void;
@@ -417,7 +412,7 @@ export function SheetHeaderIconButton({
       {busy ? (
         <ThemedLoadingSpinner size={glyphSize} uniProps={mutedIconColorMapping} />
       ) : (
-        <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
+        <HeaderGlyph icon={icon} />
       )}
     </ToolbarButton>
   );
@@ -430,17 +425,16 @@ export function SheetHeaderMenuButton({
   disabled = false,
   testID,
 }: {
-  icon: LucideIcon;
+  icon: SheetHeaderIcon;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
   disabled?: boolean;
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
-  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
-      <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
+      <HeaderGlyph icon={icon} />
     </ToolbarButton>
   );
 }
@@ -451,7 +445,7 @@ function SheetHeaderBackButton({ back }: { back: SheetHeaderBack }) {
   const button = (
     <ToolbarPill floating={false} testID="sheet-header-back-pill">
       <SheetHeaderIconButton
-        icon={ArrowLeft}
+        icon="back"
         label={back.accessibilityLabel ?? back.label ?? t("common.actions.back")}
         onPress={back.onPress}
         testID="sheet-header-back"
@@ -542,7 +536,7 @@ export function SheetHeaderView({
             {showCloseButton ? (
               <ToolbarPill floating={false} testID="sheet-header-close-pill">
                 <SheetHeaderIconButton
-                  icon={X}
+                  icon="close"
                   label={t("common.actions.close")}
                   onPress={onClose}
                   testID={closeTestID}
@@ -1139,7 +1133,11 @@ function AdaptiveModalSheetPresentation({
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
             <ToolbarPill floating={false} testID="sheet-header-close-pill">
-              <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+              <SheetHeaderIconButton
+                icon="close"
+                label={t("common.actions.close")}
+                onPress={onClose}
+              />
             </ToolbarPill>
           </View>
         </IconButtonChromeProvider>

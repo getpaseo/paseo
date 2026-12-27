@@ -1,8 +1,9 @@
-import { useMemo, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
 // oxlint-disable-next-line paseo/no-raw-pressable -- Sidebar footer buttons draw their own interaction highlight.
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { DensityIcon } from "@/components/ui/density-icon";
+import { Icon, type IconComponent, type IconName } from "@/components/ui/icon";
+import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useShortcutKeys } from "@/keyboard";
@@ -27,16 +28,18 @@ export function FooterIconButton({
   onPress: () => void;
   testID: string;
   label: string;
-  icon: ComponentProps<typeof DensityIcon>["icon"];
+  /** An app icon by name, or a plugin's own component. */
+  icon: IconName | IconComponent;
   active?: boolean;
   badge?: ReactNode;
   accessibilityLabel?: string;
-  /** Only for a glyph that reads larger than the others at the same size. */
+  /** Only for a glyph that reads larger than the others at the same size. Pills ignore it. */
   iconSizeAdjustment?: number;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
   buttonRef?: RefObject<View | null>;
 }) {
   const chrome = useSidebarFooterIconChrome({ bareStyle: styles.footerIconButton, active });
+  const source = typeof icon === "string" ? { name: icon } : { glyph: icon };
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Tooltip delayDuration={300}>
@@ -60,11 +63,10 @@ export function FooterIconButton({
               {chrome.showBareHighlight ? (
                 <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
               ) : null}
-              <DensityIcon
-                icon={icon}
-                size="md"
-                sizeAdjustment={iconSizeAdjustment}
-                color={hovered || active ? "foreground" : "foregroundMuted"}
+              <Icon
+                {...source}
+                bareSize={iconButtonChromeGlyphSize("large") + iconSizeAdjustment}
+                tone={hovered || active ? "foreground" : undefined}
               />
               {badge}
             </>
