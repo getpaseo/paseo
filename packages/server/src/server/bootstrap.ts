@@ -137,7 +137,7 @@ import {
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { creationStoreSchema } from "./creation/index.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
-import { AgentStorage } from "./agent/agent-storage.js";
+import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
 import { AccessService, accessSchema } from "./access/index.js";
 import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
@@ -148,6 +148,7 @@ import {
   type PaseoToolHostDependencies,
 } from "./agent/tools/paseo-tools.js";
 import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
+import { providerInstancesSchema } from "./agent/provider-instances/index.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
@@ -234,11 +235,13 @@ import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
 import {
   createRequireBearerMiddleware,
+  passwordSourceKeyForHttpRequest,
   resolveAgentMcpCaller,
   type DaemonAuthConfig,
+  type ResolvedDaemonAuthConfig,
 } from "./auth.js";
 import { AgentMcpTokenRegistry } from "./agent/mcp-token-registry.js";
-import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { resolveDaemonPasswordStore } from "./auth/daemon-password-store.js";
 import {
   isOwnerSocket,
   isUnixOwnerEndpoint,
@@ -505,6 +508,8 @@ export interface PaseoDaemonDependencies {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
+  /** Where workspace reconciliation reads checkouts. Defaults to the daemon's Git service. */
+  reconciliationCheckouts?: Pick<WorkspaceGitServiceImpl, "getCheckout">;
   getTailscaleNetwork?: () => TailscaleNetwork;
   hubRelationshipRemote?: HubRelationshipRemote;
   hubRelationshipClock?: HubRelationshipClock;
@@ -684,6 +689,8 @@ export async function createPaseoDaemon(
         workspaceRegistrySchema,
         creationStoreSchema,
         messageReceiptsSchema,
+        agentStorageSchema,
+        providerInstancesSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
     });
@@ -784,7 +791,7 @@ async function assemblePaseoDaemon({
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
       usageSession: (id) => agentManager.usageSession(id),
-      providerEnvironments: () => providerSnapshotManager.listProviderEnvironments(),
+      usageProviders: () => providerSnapshotManager.listUsageProviders(),
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),
       isProviderActive: (provider, options) =>
         providerSnapshotManager.isProviderActiveForUsage(provider, options),
@@ -978,13 +985,9 @@ async function assemblePaseoDaemon({
   mountWebUi(app, config, logger);
 
   let ownerListener: OwnerListener | null = null;
-  const passwordStore =
-    config.auth?.passwordStore ??
-    new DaemonPasswordStore({
-      initialHash: config.auth?.password,
-      managedByEnv: config.auth?.managedByEnv === true,
-      persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
-    });
+  const passwordStore = resolveDaemonPasswordStore(config.auth, (hash) =>
+    daemonConfigStore.persistAuthPasswordHash(hash),
+  );
   daemonConfigStore.attachPasswordOwner(passwordStore);
   const accessService = new AccessService({
     database,
@@ -994,9 +997,9 @@ async function assemblePaseoDaemon({
     passwordStore,
     logger: logger.child({ module: "access" }),
   });
-  const daemonAuth: DaemonAuthConfig = {
+  const daemonAuth: ResolvedDaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
-    verifyPassword: (token) => passwordStore.verify(token),
+    verifyPassword: (token, options) => passwordStore.verify(token, options),
     managedByEnv: passwordStore.getStatus().managedByEnv,
     passwordStore,
     accessService,
@@ -1014,7 +1017,7 @@ async function assemblePaseoDaemon({
             : {}),
           ...(sanitizedHeaders ? { headers: sanitizedHeaders } : {}),
         },
-        authenticate: (conn) => pluginRuntime.authenticateAccess(conn),
+        authenticate: pluginRuntime.accessAuthenticators.authenticate,
         resolveIdentity: (identity) => accessService.resolvePluginAuthenticatedAccount(identity),
       });
       if (auth.kind === "abstain") return auth;
@@ -1180,7 +1183,7 @@ async function assemblePaseoDaemon({
   });
   daemonConfigStore.attachListeners(listeners);
 
-  const agentStorage = new AgentStorage(config.agentStoragePath, logger);
+  const agentStorage = new AgentStorage(config.agentStoragePath, logger, { database });
   const projectRegistry = new FileBackedProjectRegistry(
     path.join(config.paseoHome, "projects", "projects.json"),
     logger,
@@ -1232,6 +1235,7 @@ async function assemblePaseoDaemon({
     }
   });
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    getArchivingAt: (id) => workspaceArchiveOperations.getArchivingAt(id),
     paseoHome: config.paseoHome,
     unarchiveWorkspaceAgents: (request) =>
       unarchiveWorkspaceAgents({
@@ -1250,6 +1254,7 @@ async function assemblePaseoDaemon({
   });
   const agentProviderRuntime = await createAgentProviderRuntime({
     paseoHome: config.paseoHome,
+    database,
     logger,
     snapshotManager: {
       refreshTimeoutMs: config.providerCatalogRefreshTimeoutMs,
@@ -1396,7 +1401,7 @@ async function assemblePaseoDaemon({
     projectRegistry,
     workspaceRegistry,
     logger,
-    workspaceGitService,
+    workspaceGitService: dependencies.reconciliationCheckouts ?? workspaceGitService,
     onProjectUpdate: (update) => wsServer?.publishProjectUpdate(update),
     onWorkspaceArchived: teardownArchivedWorkspaceRuntime,
     onWorkspacesChanged: async (workspaceIds) => {
@@ -1407,6 +1412,17 @@ async function assemblePaseoDaemon({
       });
     },
   });
+  // Its pass runs Git in project directories and writes the registries, so both teardown paths
+  // wait for it before they close the database and hand those directories back.
+  let reconciliationDisposal: Promise<void> | null = null;
+  const disposeWorkspaceReconciliation = () =>
+    (reconciliationDisposal ??= withTimeout({
+      promise: workspaceReconciliation.dispose(),
+      timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+      label: "finish workspace reconciliation",
+    }).catch((error) =>
+      logger.warn({ err: error }, "Workspace reconciliation did not finish before shutdown"),
+    ));
   await workspaceReconciliation.start();
   void workspaceReconciliation.reconcileNow().catch((error) => {
     logger.warn({ err: error }, "Initial workspace reconciliation failed");
@@ -1890,10 +1906,10 @@ async function assemblePaseoDaemon({
   logger.info({ elapsed: elapsed() }, "Schedule service recovered");
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
   // Startup loads persisted agent history once before restoring the registry.
-  const persistedRecords = await agentStorage.listAll();
+  const persistedRecordCount = await agentStorage.countAll();
   logger.info(
     { elapsed: elapsed() },
-    `Agent registry loaded (${persistedRecords.length} record${persistedRecords.length === 1 ? "" : "s"}); agents will initialize on demand`,
+    `Agent registry loaded (${persistedRecordCount} record${persistedRecordCount === 1 ? "" : "s"}); agents will initialize on demand`,
   );
   logger.info(
     "Voice mode configured for agent-scoped resume flow (no dedicated voice assistant provider)",
@@ -2158,8 +2174,7 @@ async function assemblePaseoDaemon({
         queryCallerAgentId: parseQueryCallerAgentId(req.query.callerAgentId),
         resolveAgentToken: (token) => agentMcpTokens.resolve(token),
         localIpc: isOwnerSocket(req.socket),
-        passwordHash: passwordStore.getPasswordHash(),
-        verifyPassword: (token) => passwordStore.verify(token),
+        sourceKey: passwordSourceKeyForHttpRequest(req),
         accessService,
       });
       if (caller.kind === "unauthorized") {
@@ -2551,6 +2566,7 @@ async function assemblePaseoDaemon({
     } catch (error) {
       // First, as in stop(): the resumes not yet started stay owed to the next start.
       restartRecovery.close();
+      await disposeWorkspaceReconciliation();
       await scheduleService.stop().catch(() => undefined);
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
@@ -2609,7 +2625,8 @@ async function assemblePaseoDaemon({
         .stop()
         .catch((error) => logger.warn({ err: error }, "Failed to stop MCP Server"));
       await hubRelationships.stop();
-      workspaceReconciliation.dispose();
+      // Starts no more Git work from here on; the pass under way is awaited below.
+      void disposeWorkspaceReconciliation();
       scriptHealthMonitor.stop();
       unsubscribeIdleRuntimeCleanup();
       await idleRuntimeCleanup.close();
@@ -2707,6 +2724,7 @@ async function assemblePaseoDaemon({
       projectConfigStore.dispose();
       workspaceFileObserver.dispose();
       wsServer?.closeReceiptStores();
+      await disposeWorkspaceReconciliation();
       // A failed shutdown step must not leave paseo.db open or leak the launcher lease.
       try {
         await timeline.close();

@@ -7,6 +7,7 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { isWeb } from "@/constants/platform";
 import {
   iconButtonChromeFrameStyle,
+  useIconButtonChromeHitSlop,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 
@@ -51,6 +52,8 @@ export function HeaderToggleButton({
     disabled: Boolean(disabled),
     style,
   });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const resolvedHitSlop = props.hitSlop ?? chromeHitSlop;
 
   return (
     <Tooltip delayDuration={tooltipDelayDuration} enabledOnDesktop enabledOnMobile={false}>
@@ -58,6 +61,7 @@ export function HeaderToggleButton({
         {...props}
         {...ariaExpandedProps}
         disabled={disabled}
+        hitSlop={resolvedHitSlop}
         onPress={onPress}
         style={combinedStyle}
       >

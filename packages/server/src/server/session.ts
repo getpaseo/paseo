@@ -18,6 +18,7 @@ import {
   createFetchAgentsPager,
   matchesAgentSnapshotFilters,
   type BackgroundVisibility,
+  type ListedAgent,
 } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import {
@@ -45,7 +46,6 @@ import {
   createAuthenticationSession,
   isAuthenticationRequest,
 } from "./authentication/index.js";
-import { searchTimeline } from "./agent/chat-search/index.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -76,7 +76,7 @@ import {
   toQueuedAgentMessagePayload,
   type AgentQueueBackend,
 } from "./session/agent-queue-source.js";
-import { handleSyncRequest } from "./sync/index.js";
+import { handleSyncRequest, SyncRefusedError } from "./sync/index.js";
 import { legacyWireEpoch, readLegacyWireCursor } from "./session/legacy-rewind-epoch/index.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -88,6 +88,7 @@ import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
   serializeAgentStreamEvent,
   type AgentSnapshotPayload,
   type AgentAttachment,
@@ -296,7 +297,11 @@ import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
-import { DaemonSession, type DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
+import {
+  DaemonSession,
+  type DaemonPasswordChangeOutcome,
+  type DaemonRuntimeConfig,
+} from "./session/daemon/daemon-session.js";
 import type { DaemonWebSocketRuntimeDiagnosticSnapshot } from "./session/daemon/diagnostics.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
 import { HubExecutionController } from "./hub/execution-controller.js";
@@ -315,7 +320,10 @@ import {
   type WorkspaceArchive,
   type WorkspaceArchiveFactory,
 } from "./workspace-archive/index.js";
+import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import type { SyncCollectionDelta } from "@getpaseo/protocol/sync/descriptor";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
+import type { LiveHeartbeatsBackend } from "./schedule/live-heartbeats.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import { isValidCheckoutDirectoryName } from "../utils/checkout-directory-name.js";
 import {
@@ -393,6 +401,7 @@ import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import {
   SessionAuthorization,
   type DaemonPermission,
+  type ScopedLocationTarget,
   type SessionScope,
   type WorkspaceScopeTarget,
 } from "./authorization/index.js";
@@ -583,6 +592,14 @@ interface PendingWorkspaceFlush {
   resolve: () => void;
   reject: (error: unknown) => void;
 }
+
+interface TimelineSubscription {
+  owner: OwnedSubscription;
+  agentIds: ReadonlySet<string>;
+  /** The chats this subscription has sent a message about. */
+  sentAgentIds: Set<string>;
+}
+
 interface WorkspaceUpdatesSubscriptionState {
   subscriptionId: string;
   owner: OwnedSubscription;
@@ -663,7 +680,6 @@ export interface SessionOptions {
   onBinaryMessage?: (frame: Uint8Array) => void;
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
   getTransportBufferedAmount?: (source?: object) => number | null;
-  getConnectedHostBufferedAmount?: () => number | null;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   publishWorkspaceArchiveUpdates?: (workspaceIds: Iterable<string>) => Promise<void>;
   onWorkspaceRecovered?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
@@ -685,6 +701,8 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
+  /** The daemon's live heartbeats collection, owned by the WebSocket server and shared by every session. */
+  liveHeartbeats: LiveHeartbeatsBackend;
   /** The daemon's file observer, owned by bootstrap and shared by every session. */
   workspaceFileObserver: FileObserver;
   /** The daemon's project config store, owned by bootstrap and shared by every session. */
@@ -825,7 +843,7 @@ export interface SessionOptions {
   setDaemonPassword?: (input: {
     password: string | null;
     currentPassword?: string;
-  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  }) => Promise<DaemonPasswordChangeOutcome>;
 }
 
 export type SessionLifecycleIntent =
@@ -1087,10 +1105,7 @@ export class Session {
   private registryMutationQueue: Promise<void> = Promise.resolve();
   private projectUpdateQueue: Promise<void> = Promise.resolve();
   private isCleanedUp = false;
-  private readonly timelineSubscriptions = new Map<
-    string,
-    { owner: OwnedSubscription; agentIds: Set<string> }
-  >();
+  private readonly timelineSubscriptions = new Map<string, TimelineSubscription>();
   private readonly clientSources = new Map<
     object,
     {
@@ -1158,6 +1173,7 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly liveHeartbeats: LiveHeartbeatsBackend;
   private readonly workspaceFileObserver: FileObserver;
   private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
@@ -1271,6 +1287,7 @@ export class Session {
         onError: (error, resource) =>
           this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
       });
+    this.liveHeartbeats = options.liveHeartbeats;
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
     const canAccessDaemonState = () =>
@@ -1340,6 +1357,7 @@ export class Session {
     });
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
+      getArchivingAt: (id) => this.workspaceArchiveOperations.getArchivingAt(id),
       paseoHome: this.paseoHome,
       unarchiveWorkspaceAgents: (request) =>
         unarchiveWorkspaceAgents({
@@ -1527,6 +1545,7 @@ export class Session {
       host: { emit: (msg) => this.emit(msg) },
       scheduleService,
       logger: this.sessionLogger,
+      flushLiveHeartbeats: () => this.liveHeartbeats.flush({}),
     });
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
@@ -1950,11 +1969,18 @@ export class Session {
     source?: object,
   ): Promise<void> {
     const agentIds = [...new Set(msg.agentIds)].sort();
-    // Attach before comparing: a row appended after the comparison reaches this owner live.
-    const owner = this.subscribeAgentTimelines(agentIds);
+    // Attach before comparing: a row appended after the answer reaches this owner live.
+    const { owner, sentAgentIds } = this.subscribeAgentTimelines(agentIds);
     const freshness = msg.cursors
       ? await this.answerTimelineFreshness(agentIds, msg.cursors, source)
-      : {};
+      : null;
+    // The client drops messages for a subscription it has not been told about, so a chat sent
+    // something before this answer has to fetch it. Nothing may await between here and the answer.
+    for (const agentId of sentAgentIds) {
+      if (freshness?.timelines[agentId] !== "current") continue;
+      freshness.timelines[agentId] = "behind";
+      delete freshness.agents[agentId];
+    }
     this.emitForSource(
       {
         type: "agent.timeline.set_subscription.response",
@@ -1969,7 +1995,7 @@ export class Session {
     );
   }
 
-  private subscribeAgentTimelines(agentIds: string[]): OwnedSubscription {
+  private subscribeAgentTimelines(agentIds: string[]): TimelineSubscription {
     const owner = this.delivery.begin(
       "timelines",
       undefined,
@@ -1985,10 +2011,24 @@ export class Session {
           agentIds.every((id) => this.scopeResolver.allowsAgentIdSync(id)),
       },
     );
-    this.timelineSubscriptions.set(owner.id, { owner, agentIds: new Set(agentIds) });
+    const subscription: TimelineSubscription = {
+      owner,
+      agentIds: new Set(agentIds),
+      sentAgentIds: new Set(),
+    };
+    this.timelineSubscriptions.set(owner.id, subscription);
     this.refreshObservationProducers();
     this.workspaceObservation.scheduleReconcile({ immediate: true });
-    return owner;
+    return subscription;
+  }
+
+  private sendToTimelineSubscription(
+    subscription: TimelineSubscription,
+    agentId: string,
+    message: SessionOutboundMessage,
+  ): void {
+    subscription.sentAgentIds.add(agentId);
+    subscription.owner.emit(message);
   }
 
   // COMPAT(timelineItemCapabilities): plugin items added in v0.8.0, notifications in v0.7.2,
@@ -2044,7 +2084,7 @@ export class Session {
         !this.supportsTimelineItem(serializedEvent.item, source)
       )
         continue;
-      subscription.owner.emit(messageFor(source));
+      this.sendToTimelineSubscription(subscription, event.agentId, messageFor(source));
     }
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit timeline delivery after 2027-03-09.
     for (const [source, { capabilities }] of this.clientSources) {
@@ -3344,6 +3384,13 @@ export class Session {
           this.sessionLogger.error({ err: error }, "Failed to release revoked browser hosting"),
         );
     }
+    if (!this.authorization.allowsPermission("automation.manage")) {
+      void this.delivery
+        .releaseFamily(LiveHeartbeatCollection.prefix)
+        .catch((error) =>
+          this.sessionLogger.error({ err: error }, "Failed to release revoked live heartbeats"),
+        );
+    }
     // Binary plugin events skip outbound permission checks, so revocation ends disallowed streams.
     void this.delivery
       .releaseDisallowed({
@@ -3417,7 +3464,9 @@ export class Session {
         this.workspaceRegistry.peekNearDirectories(directories)?.map(toScopeTarget),
       getAgentSync: (agentId) => {
         const live = this.agentManager.getAgent(agentId);
-        return live ? { workspaceId: live.workspaceId, cwd: live.cwd } : undefined;
+        if (live) return { workspaceId: live.workspaceId, cwd: live.cwd };
+        const stored = this.agentStorage.peekSync?.(agentId);
+        return stored ? { workspaceId: stored.workspaceId, cwd: stored.cwd } : undefined;
       },
       getAgent: async (agentId) => {
         const live = this.agentManager.getAgent(agentId);
@@ -4292,6 +4341,8 @@ export class Session {
         return this.handleArchivedAgentHeadSyncRequest(msg, source);
       case "workspace.archive.sync.request":
         return this.handleArchivedWorkspaceHeadSyncRequest(msg, source);
+      case "heartbeat.live.sync.request":
+        return this.handleLiveHeartbeatsSyncRequest(msg, source);
       case "agent.queue.withdraw.request":
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
@@ -6669,7 +6720,7 @@ export class Session {
       }
       await unarchiveAgentState(this.agentStorage, this.agentManager, snapshot.id);
       await this.agentUpdates.forwardLiveAgent(snapshot);
-      const timelineSize = (await this.agentManager.getTimeline(snapshot.id)).length;
+      const { size: timelineSize } = await this.agentManager.describeTimeline(snapshot.id);
       if (requestId) {
         const agentPayload = await this.buildAgentPayload(snapshot);
         this.emit({
@@ -6818,7 +6869,7 @@ export class Session {
       } else if (!liveAgent && storedRecord && !storedRecord.archivedAt) {
         await this.agentUpdates.forwardStoredAgent(storedRecord);
       }
-      const timelineSize = (await this.agentManager.getTimeline(agentId)).length;
+      const { size: timelineSize } = await this.agentManager.describeTimeline(agentId);
       if (requestId) {
         this.emit({
           type: "status",
@@ -7021,7 +7072,7 @@ export class Session {
       const source = subscription.owner.source;
       if (!subscription.agentIds.has(agentId)) continue;
       if (this.appliesRewinds(source)) {
-        subscription.owner.emit(rewind);
+        this.sendToTimelineSubscription(subscription, agentId, rewind);
         continue;
       }
       // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. An older
@@ -7031,7 +7082,7 @@ export class Session {
         (source !== initiatingSource &&
           this.supportsForSource(CLIENT_CAPS.timelineReplacementInvalidation, source))
       ) {
-        subscription.owner.emit(replacement);
+        this.sendToTimelineSubscription(subscription, agentId, replacement);
       }
     }
     // COMPAT(timelineReplacementInvalidation): added in v0.5.0, remove reconstructed replay after 2027-02-21.
@@ -7492,21 +7543,16 @@ export class Session {
     }
 
     // Explicit identifier resolution admits archived agents by ID prefix.
-    const stored = await this.agentStorage.listAll();
-    const storedRecords = stored.filter((record) => !record.internal);
-    const knownIds = new Set<string>();
-    for (const record of storedRecords) {
-      knownIds.add(record.id);
-    }
+    const knownIds = new Set(await this.agentStorage.listIdsByPrefix(trimmed));
     for (const agent of this.agentManager.listAgents()) {
-      knownIds.add(agent.id);
+      if (agent.id.startsWith(trimmed)) knownIds.add(agent.id);
     }
 
     if (knownIds.has(trimmed)) {
       return { ok: true, agentId: trimmed };
     }
 
-    const prefixMatches = Array.from(knownIds).filter((id) => id.startsWith(trimmed));
+    const prefixMatches = Array.from(knownIds);
     if (prefixMatches.length === 1) {
       return { ok: true, agentId: prefixMatches[0] };
     }
@@ -7521,9 +7567,9 @@ export class Session {
       };
     }
 
-    const titleMatches = storedRecords.filter((record) => record.title === trimmed);
+    const titleMatches = await this.agentStorage.listIdsByTitle(trimmed);
     if (titleMatches.length === 1) {
-      return { ok: true, agentId: titleMatches[0].id };
+      return { ok: true, agentId: titleMatches[0] };
     }
     if (titleMatches.length > 1) {
       return {
@@ -7531,7 +7577,7 @@ export class Session {
         notFound: false,
         error: `Agent title "${trimmed}" is ambiguous (${titleMatches
           .slice(0, 5)
-          .map((r) => r.id.slice(0, 8))
+          .map((id) => id.slice(0, 8))
           .join(", ")}${titleMatches.length > 5 ? ", …" : ""})`,
       };
     }
@@ -7639,7 +7685,7 @@ export class Session {
   }
 
   private async collectFetchAgentsEntries(params: {
-    candidates: AgentDirectoryCandidate[];
+    candidates: ListedAgent[];
     limit: number;
     getPlacement: (workspaceId: string | undefined) => Promise<{
       project: ProjectPlacementPayload | null;
@@ -7654,27 +7700,32 @@ export class Session {
       ? prepareAgentHistoryQuery(search, { oneWorkspace: Boolean(filter?.workspaceId) })
       : null;
     const matchedEntries: FetchAgentsResponseEntry[] = [];
-    const batchSize = 25;
-    for (
-      let start = 0;
-      start < candidates.length && matchedEntries.length <= limit;
-      start += batchSize
-    ) {
-      const batch = candidates.slice(start, start + batchSize);
+    let start = 0;
+    while (start < candidates.length && matchedEntries.length <= limit) {
+      // No more than the page still needs, so records past it stay unread.
+      const batch = candidates.slice(
+        start,
+        start + Math.min(25, limit + 1 - matchedEntries.length),
+      );
+      start += batch.length;
       const batchEntries = await Promise.all(
         batch.map(async (candidate) => {
           const resolved = await getPlacement(candidate.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
-          const agent = candidate.snapshot();
-          const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
-          return { entry: { agent, project: resolved.project }, workspace };
+          // Search reads names only, so it rules an agent out before its record is read.
+          if (matchesSearch) {
+            const workspace = await this.workspaceForAgentSearch(candidate.workspaceId, resolved);
+            const named = { title: candidate.title ?? null };
+            if (!matchesSearch({ agent: named, project: resolved.project, workspace })) return null;
+          }
+          const agent = await candidate.load();
+          return agent && { agent, project: resolved.project };
         }),
       );
-      for (const candidate of batchEntries) {
-        if (!candidate) {
+      for (const entry of batchEntries) {
+        if (!entry) {
           continue;
         }
-        const { entry, workspace } = candidate;
         if (
           !matchesAgentUpdatesFilter({
             agent: entry.agent,
@@ -7684,7 +7735,6 @@ export class Session {
         ) {
           continue;
         }
-        if (matchesSearch && !matchesSearch({ ...entry, workspace })) continue;
         matchedEntries.push(entry);
         if (matchedEntries.length > limit) {
           break;
@@ -7739,8 +7789,19 @@ export class Session {
       });
     }
 
+    if (request.type === "fetch_agent_history_request") {
+      return this.listAgentHistoryEntries({
+        filter,
+        backgroundVisibility,
+        includeProjectless,
+        search: agentDirectorySearchQuery(request),
+        sort,
+        limit,
+        cursorToken,
+      });
+    }
+
     return this.listSortedFetchAgentsEntries({
-      request,
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
@@ -7749,6 +7810,75 @@ export class Session {
       limit,
       cursorToken,
     });
+  }
+
+  /** Reads history in order until the page is full, so a page reads only the records on it. */
+  private async listAgentHistoryEntries(input: {
+    filter: AgentUpdatesFilter | undefined;
+    backgroundVisibility: BackgroundVisibility;
+    includeProjectless: boolean;
+    search: string;
+    sort: SortSpec<FetchAgentsRequestSort["key"]>[];
+    limit: number;
+    cursorToken: string | undefined;
+  }): Promise<{ entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo }> {
+    const { filter, backgroundVisibility, includeProjectless, search, sort, limit, cursorToken } =
+      input;
+    const scan = this.agentDirectory.scan({
+      filter: {
+        workspaceId: filter?.workspaceId?.trim() || undefined,
+        labels: filter?.labels,
+        statuses: filter?.statuses,
+        includeArchived: filter?.includeArchived,
+        archivedOnly: filter?.archivedOnly,
+        excludeSubagents: filter?.excludeSubagents,
+        includeBackground: backgroundVisibility,
+        includeUnavailablePersisted: true,
+      },
+      sort,
+      cursor: cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null,
+      firstBatchSize: limit + 1,
+    });
+    const getPlacement = this.createAgentPlacementLookup(null);
+    const matched: FetchAgentsResponseEntry[] = [];
+    for await (const candidates of scan) {
+      const found = await this.collectFetchAgentsEntries({
+        candidates,
+        limit: limit - matched.length,
+        getPlacement,
+        filter,
+        includeProjectless,
+        search,
+      });
+      matched.push(...found);
+      if (matched.length > limit) break;
+    }
+    return this.fetchAgentsPage({ matched, limit, sort, cursorToken });
+  }
+
+  /** `matched` holds one entry more than `limit` when there is a next page. */
+  private fetchAgentsPage(input: {
+    matched: FetchAgentsResponseEntry[];
+    limit: number;
+    sort: SortSpec<FetchAgentsRequestSort["key"]>[];
+    cursorToken: string | undefined;
+    totalCount?: number;
+  }): { entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo } {
+    const { matched, limit, sort, cursorToken, totalCount } = input;
+    const entries = matched.slice(0, limit);
+    const hasMore = matched.length > limit;
+    return {
+      entries,
+      pageInfo: {
+        nextCursor:
+          hasMore && entries.length > 0
+            ? this.agentsPager.encode(entries[entries.length - 1].agent, sort)
+            : null,
+        prevCursor: cursorToken ?? null,
+        hasMore,
+        ...(totalCount !== undefined ? { totalCount } : {}),
+      },
+    };
   }
 
   private resolveFetchAgentsFilter(
@@ -7919,15 +8049,15 @@ export class Session {
 
   /** A workspace without a project has no placement, so a search reads its names from the record. */
   private async workspaceForAgentSearch(
-    agent: AgentSnapshotPayload,
+    workspaceId: string | undefined,
     resolved: {
       project: ProjectPlacementPayload | null;
       workspace: PersistedWorkspaceRecord | null;
     },
   ): Promise<PersistedWorkspaceRecord | null> {
     if (resolved.workspace) return resolved.workspace;
-    if (resolved.project || !agent.workspaceId) return null;
-    return this.workspaceRegistry.get(agent.workspaceId);
+    if (resolved.project || !workspaceId) return null;
+    return this.workspaceRegistry.get(workspaceId);
   }
 
   private async matchesSortedAgentCandidate(input: {
@@ -7948,27 +8078,25 @@ export class Session {
       return false;
     }
     if (!queryText) return true;
-    const workspace = await this.workspaceForAgentSearch(agent, resolved);
+    const workspace = await this.workspaceForAgentSearch(agent.workspaceId, resolved);
     return Boolean(
       agentQueryMatchClass(queryText, agent, resolved.project, workspace ?? undefined),
     );
   }
 
   private async loadSortedAgentCandidates(input: {
-    request: AgentDirectoryRequestMessage;
     filter: AgentUpdatesFilter | undefined;
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
   }): Promise<AgentDirectoryCandidate[]> {
-    const { request, filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
+    const { filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
     const workspaceIdFilter = filter?.workspaceId?.trim();
     let agents = await this.agentDirectory.listCandidates({
       workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
       labels: filter?.labels,
       includeArchived: filter?.includeArchived,
       includeBackground: backgroundVisibility,
-      includeUnavailablePersisted: request.type === "fetch_agent_history_request",
     });
     if (workspaceIdFilter) {
       agents = agents.filter((agent) => agent.workspaceId === workspaceIdFilter);
@@ -7985,7 +8113,6 @@ export class Session {
   }
 
   private async listSortedFetchAgentsEntries(input: {
-    request: AgentDirectoryRequestMessage;
     filter: AgentUpdatesFilter | undefined;
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
@@ -7995,7 +8122,6 @@ export class Session {
     cursorToken: string | undefined;
   }): Promise<{ entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo }> {
     const {
-      request,
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
@@ -8006,7 +8132,6 @@ export class Session {
     } = input;
     const decodedCursor = cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null;
     let candidates = await this.loadSortedAgentCandidates({
-      request,
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
@@ -8014,25 +8139,14 @@ export class Session {
     });
     const getPlacement = this.createAgentPlacementLookup(activePlacementsByWorkspaceId);
 
-    let totalCount: number | undefined;
-    if (request.type === "fetch_agents_request") {
-      candidates = await this.filterSortedAgentCandidates({
-        candidates,
-        filter,
-        activePlacementsByWorkspaceId,
-        includeProjectless,
-        getPlacement,
-      });
-      totalCount = candidates.length;
-    } else if (!includeProjectless && !activePlacementsByWorkspaceId) {
-      candidates = await this.filterSortedAgentCandidates({
-        candidates,
-        filter,
-        activePlacementsByWorkspaceId,
-        includeProjectless,
-        getPlacement,
-      });
-    }
+    candidates = await this.filterSortedAgentCandidates({
+      candidates,
+      filter,
+      activePlacementsByWorkspaceId,
+      includeProjectless,
+      getPlacement,
+    });
+    const totalCount = candidates.length;
 
     if (decodedCursor) {
       candidates = candidates.filter(
@@ -8040,28 +8154,14 @@ export class Session {
       );
     }
 
-    const matchedEntries = await this.collectFetchAgentsEntries({
+    const matched = await this.collectFetchAgentsEntries({
       candidates,
       limit,
       getPlacement,
       filter,
       includeProjectless,
-      search: agentDirectorySearchQuery(request),
     });
-    const pagedEntries = matchedEntries.slice(0, limit);
-    const hasMore = matchedEntries.length > limit;
-    return {
-      entries: pagedEntries,
-      pageInfo: {
-        nextCursor:
-          hasMore && pagedEntries.length > 0
-            ? this.agentsPager.encode(pagedEntries[pagedEntries.length - 1].agent, sort)
-            : null,
-        prevCursor: cursorToken ?? null,
-        hasMore,
-        ...(totalCount !== undefined ? { totalCount } : {}),
-      },
-    };
+    return this.fetchAgentsPage({ matched, limit, sort, cursorToken, totalCount });
   }
 
   private readonly agentsPager = createFetchAgentsPager();
@@ -10935,6 +11035,7 @@ export class Session {
         cursor,
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
+        mergeWindow: msg.mergeWindow,
       });
       const record =
         historySource.kind === "stored"
@@ -10988,6 +11089,7 @@ export class Session {
             ? { retirements: fetchedControlTimeline.retirements }
             : {}),
           activeSegmentStartSeq: fetchedControlTimeline.activeSegmentStartSeq,
+          totalCount: fetchedControlTimeline.totalCount,
           entries: entries.map((entry) => {
             const payloadEntry = {
               // A row keeps the provider that wrote it; older rows have none.
@@ -11080,20 +11182,11 @@ export class Session {
   ): Promise<void> {
     try {
       await this.loadAgentHistoryPayload(msg.agentId);
-      const rows = await this.agentManager.getTimelineRows(msg.agentId);
-      const before = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
+      const result = await this.agentManager.searchTimeline(msg.agentId, {
+        query: msg.query,
+        cursor: msg.cursor,
       });
-      const result = await searchTimeline({ rows, query: msg.query, cursor: msg.cursor });
-      const after = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
-      });
-      if (after.epoch !== before.epoch || after.retirementCount !== before.retirementCount) {
-        throw new Error("History changed; search again");
-      }
-      const epoch = this.wireEpoch(before.epoch, before.retirementCount, source);
+      const epoch = this.wireEpoch(result.epoch, result.retirementCount, source);
       this.emitForSource(
         {
           type: "agent.timeline.search.response",
@@ -11101,7 +11194,8 @@ export class Session {
             requestId: msg.requestId,
             agentId: msg.agentId,
             epoch,
-            ...result,
+            locations: result.locations,
+            nextCursor: result.nextCursor,
             error: null,
           },
         },
@@ -11325,7 +11419,7 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ agentId }) => {
         const target = await this.resolveVisibleAgent(agentId);
-        if ("error" in target) throw new Error(target.error);
+        if ("error" in target) throw new SyncRefusedError("not_found", target.error);
       },
       allow: ({ agentId }) =>
         !this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(agentId),
@@ -11408,11 +11502,113 @@ export class Session {
       sourceSocket: source,
       authorize: async ({ workspaceId }) => {
         if (!(await this.workspaceRegistry.get(workspaceId))) {
-          throw new Error("Workspace not found");
+          throw new SyncRefusedError("not_found", "Workspace not found");
         }
       },
       allow: ({ workspaceId }) =>
         !this.authorization.hasScope() || this.scopeResolver.allowsWorkspaceId(workspaceId),
+    });
+  }
+
+  private handleLiveHeartbeatsSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "heartbeat.live.sync.request" }>,
+    source?: object,
+  ): Promise<void> {
+    const visibleTargets = new Map<string, ScopedLocationTarget>();
+    const trackTarget = (schedule: ScheduleSummary): ScopedLocationTarget | undefined => {
+      if (schedule.target.type !== "agent") return undefined;
+      return this.scopeResolver.getAgentSync(schedule.target.agentId);
+    };
+    const seedVisibleTargets = (items: ReadonlyArray<{ value: ScheduleSummary }>): void => {
+      visibleTargets.clear();
+      for (const entry of items) {
+        const location = trackTarget(entry.value);
+        if (location) visibleTargets.set(entry.value.id, location);
+      }
+    };
+    const recordVisible = (schedule: ScheduleSummary): boolean => {
+      const location = trackTarget(schedule);
+      if (!location || !this.scopeResolver.allowsLocationSync(location)) {
+        visibleTargets.delete(schedule.id);
+        return false;
+      }
+      visibleTargets.set(schedule.id, location);
+      return true;
+    };
+    const allowsRemoval = (scheduleId: string): boolean => {
+      const location = visibleTargets.get(scheduleId);
+      visibleTargets.delete(scheduleId);
+      return location !== undefined && this.scopeResolver.allowsLocationSync(location);
+    };
+    const projectDelta = (
+      delta: SyncCollectionDelta<ScheduleSummary, null>,
+    ): SyncCollectionDelta<ScheduleSummary, null> => {
+      if (!this.authorization.hasScope()) {
+        for (const entry of delta.upserts) {
+          const location = trackTarget(entry.value);
+          if (location) visibleTargets.set(entry.value.id, location);
+          else visibleTargets.delete(entry.value.id);
+        }
+        for (const entry of delta.removals) {
+          visibleTargets.delete(entry.id);
+        }
+        return delta;
+      }
+      const upserts = delta.upserts.filter((entry) => recordVisible(entry.value));
+      const removals = delta.removals.filter((entry) => allowsRemoval(entry.id));
+      return { ...delta, upserts, removals };
+    };
+    // Scoped sessions always sync from a small filtered snapshot so cursor catch-up never drops
+    // removals for deleted agents or leaks foreign tombstones, and visibleTargets starts accurate.
+    const request = this.authorization.hasScope() ? { ...msg, sync: undefined } : msg;
+    return handleSyncRequest({
+      resource: LiveHeartbeatCollection,
+      backend: this.liveHeartbeats,
+      delivery: this.delivery,
+      emitForSource: (message, target) => this.emitForSource(message, target),
+      request,
+      sourceSocket: source,
+      authorize: async () => {
+        if (!this.authorization.allowsPermission("automation.manage")) {
+          throw new SyncRefusedError(
+            "forbidden",
+            "Session is not authorized for heartbeat.live.sync.request",
+          );
+        }
+        // Unrestricted cursor-resume subscriptions only receive changes since their cursor; seed
+        // unchanged live items so a later applyScope narrowing still recognizes their removals.
+        if (request.subscribe && request.sync && !this.authorization.hasScope()) {
+          const current = await this.liveHeartbeats.read({});
+          if (current.mode === "snapshot") {
+            seedVisibleTargets(current.snapshot.items);
+          }
+        }
+      },
+      allow: () => this.authorization.allowsPermission("automation.manage"),
+      projectResponse: (result) => {
+        if (result.mode === "snapshot") {
+          if (!this.authorization.hasScope()) {
+            seedVisibleTargets(result.snapshot.items);
+            return result;
+          }
+          visibleTargets.clear();
+          const items = result.snapshot.items.filter((entry) => recordVisible(entry.value));
+          return { ...result, snapshot: { ...result.snapshot, items } };
+        }
+        return { ...result, delta: projectDelta(result.delta) };
+      },
+      projectLive: (delta) => {
+        const projected = projectDelta(delta);
+        if (
+          this.authorization.hasScope() &&
+          projected.upserts.length === 0 &&
+          projected.removals.length === 0 &&
+          projected.meta === undefined
+        ) {
+          return null;
+        }
+        return projected;
+      },
     });
   }
 
@@ -11646,18 +11842,19 @@ export class Session {
   ): Promise<void> {
     try {
       const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
-      const timeline = await this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 0,
-      });
-      const forkContext = buildAgentForkContextAttachment({
-        rows: timeline.rows,
-        cursorBoundary: msg.boundaryCursor
-          ? {
-              timelineEpoch: this.wireEpoch(timeline.epoch, timeline.retirementCount),
-              cursor: msg.boundaryCursor,
-            }
-          : null,
+      const head = msg.boundaryCursor
+        ? await this.agentManager.describeTimeline(msg.agentId)
+        : null;
+      const forkContext = await buildAgentForkContextAttachment({
+        walkBack: (options) => this.agentManager.walkTimelineBack(msg.agentId, options),
+        cursorBoundary:
+          msg.boundaryCursor && head
+            ? {
+                timelineEpoch: this.wireEpoch(head.epoch, head.retirementCount),
+                head,
+                cursor: msg.boundaryCursor,
+              }
+            : null,
         boundaryMessageId: msg.boundaryMessageId,
         agentTitle: agentPayload.title,
         cwd: agentPayload.cwd,
@@ -12916,7 +13113,7 @@ function createHostSession(options: SessionOptions, session: Session): Connected
     (message) => session.publish(message),
     () => session.isRouted(),
     session.getSessionId(),
-    () => options.getConnectedHostBufferedAmount?.() ?? 0,
+    (source) => options.getTransportBufferedAmount?.(source) ?? 0,
   );
 }
 

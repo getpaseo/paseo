@@ -465,10 +465,15 @@ paused; the daemon accepts clients only after configured plugins have settled an
 catalog is complete.
 
 The app retains client bundles per host in its file cache (IndexedDB on web), keyed by plugin ID
-and the daemon's SHA-256. A cold client verifies stored contents before advertising their hashes;
-missing or corrupt files request full bundles. Only the latest catalog's bundles remain. Hashing
-uses Expo's native async digest on mobile, avoiding a JavaScript hash loop on Hermes; reading and
-passing the bundle string still costs memory and time once per client lifetime.
+and a SHA-256 the app computes from the contents. The daemon's `clientBundleHash` only decides
+whether it can leave a bundle out; every catalog entry carries the app's own hash, and a bundle that
+does not match the daemon's is neither kept nor advertised under it. A cold client verifies stored
+contents before advertising their hashes; missing or corrupt files request full bundles. Only the
+latest catalog's bundles remain.
+
+A client hashes a stored file once, when it loads it, and a received bundle only when its contents
+differ from what the previous catalog held for that plugin ID. Hashing uses Expo's native async digest on mobile, avoiding a JavaScript hash loop on
+Hermes; reading and passing the bundle string still costs memory and time once per client lifetime.
 Persistence runs after catalog reconstruction without delaying installation. One write runs at a
 time; while storage is busy, only the newest pending catalog is kept. A failed write leaves the
 in-memory bundles usable, and a later catalog retries persistence.
@@ -788,7 +793,7 @@ string is never inline SVG or a URL.
 
 ## Usage sources
 
-Register a usage source from `index.server.ts` with `server.registerUsageSource()`. Import `UsageSourceRegistration` and normalization helpers from `@getpaseo/plugin/server/usage`. The plugin owns account discovery, harness labels, and credential-store reads; the daemon owns account grouping and the fetch cache. Agent popovers use only the agent's own login. The host-wide Usage modal falls back across an account's logins; any success shows usage only, and all failures show every login's labeled error and remedy. Follow the [usage source discovery contract](../public-docs/reference/plugins.md#usage-sources). The resolved launch environment crosses into the trusted, unsandboxed plugin subprocess for session discovery. Usage queries never run lifecycle hooks. Inputs are validated in the plugin process and remain daemon-side. `icon` uses the same SVG file rules as provider icons.
+Register a usage source from `index.server.ts` with `server.registerUsageSource()`. Import `UsageSourceRegistration` and normalization helpers from `@getpaseo/plugin/server/usage`. The plugin owns account discovery, harness labels, and credential-store reads; the daemon owns account grouping, the fetch cache, and which providers each login is named after. Agent popovers use only the agent's own login. The host-wide Usage modal falls back across an account's logins; any success shows usage only, and all failures show every login's labeled error and remedy. Follow the [usage source discovery contract](../public-docs/reference/plugins.md#usage-sources). The resolved launch environment crosses into the trusted, unsandboxed plugin subprocess for session discovery. Usage queries never run lifecycle hooks. Inputs are validated in the plugin process and remain daemon-side. `icon` uses the same SVG file rules as provider icons.
 
 When the host’s **Check usage** switch is off, the daemon rejects usage requests before discovery, without reading logins or calling vendors. Otherwise, the daemon calls discovery for `usage.list_reports`; the client gates this RPC on `server_info.features.usageSources`. The old `provider.usage.list` RPC maps discovered reports for older clients.
 
@@ -1061,7 +1066,7 @@ desktop, a full-width field when compact) and the same pending state, error toas
 composer's controls. `ComposerControlLockProvider` carries the screen's lock to them. Plugin
 `Combobox` is a `select` item with `remoteSearch`: the app `Combobox` does not filter locally, and
 `PluginCombobox` (`plugins/react-native/composer-controls.tsx`) runs `search` through
-`useFetchQuery` with `dataShape: "list"`, which keeps the previous results while a newer query runs.
+`useLocalQuery` with `dataShape: "list"`, which keeps the previous results while a newer query runs.
 `plugins/item-host.tsx` is the host shared by composer and New workspace items.
 
 ## Contribute timeline items

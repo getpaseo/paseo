@@ -107,6 +107,24 @@ async function visibleBoundingBox(row: Locator) {
   return box;
 }
 
+// dnd-kit swallows clicks for a moment after release, so a drag is not over until one gets through.
+async function expectClicksDelivered(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        let delivered = false;
+        const probe = () => {
+          delivered = true;
+        };
+        document.body.addEventListener("click", probe);
+        document.body.dispatchEvent(new MouseEvent("click"));
+        document.body.removeEventListener("click", probe);
+        return delivered;
+      }),
+    )
+    .toBe(true);
+}
+
 async function quickDragFirstRowAfterSecond(
   scope: Page | Locator,
   selector: string,
@@ -132,6 +150,7 @@ async function quickDragFirstRowAfterSecond(
   await page.mouse.up();
 
   await expectDomTestIdOrder(scope, selector, expectedAfterDrag);
+  await expectClicksDelivered(page);
 }
 
 async function dragWithoutReordering(
@@ -148,6 +167,7 @@ async function dragWithoutReordering(
   await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 5 });
   await page.mouse.up();
   await expectDomTestIdOrder(scope, selector, expectedOrder);
+  await expectClicksDelivered(page);
 }
 
 async function selectWorkspaceSort(page: Page, name: "Manual" | "Created" | "Last prompt") {

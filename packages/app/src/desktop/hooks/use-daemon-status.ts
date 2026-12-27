@@ -1,5 +1,6 @@
 import { useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { useTranslation } from "react-i18next";
 import {
   getDesktopDaemonLogs,
@@ -22,10 +23,11 @@ export function useDaemonStatus() {
   const queryClient = useQueryClient();
   const enabled = shouldUseDesktopDaemon();
 
-  const query = useQuery<DaemonStatusData, Error>({
+  const query = useLocalQuery<DaemonStatusData, Error>({
     queryKey: DAEMON_STATUS_QUERY_KEY,
     enabled,
-    staleTime: 30_000,
+    dataShape: "value",
+    staleTimeMs: 30_000,
     refetchOnMount: "always",
     retry: false,
     queryFn: async () => {

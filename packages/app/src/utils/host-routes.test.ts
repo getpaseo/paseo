@@ -18,6 +18,7 @@ import {
   normalizeSettingsSectionSlug,
   normalizeProjectSettingsRouteId,
   buildProviderSettingsRoute,
+  buildAgentProfileSettingsRoute,
   parseHostAgentRouteFromPathname,
   parseHostWorkspaceOpenIntentFromPathname,
   parseHostWorkspaceRouteFromPathname,
@@ -204,6 +205,23 @@ describe("provider settings routes", () => {
   it("buildProviderSettingsRoute addresses one provider on a host", () => {
     expect(buildProviderSettingsRoute("host a", "acp/gemini")).toBe(
       "/settings/hosts/host%20a/providers/acp%2Fgemini",
+    );
+  });
+});
+
+describe("agent profile settings routes", () => {
+  it("encodes a migrated profile id so that one decode returns it", () => {
+    expect(
+      buildAgentProfileSettingsRoute("host a", "legacy_favorite:pi:anthropic%2Fopus-5.5"),
+    ).toBe("/settings/hosts/host%20a/agent-profiles/legacy_favorite%3Api%3Aanthropic%252Fopus-5.5");
+  });
+
+  it("addresses the profile that has not been saved yet", () => {
+    expect(buildAgentProfileSettingsRoute("host a", null)).toBe(
+      "/settings/hosts/host%20a/new-agent-profile",
+    );
+    expect(buildAgentProfileSettingsRoute("host a", "new")).toBe(
+      "/settings/hosts/host%20a/agent-profiles/new",
     );
   });
 });

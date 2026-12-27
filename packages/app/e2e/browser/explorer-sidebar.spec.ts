@@ -23,7 +23,11 @@ import {
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
-import { seedCorruptedWorkspaceLayout } from "../support/helpers/workspace-layout";
+import { openWorkspaceFromSidebar } from "../support/helpers/sidebar";
+import {
+  savedExplorerDraftTabs,
+  seedCorruptedWorkspaceLayout,
+} from "../support/helpers/workspace-layout";
 import {
   dragChipTo,
   dragTabIntoExplorer,
@@ -1044,6 +1048,8 @@ test.describe("explorer pane tab placement", () => {
     page,
     withWorkspace,
   }) => {
+    // Opening the saved Explorer renders 2,250 tabs.
+    test.slow();
     const otherWorkspace = await withWorkspace({ prefix: "uncorrupted-explorer-" });
     await gotoWorkspace(page, otherWorkspace.workspaceId);
     await openAgentDraftFromLauncher(page);
@@ -1054,6 +1060,19 @@ test.describe("explorer pane tab placement", () => {
     await seedCorruptedWorkspaceLayout(page, workspace.workspaceId);
     await page.reload();
     await expectNewLauncher(page);
+    // Building every saved tab for a closed Explorer froze the reload for seconds.
+    const savedDraftTabs = savedExplorerDraftTabs(page);
+    await expect(savedDraftTabs).toHaveCount(0);
+    // Arriving from a workspace with its Explorer open must not build them either.
+    await openWorkspaceFromSidebar(page, otherWorkspace.workspaceId);
+    await visible(page, "workspace-explorer-toggle").first().click();
+    await expect(explorerSidebar(page)).toBeVisible();
+    await openWorkspaceFromSidebar(page, workspace.workspaceId);
+    await expectNewLauncher(page);
+    await expect(savedDraftTabs).toHaveCount(0);
+    // Deferred, not lost: every saved tab is there once the Explorer is opened.
+    await visible(page, "workspace-explorer-toggle").first().click();
+    await expect(savedDraftTabs).toHaveCount(2250);
     await gotoWorkspace(page, otherWorkspace.workspaceId);
     await expect(draftTabChip(page)).toHaveCount(1);
   });
@@ -1126,5 +1145,74 @@ test.describe("explorer pane tab placement", () => {
     ).toHaveCount(2, { timeout: 10_000 });
     await expect(firstTab).toHaveAttribute("aria-selected", "true");
     await expect(secondTab).toHaveAttribute("aria-selected", "false");
+
+    await test.step("reorders tabs within the main tab strip without changing selection", async () => {
+      const firstBox = await firstTab.boundingBox();
+      if (!firstBox) throw new Error("firstTab has no bounding box");
+      await dragChipTo(page, secondTab, {
+        x: firstBox.x + 4,
+        y: firstBox.y + firstBox.height / 2,
+      });
+      await expectTabIds(mainPane.getByTestId("workspace-tabs-row"), [
+        initialTabs[1]!,
+        initialTabs[0]!,
+      ]);
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    });
+
+    await test.step("Escape mid-drag cancels without splitting or switching selection", async () => {
+      const chipBox = await secondTab.boundingBox();
+      const paneBox = await mainPane.boundingBox();
+      if (!chipBox || !paneBox) throw new Error("Expected secondTab and mainPane bounding boxes");
+
+      await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(chipBox.x + chipBox.width / 2 + 12, chipBox.y + chipBox.height / 2 + 4);
+      await page.mouse.move(paneBox.x + paneBox.width * 0.92, paneBox.y + paneBox.height * 0.5, {
+        steps: 15,
+      });
+      await expect(page.getByTestId("split-drop-preview")).toBeVisible();
+
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("split-drop-preview")).toHaveCount(0);
+      await page.mouse.up();
+
+      await expect(
+        page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+      ).toHaveCount(2);
+      await expectTabIds(mainPane.getByTestId("workspace-tabs-row"), [
+        initialTabs[1]!,
+        initialTabs[0]!,
+      ]);
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    });
+
+    await test.step("moves the split file tab back into the main tab strip at slot 0", async () => {
+      const splitFileTab = page
+        .locator(
+          '[data-testid^="workspace-tab-file_"]:not([data-testid^="workspace-tab-context-"])',
+        )
+        .filter({ visible: true })
+        .first();
+      const fileTabId = await splitFileTab.getAttribute("data-testid");
+      expect(fileTabId).not.toBeNull();
+
+      const leadingBox = await secondTab.boundingBox();
+      if (!leadingBox) throw new Error("secondTab has no bounding box");
+      await dragChipTo(page, splitFileTab, {
+        x: leadingBox.x + 4,
+        y: leadingBox.y + leadingBox.height / 2,
+      });
+
+      await expect(
+        page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+      ).toHaveCount(1, { timeout: 10_000 });
+      await expectTabIds(mainPane.getByTestId("workspace-tabs-row"), [
+        fileTabId,
+        initialTabs[1]!,
+        initialTabs[0]!,
+      ]);
+      await expect(mainPane.getByTestId(fileTabId!)).toHaveAttribute("aria-selected", "true");
+    });
   });
 });

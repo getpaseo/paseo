@@ -3,6 +3,7 @@ import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
 } from "./sync/resources.js";
 import {
   DAEMON_PERMISSIONS,
@@ -188,6 +189,7 @@ import {
   ChatReadResponseSchema,
   ChatWaitResponseSchema,
 } from "./chat/rpc-schemas.js";
+import { ScheduleSummarySchema } from "./schedule/types.js";
 import {
   ScheduleCreateRequestSchema,
   ScheduleListRequestSchema,
@@ -2535,11 +2537,13 @@ export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayload
 
 export { AgentQueueCollection };
 
+export const AgentQueueMetaSchema = z.object({ held: z.boolean() });
+
 const AgentQueueSyncSchemas = defineSyncCollectionSchemas({
   resource: AgentQueueCollection,
   args: z.object({ agentId: z.string() }),
   item: QueuedAgentMessagePayloadSchema,
-  meta: z.object({ held: z.boolean() }),
+  meta: AgentQueueMetaSchema,
 });
 
 export const AgentQueueSyncRequestMessageSchema = AgentQueueSyncSchemas.request;
@@ -2945,6 +2949,18 @@ const ArchivedAgentHeadSyncSchemas = defineSyncCollectionSchemas({
 export const ArchivedAgentHeadSyncRequestMessageSchema = ArchivedAgentHeadSyncSchemas.request;
 export const ArchivedAgentHeadSyncResponseMessageSchema = ArchivedAgentHeadSyncSchemas.response;
 export const ArchivedAgentHeadUpdateMessageSchema = ArchivedAgentHeadSyncSchemas.update;
+
+export { LiveHeartbeatCollection };
+
+const LiveHeartbeatSyncSchemas = defineSyncCollectionSchemas({
+  resource: LiveHeartbeatCollection,
+  args: z.object({}),
+  item: ScheduleSummarySchema,
+});
+
+export const LiveHeartbeatSyncRequestMessageSchema = LiveHeartbeatSyncSchemas.request;
+export const LiveHeartbeatSyncResponseMessageSchema = LiveHeartbeatSyncSchemas.response;
+export const LiveHeartbeatUpdateMessageSchema = LiveHeartbeatSyncSchemas.update;
 
 export const WorkspaceArchiveListResponseSchema = z.object({
   type: z.literal("workspace.archive.list.response"),
@@ -3887,6 +3903,14 @@ export const CreateTerminalRequestSchema = z.object({
   cwd: z.string(),
   workspaceId: z.string().optional(),
   name: z.string().optional(),
+  // The new terminal's id, chosen by the client so it can refer to the terminal before the host
+  // answers. Opaque; the charset keeps it safe in env vars, URLs and logs. Omitted by CLI/MCP/older
+  // clients, and the host picks one. A taken id is answered with error "terminal_id_in_use".
+  // Gate: server_info.features.terminalCreateWithId.
+  terminalId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,256}$/)
+    .optional(),
   agentId: z.string().optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
@@ -4410,6 +4434,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentQueueSyncRequestMessageSchema,
   ArchivedWorkspaceHeadSyncRequestMessageSchema,
   ArchivedAgentHeadSyncRequestMessageSchema,
+  LiveHeartbeatSyncRequestMessageSchema,
   AgentQueueWithdrawRequestMessageSchema,
   AgentQueuePromoteRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
@@ -4727,6 +4752,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
         workspaceRequestReceipts: z.boolean().optional(),
         creationLifecycle: z.boolean().optional(),
+        // COMPAT(terminalCreateWithId): added in v0.23.0, remove gate after 2027-06-26.
+        terminalCreateWithId: z.boolean().optional(),
         // COMPAT(hubAgentRpc): added in v0.8.0; remove gate after 2027-03-05.
         hubAgentRpc: z.boolean().optional(),
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.
@@ -4751,6 +4778,11 @@ export const ServerInfoStatusPayloadSchema = z
         providerInstallation: z.boolean().optional(),
         // COMPAT(pluginAuthentication): added in v0.21.4, remove gate after 2027-06-15.
         pluginAuthentication: z.boolean().optional(),
+        // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
+        providerInstances: z.boolean().optional(),
+        // COMPAT(providerOrder): added in v0.23.0, remove gate after 2027-06-25.
+        // The host lists providers by their `order`. Older hosts ignore it.
+        providerOrder: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -5011,6 +5043,10 @@ export const ServerInfoStatusPayloadSchema = z
         projectCustomIcon: z.boolean().optional(),
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: z.boolean().optional(),
+        // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26.
+        syncErrorCodes: z.boolean().optional(),
+        // COMPAT(liveHeartbeats): added in v0.23.0, remove gate after 2027-06-26.
+        liveHeartbeats: z.boolean().optional(),
         // COMPAT(archiveAgentRefuseIfRunning): added in v0.23.0, remove gate after 2027-06-16.
         archiveAgentRefuseIfRunning: z.boolean().optional(),
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
@@ -5041,6 +5077,10 @@ export const ServerInfoStatusPayloadSchema = z
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
         daemonAccounts: z.boolean().optional(),
+        // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+        // The host keeps its password and access control apart, so an owner can turn access
+        // control on or off while a password is set. Older hosts hold it on.
+        independentHostPassword: z.boolean().optional(),
       })
       .optional(),
   })
@@ -5455,6 +5495,8 @@ export const AgentStreamMessageSchema = z.object({
     timestamp: z.string(),
     // Present for timeline events. Maps 1:1 to canonical in-memory timeline rows.
     seq: z.number().int().nonnegative().optional(),
+    // The seq where the row this event updates starts. Absent from hosts that do not send it.
+    seqStart: z.number().int().nonnegative().optional(),
     epoch: z.string().optional(),
   }),
 });
@@ -6047,6 +6089,8 @@ export const FetchAgentTimelineResponseMessageSchema = z.object({
     retirements: z.array(AgentTimelineRetirementSchema).optional(),
     /** Seq of the latest active provider_switch marker, or 0 if never switched. */
     activeSegmentStartSeq: z.number().int().nonnegative().optional(),
+    /** Total active projected entries in the timeline, read in O(1) from stored metadata. */
+    totalCount: z.number().int().nonnegative().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -6611,6 +6655,8 @@ export const DaemonAuthPasswordSetResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     passwordConfigured: z.boolean(),
+    // The saved sign-in the host stored for the calling device during this change.
+    enrolledCredentialId: z.string().nullable().optional(),
     disconnectedSessionCount: z.number().int().nonnegative(),
   }),
 });
@@ -8189,6 +8235,9 @@ export const UsageReportSchema = z.discriminatedUnion("status", [
  */
 export const UsageRefreshSchema = z.enum(["automatic", "manual"]);
 export type UsageRefresh = z.infer<typeof UsageRefreshSchema>;
+/** A configured provider, as usage reports name the logins it runs on. */
+const ProviderInstanceRefSchema = z.object({ id: z.string(), label: z.string() });
+export type ProviderInstanceRef = z.infer<typeof ProviderInstanceRefSchema>;
 /**
  * A report's latest outcome. `not_fetched` is a manual source the user has not refreshed since the
  * daemon started; sources never return it.
@@ -8206,6 +8255,8 @@ export const UsageReportEntrySchema = z.object({
   icon: z.string().optional(),
   /** Host hint for whether this report starts shown until the user overrides it. Absent means true. */
   defaultEnabled: z.boolean().optional(),
+  /** Providers running on this account. Absent from older hosts and for logins no provider owns. */
+  providerInstances: z.array(ProviderInstanceRefSchema).optional(),
   /** Absent means "automatic". */
   refresh: UsageRefreshSchema.optional(),
   report: UsageEntryReportSchema,
@@ -8992,6 +9043,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ArchivedWorkspaceHeadUpdateMessageSchema,
   ArchivedAgentHeadSyncResponseMessageSchema,
   ArchivedAgentHeadUpdateMessageSchema,
+  LiveHeartbeatSyncResponseMessageSchema,
+  LiveHeartbeatUpdateMessageSchema,
   SetAgentTimelineSubscriptionResponseMessageSchema,
   AgentAttentionRequiredMessageSchema,
   AgentForkContextResponseMessageSchema,
@@ -9746,6 +9799,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.helloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.evolvableHelloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.deviceAuth]: z.boolean().optional(),
+      [CLIENT_CAPS.keepsHostPassword]: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
       [CLIENT_CAPS.explicitEventSubscriptions]: z.boolean().optional(),
       [CLIENT_CAPS.allProviders]: z.boolean().optional(),

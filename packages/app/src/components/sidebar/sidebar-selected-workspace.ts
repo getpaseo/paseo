@@ -1,7 +1,7 @@
 import { useIsWorkspaceRoute } from "@/navigation/route-location";
 import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation/sidebar-workspace";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useOffscreenWorkspaceSelection } from "@/mobile-panels/offscreen-workspace";
 
 /**
  * Resolves the sidebar's selected workspace: the route's active workspace wins, and when the route
@@ -16,7 +16,7 @@ export function resolveSidebarSelectedWorkspace(input: {
 }
 
 export function useSidebarSelectedWorkspace(): ActiveWorkspaceSelection | null {
-  const routeWorkspace = useActiveWorkspaceSelection();
+  const routeWorkspace = useOffscreenWorkspaceSelection();
   const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
   return resolveSidebarSelectedWorkspace({ routeWorkspace, settingsSidebarWorkspace });
 }

@@ -7,11 +7,12 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { createAgentCommand } from "./create.js";
 import { ForegroundPromptStart } from "../agent-run-state.js";
 import type { ManagedAgent } from "../agent-manager.js";
+import { readAllAgentTimelineItems } from "../timeline/testing.js";
 
 const logger = createTestLogger();
 
@@ -551,7 +552,7 @@ test("session create records inline images on the first user message", async () 
     );
 
     await vi.waitFor(async () => {
-      const firstMessage = (await agentManager.getTimeline(snapshot.id)).find(
+      const firstMessage = (await readAllAgentTimelineItems(agentManager, snapshot.id)).find(
         (item) => item.type === "user_message",
       );
       expect(firstMessage?.images).toMatchObject([
