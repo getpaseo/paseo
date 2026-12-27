@@ -16,6 +16,7 @@ import {
 } from "@/runtime/host-runtime";
 import type { HostProfile } from "@/types/host-connection";
 import { pluginExecutionApprovals } from "../execution-approval";
+import { usePluginInstallationServerId } from "../installation-provider";
 import { pluginRegistry } from "../registry";
 import { SidebarViewSlot } from "./index";
 import { defaultSidebarViewSelectionStore } from "./selection";
@@ -113,6 +114,11 @@ afterEach(async () => {
   await AsyncStorage.clear();
   seedConfiguredHosts([], false);
   pluginRegistry.removeHost(HOST_ID);
+  for (const serverId of ["srv_a", "srv_b"]) {
+    pluginRegistry.removeHost(serverId);
+    pluginExecutionApprovals.clearHost(serverId);
+  }
+  vi.unstubAllGlobals();
 });
 
 describe("SidebarViewSlot cold-start skeleton", () => {
@@ -290,6 +296,114 @@ describe("SidebarViewSlot cold-start skeleton", () => {
       .poll(() => container?.querySelector('[data-testid="default-sidebar"]'))
       .not.toBeNull();
     expect(defaultRenders).toBe(1);
+  });
+});
+
+describe("SidebarViewSlot across hosts", () => {
+  // Both installations use the same component type so React would otherwise reuse its state.
+  function Workspaces() {
+    const host = usePluginInstallationServerId();
+    const [mountedOn] = React.useState(host);
+    return <Text>{`${host} mounted on ${mountedOn}`}</Text>;
+  }
+
+  function install(serverId: string) {
+    const client = createFakeClient();
+    setHostRuntimeSnapshot(serverId, { client, connectionStatus: "online" });
+    pluginExecutionApprovals.setDecision(serverId, "plugin", "approved");
+    pluginRegistry.installCatalog(
+      serverId,
+      [
+        catalogFixture({
+          id: "plugin",
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function() {
+            return { default: function(client) {
+              return client.addSidebarView({
+                id: "workspaces",
+                title: "Workspaces",
+                Component: globalThis.TestWorkspaces,
+              });
+            }};
+          })`,
+        }),
+      ],
+      { client, audio: { play: async () => 0 } },
+    );
+    pluginRegistry.setCatalogStatus(serverId, "ready");
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("TestWorkspaces", Workspaces);
+    seedConfiguredHosts(["srv_a", "srv_b"]);
+    install("srv_a");
+    setHostRuntimeSnapshot("srv_b", { connectionStatus: "connecting" });
+    pluginRegistry.setCatalogStatus("srv_b", "loading");
+  });
+
+  async function renderSidebar(selection: string) {
+    await AsyncStorage.setItem("sidebar.view", selection);
+    defaultSidebarViewSelectionStore.reload();
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <QueryClientProvider client={queryClient}>
+          <CoreRegistriesProvider>
+            <ToastProvider>
+              <SidebarHarness />
+            </ToastProvider>
+          </CoreRegistriesProvider>
+        </QueryClientProvider>,
+      );
+    });
+    return container;
+  }
+
+  it("waits for the selected host even when the earlier host is ready", async () => {
+    const sidebar = await renderSidebar("srv_b/plugin/workspaces");
+    expect(sidebar.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).not.toBeNull();
+    expect(sidebar.textContent).not.toContain("srv_a");
+    await act(async () => install("srv_b"));
+    expect(sidebar.textContent).toBe("srv_b mounted on srv_b");
+    expect(defaultRenders).toBe(0);
+  });
+
+  it("falls back to Default when the selected host disables its view", async () => {
+    install("srv_b");
+    const sidebar = await renderSidebar("srv_b/plugin/workspaces");
+    expect(sidebar.textContent).toBe("srv_b mounted on srv_b");
+    await act(async () => {
+      pluginRegistry.installCatalog("srv_b", [], { audio: { play: async () => 0 } });
+      pluginRegistry.setCatalogStatus("srv_a", "loading");
+    });
+    expect(sidebar.textContent).toBe("Default sidebar");
+    expect(await AsyncStorage.getItem("sidebar.view")).toBe("srv_b/plugin/workspaces");
+  });
+
+  it("remounts the same component with fresh state when switching hosts", async () => {
+    install("srv_b");
+    const sidebar = await renderSidebar("srv_a/plugin/workspaces");
+    expect(sidebar.textContent).toBe("srv_a mounted on srv_a");
+    await act(() => defaultSidebarViewSelectionStore.setSelection("srv_b/plugin/workspaces"));
+    expect(sidebar.textContent).toBe("srv_b mounted on srv_b");
+  });
+
+  it("waits for desktop identity and then the local catalog for legacy selections", async () => {
+    const identity = Promise.withResolvers<{ serverId: string; status: string }>();
+    vi.stubGlobal("paseoDesktop", { invoke: () => identity.promise });
+    const sidebar = await renderSidebar("plugin/workspaces");
+    const skeleton = () => sidebar.querySelector('[data-testid="sidebar-agent-list-skeleton"]');
+    const fetching = () => queryClient.isFetching();
+    expect(skeleton()).not.toBeNull();
+    await act(async () => {
+      identity.resolve({ serverId: "srv_b", status: "running" });
+      await expect.poll(fetching).toBe(0);
+    });
+    expect(skeleton()).not.toBeNull();
+    await act(async () => install("srv_b"));
+    expect(sidebar.textContent).toBe("srv_b mounted on srv_b");
+    expect(await AsyncStorage.getItem("sidebar.view")).toBe("plugin/workspaces");
   });
 });
 

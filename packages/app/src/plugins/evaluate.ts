@@ -428,6 +428,7 @@ export function runPluginClientBundle(
     );
   }
   const sidebarView = createPluginSidebarViewController({
+    serverId: installation.serverId,
     pluginId: id,
     isOwnedViewId: (viewId) => sidebarViewIds.has(viewId),
     isStopped: () => stopped,

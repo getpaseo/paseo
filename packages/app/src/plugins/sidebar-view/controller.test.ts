@@ -35,6 +35,38 @@ function bundle(body: string): string {
 }
 
 describe("scoped plugin sidebarView controller", () => {
+  it("switches between two hosts that register the same plugin view", async () => {
+    const { storage, writes } = memoryStorage();
+    const store = createSidebarViewSelectionStore(storage);
+    await store.load();
+    function controller(serverId: string) {
+      return createPluginSidebarViewController({
+        serverId,
+        pluginId: "alpha",
+        isOwnedViewId: (id) => id === "alpha-view",
+        isStopped: () => false,
+        store,
+      });
+    }
+    const hostA = controller("host-a");
+    const hostB = controller("host-b");
+    const activeA: boolean[] = [];
+    const activeB: boolean[] = [];
+    hostA.subscribe(() => activeA.push(hostA.isActive("alpha-view")));
+    hostB.subscribe(() => activeB.push(hostB.isActive("alpha-view")));
+
+    await hostA.select("alpha-view");
+    expect(hostA.isActive("alpha-view")).toBe(true);
+    expect(hostB.isActive("alpha-view")).toBe(false);
+
+    await hostB.toggle("alpha-view");
+    expect(hostA.isActive("alpha-view")).toBe(false);
+    expect(hostB.isActive("alpha-view")).toBe(true);
+    expect(writes).toEqual(["host-a/alpha/alpha-view", "host-b/alpha/alpha-view"]);
+    expect(activeA).toEqual([true, false]);
+    expect(activeB).toEqual([false, true]);
+  });
+
   it("keeps registering a view non-activating and supports select, toggle, selectDefault, and subscribe", async () => {
     const { storage, writes } = memoryStorage(null);
     const store = createSidebarViewSelectionStore(storage);
@@ -115,7 +147,7 @@ describe("scoped plugin sidebarView controller", () => {
       await ctrl.select("workspaces");
       expect(ctrl.isActive("workspaces")).toBe(true);
       expect(ctrl.isActive("default")).toBe(false);
-      expect(writes).toEqual(["alpha/workspaces"]);
+      expect(writes).toEqual(["srv-a/alpha/workspaces"]);
       expect(events2).toEqual([{ workspaces: true, def: false }]);
 
       // Same-selection select does not fire spurious notifications.
@@ -126,12 +158,12 @@ describe("scoped plugin sidebarView controller", () => {
       await ctrl.toggle("workspaces");
       expect(ctrl.isActive("workspaces")).toBe(false);
       expect(ctrl.isActive("default")).toBe(true);
-      expect(writes).toEqual(["alpha/workspaces", "default"]);
+      expect(writes).toEqual(["srv-a/alpha/workspaces", "default"]);
 
       // toggle when inactive selects the view.
       await ctrl.toggle("workspaces");
       expect(ctrl.isActive("workspaces")).toBe(true);
-      expect(writes).toEqual(["alpha/workspaces", "default", "alpha/workspaces"]);
+      expect(writes).toEqual(["srv-a/alpha/workspaces", "default", "srv-a/alpha/workspaces"]);
 
       // selectDefault restores default.
       await ctrl.selectDefault();
@@ -189,6 +221,7 @@ describe("scoped plugin sidebarView controller", () => {
     const ownedHost2 = new Set<string>();
 
     const ctrlA = createPluginSidebarViewController({
+      serverId: "host-a",
       pluginId: "alpha",
       isOwnedViewId: (id) => ownedA.has(id),
       isStopped: () => acA.signal.aborted,
@@ -196,6 +229,7 @@ describe("scoped plugin sidebarView controller", () => {
       store,
     });
     const ctrlB = createPluginSidebarViewController({
+      serverId: "host-a",
       pluginId: "beta",
       isOwnedViewId: (id) => ownedB.has(id),
       isStopped: () => acB.signal.aborted,
@@ -203,6 +237,7 @@ describe("scoped plugin sidebarView controller", () => {
       store,
     });
     const ctrlAlphaOtherHost = createPluginSidebarViewController({
+      serverId: "host-b",
       pluginId: "alpha",
       isOwnedViewId: (id) => ownedHost2.has(id),
       isStopped: () => acHost2.signal.aborted,
@@ -227,7 +262,7 @@ describe("scoped plugin sidebarView controller", () => {
     ownedA.delete("alpha-view");
     await expect(ctrlA.select("alpha-view")).rejects.toThrow(/not registered/i);
     expect(ctrlA.isActive("alpha-view")).toBe(false);
-    expect(writes).toEqual(["beta/beta-view"]);
+    expect(writes).toEqual(["host-a/beta/beta-view"]);
 
     // Lifetime abort cleans up subscriptions automatically.
     const listener = vi.fn();
@@ -236,7 +271,7 @@ describe("scoped plugin sidebarView controller", () => {
     expect(listener).toHaveBeenCalledTimes(1);
 
     acB.abort();
-    await store.setSelection("beta/beta-view");
+    await store.setSelection("host-a/beta/beta-view");
     expect(listener).toHaveBeenCalledTimes(1);
     expect(ctrlB.isActive("beta-view")).toBe(false);
     await expect(ctrlB.select("beta-view")).rejects.toThrow(/stopped/i);
@@ -260,6 +295,7 @@ describe("scoped plugin sidebarView controller", () => {
     });
     const owned = new Set(["agents"]);
     const ctrl = createPluginSidebarViewController({
+      serverId: "host-a",
       pluginId: "alpha",
       isOwnedViewId: (id) => owned.has(id),
       isStopped: () => false,
@@ -268,7 +304,7 @@ describe("scoped plugin sidebarView controller", () => {
 
     await Promise.all([ctrl.toggle("agents"), ctrl.toggle("agents")]);
 
-    expect(writes).toEqual(["alpha/agents", "default"]);
+    expect(writes).toEqual(["host-a/alpha/agents", "default"]);
     expect(ctrl.isActive("default")).toBe(true);
     expect(ctrl.isActive("agents")).toBe(false);
   });

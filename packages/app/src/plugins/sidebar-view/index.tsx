@@ -11,6 +11,7 @@ import { useSidebarListBottomInsets } from "@/components/sidebar/sidebar-list-sc
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
+import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import {
   navigateToWorkspace,
@@ -27,15 +28,23 @@ import { resolvePluginPlatform } from "../platform";
 import { pluginRegistry, useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { hasLoadingPluginCatalog, sidebarViews, type SidebarViewEntry } from "./catalog";
+import {
+  hasLoadingPluginCatalog,
+  resolveSidebarView,
+  sidebarViews,
+  type SidebarViewEntry,
+} from "./catalog";
 import { useSidebarViewSelection } from "./selection";
 
 const source = createPluginClientStateSource();
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
-function useHasLoadingPluginCatalog(active: boolean): boolean {
+function useHasLoadingPluginCatalog(
+  hosts: readonly { serverId: string }[],
+  selection: string | undefined,
+): boolean {
   const hostRegistryLoaded = useHostRegistryLoaded();
-  const hosts = useHosts();
+  const active = selection !== undefined;
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!active) return () => {};
@@ -54,27 +63,40 @@ function useHasLoadingPluginCatalog(active: boolean): boolean {
     return hasLoadingPluginCatalog({
       hosts,
       hostRegistryLoaded,
+      selection,
       getConnectionStatus: (serverId) =>
         store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
       getCatalogStatus: (serverId) => pluginRegistry.getCatalogStatus(serverId),
     });
-  }, [active, hostRegistryLoaded, hosts]);
+  }, [active, hostRegistryLoaded, hosts, selection]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 function useResolvedSidebarView() {
   const { t } = useTranslation();
   const installed = useInstalledPlugins();
+  const hosts = useHosts();
+  const localDaemonIdentity = useLocalDaemonServerIdState();
+  const localServerId =
+    localDaemonIdentity.status === "resolved" ? localDaemonIdentity.serverId : null;
   const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
   const restoreDefault = useCallback(() => setSelection("default"), [setSelection]);
-  const entry =
-    state.status === "ready"
-      ? sidebarViews(installed).find((view) => view.id === state.selection)
-      : undefined;
-  const waitingForCatalog = useHasLoadingPluginCatalog(
-    state.status === "ready" && state.selection !== "default" && !entry,
-  );
-  const showingDefault = state.status === "ready" && !entry && !waitingForCatalog;
+  const selection = state.status === "ready" ? state.selection : "default";
+  const views = sidebarViews(installed, { hosts, localServerId });
+  const resolved = resolveSidebarView(views, selection, localServerId);
+
+  // A legacy preference can match a remote installation before the local one is ready.
+  const legacyMatch = resolved !== undefined && resolved.id !== selection;
+  const waitingForIdentity = legacyMatch && localDaemonIdentity.status === "loading";
+  let catalogSelection: string | undefined;
+  if (!resolved && selection !== "default") {
+    catalogSelection = selection;
+  } else if (legacyMatch && localServerId && resolved.serverId !== localServerId) {
+    catalogSelection = `${localServerId}/${resolved.legacyId}`;
+  }
+  const waitingForCatalog = useHasLoadingPluginCatalog(hosts, catalogSelection);
+  const loading = waitingForCatalog || waitingForIdentity;
+  const showingDefault = state.status === "ready" && !resolved && !loading;
   return {
     t,
     state,
@@ -82,8 +104,8 @@ function useResolvedSidebarView() {
     restoreDefault,
     pending,
     error,
-    entry,
-    waitingForCatalog,
+    entry: loading ? undefined : resolved,
+    loading,
     showingDefault,
   };
 }
@@ -103,7 +125,7 @@ export function SidebarViewSlot({
   /** Drawn above whatever stands in for the default list: a plugin's view or its load states. */
   aboveReplacement?: ReactNode;
 }) {
-  const { t, state, reload, restoreDefault, pending, error, entry, waitingForCatalog } =
+  const { t, state, reload, restoreDefault, pending, error, entry, loading } =
     useResolvedSidebarView();
   const bottomInsets = useSidebarListBottomInsets();
   const contentStyle = useMemo(
@@ -129,6 +151,7 @@ export function SidebarViewSlot({
     <View style={contentStyle} testID="plugin-sidebar-view">
       <View style={styles.content}>
         <SurfaceErrorBoundary
+          key={entry.id}
           installation={entry.plugin}
           Surface={entry.view.Component}
           renderError={renderError}
@@ -141,7 +164,7 @@ export function SidebarViewSlot({
   return (
     <SidebarViewFrame
       state={state}
-      loading={waitingForCatalog}
+      loading={loading}
       fallback={children}
       reload={reload}
       aboveReplacement={aboveReplacement}
