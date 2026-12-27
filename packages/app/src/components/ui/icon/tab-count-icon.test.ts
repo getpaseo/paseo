@@ -94,6 +94,11 @@ describe("TabCountIcon and sidebar SVG geometry", () => {
         expect(tabSvg[attr], `${entry.label} left svg.${attr}`).toBe(leftSvg[attr]);
         expect(tabSvg[attr], `${entry.label} right svg.${attr}`).toBe(rightSvg[attr]);
       }
+      expect(tabSvg.width, `${entry.label} svg.width`).toBe(String(entry.size));
+      expect(tabSvg.height, `${entry.label} svg.height`).toBe(String(entry.size));
+      expect(tabSvg["stroke-width"], `${entry.label} svg.stroke-width`).toBe(
+        String(entry.strokeWidth),
+      );
 
       const tabRect = readTagAttributes(entry.tabCountMarkup, "rect");
       const leftRect = readTagAttributes(entry.sidebarLeftMarkup, "rect");
@@ -120,6 +125,9 @@ describe("TabCountIcon and sidebar SVG geometry", () => {
       expect(tabRect.height, `${entry.label} rect.height`).toBe("17");
       expect(Number(tabRect.rx), `${entry.label} rect.rx`).toBeGreaterThanOrEqual(3);
       expect(tabRect.rx, `${entry.label} rect.rx exact`).toBe("3.75");
+      expect(tabRect["stroke-width"], `${entry.label} rect.stroke-width`).toBe(
+        String(entry.strokeWidth),
+      );
 
       const leftLine = readTagAttributes(entry.sidebarLeftMarkup, "line");
       const rightLine = readTagAttributes(entry.sidebarRightMarkup, "line");
@@ -133,12 +141,18 @@ describe("TabCountIcon and sidebar SVG geometry", () => {
       expect(leftLine.x2).toBe("9.25");
       expect(leftLine.y1).toBe(String(rectY));
       expect(leftLine.y2).toBe(String(rectY + rectH));
+      expect(leftLine["stroke-width"], `${entry.label} left line.stroke-width`).toBe(
+        String(entry.strokeWidth),
+      );
       expect(Number(leftLine.x1)).toBeGreaterThan(rectX + rectRx);
 
       expect(rightLine.x1).toBe("14.75");
       expect(rightLine.x2).toBe("14.75");
       expect(rightLine.y1).toBe(String(rectY));
       expect(rightLine.y2).toBe(String(rectY + rectH));
+      expect(rightLine["stroke-width"], `${entry.label} right line.stroke-width`).toBe(
+        String(entry.strokeWidth),
+      );
       expect(Number(rightLine.x1)).toBeLessThan(rectX + rectW - rectRx);
       expect(Number(leftLine.x1) + Number(rightLine.x1)).toBe(24);
       expect(entry.tabCountMarkup).not.toContain("<line");

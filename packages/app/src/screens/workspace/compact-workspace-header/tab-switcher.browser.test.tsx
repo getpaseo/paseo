@@ -104,11 +104,6 @@ describe("MobileWorkspaceTabSwitcherTrigger", () => {
 
       const switcherRect = switcherSvg!.querySelector("rect")!;
       const explorerRect = explorerSvg!.querySelector("rect")!;
-      expect(Number(switcherRect.getAttribute("rx"))).toBeGreaterThanOrEqual(3);
-      for (const attr of ["x", "y", "width", "height", "rx"]) {
-        expect(switcherRect.getAttribute(attr)).toBe(explorerRect.getAttribute(attr));
-      }
-
       const switcherRectBox = switcherRect.getBoundingClientRect();
       const explorerRectBox = explorerRect.getBoundingClientRect();
       expect(Math.abs(switcherRectBox.width - explorerRectBox.width)).toBeLessThan(0.01);

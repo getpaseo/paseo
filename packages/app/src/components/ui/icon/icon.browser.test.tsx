@@ -104,11 +104,9 @@ describe("Icon chrome inheritance", () => {
     );
     act(() => UnistylesRuntime.setTheme("darkTeal"));
     const svg = host.querySelector("svg") as SVGSVGElement;
-    const rect = svg.querySelector("rect") as SVGRectElement;
     expect(svg.getAttribute("width")).toBe("24");
     expect(svg.getAttribute("height")).toBe("24");
     expect(svg.getAttribute("stroke")).toBe(darkTheme.colors.foreground);
-    expect(Number(rect.getAttribute("rx"))).toBeGreaterThanOrEqual(3);
     const label = svg.parentElement!.querySelector("[dir]") as HTMLElement;
     expect(label.textContent).toBe("99+");
     const swatch = document.createElement("span");
@@ -140,12 +138,6 @@ describe("Icon chrome inheritance", () => {
         const tabRect = host.querySelector('[data-testid="tab-frame"] rect')!;
         const leftRect = host.querySelector('[data-testid="sidebar-left-frame"] rect')!;
         const rightRect = host.querySelector('[data-testid="sidebar-right-frame"] rect')!;
-
-        for (const attr of ["x", "y", "width", "height", "rx"]) {
-          expect(tabRect.getAttribute(attr)).toBe(leftRect.getAttribute(attr));
-          expect(tabRect.getAttribute(attr)).toBe(rightRect.getAttribute(attr));
-        }
-        expect(Number(tabRect.getAttribute("rx"))).toBeGreaterThanOrEqual(3);
 
         const tabBox = tabRect.getBoundingClientRect();
         const leftBox = leftRect.getBoundingClientRect();
@@ -180,7 +172,10 @@ describe("iOS symbol glyph", () => {
   const SymbolView = (props: SymbolViewAdapterProps) => {
     seen.push(props);
     return (
-      <View testID="symbol" style={[{ width: props.size, height: props.size }, props.style]} />
+      <View
+        testID={`symbol-${props.name}`}
+        style={[{ width: props.size, height: props.size }, props.style]}
+      />
     );
   };
 
@@ -199,19 +194,21 @@ describe("iOS symbol glyph", () => {
         <Glyph spec={ICONS.tabs} size={24} color="#123456" />
       </>,
     );
-    expect(seen.map((props) => props.name)).toEqual([
-      "sidebar.leading",
-      "sidebar.trailing",
-      "square",
-    ]);
-    expect(seen[0]).toMatchObject({
+    expect(
+      Array.from(host.querySelectorAll('[data-testid^="symbol-"]'), (node) =>
+        node.getAttribute("data-testid"),
+      ),
+    ).toEqual(["symbol-sidebar.leading", "symbol-sidebar.trailing", "symbol-square"]);
+    expect(seen.find((props) => props.name === "sidebar.leading")).toMatchObject({
       name: "sidebar.leading",
       resizeMode: "scaleAspectFit",
       tintColor: "#123456",
     });
     expect(host.querySelector("[data-icon], svg")).toBeNull();
     const box = host.querySelector('[data-testid="box"]')!.getBoundingClientRect();
-    const symbol = host.querySelector('[data-testid="symbol"]')!.getBoundingClientRect();
+    const symbol = host
+      .querySelector('[data-testid="symbol-sidebar.leading"]')!
+      .getBoundingClientRect();
     expect([box.width, box.height]).toEqual([24, 24]);
     expect(symbol.width).toBeGreaterThan(24);
     expect(symbol.left + symbol.width / 2).toBeCloseTo(box.left + 12, 1);
