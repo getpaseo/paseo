@@ -402,8 +402,37 @@ function GpuiThemedFallback({ Component, mappings, componentProps }) {
   return renderThemed(Component, mappings, componentProps);
 }
 
+const SKIPPED_STATIC_KEYS = new Set([
+  "$$typeof",
+  "render",
+  "contextType",
+  "propTypes",
+  "defaultProps",
+  "displayName",
+  "length",
+  "name",
+  "prototype",
+  "arguments",
+  "caller",
+]);
+
+function copyComponentStatics(Component, wrapper) {
+  if (!Component || (typeof Component !== "object" && typeof Component !== "function")) {
+    return wrapper;
+  }
+  for (const key of Object.getOwnPropertyNames(Component)) {
+    if (SKIPPED_STATIC_KEYS.has(key)) continue;
+    const descriptor = Object.getOwnPropertyDescriptor(Component, key);
+    if (descriptor) Object.defineProperty(wrapper, key, descriptor);
+  }
+  if (typeof Component.displayName === "string" && Component.displayName.length > 0) {
+    wrapper.displayName = Component.displayName;
+  }
+  return wrapper;
+}
+
 export function withUnistyles(Component, mappings) {
-  return function GpuiThemed(props) {
+  function GpuiThemed(props) {
     if (!mappings && !("uniProps" in props)) {
       const flags = { theme: false, breakpoint: false };
       const hasStyle = inspectStyle(props.style, flags);
@@ -442,7 +471,9 @@ export function withUnistyles(Component, mappings) {
       });
     }
     return renderThemed(Component, mappings, props);
-  };
+  }
+
+  return copyComponentStatics(Component, GpuiThemed);
 }
 
 export const createUnistylesElement = withUnistyles;

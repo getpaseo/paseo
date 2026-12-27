@@ -6,11 +6,10 @@ export const Text = createUnistylesElement(RN.Text);
 export const ScrollView = createUnistylesElement(RN.ScrollView);
 export const TextInput = createUnistylesElement(RN.TextInput);
 // Shared code asks `TextInput.State` which input has focus. The GPUI renderer tracks that
-// but does not set the static, and the wrapper above would not carry it.
+// but does not set the static on `RN.TextInput`, so publish it here.
 TextInput.State = TextInputState;
 export const Pressable = createUnistylesElement(RN.Pressable);
 export const Image = createUnistylesElement(RN.Image);
-Image.getSize = RN.Image.getSize;
 export const ImageBackground = createUnistylesElement(RN.ImageBackground);
 export const FlatList = createUnistylesElement(RN.FlatList);
 export const SectionList = createUnistylesElement(RN.SectionList);
