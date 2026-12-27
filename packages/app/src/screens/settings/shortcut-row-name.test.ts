@@ -6,8 +6,16 @@ import { menuNamesByRow } from "./shortcut-row-name";
 
 const LINUX = { isMac: false, usesDesktopBindings: true };
 
-function explorerRows(): ShortcutRow[] {
-  const bindings = createRecordingCoreRegistries().keybindings.getBindings();
+function explorerRows(overrides: Record<string, string | null> = {}): ShortcutRow[] {
+  const core = createRecordingCoreRegistries(overrides);
+  core.keybindings.registerBinding({
+    id: "sidebar-toggle-right-ctrl-backquote",
+    actionId: "paseo/sidebar.toggle.right",
+    combo: "Ctrl+`",
+    when: { commandCenter: false },
+  });
+  const bindings = core.keybindings.getBindings();
+  core.keybindings.dispose();
   return buildShortcutSections({ bindings, platform: LINUX, translate: (key) => key })
     .flatMap((section) => section.rows)
     .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
@@ -26,17 +34,10 @@ describe("a Settings → Shortcuts row's menu name", () => {
   });
 
   it("stays distinct when a key moves from one row to the other", () => {
-    const core = createRecordingCoreRegistries({
+    const rows = explorerRows({
       "sidebar-toggle-right-ctrl-e-non-mac": "Ctrl+Backquote",
       "sidebar-toggle-right-ctrl-backquote": "Ctrl+E",
     });
-    const rows = buildShortcutSections({
-      bindings: core.keybindings.getBindings(),
-      platform: LINUX,
-      translate: (key) => key,
-    })
-      .flatMap((section) => section.rows)
-      .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
 
     const names = [...menuNamesByRow(rows, "non-mac").values()];
 
@@ -44,17 +45,10 @@ describe("a Settings → Shortcuts row's menu name", () => {
   });
 
   it("stays distinct when both rows are unassigned", () => {
-    const core = createRecordingCoreRegistries({
+    const rows = explorerRows({
       "sidebar-toggle-right-ctrl-e-non-mac": UNASSIGNED_COMBO,
       "sidebar-toggle-right-ctrl-backquote": UNASSIGNED_COMBO,
     });
-    const rows = buildShortcutSections({
-      bindings: core.keybindings.getBindings(),
-      platform: LINUX,
-      translate: (key) => key,
-    })
-      .flatMap((section) => section.rows)
-      .filter((row) => row.binding.actionId === "paseo/sidebar.toggle.right");
 
     const names = [...menuNamesByRow(rows, "non-mac").values()];
 

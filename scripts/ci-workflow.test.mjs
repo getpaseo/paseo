@@ -43,11 +43,13 @@ function loadWorkflowYaml(relativeWorkflowPath) {
   );
 }
 
+// `optional` marks the jobs behind no check the `main` ruleset requires. ci.yml's
+// `required` job summarizes all the others.
 const gatedCiJobs = new Map([
   ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk", "nix_hash"] }],
-  ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
+  ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk", optional: true }],
   ["typecheck", { name: "typecheck", contract: "quality" }],
-  ["website-tests", { name: "website-tests", contract: "website" }],
+  ["website-tests", { name: "website-tests", contract: "website", optional: true }],
   ["server-tests-ubuntu", { name: "server-tests (ubuntu-latest)", contracts: ["server", "hub"] }],
   ["server-tests-windows", { name: "server-tests (windows-latest)", contracts: ["server", "hub"] }],
   [
@@ -56,12 +58,12 @@ const gatedCiJobs = new Map([
   ],
   [
     "server-tests-macos",
-    { name: "server-tests (macos-latest, file observation)", contract: "server" },
+    { name: "server-tests (macos-latest, file observation)", contract: "server", optional: true },
   ],
   ["desktop-tests-ubuntu", { name: "desktop-tests (ubuntu-latest)", contract: "desktop" }],
   ["desktop-tests-windows", { name: "desktop-tests (windows-latest)", contract: "desktop" }],
   ["app-tests", { name: "app-tests", contract: "app" }],
-  ["web-bundle", { name: "web-bundle", contract: "browser" }],
+  ["web-bundle", { name: "web-bundle", contract: "browser", optional: true }],
   ["playwright-1", { name: "playwright (shard 1/8)", contract: "browser" }],
   ["playwright-2", { name: "playwright (shard 2/8)", contract: "browser" }],
   ["playwright-3", { name: "playwright (shard 3/8)", contract: "browser" }],
@@ -156,6 +158,47 @@ test("gated checks are statically named jobs with real job-level gating", () => 
   }
 });
 
+test("the required job covers the jobs behind every required check", () => {
+  const { jobs } = loadWorkflowYaml(".github/workflows/ci.yml");
+  const requiredJobs = [...gatedCiJobs.keys()].filter((jobId) => !gatedCiJobs.get(jobId).optional);
+
+  assert.deepEqual(jobs.required.needs.toSorted(), requiredJobs.toSorted());
+  assert.deepEqual(
+    Object.keys(jobs).toSorted(),
+    [...gatedCiJobs.keys(), "changes", "required"].toSorted(),
+    "every new job declares whether it is optional",
+  );
+  assert.equal(jobs.required.if, "${{ always() }}");
+
+  // A failed upstream job makes success() false. A required job that skips then
+  // would pass `required` without running.
+  for (const jobId of requiredJobs) {
+    const condition = /^\$\{\{ (.*!cancelled\(\).*) \}\}$/.exec(jobs[jobId].if);
+    assert.ok(condition, `${jobId} needs !cancelled() to override the default success() check`);
+    const runs = runInNewContext(condition[1], {
+      needs: { changes: { outputs: {} } },
+      cancelled: () => false,
+      success: () => false,
+    });
+    assert.equal(runs, true, `${jobId} must run after a failed upstream job`);
+  }
+});
+
+test("the required job passes only when every need succeeded or was skipped", () => {
+  const [step] = loadWorkflowYaml(".github/workflows/ci.yml").jobs.required.steps;
+  assert.equal(step.env.NEEDS, "${{ toJSON(needs) }}");
+  const passes = (...results) => {
+    const needs = Object.fromEntries(results.map((result, index) => [`job-${index}`, { result }]));
+    const env = { ...process.env, NEEDS: JSON.stringify(needs) };
+    return spawnSync("bash", ["-e", "-c", step.run], { env }).status === 0;
+  };
+
+  assert.equal(passes("success", "skipped"), true);
+  assert.equal(passes("skipped", "skipped"), true);
+  assert.equal(passes("success", "failure"), false);
+  assert.equal(passes("cancelled", "success"), false);
+});
+
 test("CI injects OpenRouter as its only provider inference secret", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const providerSecrets = new Set(
@@ -189,7 +232,9 @@ test("superseded CI and packaging runs cancel everywhere except main", () => {
     assert.equal(cancels("refs/heads/release/1.0"), true, workflowPath.pathname);
   }
   for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, nixWorkflowPath]) {
-    const source = readFileSync(workflowPath, "utf8");
+    let source = readFileSync(workflowPath, "utf8");
+    // ci.yml's `required` job must outlive cancellation to report it as a failure.
+    if (workflowPath === ciWorkflowPath) source = source.replace("    if: ${{ always() }}\n", "");
     assert.doesNotMatch(
       source,
       /\$\{\{\s*always\(\)/,
@@ -666,7 +711,7 @@ test("website tests run in their own website-gated job without blocking typechec
   assert.match(website, /^    runs-on: ubuntu-24\.04$/m);
   assert.match(website, /run: npm run build:protocol$/m);
   assert.match(website, /run: npx vitest run packages\/website\/src --bail=1$/m);
-  assert.match(website, /npx playwright install --with-deps chromium webkit/);
+  assert.match(website, /run: npx playwright install chromium$/m);
   assert.match(website, /run: npm run test:e2e --workspace=@getpaseo\/website$/m);
   assert.match(website, /name: website-playwright-results/);
 });
@@ -674,7 +719,6 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 24);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(
@@ -706,8 +750,9 @@ test("eight Playwright shards share three-worker coverage", () => {
   assert.ok(weights.every((weight) => weight > 0));
   assert.match(shared, /npm run test:e2e --workspace=@getpaseo\/app -- --shard=/);
 
-  // No fan-in result job: a gate needs its own runner and under contention it
-  // queued 8m08s behind the last shard. Required checks name the shards directly.
+  // No Playwright-only result job. The ruleset names the shards directly; `required`
+  // covers them but is not required. A fan-in job needs its own runner, and under
+  // contention one queued 8m08s behind the last shard.
   assert.equal(jobs.has("playwright"), false);
 });
 
@@ -788,13 +833,15 @@ test("Windows units and integration run independently with complete routed cover
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/server/);
   assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=2\/2/);
   assert.doesNotMatch(windows, /run: npm run test(?: |:integration)/);
-  assert.match(integration, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2/);
-  assert.match(integration, /run: npm run test:integration --workspace=@getpaseo\/server/);
+  assert.match(
+    integration,
+    /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2$/m,
+  );
   assert.doesNotMatch(integration, /server_plugin_tests|server_hub_contract/);
   for (const job of [windows, integration]) {
     assert.match(job, /^    needs: changes$/m, "both phases become eligible independently");
     assert.match(job, /^    runs-on: windows-latest$/m);
-    assert.doesNotMatch(job, /continue-on-error|maxWorkers|--exclude/);
+    assert.doesNotMatch(job, /continue-on-error|maxWorkers/);
     for (const step of [
       "server_capacity",
       "server_checkout",
@@ -809,6 +856,7 @@ test("Windows units and integration run independently with complete routed cover
     }
     assert.match(job, /env: \*server_test_env/);
   }
+  assert.doesNotMatch(windows, /--exclude/);
   assert.match(windows, /- \*server_plugin_tests/);
   assert.match(windows, /- \*server_hub_contract/);
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/builtin-plugins/);
@@ -819,16 +867,41 @@ test("Windows units and integration run independently with complete routed cover
   ).scripts;
   assert.equal(scripts.test, "npm run test:unit && npm run test:integration");
   assert.equal(scripts["test:unit"], 'vitest run --fileParallelism --exclude "**/*.e2e.test.ts"');
-  const invocations = scripts["test:integration"].split(" && ");
+  assert.equal(
+    scripts["test:integration"],
+    "npm run test:integration:files && npm run test:integration:named",
+  );
+  const files = scripts["test:integration:files"];
+  assert.match(files, /^vitest run --fileParallelism [^&]+$/);
+  assert.doesNotMatch(files, / -t /);
   // Each vitest start costs about half a minute on Windows, so the
   // name-filtered files share one invocation and one combined filter.
-  assert.equal(invocations.length, 2);
-  assert.ok(invocations.every((command) => command.startsWith("vitest run --fileParallelism ")));
-  assert.doesNotMatch(invocations[0], / -t /);
   assert.equal(
-    invocations[1],
+    scripts["test:integration:named"],
     'vitest run --fileParallelism src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security"',
   );
+  // Windows runs the file list minus explicit exclusions, so a new file runs there too.
+  const windowsSteps = loadWorkflowYaml(".github/workflows/ci.yml").jobs[
+    "server-integration-windows"
+  ].steps;
+  const windowsRun = windowsSteps.find((step) => step.name === "Run server integration tests").run;
+  // Of the name-filtered tests, Windows runs the Git worktree merges and the OpenCode binaries.
+  assert.equal(
+    scripts["test:integration:named:windows"],
+    'vitest run --fileParallelism src/server/daemon-e2e/git-operations.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts -t "merges into|versioned runtime"',
+  );
+  assert.deepEqual(
+    windowsSteps.map((step) => step.run).filter((run) => run?.includes("test:integration")),
+    [windowsRun, "npm run test:integration:named:windows --workspace=@getpaseo/server"],
+  );
+  const [windowsCommand, ...exclusions] = windowsRun.split(" --exclude ");
+  assert.equal(windowsCommand, "npm run test:integration:files --workspace=@getpaseo/server --");
+  assert.ok(exclusions.length > 0);
+  const listed = new Set(files.split(" ").filter((arg) => arg.endsWith(".test.ts")));
+  for (const exclusion of exclusions) {
+    assert.match(exclusion, /^"[^"*]+"$/, "exclude one file by its path, not a pattern");
+    assert.ok(listed.has(exclusion.slice(1, -1)), `${exclusion} is not an integration file`);
+  }
   const serverConfig = readFileSync(new URL("packages/server/vitest.config.ts", repoRoot), "utf8");
   assert.doesNotMatch(serverConfig, /maxWorkers:\s*1\b/);
 

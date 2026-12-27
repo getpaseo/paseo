@@ -19,3 +19,8 @@ export function hasFinePointer(): boolean {
 export function hasTouchPrimaryPointer(): boolean {
   return false;
 }
+
+/** Reactive hook: GPUI always runs with a fine desktop pointer. */
+export function useIsTouchPrimaryPointer(): boolean {
+  return false;
+}

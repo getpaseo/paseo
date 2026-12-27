@@ -29,6 +29,12 @@ export class MermaidRuntimeRequestDriver {
   }
 
   ready(): MermaidRenderRequest | null {
+    // A replacement document cannot settle the previous document’s render.
+    if (this.inFlight) {
+      this.inFlight = this.queued.at(-1) ?? this.inFlight;
+      this.queued = [];
+      return this.inFlight;
+    }
     this.readyState = true;
     return this.takeNext();
   }

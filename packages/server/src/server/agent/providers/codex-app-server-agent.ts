@@ -76,7 +76,7 @@ import { z } from "zod";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
-import { resolveCodexHomeDir } from "./codex/home.js";
+import { codexInstanceHome, resolveCodexHomeDir } from "./codex/home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./codex/model-provider.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
@@ -9501,8 +9501,9 @@ export class CodexAppServerAgentClient implements AgentClient {
   nativeSessionStoreKey(instance?: NativeSessionStoreInstance): string {
     // An instance's directory is its Codex home unless its own env names another. A home the
     // instance merely inherits does not count: launching it replaces that with the directory.
-    const home = instance
-      ? path.resolve(instance.env.CODEX_HOME || instance.directory)
+    const configured = instance && codexInstanceHome(instance).path;
+    const home = configured
+      ? path.resolve(configured)
       : codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
     return "codex:" + normalizePathForIdentity(home);
   }

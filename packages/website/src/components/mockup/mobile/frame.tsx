@@ -66,7 +66,15 @@ function HomeIndicator() {
   );
 }
 
-export function PhoneFrame({ time, children }: { time: string; children: React.ReactNode }) {
+export function PhoneFrame({
+  time,
+  children,
+  sidebar,
+}: {
+  sidebar?: boolean;
+  time: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="relative w-full select-none" style={FRAME_ASPECT}>
       <div className="pointer-events-none absolute right-[8%] -bottom-[1.2%] left-[8%] h-[3.5%] rounded-full bg-black/25 blur-[10px]" />
@@ -74,7 +82,9 @@ export function PhoneFrame({ time, children }: { time: string; children: React.R
       <div className="absolute inset-0 overflow-hidden rounded-[13.5%/6.2%] border-[3px] border-black bg-black shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)] outline outline-[1px] outline-mockup-ring">
         <div className="absolute -inset-[3px]">
           <ScaledMockup width={PHONE_W} height={PHONE_H}>
-            <div className="relative flex h-[874px] w-[402px] flex-col overflow-hidden bg-mock-surface0 text-mock-fg antialiased">
+            <div
+              className={`relative flex h-[874px] w-[402px] flex-col overflow-hidden text-mock-fg antialiased ${sidebar ? "bg-mock-sidebar" : "bg-mock-surface1"}`}
+            >
               <StatusBar time={time} />
               <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
                 {children}

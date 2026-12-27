@@ -30,7 +30,7 @@ export function PhonesSection() {
           style={TURNED_RIGHT}
           className={`-mr-16 sm:mr-0 ${SIDE_CLASS}`}
         >
-          <PhoneFrame time="18:54">
+          <PhoneFrame sidebar time="18:54">
             <MobileSidebar />
           </PhoneFrame>
         </div>
@@ -49,7 +49,7 @@ export function PhonesSection() {
           style={TURNED_LEFT}
           className={`-ml-16 sm:ml-0 ${SIDE_CLASS}`}
         >
-          <PhoneFrame time="18:55">
+          <PhoneFrame sidebar time="18:55">
             <MobileDiff />
           </PhoneFrame>
         </div>

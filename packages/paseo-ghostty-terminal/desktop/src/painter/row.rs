@@ -296,7 +296,7 @@ fn push_fill(fills: &mut Vec<Fill>, columns: Range<u16>, color: Rgb) {
 
 /// Extends the decoration of the same kind and color that ends where this one
 /// starts, past any of other kinds.
-fn push_decoration(
+pub fn push_decoration(
     decorations: &mut Vec<Decoration>,
     columns: Range<u16>,
     kind: DecorationKind,

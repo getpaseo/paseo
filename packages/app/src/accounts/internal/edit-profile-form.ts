@@ -4,7 +4,8 @@ import {
   AccessAvatarSourceSchema,
   type AccessAvatarSource,
 } from "@getpaseo/protocol/access";
-import { messageOf } from "@/utils/message-of";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /** The host's own rules for a name: trimmed, not blank, not too long. */
 const nameSchema = AccessAccountUpdateRequestSchema.shape.label.unwrap();
@@ -27,6 +28,8 @@ interface ProfileSubmission {
 export type ProfileFormError =
   /** A picked file the host would refuse for its size, caught before anything is sent. */
   | { scope: "avatar"; reason: "tooLarge" }
+  /** The host connection dropped mid-save, so the outcome is uncertain. */
+  | { scope: "submit"; reason: "connectionLost" }
   /** What the host or the device said when a pick or a save failed. */
   | { scope: "name" | "avatar"; message: string };
 
@@ -130,7 +133,9 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       await write();
       return true;
     } catch (cause) {
-      error = { scope, message: messageOf(cause) };
+      error = isDaemonConnectionLostError(cause)
+        ? { scope: "submit", reason: "connectionLost" }
+        : { scope, message: toErrorMessage(cause) };
       publish();
       return false;
     }
@@ -159,7 +164,7 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
         const file = await pick();
         if (file) takeImage(file.mimeType, await file.readBytes());
       } catch (cause) {
-        error = { scope: "avatar", message: messageOf(cause) };
+        error = { scope: "avatar", message: toErrorMessage(cause) };
       }
       publish();
     },

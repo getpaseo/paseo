@@ -1,7 +1,7 @@
 import type { PluginActionContribution, PluginKeybindingContribution } from "./actions.js";
 import type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
 import type { PluginText } from "../text.js";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactElement } from "react";
 import type { PluginPaseoApi } from "./reference-api.js";
 import type { AgentTimelineItem, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
@@ -64,7 +64,7 @@ export interface PluginHostNavigationActions {
   }) => void;
 }
 
-interface PluginNavigableHostProps extends PluginHostProps {
+export interface PluginSurfaceProps extends PluginHostProps {
   /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
   readonly navigation?: PluginHostNavigationActions & {
     /** This client supports the focusHost option on agent/workspace navigation. */
@@ -91,15 +91,13 @@ export interface PluginScreenLocation {
   params: PluginScreenParams;
 }
 
-export interface PluginSurfaceProps extends PluginNavigableHostProps {}
-
 export interface PluginScreenProps extends PluginSurfaceProps {
   /** The params the screen was opened with; `{}` when none. */
   params: PluginScreenParams;
   openScreen(input: PluginOpenScreenInput): void;
 }
 
-export interface PluginPopoverProps extends PluginHostProps {
+export interface PluginPopoverProps extends PluginSurfaceProps {
   close(): void;
   openScreen(input: PluginOpenScreenInput): void;
 }
@@ -113,7 +111,7 @@ export interface PluginComposerPillPopoverProps extends PluginPopoverProps {
   agentId: string;
 }
 
-export interface PluginComposerPillItemProps extends PluginHostProps {
+export interface PluginComposerPillItemProps extends PluginSurfaceProps {
   workspaceId: string;
   agentId: string;
   openScreen(input: PluginOpenScreenInput): void;
@@ -132,7 +130,7 @@ export interface PluginComposerPillItemContribution<Text extends PluginText = st
   Component: ComponentType<PluginComposerPillItemProps>;
 }
 
-export interface PluginSidebarItemProps extends PluginHostProps {
+export interface PluginSidebarItemProps extends PluginSurfaceProps {
   /** This plugin's screen open on this item's host, with its params, else null. */
   currentScreen: PluginScreenLocation | null;
   openScreen(input: PluginOpenScreenInput): void;
@@ -263,7 +261,7 @@ export interface PluginTab {
  * - **`tab`**: handle for panel-owned persisted UI state (`tab.state` / `tab.setState`), dirty
  *   status (`tab.setModified`), and layout tab ID (`tab.id`).
  */
-export interface PluginPanelProps<Params> extends PluginNavigableHostProps {
+export interface PluginPanelProps<Params> extends PluginSurfaceProps {
   workspaceId: string;
   /** Caller-sent, read-only inputs and retargeting hints for what this tab should show. */
   readonly params: Readonly<Params>;
@@ -387,6 +385,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
     contribution: PluginCommandCenterItemContribution<PluginText> | PluginCommandCenterActionItem,
   ): PluginCleanup;
   addSlashCommand(contribution: PluginClientSlashCommandContribution<PluginText>): PluginCleanup;
+  addMarkdownMatcher(contribution: PluginMarkdownMatcherContribution): PluginCleanup;
   addHeaderButton(
     contribution: PluginHeaderButtonContribution<PluginText>,
   ): PluginButtonRegistration<PluginText>;
@@ -400,6 +399,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
   addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
+  /** Draws fenced code blocks of the given languages in the Markdown of the plugin's host. */
+  addCodeBlockRenderer(contribution: PluginCodeBlockRendererContribution): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;
@@ -533,7 +534,9 @@ export interface PluginSidebarContribution<Text extends PluginText = string> {
 }
 
 /** A per-agent surface at the bottom of the scrolling chat, before Paseo's turn status. */
-export interface PluginChatFooterItemProps extends PluginHostProps {
+export interface PluginChatFooterItemProps extends PluginSurfaceProps {
+  /** The agent's workspace. Undefined when the agent has none here, and on older apps. */
+  readonly workspaceId?: string;
   agentId: string;
   openScreen(input: PluginOpenScreenInput): void;
 }
@@ -541,6 +544,34 @@ export interface PluginChatFooterItemProps extends PluginHostProps {
 export interface PluginChatFooterItemContribution {
   id: string;
   Component: ComponentType<PluginChatFooterItemProps>;
+}
+
+/** Where the Markdown holding a code block is shown. */
+export type PluginCodeBlockContext =
+  | { context: "global" }
+  | { context: "workspace"; workspaceId: string }
+  | { context: "agent"; workspaceId: string; agentId: string };
+
+export type PluginCodeBlockRenderInput = PluginHostProps &
+  PluginCodeBlockContext & {
+    /** The text between the fence lines, without the final line ending. */
+    code: string;
+    /** The first word of the fence's info string, lowercase. */
+    language: string;
+    /** `"streaming"` while this block is still being written. */
+    phase: "streaming" | "complete";
+  };
+
+export interface PluginCodeBlockRendererContribution {
+  id: string;
+  /** The fence languages to draw. Matched without regard to case. */
+  languages: readonly string[];
+  /**
+   * Returns the element shown in place of the code block, or `null` or `undefined` to leave it to
+   * the next renderer and then the normal code block. A plain function, not a component: call hooks
+   * in the component it returns.
+   */
+  render(input: PluginCodeBlockRenderInput): ReactElement | null | undefined;
 }
 
 export type PluginTimelineTransformerContribution<
@@ -558,8 +589,12 @@ export type PluginTimelineTransformerContribution<
     }
   : never;
 
-export interface PluginTimelineItemProps<Data = unknown> extends PluginHostProps {
+export interface PluginTimelineItemProps<Data = unknown> extends PluginSurfaceProps {
+  /** The agent's workspace. Undefined when the agent has none here, and on older apps. */
+  readonly workspaceId?: string;
   agentId: string;
+  /** Opens one of this plugin's screens. Undefined on older apps. */
+  readonly openScreen?: (input: PluginOpenScreenInput) => void;
   item: {
     type: "plugin";
     kind: string;
@@ -665,6 +700,30 @@ export type PluginClientSlashCommandContribution<Text extends PluginText = strin
       context: "agent";
       onSubmit(context: PluginAgentCommandContext & { args: string }): void | Promise<void>;
     });
+
+/** How a matched run of text looks. Any style replaces the link color and underline. */
+export interface PluginMarkdownMatcherStyle {
+  color?: keyof PluginTheme["colors"];
+  backgroundColor?: keyof PluginTheme["colors"];
+  underline?: boolean;
+}
+
+export type PluginMarkdownMatcherPressContext = (
+  | PluginGlobalCommandContext
+  | PluginWorkspaceCommandContext
+  | PluginAgentCommandContext
+) & {
+  match: { text: string };
+};
+
+/** Makes text that matches `pattern` pressable wherever the app renders this host's Markdown. */
+export interface PluginMarkdownMatcherContribution {
+  id: string;
+  /** A portable subset of `RegExp`; registration throws for anything outside it. */
+  pattern: RegExp;
+  style?: PluginMarkdownMatcherStyle;
+  onPress(context: PluginMarkdownMatcherPressContext): void | Promise<void>;
+}
 
 export type SettingsState<Schema extends ZodType> = (
   | { status: "loading" }

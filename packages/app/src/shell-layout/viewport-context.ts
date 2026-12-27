@@ -1,10 +1,18 @@
-import { createContext, useContext, useSyncExternalStore } from "react";
-import { Dimensions } from "react-native";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { Dimensions, useWindowDimensions } from "react-native";
+import type { EdgeInsets } from "react-native-safe-area-context";
 import type { ViewportSnapshot } from "./types";
 import {
   areViewportSnapshotsEqual,
   buildViewportSnapshotFromWeb,
-  isCompactViewportWidth,
+  isPhoneShell,
   ZERO_SAFE_AREA_INSETS,
 } from "./viewport-model";
 
@@ -58,7 +66,7 @@ export function readFallbackViewportSnapshot(): ViewportSnapshot {
 }
 
 function getFallbackIsCompact(): boolean {
-  return isCompactViewportWidth(readFallbackViewportSnapshot().width);
+  return isPhoneShell(readFallbackViewportSnapshot());
 }
 
 export function subscribeFallbackViewport(listener: () => void): () => void {
@@ -81,6 +89,58 @@ export function subscribeFallbackViewport(listener: () => void): () => void {
 
 function noopSubscribe(): () => void {
   return () => {};
+}
+
+export interface WindowDimensionsSnapshot {
+  readonly width: number;
+  readonly height: number;
+  readonly fontScale: number;
+}
+
+/**
+ * Tracks window dimensions and safe area in one hook, preserving snapshot identity when the
+ * caller allocates a fresh `safeArea` object with unchanged insets. On the non-atomic Dimensions
+ * path, `onCanDockSidebarsChange` runs from `useLayoutEffect` so width and horizontal insets are
+ * always paired consistently before promoting compact sheets.
+ */
+export function useDimensionsViewport({
+  safeArea,
+  onCanDockSidebarsChange,
+  buildSnapshot,
+}: {
+  safeArea: EdgeInsets;
+  onCanDockSidebarsChange?: (canDockSidebars: boolean) => void;
+  buildSnapshot: (window: WindowDimensionsSnapshot, safeArea: EdgeInsets) => ViewportSnapshot;
+}): { snapshot: ViewportSnapshot; isCompact: boolean } {
+  const { width, height, fontScale } = useWindowDimensions();
+  const { top, right, bottom, left } = safeArea;
+  const onCanDockChangeRef = useRef(onCanDockSidebarsChange);
+  useLayoutEffect(() => {
+    onCanDockChangeRef.current = onCanDockSidebarsChange;
+  }, [onCanDockSidebarsChange]);
+
+  const memoizedSafeArea = useMemo<EdgeInsets>(
+    () => ({ top, right, bottom, left }),
+    [top, right, bottom, left],
+  );
+  const snapshot = useMemo(
+    () => buildSnapshot({ width, height, fontScale: fontScale || 1 }, memoizedSafeArea),
+    [buildSnapshot, fontScale, height, memoizedSafeArea, width],
+  );
+  const isCompact = isPhoneShell(snapshot);
+
+  useLayoutEffect(() => {
+    publishCurrentViewportSnapshot(snapshot);
+    return () => {
+      publishCurrentViewportSnapshot(null);
+    };
+  }, [snapshot]);
+
+  useLayoutEffect(() => {
+    onCanDockChangeRef.current?.(!isCompact);
+  }, [isCompact]);
+
+  return { snapshot, isCompact };
 }
 
 /**

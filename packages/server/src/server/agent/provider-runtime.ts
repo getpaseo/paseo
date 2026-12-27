@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { Logger } from "pino";
 
+import type { DaemonDatabase } from "../database/index.js";
 import {
   ProviderSnapshotManager,
   type ProviderSnapshotManagerOptions,
@@ -19,6 +20,7 @@ export interface AgentProviderRuntime {
 
 interface CreateAgentProviderRuntimeOptions {
   paseoHome: string;
+  database: DaemonDatabase;
   logger: Logger;
   snapshotManager: Omit<ProviderSnapshotManagerOptions, "logger" | "openCodeBridge">;
 }
@@ -36,7 +38,10 @@ export async function createAgentProviderRuntime(
     await bridge.start();
     const snapshotManager = new ProviderSnapshotManager({
       catalogCachePath: join(options.paseoHome, "cache", "provider-catalogs.json"),
-      instanceStorage: createProviderInstanceStorage({ paseoHome: options.paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome: options.paseoHome,
+        database: options.database,
+      }),
       builtinInstanceHooks: { claude: claudeInstanceHooks, codex: codexInstanceHooks },
       ...options.snapshotManager,
       logger: options.logger.child({ module: "provider-snapshot-manager" }),
