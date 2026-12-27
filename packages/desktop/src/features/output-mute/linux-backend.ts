@@ -145,34 +145,35 @@ export function createLinuxOutputMuteBackend({
     return sameId?.key === key ? sameId : tool.find(key);
   }
 
-  async function unmute(tool: SinkTool, id: string): Promise<CommandResult> {
-    let result = await tool.setMuted(id, false);
-    for (let attempt = 2; !result.ok && attempt <= UNMUTE_ATTEMPTS; attempt += 1) {
-      await pauseBeforeRetry();
-      result = await tool.setMuted(id, false);
+  /** Returns false when the sink is present but refuses. */
+  async function tryUnmute(key: string, ownership: Ownership): Promise<boolean> {
+    const sink = await findOwned(key, ownership);
+    if (!sink) return true;
+    if (!sink.muted) {
+      if (wasUnmutedExternally(sink, ownership)) {
+        owned.delete(key);
+        report("respect-external-unmute", sink);
+      }
+      return true;
     }
-    return result;
+    const result = await ownership.tool.setMuted(sink.id, false);
+    if (!result.ok) {
+      log.warn("[output-mute] could not unmute the output", result.stderr);
+      report("unmute-failed", sink);
+      return false;
+    }
+    owned.delete(key);
+    report("unmute", sink);
+    return true;
   }
 
   async function unmuteOwned(): Promise<void> {
     for (const [key, ownership] of owned) {
-      const sink = await findOwned(key, ownership);
-      if (!sink) continue;
-      if (!sink.muted) {
-        if (wasUnmutedExternally(sink, ownership)) {
-          owned.delete(key);
-          report("respect-external-unmute", sink);
-        }
-        continue;
+      for (let attempt = 1; attempt <= UNMUTE_ATTEMPTS; attempt += 1) {
+        if (attempt > 1) await pauseBeforeRetry();
+        // Looks the sink up each time: its ID can pass to another sink during the pause.
+        if (await tryUnmute(key, ownership)) break;
       }
-      const result = await unmute(ownership.tool, sink.id);
-      if (!result.ok) {
-        log.warn("[output-mute] could not unmute the output", result.stderr);
-        report("unmute-failed", sink);
-        continue;
-      }
-      owned.delete(key);
-      report("unmute", sink);
     }
   }
 

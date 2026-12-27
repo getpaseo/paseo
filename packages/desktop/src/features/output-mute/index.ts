@@ -14,9 +14,10 @@ export interface OutputMuteReconciler {
   /** Replaces everything a window holds. */
   syncWindowLeases(windowId: number, leaseIds: readonly string[]): Promise<void>;
   /**
-   * Drops every lease. Settles once every output that is present has been unmuted or has refused
-   * repeatedly, which is what quitting waits for. It does not wait for a headset profile that is
-   * not active: the macOS helper outlives the app to unmute it, and Linux leaves it muted.
+   * Drops every lease and settles once the app may quit. On macOS the helper has then taken over: it
+   * outlives the app and keeps trying for ten seconds. On Linux nothing outlives the app, so every
+   * output that is present has been unmuted or has refused repeatedly, and a headset profile that
+   * is not active stays muted.
    */
   restoreAll(): Promise<void>;
 }

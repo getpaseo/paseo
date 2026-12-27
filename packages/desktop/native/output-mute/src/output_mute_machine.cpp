@@ -82,7 +82,9 @@ void OutputMuteMachine::mute(const OutputState& current) {
   handled_.insert(current.profile);
   owned_[current.profile] = current.device;
   if (isMuted && after->profile != current.profile) {
-    // The device switched during the write, which may have landed on either profile.
+    // The device switched during the write, which may have landed on either profile. CoreAudio
+    // cannot write to a named profile or say which one a write reached, so own both: a profile left
+    // muted for good is worse than losing a mute the user had set on it.
     owned_[after->profile] = current.device;
   }
   report("mute", current);

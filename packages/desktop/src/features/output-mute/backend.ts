@@ -1,9 +1,8 @@
 /** Mutes the default output of this machine. Calls do not overlap. */
 export interface OutputMuteBackend {
   /**
-   * Settles once the request has been applied to every output that is present, or an output has
-   * refused it repeatedly. Unmuting only undoes what this backend muted. A headset profile that is
-   * not active cannot be unmuted yet: that happens after settling, when the profile returns.
+   * Settles once this process has done what it can right now. Unmuting only undoes what this backend
+   * muted, and may finish later, when an output accepts it or a headset profile returns.
    */
   setDesiredMuted(desiredMuted: boolean): Promise<void>;
 }

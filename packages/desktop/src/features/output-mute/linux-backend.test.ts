@@ -139,13 +139,13 @@ class FakeLinuxAudio {
   }
 }
 
-function createBackend(audio: FakeLinuxAudio) {
+function createBackend(audio: FakeLinuxAudio, pauseBeforeRetry = async () => {}) {
   const logged: string[] = [];
   let recheck: (() => Promise<void>) | null = null;
   const backend = createLinuxOutputMuteBackend({
     runCommand: audio.run,
     log: { info: (message) => logged.push(message), warn: (message) => logged.push(message) },
-    pauseBeforeRetry: async () => {},
+    pauseBeforeRetry,
     scheduleRecheck(task) {
       recheck = task;
       return () => {
@@ -300,13 +300,30 @@ describe("createLinuxOutputMuteBackend", () => {
     expect(backend.isRechecking()).toBe(false);
   });
 
+  it("does not retry on another sink that took the ID in the meantime", async () => {
+    const audio = new FakeLinuxAudio();
+    audio.sink = MUSIC;
+    const backend = createBackend(audio, async () => {
+      audio.sink = { ...SPEAKERS, id: MUSIC.id };
+      audio.userSetsMute(true);
+    });
+    await backend.setDesiredMuted(true);
+    audio.refusals = 1;
+    await backend.setDesiredMuted(false);
+    expect(audio.isMuted(SPEAKERS)).toBe(true);
+
+    audio.others = [{ ...MUSIC, id: 88 }];
+    await backend.rechecks(1);
+    expect([audio.isMuted(SPEAKERS), audio.isMuted(MUSIC)]).toEqual([true, false]);
+  });
+
   it("settles when an output keeps refusing, and unmutes it once it recovers", async () => {
     const audio = new FakeLinuxAudio();
     const backend = createBackend(audio);
     await backend.setDesiredMuted(true);
     audio.writesFail = true;
     await backend.setDesiredMuted(false);
-    expect(backend.count("unmute-failed")).toBe(1);
+    expect(backend.count("unmute-failed")).toBe(3);
     audio.writesFail = false;
     await backend.rechecks(1);
     expect(audio.isMuted()).toBe(false);
