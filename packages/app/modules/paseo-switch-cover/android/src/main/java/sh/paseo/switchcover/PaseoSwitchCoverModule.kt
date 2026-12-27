@@ -38,36 +38,19 @@ import java.util.concurrent.atomic.AtomicInteger
  * old-workspace flashes.
  */
 class PaseoSwitchCoverModule : Module() {
-  private val mainHandler = Handler(Looper.getMainLooper())
-
-  private fun runOnMainFifo(action: () -> Unit) {
-    if (Looper.myLooper() == Looper.getMainLooper()) {
-      action()
-    } else {
-      mainHandler.post(action)
-    }
-  }
-
   override fun definition() = ModuleDefinition {
     Name("PaseoSwitchCover")
 
     Function("cover") { switchId: Int ->
-      val coordinator = SwitchCoverCoordinator.forAppContext(appContext)
-      coordinator.noteCoverDispatched(switchId)
-      runOnMainFifo { coordinator.cover(switchId) }
+      SwitchCoverCoordinator.forAppContext(appContext).dispatchCover(switchId)
     }
 
     Function("requestUncover") { switchId: Int, force: Boolean ->
-      val coordinator = SwitchCoverCoordinator.forAppContext(appContext)
-      coordinator.noteUncoverDispatched(switchId, force)
-      runOnMainFifo { coordinator.requestUncover(switchId, force) }
+      SwitchCoverCoordinator.forAppContext(appContext).dispatchRequestUncover(switchId, force)
     }
 
     OnDestroy {
-      val coordinator = SwitchCoverCoordinator.remove(appContext)
-      if (coordinator != null) {
-        runOnMainFifo { coordinator.destroy() }
-      }
+      SwitchCoverCoordinator.remove(appContext)?.dispatchDestroy()
     }
 
     View(SwitchCoverHostView::class) {
@@ -118,48 +101,67 @@ class PaseoSwitchCoverModule : Module() {
   }
 }
 
-internal class SwitchCoverCoordinator {
-  private var host: SwitchCoverHostView? = null
+internal interface SwitchCoverHost {
+  val isCovering: Boolean
+  val activeSwitchId: Int
+  fun cover(switchId: Int)
+  fun requestUncover(switchId: Int, force: Boolean)
+  fun noteMounted(switchId: Int, liftOnMount: Boolean)
+  fun onDidMountItems(pendingUncoverSwitchId: Int)
+  fun destroyCoverState()
+}
+
+internal class SwitchCoverCoordinator(
+  private val enqueueOnMain: (() -> Unit) -> Unit = Companion::runOnMainFifo,
+) {
+  private var host: SwitchCoverHost? = null
   // Cross-thread slot written synchronously on the JS thread before posting to mainHandler so an
   // already-running CF doFrame() can observe requestUncover(switchId, false) inside didMountItems()
   // instead of waiting for the queued runnable after draw (CF + 1).
   private val pendingUncoverSwitchId = AtomicInteger(0)
 
-  fun attachHost(view: SwitchCoverHostView) {
+  fun attachHost(view: SwitchCoverHost) {
     host = view
   }
 
-  fun detachHost(view: SwitchCoverHostView) {
+  fun detachHost(view: SwitchCoverHost) {
     if (host === view) {
       host = null
     }
   }
 
-  fun noteCoverDispatched(switchId: Int) {
+  fun dispatchCover(switchId: Int) {
     if (switchId > 0) {
       pendingUncoverSwitchId.set(0)
     }
+    enqueueOnMain { host?.cover(switchId) }
   }
 
-  fun noteUncoverDispatched(switchId: Int, force: Boolean) {
+  fun dispatchRequestUncover(switchId: Int, force: Boolean) {
     if (!force && switchId > 0) {
       pendingUncoverSwitchId.set(switchId)
     }
+    enqueueOnMain { host?.requestUncover(switchId, force) }
   }
 
-  fun consumePendingUncover(switchId: Int): Int =
-    if (switchId > 0 && pendingUncoverSwitchId.compareAndSet(switchId, 0)) switchId else 0
-
-  fun cover(switchId: Int) {
-    host?.cover(switchId)
-  }
-
-  fun requestUncover(switchId: Int, force: Boolean) {
-    host?.requestUncover(switchId, force)
+  fun dispatchDestroy() {
+    enqueueOnMain { destroy() }
   }
 
   fun noteMounted(switchId: Int, liftOnMount: Boolean) {
     host?.noteMounted(switchId, liftOnMount)
+  }
+
+  fun onDidMountItems() {
+    val activeHost = host ?: return
+    val activeId = activeHost.activeSwitchId
+    val pendingUncover =
+      if (activeHost.isCovering && activeId > 0 && pendingUncoverSwitchId.compareAndSet(activeId, 0)) {
+        activeId
+      } else {
+        0
+      }
+    activeHost.onDidMountItems(pendingUncover)
   }
 
   fun destroy() {
@@ -171,6 +173,15 @@ internal class SwitchCoverCoordinator {
   companion object {
     private val lock = Any()
     private val byAppContext = WeakHashMap<AppContext, SwitchCoverCoordinator>()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    private fun runOnMainFifo(action: () -> Unit) {
+      if (Looper.myLooper() == Looper.getMainLooper()) {
+        action()
+      } else {
+        mainHandler.post(action)
+      }
+    }
 
     fun forAppContext(appContext: AppContext): SwitchCoverCoordinator =
       synchronized(lock) {
@@ -300,7 +311,7 @@ internal class SwitchCoverOverlayViews(context: Context) {
 class SwitchCoverHostView(
   context: Context,
   appContext: AppContext,
-) : ExpoView(context, appContext), SwitchCoverEffects, UIManagerListener {
+) : ExpoView(context, appContext), SwitchCoverEffects, SwitchCoverHost, UIManagerListener {
   private val coordinator = SwitchCoverCoordinator.forAppContext(appContext)
   private val mainHandler = Handler(Looper.getMainLooper())
   private val stateMachine = SwitchCoverStateMachine(this)
@@ -348,19 +359,29 @@ class SwitchCoverHostView(
     overlay.deckContainer.removeView(child)
   }
 
-  fun cover(switchId: Int) {
+  override val isCovering: Boolean
+    get() = stateMachine.isCovering
+
+  override val activeSwitchId: Int
+    get() = stateMachine.activeSwitchId
+
+  override fun cover(switchId: Int) {
     stateMachine.cover(switchId)
   }
 
-  fun requestUncover(switchId: Int, force: Boolean) {
+  override fun requestUncover(switchId: Int, force: Boolean) {
     stateMachine.requestUncover(switchId, force)
   }
 
-  fun noteMounted(switchId: Int, liftOnMount: Boolean) {
+  override fun noteMounted(switchId: Int, liftOnMount: Boolean) {
     stateMachine.noteMounted(switchId, liftOnMount)
   }
 
-  fun destroyCoverState() {
+  override fun onDidMountItems(pendingUncoverSwitchId: Int) {
+    stateMachine.onDidMountItems(pendingUncoverSwitchId)
+  }
+
+  override fun destroyCoverState() {
     unregisterUiManagerListener()
     stateMachine.reset()
   }
@@ -448,9 +469,7 @@ class SwitchCoverHostView(
   override fun willMountItems(uiManager: UIManager) = Unit
 
   override fun didMountItems(uiManager: UIManager) {
-    val pendingUncover =
-      if (stateMachine.isCovering) coordinator.consumePendingUncover(stateMachine.activeSwitchId) else 0
-    stateMachine.onDidMountItems(pendingUncover)
+    coordinator.onDidMountItems()
   }
 
   override fun didDispatchMountItems(uiManager: UIManager) = Unit
