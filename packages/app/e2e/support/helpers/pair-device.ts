@@ -1,3 +1,5 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
@@ -603,7 +605,7 @@ export function observeDaemonConfigWrites(page: Page, daemon: { port: number }):
 export async function expectEnableRelayFailure(
   page: Page,
   configWrites: () => number,
-  expectedError = "Relay is controlled by a daemon launch override",
+  expectedError: string,
 ): Promise<void> {
   const writesBefore = configWrites();
   await page.getByRole("button", { name: "Enable relay", exact: true }).click();
@@ -611,6 +613,45 @@ export async function expectEnableRelayFailure(
   await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeEnabled();
   await expect(page.getByRole("img", { name: "Connection QR code" })).toHaveCount(0);
+}
+
+/**
+ * Hand-edits the host's config.json to hold a relay address it rejects, so it cannot save a change.
+ * The returned function puts the file back.
+ */
+export async function breakSavedRelayAddress(daemon: {
+  paseoHome: string;
+}): Promise<() => Promise<void>> {
+  const configPath = path.join(daemon.paseoHome, "config.json");
+  const original = await readFile(configPath, "utf8");
+  const config = JSON.parse(original) as { daemon: { relay: { endpoint: string } } };
+  config.daemon.relay.endpoint = "127.0.0.1:0";
+  await writeFile(configPath, JSON.stringify(config));
+  return () => writeFile(configPath, original);
+}
+
+interface RelayStatusReader {
+  connect(): Promise<void>;
+  close(): Promise<void>;
+  getDaemonStatus(): Promise<{ relay?: { state?: string; lastError?: string | null } | null }>;
+}
+
+/** The host reports that its latest attempt to reach the relay failed, and why. */
+export async function expectHostCannotReachRelay(
+  daemon: { port: number },
+  reason: string,
+): Promise<void> {
+  const client = await connectDaemonClient<RelayStatusReader>({
+    clientIdPrefix: "pair-device-relay-status",
+    port: daemon.port,
+  });
+  try {
+    await expect
+      .poll(async () => (await client.getDaemonStatus()).relay)
+      .toMatchObject({ state: "error", lastError: expect.stringContaining(reason) });
+  } finally {
+    await client.close();
+  }
 }
 
 export async function expectNoAddressToShare(page: Page): Promise<void> {
