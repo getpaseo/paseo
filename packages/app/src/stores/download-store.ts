@@ -1,11 +1,15 @@
 import { create } from "zustand";
-import { File as FSFile, Paths } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
-import * as Sharing from "expo-sharing";
 import type { HostProfile } from "@/types/host-connection";
 import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
 import { isWeb } from "@/constants/platform";
 import { i18n } from "@/i18n/i18next";
+import {
+  resolveLocalTargetFile,
+  saveBrowserBlob,
+  shareLocalFile,
+  writeLocalFile,
+} from "@/utils/save-local-file";
 
 interface DownloadProgress {
   percent: number;
@@ -137,7 +141,7 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
         });
         get().completeDownload(id);
         if (savedUri !== null) {
-          await shareSavedFile(savedUri, tokenResponse.mimeType, resolvedFileName);
+          await shareLocalFile(savedUri, tokenResponse.mimeType, resolvedFileName);
         }
         return;
       }
@@ -149,13 +153,13 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
 
       if (isWeb) {
         const file = await fetchDownload(fetchFile, downloadUrl);
-        saveBrowserFile(file, resolvedFileName);
+        saveBrowserBlob(file, resolvedFileName);
         get().completeDownload(id);
         return;
       }
 
       const downloadStartTime = Date.now();
-      const targetFile = resolveDownloadTargetFile(resolvedFileName);
+      const targetFile = resolveLocalTargetFile(resolvedFileName);
       const downloadResumable = LegacyFileSystem.createDownloadResumable(
         downloadUrl,
         targetFile.uri,
@@ -193,7 +197,7 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
 
       get().completeDownload(id);
 
-      await shareSavedFile(result.uri, tokenResponse.mimeType, resolvedFileName);
+      await shareLocalFile(result.uri, tokenResponse.mimeType, resolvedFileName);
     } catch (error) {
       const message = error instanceof Error ? error.message : i18n.t("downloads.failed");
       get().failDownload(id, message);
@@ -359,95 +363,12 @@ async function fetchDownload(fetchFile: typeof fetch, url: string): Promise<Blob
   }
 }
 
-/**
- * Saves bytes read over the session. Web and Electron hand them to the browser's download
- * manager and return `null`; native writes the file and returns its URI for the share sheet.
- */
 async function saveDownloadedBytes({
   bytes,
   fileName,
   mimeType,
 }: DownloadedBytes): Promise<string | null> {
-  if (isWeb) {
-    const buffer = new ArrayBuffer(bytes.byteLength);
-    new Uint8Array(buffer).set(bytes);
-    saveBrowserFile(new Blob([buffer], { type: mimeType ?? "application/octet-stream" }), fileName);
-    return null;
-  }
-  // Resolve and write in one tick so two downloads of the same name cannot pick the same path.
-  const targetFile = resolveDownloadTargetFile(fileName);
-  targetFile.write(bytes);
-  return targetFile.uri;
-}
-
-async function shareSavedFile(
-  uri: string,
-  mimeType: string | null,
-  fileName: string,
-): Promise<void> {
-  if (await Sharing.isAvailableAsync()) {
-    await Sharing.shareAsync(uri, {
-      mimeType: mimeType ?? undefined,
-      dialogTitle: fileName
-        ? i18n.t("downloads.shareFileNamed", { fileName })
-        : i18n.t("downloads.shareFile"),
-    });
-  }
-}
-
-function saveBrowserFile(file: Blob, fileName: string) {
-  if (typeof document === "undefined") {
-    return;
-  }
-
-  const url = URL.createObjectURL(file);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = fileName;
-  link.rel = "noopener";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  // The browser may still be reading the blob while its save prompt is open.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
-function resolveDownloadTargetFile(fileName: string): FSFile {
-  const directory = Paths.cache ?? Paths.document;
-  if (!directory) {
-    throw new Error("No download directory available.");
-  }
-
-  const safeName = sanitizeDownloadFileName(fileName);
-  const split = splitFileName(safeName);
-  let targetFile = new FSFile(directory, safeName);
-  let suffix = 1;
-
-  while (targetFile.exists) {
-    targetFile = new FSFile(directory, `${split.base} (${suffix})${split.ext}`);
-    suffix += 1;
-  }
-
-  return targetFile;
-}
-
-function sanitizeDownloadFileName(fileName: string): string {
-  const trimmed = fileName.trim();
-  if (!trimmed) {
-    return "download";
-  }
-  return trimmed.replace(/[\\/:*?"<>|]+/g, "_");
-}
-
-function splitFileName(fileName: string): { base: string; ext: string } {
-  const lastDot = fileName.lastIndexOf(".");
-  if (lastDot <= 0) {
-    return { base: fileName, ext: "" };
-  }
-  return {
-    base: fileName.slice(0, lastDot),
-    ext: fileName.slice(lastDot),
-  };
+  return writeLocalFile({ parts: [bytes], fileName, mimeType });
 }
 
 export function formatSpeed(bytesPerSecond: number): string {

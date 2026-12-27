@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestPaseoDaemon } from "../../../test-utils/paseo-daemon.js";
 import { AgentManager } from "../../agent-manager.js";
 import { createStoredAgentTimeline } from "../../timeline/index.js";
-import { openTestTimelineDatabase } from "../../timeline/testing.js";
+import { openTestTimelineDatabase, readAllAgentTimelineItems } from "../../timeline/testing.js";
 import type { ClaudeRewindSdk } from "./rewind.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeProjectDirSync } from "./project-dir.js";
@@ -833,7 +833,7 @@ describe("ClaudeAgentSession persisted history load", () => {
 
       await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
       expect(await manager.hasStoredHistory(agentId)).toBe(true);
-      const items = await manager.getTimeline(agentId);
+      const items = await readAllAgentTimelineItems(manager, agentId);
       expect(items).toEqual([
         { type: "user_message", text: "hello", messageId: "u1" },
         { type: "assistant_message", text: "world", messageId: "a1" },
@@ -891,7 +891,7 @@ describe("ClaudeAgentSession persisted history load", () => {
 
         await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
         expect(await manager.hasStoredHistory(agentId)).toBe(true);
-        const items = await manager.getTimeline(agentId);
+        const items = await readAllAgentTimelineItems(manager, agentId);
         expect(items).toEqual([
           { type: "user_message", text: "secret prompt", messageId: "u1" },
           { type: "assistant_message", text: "secret reply", messageId: "a1" },

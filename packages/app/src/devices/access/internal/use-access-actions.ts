@@ -4,8 +4,8 @@ import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { InvitationView } from "./model";
 import { createChangeLock, runConfirmed, runFromSheet, type SheetOutcome } from "./change-lock";
-import { messageOf } from "@/utils/message-of";
 import type { DaemonAccess } from "./use-daemon-access";
+import { toErrorMessage } from "@/utils/error-messages";
 
 export interface AccessActions {
   /** The sheet that asked renders the outcome; a refusal is never a toast. */
@@ -59,7 +59,7 @@ export function useAccessActions(
             try {
               await revokeInvitation(invitation.id);
             } catch (error) {
-              toast.error(`${t("devices.access.revokeError")}: ${messageOf(error)}`);
+              toast.error(`${t("devices.access.revokeError")}: ${toErrorMessage(error)}`);
             }
           },
         ),

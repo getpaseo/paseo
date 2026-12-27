@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { MIN_EXPLORER_SIDEBAR_WIDTH } from "@/components/explorer-sidebar-layout";
-import { useRouteLocationSelector } from "@/navigation/route-location";
 import { useExplorerActivePanelMinWidth } from "@/screens/workspace/explorer-sidebar/active-panel-min-width";
+import { usePresentedWorkspace } from "@/screens/workspace/presented-workspace";
 import {
   collectAllTabs,
   findPaneById,
@@ -24,13 +24,14 @@ export interface ActiveWorkspaceExplorerIntent {
  * Single owner deriving the active workspace's trailing Explorer intent (open state, preferred
  * width, and active panel `minWidth`) for `ShellLayoutProvider`. `ExplorerFrame` consumes the
  * solved `trailing` geometry directly without re-deriving these inputs.
+ *
+ * The active workspace here is the one on screen, not the route's: the room reserved for its
+ * Explorer has to change in the same commit as its chat.
  */
 export function useActiveWorkspaceExplorerIntent(input: {
   enabled: boolean;
 }): ActiveWorkspaceExplorerIntent {
-  const activeWorkspace = useRouteLocationSelector((location) =>
-    input.enabled ? location.activeWorkspaceRef : null,
-  );
+  const activeWorkspace = usePresentedWorkspace({ enabled: input.enabled });
   const activeWorkspaceKey = activeWorkspace?.key ?? null;
   const open = useWorkspaceLayoutStore((state) =>
     input.enabled && activeWorkspaceKey

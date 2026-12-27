@@ -2,10 +2,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
-import type { PropsWithChildren } from "react";
+import type { ComponentType, PropsWithChildren } from "react";
 import { expect, onTestFinished } from "vitest";
 import { queryClient } from "@/data/query-client";
 import { HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { createDeferred } from "@/test-utils/deferred";
 import {
   connectHostRuntime,
   createConnectedHostClient,
@@ -13,6 +14,24 @@ import {
 } from "./connected-host";
 
 // For hook tests that take a host offline and back.
+
+/**
+ * A deferred host read whose start can be awaited before checking pending state, and whose
+ * settlement is controlled by the test.
+ */
+export function createHeldRead<T>() {
+  const started = createDeferred<void>();
+  const settled = createDeferred<T>();
+  return {
+    started: started.promise,
+    read: () => {
+      started.resolve();
+      return settled.promise;
+    },
+    resolve: settled.resolve,
+    reject: settled.reject,
+  };
+}
 
 /**
  * A host this test can disconnect and reconnect, and `render` to run a hook against it. The hook
@@ -53,16 +72,27 @@ export async function connectReconnectingHost(input: {
   const isOnline = () => store.getSnapshot(input.serverId)?.connectionStatus === "online";
 
   return {
+    client,
     /** Renders `read`; `renders` holds what it returned on every render, oldest first. */
-    render<T>(read: () => T) {
+    render<T>(read: () => T, options?: { wrapper?: ComponentType<PropsWithChildren> }) {
       const renders: T[] = [];
+      const ExtraWrapper = options?.wrapper;
+      const Wrapper = ExtraWrapper
+        ? function CombinedProviders({ children }: PropsWithChildren) {
+            return (
+              <Providers>
+                <ExtraWrapper>{children}</ExtraWrapper>
+              </Providers>
+            );
+          }
+        : Providers;
       const view = renderHook(
         () => {
           const value = read();
           renders.push(value);
           return value;
         },
-        { wrapper: Providers },
+        { wrapper: Wrapper },
       );
       unmounts.push(view.unmount);
       return { result: view.result, renders, rerender: () => view.rerender() };

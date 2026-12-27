@@ -701,7 +701,8 @@ describe("the daemon password as an Owner login", () => {
 
       await enterPassword(app, daemon, "first");
 
-      await expectSavedPassword(daemon.serverId, "first");
+      // Admitted by its saved sign-in, so the host never verified the password and nothing overwrites it.
+      await expectSavedPassword(daemon.serverId, undefined);
       const client = await onlineClient(app, daemon.serverId);
       expect(client.getLastServerInfoMessage()?.currentAccount?.label).toBe("demo");
       expect(await persistedPublicKey(daemon.serverId)).toBe(demoKey);
@@ -715,6 +716,64 @@ describe("the daemon password as an Owner login", () => {
       const relaunched = await launchApp();
       const again = await onlineClient(relaunched, daemon.serverId);
       expect(again.getLastServerInfoMessage()?.currentAccount?.label).toBe("demo");
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps a working saved password when a stale relay link carries an old password for a registered device",
+    async () => {
+      const relay = await startLocalRelayBridge();
+      cleanups.push(() => relay.close());
+      const daemon = await bootDaemon({
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relay.port}`,
+        relayUseTls: false,
+      });
+      await relay.waitForServerControl();
+      const admin = await connectClient(daemon.port, {
+        clientId: "cid_admin",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+      });
+      await admin.setDaemonPassword({ password: "working-password" });
+      const ownerInvitation = await admin.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      const app = await launchApp();
+      await app.probeAndUpsertDirectConnection({
+        endpoint: daemon.endpoint,
+        password: "working-password",
+      });
+      await app.probeAndUpsertDirectConnection({
+        endpoint: daemon.endpoint,
+        invite: ownerInvitation.token,
+      });
+      const savedKey = await persistedPublicKey(daemon.serverId);
+      await expectSavedPassword(daemon.serverId, "working-password");
+
+      // Open a stale relay link with an outdated password and no invite; saved sign-in admits it,
+      // so the unverified link password must not overwrite the working saved copy.
+      const unsubscribeConfirmation = app.subscribeHostConfirmation(() => {
+        const pending = app.getPendingHostConfirmation();
+        if (pending) app.answerHostConfirmation(pending.id, true);
+      });
+      cleanups.push(unsubscribeConfirmation);
+      const staleRelayLink = `relay://127.0.0.1:${relay.port}/${daemon.serverId}?key=${encodeURIComponent(daemon.daemonPublicKeyB64)}&ssl=false&password=stale-old-password`;
+      await expect(app.beginLinkPairing().submitExternal(staleRelayLink)).resolves.toMatchObject({
+        status: "connected",
+        serverId: daemon.serverId,
+      });
+
+      await expectSavedPassword(daemon.serverId, "working-password");
+      quit(app);
+
+      // Once the saved sign-in is revoked, the surviving working password still lets this device in.
+      await admin.revokeAccessCredential((await credentialIdOf(admin, savedKey))!);
+      const relaunched = await launchApp();
+      const client = await onlineClient(relaunched, daemon.serverId);
+      expect(currentAccountId(client)).toBe("owner");
+      expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
     },
     TIMEOUT_MS,
   );
@@ -824,7 +883,7 @@ describe("the daemon password as an Owner login", () => {
   );
 
   it(
-    "keeps the password and the saved key, paying one extra handshake, on a host that stores nothing for it",
+    "keeps the password and the saved key without an extra handshake on a host that stores nothing for it",
     async () => {
       const daemon = await bootPasswordDaemon("first");
       // A host stores no sign-in for a password that reaches it only as the connection opens.
@@ -861,10 +920,8 @@ describe("the daemon password as an Owner login", () => {
 
       expect(currentAccountId(client)).toBe("owner");
       expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
-      expect(sentKeys()).toHaveLength(2);
-      expect(sentKeys()[0]).not.toBe(savedKey);
-      expect(sentKeys()[1]).toBe(savedKey);
-      expect(hellos[1].capabilities[CLIENT_CAPS.keepsHostPassword]).toBe(true);
+      expect(sentKeys()).toEqual([savedKey]);
+      expect(hellos[0].capabilities[CLIENT_CAPS.keepsHostPassword]).toBe(true);
       await expectSavedPassword(daemon.serverId, "first");
       expect(await persistedPublicKey(daemon.serverId)).toBe(savedKey);
 

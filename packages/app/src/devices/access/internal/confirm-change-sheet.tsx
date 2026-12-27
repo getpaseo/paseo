@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -9,9 +9,9 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import type { SheetOutcome } from "./change-lock";
 
-const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
 const SNAP_POINTS: string[] = ["72%", "92%"];
 
 export interface ConfirmChangeSheetProps<Effects> {
@@ -19,11 +19,11 @@ export interface ConfirmChangeSheetProps<Effects> {
   hostName: string;
   effects: Effects;
   confirmLabel: string;
-  /** Replaces the label, beside a spinner, while the change is made. Without it the button dims. */
-  savingLabel?: string;
+  /** Replaces the confirm label, beside a spinner, while the change is made. */
+  savingLabel: string;
+  /** Prefixes a failed response from the host, e.g. "Unable to sign out". */
+  errorPrefix: string;
   confirmVariant?: "default" | "destructive";
-  /** What to say when another change is still running. */
-  busyMessage: string;
   snapPoints?: string[];
   testID: string;
   /** Anything but `done` keeps the sheet open and shows why. */
@@ -43,8 +43,8 @@ export function ConfirmChangeSheet<Effects>({
   effects: currentEffects,
   confirmLabel,
   savingLabel,
+  errorPrefix,
   confirmVariant = "default",
-  busyMessage,
   snapPoints = SNAP_POINTS,
   testID,
   onConfirm,
@@ -52,6 +52,7 @@ export function ConfirmChangeSheet<Effects>({
   children,
 }: ConfirmChangeSheetProps<Effects>) {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   // What was confirmed stays on screen until the host answers: its answer can arrive after news of
   // the change itself, which would have the sheet describe making it a second time.
   const [submitted, setSubmitted] = useState<{ effects: Effects } | null>(null);
@@ -68,14 +69,14 @@ export function ConfirmChangeSheet<Effects>({
       return;
     }
     if (outcome.status === "busy") {
-      setError(busyMessage);
+      setError(t("devices.access.changeBusy"));
     } else if (outcome.status === "connection_lost") {
       setError(t("devices.access.changeConnectionLost"));
     } else {
-      setError(outcome.message);
+      setError(outcome.message ? `${errorPrefix}: ${outcome.message}` : errorPrefix);
     }
     setSubmitted(null);
-  }, [busyMessage, currentEffects, onClose, onConfirm, t]);
+  }, [currentEffects, errorPrefix, onClose, onConfirm, t]);
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -85,21 +86,48 @@ export function ConfirmChangeSheet<Effects>({
     [hostName, title],
   );
 
-  const footer = (
-    <>
-      <Button variant="secondary" onPress={onClose} disabled={busy} testID={`${testID}-cancel`}>
-        {t("common.actions.cancel")}
-      </Button>
-      <Button
-        variant={confirmVariant}
-        onPress={handleConfirm}
-        disabled={busy}
-        loading={busy && savingLabel !== undefined}
-        testID={`${testID}-confirm`}
-      >
-        {busy ? (savingLabel ?? confirmLabel) : confirmLabel}
-      </Button>
-    </>
+  // The footer never scrolls, so an error here is seen however long the content above it is.
+  const footer = useMemo(
+    () => (
+      <View style={styles.footer}>
+        {error ? (
+          <Alert size="sm" variant="error" description={error} testID={`${testID}-error`} />
+        ) : null}
+        <View style={styles.actions}>
+          <Button
+            variant="secondary"
+            style={styles.action}
+            onPress={onClose}
+            disabled={busy}
+            testID={`${testID}-cancel`}
+          >
+            {t("common.actions.cancel")}
+          </Button>
+          <Button
+            variant={confirmVariant}
+            style={isCompact ? styles.confirmActionCompact : styles.action}
+            onPress={handleConfirm}
+            disabled={busy}
+            loading={busy}
+            testID={`${testID}-confirm`}
+          >
+            {busy ? savingLabel : confirmLabel}
+          </Button>
+        </View>
+      </View>
+    ),
+    [
+      busy,
+      confirmLabel,
+      confirmVariant,
+      error,
+      handleConfirm,
+      isCompact,
+      onClose,
+      savingLabel,
+      t,
+      testID,
+    ],
   );
 
   return (
@@ -109,15 +137,11 @@ export function ConfirmChangeSheet<Effects>({
       onClose={onClose}
       dismissible={!busy}
       footer={footer}
-      footerContainerStyle={FOOTER_END_ALIGNED}
       snapPoints={snapPoints}
       desktopMaxWidth={440}
       testID={`${testID}-sheet`}
     >
       {children(effects)}
-      {error ? (
-        <Alert size="sm" variant="error" description={error} testID={`${testID}-error`} />
-      ) : null}
     </AdaptiveModalSheet>
   );
 }
@@ -131,6 +155,22 @@ export function SheetIntro({ children, testID }: { children: string; testID: str
 }
 
 const styles = StyleSheet.create((theme) => ({
+  footer: {
+    flex: 1,
+    gap: theme.spacing[3],
+  },
+  actions: {
+    flexDirection: "row",
+    gap: theme.spacing[3],
+  },
+  action: {
+    flex: 1,
+  },
+  // On a phone, half the row is too narrow for the label. The split is fixed, not sized to the
+  // label, so Cancel and Confirm hold still when the label changes while saving.
+  confirmActionCompact: {
+    flex: 1.6,
+  },
   intro: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,

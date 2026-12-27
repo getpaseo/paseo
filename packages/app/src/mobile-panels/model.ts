@@ -411,11 +411,13 @@ export function resolveMobilePanelGestureTarget(input: {
 export function getMobilePanelFrame(position: number, width: number) {
   "worklet";
   const clampedPosition = Math.max(-1, Math.min(1, position));
+  const leftProgress = Math.max(0, -clampedPosition);
+  const rightProgress = Math.max(0, clampedPosition);
   return {
-    leftBackdropOpacity: Math.max(0, -clampedPosition),
-    leftTranslateX: -Math.min(1, clampedPosition + 1) * width,
-    rightBackdropOpacity: Math.max(0, clampedPosition),
-    rightTranslateX: Math.min(1, 1 - clampedPosition) * width,
+    leftBackdropOpacity: leftProgress,
+    leftTranslateX: leftProgress > 0 ? leftProgress * width : 0,
+    rightBackdropOpacity: rightProgress,
+    rightTranslateX: rightProgress > 0 ? -rightProgress * width : 0,
   };
 }
 

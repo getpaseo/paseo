@@ -1,0 +1,156 @@
+import { PortalProvider } from "@gorhom/portal";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { UnistylesRuntime } from "react-native-unistyles";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  iconButtonChromeGlyphSize,
+  type IconButtonChromeSize,
+} from "@/components/ui/icon-button-chrome";
+import { ToolbarCapsule, ToolbarChrome } from "@/components/ui/toolbar-chrome";
+import { i18n } from "@/i18n/i18next";
+import { useWorkspaceExplorerControls } from "@/screens/workspace/explorer-sidebar/controls";
+import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import { MobileWorkspaceTabSwitcherTrigger } from "./tab-switcher";
+
+void i18n;
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+const WORKSPACE = workspaceRef("srv-tab-switcher", "ws-tab-switcher");
+const MODEL = createTestWorkspaceScreenModel(WORKSPACE);
+const noop = () => {};
+
+function HeaderActionPair({ tabCount = 1, open = false }: { tabCount?: number; open?: boolean }) {
+  const explorer = useWorkspaceExplorerControls();
+  return (
+    <ToolbarCapsule floating={false}>
+      <MobileWorkspaceTabSwitcherTrigger tabCount={tabCount} open={open} onOpen={noop} />
+      {explorer.compactAction?.trigger}
+    </ToolbarCapsule>
+  );
+}
+
+const container = document.createElement("div");
+document.body.appendChild(container);
+const root = createRoot(container);
+
+afterEach(async () => {
+  await act(async () => root.render(null));
+  UnistylesRuntime.setTheme("darkTeal");
+});
+
+async function renderPair({
+  toolbarStyle,
+  bareChromeScope = "header-island",
+  tabCount = 1,
+  open = false,
+}: {
+  toolbarStyle: "pill" | "bare-icon";
+  bareChromeScope?: "default" | "header-island";
+  tabCount?: number;
+  open?: boolean;
+}) {
+  await act(async () => {
+    root.render(
+      <PortalProvider>
+        <WorkspaceProvider workspace={WORKSPACE}>
+          <WorkspaceScreenModelProvider model={MODEL}>
+            <ToolbarChrome toolbarStyle={toolbarStyle} bareChromeScope={bareChromeScope}>
+              <HeaderActionPair tabCount={tabCount} open={open} />
+            </ToolbarChrome>
+          </WorkspaceScreenModelProvider>
+        </WorkspaceProvider>
+      </PortalProvider>,
+    );
+  });
+}
+
+describe("MobileWorkspaceTabSwitcherTrigger", () => {
+  it.each([
+    {
+      label: "pill capsule",
+      toolbarStyle: "pill" as const,
+      expectedChromeSize: "floating" as IconButtonChromeSize,
+    },
+    {
+      label: "pointer narrow header island",
+      toolbarStyle: "bare-icon" as const,
+      expectedChromeSize: "large" as IconButtonChromeSize,
+    },
+  ])(
+    "matches the production Explorer PanelRight glyph size and color in $label",
+    async ({ toolbarStyle, expectedChromeSize }) => {
+      const expectedSize = iconButtonChromeGlyphSize(expectedChromeSize);
+      await renderPair({ toolbarStyle, tabCount: 1 });
+
+      const switcherIcon = container.querySelector(
+        '[data-testid="workspace-tab-switcher-trigger"] [data-icon="Square"]',
+      );
+      const explorerIcon = container.querySelector(
+        '[data-testid="workspace-explorer-toggle"] [data-icon="PanelRight"]',
+      );
+      expect(switcherIcon).not.toBeNull();
+      expect(explorerIcon).not.toBeNull();
+
+      expect(switcherIcon!.getAttribute("size")).toBe(String(expectedSize));
+      expect(explorerIcon!.getAttribute("size")).toBe(String(expectedSize));
+      expect(switcherIcon!.getAttribute("color")).toBe(explorerIcon!.getAttribute("color"));
+
+      const iconContainer = switcherIcon!.parentElement!.getBoundingClientRect();
+      expect(Math.abs(iconContainer.width - expectedSize)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(iconContainer.height - expectedSize)).toBeLessThanOrEqual(0.5);
+    },
+  );
+
+  it("formats single-digit, double-digit, and overflow counts cleanly", async () => {
+    for (const [count, expected] of [
+      [1, "1"],
+      [12, "12"],
+      [99, "99"],
+      [100, "99+"],
+    ] as const) {
+      await renderPair({ toolbarStyle: "pill", tabCount: count });
+      const trigger = container.querySelector('[data-testid="workspace-tab-switcher-trigger"]');
+      expect(trigger?.textContent).toBe(expected);
+    }
+  });
+
+  it("applies open/active chrome styling and aria-expanded when open", async () => {
+    await renderPair({ toolbarStyle: "pill", tabCount: 3, open: false });
+    const trigger = container.querySelector(
+      '[data-testid="workspace-tab-switcher-trigger"]',
+    ) as HTMLElement;
+    const closedBg = getComputedStyle(trigger).backgroundColor;
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    await renderPair({ toolbarStyle: "pill", tabCount: 3, open: true });
+    const openBg = getComputedStyle(trigger).backgroundColor;
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(openBg).not.toBe(closedBg);
+    expect(openBg).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
+  it("matches Explorer PanelRight color across Default Dark, Light, and Pure Black", async () => {
+    const themes = [
+      { name: "darkTeal", expected: darkTheme.colors.foregroundMuted },
+      { name: "light", expected: lightTheme.colors.foregroundMuted },
+      { name: "darkPureBlack", expected: darkPureBlackTheme.colors.foregroundMuted },
+    ] as const;
+
+    for (const { name, expected } of themes) {
+      UnistylesRuntime.setTheme(name);
+      await renderPair({ toolbarStyle: "pill", tabCount: 1 });
+      const switcherIcon = container.querySelector(
+        '[data-testid="workspace-tab-switcher-trigger"] [data-icon="Square"]',
+      );
+      const explorerIcon = container.querySelector(
+        '[data-testid="workspace-explorer-toggle"] [data-icon="PanelRight"]',
+      );
+      expect(switcherIcon?.getAttribute("color")).toBe(expected);
+      expect(explorerIcon?.getAttribute("color")).toBe(expected);
+    }
+  });
+});

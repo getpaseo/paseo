@@ -43,7 +43,11 @@ type Kind = "user" | "background";
 export interface ArchiveDaemon {
   /** Archives `count` new workspaces, oldest first: `workspace-001` is the oldest. */
   archived(count: number, kind?: Kind): Promise<void>;
-  archive(name: string, options?: { background?: boolean; agents?: string[] }): Promise<void>;
+  /** `id` names the workspace's ID, for a test that must not share it with another. */
+  archive(
+    name: string,
+    options?: { id?: string; background?: boolean; agents?: string[] },
+  ): Promise<void>;
   /** Archives the workspaces in the same second. The host orders them by ID, in this order. */
   archivedTogether(workspaces: readonly { name: string; background?: boolean }[]): Promise<void>;
   /** Restores the workspace and the agents its archive took down. */
@@ -53,6 +57,8 @@ export interface ArchiveDaemon {
   idOf(workspace: string): string;
   /** Whether the workspace was archived as a background workspace. */
   isBackground(workspace: string): boolean;
+  /** Agent head reads fail with `message` until this is called with null. */
+  failAgentHeadReads(message: string | null): void;
   /** The transport a real `DaemonClient` connects through. */
   readonly syncHost: SyncTestHost<undefined>;
   close(): Promise<void>;
@@ -131,6 +137,7 @@ export function startArchiveDaemon(
   const workspaces = new Map<string, Workspace>();
   let clock = START;
   let nextId = 0;
+  let agentHeadFailure: string | null = null;
   const now = () => new Date((clock += 1_000)).toISOString();
 
   function named(name: string): Workspace {
@@ -255,7 +262,16 @@ export function startArchiveDaemon(
   const syncHost = createSyncTestHost<undefined>({
     routes: [
       syncRoute({ resource: ArchivedWorkspaceHead, backend: workspaceHead }),
-      syncRoute({ resource: ArchivedAgentHead, backend: agentHead }),
+      syncRoute({
+        resource: ArchivedAgentHead,
+        backend: {
+          ...agentHead,
+          read: (...input) =>
+            agentHeadFailure
+              ? Promise.reject(new Error(agentHeadFailure))
+              : agentHead.read(...input),
+        },
+      }),
       listRoute,
       historyRoute,
     ],
@@ -275,11 +291,11 @@ export function startArchiveDaemon(
 
   async function archive(
     name: string,
-    archiveOptions: { background?: boolean; agents?: string[] } = {},
+    archiveOptions: { id?: string; background?: boolean; agents?: string[] } = {},
     archivedAt = now(),
   ): Promise<void> {
     const workspace: Workspace = {
-      id: `ws-${++nextId}`,
+      id: archiveOptions.id ?? `ws-${++nextId}`,
       name,
       background: archiveOptions.background ?? false,
       archivedAt,
@@ -295,6 +311,9 @@ export function startArchiveDaemon(
 
   return {
     syncHost,
+    failAgentHeadReads(message) {
+      agentHeadFailure = message;
+    },
     archive: (name, archiveOptions) => archive(name, archiveOptions),
 
     async archivedTogether(entries) {

@@ -3,6 +3,7 @@ import {
   Children,
   cloneElement,
   createContext,
+  Fragment,
   isValidElement,
   useCallback,
   useContext,
@@ -12,6 +13,7 @@ import {
   useState,
   type PropsWithChildren,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { Portal } from "@gorhom/portal";
@@ -106,11 +108,11 @@ function isCallable(fn: unknown): fn is (...args: unknown[]) => void {
   return typeof fn === "function";
 }
 
-function composeEventHandlers(
+function composeEventHandlers<E>(
   original: unknown,
-  injected: (event: unknown) => void,
-): (event: unknown) => void {
-  return (event: unknown) => {
+  injected: (event: E) => void,
+): (event: E) => void {
+  return (event: E) => {
     if (isCallable(original)) {
       original(event);
     }
@@ -247,22 +249,254 @@ function computePosition({
   return { x, y, actualSide };
 }
 
-export function Tooltip({
-  open,
-  defaultOpen,
-  onOpenChange,
-  delayDuration = 0,
-  enabledOnDesktop = true,
-  enabledOnMobile = false,
-  children,
-}: PropsWithChildren<{
+export type TooltipProps = PropsWithChildren<{
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   delayDuration?: number;
   enabledOnDesktop?: boolean;
   enabledOnMobile?: boolean;
-}>): ReactElement {
+}>;
+
+type TooltipTriggerProps = PressableProps & {
+  asChild?: boolean;
+  triggerRefProp?: string;
+};
+
+interface TooltipTriggerEventProps {
+  onHoverIn?: PressableProps["onHoverIn"];
+  onHoverOut?: PressableProps["onHoverOut"];
+  onFocus?: PressableProps["onFocus"];
+  onBlur?: PressableProps["onBlur"];
+  onPress?: PressableProps["onPress"];
+}
+
+function buildTooltipTriggerEventProps(events: TooltipTriggerEventProps): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, handler] of Object.entries(events)) {
+    if (handler) result[key] = handler;
+  }
+  if (isWeb && events.onHoverIn) {
+    // RN Web's hover handling can vary across environments; pointer events are the most reliable.
+    result.onPointerEnter = events.onHoverIn;
+    result.onMouseEnter = events.onHoverIn;
+  }
+  if (isWeb && events.onHoverOut) {
+    result.onPointerLeave = events.onHoverOut;
+    result.onMouseLeave = events.onHoverOut;
+  }
+  return result;
+}
+
+function composeTriggerRef(
+  existingRefProp: unknown,
+  onTriggerRef: (node: TooltipTriggerElement | null) => void,
+) {
+  return (node: TooltipTriggerElement) => {
+    if (isCallable(existingRefProp)) {
+      existingRefProp(node);
+    } else if (existingRefProp && typeof existingRefProp === "object") {
+      Object.assign(existingRefProp, { current: node });
+    }
+    onTriggerRef(node);
+  };
+}
+
+function renderTooltipTriggerElement({
+  children,
+  asChild = false,
+  triggerRefProp = "ref",
+  onTriggerRef,
+  disabled,
+  onHoverIn,
+  onHoverOut,
+  onFocus,
+  onBlur,
+  onPress,
+  restProps,
+}: TooltipTriggerEventProps & {
+  children: TooltipTriggerProps["children"];
+  asChild?: boolean;
+  triggerRefProp?: string;
+  onTriggerRef?: (node: TooltipTriggerElement | null) => void;
+  disabled?: PressableProps["disabled"];
+  restProps: Omit<
+    PressableProps,
+    "children" | "disabled" | "onHoverIn" | "onHoverOut" | "onFocus" | "onBlur" | "onPress"
+  >;
+}): ReactElement {
+  const eventProps = buildTooltipTriggerEventProps({
+    onHoverIn,
+    onHoverOut,
+    onFocus,
+    onBlur,
+    onPress,
+  });
+  const triggerProps = {
+    ...restProps,
+    ...(disabled !== undefined ? { disabled } : null),
+    ...eventProps,
+  };
+
+  if (!asChild) {
+    return (
+      <Pressable {...triggerProps} ref={onTriggerRef} collapsable={false}>
+        {children}
+      </Pressable>
+    );
+  }
+
+  const child = Children.only(children);
+  if (!isValidElement(child)) {
+    throw new Error("TooltipTrigger with asChild expects a single React element child");
+  }
+  if (Object.keys(triggerProps).length === 0 && !onTriggerRef) {
+    return child;
+  }
+
+  const rawProps: unknown = child.props;
+  if (typeof rawProps !== "object" || rawProps === null) {
+    throw new Error("TooltipTrigger asChild child must have props object");
+  }
+  const mergedProps: Record<string, unknown> = {
+    ...Object.assign({}, rawProps),
+    ...restProps,
+    disabled: Boolean(Reflect.get(rawProps, "disabled")) || Boolean(disabled),
+  };
+  for (const [key, handler] of Object.entries(eventProps)) {
+    if (isCallable(handler)) {
+      mergedProps[key] = composeEventHandlers(Reflect.get(rawProps, key), handler);
+    }
+  }
+  if (onTriggerRef) {
+    mergedProps[triggerRefProp] = composeTriggerRef(
+      Reflect.get(rawProps, triggerRefProp),
+      onTriggerRef,
+    );
+  }
+  return cloneElement(child, mergedProps);
+}
+
+function unwrapDisabledTooltipTrigger(element: ReactElement<TooltipTriggerProps>): ReactNode {
+  const {
+    children,
+    asChild = false,
+    triggerRefProp,
+    onHoverIn,
+    onHoverOut,
+    onFocus,
+    onBlur,
+    onPress,
+    disabled,
+    ...restProps
+  } = element.props;
+  return renderTooltipTriggerElement({
+    children,
+    asChild,
+    triggerRefProp,
+    disabled,
+    onHoverIn,
+    onHoverOut,
+    onFocus,
+    onBlur,
+    onPress,
+    restProps,
+  });
+}
+
+const NOOP = () => {};
+const DISABLED_TOOLTIP_CONTEXT: TooltipContextValue = {
+  open: false,
+  setOpen: NOOP,
+  triggerRef: { current: null },
+  triggerRect: null,
+  measureTrigger: NOOP,
+  enabled: false,
+  openOnPress: true,
+  opensOnHover: false,
+  delayDuration: 0,
+};
+
+function collectDisabledTooltipNodes(children: ReactNode, output: ReactNode[]): boolean {
+  let hasOpaqueChild = false;
+  Children.forEach(children, (child) => {
+    if (child === null || child === undefined || typeof child === "boolean") {
+      return;
+    }
+    if (isValidElement(child)) {
+      if (child.type === TooltipContent) {
+        return;
+      }
+      if (child.type === TooltipTrigger) {
+        output.push(unwrapDisabledTooltipTrigger(child as ReactElement<TooltipTriggerProps>));
+        return;
+      }
+      if (child.type === Fragment) {
+        if (
+          collectDisabledTooltipNodes((child.props as { children?: ReactNode }).children, output)
+        ) {
+          hasOpaqueChild = true;
+        }
+        return;
+      }
+      hasOpaqueChild = true;
+    }
+    output.push(child);
+  });
+  return hasOpaqueChild;
+}
+
+function unwrapDisabledTooltipChildren(children: ReactNode): ReactNode {
+  const nodes: ReactNode[] = [];
+  const hasOpaqueChild = collectDisabledTooltipNodes(children, nodes);
+  if (nodes.length === 0) return null;
+  const content = nodes.length === 1 ? nodes[0] : nodes;
+  if (!hasOpaqueChild) {
+    return content;
+  }
+  return (
+    <TooltipContext.Provider value={DISABLED_TOOLTIP_CONTEXT}>{content}</TooltipContext.Provider>
+  );
+}
+
+export function Tooltip(props: TooltipProps): ReactNode {
+  // Where nothing hovers, a press opens the tooltip instead.
+  const opensOnPress = useRevealsWithoutHover();
+  // A touch fires compatibility mouse events around its tap, which would close the tooltip the tap
+  // just opened.
+  const { finePointer: opensOnHover } = usePointerCapabilities();
+  const enabledOnMobile = props.enabledOnMobile ?? false;
+  const needsEnabled = opensOnHover || enabledOnMobile;
+
+  // Short-circuit disabled tooltips when the pointer cannot hover (touch/native), and latch once
+  // EnabledTooltip has mounted so resizing across 600pt or switching fine -> coarse never unmounts
+  // the trigger (preserving focus, DOM node identity, and closing any open tooltip).
+  const [keepEnabledMounted, setKeepEnabledMounted] = useState(needsEnabled);
+  if (needsEnabled && !keepEnabledMounted) {
+    setKeepEnabledMounted(true);
+  }
+
+  if (!keepEnabledMounted) {
+    return unwrapDisabledTooltipChildren(props.children);
+  }
+
+  return <EnabledTooltip {...props} opensOnPress={opensOnPress} opensOnHover={opensOnHover} />;
+}
+
+function EnabledTooltip({
+  open,
+  defaultOpen,
+  onOpenChange,
+  delayDuration = 0,
+  enabledOnDesktop = true,
+  enabledOnMobile = false,
+  opensOnPress,
+  opensOnHover,
+  children,
+}: TooltipProps & {
+  opensOnPress: boolean;
+  opensOnHover: boolean;
+}): ReactElement {
   const triggerRef = useRef<TooltipTriggerElement>(null);
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [isOpen, setIsOpen] = useControllableOpenState({
@@ -271,11 +505,6 @@ export function Tooltip({
     onOpenChange,
   });
 
-  // Where nothing hovers, a press opens the tooltip instead.
-  const opensOnPress = useRevealsWithoutHover();
-  // A touch fires compatibility mouse events around its tap, which would close the tooltip the tap
-  // just opened.
-  const { finePointer: opensOnHover } = usePointerCapabilities();
   const enabledForInput = opensOnPress ? enabledOnMobile : enabledOnDesktop;
   const panelActive = useRetainedPanelActive({ subscribe: enabledForInput });
   const enabled = enabledForInput && panelActive;
@@ -362,7 +591,7 @@ export function TooltipTrigger({
 }): ReactElement {
   const ctx = useTooltipContext("TooltipTrigger");
   const setTriggerRef = useCallback(
-    (node: View | null) => {
+    (node: TooltipTriggerElement | null) => {
       ctx.triggerRef.current = node;
     },
     [ctx.triggerRef],
@@ -461,68 +690,19 @@ export function TooltipTrigger({
     [clearOpenTimer, close, ctx, disabled, onPress],
   );
 
-  const triggerProps = {
-    ...props,
+  return renderTooltipTriggerElement({
+    children,
+    asChild,
+    triggerRefProp,
+    onTriggerRef: setTriggerRef,
     disabled,
     onHoverIn: handleHoverIn,
     onHoverOut: handleHoverOut,
     onFocus: handleFocus,
     onBlur: handleBlur,
     onPress: handlePress,
-    ...(isWeb
-      ? ({
-          // RN Web's hover handling can vary across environments; pointer events are the most reliable.
-          onPointerEnter: handleHoverIn,
-          onPointerLeave: handleHoverOut,
-          onMouseEnter: handleHoverIn,
-          onMouseLeave: handleHoverOut,
-        } as object)
-      : null),
-  };
-
-  if (asChild) {
-    const child = Children.only(children);
-    if (!isValidElement(child)) {
-      throw new Error("TooltipTrigger with asChild expects a single React element child");
-    }
-
-    const rawProps: unknown = child.props;
-    if (typeof rawProps !== "object" || rawProps === null) {
-      throw new Error("TooltipTrigger asChild child must have props object");
-    }
-    const mergedProps: Record<string, unknown> = {
-      ...Object.assign({}, rawProps),
-      ...triggerProps,
-      disabled: Reflect.get(rawProps, "disabled") || disabled,
-      onHoverIn: composeEventHandlers(Reflect.get(rawProps, "onHoverIn"), handleHoverIn),
-      onHoverOut: composeEventHandlers(Reflect.get(rawProps, "onHoverOut"), handleHoverOut),
-      onFocus: composeEventHandlers(Reflect.get(rawProps, "onFocus"), handleFocus),
-      onBlur: composeEventHandlers(Reflect.get(rawProps, "onBlur"), handleBlur),
-      onPress: composeEventHandlers(Reflect.get(rawProps, "onPress"), handlePress),
-      onPointerEnter: composeEventHandlers(Reflect.get(rawProps, "onPointerEnter"), handleHoverIn),
-      onPointerLeave: composeEventHandlers(Reflect.get(rawProps, "onPointerLeave"), handleHoverOut),
-      onMouseEnter: composeEventHandlers(Reflect.get(rawProps, "onMouseEnter"), handleHoverIn),
-      onMouseLeave: composeEventHandlers(Reflect.get(rawProps, "onMouseLeave"), handleHoverOut),
-    };
-
-    const existingRefProp = Reflect.get(rawProps, triggerRefProp);
-    mergedProps[triggerRefProp] = (node: TooltipTriggerElement) => {
-      if (isCallable(existingRefProp)) {
-        existingRefProp(node);
-      } else if (existingRefProp && typeof existingRefProp === "object") {
-        Object.assign(existingRefProp, { current: node });
-      }
-      Object.assign(ctx.triggerRef, { current: node });
-    };
-
-    return cloneElement(child, mergedProps);
-  }
-
-  return (
-    <Pressable {...triggerProps} ref={setTriggerRef} collapsable={false}>
-      {children}
-    </Pressable>
-  );
+    restProps: props,
+  });
 }
 
 export function TooltipContent({

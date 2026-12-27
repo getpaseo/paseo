@@ -129,7 +129,7 @@ export function createScriptOperations(
     }
     viewTerminal(terminalId);
     if (observed) {
-      host.scripts.refreshTerminals({ ...target, directory: observed.terminals.directory });
+      host.terminals.refreshTerminals({ ...target, directory: observed.terminals.directory });
     }
   }
 
