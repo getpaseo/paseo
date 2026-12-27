@@ -44,11 +44,13 @@ Personal Google sign-in (`oauth-personal`) uses the quota of your Antigravity pl
 
 ## Usage
 
-Paseo shows the quota of your Antigravity plan in **Usage**. To read it, Paseo runs `agy -p "/usage" --output-format json`. This command starts no model turn and uses no model quota, but each run refreshes your quota on Google's backend.
+Paseo shows the quota of your Antigravity plan in **Usage**. On `agy` 1.5.22 or later, Paseo runs `agy usage --output-format json`. On earlier versions (or wrappers without the `usage` subcommand), Paseo falls back to `agy -p "/usage" --output-format json --print-timeout 20s`. Both commands start no model turn and use no model quota, but each run refreshes your quota on Google's backend.
+
+Paseo disables the `agy` background auto-updater during usage checks by setting `AGY_CLI_DISABLE_AUTO_UPDATE=true` unless you already set that variable in the provider environment.
 
 Paseo runs the command only when you select **Refresh** on the Antigravity card or **Refresh all**. It never runs the command when the daemon starts, when you open Usage, or on a schedule. Until your first refresh after the daemon starts, the card says that usage is not checked yet. After a refresh, the card keeps the result until you refresh again.
 
-API-key authentication has no subscription quota, so with an API key the Antigravity card shows a message instead of quota.
+API-key authentication has no subscription quota, so with an API key the Antigravity card shows a message instead of quota. For managed Google Workspace or Gemini Enterprise accounts that return no quota buckets, the card displays the note reported by `agy`.
 
 ## Sessions and tools
 
@@ -107,3 +109,21 @@ To keep both sign-ins and make Paseo use the one from your SSH terminal, set an 
 ```
 
 Run `paseo reload`, then select **Refresh**. The row then shows `SSH session: yes (SSH_CONNECTION)`.
+
+### Keyring errors on headless Linux or SSH hosts
+
+When the OS keyring is locked or unavailable on a headless Linux or SSH host, `agy` can fail to read or save its sign-in. Set `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` to `1` for the provider in `~/.paseo/config.json` so `agy` uses file-based token storage instead:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "antigravity": {
+        "env": { "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1" }
+      }
+    }
+  }
+}
+```
+
+Run `paseo reload`, sign in again with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy`, and select **Refresh** in Paseo.
