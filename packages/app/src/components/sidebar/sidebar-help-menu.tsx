@@ -1,7 +1,6 @@
 import { useCallback, useState } from "react";
 import { View } from "react-native";
 import Activity from "lucide-react-native/icons/activity";
-import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Gift from "lucide-react-native/icons/gift";
 import Keyboard from "lucide-react-native/icons/keyboard";
 import { useTranslation } from "react-i18next";
@@ -98,7 +97,7 @@ export function SidebarHelpMenu() {
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <SidebarFooterMenuTrigger
-        icon={CircleHelp}
+        icon="help"
         label={t("sidebar.help.trigger")}
         menuOpen={open}
         testID="sidebar-help"

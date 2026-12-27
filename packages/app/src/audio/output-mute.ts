@@ -1,9 +1,9 @@
+import { NOOP_OUTPUT_MUTE_LEASE } from "./output-mute-desired";
 import type { OutputMute } from "./output-mute.types";
 
-export type { OutputMute } from "./output-mute.types";
+export type { OutputMute, OutputMuteLease } from "./output-mute.types";
 
 export const outputMute: OutputMute = {
   isSupported: false,
-  async mute() {},
-  async restore() {},
+  acquire: () => NOOP_OUTPUT_MUTE_LEASE,
 };

@@ -1,4 +1,8 @@
 import {
+  unstable_ImmediatePriority as ImmediatePriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
+import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
@@ -212,6 +216,9 @@ test("sidebar switch records the destination commit, readiness and root renders 
   advance(20);
   destination.measure?.("listReady");
   destination.present({ kind: "fallthrough", view: "chat" });
+  await new Promise<void>((resolve) => {
+    scheduleTask(ImmediatePriority, () => resolve());
+  });
   render(4);
   advance(18);
   afterPaint.run();
@@ -230,7 +237,7 @@ test("sidebar switch records the destination commit, readiness and root renders 
     { name: "workspace.switch.first_task_end", fields: { switchId: "1", jsMonoMs: "30" } },
     { name: "workspace.switch.probe_laid_out", fields: { switchId: "1", jsMonoMs: "110" } },
     { name: "workspace.switch.list_ready", fields: { switchId: "1", jsMonoMs: "130" } },
-    { name: "workspace.switch.cover_off", fields: { switchId: "1", jsMonoMs: "132" } },
+    { name: "workspace.switch.cover_off", fields: { switchId: "1", jsMonoMs: "130" } },
     {
       name: "workspace.switch.finished",
       fields: { switchId: "1", jsMonoMs: "150", smallCommitCount: "2", smallCommitTotalMs: "7.5" },
@@ -314,6 +321,112 @@ test("switch press keeps the input time and pairs clocks on the shortest native 
         clockMonoMs: "114.5",
         clockJsMonoMs: "14.25",
         clockErrorMs: "0.25",
+      },
+    },
+  ]);
+});
+
+test("touch-down warm records warm read timing, native finger-up, hold time, and held-copy hit", () => {
+  const { recorder, events, advance } = fixture();
+  const afterPaint = createManualAfterPaintScheduler();
+  const controller = createWorkspaceSwitch({
+    diagnostics: recorder.workspaceSwitch,
+    present: () => {},
+    prepare: () => {
+      recorder.workspaceSwitch.timelineRead({ source: "held", durationMs: 0.2 });
+      return () => {};
+    },
+    navigate: () => {},
+    afterPaint,
+  });
+  const command = createWorkspaceSwitchCommand({
+    pressClock: recorder.now,
+    diagnostics: recorder.workspaceSwitch,
+    isCompactNative: () => true,
+    getController: () => controller,
+    getFocusedWorkspace: () => ({ serverId: "local", workspaceId: "a" }),
+    getSettledPanel: () => ({ target: "agent-list", revision: 1 }),
+    dismissKeyboard: () => {},
+    closeWorkspaceSidebar: () => {},
+    workspaceExists: () => true,
+    warmWorkspace: () => {
+      advance(35);
+      return "warmed";
+    },
+    navigateToWorkspace: () => {},
+  });
+
+  // Finger lands natively at t=100, JS receives onTouchStart at t=104, warm takes 35 ms (104..139).
+  advance(104);
+  command.warmWorkspace?.({ serverId: "local", workspaceId: "b" }, { nativeTimestampMs: 100 });
+
+  // Finger lifts natively at t=170, JS handles onPress at t=176 (6 ms queue delay, 70 ms hold).
+  advance(37);
+  command.openWorkspace({ serverId: "local", workspaceId: "b" }, { nativeTimestampMs: 170 });
+
+  expect(
+    events.filter(
+      (e) => e.name === "workspace.touch_down" || e.name.startsWith("workspace.switch."),
+    ),
+  ).toEqual([
+    {
+      name: "workspace.touch_down",
+      fields: {
+        jsMonoMs: "104",
+        outcome: "warmed",
+        warmStartMs: "104",
+        warmEndMs: "139",
+        warmDurationMs: "35",
+        nativeTouchDownMs: "100",
+        touchDownQueueDelayMs: "4",
+      },
+    },
+    {
+      name: "workspace.switch.press",
+      fields: {
+        switchId: "1",
+        jsMonoMs: "176",
+        ...pairedAt(176),
+        fingerUpJsMs: "170",
+        pressQueueDelayMs: "6",
+        touchDownJsMs: "104",
+        nativeTouchDownJsMs: "100",
+        holdMs: "70",
+        warmOutcome: "warmed",
+        warmStartMs: "104",
+        warmEndMs: "139",
+        warmDurationMs: "35",
+      },
+    },
+    { name: "workspace.switch.cover_on", fields: { switchId: "1", jsMonoMs: "176" } },
+    {
+      name: "workspace.switch.timeline_read",
+      fields: {
+        switchId: "1",
+        jsMonoMs: "176",
+        source: "held",
+        hitHeld: "true",
+        durationMs: "0.2",
+      },
+    },
+  ]);
+});
+
+test("foreign-epoch native timestamps are ignored instead of corrupting hold or queue delay", () => {
+  const { recorder, events, advance } = fixture();
+  advance(50);
+  recorder.workspaceSwitch.begin(1, 50, {
+    serverId: "local",
+    workspaceId: "b",
+    fingerUpNativeMs: 1_700_000_000_000,
+  });
+  expect(events).toEqual([
+    {
+      name: "workspace.switch.press",
+      fields: {
+        switchId: "1",
+        jsMonoMs: "50",
+        ...pairedAt(50),
       },
     },
   ]);

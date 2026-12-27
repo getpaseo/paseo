@@ -75,7 +75,7 @@ import { isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
-import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
+import { useLiveAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import type { DraftInput } from "@/stores/draft-store";
 import {
   type AgentScreenAgent,
@@ -94,6 +94,8 @@ import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel
 import { resolveHistoryPresentation } from "@/panels/history-presentation";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
 import { usePaneContext, usePaneFocus, usePaneTarget } from "@/panels/pane-context";
+import { useReturnToPaneTab } from "@/panels/use-return-to-pane-tab";
+import type { DictationTarget } from "@/dictation";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAgentFactsLine } from "@/panels/agent-facts-line";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
@@ -1314,12 +1316,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const parentAgentId = useParentAgentId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
   const parentPillAgentId = showsComposer ? parentAgentId : null;
-  const rawAgentInputDraft = useAgentInputDraft({
-    draftKey: buildDraftStoreKey({
-      serverId,
-      agentId,
-    }),
-  });
+  const rawAgentInputDraft = useLiveAgentInputDraft(buildDraftStoreKey({ serverId, agentId }));
   // Stabilize the agentInputDraft object identity so that memo(AgentComposerSection) can bail out
   // when only toast state changes (which does not affect any draft field).
   const {
@@ -1528,7 +1525,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           <View style={styles.archivingOverlay} testID="agent-archiving-overlay">
             <ThemedLoadingSpinner size="large" uniProps={foregroundColorMapping} />
             <Text style={styles.archivingTitle}>{t("agentPanel.states.archivingTitle")}</Text>
-            <Text style={styles.archivingSubtitle}>{t("agentPanel.states.archivingSubtitle")}</Text>
           </View>
         ) : null}
       </View>
@@ -2154,10 +2150,16 @@ function AgentComposer({
     COMPACT_CONTENT_WIDTH,
     { initialIsBelow: isCompactFormFactor },
   );
+  const returnToTab = useReturnToPaneTab();
+  const dictationTarget = useMemo<DictationTarget>(() => {
+    const draftKey = buildDraftStoreKey({ serverId, agentId });
+    return { key: draftKey, sendsTo: draftKey, open: returnToTab };
+  }, [agentId, returnToTab, serverId]);
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       <Composer
         agentId={agentId}
+        dictationTarget={dictationTarget}
         serverId={serverId}
         workspaceId={workspaceId}
         blurOnSubmit={hasSoftwareKeyboard}
@@ -2397,7 +2399,7 @@ function AgentSessionUnavailableState({
             <Text style={styles.statusText}>
               {isPreparingSession
                 ? t("agentPanel.unavailable.showSoon")
-                : t("agentPanel.unavailable.showWhenOnline")}
+                : t("agentPanel.unavailable.showWhenOnline", { serverLabel })}
             </Text>
           </>
         ) : (
@@ -2406,7 +2408,7 @@ function AgentSessionUnavailableState({
               {t("agentPanel.unavailable.reconnectingTo", { serverLabel })}
             </Text>
             <Text style={styles.offlineDescription}>
-              {t("agentPanel.unavailable.showAgainWhenReachable")}
+              {t("agentPanel.unavailable.showAgainWhenReachable", { serverLabel })}
             </Text>
             {lastError ? <Text style={styles.offlineDetails}>{lastError}</Text> : null}
           </>
@@ -2511,11 +2513,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
-    textAlign: "center",
-  },
-  archivingSubtitle: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.foregroundMuted,
     textAlign: "center",
   },
   loadingText: {

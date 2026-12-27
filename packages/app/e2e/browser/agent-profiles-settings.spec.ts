@@ -6,6 +6,7 @@ import {
 } from "../support/helpers/daemon-websocket-gate";
 import {
   agentProfileAddButton,
+  agentProfileDragHandle,
   agentProfileList,
   agentProfilePage,
   agentProfilePagePath,
@@ -17,6 +18,7 @@ import {
   closeModelPicker,
   createAgentProfile,
   createAgentProfileFromEmptyState,
+  dragAgentProfileAbove,
   duplicateAgentProfileFromRow,
   duplicateAgentProfileFromRowWithConfirm,
   duplicateOpenAgentProfile,
@@ -178,6 +180,27 @@ test.describe("Agent profiles settings", () => {
           provider: MOCK_PROVIDER_LABEL,
           model: "Five minute stream",
         });
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+      });
+
+      await test.step("Escape cancels keyboard reorder while keeping desktop Settings open, and keyboard and drag reorder update the list", async () => {
+        const handle = agentProfileDragHandle(page, "Deep review");
+        await handle.focus();
+        await expect(handle).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(handle).toHaveAttribute("aria-pressed", "true");
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Escape");
+        await expect(handle).not.toHaveAttribute("aria-pressed", "true");
+        await expect(agentProfileList(page).getByTestId("agent-profiles-card")).toBeVisible();
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+
+        await page.keyboard.press("Space");
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Enter");
+        await expectAgentProfileOrder(page, ["Deep review", "UI work"]);
+
+        await dragAgentProfileAbove(page, "UI work", "Deep review");
         await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
       });
 
@@ -627,6 +650,24 @@ test.describe("Agent profiles settings", () => {
       await openAgentRoute(page, workspace);
       await expectComposerVisible(page);
       await openAgentProfileSettingsFromWorkspace(page);
+
+      await test.step("Escape cancels keyboard reorder while keeping desktop Settings open, and a second Escape returns to the workspace", async () => {
+        const handle = agentProfileDragHandle(page, "Deep review");
+        await handle.focus();
+        await expect(handle).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(handle).toHaveAttribute("aria-pressed", "true");
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Escape");
+        await expect(handle).not.toHaveAttribute("aria-pressed", "true");
+        await expectAgentProfileList(page);
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+
+        await page.keyboard.press("Escape");
+        await expectComposerVisible(page);
+        await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+        await openAgentProfileSettingsFromWorkspace(page);
+      });
 
       await test.step("search query persists when opening, switching, and closing a profile", async () => {
         const search = agentProfileSearchInput(page);

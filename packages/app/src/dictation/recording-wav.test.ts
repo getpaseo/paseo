@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  buildDictationRecordingWavParts,
-  dictationRecordingFileName,
-  LocalAudioRecording,
-} from "@/dictation";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
+import { LocalAudioRecording } from "./local-audio-recording";
+import { buildDictationRecordingWavParts, dictationRecordingFileName } from "./recording-wav";
 
 function pcmChunk(samples: number[]): Uint8Array {
   return new Uint8Array(new Int16Array(samples).buffer);

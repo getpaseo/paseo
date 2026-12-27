@@ -1,4 +1,3 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import * as Clipboard from "expo-clipboard";
 import { resolveTerminalProfileLaunch } from "@getpaseo/protocol/terminal-profiles";
 import { getIsElectron } from "@/constants/platform";
@@ -15,6 +14,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { killTerminal } from "@/terminal/kill-terminal";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import {
@@ -161,7 +161,7 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
       }
       return { kind: "empty" };
     } catch (error) {
-      if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+      if (isDaemonConnectionLostError(error)) {
         return { kind: "connectionLost" };
       }
       return { kind: "failed", reason: toErrorMessage(error) };

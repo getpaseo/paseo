@@ -150,6 +150,7 @@ const internalNavigationInbox = new InternalNavigationInbox<PaseoInternalLinkTar
 const desktopAttachments = createDesktopAttachmentManager();
 const outputMute = createSystemOutputMuteController({
   platform: process.platform,
+  info: (message, details) => log.info(message, details),
   warn: (message, details) => log.warn(message, details),
 });
 

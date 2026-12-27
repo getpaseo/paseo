@@ -25,6 +25,7 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { queryClient } from "@/data/query-client";
 import { PairDeviceSection } from "@/devices/pair-device-section";
 import { TailscaleRow } from "@/devices/tailscale-row";
+import { DragProvider } from "@/dnd";
 import { i18n } from "@/i18n/i18next";
 import { createRealStack } from "@/navigation/route-location/testing";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
@@ -46,7 +47,7 @@ const noop = () => {};
 const Stack = createRealStack();
 
 function RouteShell({ children }: { children: ReactNode }) {
-  const renderScreen = useCallback(() => children, [children]);
+  const renderScreen = useCallback(() => <DragProvider>{children}</DragProvider>, [children]);
   return (
     <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
       <ViewportProvider>

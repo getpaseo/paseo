@@ -44,7 +44,7 @@ type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
  * providers reach it.
  *
  * The keyboard moves the results and the bar as one view, the way the chat moves its list and
- * composer (docs/agent-stream-disclosure.md): it never resizes the list, so no row lays out during
+ * composer (docs/chat-timeline.md): it never resizes the list, so no row lays out during
  * the motion. The band and the results frame stay put, and the frame clips what rises past it; the
  * list's far end keeps room to scroll those rows back into view (`KeyboardLiftReservation`). As in the
  * chat, a flick toward the far end drops the keyboard.
