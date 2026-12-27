@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { inspectAgyLaunch } from "./agy-cli.js";
 import { Usage } from "./usage.js";
 
 const directories: string[] = [];
@@ -13,7 +14,7 @@ const commandFailure =
   "Antigravity usage command failed or timed out. Check that agy is signed in.";
 
 interface FakeAgyOptions {
-  version?: string | { exitCode?: number; stdout?: string; stderr?: string; delayMs?: number };
+  version?: string | { exitCode?: number; stdout?: string; stderr?: string; waitForFile?: string };
   usage?: string;
   printUsage?: string;
   timeoutMs?: number;
@@ -41,8 +42,15 @@ async function writeFakeAgyScript(cli: string, capture: string, options: FakeAgy
             : ""
         } process.exit(${versionSpec.exitCode ?? 0});`;
   const versionBody =
-    typeof versionSpec !== "string" && versionSpec.delayMs !== undefined
-      ? `setTimeout(() => { ${versionExit} }, ${versionSpec.delayMs}); return;`
+    typeof versionSpec !== "string" && versionSpec.waitForFile !== undefined
+      ? `const gate = ${JSON.stringify(versionSpec.waitForFile)};
+         const wait = setInterval(() => {
+           if (require("node:fs").existsSync(gate)) {
+             clearInterval(wait);
+             ${versionExit}
+           }
+         }, 20);
+         return;`
       : versionExit;
 
   const usageBody =
@@ -324,12 +332,17 @@ it("preserves an explicit AGY_CLI_DISABLE_AUTO_UPDATE override from launch env",
 });
 
 it("stops before running quota commands when the version probe exhausts the fetch budget", async () => {
-  const fake = await createFakeAgy({
-    version: { exitCode: 1, stderr: "slow probe", delayMs: 300 },
-    timeoutMs: 150,
+  const fake = await createFakeAgy({ timeoutMs: 150, usage: usagePayload(weeklyPayload(0.5)) });
+  const releaseFile = path.join(fake.directory, "release-version");
+  await fake.replace({
+    version: { exitCode: 1, stderr: "slow probe", waitForFile: releaseFile },
     usage: usagePayload(weeklyPayload(0.5)),
   });
   await expect(fake.fetch()).rejects.toMatchObject({ message: commandFailure });
+  // Release and await the shared version probe so the child records startup and exits before
+  // reading the invocation log or removing the temp directory.
+  await writeFile(releaseFile, "go");
+  expect((await inspectAgyLaunch(fake.launch)).version).toBeUndefined();
   const invocations = await fake.readInvocations();
   expect(invocations.map((entry) => entry.argv)).toEqual([["--version"]]);
 });
