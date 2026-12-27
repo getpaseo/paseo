@@ -4,14 +4,16 @@ import {
   ChevronRight,
   ChevronDown,
   GitBranch,
+  GitPullRequest,
   MoreHorizontal,
-  RefreshCw,
+  RotateCw,
+  SquareArrowOutUpRight,
   SquareDot,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Code } from "../atoms";
 import { HOMEPAGE_PR } from "../homepage-pr";
-import { ReactFileIcon } from "../icons";
+import { GlassButton } from "./atoms";
 import { MobileExplorerTabs } from "./explorer-tabs";
 
 type MobileDiffMark = "add" | "remove" | "context";
@@ -73,12 +75,17 @@ function BranchRow() {
     <div className="flex shrink-0 items-center h-[44px] border-t border-mock-border px-[12px]">
       <span className="flex items-center gap-[6px] text-[13px] text-mock-fg-muted">
         homepage
-        <ChevronDown size={12} />
+        <ChevronDown size={14} />
         <ArrowRight size={14} className="mx-[4px]" />
         main
-        <ChevronDown size={16} className="text-mock-fg-muted" />
+        <ChevronDown size={14} />
       </span>
       <span className="flex-1" />
+      <GitPullRequest size={14} className="text-mock-success" />
+      <span className="ml-[5px] text-[13px] tabular-nums text-mock-fg-muted">
+        #{HOMEPAGE_PR.number}
+      </span>
+      <SquareArrowOutUpRight size={17} className="mx-[16px] text-mock-fg-muted" strokeWidth={1.7} />
       <span className="flex items-center gap-[6px] rounded-[8px] border border-mock-border-accent px-[10px] py-[5px] text-mock-fg-muted">
         <GitBranch size={15} />
         <ChevronDown size={14} />
@@ -93,7 +100,7 @@ function ScopeRow() {
     <div className="flex shrink-0 items-center h-[44px] gap-[10px] border-y border-mock-border px-[12px]">
       <span className="flex items-center gap-[5px] text-[13px] text-mock-fg-muted">
         {t("landing.mockup.app.allChanges")}
-        <ChevronDown size={16} className="text-mock-fg-muted" />
+        <ChevronDown size={14} />
       </span>
       <span className="flex items-center gap-[6px] text-[13px] tabular-nums">
         <span className="text-mock-success">+{HOMEPAGE_PR.changes.add}</span>
@@ -101,7 +108,7 @@ function ScopeRow() {
       </span>
       <span className="flex-1" />
       <span className="flex items-center gap-[24px] text-mock-fg-muted">
-        <RefreshCw size={17} strokeWidth={1.8} />
+        <RotateCw size={17} strokeWidth={1.8} />
         <MoreHorizontal size={19} />
       </span>
     </div>
@@ -111,7 +118,6 @@ function ScopeRow() {
 function FileHeader() {
   return (
     <div className="flex shrink-0 items-center h-[30px] gap-[6px] border-b border-mock-border-accent px-[12px]">
-      <ReactFileIcon size={15} />
       <span className="shrink-0 text-[15px] text-mock-fg">atoms.tsx</span>
       <span className="min-w-0 flex-1 truncate text-[14px] text-mock-fg-muted">
         packages/website/src/components/mockup
@@ -170,11 +176,13 @@ export function MobileDiff() {
         {DIFF_LINES.map((line) => (
           <DiffLine key={`${line.n}-${line.mark}-${line.text}`} {...line} />
         ))}
-        <div className="absolute right-[16px] bottom-[46px] grid size-[48px] place-items-center rounded-full border border-mock-border-accent bg-mock-surface2">
-          <FolderTree size={24} strokeWidth={1.75} />
+        <div className="absolute right-[16px] bottom-[46px]">
+          <GlassButton>
+            <FolderTree size={24} strokeWidth={1.75} />
+          </GlassButton>
         </div>
       </div>
-      <div className="flex h-[68px] shrink-0 items-center gap-[10px] bg-mock-sidebar px-[12px] pb-[34px] text-[15px] text-mock-fg">
+      <div className="flex h-[68px] shrink-0 items-center gap-[10px] border-t border-mock-border bg-mock-surface0 px-[12px] pb-[34px] text-[15px] text-mock-fg">
         <ChevronRight size={14} className="text-mock-fg-muted" />
         {t("landing.mockup.app.commits")}
       </div>

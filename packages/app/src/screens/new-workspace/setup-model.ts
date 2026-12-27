@@ -265,6 +265,7 @@ export function createNewWorkspaceSetup(
   };
   const commandsFor = (target: SetupTarget): SetupCommands => {
     const unlocked = (): SetupInputs => {
+      // A command from useLayoutEffect on mount after a project or host switch rejects as "moved".
       if (!sameTarget(target)) throw new Error(MOVED_MESSAGE);
       if (inputs.locked) throw new Error(LOCKED_MESSAGE);
       return inputs;

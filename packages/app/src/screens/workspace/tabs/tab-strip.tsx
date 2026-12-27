@@ -106,6 +106,12 @@ const TAB_ROW_PADDING_HORIZONTAL = 4;
 const TAB_ICON_WIDTH = 14;
 const TAB_DROP_INDICATOR_WIDTH = 4;
 const TAB_MODIFIED_DOT_SIZE = 8;
+const TAB_CLOSE_BUTTON_SIZE = 18;
+const TAB_CLOSE_BUTTON_RIGHT = 4;
+// When the close button stays visible without hover, reserve its width plus one internal gap so
+// short labels and the modified dot stop before the button instead of sitting underneath it.
+const TAB_CLOSE_OVERLAY_RESERVED_WIDTH = TAB_CLOSE_BUTTON_RIGHT + TAB_CLOSE_BUTTON_SIZE;
+const TAB_CLOSE_RESERVED_PADDING_RIGHT = TAB_CLOSE_OVERLAY_RESERVED_WIDTH + SPACING[1];
 // The tab rail only renders in the wide layout, so the device alone picks its glyph size.
 const TAB_RAIL_GLYPH_SIZE = paneContentToolbarIconSize(false);
 const TAB_MIN_WIDTH = 64;
@@ -490,15 +496,17 @@ function TabChip({
     isFilled,
   });
   const showCloseButton = allowCloseButton && presentation.showCloseButton;
+  const reserveCloseButtonSpace = showCloseButton && revealsWithoutHover;
   const showCloseControl = showCloseButton && (hovered || revealsWithoutHover || isClosingTab);
 
   const tabChipStyle = useCallback(
     () => [
       styles.tab,
+      reserveCloseButtonSpace && styles.tabWithReservedCloseButton,
       isFilled && styles.tabFill(chipBackdrop),
       isWeb && isDragging && ({ cursor: "grabbing" } as object),
     ],
-    [chipBackdrop, isDragging, isFilled],
+    [chipBackdrop, isDragging, isFilled, reserveCloseButtonSpace],
   );
 
   const handleTabPointerEnter = useCallback(() => {
@@ -586,10 +594,16 @@ function TabChip({
             pointerEvents={showCloseControl ? "box-none" : "none"}
             style={[
               styles.tabTrailingOverlay,
+              reserveCloseButtonSpace && styles.tabTrailingOverlayReserved,
               showCloseControl ? styles.tabTrailingOverlayShown : styles.tabTrailingOverlayHidden,
             ]}
           >
-            <TrailingActionScrim backdrop={chipBackdrop} />
+            {reserveCloseButtonSpace ? null : (
+              <TrailingActionScrim
+                backdrop={chipBackdrop}
+                testID={`tab-trailing-scrim-${testIdentity}`}
+              />
+            )}
             <Pressable
               {...(CLOSE_BUTTON_DRAG_BLOCKERS as object)}
               testID={getCloseButtonTestId(tab)}
@@ -1132,7 +1146,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   tab: {
     height: CONTROL_HEIGHTS.sm,
-    paddingHorizontal: TAB_CHIP_HORIZONTAL_PADDING,
+    paddingLeft: TAB_CHIP_HORIZONTAL_PADDING,
+    paddingRight: TAB_CHIP_HORIZONTAL_PADDING,
     borderRadius: theme.borderRadius.md,
     flexDirection: "row",
     alignItems: "center",
@@ -1143,6 +1158,9 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: TAB_MIN_WIDTH,
     userSelect: "none",
+  },
+  tabWithReservedCloseButton: {
+    paddingRight: TAB_CLOSE_RESERVED_PADDING_RIGHT,
   },
   tabFill: (backdrop: SurfaceBackdrop) => ({
     backgroundColor: theme.colors[backdrop],
@@ -1219,6 +1237,9 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 2,
     overflow: "hidden",
   },
+  tabTrailingOverlayReserved: {
+    width: TAB_CLOSE_OVERLAY_RESERVED_WIDTH,
+  },
   tabTrailingOverlayShown: {
     opacity: 1,
   },
@@ -1227,9 +1248,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   tabCloseButton: {
     position: "absolute",
-    right: 4,
-    width: 18,
-    height: 18,
+    right: TAB_CLOSE_BUTTON_RIGHT,
+    width: TAB_CLOSE_BUTTON_SIZE,
+    height: TAB_CLOSE_BUTTON_SIZE,
     borderRadius: theme.borderRadius.sm,
     alignItems: "center",
     justifyContent: "center",

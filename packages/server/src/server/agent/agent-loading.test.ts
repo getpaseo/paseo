@@ -261,11 +261,20 @@ test("reopening an agent with no resumable session keeps a metadata write that o
   const logger = createTestLogger();
   const storage = new AgentStorage(path.join(root, "agents"), logger);
   const base = createTestAgentClients().codex!;
+  let holdCreate: Promise<void> | null = null;
+  let createEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    createEntered = resolve;
+  });
   // A provider whose sessions leave nothing to resume (Codex before its first prompt).
   const client: AgentClient = {
     provider: base.provider,
     capabilities: base.capabilities,
     createSession: async (config, context) => {
+      if (holdCreate) {
+        createEntered();
+        await holdCreate;
+      }
       const session = await base.createSession(config, context);
       session.describePersistence = () => null;
       const runtimeInfo = session.getRuntimeInfo.bind(session);
@@ -280,25 +289,10 @@ test("reopening an agent with no resumable session keeps a metadata write that o
     fetchCatalog: (options) => base.fetchCatalog(options),
     isAvailable: () => base.isAvailable(),
   };
-  let holdCreate: Promise<void> | null = null;
-  let createEntered!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    createEntered = resolve;
-  });
   const manager = new AgentManager({
     clients: { codex: client },
     registry: storage,
     logger,
-    pluginLifecycle: {
-      emit: () => {},
-      before: async (name, request) => {
-        if (name === "agent.create.before" && holdCreate) {
-          createEntered();
-          await holdCreate;
-        }
-        return request;
-      },
-    },
   });
   const agentId = "00000000-0000-4000-8000-000000000701";
 
@@ -312,7 +306,7 @@ test("reopening an agent with no resumable session keeps a metadata write that o
     await storage.flush();
     expect((await storage.get(agentId))?.persistence ?? null).toBeNull();
 
-    // The reopen is held in its create hook while a plugin writes metadata to the same agent.
+    // The reopen is held while its provider opens and a plugin writes metadata to the same agent.
     let release!: () => void;
     holdCreate = new Promise<void>((resolve) => {
       release = resolve;

@@ -31,6 +31,12 @@ export interface StoredRow extends ReadableRow {
   seqStart: number;
 }
 
+/** What the exchange leaves behind once every event has happened. */
+export interface FinishedHistory {
+  rows: readonly StoredRow[];
+  end: TimelinePosition;
+}
+
 function timestampOf(eventIndex: number): string {
   return new Date(FIRST_EVENT_AT + eventIndex * 1000).toISOString();
 }
@@ -51,8 +57,13 @@ function readItem(item: AgentTimelineItem): ReadableRow {
   }
 }
 
-/** One stored row or turn boundary, as the daemon streams it. */
-function liveMessage(event: DaemonEvent, index: number, seq: number): LiveMessage {
+/** One stored row or turn boundary, as the daemon streams it. Storing a row says where it starts. */
+function liveMessage(
+  event: DaemonEvent,
+  index: number,
+  seq: number,
+  stored: TestTimelineProjection,
+): LiveMessage {
   const timestamp = timestampOf(index);
   const { turnId } = event;
   if (event.kind !== "row") {
@@ -62,10 +73,12 @@ function liveMessage(event: DaemonEvent, index: number, seq: number): LiveMessag
       event: { type: event.kind, provider: PROVIDER, turnId },
     };
   }
+  const { seqStart } = stored.append({ seq, timestamp, turnId, item: event.item });
   return {
     agentId: AGENT_ID,
     timestamp,
     seq,
+    seqStart,
     epoch: EPOCH,
     event: { type: "timeline", item: event.item, provider: PROVIDER, turnId },
   };
@@ -93,10 +106,11 @@ export class RecordedDaemon {
 
   constructor(exchange: Exchange) {
     const heads = [0];
+    const stored = createTestTimelineProjection(PROVIDER);
     this.events = exchange.events.map((event, index) => {
       const seq = heads[index] + (event.kind === "row" ? 1 : 0);
       heads.push(seq);
-      return { event, live: liveMessage(event, index, seq) };
+      return { event, live: liveMessage(event, index, seq, stored) };
     });
     this.heads = heads;
     this.histories = heads.map((_, count) => storedHistory(this.events.slice(0, count)));
@@ -148,11 +162,13 @@ export class RecordedDaemon {
     request: ProjectedTimelineForwardFetchPlan,
     eventCount: number,
     limit: number,
+    keepsWholeTurns?: boolean,
   ): TimelineResponsePayload {
     return answerTimelineRead({
       history: this.histories[eventCount],
       head: this.headAfter(eventCount),
       request,
+      keepsWholeTurns,
       limit,
       epoch: EPOCH,
       agentId: AGENT_ID,
@@ -161,11 +177,12 @@ export class RecordedDaemon {
   }
 
   /** The finished history, read in one page. */
-  finishedRows(): StoredRow[] {
+  finished(): FinishedHistory {
     const { entries } = this.page(planTimelineTailFetch(), this.events.length, 0);
-    return entries.map(({ item, seqStart }) => {
+    const rows = entries.map(({ item, seqStart }) => {
       const { kind, text } = readItem(item);
       return { kind, text, seqStart };
     });
+    return { rows, end: { epoch: EPOCH, seq: this.headAfter(this.events.length) } };
   }
 }

@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { AccessControlEffects } from "./access-control-effects";
 import { AccessControlSheet } from "./access-control-sheet";
+import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
+import type { RelayDisconnects } from "@/devices/relay-disconnects";
 import type { SheetOutcome } from "./change-lock";
+import { RelayTurnOffSheet } from "./relay-turn-off-sheet";
 import type { SignOutEffects } from "./sign-out-effects";
 import { SignOutSheet } from "./sign-out-sheet";
 
@@ -35,6 +38,12 @@ const TURN_ON_EFFECTS: AccessControlEffects = {
   },
 };
 
+const TURN_ON_BEHIND_PASSWORD_EFFECTS: AccessControlEffects = {
+  ...TURN_ON_EFFECTS,
+  sentence: "turn_on_signs_in_and_closes_relay_behind_password",
+  signInAfter: "password_or_invite_required",
+};
+
 const TURN_OFF_EFFECTS: AccessControlEffects = {
   sentence: "turn_off",
   accountName: null,
@@ -46,6 +55,39 @@ const SIGN_OUT_EFFECTS: SignOutEffects = {
   kind: "may_return",
   signInAfter: "invite_required",
   lockedOut: [],
+};
+
+function relaySession(
+  sessionId: string,
+  overrides: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId,
+    principalId: "owner",
+    isCurrentSession: false,
+    name: sessionId,
+    platform: null,
+    clientType: "mobile",
+    appVersion: "0.23.0",
+    transport: "relay",
+    permissions: [],
+    connectedAt: "2026-12-01T10:00:00.000Z",
+    socketCount: 1,
+    ...overrides,
+  };
+}
+
+const THIS_DEVICE = relaySession("Pixel 10", { isCurrentSession: true });
+const TABLET = relaySession("iPad Pro");
+const TABLET_ONLY: RelayDisconnects = {
+  disconnectsThisDevice: false,
+  deviceCount: 1,
+  sessions: [TABLET],
+};
+const NOBODY_LEFT: RelayDisconnects = {
+  disconnectsThisDevice: false,
+  deviceCount: 0,
+  sessions: [],
 };
 
 function renderSheet(ui: ReactNode) {
@@ -90,7 +132,7 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
     pending.resolve({ status: "failed", message: "Permission denied" });
     await waitFor(() =>
       expect(screen.getByTestId("turn-on-access-control-error").textContent).toBe(
-        "Unable to change access control: Permission denied",
+        "Couldn't update access control: Permission denied",
       ),
     );
   });
@@ -128,7 +170,7 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
     pending.resolve({ status: "failed", message: "Device not found" });
     await waitFor(() =>
       expect(screen.getByTestId("sign-out-device-error").textContent).toBe(
-        "Unable to sign out: Device not found",
+        "Couldn't sign out device: Device not found",
       ),
     );
   });
@@ -166,7 +208,7 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
     pending.resolve({ status: "failed", message: "Owner account cannot be removed" });
     await waitFor(() =>
       expect(screen.getByTestId("remove-person-error").textContent).toBe(
-        "Unable to remove: Owner account cannot be removed",
+        "Couldn't remove account: Owner account cannot be removed",
       ),
     );
   });
@@ -186,6 +228,127 @@ describe("ConfirmChangeSheet saving labels, error prefixes, and button stability
     await waitFor(() =>
       expect(screen.getByTestId("turn-off-access-control-error").textContent).toBe(
         "Another change is still being saved. Try again.",
+      ),
+    );
+  });
+
+  it("keeps the password condition in the relay warning when a host password is configured", () => {
+    const screen = renderSheet(
+      <AccessControlSheet
+        change="turn_on"
+        hostName="devbox"
+        effects={TURN_ON_BEHIND_PASSWORD_EFFECTS}
+        onConfirm={BUSY_OUTCOME}
+        onClose={NOOP}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        "This device signs in as Mo. Relay connections will permanently require a password or invite.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
+describe("RelayTurnOffSheet", () => {
+  const THIS_DEVICE_WARNING =
+    "This device uses Relay and will disconnect right away. You'll need local or direct access to turn Relay back on.";
+
+  it.each([
+    {
+      name: "only this device",
+      effects: { disconnectsThisDevice: true, deviceCount: 1, sessions: [THIS_DEVICE] },
+      warning: THIS_DEVICE_WARNING,
+      intro: undefined,
+      devices: ["Pixel 10This device · Relay"],
+    },
+    {
+      name: "this device and others",
+      effects: { disconnectsThisDevice: true, deviceCount: 2, sessions: [THIS_DEVICE, TABLET] },
+      warning: THIS_DEVICE_WARNING,
+      intro: "All listed devices will disconnect until you turn Relay back on.",
+      devices: ["Pixel 10This device · Relay", "iPad ProRelay"],
+    },
+    {
+      name: "only other devices",
+      effects: TABLET_ONLY,
+      warning: undefined,
+      intro: "These devices will disconnect until you turn Relay back on.",
+      devices: ["iPad ProRelay"],
+    },
+    {
+      name: "one device it may not list",
+      effects: { disconnectsThisDevice: false, deviceCount: 1, sessions: [] },
+      warning: undefined,
+      intro: "1 connected device will disconnect until you turn Relay back on.",
+      devices: [],
+    },
+    {
+      name: "more devices than the list has caught up with",
+      effects: { disconnectsThisDevice: false, deviceCount: 2, sessions: [TABLET] },
+      warning: undefined,
+      intro: "2 connected devices will disconnect until you turn Relay back on.",
+      devices: ["iPad ProRelay"],
+    },
+    {
+      name: "devices it may not list",
+      effects: { disconnectsThisDevice: false, deviceCount: 3, sessions: [] },
+      warning: undefined,
+      intro: "3 connected devices will disconnect until you turn Relay back on.",
+      devices: [],
+    },
+  ])("says who disconnects: $name", ({ effects, warning, intro, devices }) => {
+    const screen = renderSheet(
+      <RelayTurnOffSheet
+        hostName="devbox"
+        effects={effects}
+        onConfirm={BUSY_OUTCOME}
+        onClose={NOOP}
+      />,
+    );
+    const textOf = (testID: string) => screen.queryByTestId(testID)?.textContent;
+    expect(textOf("turn-off-relay-this-device")).toBe(warning);
+    expect(textOf("turn-off-relay-info")).toBe(intro);
+    expect(screen.queryAllByTestId(/^connected-session-/).map((row) => row.textContent)).toEqual(
+      devices,
+    );
+  });
+
+  it("keeps naming the devices it asked about after they leave", () => {
+    const sheet = (effects: RelayDisconnects) => (
+      <CoreRegistriesProvider>
+        <RelayTurnOffSheet
+          hostName="devbox"
+          effects={effects}
+          onConfirm={BUSY_OUTCOME}
+          onClose={NOOP}
+        />
+      </CoreRegistriesProvider>
+    );
+    const screen = render(sheet(TABLET_ONLY));
+    screen.rerender(sheet(NOBODY_LEFT));
+    expect(screen.getByTestId("turn-off-relay-disconnects").textContent).toContain("iPad Pro");
+  });
+
+  it("says it is turning off, then why it could not", async () => {
+    const pending = deferred<SheetOutcome>();
+    const screen = renderSheet(
+      <RelayTurnOffSheet
+        hostName="devbox"
+        effects={TABLET_ONLY}
+        onConfirm={pending.confirm}
+        onClose={NOOP}
+      />,
+    );
+    const confirm = screen.getByTestId("turn-off-relay-confirm");
+    expect(confirm.textContent).toBe("Turn off Relay");
+    await userEvent.click(confirm);
+    await waitFor(() => expect(confirm.textContent).toBe("Turning off..."));
+    pending.resolve({ status: "failed", message: "Permission denied" });
+    await waitFor(() =>
+      expect(screen.getByTestId("turn-off-relay-error").textContent).toBe(
+        "Couldn't turn off Relay: Permission denied",
       ),
     );
   });

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { StyleSheet as RNStyleSheet, View } from "react-native";
 import Animated, {
   ReduceMotion,
@@ -11,20 +11,14 @@ import Animated, {
 } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { LoadingState } from "@/components/ui/loading-state";
-import type { SwitchCoverCommand, SwitchPresentation } from "./workspace-switch";
+import type { SwitchCover } from "./workspace-switch";
 
 /** Switches that finish sooner than this never show a spinner behind the closing drawer. */
 export const SWITCH_SPINNER_DELAY_MS = 180;
 
-export interface SwitchCoverSurfaceState {
+export interface SwitchCoverSurface extends SwitchCover {
   covering: SharedValue<boolean>;
   spinnerOpacity: SharedValue<number>;
-}
-
-export interface SwitchCoverSurfaceDriver {
-  state: SwitchCoverSurfaceState;
-  present(next: SwitchPresentation): void;
-  onCoverCommand?(command: SwitchCoverCommand): void;
 }
 
 export interface SwitchMountMarkerProps {
@@ -32,43 +26,51 @@ export interface SwitchMountMarkerProps {
   liftOnMount: boolean;
 }
 
-function applySwitchPresentation(
+function createReanimatedSwitchCover(
   covering: SharedValue<boolean>,
   spinnerOpacity: SharedValue<number>,
-  nextCovering: boolean,
-): void {
-  "worklet";
-  covering.value = nextCovering;
-  // The delay is not motion, so reduced-motion settings must not skip it.
-  spinnerOpacity.value = nextCovering
-    ? withDelay(
+): SwitchCoverSurface {
+  let coveredId = 0;
+  function forceLift(id: number): void {
+    if (coveredId !== id) return;
+    coveredId = 0;
+    covering.value = false;
+    spinnerOpacity.value = 0;
+  }
+  return {
+    covering,
+    spinnerOpacity,
+    show(id) {
+      const wasCovering = coveredId !== 0;
+      coveredId = id;
+      if (wasCovering) return;
+      covering.value = true;
+      // The delay is not motion, so reduced-motion settings must not skip it.
+      spinnerOpacity.value = withDelay(
         SWITCH_SPINNER_DELAY_MS,
         withTiming(1, { duration: 0, reduceMotion: ReduceMotion.Never }),
         ReduceMotion.Never,
-      )
-    : 0;
+      );
+    },
+    requestLift(id, laidOut) {
+      void laidOut.then(() => forceLift(id));
+    },
+    forceLift,
+  };
 }
 
-export function useSwitchCoverSurfaceDriver(): SwitchCoverSurfaceDriver {
+export function useSwitchCoverSurface(): SwitchCoverSurface {
   const covering = useSharedValue(false);
   const spinnerOpacity = useSharedValue(0);
-
-  return useMemo(
-    () => ({
-      state: { covering, spinnerOpacity },
-      present(next: SwitchPresentation) {
-        applySwitchPresentation(covering, spinnerOpacity, next.covering);
-      },
-    }),
-    [covering, spinnerOpacity],
-  );
+  const [cover] = useState(() => createReanimatedSwitchCover(covering, spinnerOpacity));
+  return cover;
 }
 
 export function SwitchCoverDeckView({
-  state: { covering, spinnerOpacity },
+  cover: { covering, spinnerOpacity },
   children,
 }: {
-  state: SwitchCoverSurfaceState;
+  cover: SwitchCoverSurface;
   children: ReactNode;
 }) {
   const deckProps = useAnimatedProps(
