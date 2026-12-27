@@ -1831,10 +1831,12 @@ export async function resolveAbsoluteGitDir(
   }
 }
 
-async function readPullOperation(gitDir: string): Promise<"merge" | "rebase" | null> {
-  for (const marker of ["MERGE_HEAD", "rebase-merge", "rebase-apply"]) {
+async function readPullOperation(gitDir: string): Promise<"merge" | "rebase" | "git am" | null> {
+  // Replaying a merge during a rebase can leave both markers. Abort the enclosing rebase.
+  for (const marker of ["rebase-merge", "rebase-apply/applying", "rebase-apply", "MERGE_HEAD"]) {
     try {
       await access(resolve(gitDir, marker));
+      if (marker === "rebase-apply/applying") return "git am";
       return marker === "MERGE_HEAD" ? "merge" : "rebase";
     } catch (error) {
       if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
@@ -5297,7 +5299,7 @@ export async function pullCurrentBranch(
     forgeService?.invalidate({ cwd });
   } catch (error) {
     const operation = await readPullOperation(gitDir).catch(() => null);
-    if (operation) {
+    if (operation === "merge" || operation === "rebase") {
       await getRunGitCommand(context)([operation, "--abort"], { cwd, timeout: 120_000 }).catch(
         () => undefined,
       );
