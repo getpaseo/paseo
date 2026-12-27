@@ -60,7 +60,7 @@ const DAEMON_SUBCOMMAND_MANIFEST: readonly DaemonSubcommandManifestEntry[] = [
   },
   {
     name: "set-password",
-    description: "Set, change, or remove the daemon password",
+    description: "Set, change, or remove the host password",
     hasOptions: true,
     load: async () => {
       const [{ runSetPasswordCommand }, { withOutput }, { addJsonOption, addLocalDaemonOptions }] =
@@ -72,8 +72,8 @@ const DAEMON_SUBCOMMAND_MANIFEST: readonly DaemonSubcommandManifestEntry[] = [
       return addJsonOption(
         addLocalDaemonOptions(
           new Command("set-password")
-            .description("Set, change, or remove the daemon password")
-            .option("--remove", "Remove the daemon password"),
+            .description("Set, change, or remove the host password")
+            .option("--remove", "Remove the host password"),
         ),
       ).action(withOutput(runSetPasswordCommand));
     },

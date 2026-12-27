@@ -1,4 +1,5 @@
-import { messageOf } from "@/utils/message-of";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
+import { toErrorMessage } from "@/utils/error-messages";
 
 /** One change to the host's access settings runs at a time; a second one is told, not queued. */
 export type Exclusive = <T>(
@@ -36,6 +37,8 @@ export async function runConfirmed(
 export type SheetOutcome =
   | { status: "done" }
   | { status: "busy" }
+  /** The host may or may not have made the change. */
+  | { status: "connection_lost" }
   | { status: "failed"; message: string };
 
 export async function runFromSheet(
@@ -46,6 +49,9 @@ export async function runFromSheet(
     const run = await exclusive(change);
     return run.status === "busy" ? run : { status: "done" };
   } catch (error) {
-    return { status: "failed", message: messageOf(error) };
+    if (isDaemonConnectionLostError(error)) {
+      return { status: "connection_lost" };
+    }
+    return { status: "failed", message: toErrorMessage(error) };
   }
 }

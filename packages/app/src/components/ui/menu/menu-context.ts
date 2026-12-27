@@ -116,22 +116,16 @@ export function useMenuState({
   const isCompact = useIsCompactFormFactor();
   const presentation: MenuPresentation = isCompact && compactMode === "sheet" ? "sheet" : "popover";
 
-  const [isOpen, setIsOpenState] = useControllableOpenState({ open, defaultOpen, onOpenChange });
+  const [isOpen, setOpen] = useControllableOpenState({ open, defaultOpen, onOpenChange });
+  // A menu always reopens on its root page, against a freshly measured anchor. Clearing per-open
+  // state whenever `isOpen` is false covers both uncontrolled closes and controlled target switches
+  // in one place.
+  if (!isOpen) {
+    if (path.length > 0) setPath(MENU_ROOT_PATH);
+    if (anchorRect !== null) setAnchorRect(null);
+  }
   useDismissKeyboardOnOpen(isOpen);
   useDismissibleOverlay(isOpen, () => setOpen(false));
-
-  // A menu always reopens on its root page, against a freshly measured anchor. Keeping either
-  // would reopen the surface three levels deep, or at the coordinates of the last right click.
-  const setOpen = useCallback(
-    (next: boolean) => {
-      if (!next) {
-        setPath(MENU_ROOT_PATH);
-        setAnchorRect(null);
-      }
-      setIsOpenState(next);
-    },
-    [setIsOpenState],
-  );
 
   const selectItem = useCallback(
     (onSelect: (() => void) | undefined, closeOnSelect: boolean) => {

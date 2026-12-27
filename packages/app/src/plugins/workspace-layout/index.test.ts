@@ -277,11 +277,12 @@ function showScreen(workspaceId: string | null, serverId = SERVER_ID): void {
     isReady: () => true,
     getRootState: () => rootState,
     getState: () => rootState,
+    addListener: () => () => {},
   };
   leaveScreen();
   leaveScreen = registerWorkspaceRouteNavigationRef({
     current: container,
-    addListener: () => () => {},
+    addListener: container.addListener,
   } as unknown as NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>);
 }
 

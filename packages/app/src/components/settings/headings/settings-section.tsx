@@ -4,7 +4,7 @@ import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useIsNestedCard } from "../nested-cards";
-import { HeadingTrailing } from "./heading-trailing";
+import { HeadingControl } from "./heading-control";
 import { SettingsInfoTip } from "./settings-info-tip";
 import { settingsStyles } from "@/styles/settings";
 
@@ -66,11 +66,13 @@ export function SettingsSection({
           {leading}
           <Text style={settingsStyles.sectionHeaderTitle}>{title}</Text>
           {info ? (
-            <SettingsInfoTip
-              title={title}
-              info={info}
-              testID={testID ? `${testID}-info` : undefined}
-            />
+            <HeadingControl>
+              <SettingsInfoTip
+                title={title}
+                info={info}
+                testID={testID ? `${testID}-info` : undefined}
+              />
+            </HeadingControl>
           ) : null}
         </View>
         {link ? (
@@ -78,7 +80,7 @@ export function SettingsSection({
             <ExternalLink {...link} />
           </View>
         ) : null}
-        <HeadingTrailing>{trailing}</HeadingTrailing>
+        <HeadingControl>{trailing}</HeadingControl>
       </View>
       <View style={styles.content}>{children}</View>
     </View>

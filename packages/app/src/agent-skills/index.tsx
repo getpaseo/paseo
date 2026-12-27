@@ -70,7 +70,7 @@ export function AgentSkillsSection({ serverId }: { serverId: string }) {
     [t],
   );
 
-  if (!connected || !supported) {
+  if ((!connected && skills.status === null) || (connected && !supported)) {
     return (
       <SettingsSection title={t("settings.host.skills.sectionTitle")} link={docsLink}>
         <View style={settingsStyles.card} testID="host-agent-skills-unavailable">
@@ -93,6 +93,7 @@ export function AgentSkillsSection({ serverId }: { serverId: string }) {
           skills={skills}
           value={areSkillsInstalled(skills.status)}
           onValueChange={handleValueChange}
+          disabled={!connected}
         />
       </SettingsCard>
     </SettingsSection>
@@ -183,6 +184,7 @@ export function AgentSkillsRow({
           available={status.available}
           selection={status.selection}
           isSaving={isWorking}
+          isOffline={!skills.connected}
           onSave={saveSelection}
           onClose={handleClose}
         />

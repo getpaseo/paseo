@@ -70,6 +70,12 @@ paseo --host <host:port> provider diagnostic <provider> --json
 
 更多关于自定义端点、别名、自定义二进制文件和 ACP Agent 的说明见[自定义 Provider](/docs/providers/custom)，各 Agent 的安装步骤见 [Provider](/docs/providers)。
 
+## 单独检查登录状态 {#check-sign-in-separately}
+
+即使 Provider 显示为 **Ready**（在 `paseo provider ls` 中显示为 **available**），发送提示词时仍可能出现登录错误。Paseo 会检查能否找到 Claude Code 和 Codex 的可执行文件。对于 Antigravity，Paseo 还会检查 `agy` 报告的版本。
+
+请在运行 daemon 的主机上，使用与 daemon 相同的用户和 Provider 环境检查登录状态。例如，使用 Claude Code 时，运行 `claude auth status`。只有当诊断程序从该命令获得结果时，报告中才会显示 **Auth** 行。
+
 ## Paseo 的环境为何可能与终端不同 {#why-the-paseo-environment-can-differ-from-your-terminal}
 
 当 Agent、终端或工作区脚本对你日常可用的命令报 `command not found` 时，通常是因为 `PATH` 不一致。

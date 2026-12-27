@@ -1,16 +1,38 @@
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
   type RouteLocation,
 } from "./derive-route-location";
+import {
+  applyPendingSameHostWorkspace,
+  getPendingSameHostWorkspace,
+  readLiveRouteLocation,
+  reconcilePendingSameHostWorkspace,
+  resolveNavigationContainerKey,
+  subscribeCommittedSameHostWorkspace,
+  subscribePendingSameHostWorkspace,
+} from "./pending-same-host";
 
 export interface RouteLocationStore {
   /** Cached snapshot for `useSyncExternalStore` (referentially stable between updates). */
   getSnapshot(): RouteLocation;
   /** Synchronous live read for event callbacks (reads directly from navigation state when live). */
   getCurrentLocation(): RouteLocation;
+  /**
+   * Committed active workspace selection backed by React Navigation state (never optimistic
+   * pre-flush overrides, so skipped/cancelled switches never pollute recent visit history).
+   */
+  getCommittedActiveWorkspace(): ActiveWorkspaceSelection | null;
+  /**
+   * Non-subscribing read of an optimistic Case-1 same-host workspace override whose deferred
+   * `REPLACE_PARAMS` has not yet committed in React Navigation, or `null` when RN is in sync.
+   */
+  getPendingSameHostWorkspace(): WorkspaceRef | null;
   subscribe(listener: () => void): () => void;
+  subscribeCommitted(listener: () => void): () => void;
 }
 
 export interface NavigationStateSource {
@@ -110,27 +132,41 @@ function readRawNavigationState(source: NavigationStateSource | null | undefined
 export const EMPTY_ROUTE_LOCATION_STORE: RouteLocationStore = {
   getSnapshot: () => EMPTY_ROUTE_LOCATION,
   getCurrentLocation: () => EMPTY_ROUTE_LOCATION,
+  getCommittedActiveWorkspace: () => null,
+  getPendingSameHostWorkspace: () => null,
   subscribe: () => () => {},
+  subscribeCommitted: () => () => {},
 };
 
 export interface ConnectedRouteLocationStore extends RouteLocationStore {
   connect(): () => void;
 }
 
+function areActiveSelectionsEqual(
+  a: ActiveWorkspaceSelection | null,
+  b: ActiveWorkspaceSelection | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.serverId === b.serverId && a.workspaceId === b.workspaceId;
+}
+
 export function createNavigationRouteLocationStore(
   source: NavigationStateSource | null | undefined,
 ): ConnectedRouteLocationStore {
-  let snapshot = stabilizeRouteLocation(
-    EMPTY_ROUTE_LOCATION,
-    deriveRouteLocationFromRootState(readRawNavigationState(source)),
-  );
-  const listeners = new Set<() => void>();
+  function readLive(): RouteLocation {
+    return readLiveRouteLocation(source, readRawNavigationState(source));
+  }
 
-  function sync(): void {
-    const next = stabilizeRouteLocation(
-      snapshot,
-      deriveRouteLocationFromRootState(readRawNavigationState(source)),
-    );
+  let snapshot = stabilizeRouteLocation(EMPTY_ROUTE_LOCATION, readLive());
+  let committedWorkspace: ActiveWorkspaceSelection | null = deriveRouteLocationFromRootState(
+    readRawNavigationState(source),
+  ).activeWorkspace;
+  const listeners = new Set<() => void>();
+  const committedListeners = new Set<() => void>();
+
+  function emitLive(nextRaw: RouteLocation): void {
+    const next = stabilizeRouteLocation(snapshot, nextRaw);
     if (next === snapshot) {
       return;
     }
@@ -140,15 +176,51 @@ export function createNavigationRouteLocationStore(
     }
   }
 
+  function emitCommitted(next: ActiveWorkspaceSelection | null): void {
+    if (areActiveSelectionsEqual(committedWorkspace, next)) {
+      return;
+    }
+    committedWorkspace = next;
+    for (const listener of Array.from(committedListeners)) {
+      listener();
+    }
+  }
+
+  function syncLive(): void {
+    emitLive(readLive());
+  }
+
+  function reconcileAndSync(): void {
+    const rawState = readRawNavigationState(source);
+    reconcilePendingSameHostWorkspace(source, rawState);
+    const base = deriveRouteLocationFromRootState(rawState);
+    const live = applyPendingSameHostWorkspace(
+      rawState,
+      base,
+      getPendingSameHostWorkspace(source),
+    ).location;
+    emitLive(live);
+    emitCommitted(base.activeWorkspace);
+  }
+
   return {
     getSnapshot() {
       return snapshot;
     },
     getCurrentLocation() {
-      return stabilizeRouteLocation(
-        snapshot,
-        deriveRouteLocationFromRootState(readRawNavigationState(source)),
-      );
+      return stabilizeRouteLocation(snapshot, readLive());
+    },
+    getCommittedActiveWorkspace() {
+      return committedWorkspace;
+    },
+    getPendingSameHostWorkspace() {
+      const pending = getPendingSameHostWorkspace(source);
+      if (!pending) return null;
+      const rawState = readRawNavigationState(source);
+      const base = deriveRouteLocationFromRootState(rawState);
+      const { location, stale } = applyPendingSameHostWorkspace(rawState, base, pending);
+      if (stale) return null;
+      return stabilizeRouteLocation(snapshot, location).activeWorkspaceRef;
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -156,14 +228,45 @@ export function createNavigationRouteLocationStore(
         listeners.delete(listener);
       };
     },
+    subscribeCommitted(listener) {
+      committedListeners.add(listener);
+      return () => {
+        committedListeners.delete(listener);
+      };
+    },
     connect() {
       if (!source) return () => {};
-      const unsubscribeState = source.addListener("state", sync);
-      const unsubscribeReady = source.addListener("ready", sync);
-      sync();
+      let boundContainer = resolveNavigationContainerKey(source);
+      const onFlushedCommitted = (selection: {
+        readonly serverId: string;
+        readonly workspaceId: string;
+      }) => {
+        emitCommitted({ serverId: selection.serverId, workspaceId: selection.workspaceId });
+      };
+      let unsubscribePending = subscribePendingSameHostWorkspace(source, syncLive);
+      let unsubscribeFlushed = subscribeCommittedSameHostWorkspace(source, onFlushedCommitted);
+      const rebindPendingIfNeeded = () => {
+        const nextContainer = resolveNavigationContainerKey(source);
+        if (nextContainer !== boundContainer) {
+          unsubscribePending();
+          unsubscribeFlushed();
+          boundContainer = nextContainer;
+          unsubscribePending = subscribePendingSameHostWorkspace(source, syncLive);
+          unsubscribeFlushed = subscribeCommittedSameHostWorkspace(source, onFlushedCommitted);
+        }
+      };
+      const handleReady = () => {
+        rebindPendingIfNeeded();
+        reconcileAndSync();
+      };
+      const unsubscribeState = source.addListener("state", reconcileAndSync);
+      const unsubscribeReady = source.addListener("ready", handleReady);
+      reconcileAndSync();
       return () => {
         unsubscribeState();
         unsubscribeReady();
+        unsubscribePending();
+        unsubscribeFlushed();
       };
     },
   };
@@ -196,7 +299,15 @@ export function createMemoryRouteLocationStore(
   return {
     getSnapshot: () => snapshot,
     getCurrentLocation: () => snapshot,
+    getCommittedActiveWorkspace: () => snapshot.activeWorkspace,
+    getPendingSameHostWorkspace: () => null,
     subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    subscribeCommitted(listener) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);

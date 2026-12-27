@@ -9,7 +9,12 @@ import {
 } from "react-native";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
+import {
+  Combobox,
+  ComboboxItem,
+  type ComboboxDesktopPlacement,
+  type ComboboxOption,
+} from "@/components/ui/combobox";
 import {
   createControlGeometry,
   resolveControlInteractionStyles,
@@ -40,7 +45,20 @@ export interface SelectFieldRenderOptionInput<TValue> {
   onPress: () => void;
 }
 
-export interface SelectFieldProps<TValue> {
+export type SelectCustomValueProps<TCallback> =
+  | {
+      allowCustomValue?: false;
+      customValuePrefix?: never;
+      onCustomValue?: never;
+    }
+  | {
+      /** Enables searchable combobox mode and forwards unlisted entries to `onCustomValue`. */
+      allowCustomValue: true;
+      customValuePrefix?: string;
+      onCustomValue: TCallback;
+    };
+
+export type SelectFieldProps<TValue> = {
   label: string;
   value: TValue | null;
   selectedDisplay: SelectFieldDisplay | null;
@@ -54,15 +72,19 @@ export interface SelectFieldProps<TValue> {
   error?: string | null;
   searchable?: boolean;
   searchPlaceholder?: string;
+  desktopPlacement?: ComboboxDesktopPlacement;
+  desktopMinWidth?: number;
   title?: string;
   size?: ControlSize;
   getValueKey?: (value: TValue) => string;
   renderOption?: (input: SelectFieldRenderOptionInput<TValue>) => ReactElement;
+  renderTrigger?: (props: SelectFieldTriggerProps) => ReactElement;
   triggerLeading?: ReactNode;
+  triggerAccessibilityLabel?: string;
   field?: boolean;
   testID?: string;
   triggerTestID?: string;
-}
+} & SelectCustomValueProps<(value: string, display: SelectFieldDisplay) => void>;
 
 export interface SelectFieldTriggerProps {
   display?: SelectFieldDisplay | null;
@@ -184,11 +206,18 @@ export function SelectField<TValue>({
   error,
   searchable = false,
   searchPlaceholder,
+  allowCustomValue = false,
+  customValuePrefix,
+  onCustomValue,
+  desktopPlacement,
+  desktopMinWidth,
   title,
   size = "md",
   getValueKey,
   renderOption,
+  renderTrigger,
   triggerLeading,
+  triggerAccessibilityLabel,
   field = true,
   testID,
   triggerTestID,
@@ -216,16 +245,21 @@ export function SelectField<TValue>({
     [visibleOptions],
   );
 
+  const effectiveSearchable = searchable || allowCustomValue;
   const handleSelect = useCallback(
     (id: string) => {
       const option = optionById.get(id);
       if (!option) {
+        if (allowCustomValue && onCustomValue) {
+          onCustomValue(id, { label: id });
+          setOpen(false);
+        }
         return;
       }
       onChange(option.value, { label: option.label, description: option.description });
       setOpen(false);
     },
-    [onChange, optionById],
+    [allowCustomValue, onChange, onCustomValue, optionById],
   );
 
   const handlePress = useCallback(() => {
@@ -296,31 +330,40 @@ export function SelectField<TValue>({
           onBlur={handleTriggerBlur}
           disabled={disabled}
           accessibilityRole="button"
-          accessibilityLabel={`${label} (${displayLabel})`}
+          accessibilityLabel={triggerAccessibilityLabel ?? `${label} (${displayLabel})`}
           style={styles.pressable}
           testID={triggerTestID}
         >
-          {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
-            <SelectFieldTrigger
-              display={selectedDisplay}
-              placeholder={placeholder}
-              hovered={Boolean(hovered)}
-              focused={triggerFocused}
-              active={pressed || open}
-              disabled={disabled}
-              loading={loading}
-              leading={triggerLeading}
-              size={size}
-            />
-          )}
+          {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => {
+            const triggerProps: SelectFieldTriggerProps = {
+              display: selectedDisplay,
+              placeholder,
+              hovered: Boolean(hovered),
+              focused: triggerFocused,
+              active: pressed || open,
+              disabled,
+              loading,
+              leading: triggerLeading,
+              size,
+            };
+            return renderTrigger ? (
+              renderTrigger(triggerProps)
+            ) : (
+              <SelectFieldTrigger {...triggerProps} />
+            );
+          }}
         </Pressable>
       </View>
       <Combobox
         options={comboboxOptions}
         value={selectedOptionId}
         onSelect={handleSelect}
-        searchable={searchable}
+        searchable={effectiveSearchable}
         searchPlaceholder={searchPlaceholder}
+        allowCustomValue={allowCustomValue}
+        customValuePrefix={customValuePrefix}
+        desktopPlacement={desktopPlacement}
+        desktopMinWidth={desktopMinWidth}
         emptyText={loading && visibleOptions.length === 0 ? "Loading..." : emptyText}
         title={title ?? label}
         open={open}

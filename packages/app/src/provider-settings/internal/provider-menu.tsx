@@ -1,10 +1,12 @@
 import Copy from "lucide-react-native/icons/copy";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Pencil from "lucide-react-native/icons/pencil";
+import Power from "lucide-react-native/icons/power";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import Stethoscope from "lucide-react-native/icons/stethoscope";
 import Trash2 from "lucide-react-native/icons/trash";
-import { Fragment, useCallback, useState, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -13,61 +15,69 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { canSetEnabled } from "./blocker";
 import { DiagnosticSheet } from "./diagnostic-sheet";
 import { InstanceSheet } from "./instance-sheet";
+import { ProviderCommandSheet } from "./provider-command-sheet";
 import type { ProviderEntry } from "./provider-config";
-import { readProviderMenuItems } from "./provider-menu-items";
+import { readProviderView, useRenamable, type ProviderDetailState } from "./provider-detail";
+import { readProviderMenuItems, type ProviderMenuItem } from "./provider-menu-items";
 import type { ProviderRefresh } from "./provider-refresh";
+import { ProviderRenameSheet } from "./provider-rename-sheet";
+import { useSheetOpening } from "./sheet-opening";
 
 /**
- * A provider's actions, for whatever shows one provider. `items` go in a `DropdownMenuContent`;
- * `overlays` are the sheets the items open and go anywhere outside the menu.
+ * A provider's ⋮ menu, the same wherever one provider is shown. `menu.items` go in a
+ * `DropdownMenuContent`; `overlays` are the sheets the items open and go anywhere outside the menu.
  */
 export function useProviderMenu({
   serverId,
+  detail,
   entry,
-  removable,
-  refresh,
-  onRename,
-  onRemove,
-  onDuplicated,
+  onOpenProvider,
+  confirmDuplicate,
 }: {
   serverId: string;
+  detail: ProviderDetailState;
   entry: ProviderEntry;
-  /** Config owns the provider, so Remove can delete it. */
-  removable: boolean;
-  /** What Check again runs, and whether a check is already running. */
-  refresh: ProviderRefresh;
-  /** Null for a provider whose name is not the user's to change. */
-  onRename: (() => void) | null;
-  /** Asks first. */
-  onRemove: () => void;
-  onDuplicated: (providerId: string) => void;
-}): { items: ReactNode; overlays: ReactNode } {
-  const duplicates = useHostFeature(serverId, "providerInstances");
+  /** Opens the provider a Duplicate made. */
+  onOpenProvider: (providerId: string) => void;
+  /** Guards opening Duplicate when the current provider has unsaved settings edits. */
+  confirmDuplicate?: (action: () => void) => void;
+}): {
+  menu: { label: string; items: ReactNode; disabled: boolean };
+  overlays: ReactNode;
+} {
+  const instances = useHostFeature(serverId, "providerInstances");
   const { config } = useDaemonConfig(serverId);
-  const [diagnosticOpen, setDiagnosticOpen] = useState(false);
-  const [duplicateOpen, setDuplicateOpen] = useState(false);
+  const renamable = useRenamable(serverId, entry);
+  const diagnostic = useSheetOpening();
+  const duplication = useSheetOpening();
+  const commandEdit = useSheetOpening();
   const { t } = useTranslation();
-  const openDiagnostic = useCallback(() => setDiagnosticOpen(true), []);
-  const closeDiagnostic = useCallback(() => setDiagnosticOpen(false), []);
-  const openDuplicate = useCallback(() => setDuplicateOpen(true), []);
-  const closeDuplicate = useCallback(() => setDuplicateOpen(false), []);
+  const { open: openDuplicationSheet, close: closeDuplication } = duplication;
+  const openDuplication = useCallback(() => {
+    if (confirmDuplicate) confirmDuplicate(openDuplicationSheet);
+    else openDuplicationSheet();
+  }, [confirmDuplicate, openDuplicationSheet]);
   const handleDuplicated = useCallback(
     (providerId: string) => {
-      setDuplicateOpen(false);
-      onDuplicated(providerId);
+      closeDuplication();
+      onOpenProvider(providerId);
     },
-    [onDuplicated],
+    [closeDuplication, onOpenProvider],
   );
-  const offered = readProviderMenuItems({
+  const { refresh } = readProviderView({ detail, entry, instances });
+  const { actions, standing } = readProviderMenuItems({
     entry,
+    switchable: canSetEnabled(entry, detail.installation.state),
+    enabled: detail.enabled,
     configured: config?.providers ?? null,
-    duplicates,
-    renamable: onRename !== null,
-    removable,
+    duplicates: instances,
+    renamable,
+    removable: detail.canRemove(entry),
   });
-  const items = offered.map((item) => {
+  const renderItem = (item: ProviderMenuItem) => {
     switch (item.kind) {
       case "checkAgain":
         return <CheckAgainItem key={item.kind} refresh={refresh} />;
@@ -76,7 +86,7 @@ export function useProviderMenu({
           <DropdownMenuItem
             key={item.kind}
             leading={duplicateIcon}
-            onSelect={openDuplicate}
+            onSelect={openDuplication}
             testID="provider-duplicate"
           >
             {t("settings.providers.instance.duplicate")}
@@ -87,10 +97,21 @@ export function useProviderMenu({
           <DropdownMenuItem
             key={item.kind}
             leading={renameIcon}
-            onSelect={onRename ?? undefined}
+            onSelect={detail.startRenaming}
             testID="provider-menu-rename"
           >
             {t("settings.providers.actions.rename")}
+          </DropdownMenuItem>
+        );
+      case "editCommand":
+        return (
+          <DropdownMenuItem
+            key={item.kind}
+            leading={commandIcon}
+            onSelect={commandEdit.open}
+            testID="provider-edit-command"
+          >
+            {t("settings.providers.actions.editCommand")}
           </DropdownMenuItem>
         );
       case "diagnostic":
@@ -98,7 +119,7 @@ export function useProviderMenu({
           <DropdownMenuItem
             key={item.kind}
             leading={diagnosticIcon}
-            onSelect={openDiagnostic}
+            onSelect={diagnostic.open}
             testID="provider-diagnostic-report"
           >
             {t("settings.providers.detail.diagnosticReport")}
@@ -106,50 +127,94 @@ export function useProviderMenu({
         );
       case "docs":
         return <DocsItem key={item.kind} url={item.url} />;
+      case "setEnabled":
+        return (
+          <SetEnabledItem
+            key={item.kind}
+            enabled={item.enabled}
+            onSetEnabled={detail.setEnabled}
+            disabled={detail.toggling || detail.removing}
+          />
+        );
       case "remove":
         return (
-          <Fragment key={item.kind}>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              leading={removeIcon}
-              destructive
-              onSelect={onRemove}
-              testID="provider-remove"
-            >
-              {t("settings.providers.remove.confirm")}
-            </DropdownMenuItem>
-          </Fragment>
+          <DropdownMenuItem
+            key={item.kind}
+            leading={removeIcon}
+            destructive
+            onSelect={detail.remove}
+            testID="provider-remove"
+          >
+            {t("settings.providers.remove.confirm")}
+          </DropdownMenuItem>
         );
     }
-  });
-  const duplicate = offered.find((item) => item.kind === "duplicate");
+  };
+  const items = (
+    <>
+      {actions.map(renderItem)}
+      {standing.length > 0 ? <DropdownMenuSeparator /> : null}
+      {standing.map(renderItem)}
+    </>
+  );
+  const duplicate = actions.find((item) => item.kind === "duplicate");
   const overlays = (
     <>
-      <DiagnosticSheet
-        serverId={serverId}
-        provider={entry.provider}
-        visible={diagnosticOpen}
-        onClose={closeDiagnostic}
-      />
-      {duplicate ? (
+      {/* A sheet mounts when first opened, so a list of providers does not hold one of each per row. */}
+      {diagnostic.opening > 0 ? (
+        <DiagnosticSheet
+          serverId={serverId}
+          provider={entry.provider}
+          visible={diagnostic.visible}
+          onClose={diagnostic.close}
+        />
+      ) : null}
+      {duplicate && duplication.opening > 0 ? (
         <InstanceSheet
           serverId={serverId}
-          visible={duplicateOpen}
+          visible={duplication.visible}
+          opening={duplication.opening}
           initialBaseId={duplicate.baseId}
-          onClose={closeDuplicate}
+          onClose={duplication.close}
           onCreated={handleDuplicated}
+        />
+      ) : null}
+      {commandEdit.opening > 0 ? (
+        <ProviderCommandSheet
+          serverId={serverId}
+          providerId={entry.provider}
+          visible={commandEdit.visible}
+          opening={commandEdit.opening}
+          onClose={commandEdit.close}
+        />
+      ) : null}
+      {renamable ? (
+        <ProviderRenameSheet
+          serverId={serverId}
+          entry={entry}
+          {...detail.renameSheet}
+          onClose={detail.stopRenaming}
         />
       ) : null}
     </>
   );
-  return { items, overlays };
+  return {
+    menu: {
+      label: t("settings.providers.actions.menu", { name: detail.label }),
+      items,
+      disabled: detail.removing,
+    },
+    overlays,
+  };
 }
 
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedStethoscope = withUnistyles(Stethoscope);
 const ThemedExternalLink = withUnistyles(ExternalLink);
+const ThemedPower = withUnistyles(Power);
 const ThemedTrash2 = withUnistyles(Trash2);
 
 const destructiveIconColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
@@ -157,8 +222,10 @@ const destructiveIconColorMapping = (theme: Theme) => ({ color: theme.colors.des
 const checkIcon = <ThemedRotateCw size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const duplicateIcon = <ThemedCopy size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const renameIcon = <ThemedPencil size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
+const commandIcon = <ThemedSquareTerminal size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const diagnosticIcon = <ThemedStethoscope size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const docsIcon = <ThemedExternalLink size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
+const powerIcon = <ThemedPower size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const removeIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveIconColorMapping} />;
 
 function CheckAgainItem({ refresh }: { refresh: ProviderRefresh }) {
@@ -171,6 +238,30 @@ function CheckAgainItem({ refresh }: { refresh: ProviderRefresh }) {
       testID="provider-check-again"
     >
       {t("settings.providers.actions.checkAgain")}
+    </DropdownMenuItem>
+  );
+}
+
+function SetEnabledItem({
+  enabled,
+  onSetEnabled,
+  disabled,
+}: {
+  /** What choosing the item turns the provider to. */
+  enabled: boolean;
+  onSetEnabled: (enabled: boolean) => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const select = useCallback(() => onSetEnabled(enabled), [enabled, onSetEnabled]);
+  return (
+    <DropdownMenuItem
+      leading={powerIcon}
+      onSelect={select}
+      disabled={disabled}
+      testID="provider-set-enabled"
+    >
+      {t(enabled ? "settings.providers.actions.enable" : "settings.providers.actions.disable")}
     </DropdownMenuItem>
   );
 }

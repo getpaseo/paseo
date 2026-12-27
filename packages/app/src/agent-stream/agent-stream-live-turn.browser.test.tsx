@@ -34,6 +34,7 @@ import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
+import { releasable } from "@/test/releasable";
 
 void testI18n;
 
@@ -327,6 +328,78 @@ describe("AgentStreamView flat live turn", () => {
 
     for (const sample of samples) expect(sample).toEqual(baseline);
     expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+  });
+
+  it("keeps a running segment unfolded when steered in the same runtime turn with a tool open", async () => {
+    const agentId = "agent-flat-open-steer";
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    const call1 = shellTool("c1", "cat src/webhooks.ts", "WEBHOOK_RETRY_LIMIT=5");
+    const lead = assistantReply("a1", "Checking the webhook config first.");
+    const steer: StreamItem = {
+      ...userPrompt("u2", "Also check the retry limit"),
+      timestamp: new Date("2026-04-20T00:00:04.000Z"),
+    };
+    const call2 = shellTool("c2", "rg retry src", "retry=3");
+
+    mountStream(<AgentStreamView {...baseProps(agentId, [prompt, call1, lead], [], true)} />);
+    const toolButton = container.querySelector(
+      '[data-testid="tool-call-badge"] [role="button"]',
+    ) as HTMLElement;
+    expect(toolButton).not.toBeNull();
+    act(() => toolButton.click());
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    });
+
+    // Steer with a second prompt sharing turn-1: segment 1 must stay unfolded with call1 open.
+    renderLive(baseProps(agentId, [prompt, call1, lead, steer, call2], [], true));
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Also check the retry limit");
+    });
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+  });
+
+  it("keeps a promptless steered segment unfolded after loading its original prompt, and folds the steered segment on finish", async () => {
+    const agentId = "agent-flat-open-promptless-steer";
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    const call1 = shellTool("c1", "cat src/webhooks.ts", "WEBHOOK_RETRY_LIMIT=5");
+    const lead = assistantReply("a1", "Checking the webhook config first.");
+    const steer: StreamItem = {
+      ...userPrompt("u2", "Also check the retry limit"),
+      timestamp: new Date("2026-04-20T00:00:04.000Z"),
+    };
+    const call2 = shellTool("c2", "rg retry src", "retry=3");
+    const finalReply = assistantReply("a2", "Verified both settings.");
+
+    // Start without the opening prompt (split live turn) and open call1.
+    mountStream(<AgentStreamView {...baseProps(agentId, [call1, lead], [], true)} />);
+    const toolButton = container.querySelector(
+      '[data-testid="tool-call-badge"] [role="button"]',
+    ) as HTMLElement;
+    expect(toolButton).not.toBeNull();
+    act(() => toolButton.click());
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    });
+
+    // Steer within the same runtime turn while the opening prompt is still off-page.
+    renderLive(baseProps(agentId, [call1, lead, steer, call2], [], true));
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Also check the retry limit");
+    });
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+
+    // Load the original prompt and finish the turn: segment 1 stays unfolded with call1 open,
+    // while steered segment 2 folds cleanly behind its summary.
+    renderLive(baseProps(agentId, [prompt, call1, lead, steer, call2, finalReply], [], false));
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Fix webhook timeout");
+      expect(container.textContent).toContain("Verified both settings.");
+    });
+    expect(container.textContent).toContain("WEBHOOK_RETRY_LIMIT=5");
+    expect(container.querySelectorAll('[data-testid="turn-summary"]').length).toBe(1);
   });
 
   it("leaves a turn as it ran when the reader had a tool group open at turn end", async () => {
@@ -1303,9 +1376,9 @@ describe("AgentStreamView history row renders", () => {
         subscriptionId,
         ready,
         subscribe: () => () => {},
-        release: async () => {
+        ...releasable(() => {
           publishAccounts = null;
-        },
+        }),
       };
     };
     hostRuntime = await connectHostRuntime({

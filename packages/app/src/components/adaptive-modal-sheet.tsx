@@ -49,12 +49,13 @@ import {
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
   IconButtonChromeProvider,
-  iconButtonChromeGlyphSize,
   iconButtonChromeHang,
   mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ToolbarPill, useToolbarStyle } from "@/components/ui/toolbar-chrome";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
 // leading icon, search input icon) and any row primitive rendered inside the
@@ -187,6 +188,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     flexShrink: 0,
+  },
+  headerTrailingHang: {
     marginVertical: HEADER_BUTTON_HANG,
     marginRight: HEADER_BUTTON_HANG,
   },
@@ -401,7 +404,7 @@ export function SheetHeaderIconButton({
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
-  const glyphSize = iconButtonChromeGlyphSize("large", compact);
+  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton
       label={label}
@@ -433,29 +436,29 @@ export function SheetHeaderMenuButton({
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
+  const glyphSize = useIconButtonChromeGlyphSize("large", compact);
   return (
     <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
-      <ThemedHeaderGlyph
-        icon={icon}
-        size={iconButtonChromeGlyphSize("large", compact)}
-        uniProps={mutedIconColorMapping}
-      />
+      <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
     </ToolbarButton>
   );
 }
 
 function SheetHeaderBackButton({ back }: { back: SheetHeaderBack }) {
   const { t } = useTranslation();
-  return (
-    <View style={styles.headerBack}>
+  const toolbarStyle = useToolbarStyle();
+  const button = (
+    <ToolbarPill floating={false} testID="sheet-header-back-pill">
       <SheetHeaderIconButton
         icon={ArrowLeft}
         label={back.accessibilityLabel ?? back.label ?? t("common.actions.back")}
         onPress={back.onPress}
         testID="sheet-header-back"
       />
-    </View>
+    </ToolbarPill>
   );
+  if (toolbarStyle === "pill") return button;
+  return <View style={styles.headerBack}>{button}</View>;
 }
 
 /** A plain-text header subtitle: one muted line under the title that truncates, never the title. */
@@ -516,6 +519,8 @@ export function SheetHeaderView({
     [search],
   );
 
+  const toolbarStyle = useToolbarStyle();
+
   return (
     <View style={styles.headerContainer} testID={testID}>
       <IconButtonChromeProvider value="header-island">
@@ -526,15 +531,22 @@ export function SheetHeaderView({
             <SheetHeaderTitle header={header} style={titleStyle} />
             {header.subtitle}
           </View>
-          <View style={styles.headerTrailing}>
+          <View
+            style={[
+              styles.headerTrailing,
+              !(toolbarStyle === "pill" && showCloseButton) && styles.headerTrailingHang,
+            ]}
+          >
             {header.actions}
             {showCloseButton ? (
-              <SheetHeaderIconButton
-                icon={X}
-                label={t("common.actions.close")}
-                onPress={onClose}
-                testID={closeTestID}
-              />
+              <ToolbarPill floating={false} testID="sheet-header-close-pill">
+                <SheetHeaderIconButton
+                  icon={X}
+                  label={t("common.actions.close")}
+                  onPress={onClose}
+                  testID={closeTestID}
+                />
+              </ToolbarPill>
             ) : null}
           </View>
         </View>
@@ -576,7 +588,11 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             <Text style={styles.inlineTitle} numberOfLines={1} testID={header.titleTestID}>
               {header.title}
             </Text>
-            {header.actions ? <View style={styles.headerTrailing}>{header.actions}</View> : null}
+            {header.actions ? (
+              <View style={[styles.headerTrailing, styles.headerTrailingHang]}>
+                {header.actions}
+              </View>
+            ) : null}
           </View>
         </IconButtonChromeProvider>
       ) : null}
@@ -639,6 +655,8 @@ interface AdaptiveModalSheetBaseProps {
    * the close button, backdrop, drag, Back and Escape all do nothing. Default true.
    */
   dismissible?: boolean;
+  /** Disable swipe-down and auto backdrop/Back dismiss so `onClose` can confirm before dismissal. */
+  preventAutoDismiss?: boolean;
   onDismiss?: () => void;
   children: ReactNode;
   /** Sticky footer rendered below the scrollable content. */
@@ -887,13 +905,20 @@ function ignoreClose() {}
 /** A sheet that must stay open ignores every way of closing it, including its own close button. */
 function resolveDismissal({
   dismissible = true,
+  preventAutoDismiss = false,
   onClose,
   showCloseButton = true,
-}: Pick<AdaptiveModalSheetProps, "dismissible" | "onClose" | "showCloseButton">) {
+}: Pick<
+  AdaptiveModalSheetProps,
+  "dismissible" | "preventAutoDismiss" | "onClose" | "showCloseButton"
+>) {
+  const effectiveClose = dismissible ? onClose : ignoreClose;
   return {
     dismissible,
-    onClose: dismissible ? onClose : ignoreClose,
+    onClose: effectiveClose,
     showCloseButton: showCloseButton && dismissible,
+    autoDismissible: dismissible && !preventAutoDismiss,
+    onBackdropPress: dismissible && preventAutoDismiss ? effectiveClose : undefined,
   };
 }
 
@@ -903,6 +928,7 @@ function AdaptiveModalSheetPresentation({
   visible,
   onClose: requestedClose,
   dismissible: requestedDismissible,
+  preventAutoDismiss = false,
   layout,
   dialog,
   onSheetDismissed,
@@ -926,11 +952,13 @@ function AdaptiveModalSheetPresentation({
   onSheetDismissed: () => void;
 }) {
   const { t } = useTranslation();
-  const { dismissible, onClose, showCloseButton } = resolveDismissal({
-    dismissible: requestedDismissible,
-    onClose: requestedClose,
-    showCloseButton: requestedShowCloseButton,
-  });
+  const { dismissible, onClose, showCloseButton, autoDismissible, onBackdropPress } =
+    resolveDismissal({
+      dismissible: requestedDismissible,
+      preventAutoDismiss,
+      onClose: requestedClose,
+      showCloseButton: requestedShowCloseButton,
+    });
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const { surface, host, back } = layout;
   const hostsInStack = host === "stack";
@@ -956,12 +984,12 @@ function AdaptiveModalSheetPresentation({
       headerBack();
       return true;
     }
-    if (back === "close") {
+    if (back === "close" || preventAutoDismiss) {
       onClose();
       return true;
     }
     return false;
-  }, [dismissible, headerBack, back, onClose]);
+  }, [dismissible, headerBack, back, preventAutoDismiss, onClose]);
   // A dialog stays on screen while it fades out and while it holds the dim for one above it.
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible: surface === "dialog" ? dialog.present : visible,
@@ -1032,8 +1060,9 @@ function AdaptiveModalSheetPresentation({
         onChange={handleSheetChange}
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
-        enablePanDownToClose={dismissible}
-        backdropDismissible={dismissible}
+        enablePanDownToClose={autoDismissible}
+        backdropDismissible={autoDismissible}
+        onBackdropPress={onBackdropPress}
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}
@@ -1087,7 +1116,9 @@ function AdaptiveModalSheetPresentation({
       {header || !dismissible ? null : (
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
-            <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            <ToolbarPill floating={false} testID="sheet-header-close-pill">
+              <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />
+            </ToolbarPill>
           </View>
         </IconButtonChromeProvider>
       )}

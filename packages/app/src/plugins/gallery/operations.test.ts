@@ -8,7 +8,7 @@ import {
   dismissFailedOperation,
   getPluginRun,
   IDLE_PLUGIN_RUN,
-  installPlugins,
+  installPlugin,
   installSource,
   removePlugin,
   updatePlugins,
@@ -112,14 +112,14 @@ function connect(clients: Record<string, FakeHost>) {
 const on = (serverId: string) => ({ serverId, enablePlugins: false });
 const listing = (id: string) => ({ source: id, subject: id });
 
-describe("installPlugins", () => {
+describe("installPlugin", () => {
   it("installs on every host at once and counts them as they finish", async () => {
     const [first, second] = [new FakeHost(), new FakeHost()];
     const { access, listed } = connect({ first, second });
     const release = second.hold();
 
-    const installing = installPlugins(access, {
-      plugins: [listing("acme/together")],
+    const installing = installPlugin(access, {
+      plugin: listing("acme/together"),
       hosts: [on("first"), on("second")],
     });
     expect(getPluginRun("acme/together").progress).toEqual({ kind: "install", done: 0, total: 2 });
@@ -138,8 +138,8 @@ describe("installPlugins", () => {
     bad.fail = "No space left on device";
     const { access, listed } = connect({ good, bad });
 
-    const outcomes = await installPlugins(access, {
-      plugins: [listing("acme/partial")],
+    const outcomes = await installPlugin(access, {
+      plugin: listing("acme/partial"),
       hosts: [on("bad"), on("good"), on("unplugged")],
     });
 
@@ -157,30 +157,10 @@ describe("installPlugins", () => {
     });
 
     bad.fail = null;
-    await installPlugins(access, { plugins: [listing("acme/partial")], hosts: [on("bad")] });
+    await installPlugin(access, { plugin: listing("acme/partial"), hosts: [on("bad")] });
     dismissFailedOperation("unplugged", "acme/partial");
     expect(listed("bad")).toEqual(["acme/partial"]);
     expect(getPluginRun("acme/partial")).toBe(IDLE_PLUGIN_RUN);
-  });
-
-  it("keeps installing the rest after one plugin fails", async () => {
-    const host = new FakeHost();
-    const install = host.installPluginSource;
-    host.installPluginSource = (input) =>
-      input.source === "acme/broken" ? Promise.reject(new Error("Bad manifest")) : install(input);
-    const { access, listed } = connect({ host });
-
-    const outcomes = await installPlugins(access, {
-      plugins: [listing("acme/broken"), listing("acme/works")],
-      hosts: [on("host")],
-    });
-
-    expect(outcomes.map(({ subject, status }) => [subject, status])).toEqual([
-      ["acme/broken", "failed"],
-      ["acme/works", "done"],
-    ]);
-    expect(listed("host")).toEqual(["acme/works"]);
-    dismissFailedOperation("host", "acme/broken");
   });
 
   it("turns plugins on only where the confirmation said it would", async () => {
@@ -189,8 +169,8 @@ describe("installPlugins", () => {
     untouched.pluginsEnabled = false;
     const { access, queryClient } = connect({ off, untouched });
 
-    await installPlugins(access, {
-      plugins: [listing("acme/switch")],
+    await installPlugin(access, {
+      plugin: listing("acme/switch"),
       hosts: [{ serverId: "off", enablePlugins: true }, on("untouched")],
     });
 
@@ -203,9 +183,9 @@ describe("installPlugins", () => {
     const host = new FakeHost();
     const { access } = connect({ host });
     const release = host.hold();
-    const request = { plugins: [listing("acme/once")], hosts: [on("host")] };
-    const first = installPlugins(access, request);
-    expect(await installPlugins(access, request)).toEqual([]);
+    const request = { plugin: listing("acme/once"), hosts: [on("host")] };
+    const first = installPlugin(access, request);
+    expect(await installPlugin(access, request)).toEqual([]);
     release();
     expect(await first).toHaveLength(1);
   });

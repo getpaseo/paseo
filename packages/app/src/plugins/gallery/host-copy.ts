@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { failuresIn, runOnHost, usePluginRun } from "./operations";
+import { failuresIn, usePluginRun } from "./operations";
 import type { PluginOperationKind, PluginRun, PluginRunSubjects } from "./operations";
 import { describeHostFailures, type PluginAcrossHosts } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
@@ -58,22 +58,21 @@ export interface PluginActivity {
   run: PluginRun;
   /** What the plugin's control says while it is being installed, updated or removed. */
   progress?: string;
-  /** Why it could not be installed on the shown hosts that still lack it. */
+  /** Why it could not be installed on the hosts that still lack it. */
   installError?: string;
-  /** Why it could not be updated on the shown hosts that still have an older version. */
+  /** Why it could not be updated on the hosts that still have an older version. */
   updateError?: string;
 }
 
-/** What is happening to a plugin on the shown hosts, in words. */
+/** What is happening to a plugin across the hosts, in words. */
 export function usePluginActivity(
   gallery: PluginGallery,
   subjects: PluginRunSubjects,
   entry: PluginAcrossHosts | undefined,
 ): PluginActivity {
   const progressLabel = useProgressLabel();
-  const everywhere = usePluginRun(subjects);
-  const { hosts, scope, shown } = gallery;
-  const run = scope.kind === "host" ? runOnHost(everywhere, scope.host.serverId) : everywhere;
+  const run = usePluginRun(subjects);
+  const { hosts } = gallery;
   const has = (serverId: string) => entry?.copies.some((copy) => copy.host.serverId === serverId);
   const outdated = (serverId: string) =>
     entry?.outdated.some((copy) => copy.host.serverId === serverId);
@@ -81,7 +80,7 @@ export function usePluginActivity(
     const current = failures.filter(({ serverId }) =>
       hosts.some((host) => host.serverId === serverId),
     );
-    return current.length > 0 ? describeHostFailures(current, shown) : undefined;
+    return current.length > 0 ? describeHostFailures(current, hosts) : undefined;
   };
   return {
     run,

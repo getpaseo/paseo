@@ -73,4 +73,34 @@ describe("panel position", () => {
 
     expect(calls).toEqual(["slide -1"]);
   });
+
+  it("skips redundant held sets at the current position while still stopping in-flight slides", () => {
+    const { surface, calls, finishes } = createRecordingSurface();
+    const apply = createPanelPositionSink(surface, () => {}, 0);
+
+    // Already held at initialPosition (0) -> skipped.
+    apply({ seq: 1, from: 0, to: 0, startMs: 0 });
+    expect(calls).toEqual([]);
+
+    // Moving to a new held position writes once, then skips duplicates.
+    apply({ seq: 2, from: -0.5, to: -0.5, startMs: 0 });
+    apply({ seq: 3, from: -0.5, to: -0.5, startMs: 0 });
+    expect(calls).toEqual(["set -0.5"]);
+
+    // Snapping to the slide's target while still in flight must call set to stop the animation.
+    apply({ seq: 4, from: -0.5, to: -1, startMs: 0 });
+    apply({ seq: 5, from: -1, to: -1, startMs: 0 });
+    expect(calls).toEqual(["set -0.5", "slide -1", "set -1"]);
+
+    // A stale slide completion firing after seq 5 must not corrupt the held position.
+    finishes[0]();
+    apply({ seq: 6, from: -1, to: -1, startMs: 0 });
+    expect(calls).toEqual(["set -0.5", "slide -1", "set -1"]);
+
+    // Once a slide finishes naturally at its destination, a redundant held set at that anchor skips.
+    apply({ seq: 7, from: -1, to: 0, startMs: 0 });
+    finishes[1]();
+    apply({ seq: 8, from: 0, to: 0, startMs: 0 });
+    expect(calls).toEqual(["set -0.5", "slide -1", "set -1", "slide 0"]);
+  });
 });

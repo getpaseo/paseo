@@ -1,6 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
-import { usePullRequestConnection } from "@/git/pull-request-connection";
+import type { QueryClient } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
 import { checkoutPrStatusQueryKey } from "@/git/query-keys";
 import { normalizeForge } from "@/git/forge";
 import { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
@@ -19,29 +18,29 @@ function selectWorkspacePrHint(payload: CheckoutPrStatusPayload): PrHint | null 
   return selectPrHintFromStatus(payload.status, payload.forge);
 }
 
+export function getCachedCheckoutForge(queryClient: QueryClient, serverId: string, cwd: string) {
+  const cached = queryClient.getQueryData<CheckoutPrStatusPayload>(
+    checkoutPrStatusQueryKey(serverId, cwd),
+  );
+  return normalizeForge(cached?.forge);
+}
+
 export function useCheckoutPrStatusQuery({
   serverId,
   cwd,
   enabled = true,
 }: UseCheckoutPrStatusQueryOptions) {
-  const { t } = useTranslation();
-  const { client, isConnected } = usePullRequestConnection(serverId);
-
-  const query = useQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey: checkoutPrStatusQueryKey(serverId, cwd),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      return normalizeCheckoutPrStatusPayload(await client.checkoutPrStatus(cwd));
-    },
-    enabled: !!client && isConnected && !!cwd && enabled,
-    staleTime: Infinity,
+    read: async (hostClient) =>
+      normalizeCheckoutPrStatusPayload(await hostClient.checkoutPrStatus(cwd)),
+    enabled: Boolean(cwd) && enabled,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     // Refetch on mount only after explicit invalidation (e.g. reconnect) — see
     // useCheckoutStatusQuery for the rationale.
     refetchOnMount: true,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
   });
 
   return {
@@ -65,24 +64,17 @@ export function useWorkspacePrHint({
   cwd,
   enabled = true,
 }: UseCheckoutPrStatusQueryOptions): PrHint | null {
-  const { t } = useTranslation();
-  const { client, isConnected } = usePullRequestConnection(serverId);
-
-  const query = useQuery<CheckoutPrStatusPayload, Error, PrHint | null>({
+  const query = useHostQuery<CheckoutPrStatusPayload, Error, PrHint | null>({
+    serverId,
     queryKey: checkoutPrStatusQueryKey(serverId, cwd),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      return normalizeCheckoutPrStatusPayload(await client.checkoutPrStatus(cwd));
-    },
-    enabled: !!client && isConnected && !!cwd && enabled,
-    staleTime: Infinity,
+    read: async (hostClient) =>
+      normalizeCheckoutPrStatusPayload(await hostClient.checkoutPrStatus(cwd)),
+    enabled: Boolean(cwd) && enabled,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     // Refetch on mount only after explicit invalidation (e.g. reconnect) — see
     // useCheckoutStatusQuery for the rationale.
     refetchOnMount: true,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
     select: selectWorkspacePrHint,
   });
 
