@@ -451,7 +451,16 @@ it("keeps tab switcher and mobile menu content unmounted while closed across wor
 
   const modelA = models.get(WORKSPACE)!;
   const modelB = models.get(NEXT_WORKSPACE)!;
-  const subscribeSpyA = vi.spyOn(modelA.scripts, "subscribe");
+  let activeScriptSubscriptionsA = 0;
+  const originalSubscribeA = modelA.scripts.subscribe.bind(modelA.scripts);
+  const subscribeSpyA = vi.spyOn(modelA.scripts, "subscribe").mockImplementation((listener) => {
+    activeScriptSubscriptionsA += 1;
+    const unsubscribe = originalSubscribeA(listener);
+    return () => {
+      activeScriptSubscriptionsA -= 1;
+      unsubscribe();
+    };
+  });
   const subscribeSpyB = vi.spyOn(modelB.scripts, "subscribe");
 
   try {
@@ -540,15 +549,35 @@ it("keeps tab switcher and mobile menu content unmounted while closed across wor
     await expect.element(page.getByTestId("workspace-header-scripts")).toBeVisible();
     await expect.element(page.getByTestId("workspace-header-copy-path")).toBeVisible();
     expect(subscribeSpyA).toHaveBeenCalled();
+    expect(activeScriptSubscriptionsA).toBeGreaterThan(0);
+
+    // Dismissing the menu on the same workspace unmounts its content and detaches script observers.
+    await act(async () => (menuTrigger.element() as HTMLElement).click());
+    await expect.element(page.getByTestId("workspace-header-menu")).not.toBeInTheDocument();
+    await expect.poll(() => activeScriptSubscriptionsA).toBe(0);
 
     // Opening the tab switcher mounts Combobox and renders its actions.
-    await act(async () => (menuTrigger.element() as HTMLElement).click());
     const tabTrigger = page.getByTestId("workspace-tab-switcher-trigger");
     await act(async () => (tabTrigger.element() as HTMLElement).click());
     await expect.element(page.getByTestId("workspace-tab-switcher-new-agent")).toBeVisible();
     expect(switcherOptionMapCalls).toBeGreaterThan(0);
 
-    // Switching to NEXT_WORKSPACE unmounts both lazily-opened hosts cleanly.
+    // Dismissing the tab switcher on the same workspace unmounts Combobox so tab updates stop
+    // mapping options even without leaving the workspace.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await expect
+      .element(page.getByTestId("workspace-tab-switcher-new-agent"))
+      .not.toBeInTheDocument();
+    const mapCallsAfterSameWorkspaceClose = switcherOptionMapCalls;
+    const tabsA2 = makeTrackedPaneTabs("draft-a-2");
+    await renderHeader({ paneTabs: tabsA2, workspace: WORKSPACE, layout: WIDE_WINDOW });
+    expect(switcherOptionMapCalls).toBe(mapCallsAfterSameWorkspaceClose);
+
+    // Reopening and switching to NEXT_WORKSPACE also unmounts cleanly.
+    await act(async () => (tabTrigger.element() as HTMLElement).click());
+    await expect.element(page.getByTestId("workspace-tab-switcher-new-agent")).toBeVisible();
     const mapCallsBeforeSecondSwitch = switcherOptionMapCalls;
     const subscribesBeforeSecondSwitch = subscribeSpyB.mock.calls.length;
     await renderHeader({ paneTabs: tabsB, workspace: NEXT_WORKSPACE, layout: WIDE_WINDOW });

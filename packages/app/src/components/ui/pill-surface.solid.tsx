@@ -95,7 +95,7 @@ const rnStyles = RNStyleSheet.create({
   },
 });
 
-const styles = StyleSheet.create((theme) => ({
+export const solidPillSurfaceStyles = StyleSheet.create((theme) => ({
   surface: {
     ...floatingChrome(theme),
   },
@@ -145,3 +145,5 @@ const styles = StyleSheet.create((theme) => ({
     opacity: theme.opacity[50],
   },
 }));
+
+const styles = solidPillSurfaceStyles;

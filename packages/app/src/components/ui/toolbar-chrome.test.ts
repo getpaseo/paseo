@@ -46,18 +46,21 @@ describe("resolveWideTouchTopRowPadding", () => {
 });
 
 describe("hasRenderableChild", () => {
-  it("returns false for nullish, boolean, and nested empty arrays", () => {
+  it("returns false for nullish, boolean, empty arrays, and empty iterables", () => {
     expect(hasRenderableChild(null)).toBe(false);
     expect(hasRenderableChild(undefined)).toBe(false);
     expect(hasRenderableChild(false)).toBe(false);
     expect(hasRenderableChild(true)).toBe(false);
     expect(hasRenderableChild([])).toBe(false);
     expect(hasRenderableChild([null, false, [undefined, []]])).toBe(false);
+    expect(hasRenderableChild(new Set())).toBe(false);
+    expect(hasRenderableChild(new Set([null, false]))).toBe(false);
   });
 
-  it("returns true when any primitive text, number, or element is present", () => {
+  it("returns true when any primitive text, number, or iterable entry is present", () => {
     expect(hasRenderableChild("x")).toBe(true);
     expect(hasRenderableChild(0)).toBe(true);
     expect(hasRenderableChild([null, [false, "ok"]])).toBe(true);
+    expect(hasRenderableChild(new Set([null, "item"]))).toBe(true);
   });
 });

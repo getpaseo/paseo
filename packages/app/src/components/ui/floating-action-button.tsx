@@ -15,7 +15,8 @@ import {
   FLOATING_GAP,
   FLOATING_RAIL,
 } from "./floating-control";
-import { PillSurface } from "./pill-surface";
+import { getPillMaterial, PillSurface } from "./pill-surface";
+import { solidPillSurfaceStyles } from "./pill-surface.solid";
 
 export { FLOATING_ACTION_BUTTON_CLEARANCE, floatingActionsClearance } from "./floating-control";
 
@@ -125,15 +126,38 @@ export function FloatingCapsule({
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
-  const capsuleStyle = useMemo(
-    () => [orientation === "vertical" ? styles.verticalCapsule : styles.capsule, style],
-    [orientation, style],
+  const isVertical = orientation === "vertical";
+  const glassCapsuleStyle = useMemo(
+    () => [isVertical ? styles.verticalCapsule : styles.capsule, style],
+    [isVertical, style],
   );
+  const solidCapsuleStyle = useMemo(
+    () => [
+      solidPillSurfaceStyles.surface,
+      !floating && solidPillSurfaceStyles.inline,
+      isVertical ? styles.verticalCapsule : styles.capsule,
+      style,
+    ],
+    [floating, isVertical, style],
+  );
+  // Horizontal is the default orientation context; only vertical capsules need a provider.
+  const content = isVertical ? (
+    <IconButtonChromeOrientationProvider value="vertical">
+      {children}
+    </IconButtonChromeOrientationProvider>
+  ) : (
+    children
+  );
+  if (getPillMaterial() === "solid") {
+    return (
+      <View style={solidCapsuleStyle} testID={testID}>
+        {content}
+      </View>
+    );
+  }
   return (
-    <PillSurface floating={floating} style={capsuleStyle} testID={testID}>
-      <IconButtonChromeOrientationProvider value={orientation}>
-        {children}
-      </IconButtonChromeOrientationProvider>
+    <PillSurface floating={floating} style={glassCapsuleStyle} testID={testID}>
+      {content}
     </PillSurface>
   );
 }

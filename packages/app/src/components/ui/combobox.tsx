@@ -136,6 +136,8 @@ export interface ComboboxProps {
   presentation?: "push" | "replace";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Runs after the combobox finishes dismissing (sheet dismissal or desktop popover close). */
+  onDismissed?: () => void;
   desktopPlacement?: ComboboxDesktopPlacement;
   /**
    * Prevents an initial frame at 0,0 by hiding desktop content until floating
@@ -1147,6 +1149,7 @@ interface MobileBodyProps {
   title: string;
   header: SheetHeader | undefined;
   onClose: () => void;
+  onDismissed?: () => void;
   stickyHeader: ReactNode;
   toolbar: ReactNode;
   footer: ReactNode;
@@ -1171,8 +1174,14 @@ interface MobileBodyProps {
 
 function MobileComboboxBody(props: MobileBodyProps): ReactElement | null {
   const { mounted, release } = useSheetPresence(props.isOpen);
+  const onDismissedRef = useRef(props.onDismissed);
+  onDismissedRef.current = props.onDismissed;
+  const handleDismissed = useCallback(() => {
+    release();
+    onDismissedRef.current?.();
+  }, [release]);
   // The visibility tracker must leave the tree with its sheet.
-  return mounted ? <MobileComboboxSheet {...props} onDismissed={release} /> : null;
+  return mounted ? <MobileComboboxSheet {...props} onDismissed={handleDismissed} /> : null;
 }
 
 function MobileComboboxSheet(props: MobileBodyProps & { onDismissed: () => void }): ReactElement {
@@ -1656,6 +1665,7 @@ export function Combobox({
   presentation,
   open,
   onOpenChange,
+  onDismissed,
   desktopPlacement = "bottom-start",
   desktopPreventInitialFlash = true,
   desktopMinWidth,
@@ -1718,6 +1728,21 @@ export function Combobox({
   useEffect(() => {
     if (!active && isOpen) handleClose();
   }, [active, isOpen, handleClose]);
+  const onDismissedRef = useRef(onDismissed);
+  onDismissedRef.current = onDismissed;
+  const wasDesktopOpenRef = useRef(false);
+  useEffect(() => {
+    if (isMobile) {
+      wasDesktopOpenRef.current = false;
+      return;
+    }
+    if (isOpen && active) {
+      wasDesktopOpenRef.current = true;
+    } else if (wasDesktopOpenRef.current) {
+      wasDesktopOpenRef.current = false;
+      onDismissedRef.current?.();
+    }
+  }, [active, isMobile, isOpen]);
   useDismissibleOverlay(isOpen, handleClose);
 
   useResetSearchOnOpen(isOpen, setSearchQueryWithCallback, bumpSearchResetKey);
@@ -2009,6 +2034,7 @@ export function Combobox({
         title={resolvedTitle}
         header={header}
         onClose={handleClose}
+        onDismissed={onDismissed}
         stickyHeader={stickyHeader}
         toolbar={toolbar}
         footer={footer}

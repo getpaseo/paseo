@@ -1,21 +1,15 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, isValidElement, useContext, useMemo, type ReactNode } from "react";
 import { View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsTouchPrimaryPointer } from "@/hooks/pointer-capabilities";
 import { FloatingCapsule, type FloatingCapsuleOrientation } from "./floating-action-button";
+import { FLOATING_GAP } from "./floating-control";
 import {
-  FLOATING_CAPSULE_END_INSET,
-  FLOATING_CONTROL_SIZE,
-  FLOATING_GAP,
-  floatingChrome,
-} from "./floating-control";
-import {
-  IconButtonChromeOrientationProvider,
   IconButtonChromeProvider,
   useIconButtonChromeScope,
   type IconButtonChromeScope,
 } from "./icon-button-chrome";
-import { getPillMaterial, PillGroup } from "./pill-surface";
+import { PillGroup } from "./pill-surface";
 import {
   resolveToolbarStyle,
   resolveWideTopRowClearance,
@@ -32,12 +26,18 @@ export {
 
 const ToolbarStyleContext = createContext<ToolbarStyle | null>(null);
 
-/** Zero-allocation equivalent of `Children.toArray(node).length > 0`. */
+/** Zero-allocation equivalent of `Children.toArray(node).length > 0`, including generic iterables. */
 export function hasRenderableChild(node: ReactNode): boolean {
   if (node === null || node === undefined || typeof node === "boolean") return false;
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) {
       if (hasRenderableChild(node[i])) return true;
+    }
+    return false;
+  }
+  if (typeof node === "object" && !isValidElement(node) && Symbol.iterator in node) {
+    for (const item of node as Iterable<ReactNode>) {
+      if (hasRenderableChild(item)) return true;
     }
     return false;
   }
@@ -120,7 +120,7 @@ export function ToolbarPillGroup({
     return [isVertical ? styles.verticalGroup : styles.horizontalGroup, gapStyle, style];
   }, [isVertical, spacing, style, toolbarStyle]);
 
-  if (toolbarStyle === "pill" && getPillMaterial() === "glass") {
+  if (toolbarStyle === "pill") {
     return (
       <PillGroup spacing={spacing} pointerEvents={pointerEvents} style={groupStyle} testID={testID}>
         {children}
@@ -156,15 +156,6 @@ function useToolbarCapsuleElement({
     const baseStyle = isVertical ? styles.bareVerticalCapsule : styles.bareHorizontalCapsule;
     return style ? [baseStyle, style] : baseStyle;
   }, [isVertical, style]);
-  const solidCapsuleStyle = useMemo(
-    () => [
-      styles.solidSurface,
-      !floating && styles.inlineSurface,
-      isVertical ? styles.verticalCapsule : styles.horizontalCapsule,
-      style,
-    ],
-    [floating, isVertical, style],
-  );
 
   if (!hasRenderableChild(children)) return null;
   if (toolbarStyle !== "pill") {
@@ -175,32 +166,15 @@ function useToolbarCapsuleElement({
     );
   }
 
-  let surface: ReactNode;
-  if (getPillMaterial() === "glass") {
-    surface = (
-      <FloatingCapsule floating={floating} orientation={orientation} style={style} testID={testID}>
-        {children}
-      </FloatingCapsule>
-    );
-  } else {
-    const content = isVertical ? (
-      <IconButtonChromeOrientationProvider value="vertical">
-        {children}
-      </IconButtonChromeOrientationProvider>
-    ) : (
-      children
-    );
-    surface = (
-      <View style={solidCapsuleStyle} testID={testID}>
-        {content}
-      </View>
-    );
-  }
-
+  const capsule = (
+    <FloatingCapsule floating={floating} orientation={orientation} style={style} testID={testID}>
+      {children}
+    </FloatingCapsule>
+  );
   return chromeScope === "pill" ? (
-    surface
+    capsule
   ) : (
-    <IconButtonChromeProvider value="pill">{surface}</IconButtonChromeProvider>
+    <IconButtonChromeProvider value="pill">{capsule}</IconButtonChromeProvider>
   );
 }
 
@@ -228,26 +202,4 @@ const styles = StyleSheet.create((theme) => ({
   bareGroup: { gap: theme.spacing[1] },
   bareHorizontalCapsule: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   bareVerticalCapsule: { flexDirection: "column", alignItems: "center", gap: theme.spacing[1] },
-  solidSurface: {
-    ...floatingChrome(theme),
-  },
-  inlineSurface: {
-    boxShadow: "none",
-    shadowOpacity: 0,
-    shadowRadius: 0,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 0,
-  },
-  horizontalCapsule: {
-    height: FLOATING_CONTROL_SIZE,
-    paddingHorizontal: FLOATING_CAPSULE_END_INSET,
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  verticalCapsule: {
-    width: FLOATING_CONTROL_SIZE,
-    paddingVertical: FLOATING_CAPSULE_END_INSET,
-    flexDirection: "column",
-    alignItems: "center",
-  },
 }));

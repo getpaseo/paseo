@@ -1,11 +1,8 @@
 // What the full and compact headers both bind from the enclosing workspace.
 import { useMemo, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { useWorkspaceScriptActions } from "@/screens/workspace/scripts";
-import {
-  hasUnhealthyWorkspaceScripts,
-  type WorkspaceHeaderWorkspaceActions,
-} from "@/screens/workspace/workspace-header-menu";
+import { hasUnhealthyScripts, useWorkspaceScriptActions } from "@/screens/workspace/scripts";
+import type { WorkspaceHeaderWorkspaceActions } from "@/screens/workspace/workspace-header-menu";
 import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
 import {
   getWorkspaceDirectory,
@@ -93,9 +90,7 @@ export function useHeaderProjectRow({ subtitle, isSubtitleDistinct }: WorkspaceH
 /** Primitive selector for the closed compact menu's unhealthy-service dot. */
 export function useWorkspaceScriptsNeedAttention(serverId: string, workspaceId: string): boolean {
   return useSessionStore((state) =>
-    hasUnhealthyWorkspaceScripts(
-      getWorkspaceScripts(state.sessions[serverId]?.workspaces.get(workspaceId)),
-    ),
+    hasUnhealthyScripts(getWorkspaceScripts(state.sessions[serverId]?.workspaces.get(workspaceId))),
   );
 }
 

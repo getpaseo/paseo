@@ -65,7 +65,8 @@ function CompactHeaderMobileMenuContent({
   showWorkspaceSetup,
   onOpenSetupTab,
   liveTerminalIds,
-}: CompactHeaderMobileMenuProps) {
+  onDismissed,
+}: CompactHeaderMobileMenuProps & { onDismissed: () => void }) {
   const { commands } = model;
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
@@ -90,6 +91,7 @@ function CompactHeaderMobileMenuContent({
       onReopenClosedTab={commands.tabs.reopenClosed}
       onCreateTerminal={commands.create.terminal}
       onCreateBrowser={commands.create.browser}
+      onDismissed={onDismissed}
     />
   );
 }
@@ -101,7 +103,12 @@ const CompactHeaderMobileMenu = memo(function CompactHeaderMobileMenu(
     props.workspace.serverId,
     props.workspace.workspaceId,
   );
-  const renderContent = useCallback(() => <CompactHeaderMobileMenuContent {...props} />, [props]);
+  const renderContent = useCallback(
+    (onDismissed: () => void) => (
+      <CompactHeaderMobileMenuContent {...props} onDismissed={onDismissed} />
+    ),
+    [props],
+  );
   return (
     <WorkspaceHeaderMenuMobileShell
       workspaceKey={props.workspace.key}
@@ -164,6 +171,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
     open: tabSwitcherOpen,
     setOpen: setTabSwitcherOpen,
     mounted: tabSwitcherMounted,
+    release: releaseTabSwitcher,
   } = useKeyedSheetOpenState(`${workspace.key}:${headerVariant}`);
   const tabSwitcherAnchorRef = useRef<View>(null);
   const openTabSwitcher = useCallback(() => setTabSwitcherOpen(true), [setTabSwitcherOpen]);
@@ -273,6 +281,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
           onCloseOtherTabs={paneTabs.actions.closeOthers}
           open={tabSwitcherOpen}
           onOpenChange={setTabSwitcherOpen}
+          onDismissed={releaseTabSwitcher}
           anchorRef={tabSwitcherAnchorRef}
         />
       ) : null}

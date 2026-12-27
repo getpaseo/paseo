@@ -156,6 +156,7 @@ interface MobileWorkspaceTabSwitcherProps {
   /** Controlled open state owned by the header so the trigger and More menu share it. */
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onDismissed?: () => void;
   /** Anchor ref attached to the externally mounted `MobileWorkspaceTabSwitcherTrigger`. */
   anchorRef: RefObject<View | null>;
 }
@@ -384,6 +385,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCloseOtherTabs,
   open,
   onOpenChange,
+  onDismissed,
   anchorRef,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
@@ -531,6 +533,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
       open={open}
       onOpenChange={onOpenChange}
+      onDismissed={onDismissed}
       anchorRef={anchorRef}
       renderOption={renderTabOption}
       footer={footer}

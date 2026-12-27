@@ -1,5 +1,5 @@
 import type { WorkspaceCompactHeaderActions } from "./adaptive-workspace-chrome";
-import React, { Fragment, useCallback, useMemo, useState, type ReactElement } from "react";
+import React, { Fragment, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -11,7 +11,7 @@ import ImportIcon from "lucide-react-native/icons/import";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { TerminalProfile, WorkspaceScriptPayload } from "@getpaseo/protocol/messages";
+import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
   DropdownMenu,
@@ -49,6 +49,7 @@ import {
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import type { Theme } from "@/styles/theme";
 import {
+  hasUnhealthyScripts,
   useWorkspaceScriptsMenuPages,
   type UseWorkspaceScriptsMenuPagesInput,
 } from "@/screens/workspace/scripts";
@@ -373,26 +374,11 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
   onCreateBrowser: (input?: { paneId?: string }) => void;
 }
 
-/** Matches `summarizeScripts(scripts).tone === "unhealthy"` without allocating summaries or menus. */
-export function hasUnhealthyWorkspaceScripts(scripts: readonly WorkspaceScriptPayload[]): boolean {
-  for (let i = 0; i < scripts.length; i++) {
-    const script = scripts[i];
-    if (
-      script.lifecycle === "running" &&
-      script.type === "service" &&
-      script.health === "unhealthy"
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /**
  * Keyed open state paired with sheet-dismissal presence. While closed (`openKey === null`),
  * rebinding `key` performs zero render-phase `setState` calls; opening mounts the sheet on the
- * same render; closing keeps it mounted on the same `key` until `key` or panel activity changes so
- * native sheet dismissal finishes smoothly.
+ * same render; closing keeps it mounted until the surface calls `release` on dismissal completion
+ * (or until `key` / panel activity changes).
  */
 export function useKeyedSheetOpenState(key: string) {
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -409,6 +395,8 @@ export function useKeyedSheetOpenState(key: string) {
   if (heldKey !== nextHeldKey) {
     setHeldKey(nextHeldKey);
   }
+  const openRef = useRef(open);
+  openRef.current = open;
   const setOpen = useCallback(
     (next: boolean) => {
       setOpenKey((current) => {
@@ -418,25 +406,35 @@ export function useKeyedSheetOpenState(key: string) {
     },
     [key],
   );
-  return { open, setOpen, mounted };
+  const release = useCallback(() => {
+    if (openRef.current) return;
+    setHeldKey((current) => (current === key ? null : current));
+  }, [key]);
+  return { open, setOpen, mounted, release };
 }
 
 export interface WorkspaceHeaderMenuMobileShellProps {
   workspaceKey: string;
   needsAttention: boolean;
-  renderContent: () => ReactElement;
+  renderContent: (onDismissed: () => void) => ReactElement;
 }
 
 /**
  * Closed trigger + keyed sheet-presence host for the compact workspace header menu. Keeps all menu
- * queries, action bindings, and item trees unmounted until the user opens the menu.
+ * queries, action bindings, and item trees unmounted until the user opens the menu, and tears them
+ * down again once the surface dismisses.
  */
 export function WorkspaceHeaderMenuMobileShell({
   workspaceKey,
   needsAttention,
   renderContent,
 }: WorkspaceHeaderMenuMobileShellProps) {
-  const { open: isOpen, setOpen: setIsOpen, mounted } = useKeyedSheetOpenState(workspaceKey);
+  const {
+    open: isOpen,
+    setOpen: setIsOpen,
+    mounted,
+    release,
+  } = useKeyedSheetOpenState(workspaceKey);
   const { t } = useTranslation();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const chromeHitSlop = useIconButtonChromeHitSlop("large");
@@ -460,7 +458,7 @@ export function WorkspaceHeaderMenuMobileShell({
           <WorkspaceHeaderMenuTriggerIcon />
         )}
       </DropdownMenuTrigger>
-      {mounted ? renderContent() : null}
+      {mounted ? renderContent(release) : null}
     </DropdownMenu>
   );
 }
@@ -475,8 +473,9 @@ export function WorkspaceHeaderMenuMobileContent({
   onCreateBrowser,
   pane,
   onExitFocusMode,
+  onDismissed,
   ...workspaceActions
-}: WorkspaceHeaderMenuMobileProps) {
+}: WorkspaceHeaderMenuMobileProps & { onDismissed?: () => void }) {
   const { serverId, workspaceId } = workspace;
   const paneId = pane?.id;
   const handleCreateBrowser = useCallback(
@@ -536,6 +535,7 @@ export function WorkspaceHeaderMenuMobileContent({
       testID="workspace-header-menu"
       pages={pages}
       sheetTitle={t("workspace.header.actions.workspaceActions")}
+      onDismissed={onDismissed}
     >
       <VerticalBarOverflowMenuSection />
       {onExitFocusMode ? (
@@ -617,8 +617,13 @@ export function WorkspaceHeaderMenuMobileContent({
  * same reason.
  */
 export function WorkspaceHeaderMenuMobile(props: WorkspaceHeaderMenuMobileProps) {
-  const needsAttention = hasUnhealthyWorkspaceScripts(props.scripts.scripts);
-  const renderContent = useCallback(() => <WorkspaceHeaderMenuMobileContent {...props} />, [props]);
+  const needsAttention = hasUnhealthyScripts(props.scripts.scripts);
+  const renderContent = useCallback(
+    (onDismissed: () => void) => (
+      <WorkspaceHeaderMenuMobileContent {...props} onDismissed={onDismissed} />
+    ),
+    [props],
+  );
   return (
     <WorkspaceHeaderMenuMobileShell
       workspaceKey={props.workspace.key}

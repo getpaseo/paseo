@@ -25,7 +25,6 @@ import {
   useIconButtonChromeGlyphSize,
 } from "@/components/ui/icon-button-chrome";
 import {
-  hasRenderableChild,
   resolveWideTouchTopRowPadding,
   ToolbarCapsule,
   ToolbarChrome,
@@ -50,11 +49,11 @@ import {
 } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
+  filterPresentVerticalBarGroups,
   useTopBand,
   useVerticalBarUse,
   VerticalBarSlot,
   type VerticalBarGroupSpec,
-  type VerticalBarTriggerItem,
 } from "@/window-layout";
 
 const ThemedArrowLeft = withUnistyles(ArrowLeft);
@@ -104,42 +103,8 @@ export const CenterVerticalBarSlot = memo(function CenterVerticalBarSlot({
   return <VerticalBarSlot active={active} navigation={navigation} bottomGroups={bottomGroups} />;
 });
 
-function filterPresentBarGroups(
-  groups: readonly VerticalBarGroupSpec<ReactNode>[],
-): readonly VerticalBarGroupSpec<ReactNode>[] {
-  let present: VerticalBarGroupSpec<ReactNode>[] | null = null;
-  for (let i = 0; i < groups.length; i++) {
-    const group = groups[i];
-    let filteredTriggers: VerticalBarTriggerItem<ReactNode>[] | null = null;
-    for (let j = 0; j < group.triggers.length; j++) {
-      const trigger = group.triggers[j];
-      if (!hasRenderableChild(trigger.node)) {
-        if (filteredTriggers === null) {
-          filteredTriggers = group.triggers.slice(0, j);
-        }
-      } else if (filteredTriggers !== null) {
-        filteredTriggers.push(trigger);
-      }
-    }
-    const resolvedTriggers = filteredTriggers ?? group.triggers;
-    if (resolvedTriggers.length === 0) {
-      if (present === null) present = groups.slice(0, i);
-      continue;
-    }
-    const resolvedGroup =
-      filteredTriggers === null ? group : { ...group, triggers: resolvedTriggers };
-    if (present !== null) {
-      present.push(resolvedGroup);
-    } else if (resolvedGroup !== group) {
-      present = groups.slice(0, i);
-      present.push(resolvedGroup);
-    }
-  }
-  return present ?? groups;
-}
-
 function InlineBarGroups({ groups }: { groups: readonly VerticalBarGroupSpec<ReactNode>[] }) {
-  const presentGroups = useMemo(() => filterPresentBarGroups(groups), [groups]);
+  const presentGroups = useMemo(() => filterPresentVerticalBarGroups(groups), [groups]);
 
   if (presentGroups.length === 0) return null;
 
@@ -182,7 +147,7 @@ export function WideHeaderBarGroups({
 }) {
   const toolbarStyle = useToolbarStyle();
   const presentGroups = useMemo(
-    () => (barGroups ? filterPresentBarGroups(barGroups) : EMPTY_BAR_GROUPS),
+    () => (barGroups ? filterPresentVerticalBarGroups(barGroups) : EMPTY_BAR_GROUPS),
     [barGroups],
   );
   if (!rightContent && presentGroups.length === 0) return null;
