@@ -14,19 +14,17 @@ import {
   deriveRouteLocationFromRootState,
   type RouteLocation,
 } from "./derive-route-location";
-import { findFocusedHostWorkspaceRoute, findStackKeyWithRoute } from "./host-stack";
+import {
+  findFocusedHostWorkspaceRoute,
+  findStackKeyWithRoute,
+  hostWorkspaceRouteParams,
+  type HostWorkspaceRouteParams,
+} from "./host-stack";
 
 type NavigationContainer = NavigationContainerRef<ReactNavigation.RootParamList>;
 export type NavigationSource =
   | NavigationContainer
   | NavigationContainerRefWithCurrent<ReactNavigation.RootParamList>;
-
-/** The params of a host's workspace route. `workspaceId` is encoded as a path segment. */
-export interface HostWorkspaceRouteParams {
-  readonly serverId: string;
-  readonly workspaceId: string;
-  readonly open?: string;
-}
 
 interface PendingSwitch {
   readonly workspace: WorkspaceRef;
@@ -51,7 +49,7 @@ interface SameHostNavigationListener {
  */
 export interface SameHostNavigation {
   /** False when the focused screen is not a workspace of that host, which needs a real navigation. */
-  open(workspace: WorkspaceRef, params: HostWorkspaceRouteParams): boolean;
+  open(workspace: WorkspaceRef, openIntent?: string): boolean;
   /** Drops a pending switch without recording it. */
   cancel(): void;
   read(): RouteLocation;
@@ -189,15 +187,16 @@ function createSameHostNavigation(container: NavigationContainer): SameHostNavig
   }
 
   return {
-    open(workspace, params) {
+    open(workspace, openIntent) {
       const focused = findFocusedHostWorkspaceRoute(readRootState());
       if (focused?.hostServerId !== workspace.serverId) return false;
-      if (focused.encodedWorkspaceId === params.workspaceId && focused.open === params.open) {
+      const params = hostWorkspaceRouteParams(workspace, openIntent);
+      if (focused.encodedWorkspaceId === params.workspaceId && focused.open === openIntent) {
         cancel();
         return true;
       }
       const { hostStackKey, routeKey } = focused;
-      if (params.open !== undefined || focused.open !== undefined) {
+      if (openIntent !== undefined || focused.open !== undefined) {
         // The route itself consumes `?open=`, so it cannot wait.
         pending = null;
         container.dispatch(replaceParams({ hostStackKey, routeKey, params }));

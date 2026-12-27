@@ -1,4 +1,5 @@
-import { decodeHostRouteSegment } from "@/utils/host-routes";
+import { decodeHostRouteSegment, encodeWorkspaceIdForPathSegment } from "@/utils/host-routes";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   getFocusedRouteFromNavigationState,
   isNavigationStateLike,
@@ -7,6 +8,24 @@ import {
 
 export const ROOT_HOST_ROUTE_NAME = "h/[serverId]";
 export const HOST_WORKSPACE_ROUTE_NAME = "workspace/[workspaceId]/index";
+
+/** The params of a host's workspace route. `workspaceId` is encoded as a path segment. */
+export interface HostWorkspaceRouteParams {
+  readonly serverId: string;
+  readonly workspaceId: string;
+  readonly open?: string;
+}
+
+export function hostWorkspaceRouteParams(
+  workspace: WorkspaceRef,
+  openIntent?: string,
+): HostWorkspaceRouteParams {
+  return {
+    serverId: workspace.serverId,
+    workspaceId: encodeWorkspaceIdForPathSegment(workspace.workspaceId),
+    ...(openIntent ? { open: openIntent } : {}),
+  };
+}
 
 interface FocusedHostStack {
   readonly serverId: string;

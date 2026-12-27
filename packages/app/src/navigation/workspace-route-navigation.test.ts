@@ -164,45 +164,11 @@ describe("navigateToHostWorkspaceRoute", () => {
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b", { dismissTo });
 
     expect(dismissTo).not.toHaveBeenCalled();
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "REPLACE_PARAMS",
-      target: "host-stack-1",
-      source: "ws-route-1",
-      payload: {
-        params: {
-          serverId: "server-1",
-          workspaceId: "workspace-b",
-        },
-      },
-    });
+    expect(dispatch).toHaveBeenCalledWith(recordedSwitch("workspace-b"));
   });
 
   it("skips redundant REPLACE_PARAMS when already at the exact same workspace and open param", () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: {
-                  serverId: "server-1",
-                  workspaceId: "workspace-a",
-                },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
     const dismissTo = vi.fn();
 
@@ -214,28 +180,7 @@ describe("navigateToHostWorkspaceRoute", () => {
 
   it("encodes opaque workspace IDs when dispatching REPLACE_PARAMS", async () => {
     const encoded = encodeWorkspaceIdForPathSegment("/repo/space dir");
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
 
     navigateToHostWorkspaceRoute(`/h/server-1/workspace/${encoded}`);
@@ -248,42 +193,11 @@ describe("navigateToHostWorkspaceRoute", () => {
 
     await putOnScreen(navigationRef, "/repo/space dir");
 
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "REPLACE_PARAMS",
-      target: "host-stack-1",
-      source: "ws-route-1",
-      payload: {
-        params: {
-          serverId: "server-1",
-          workspaceId: encoded,
-        },
-      },
-    });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(recordedSwitch(encoded));
   });
 
   it("defers Case-1 same-host REPLACE_PARAMS while updating live route location immediately", async () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
 
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
@@ -302,42 +216,11 @@ describe("navigateToHostWorkspaceRoute", () => {
 
     await putOnScreen(navigationRef, "workspace-b");
 
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "REPLACE_PARAMS",
-      target: "host-stack-1",
-      source: "ws-route-1",
-      payload: {
-        params: {
-          serverId: "server-1",
-          workspaceId: "workspace-b",
-        },
-      },
-    });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(recordedSwitch("workspace-b"));
   });
 
   it("coalesces rapid double-tap wsA -> wsB -> wsC before flush into one REPLACE_PARAMS(wsC)", async () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
 
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
@@ -354,17 +237,7 @@ describe("navigateToHostWorkspaceRoute", () => {
 
     await putOnScreen(navigationRef, "workspace-c");
 
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "REPLACE_PARAMS",
-      target: "host-stack-1",
-      source: "ws-route-1",
-      payload: {
-        params: {
-          serverId: "server-1",
-          workspaceId: "workspace-c",
-        },
-      },
-    });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(recordedSwitch("workspace-c"));
   });
 
   it("records a same-host switch only once its destination is on screen", async () => {
@@ -389,38 +262,20 @@ describe("navigateToHostWorkspaceRoute", () => {
     const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
 
+    // workspace-b reaches the screen after a second press has moved on to workspace-c.
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
-    sameHostNavigation(navigationRef)?.reportPresented(workspaceRef("server-1", "workspace-b"));
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-c");
+    await putOnScreen(navigationRef, "workspace-b");
+    expect(dispatch).not.toHaveBeenCalled();
+
+    // Nothing is left scheduled, and workspace-b is not reported again.
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
     await drainScheduler();
-
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(recordedSwitch("workspace-b"));
   });
 
   it("cancels deferred REPLACE_PARAMS when bouncing back wsA -> wsB -> wsA before flush", async () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
 
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
@@ -440,28 +295,7 @@ describe("navigateToHostWorkspaceRoute", () => {
   });
 
   it("synchronously flushes pending REPLACE_PARAMS before non-Case-1 dispatch or goBack", async () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
 
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b");
@@ -474,12 +308,7 @@ describe("navigateToHostWorkspaceRoute", () => {
     } as never);
 
     expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(dispatch.mock.calls[0]?.[0]).toEqual({
-      type: "REPLACE_PARAMS",
-      target: "host-stack-1",
-      source: "ws-route-1",
-      payload: { params: { serverId: "server-1", workspaceId: "workspace-b" } },
-    });
+    expect(dispatch.mock.calls[0]?.[0]).toEqual(recordedSwitch("workspace-b"));
     expect(dispatch.mock.calls[1]?.[0]).toEqual({
       type: "PUSH",
       payload: { name: "settings/[section]", params: { section: "general" } },
@@ -495,38 +324,12 @@ describe("navigateToHostWorkspaceRoute", () => {
     expect(dispatch).not.toHaveBeenCalled();
     navigationRef.current!.goBack();
     expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(dispatch.mock.calls[0]?.[0]).toEqual({
-      type: "REPLACE_PARAMS",
-      target: "host-stack-1",
-      source: "ws-route-1",
-      payload: { params: { serverId: "server-1", workspaceId: "workspace-c" } },
-    });
+    expect(dispatch.mock.calls[0]?.[0]).toEqual(recordedSwitch("workspace-c"));
     expect(dispatch.mock.calls[1]?.[0]).toEqual({ type: "GO_BACK" });
   });
 
   it("keeps Case-1 switches with ?open= query param synchronous", () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
 
     navigateToHostWorkspaceRoute("/h/server-1/workspace/workspace-b?open=agent%3Aagent-1");
@@ -598,28 +401,7 @@ describe("navigateToHostWorkspaceRoute", () => {
   });
 
   it("dispatches POP_TO on rootStack for cross-host switches so HostRouteLayout updates first", () => {
-    const { navigationRef, dispatch } = createNavigationRef({
-      key: "root-stack",
-      index: 0,
-      routes: [
-        {
-          key: "host-server-1",
-          name: "h/[serverId]",
-          params: { serverId: "server-1" },
-          state: {
-            key: "host-stack-1",
-            index: 0,
-            routes: [
-              {
-                key: "ws-route-1",
-                name: "workspace/[workspaceId]/index",
-                params: { serverId: "server-1", workspaceId: "workspace-a" },
-              },
-            ],
-          },
-        },
-      ],
-    });
+    const { navigationRef, dispatch } = createNavigationRef(ON_WORKSPACE_A);
     registerWorkspaceRouteNavigationRef(navigationRef);
     const dismissTo = vi.fn();
 

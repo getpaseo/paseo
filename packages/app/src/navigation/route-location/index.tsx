@@ -30,6 +30,7 @@ import {
   findFocusedHostStack,
   findStackKeyWithRoute,
   HOST_WORKSPACE_ROUTE_NAME,
+  hostWorkspaceRouteParams,
   ROOT_HOST_ROUTE_NAME,
 } from "./internal/host-stack";
 import { sameHostNavigation, type NavigationSource } from "./internal/same-host-navigation";
@@ -48,6 +49,7 @@ export {
   findFocusedHostStack,
   findStackKeyWithRoute,
   HOST_WORKSPACE_ROUTE_NAME,
+  hostWorkspaceRouteParams,
   ROOT_HOST_ROUTE_NAME,
   sameHostNavigation,
 };

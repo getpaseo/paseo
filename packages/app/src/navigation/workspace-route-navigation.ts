@@ -9,12 +9,12 @@ import {
   findFocusedHostStack,
   findStackKeyWithRoute,
   HOST_WORKSPACE_ROUTE_NAME,
+  hostWorkspaceRouteParams,
   ROOT_HOST_ROUTE_NAME,
   sameHostNavigation,
   type RouteLocation,
 } from "@/navigation/route-location";
 import {
-  encodeWorkspaceIdForPathSegment,
   getHostWorkspaceOpenParamFromPathname,
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
@@ -82,23 +82,19 @@ function dispatchHostWorkspaceNavigation(
     return false;
   }
 
-  const encodedWorkspaceId = encodeWorkspaceIdForPathSegment(selection.workspaceId);
-  const open = getHostWorkspaceOpenParamFromPathname(route) ?? undefined;
-  const leafParams = {
-    serverId: selection.serverId,
-    workspaceId: encodedWorkspaceId,
-    ...(open ? { open } : {}),
-  };
+  const workspace = workspaceRef(selection.serverId, selection.workspaceId);
+  const openIntent = getHostWorkspaceOpenParamFromPathname(route) ?? undefined;
 
   // Case 1: Same-host and already focused on workspace/[workspaceId]/index -> REPLACE_PARAMS.
-  const { serverId, workspaceId } = selection;
-  if (sameHostNavigation(navigation)?.open(workspaceRef(serverId, workspaceId), leafParams)) {
+  if (sameHostNavigation(navigation)?.open(workspace, openIntent)) {
     return true;
   }
 
+  const leafParams = hostWorkspaceRouteParams(workspace, openIntent);
+
   // Case 2: Same-host focused on another host leaf (e.g. plugin/agent/index) -> POP_TO inside hostStack.
   const focusedHost = findFocusedHostStack(rootState);
-  if (focusedHost?.serverId === selection.serverId) {
+  if (focusedHost?.serverId === workspace.serverId) {
     navigation.dispatch({
       type: "POP_TO",
       target: focusedHost.hostStackKey,
@@ -119,7 +115,7 @@ function dispatchHostWorkspaceNavigation(
     payload: {
       name: ROOT_HOST_ROUTE_NAME,
       params: {
-        serverId: selection.serverId,
+        serverId: workspace.serverId,
         screen: HOST_WORKSPACE_ROUTE_NAME,
         params: leafParams,
         // React Navigation consumes this nested hint when resolving the host child screen.
