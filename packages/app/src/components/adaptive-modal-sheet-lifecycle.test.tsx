@@ -52,7 +52,7 @@ describe("AdaptiveModalSheet lazy mount lifecycle", () => {
     vi.unstubAllGlobals();
   });
 
-  it("defers presentation mount until visible, unmounts on dismiss, and supports reopen", () => {
+  it.each([false, true])("reopens at the requested stop (expanded: %s)", (expanded) => {
     const onClose = vi.fn();
     const onDismiss = vi.fn();
     let setActive!: (active: boolean) => void;
@@ -73,6 +73,7 @@ describe("AdaptiveModalSheet lazy mount lifecycle", () => {
             <CoreRegistriesProvider>
               <RetainedPanelActivity active={active}>
                 <AdaptiveModalSheet
+                  initiallyExpanded={expanded}
                   visible={visible}
                   onClose={handleClose}
                   onDismiss={onDismiss}
@@ -98,6 +99,8 @@ describe("AdaptiveModalSheet lazy mount lifecycle", () => {
     act(() => setVisible(true));
     expect(sheetRecorder.stats).toEqual({ mounts: 1, unmounts: 0, events: ["present"] });
     expect(container.querySelector("[data-portal-probe]")?.textContent).toContain("Body");
+    expect(sheetRecorder.initialIndex).toBe(expanded ? 1 : 0);
+    if (expanded) act(() => sheetRecorder.emitChange(1));
     act(() => sheetRecorder.emitChange(0));
 
     // Close: stays mounted while dismissing until onDismiss fires.
@@ -121,6 +124,7 @@ describe("AdaptiveModalSheet lazy mount lifecycle", () => {
     // Reopen and dismiss via gesture/backdrop while visible=true.
     act(() => setVisible(true));
     expect(sheetRecorder.stats.mounts).toBe(2);
+    expect(sheetRecorder.initialIndex).toBe(expanded ? 1 : 0);
     act(() => sheetRecorder.emitChange(0));
     act(() => sheetRecorder.emitDismiss());
     expect(onClose).toHaveBeenCalledTimes(1);

@@ -663,6 +663,7 @@ interface AdaptiveModalSheetBaseProps {
   footer?: ReactNode;
   footerContainerStyle?: StyleProp<ViewStyle>;
   snapPoints?: string[];
+  initiallyExpanded?: boolean;
   testID?: string;
   /** Override the max width of the desktop card. */
   desktopMaxWidth?: number;
@@ -936,6 +937,7 @@ function AdaptiveModalSheetPresentation({
   footer,
   footerContainerStyle,
   snapPoints,
+  initiallyExpanded,
   testID,
   desktopMaxWidth,
   desktopHeight,
@@ -1055,7 +1057,7 @@ function AdaptiveModalSheetPresentation({
         ref={sheetRef}
         contextBridge={contextBridge}
         snapPoints={resolvedSnapPoints}
-        index={0}
+        index={initiallyExpanded ? resolvedSnapPoints.length - 1 : 0}
         enableDynamicSizing={false}
         onChange={handleSheetChange}
         onDismiss={handleDismiss}

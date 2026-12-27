@@ -25,6 +25,8 @@ import type { PluginIcon, PluginProviderIconProps } from "./contracts.js";
 export interface ModalProps {
   title: string;
   icon?: ReactNode;
+  /** Open at the largest sheet stop. Dialogs are unaffected. */
+  initiallyExpanded?: boolean;
   open: boolean;
   onOpenChange(open: boolean): void;
   children: ReactNode;

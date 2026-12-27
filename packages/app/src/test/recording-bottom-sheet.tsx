@@ -31,6 +31,7 @@ function createRecorder() {
   }
 
   return {
+    initialIndex: undefined as number | undefined,
     putPortal,
     clearPortal(owner: symbol) {
       if (portalOwner !== owner) return;
@@ -78,6 +79,7 @@ function createRecorder() {
       return { mounts, unmounts, events: [...events] };
     },
     reset() {
+      this.initialIndex = undefined;
       portalNode = null;
       portalOwner = null;
       listeners.clear();
@@ -129,10 +131,12 @@ const shared = (value: unknown) => ({ get: () => value, value, modify: noop });
 const BottomSheetModal = React.forwardRef(function BottomSheetModal(
   {
     children,
+    index,
     onChange,
     onDismiss,
   }: {
     children?: ReactNode;
+    index?: number;
     onChange?: (index: number) => void;
     onDismiss?: () => void;
   },
@@ -151,6 +155,7 @@ const BottomSheetModal = React.forwardRef(function BottomSheetModal(
     ref,
     () => ({
       present: () => {
+        sheetRecorder.initialIndex = index;
         sheetRecorder.recordEvent("present");
         setPresented(true);
       },
@@ -165,7 +170,7 @@ const BottomSheetModal = React.forwardRef(function BottomSheetModal(
       close: noop,
       forceClose: noop,
     }),
-    [],
+    [index],
   );
   return presented ? <Portal>{children}</Portal> : null;
 });

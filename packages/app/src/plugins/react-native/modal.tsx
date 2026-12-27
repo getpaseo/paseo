@@ -11,6 +11,7 @@ import { usePluginInstallationServerIdBridge } from "../installation-provider";
 import { PluginOverlayLeaveProvider, useLeavePluginOverlay } from "../overlay-leave";
 
 interface ModalContextValue {
+  initiallyExpanded?: boolean;
   open: boolean;
   dismiss(): void;
   header: {
@@ -21,12 +22,15 @@ interface ModalContextValue {
 
 const ModalContext = createContext<ModalContextValue | null>(null);
 
-function ModalRoot({ title, icon, open, onOpenChange, children }: ModalProps) {
+function ModalRoot({ title, icon, initiallyExpanded, open, onOpenChange, children }: ModalProps) {
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
   const dismiss = useCallback(() => onOpenChangeRef.current(false), []);
   const header = useMemo(() => ({ title, leading: icon }), [icon, title]);
-  const value = useMemo(() => ({ open, dismiss, header }), [dismiss, header, open]);
+  const value = useMemo(
+    () => ({ open, dismiss, header, initiallyExpanded }),
+    [dismiss, header, initiallyExpanded, open],
+  );
   return <ModalContext.Provider value={value}>{children}</ModalContext.Provider>;
 }
 
@@ -89,6 +93,7 @@ function ModalContent({
   return (
     <AdaptiveModalSheet
       visible={modal.open}
+      initiallyExpanded={modal.initiallyExpanded}
       onClose={modal.dismiss}
       header={modal.header}
       contextBridge={contextBridge}
