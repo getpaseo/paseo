@@ -29,6 +29,8 @@ interface SectionHeaderProps {
   onToggle: () => void;
   summary: ReactNode;
   accessibilityLabel?: string;
+  /** A control at the trailing edge, outside the disclosure press target. */
+  accessory?: ReactNode;
 }
 
 interface SectionProps extends SectionHeaderProps {
@@ -42,6 +44,7 @@ export function SectionHeader({
   onToggle,
   summary,
   accessibilityLabel,
+  accessory,
 }: SectionHeaderProps) {
   const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
   // React Native Web does not map `accessibilityState.expanded` to `aria-expanded`.
@@ -49,13 +52,16 @@ export function SectionHeader({
     () => (isWeb ? ({ "aria-expanded": open } as const) : null),
     [open],
   );
-  return (
+  const disclosure = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel ?? title}
       accessibilityState={accessibilityState}
       {...webExpandedProps}
-      style={sectionKitStyles.sectionHeader}
+      style={[
+        sectionKitStyles.sectionHeader,
+        accessory ? sectionKitStyles.sectionHeaderWithAccessory : null,
+      ]}
       onPress={onToggle}
     >
       {open ? (
@@ -66,6 +72,13 @@ export function SectionHeader({
       <Text style={sectionKitStyles.sectionTitle}>{title}</Text>
       <View style={sectionKitStyles.summaryWrap}>{summary}</View>
     </Pressable>
+  );
+  if (!accessory) return disclosure;
+  return (
+    <View style={sectionKitStyles.sectionHeaderRow}>
+      {disclosure}
+      {accessory}
+    </View>
   );
 }
 
@@ -132,6 +145,15 @@ export const sectionKitStyles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingRight: theme.spacing[3],
+  },
+  sectionHeaderWithAccessory: {
+    flex: 1,
+    paddingRight: theme.spacing[2],
   },
   sectionTitle: {
     fontSize: theme.fontSize.sm,

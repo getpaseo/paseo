@@ -1,3 +1,4 @@
+import type { PullRequestActivityOrder } from "@/hooks/use-settings";
 import type { PrTimelineEntry } from "./timeline";
 
 export interface PullRequestActivityIdentity {
@@ -64,9 +65,15 @@ export function expandActivity(
 
 export function getVisibleEntries(
   state: PullRequestActivityState,
-  input: { prNumber: number; entries: readonly PrTimelineEntry[] },
+  input: {
+    prNumber: number;
+    entries: readonly PrTimelineEntry[];
+    order: PullRequestActivityOrder;
+  },
 ): VisiblePullRequestEntry[] {
-  return input.entries.map((entry) => {
+  // Only top-level entries flip; replies inside a thread stay chronological.
+  const entries = input.order === "newest" ? input.entries.toReversed() : input.entries;
+  return entries.map((entry) => {
     const key = getActivityStateKey({ prNumber: input.prNumber, activityId: entry.id });
     const collapsedByDefault = shouldCollapseByDefault(entry);
     const isExplicitlyCollapsed = state.collapsedKeys.includes(key);
