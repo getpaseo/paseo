@@ -2,6 +2,10 @@
 import React from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  installAnimationFrameDriver,
+  type AnimationFrameDriver,
+} from "@/test-utils/animation-frame-driver";
 
 const state = vi.hoisted(() => ({
   hasSoftwareKeyboard: false,
@@ -69,41 +73,21 @@ function renderAutoFocus({
 
 describe("MessageInputAutoFocus (non-web)", () => {
   let registries: ReturnType<typeof createTestRegistries>;
-  let frameQueue: FrameRequestCallback[] = [];
-  let originalRequestAnimationFrame: typeof requestAnimationFrame | undefined;
+  let frames: AnimationFrameDriver;
 
   beforeEach(() => {
     vi.stubGlobal("React", React);
     registries = createTestRegistries();
     state.hasSoftwareKeyboard = false;
     state.overlayOpen = false;
-    frameQueue = [];
-    originalRequestAnimationFrame = globalThis.requestAnimationFrame;
-    globalThis.requestAnimationFrame = vi.fn((callback: FrameRequestCallback) => {
-      frameQueue.push(callback);
-      return frameQueue.length;
-    }) as typeof requestAnimationFrame;
+    frames = installAnimationFrameDriver();
   });
 
   afterEach(() => {
     cleanup();
-    if (originalRequestAnimationFrame) {
-      globalThis.requestAnimationFrame = originalRequestAnimationFrame;
-      return;
-    }
-    delete (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame })
-      .requestAnimationFrame;
+    frames.restore();
+    vi.unstubAllGlobals();
   });
-
-  function flushAnimationFrames(count: number): void {
-    for (let index = 0; index < count; index += 1) {
-      const callbacks = frameQueue;
-      frameQueue = [];
-      for (const callback of callbacks) {
-        callback(index);
-      }
-    }
-  }
 
   it("focuses on mount, on warm pane focus restore, and on autoFocusKey change without a software keyboard", () => {
     let focused = false;
@@ -125,7 +109,7 @@ describe("MessageInputAutoFocus (non-web)", () => {
     );
 
     expect(focus).not.toHaveBeenCalled();
-    flushAnimationFrames(1);
+    frames.flushUntilIdle();
     expect(focus).toHaveBeenCalledTimes(1);
 
     // Warm switch away and back.
@@ -139,7 +123,7 @@ describe("MessageInputAutoFocus (non-web)", () => {
         textInputRef,
       }),
     );
-    flushAnimationFrames(2);
+    frames.flushUntilIdle();
     expect(focus).toHaveBeenCalledTimes(1);
 
     view.rerender(
@@ -151,7 +135,7 @@ describe("MessageInputAutoFocus (non-web)", () => {
         textInputRef,
       }),
     );
-    flushAnimationFrames(1);
+    frames.flushUntilIdle();
     expect(focus).toHaveBeenCalledTimes(2);
 
     // Attachment or target key change re-requests auto-focus.
@@ -165,7 +149,7 @@ describe("MessageInputAutoFocus (non-web)", () => {
         textInputRef,
       }),
     );
-    flushAnimationFrames(1);
+    frames.flushUntilIdle();
     expect(focus).toHaveBeenCalledTimes(3);
   });
 
@@ -186,9 +170,9 @@ describe("MessageInputAutoFocus (non-web)", () => {
       }),
     );
 
-    flushAnimationFrames(4);
+    frames.flushUntilIdle();
     expect(focus).not.toHaveBeenCalled();
-    expect(frameQueue).toHaveLength(0);
+    expect(frames.pendingCount()).toBe(0);
   });
 
   it("does not focus or schedule retries when a focus-managing overlay is open at mount", () => {
@@ -208,9 +192,9 @@ describe("MessageInputAutoFocus (non-web)", () => {
       }),
     );
 
-    flushAnimationFrames(4);
+    frames.flushUntilIdle();
     expect(focus).not.toHaveBeenCalled();
-    expect(frameQueue).toHaveLength(0);
+    expect(frames.pendingCount()).toBe(0);
   });
 
   it("aborts cleanly when a focus-managing overlay opens mid-retry", () => {
@@ -230,14 +214,14 @@ describe("MessageInputAutoFocus (non-web)", () => {
     );
 
     // First attempt runs before the overlay opens, but native focus has not settled yet.
-    flushAnimationFrames(1);
+    frames.flushFrames(1);
     expect(focus).toHaveBeenCalledTimes(1);
-    expect(frameQueue.length).toBeGreaterThan(0);
+    expect(frames.pendingCount()).toBeGreaterThan(0);
 
     // Overlay opens before the retry tick fires.
     state.overlayOpen = true;
-    flushAnimationFrames(4);
+    frames.flushUntilIdle();
     expect(focus).toHaveBeenCalledTimes(1);
-    expect(frameQueue).toHaveLength(0);
+    expect(frames.pendingCount()).toBe(0);
   });
 });

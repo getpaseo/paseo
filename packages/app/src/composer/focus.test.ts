@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  installAnimationFrameDriver,
+  type AnimationFrameDriver,
+} from "@/test-utils/animation-frame-driver";
 
 const keyboardState = vi.hoisted(() => ({ hasSoftwareKeyboard: false }));
 
@@ -28,37 +32,16 @@ import {
 } from "./focus";
 
 describe("composer focus helpers (non-web)", () => {
-  let frameQueue: FrameRequestCallback[] = [];
-  let originalRequestAnimationFrame: typeof requestAnimationFrame | undefined;
+  let frames: AnimationFrameDriver;
 
   beforeEach(() => {
     keyboardState.hasSoftwareKeyboard = false;
-    frameQueue = [];
-    originalRequestAnimationFrame = globalThis.requestAnimationFrame;
-    globalThis.requestAnimationFrame = vi.fn((callback: FrameRequestCallback) => {
-      frameQueue.push(callback);
-      return frameQueue.length;
-    }) as typeof requestAnimationFrame;
+    frames = installAnimationFrameDriver();
   });
 
   afterEach(() => {
-    if (originalRequestAnimationFrame) {
-      globalThis.requestAnimationFrame = originalRequestAnimationFrame;
-      return;
-    }
-    delete (globalThis as { requestAnimationFrame?: typeof requestAnimationFrame })
-      .requestAnimationFrame;
+    frames.restore();
   });
-
-  function flushAnimationFrames(count: number): void {
-    for (let index = 0; index < count; index += 1) {
-      const callbacks = frameQueue;
-      frameQueue = [];
-      for (const callback of callbacks) {
-        callback(index);
-      }
-    }
-  }
 
   function createDelayedFocusableInput(settlesOnAttempt = 2) {
     let focused = false;
@@ -77,9 +60,9 @@ describe("composer focus helpers (non-web)", () => {
       focusMessageInputWithPlatformStrategy({ current: input });
 
       expect(input.focus).toHaveBeenCalledTimes(1);
-      flushAnimationFrames(2);
+      frames.flushUntilIdle();
       expect(input.focus).toHaveBeenCalledTimes(2);
-      expect(frameQueue).toHaveLength(0);
+      expect(frames.pendingCount()).toBe(0);
     });
 
     it("calls focus once without retrying when a software keyboard is present", () => {
@@ -91,7 +74,7 @@ describe("composer focus helpers (non-web)", () => {
       });
 
       expect(focus).toHaveBeenCalledTimes(1);
-      expect(frameQueue).toHaveLength(0);
+      expect(frames.pendingCount()).toBe(0);
     });
   });
 
@@ -105,7 +88,7 @@ describe("composer focus helpers (non-web)", () => {
       });
 
       expect(input.focus).toHaveBeenCalledTimes(1);
-      flushAnimationFrames(2);
+      frames.flushUntilIdle();
 
       await expect(pending).resolves.toBeUndefined();
       expect(input.focus).toHaveBeenCalledTimes(2);
@@ -123,38 +106,30 @@ describe("composer focus helpers (non-web)", () => {
       ).rejects.toThrow("The composer input could not take focus.");
 
       expect(place).toHaveBeenCalledTimes(1);
-      expect(frameQueue).toHaveLength(0);
+      expect(frames.pendingCount()).toBe(0);
     });
   });
 
   describe("focusComposerInput", () => {
-    it("focuses with retries on non-web platforms without a software keyboard and with a fine pointer", () => {
+    it("focuses with retries on platforms without a software keyboard", () => {
       const input = createDelayedFocusableInput();
 
-      focusComposerInput({ current: input }, true);
+      focusComposerInput({ current: input });
 
       expect(input.focus).toHaveBeenCalledTimes(1);
-      flushAnimationFrames(2);
+      frames.flushUntilIdle();
       expect(input.focus).toHaveBeenCalledTimes(2);
+      expect(frames.pendingCount()).toBe(0);
     });
 
     it("skips focusing when a software keyboard is present", () => {
       keyboardState.hasSoftwareKeyboard = true;
       const focus = vi.fn();
 
-      focusComposerInput({ current: { focus, isFocused: () => false } }, true);
+      focusComposerInput({ current: { focus, isFocused: () => false } });
 
       expect(focus).not.toHaveBeenCalled();
-      expect(frameQueue).toHaveLength(0);
-    });
-
-    it("skips focusing when no fine pointer is available", () => {
-      const focus = vi.fn();
-
-      focusComposerInput({ current: { focus, isFocused: () => false } }, false);
-
-      expect(focus).not.toHaveBeenCalled();
-      expect(frameQueue).toHaveLength(0);
+      expect(frames.pendingCount()).toBe(0);
     });
   });
 });

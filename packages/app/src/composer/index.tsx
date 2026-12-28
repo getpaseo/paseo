@@ -1176,8 +1176,6 @@ function ComposerContentImpl({
   const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
   const isDesktopWebBreakpoint = resolveIsDesktopWebBreakpoint(isCompactFormFactor);
   const { finePointer: hasFinePointer } = usePointerCapabilities();
-  const hasFinePointerRef = useRef(hasFinePointer);
-  hasFinePointerRef.current = hasFinePointer;
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
   const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
   const setUserInput = onChangeText;
@@ -1537,7 +1535,7 @@ function ComposerContentImpl({
   );
 
   const focusInput = useCallback(() => {
-    focusComposerInput(messageInputRef, hasFinePointerRef.current);
+    focusComposerInput(messageInputRef);
   }, []);
 
   const handleImagesDropped = useCallback(

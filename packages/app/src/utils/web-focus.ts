@@ -1,4 +1,4 @@
-interface FocusWithRetriesOptions {
+export interface FocusWithRetriesOptions {
   focus: () => void;
   isFocused: () => boolean;
   deferInitialAttempt?: boolean;

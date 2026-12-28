@@ -1,16 +1,13 @@
 import { useEffect } from "react";
+import {
+  focusInputWithRetries,
+  type FocusableInput,
+  type FocusableInputRef,
+} from "@/composer/focus";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { hasFocusManagingOverlay, hasSoftwareKeyboard } from "@/keyboard";
-import { focusWithRetries } from "@/utils/web-focus";
 
-export interface FocusableInput {
-  focus: () => void;
-  isFocused: () => boolean;
-}
-
-export interface FocusableInputRef {
-  readonly current: FocusableInput | null;
-}
+export type { FocusableInput, FocusableInputRef };
 
 export function useAutoFocusEffect(
   textInputRef: FocusableInputRef,
@@ -19,9 +16,7 @@ export function useAutoFocusEffect(
 ): void {
   useEffect(() => {
     if (hasSoftwareKeyboard || !autoFocus) return;
-    return focusWithRetries({
-      focus: () => textInputRef.current?.focus(),
-      isFocused: () => textInputRef.current?.isFocused() ?? false,
+    return focusInputWithRetries(textInputRef, {
       deferInitialAttempt: true,
       shouldAbort: hasFocusManagingOverlay,
     });

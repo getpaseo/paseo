@@ -1,22 +1,32 @@
 import { hasSoftwareKeyboard } from "@/keyboard";
-import { focusWithRetries } from "@/utils/web-focus";
+import { focusWithRetries, type FocusWithRetriesOptions } from "@/utils/web-focus";
 
-export interface ComposerFocusableInput {
+export interface FocusableInput {
   focus: () => void;
   isFocused: () => boolean;
 }
 
-export function focusMessageInputWithPlatformStrategy(messageInputRef: {
-  readonly current: ComposerFocusableInput | null;
-}): void {
+export interface FocusableInputRef {
+  readonly current: FocusableInput | null;
+}
+
+export function focusInputWithRetries(
+  inputRef: FocusableInputRef,
+  options: Omit<FocusWithRetriesOptions, "focus" | "isFocused"> = {},
+): () => void {
+  return focusWithRetries({
+    ...options,
+    focus: () => inputRef.current?.focus(),
+    isFocused: () => inputRef.current?.isFocused() ?? false,
+  });
+}
+
+export function focusMessageInputWithPlatformStrategy(messageInputRef: FocusableInputRef): void {
   if (hasSoftwareKeyboard) {
     messageInputRef.current?.focus();
     return;
   }
-  focusWithRetries({
-    focus: () => messageInputRef.current?.focus(),
-    isFocused: () => messageInputRef.current?.isFocused() ?? false,
-  });
+  focusInputWithRetries(messageInputRef);
 }
 
 export function takeMessageInputFocus({
@@ -44,13 +54,7 @@ export function takeMessageInputFocus({
   });
 }
 
-export function focusComposerInput(
-  messageInputRef: { readonly current: ComposerFocusableInput | null },
-  hasFinePointer: boolean,
-): void {
-  if (hasSoftwareKeyboard || !hasFinePointer) return;
-  focusWithRetries({
-    focus: () => messageInputRef.current?.focus(),
-    isFocused: () => messageInputRef.current?.isFocused() ?? false,
-  });
+export function focusComposerInput(messageInputRef: FocusableInputRef): void {
+  if (hasSoftwareKeyboard) return;
+  focusInputWithRetries(messageInputRef);
 }
