@@ -15155,6 +15155,64 @@ test("respondToPermission emits refreshed state before permission_resolved", asy
   expect(resolvedIndex).toBeGreaterThan(refreshedStateIndex);
 });
 
+test.each([true, false])(
+  "a failed question response keeps the request only if the provider still has it (%s)",
+  async (stillPending) => {
+    const question = {
+      id: "question-1",
+      provider: "codex" as const,
+      name: "request_user_input",
+      kind: "question" as const,
+      input: {},
+    };
+    let pending = [question];
+    class QuestionSession extends TestAgentSession {
+      override getPendingPermissions() {
+        return pending;
+      }
+
+      override async respondToPermission(): Promise<void> {
+        if (!stillPending) pending = [];
+        throw new Error("Answer rejected");
+      }
+    }
+
+    class QuestionClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new QuestionSession(config);
+      }
+    }
+
+    const cwd = mkdtempSync(join(tmpdir(), "agent-manager-question-response-"));
+    const manager = new AgentManager({
+      clients: { codex: new QuestionClient() },
+      registry: new AgentStorage(join(cwd, "agents"), logger),
+      logger,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(manager.getAgent(agent.id)?.pendingPermissions.has(question.id)).toBe(true);
+
+    const advertised: boolean[] = [];
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state" && event.agent.id === agent.id) {
+          advertised.push(event.agent.pendingPermissions.has(question.id));
+        }
+      },
+      { replayState: false },
+    );
+
+    await expect(
+      manager.respondToPermission(agent.id, question.id, { behavior: "allow" }),
+    ).rejects.toThrow("Answer rejected");
+
+    expect(manager.getAgent(agent.id)?.pendingPermissions.has(question.id)).toBe(stillPending);
+    expect(advertised).toEqual(stillPending ? [] : [false]);
+  },
+);
+
 test("close during in-flight stream does not clear persistence sessionId", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");

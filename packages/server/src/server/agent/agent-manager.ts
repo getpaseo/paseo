@@ -7371,9 +7371,37 @@ export class AgentManager {
     }
     agent.inFlightPermissionResponses.add(requestId);
     const restoreCaller = this.swapPermissionCaller(agent, requestId, options?.caller);
+    const session = agent.session;
+    let clearPermissionCaller = false;
 
     try {
-      const result = await agent.session.respondToPermission(requestId, response);
+      let result: AgentPermissionResult | void;
+      try {
+        result = await session.respondToPermission(requestId, response);
+      } catch (error) {
+        if (
+          this.agents.get(agentId) === agent &&
+          agent.session === session &&
+          agent.pendingPermissions.has(requestId)
+        ) {
+          let stillPending = true;
+          try {
+            stillPending = session
+              .getPendingPermissions()
+              .some((request) => request.id === requestId);
+          } catch {
+            // Keep the request when the provider cannot confirm its state.
+          }
+          if (!stillPending) {
+            clearPermissionCaller = true;
+            this.removePendingPermission(agent, requestId);
+            this.touchUpdatedAt(agent);
+            this.enqueueBackgroundPersist(agent);
+            this.emitState(agent);
+          }
+        }
+        throw error;
+      }
       this.removePendingPermission(agent, requestId);
 
       try {
@@ -7397,7 +7425,11 @@ export class AgentManager {
 
       return result;
     } catch (error) {
-      restoreCaller();
+      if (clearPermissionCaller) {
+        agent.permissionCallers.delete(requestId);
+      } else {
+        restoreCaller();
+      }
       throw error;
     } finally {
       agent.inFlightPermissionResponses.delete(requestId);
