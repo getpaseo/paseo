@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
@@ -18,6 +19,7 @@ interface SkillSelectionSheetProps {
   available: readonly string[];
   selection: SkillSelection;
   isSaving: boolean;
+  isOffline?: boolean;
   onSave: (
     selection: SkillSelection,
     confirmedRemovals?: readonly string[],
@@ -38,6 +40,7 @@ export function SkillSelectionSheet({
   available,
   selection,
   isSaving,
+  isOffline = false,
   onSave,
   onClose,
 }: SkillSelectionSheetProps) {
@@ -76,6 +79,7 @@ export function SkillSelectionSheet({
   }, []);
 
   const handleSave = useCallback(() => {
+    if (isOffline || isSaving) return;
     void (async () => {
       setSaveError(null);
       try {
@@ -106,7 +110,7 @@ export function SkillSelectionSheet({
         setSaveError(t("settings.host.skills.saveFailed"));
       }
     })();
-  }, [draft, onClose, onSave, t]);
+  }, [draft, isOffline, isSaving, onClose, onSave, t]);
 
   const handleDismiss = useCallback(() => {
     if (isSaving) return;
@@ -130,6 +134,7 @@ export function SkillSelectionSheet({
           style={styles.footerButton}
           variant="default"
           onPress={handleSave}
+          disabled={isOffline || isSaving}
           loading={isSaving}
           testID="skill-selection-save"
         >
@@ -139,7 +144,7 @@ export function SkillSelectionSheet({
         </Button>
       </View>
     ),
-    [handleDismiss, handleSave, isSaving, t],
+    [handleDismiss, handleSave, isOffline, isSaving, t],
   );
 
   const allSkills = draft.mode === "all";
@@ -152,6 +157,14 @@ export function SkillSelectionSheet({
       footer={footer}
       testID="skill-selection-sheet"
     >
+      {isOffline ? (
+        <Alert
+          size="sm"
+          variant="warning"
+          title={t("workspace.terminal.hostDisconnected")}
+          testID="skill-selection-offline-alert"
+        />
+      ) : null}
       <SettingsCard testID="skill-selection-all-card">
         <SettingsRow
           label={t("settings.host.skills.chooseAll")}

@@ -16,15 +16,15 @@ export type Atom = Readonly<{
 
 /** What a kind looks like. Colors are theme color names. */
 export type Role = Readonly<{
-  ink: "foreground" | "accentBright";
+  ink: "foreground" | "promptAccent";
   icon: "materialFile" | null;
-  fill: "surface2";
+  fill: "interactionHighlight" | "promptAccentFill";
 }>;
 
 const roles = {
-  file: { ink: "foreground", icon: "materialFile", fill: "surface2" },
-  command: { ink: "accentBright", icon: null, fill: "surface2" },
-  skill: { ink: "accentBright", icon: null, fill: "surface2" },
+  file: { ink: "foreground", icon: "materialFile", fill: "interactionHighlight" },
+  command: { ink: "promptAccent", icon: null, fill: "promptAccentFill" },
+  skill: { ink: "promptAccent", icon: null, fill: "promptAccentFill" },
 } as const satisfies Record<PromptTokenKind, Role>;
 
 /** A token as drawn: its look, and `source`, the exact text it stands for. */

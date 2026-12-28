@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { readMissingSecret, readSettingValues } from "./instance-settings";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
+import {
+  pendingSecretStatus,
+  readMissingSecret,
+  readSettingValues,
+  secretWritesKey,
+} from "./instance-settings";
 import { hostWith } from "./settings-host";
 
 it("reads only declared non-secret values from accepted config", () => {
@@ -21,8 +27,8 @@ describe("createProviderSettingsWriter", () => {
   it("keeps the other stored values when a write follows one a closed form still has pending", async () => {
     const host = hostWith({ credentialSource: "api_key" });
 
-    const first = host.writer().saveValue("baseUrl", "https://llm.example.test");
-    const second = host.writer().saveValue("share", true);
+    const first = host.writer().saveValues([{ key: "baseUrl", value: "https://llm.example.test" }]);
+    const second = host.writer().saveValues([{ key: "share", value: true }]);
     await expect.poll(() => host.sent.length).toBe(1);
     host.answers[0]?.();
     await first;
@@ -40,7 +46,7 @@ describe("createProviderSettingsWriter", () => {
   it("unsets a value", async () => {
     const host = hostWith({ credentialSource: "api_key", baseUrl: "https://llm.example.test" });
 
-    const write = host.writer().saveValue("baseUrl", undefined);
+    const write = host.writer().saveValues([{ key: "baseUrl", value: undefined }]);
     await expect.poll(() => host.sent.length).toBe(1);
     host.answers[0]?.();
     await write;
@@ -52,18 +58,102 @@ describe("createProviderSettingsWriter", () => {
     const host = hostWith({ credentialSource: "api_key" });
     host.queryClient.removeQueries({ queryKey: host.key });
 
-    await expect(host.writer().saveValue("share", true)).rejects.toThrow("Host disconnected");
+    await expect(host.writer().saveValues([{ key: "share", value: true }])).rejects.toThrow(
+      "Host disconnected",
+    );
 
     expect(host.sent).toEqual([]);
   });
 
-  it("sends a secret to the secret store and nothing to config", async () => {
+  it("sends secrets to the secret store and nothing to config", async () => {
     const host = hostWith({});
 
-    await host.writer().saveSecret("apiKey", "sk-test");
+    const write = host.writer().saveSecrets([{ key: "apiKey", value: "sk-test" }]);
+    await expect.poll(() => host.snapshots.length).toBe(1);
+    host.snapshots[0]?.("after");
+    await write;
 
     expect(host.secrets).toEqual([["claude-work", { apiKey: "sk-test" }]]);
     expect(host.sent).toEqual([]);
+  });
+});
+
+describe("a secret write", () => {
+  // The host pushes only a hash, which reaches the app after its body has been downloaded, so
+  // nothing is in flight when the write is answered. The write has to ask.
+  it("resolves once the app holds a snapshot asked for after the host's answer", async () => {
+    const host = hostWith({});
+    let written = false;
+
+    const write = host
+      .writer()
+      .saveSecrets([{ key: "apiKey", value: "sk-test" }])
+      .then(() => (written = true));
+    await expect.poll(() => host.snapshots.length).toBe(1);
+    expect(written).toBe(false);
+    host.snapshots[0]?.("after the write");
+    await write;
+
+    expect(host.queryClient.getQueryData(providersSnapshotQueryKey("host"))).toMatchObject({
+      generatedAt: "after the write",
+    });
+  });
+});
+
+describe("secrets on their way to the host", () => {
+  it("counts a secret as stored or cleared until its write lands, keeping the value out", async () => {
+    const host = hostWith({});
+    const release = host.holdSecretReplies();
+    const shown = () =>
+      pendingSecretStatus(host.queryClient, "host", "claude-work", { token: true });
+
+    const batch = host.writer().saveSecrets([
+      { key: "apiKey", value: "sk-test" },
+      { key: "token", value: null },
+    ]);
+
+    expect(shown()).toEqual({ apiKey: true, token: false });
+    const writes = host.queryClient
+      .getMutationCache()
+      .findAll({ mutationKey: secretWritesKey("host", "claude-work") });
+    expect(writes.map((write) => write.state.variables)).toEqual([
+      [
+        { key: "apiKey", stored: true },
+        { key: "token", stored: false },
+      ],
+    ]);
+
+    release();
+    await expect.poll(() => host.snapshots.length).toBe(1);
+    for (const answer of host.snapshots) answer("after");
+    await batch;
+    expect(shown()).toEqual({ token: true });
+  });
+
+  // The write's function holds the typed value, so the cache must let go of the write itself.
+  it.each([
+    { outcome: "lands", refusal: null },
+    { outcome: "is refused", refusal: "Store is read only" },
+  ])("keeps nothing of a write that $outcome", async ({ refusal }) => {
+    const host = hostWith({});
+    host.refuseSecrets(refusal);
+    const writes = () =>
+      host.queryClient
+        .getMutationCache()
+        .findAll({ mutationKey: secretWritesKey("host", "claude-work") });
+
+    const written = host.writer().saveSecrets([{ key: "apiKey", value: "sk-test" }]);
+    const outcome = written.then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    if (!refusal) {
+      await expect.poll(() => host.snapshots.length).toBe(1);
+      host.snapshots[0]?.("after");
+    }
+
+    expect(await outcome).toBe(refusal);
+    await expect.poll(writes).toEqual([]);
   });
 });
 

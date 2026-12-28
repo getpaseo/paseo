@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type FileChooser, type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { createTempGitRepo } from "./workspace";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
@@ -438,11 +438,29 @@ export async function attachImageFromMenu(
   page: Page,
   file: { name: string; mimeType: string; buffer: Buffer },
 ): Promise<void> {
+  const chooser = await openImageChooserFromMenu(page);
+  await chooser.setFiles([file]);
+}
+
+/** Starts Add image and leaves the file chooser open, so the image is still pending. */
+export async function openImageChooserFromMenu(page: Page): Promise<FileChooser> {
   const chooserPromise = page.waitForEvent("filechooser", { timeout: 10_000 });
   await openAttachmentMenu(page);
   await page.getByTestId("message-input-attachment-menu-item-image").click();
-  const chooser = await chooserPromise;
-  await chooser.setFiles([file]);
+  return chooserPromise;
+}
+
+/** Makes every image save fail, as it does when the browser is out of storage. */
+export async function failImageSaves(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+      if (this.transaction.db.name === "paseo-attachment-bytes") {
+        throw new DOMException("No space left", "QuotaExceededError");
+      }
+      return put.apply(this, args);
+    };
+  });
 }
 
 export async function expectAttachmentPill(page: Page, testID: string): Promise<void> {

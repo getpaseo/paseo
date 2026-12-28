@@ -8,10 +8,9 @@ import { TurnMetricsButton } from "@/components/turn-metrics";
 import { CompactMessageAttachments } from "@/components/message-attachments";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
+  hasRewindCapabilities,
   isRewindableMessage,
-  RewindMenu,
-  useRewindAgentMutation,
-  type RewindMode,
+  UserMessageRewindMenu,
 } from "@/components/rewind";
 import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
@@ -19,7 +18,11 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { MESSAGE_TEXT_DATASET } from "@/constants/message-text";
 import { isNative, isWeb } from "@/constants/platform";
-import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
+import {
+  useMeasuredWidth,
+  type MeasuredWidth,
+  type MeasuredWidthReader,
+} from "@/hooks/use-measured-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
@@ -414,69 +417,85 @@ function UserMessageText({ text, isFromAgent }: { text: string; isFromAgent: boo
   );
 }
 
-export const UserMessage = memo(function UserMessage({
+const EMPTY_USER_IMAGES: UserMessageImageAttachment[] = [];
+const EMPTY_USER_ATTACHMENTS: AgentAttachment[] = [];
+
+function getUserMessageContainerStyle(
+  disableOuterSpacing: boolean,
+  isFirstInGroup: boolean,
+  isLastInGroup: boolean,
+): StyleProp<ViewStyle> {
+  if (disableOuterSpacing) {
+    return userMessageStylesheet.container;
+  }
+  return [
+    userMessageStylesheet.container,
+    isFirstInGroup ? userMessageStylesheet.containerFirstInGroup : null,
+    isLastInGroup ? userMessageStylesheet.containerLastInGroup : null,
+    !isFirstInGroup || !isLastInGroup ? userMessageStylesheet.containerSpacing : null,
+  ];
+}
+
+function canRewindUserMessage(
+  capabilities: AgentCapabilityFlags | undefined,
+  messageId: string | undefined,
+  hasContent: boolean,
+): capabilities is AgentCapabilityFlags {
+  return hasRewindCapabilities(capabilities) && isRewindableMessage(messageId, hasContent);
+}
+
+function UserMessageBody({
   itemId,
   sender,
-  author = null,
+  author,
   serverId,
   agentId,
   messageId,
   message,
-  images = [],
-  attachments = [],
+  images,
+  attachments,
   timestamp,
   capabilities,
   client,
-  isFirstInGroup = true,
-  isLastInGroup = true,
-  isPending = false,
+  isFirstInGroup,
+  isLastInGroup,
+  isPending,
   disableOuterSpacing,
-}: UserMessageProps) {
+  attachmentRoom,
+  attachmentRulerRef,
+}: Omit<
+  UserMessageProps,
+  "author" | "images" | "attachments" | "isFirstInGroup" | "isLastInGroup" | "isPending"
+> & {
+  author: ResolvedAuthor | null;
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+  isFirstInGroup: boolean;
+  isLastInGroup: boolean;
+  isPending: boolean;
+  attachmentRoom: MeasuredWidth | null;
+  attachmentRulerRef: React.RefObject<View | null> | null;
+}) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
-  const hasAttachments = images.length > 0 || attachments.length > 0;
-  const attachmentRoom = useMeasuredWidth();
-  const handleColumnLayout = useCallback(
-    (event: LayoutChangeEvent) => attachmentRoom.set(event.nativeEvent.layout.width),
-    [attachmentRoom],
-  );
+  const hasAttachments = attachmentRoom !== null;
   const hasContent = hasText || hasAttachments;
   const showTrailingRow = !isPending && hasContent && (revealsWithoutHover || isHovered);
+  const showRewind = canRewindUserMessage(capabilities, messageId, hasContent);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
-  const rewindMutation = useRewindAgentMutation({
-    serverId,
-    agentId,
-    client,
-    messageId,
-    images,
-    attachments,
-  });
 
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const getMessageContent = useCallback(() => message, [message]);
-  const handleRewind = useCallback(
-    (input: { mode: RewindMode; rewoundText: string }) => {
-      return rewindMutation.rewindAgent(input);
-    },
-    [rewindMutation],
-  );
 
   const containerStyle = useMemo(
-    () => [
-      userMessageStylesheet.container,
-      !resolvedDisableOuterSpacing && [
-        isFirstInGroup ? userMessageStylesheet.containerFirstInGroup : null,
-        isLastInGroup ? userMessageStylesheet.containerLastInGroup : null,
-        !isFirstInGroup || !isLastInGroup ? userMessageStylesheet.containerSpacing : null,
-      ],
-    ],
+    () => getUserMessageContainerStyle(resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup),
     [resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup],
   );
   const trailingRowStyle = useMemo(
@@ -499,15 +518,17 @@ export const UserMessage = memo(function UserMessage({
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
-          <MessagePreview itemId={itemId}>
-            <UserMessageAttachments
-              images={images}
-              attachments={attachments}
-              hasText={hasText}
-              client={client}
-              serverId={serverId}
-              room={attachmentRoom}
-            />
+          <MessagePreview itemId={itemId} text={message} hasAttachments={hasAttachments}>
+            {attachmentRoom ? (
+              <UserMessageAttachments
+                images={images}
+                attachments={attachments}
+                hasText={hasText}
+                client={client}
+                serverId={serverId}
+                room={attachmentRoom}
+              />
+            ) : null}
             {hasText ? <UserMessageText text={message} isFromAgent={Boolean(sender)} /> : null}
           </MessagePreview>
         </View>
@@ -519,12 +540,16 @@ export const UserMessage = memo(function UserMessage({
           <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
             {formattedTimestamp}
           </Text>
-          {capabilities && isRewindableMessage(messageId, hasContent) ? (
-            <RewindMenu
+          {showRewind ? (
+            <UserMessageRewindMenu
+              serverId={serverId}
+              agentId={agentId}
+              messageId={messageId}
+              client={client}
+              images={images}
+              attachments={attachments}
               capabilities={capabilities}
-              isPending={rewindMutation.isPending}
               rewoundText={message}
-              onRewind={handleRewind}
             />
           ) : null}
           {hasText ? (
@@ -536,14 +561,79 @@ export const UserMessage = memo(function UserMessage({
           ) : null}
         </View>
       </View>
-      {hasAttachments ? (
+      {attachmentRoom && attachmentRulerRef ? (
         <View
+          ref={attachmentRulerRef}
+          testID="user-message-attachment-ruler"
           style={userMessageStylesheet.attachmentLineRuler}
-          onLayout={handleColumnLayout}
+          onLayout={attachmentRoom.onLayout}
           pointerEvents="none"
         />
       ) : null}
     </View>
+  );
+}
+
+type ResolvedUserMessageProps = Omit<
+  UserMessageProps,
+  "author" | "images" | "attachments" | "isFirstInGroup" | "isLastInGroup" | "isPending"
+> & {
+  author: ResolvedAuthor | null;
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+  isFirstInGroup: boolean;
+  isLastInGroup: boolean;
+  isPending: boolean;
+};
+
+/** Measures the message row width only when the user message carries images or attachments. */
+function UserMessageWithAttachments(props: ResolvedUserMessageProps) {
+  const attachmentRulerRef = useRef<View>(null);
+  const attachmentRoom = useMeasuredWidth(attachmentRulerRef);
+  return (
+    <UserMessageBody
+      {...props}
+      attachmentRoom={attachmentRoom}
+      attachmentRulerRef={attachmentRulerRef}
+    />
+  );
+}
+
+export const UserMessage = memo(function UserMessage({
+  author = null,
+  images = EMPTY_USER_IMAGES,
+  attachments = EMPTY_USER_ATTACHMENTS,
+  isFirstInGroup = true,
+  isLastInGroup = true,
+  isPending = false,
+  ...rest
+}: UserMessageProps) {
+  const hasAttachments = images.length > 0 || attachments.length > 0;
+  if (hasAttachments) {
+    return (
+      <UserMessageWithAttachments
+        {...rest}
+        author={author}
+        images={images}
+        attachments={attachments}
+        isFirstInGroup={isFirstInGroup}
+        isLastInGroup={isLastInGroup}
+        isPending={isPending}
+      />
+    );
+  }
+  return (
+    <UserMessageBody
+      {...rest}
+      author={author}
+      images={images}
+      attachments={attachments}
+      isFirstInGroup={isFirstInGroup}
+      isLastInGroup={isLastInGroup}
+      isPending={isPending}
+      attachmentRoom={null}
+      attachmentRulerRef={null}
+    />
   );
 });
 
@@ -957,7 +1047,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   qualifier: {
     flexShrink: 0,
     maxWidth: "50%",
-    paddingLeft: theme.spacing[2],
+    paddingStart: theme.spacing[2],
   },
   iconBadge: {
     width: 22,
@@ -973,6 +1063,10 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     flexShrink: 0,
+  },
+  labelShrinkable: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   labelActive: {
     color: theme.colors.foreground,
@@ -1894,10 +1988,11 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const labelStyle = useMemo(
     () => [
       expandableBadgeStylesheet.label,
+      !secondaryLabel && expandableBadgeStylesheet.labelShrinkable,
       isActive && expandableBadgeStylesheet.labelActive,
       isLoading && expandableBadgeStylesheet.labelLoading,
     ],
-    [isActive, isLoading],
+    [isActive, isLoading, secondaryLabel],
   );
 
   // The title and the qualifier share this; the title only adds its margin.

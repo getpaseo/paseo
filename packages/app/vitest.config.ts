@@ -135,12 +135,14 @@ export default defineConfig({
       name: "compile-react-components",
       enforce: "pre",
       transform(source, id) {
-        // Exercise compiler-sensitive labels, overlay lifetime and timeline row revisions in the same
-        // form as Expo.
+        // Exercise compiler-sensitive labels, overlay lifetime, timeline row revisions and themed
+        // sidebar styles in the same form as Expo.
         const usageComponent = id.includes("/src/usage/") && id.endsWith(".tsx");
         const overlayLayer = id.endsWith("/src/lib/overlay-root.ts");
         const streamRow = id.endsWith("/src/agent-stream/stream-row.tsx");
-        if ((!usageComponent && !overlayLayer && !streamRow) || id.includes(".test.")) return;
+        const sidebarSurface = id.endsWith("/src/components/sidebar-surface.tsx");
+        const compiled = usageComponent || overlayLayer || streamRow || sidebarSurface;
+        if (!compiled || id.includes(".test.")) return;
         const result = transformSync(source, {
           filename: id,
           babelrc: false,
@@ -204,15 +206,6 @@ export default defineConfig({
             {
               find: /^@legendapp\/list\/react-native$/,
               replacement: path.resolve(rootNodeModules, "@legendapp/list/react-native.mjs"),
-            },
-            // The same for the draggable list: its patch changes the source Metro loads, not the
-            // built `lib/module` copy.
-            {
-              find: /^react-native-draggable-flatlist$/,
-              replacement: path.resolve(
-                rootNodeModules,
-                "react-native-draggable-flatlist/src/index.tsx",
-              ),
             },
           ],
         },
@@ -309,6 +302,9 @@ export default defineConfig({
       // Dynamically imported by the excluded react-native-enriched-markdown package;
       // pre-optimizing avoids mid-suite Vite re-optimization invalidating browser imports.
       "katex",
+      // Dynamically imported by the Fabric list-ready browser test to mirror React Native's
+      // nativeRuntimeScheduler priority ordering ahead of passive effects.
+      "scheduler",
     ],
     exclude: [
       // Native only, and faked by the one test that loads the native text input. Bundling it fails
@@ -318,7 +314,6 @@ export default defineConfig({
       "react-native-reanimated",
       "react-native-gesture-handler",
       "react-native-keyboard-controller",
-      "react-native-draggable-flatlist",
     ],
   },
   // babel-preset-expo compiles JSX with the automatic runtime, so app modules don't import React.

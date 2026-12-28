@@ -1,6 +1,11 @@
 import { useCallback, useState } from "react";
 import { View } from "react-native";
-import { ProviderDetailSheet, ProviderList, type ProviderSheetFrame } from "@/provider-settings";
+import {
+  ProviderDetailSheet,
+  ProviderList,
+  useAddProvider,
+  type ProviderSheetFrame,
+} from "@/provider-settings";
 import { SETUP_CARD_FRAME } from "../setup-card";
 
 /** Provider sheets cover the setup card and return to it, so they read as pages of setup. */
@@ -14,6 +19,7 @@ interface OpenedProvider {
 export function ProvidersStep({ serverId }: { serverId: string }) {
   // The provider outlives `visible` so the sheet can animate out.
   const [opened, setOpened] = useState<OpenedProvider | null>(null);
+  const addProvider = useAddProvider();
   const openProvider = useCallback(
     (provider: string) => setOpened({ provider, visible: true }),
     [],
@@ -26,6 +32,7 @@ export function ProvidersStep({ serverId }: { serverId: string }) {
     <View>
       <ProviderList
         serverId={serverId}
+        addProvider={addProvider}
         onOpenProvider={openProvider}
         sheetFrame={SETUP_SHEET_FRAME}
       />

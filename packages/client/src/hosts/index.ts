@@ -1,9 +1,13 @@
-import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { MAX_HOST_CHANNEL_FRAME_BYTES } from "@getpaseo/protocol/binary-frames/host-route";
 import { safeRandomId } from "../daemon-client-transport-utils.js";
-import { DaemonClient } from "../daemon-client.js";
+import { DaemonClient, SDK_CLIENT_CAPABILITIES } from "../daemon-client.js";
 import type { DaemonTransportFactory } from "../daemon-client-transport-types.js";
-import type { OwnedSubscription } from "../connection/index.js";
+import {
+  closable,
+  observationResource,
+  type Own,
+  type OwnedSubscription,
+} from "../connection/index.js";
 import type { PaseoApi, createPaseoApi } from "../index.js";
 import type { HostAdd, HostUpdate, HostSummary, HostDirectory } from "@getpaseo/protocol/hosts";
 
@@ -157,7 +161,7 @@ export function createHostChannelTransport(
 export function createHostActions(
   origin: DaemonClient,
   owner: {
-    own<T extends { release(): Promise<void> }>(create: () => T): T;
+    own: Own;
     assertActive(): void;
     signal: AbortSignal;
     api: typeof createPaseoApi;
@@ -169,7 +173,7 @@ export function createHostActions(
       assertActive();
       return origin.listHosts();
     },
-    observe: () => owner.own(() => origin.observeHosts()),
+    observe: () => owner.own(() => observationResource(origin.observeHosts())),
     add: (input) => {
       assertActive();
       return origin.addHost(input);
@@ -187,8 +191,7 @@ export function createHostActions(
       origin.requireConnectedHosts();
       if (origin.getLastServerInfoMessage()?.serverId === serverId) {
         const api = owner.api(origin, { signal: owner.signal });
-        const scope = owner.own(() => ({ release: () => api.dispose() }));
-        return { ...api, dispose: () => scope.release() };
+        return { ...api, dispose: owner.own(() => closable(() => api.dispose())) };
       }
       const scopeId = safeRandomId();
       const cancel = () => origin.cancelHostRoute(scopeId);
@@ -212,28 +215,28 @@ export function createHostActions(
         url: "ws://routed-host/ws",
         clientId: scopeId,
         closedMessage: origin.getClosedMessage(),
-        // The routed API's archive returns warnings and takes `force`, like the origin SDK.
-        capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
+        // The routed API behaves like the origin SDK's.
+        capabilities: SDK_CLIENT_CAPABILITIES,
         ...(frameCodecs.length > 0 ? { frameCodecs } : {}),
         transportFactory: createHostChannelTransport(origin, serverId, scopeId, routeId),
         // Initial acquisition has a deadline; established scopes restore demand on loss.
         reconnect: { enabled: false },
       });
       const api = owner.api(client, { signal: owner.signal });
-      const scope = owner.own(() => ({
-        release: async () => {
+      const dispose = owner.own(() =>
+        closable(async () => {
           try {
             await api.dispose();
           } finally {
             await client.close();
           }
-        },
-      }));
+        }),
+      );
       try {
         await client.connect();
         client.setReconnectEnabled(true);
         assertActive();
-        return { ...api, dispose: () => scope.release() };
+        return { ...api, dispose };
       } catch (error) {
         const failure = Object.assign(
           error instanceof Error ? error : new Error("Host handshake failed"),
@@ -242,7 +245,7 @@ export function createHostActions(
             serverId,
           },
         );
-        await scope.release();
+        await dispose();
         throw failure;
       }
     },

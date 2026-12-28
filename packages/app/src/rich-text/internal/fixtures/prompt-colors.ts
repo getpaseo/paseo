@@ -1,4 +1,3 @@
-import { lightTheme } from "@/styles/theme";
 import type { PromptToken } from "../grammar";
 
 // The colors a sent token shows under the Unistyles test stub. They are written out by kind instead
@@ -14,8 +13,8 @@ export function computed(color: string): string {
 }
 
 export function expectedTokenColors(kind: PromptToken["kind"]): { color: string; fill: string } {
-  return {
-    color: computed(kind === "file" ? "#111111" : lightTheme.colors.accentBright),
-    fill: computed("#f4f4f5"),
-  };
+  if (kind === "file") {
+    return { color: computed("#111111"), fill: computed("rgba(0, 0, 0, 0.06)") };
+  }
+  return { color: computed("#20744A"), fill: computed("rgba(32, 116, 74, 0.12)") };
 }

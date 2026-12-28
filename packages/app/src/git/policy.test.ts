@@ -445,8 +445,7 @@ describe("git-actions-policy", () => {
 
     expect(pushAction).toMatchObject({
       disabled: false,
-      unavailableMessage:
-        "Push isn't available yet because there are newer changes to bring in first",
+      unavailableMessage: "Pull newer changes before pushing.",
     });
   });
 
@@ -518,9 +517,7 @@ describe("git-actions-policy", () => {
       const pushAction = pushActionOf(actions);
 
       expect(actions.primary?.id).not.toBe("push");
-      expect(pushAction?.unavailableMessage).toBe(
-        "Push isn't available because there is nothing new to send",
-      );
+      expect(pushAction?.unavailableMessage).toBe("Nothing to push.");
     });
 
     it("does not offer Push when the repository has no origin", () => {
@@ -528,9 +525,7 @@ describe("git-actions-policy", () => {
       const pushAction = pushActionOf(actions);
 
       expect(actions.primary?.id).not.toBe("push");
-      expect(pushAction?.unavailableMessage).toBe(
-        "Push isn't available here because this branch is not connected to a remote yet",
-      );
+      expect(pushAction?.unavailableMessage).toBe("No remote configured for this branch.");
     });
 
     it("does not offer Push when Git pushes the branch to another remote", () => {
@@ -538,9 +533,7 @@ describe("git-actions-policy", () => {
       const pushAction = pushActionOf(actions);
 
       expect(actions.primary?.id).not.toBe("push");
-      expect(pushAction?.unavailableMessage).toBe(
-        "Push isn't available here because this branch is not connected to a remote yet",
-      );
+      expect(pushAction?.unavailableMessage).toBe("No remote configured for this branch.");
     });
   });
 
@@ -585,9 +578,7 @@ describe("git-actions-policy", () => {
         disabled: false,
         unavailableMessage: undefined,
       });
-      expect(pushActionOf(actions)?.unavailableMessage).toBe(
-        "Push isn't available yet because there are newer changes to bring in first",
-      );
+      expect(pushActionOf(actions)?.unavailableMessage).toBe("Pull newer changes before pushing.");
     });
 
     // `feature` tracking `upstream/main`: the daemon reports a pull remote and no push remote.
@@ -607,7 +598,7 @@ describe("git-actions-policy", () => {
 
       expect(actions.primary?.id).not.toBe("push");
       expect(pushActionOf(actions)?.unavailableMessage).toBe(
-        "Push isn't available here because this branch is not connected to a remote yet",
+        "No remote configured for this branch.",
       );
     });
 
@@ -618,7 +609,7 @@ describe("git-actions-policy", () => {
 
       expect(actions.primary).toMatchObject({ id: "pull", label: "Pull" });
       expect(pullAndPushActionOf(actions)?.unavailableMessage).toBe(
-        "Pull and push isn't available here because this branch is not connected to a remote yet",
+        "No remote configured for this branch.",
       );
     });
   });
@@ -696,9 +687,7 @@ describe("git-actions-policy", () => {
     const pushAction = actions.secondary.find((action) => action.id === "push");
 
     expect(actions.primary).toMatchObject({ id: "pr", label: "Create PR" });
-    expect(pushAction?.unavailableMessage).toBe(
-      "Push isn't available because the branch this one tracks no longer exists",
-    );
+    expect(pushAction?.unavailableMessage).toBe("The upstream branch no longer exists.");
   });
 
   describe("a published branch whose upstream the daemon cannot read", () => {
@@ -794,9 +783,7 @@ describe("git-actions-policy", () => {
       const pushAction = pushActionOf(actions);
 
       expect(actions.primary).toMatchObject({ id: "merge-branch" });
-      expect(pushAction?.unavailableMessage).toBe(
-        "Push isn't available because there is nothing new to send",
-      );
+      expect(pushAction?.unavailableMessage).toBe("Nothing to push.");
     });
   });
 
@@ -842,7 +829,7 @@ describe("git-actions-policy", () => {
 
     expect(pullAction).toMatchObject({
       disabled: false,
-      unavailableMessage: "Pull isn't available because this branch is already up to date",
+      unavailableMessage: "Already up to date.",
     });
   });
 
@@ -944,7 +931,7 @@ describe("git-actions-policy", () => {
 
     expect(action).toMatchObject({
       disabled: false,
-      unavailableMessage: "Pull and push isn't available because this branch is already in sync",
+      unavailableMessage: "Branch is already in sync.",
     });
   });
 
@@ -954,9 +941,7 @@ describe("git-actions-policy", () => {
     );
     const action = actions.secondary.find((entry) => entry.id === "pull-and-push");
 
-    expect(action?.unavailableMessage).toBe(
-      "Pull and push isn't available because there are no incoming changes to pull first",
-    );
+    expect(action?.unavailableMessage).toBe("No incoming changes to pull.");
   });
 
   it("explains why pull-and-push is unavailable when there is nothing to push after pulling", () => {
@@ -965,9 +950,7 @@ describe("git-actions-policy", () => {
     );
     const action = actions.secondary.find((entry) => entry.id === "pull-and-push");
 
-    expect(action?.unavailableMessage).toBe(
-      "Pull and push isn't available because there is nothing new to send after pulling",
-    );
+    expect(action?.unavailableMessage).toBe("Nothing to push after pulling.");
   });
 
   it("explains why pull-and-push is unavailable when there are uncommitted changes", () => {
@@ -981,7 +964,7 @@ describe("git-actions-policy", () => {
     const action = actions.secondary.find((entry) => entry.id === "pull-and-push");
 
     expect(action?.unavailableMessage).toBe(
-      "Pull and push isn't available while you have local changes so commit or stash them first",
+      "Commit or stash local changes before pulling and pushing.",
     );
   });
 
@@ -1163,12 +1146,8 @@ describe("git-actions-policy", () => {
       (action) => action?.id === "pr",
     );
 
-    expect(createPrAction?.unavailableMessage).toBe(
-      "Create MR isn't available right now because GitLab isn't connected",
-    );
-    expect(viewPrAction?.unavailableMessage).toBe(
-      "View MR isn't available right now because GitLab isn't connected",
-    );
+    expect(createPrAction?.unavailableMessage).toBe("Connect GitLab to create MRs.");
+    expect(viewPrAction?.unavailableMessage).toBe("Connect GitLab to view MRs.");
   });
 
   it("uses local merge when merge is the stored ship default", () => {
@@ -1335,7 +1314,7 @@ describe("git-actions-policy", () => {
     });
     expect(actions.secondary.find((entry) => entry.id === "pr")).toMatchObject({
       label: "创建 PR",
-      unavailableMessage: "无法创建 PR，因为此分支还没有新的提交",
+      unavailableMessage: "此分支还没有新的提交。",
     });
   });
 

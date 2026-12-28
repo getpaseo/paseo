@@ -1,22 +1,27 @@
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   deriveRouteLocationFromPathname,
   deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
   type RouteLocation,
 } from "./derive-route-location";
+import { sameHostNavigation, type NavigationSource } from "./same-host-navigation";
 
 export interface RouteLocationStore {
   /** Cached snapshot for `useSyncExternalStore` (referentially stable between updates). */
   getSnapshot(): RouteLocation;
   /** Synchronous live read for event callbacks (reads directly from navigation state when live). */
   getCurrentLocation(): RouteLocation;
+  /**
+   * Committed active workspace selection backed by React Navigation state (never optimistic
+   * pre-flush overrides, so skipped/cancelled switches never pollute recent visit history).
+   */
+  getCommittedActiveWorkspace(): ActiveWorkspaceSelection | null;
   subscribe(listener: () => void): () => void;
-}
-
-export interface NavigationStateSource {
-  getRootState(): unknown;
-  getState?: () => unknown;
-  addListener(event: "state" | "ready", listener: () => void): () => void;
+  subscribeCommitted(listener: () => void): () => void;
+  /** Call from an effect of the commit that put `workspace` on screen. */
+  reportPresentedWorkspace(workspace: WorkspaceRef | null): void;
 }
 
 export interface MemoryRouteLocationStore extends RouteLocationStore {
@@ -90,47 +95,49 @@ function stabilizeRouteLocation(prev: RouteLocation, next: RouteLocation): Route
   };
 }
 
-function readRawNavigationState(source: NavigationStateSource | null | undefined): unknown {
-  if (!source) return undefined;
-  try {
-    const rootState = source.getRootState();
-    if (rootState !== undefined) {
-      return rootState;
-    }
-  } catch {
-    // Container ref may not be attached yet; fall back to container state.
-  }
-  try {
-    return source.getState?.();
-  } catch {
-    return undefined;
-  }
+function readRecordedWorkspace(
+  source: NavigationSource | null | undefined,
+): ActiveWorkspaceSelection | null {
+  const rootState = source?.getRootState() ?? source?.getState();
+  return deriveRouteLocationFromRootState(rootState).activeWorkspace;
 }
 
 export const EMPTY_ROUTE_LOCATION_STORE: RouteLocationStore = {
   getSnapshot: () => EMPTY_ROUTE_LOCATION,
   getCurrentLocation: () => EMPTY_ROUTE_LOCATION,
+  getCommittedActiveWorkspace: () => null,
   subscribe: () => () => {},
+  subscribeCommitted: () => () => {},
+  reportPresentedWorkspace: () => {},
 };
 
 export interface ConnectedRouteLocationStore extends RouteLocationStore {
   connect(): () => void;
 }
 
-export function createNavigationRouteLocationStore(
-  source: NavigationStateSource | null | undefined,
-): ConnectedRouteLocationStore {
-  let snapshot = stabilizeRouteLocation(
-    EMPTY_ROUTE_LOCATION,
-    deriveRouteLocationFromRootState(readRawNavigationState(source)),
-  );
-  const listeners = new Set<() => void>();
+function areActiveSelectionsEqual(
+  a: ActiveWorkspaceSelection | null,
+  b: ActiveWorkspaceSelection | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.serverId === b.serverId && a.workspaceId === b.workspaceId;
+}
 
-  function sync(): void {
-    const next = stabilizeRouteLocation(
-      snapshot,
-      deriveRouteLocationFromRootState(readRawNavigationState(source)),
-    );
+export function createNavigationRouteLocationStore(
+  source: NavigationSource | null | undefined,
+): ConnectedRouteLocationStore {
+  function readLive(): RouteLocation {
+    return sameHostNavigation(source)?.read() ?? EMPTY_ROUTE_LOCATION;
+  }
+
+  let snapshot = stabilizeRouteLocation(EMPTY_ROUTE_LOCATION, readLive());
+  let committedWorkspace = readRecordedWorkspace(source);
+  const listeners = new Set<() => void>();
+  const committedListeners = new Set<() => void>();
+
+  function emitLive(): void {
+    const next = stabilizeRouteLocation(snapshot, readLive());
     if (next === snapshot) {
       return;
     }
@@ -140,15 +147,38 @@ export function createNavigationRouteLocationStore(
     }
   }
 
+  function emitCommitted(next: ActiveWorkspaceSelection | null): void {
+    if (areActiveSelectionsEqual(committedWorkspace, next)) {
+      return;
+    }
+    committedWorkspace = next;
+    for (const listener of Array.from(committedListeners)) {
+      listener();
+    }
+  }
+
+  function sync(): void {
+    emitLive();
+    emitCommitted(readRecordedWorkspace(source));
+  }
+
+  function followSameHostSwitches(): () => void {
+    const unsubscribe = sameHostNavigation(source)?.subscribe({
+      onChange: emitLive,
+      onRecorded: ({ serverId, workspaceId }) => emitCommitted({ serverId, workspaceId }),
+    });
+    return unsubscribe ?? (() => {});
+  }
+
   return {
     getSnapshot() {
       return snapshot;
     },
     getCurrentLocation() {
-      return stabilizeRouteLocation(
-        snapshot,
-        deriveRouteLocationFromRootState(readRawNavigationState(source)),
-      );
+      return stabilizeRouteLocation(snapshot, readLive());
+    },
+    getCommittedActiveWorkspace() {
+      return committedWorkspace;
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -156,14 +186,30 @@ export function createNavigationRouteLocationStore(
         listeners.delete(listener);
       };
     },
+    subscribeCommitted(listener) {
+      committedListeners.add(listener);
+      return () => {
+        committedListeners.delete(listener);
+      };
+    },
+    reportPresentedWorkspace(workspace) {
+      sameHostNavigation(source)?.reportPresented(workspace);
+    },
     connect() {
       if (!source) return () => {};
+      let unfollow = followSameHostSwitches();
       const unsubscribeState = source.addListener("state", sync);
-      const unsubscribeReady = source.addListener("ready", sync);
+      const unsubscribeReady = source.addListener("ready", () => {
+        // A ref may only now have its container.
+        unfollow();
+        unfollow = followSameHostSwitches();
+        sync();
+      });
       sync();
       return () => {
         unsubscribeState();
         unsubscribeReady();
+        unfollow();
       };
     },
   };
@@ -196,12 +242,20 @@ export function createMemoryRouteLocationStore(
   return {
     getSnapshot: () => snapshot,
     getCurrentLocation: () => snapshot,
+    getCommittedActiveWorkspace: () => snapshot.activeWorkspace,
     subscribe(listener) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
     },
+    subscribeCommitted(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    reportPresentedWorkspace() {},
     setPathname(pathname, nextOptions) {
       publish(
         deriveRouteLocationFromPathname(pathname, {

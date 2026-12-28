@@ -1,9 +1,10 @@
 import type { Locator } from "@playwright/test";
 import { textDragBounds } from "../support/helpers/text-selection";
-import { expect, test, type Page } from "../support/fixtures";
+import { expect, isolatedHostTest, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
   expectAgentIdle,
+  expectInlineWorkingIndicator,
   expectVisibleAgentSurfacesIdle,
 } from "../support/helpers/agent-stream";
 import {
@@ -47,11 +48,13 @@ import {
   expectQueuedMessageButton,
   expectWorkspaceHeaderHidden,
   expectWorkspaceHeaderVisible,
+  failImageSaves,
   fillComposerDraft,
   moveComposerCaretAndPressBeforeRender,
   openAttachmentMenu,
   openGithubPickerFromMenu,
   openGithubWorkspace,
+  openImageChooserFromMenu,
   openImageLightbox,
   pasteClipboardIntoComposer,
   pasteComposerTestImage,
@@ -91,7 +94,10 @@ import {
   openChatFind,
 } from "../support/helpers/chat-find";
 import { openFileExplorer } from "../support/helpers/file-explorer";
-import { createTempGithubRepo, hasGithubAuth } from "../support/helpers/github-fixtures";
+import {
+  createTempGithubRepo,
+  resolveGithubDaemonAuthEnv,
+} from "../support/helpers/github-fixtures";
 import { clickNewChat } from "../support/helpers/launcher";
 import {
   openAgentRoute,
@@ -128,6 +134,8 @@ import {
   waitForTimelineGeometryToSettle,
 } from "../support/helpers/timeline-pagination";
 import {
+  refuseNextReload,
+  reloadAgentFromTabMenu,
   ensureExplorerSidebar,
   ensureWorkspaceAgentPaneVisible,
 } from "../support/helpers/workspace-tabs";
@@ -1009,6 +1017,36 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
     }
   });
 
+  test("a refused Reload agent keeps saying why after its toast has gone", async ({ page }) => {
+    const refusal = "Provider needs an API key before it can start";
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-reload-error-",
+      title: "Reload error",
+    });
+    const gate = await installDaemonWebSocketGate(page);
+    const toast = page.getByTestId("app-toast-message");
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+
+      await test.step("the reason stays on the agent", async () => {
+        refuseNextReload(gate, refusal);
+        await reloadAgentFromTabMenu(page, agent.agentId);
+        await expect(toast).toContainText(refusal);
+        await expect(toast).toHaveCount(0, { timeout: 20_000 });
+        await expect(composerError(page)).toContainText(refusal);
+      });
+
+      await test.step("a Reload that works clears it", async () => {
+        await reloadAgentFromTabMenu(page, agent.agentId);
+        await expect(toast).toContainText("Reloaded agent");
+        await expect(composerError(page)).toHaveCount(0);
+      });
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("fullscreen submit rejection retains the editable draft and supports retry", async ({
     page,
   }) => {
@@ -1322,34 +1360,63 @@ test.describe("Composer attachments", () => {
     await expectComposerEditable(page);
   });
 
-  test("attaches an issue and a pull request from the repository picker", async ({ page }) => {
-    test.setTimeout(120_000);
-    if (!hasGithubAuth()) {
-      test.skip(true, "GitHub auth not available in this environment");
-    }
-    const ghRepo = await createTempGithubRepo({
-      category: "attachments",
-      issues: [{ title: "fix: attachment issue" }],
-      prs: [{ title: "feat: attachment pull request", state: "open" }],
+  test("Send waits for an image that is still being added", async ({ page, withWorkspace }) => {
+    const workspace = await withWorkspace({ prefix: "attach-image-pending-" });
+    await workspace.navigateTo();
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await fillComposerDraft(page, "What is in this photo?");
+    const send = page.getByRole("button", { name: "Send message", exact: true });
+    await expect(send).toBeEnabled();
+
+    const chooser = await openImageChooserFromMenu(page);
+    await expect(send).toBeDisabled();
+
+    await chooser.setFiles([TEST_IMAGE]);
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await expect(send).toBeEnabled();
+  });
+
+  test("Send cannot stop a running agent while an image is still being added", async ({ page }) => {
+    const agent = await startRunningMockAgent(page, {
+      prefix: "attach-image-running-",
+      model: "one-minute-stream",
+      prompt: "Stay running while an image is added.",
     });
-    const handle = await openGithubWorkspace(page, ghRepo.prs[0].localPath);
     try {
-      await clickNewChat(page);
-      await expectComposerVisible(page);
-      await selectGithubOption(page, "", `issue:${ghRepo.issues[0].number}`);
-      await expectGithubAttachmentPill(page, ghRepo.issues[0]);
-      await selectGithubOption(page, "", `change_request:${ghRepo.prs[0].number}`);
-      await expectGithubAttachmentPill(page, ghRepo.prs[0]);
-      await expectGithubAttachmentPill(page, ghRepo.issues[0]);
+      await fillComposerDraft(page, "What is in this photo?");
+      const send = page.getByRole("button", { name: /^(send|queue|interrupt)\b/i });
+      await expect(send).toBeEnabled();
+
+      const chooser = await openImageChooserFromMenu(page);
+      await expect(send).toBeDisabled();
+
+      await chooser.setFiles([TEST_IMAGE]);
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      await expect(send).toBeEnabled();
+      await expectInlineWorkingIndicator(page);
     } finally {
-      await handle.cleanup();
-      await ghRepo.cleanup();
+      await agent.cleanup();
     }
   });
 
-  test.fixme("workspace-review pill suppresses on X-click and reappears after send", async () => {
-    // Requires a workspace with staged changes and an inline review comment created in the diff
-    // panel before verifying X-click suppression and post-send reappearance.
+  test("an image that cannot be saved shows an error and keeps the draft", async ({
+    page,
+    withWorkspace,
+  }) => {
+    await failImageSaves(page);
+    const workspace = await withWorkspace({ prefix: "attach-image-failure-" });
+    await workspace.navigateTo();
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await fillComposerDraft(page, "What is in this photo?");
+
+    await attachImageFromMenu(page, TEST_IMAGE);
+
+    await expect(page.getByText("Failed to select image", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+    await expectComposerText(page, "What is in this photo?");
+    await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
   });
 
   test("drops files in New Workspace and locks the composer while creating an agent", async ({
@@ -1432,6 +1499,38 @@ test.describe("Composer attachments", () => {
       await agent.cleanup();
     }
   });
+});
+
+const githubAuthEnv = resolveGithubDaemonAuthEnv();
+
+isolatedHostTest.describe("Composer GitHub attachments", () => {
+  isolatedHostTest.skip(!githubAuthEnv, "GitHub auth not available in this environment");
+  isolatedHostTest.use({ e2eIsolatedHostEnvironment: githubAuthEnv ?? {} });
+
+  isolatedHostTest(
+    "attaches an issue and a pull request from the repository picker",
+    async ({ page }) => {
+      isolatedHostTest.setTimeout(120_000);
+      const ghRepo = await createTempGithubRepo({
+        category: "attachments",
+        issues: [{ title: "fix: attachment issue" }],
+        prs: [{ title: "feat: attachment pull request", state: "open" }],
+      });
+      const handle = await openGithubWorkspace(page, ghRepo.prs[0].localPath);
+      try {
+        await clickNewChat(page);
+        await expectComposerVisible(page);
+        await selectGithubOption(page, "", `issue:${ghRepo.issues[0].number}`);
+        await expectGithubAttachmentPill(page, ghRepo.issues[0]);
+        await selectGithubOption(page, "", `change_request:${ghRepo.prs[0].number}`);
+        await expectGithubAttachmentPill(page, ghRepo.prs[0]);
+        await expectGithubAttachmentPill(page, ghRepo.issues[0]);
+      } finally {
+        await handle.cleanup();
+        await ghRepo.cleanup();
+      }
+    },
+  );
 });
 
 test.describe("Composer autocomplete, mentions, and recall", () => {

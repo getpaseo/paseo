@@ -325,12 +325,14 @@ test.skipIf(!endpoint || !markdownFixture)(
       await expectContainedWideImage("image-data", isRed);
 
       const sources = await nodeWithId("image-sources");
-      await driver.replaceText(
-        sources.tag,
-        `http://127.0.0.1:${(imageServer.address() as AddressInfo).port}/blue.png ${pathToFileURL(filePath).href}`,
-      );
+      const httpUrl = `http://127.0.0.1:${(imageServer.address() as AddressInfo).port}/blue.png`;
+      await driver.replaceText(sources.tag, `${httpUrl} ${pathToFileURL(filePath).href}`);
       await expectContainedWideImage("image-file", isGreen);
       await expectContainedWideImage("image-http", isBlue);
+      await driver.click((await nodeWithId("image-http")).tag);
+      await expect
+        .poll(async () => (await nodeWithId("image-event")).text)
+        .toBe(`Http alt:${httpUrl}`);
 
       // An unreachable URL and a relative path both end on the alt text and never paint a
       // picture. The unreachable load fails on its own schedule, so wait for its fallback.

@@ -79,6 +79,7 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
 import { panelTargetSupportsHostForWorkspaceKey } from "@/plugins/workspace-panels/locations";
 import {
   resolveInitialWorkspaceLayoutMode,
+  resolveWorkspaceLayoutMode,
   type WorkspaceLayoutMode,
 } from "@/shell-layout/layout-mode";
 import {
@@ -2655,6 +2656,11 @@ export function createWorkspaceLayoutStore(
 }
 
 export const useWorkspaceLayoutStore = createWorkspaceLayoutStore();
+
+/** Keeps workspace layout mode aligned with `ShellLayout.canDockSidebars` before React commits. */
+export function syncWorkspaceLayoutMode(canDockSidebars: boolean): void {
+  useWorkspaceLayoutStore.getState().setLayoutMode(resolveWorkspaceLayoutMode({ canDockSidebars }));
+}
 
 /**
  * The agent tabs that exist right now, including sheet tabs, across every workspace of this host,
