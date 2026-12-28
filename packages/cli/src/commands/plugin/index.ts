@@ -169,8 +169,9 @@ async function requireInstalledPlugin(
     const reason = error instanceof Error ? error.message : String(error);
     throw {
       code: "PLUGIN_REQUIRE_FAILED",
-      message: `Installed plugin "${pluginId}", but could not mark it required: ${reason}`,
-      details: `Fix the cause, then run against the same host: paseo plugin require ${pluginId}`,
+      // The daemon can save the flag and still fail the request, so do not claim it is unset.
+      message: `Installed plugin "${pluginId}", but could not confirm it is required: ${reason}`,
+      details: `Check REQUIRED in "paseo plugin ls" on the same host. If it is "no", fix the cause and run: paseo plugin require ${pluginId}`,
     } satisfies CommandError;
   }
 }

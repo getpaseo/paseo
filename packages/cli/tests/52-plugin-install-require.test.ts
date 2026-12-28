@@ -9,8 +9,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -45,8 +44,6 @@ async function commitAll(directory: string): Promise<void> {
   }
 }
 
-const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-require-directory-"));
-const repository = await mkdtemp(path.join(tmpdir(), "paseo-plugin-require-git-"));
 const context = await createE2ETestContext({ timeout: 45_000 });
 
 async function listPlugins(): Promise<Array<{ id: string; required?: boolean }>> {
@@ -61,6 +58,10 @@ async function remove(id: string): Promise<void> {
 }
 
 try {
+  const directory = path.join(context.workDir, "guard");
+  const repository = path.join(context.workDir, "git-guard");
+  await mkdir(directory);
+  await mkdir(repository);
   await writePlugin(directory, "guard");
   await writePlugin(repository, "git-guard");
   await commitAll(repository);
@@ -76,11 +77,11 @@ try {
     assert.equal(error.code, "PLUGIN_REQUIRE_FAILED");
     assert.equal(
       error.message,
-      'Installed plugin "guard", but could not mark it required: Request failed: Cannot mark a plugin as required while plugins are disabled',
+      'Installed plugin "guard", but could not confirm it is required: Request failed: Cannot mark a plugin as required while plugins are disabled',
     );
     assert.equal(
       error.details,
-      "Fix the cause, then run against the same host: paseo plugin require guard",
+      'Check REQUIRED in "paseo plugin ls" on the same host. If it is "no", fix the cause and run: paseo plugin require guard',
     );
     const plugins = await listPlugins();
     assert.deepEqual(
@@ -130,6 +131,4 @@ try {
   console.log("✓ directory and Git installs are required\n");
 } finally {
   await context.stop();
-  await rm(directory, { recursive: true, force: true });
-  await rm(repository, { recursive: true, force: true });
 }
