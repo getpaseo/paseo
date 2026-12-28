@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, realpathSync, writeFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
@@ -312,6 +312,47 @@ describe("cancelling a start", () => {
 
     expect(pids.filter(isAlive)).toEqual([]);
   });
+
+  // A named pipe holds the launcher's read of paseo.pid open until the test writes the lock.
+  test.skipIf(process.platform === "win32")(
+    "rejects when the read in progress returns a ready daemon after the cancel",
+    async () => {
+      // Outlives the read, so the lock still names a running process when the launcher checks it.
+      const slowToStop = `
+        const { execFileSync } = require("node:child_process");
+        const { writeFileSync } = require("node:fs");
+        const { join } = require("node:path");
+        const home = process.env.PASEO_HOME;
+        process.on("exit", () => writeFileSync(join(home, "exited"), ""));
+        process.on("SIGTERM", () => setTimeout(() => process.exit(0), 500));
+        writeFileSync(join(home, "spawned.pid"), String(process.pid));
+        execFileSync("mkfifo", [join(home, "paseo.pid")]);
+        setTimeout(() => {}, 60_000);
+      `;
+      const abort = new AbortController();
+      const started = startDaemonInstance({
+        home: paseoHome,
+        command: process.execPath,
+        args: ["-e", slowToStop],
+        env: process.env,
+        mode: "managed",
+        signal: abort.signal,
+      });
+      const cancelled = expect(started).rejects.toThrow("cancelled by the test");
+      const pidPath = join(paseoHome, "paseo.pid");
+      await vi.waitFor(() => expect(existsSync(pidPath)).toBe(true), { timeout: 10_000 });
+      const pid = Number(await readFile(join(paseoHome, "spawned.pid"), "utf8"));
+
+      // Opening a pipe for writing resolves once the launcher has opened it for reading.
+      const pipe = await open(pidPath, "w");
+      abort.abort(new Error("cancelled by the test"));
+      await pipe.writeFile(JSON.stringify(lockFor(pid, new Date())));
+      await pipe.close();
+      await cancelled;
+
+      expect(existsSync(join(paseoHome, "exited"))).toBe(true);
+    },
+  );
 });
 
 describe("waiting for a started daemon to become ready", () => {

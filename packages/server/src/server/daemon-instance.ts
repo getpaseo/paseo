@@ -287,8 +287,9 @@ export async function startDaemonInstance(input: {
   let acquired: PidLockInfo | undefined;
   async function waitUntilReady() {
     while (true) {
-      signal?.throwIfAborted();
       const instance = await readDaemonInstance(input.home);
+      // After the read: it can still return a ready daemon that a cancel is already killing.
+      signal?.throwIfAborted();
       if (instance && instance.pid !== child.pid) return { instance, spawned: false };
       if (instance && !acquired) {
         acquired = instance;
