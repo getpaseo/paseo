@@ -21,6 +21,7 @@ import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { answerArchiveWarning } from "../support/helpers/workspace-archive-undo";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
+import { openChangesTreePanel } from "../support/helpers/workspace-tabs";
 
 function workspaceRowTestId(workspaceId: string): string {
   return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
@@ -193,7 +194,8 @@ test.describe("Project with no workspaces persists", () => {
         timeout: 30_000,
       });
       await workspaceRow.click();
-      await expect(page.getByTestId("changes-primary-cta")).toHaveCount(0);
+      await openChangesTreePanel(page);
+      await expect(page.getByTestId("changes-primary-cta")).toHaveAccessibleName("Fetch");
 
       await archiveWorkspaceFromSidebar(page, workspace.workspaceId);
 

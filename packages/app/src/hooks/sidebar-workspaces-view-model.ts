@@ -4,15 +4,12 @@ import type { PrHint } from "@/git/pr-hint";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { resolveWorkspaceBranch, type WorkspaceDescriptor } from "@/stores/session-store";
 import type {
   WorkspaceStructureHostPlacement,
   WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
-import {
-  normalizeCurrentBranch,
-  projectNameForWorkspace,
-} from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
+import { projectNameForWorkspace } from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import { shortenPath } from "@/utils/shorten-path";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
@@ -166,7 +163,7 @@ export function createSidebarWorkspaceEntry(input: {
     title: input.workspace.title ?? null,
     pinnedAt: input.workspace.pinnedAt,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,
-    currentBranch: normalizeCurrentBranch(input.workspace.gitRuntime?.currentBranch),
+    currentBranch: resolveWorkspaceBranch(input.workspace),
     statusBucket: effectiveStatus.status,
     statusEnteredAt: effectiveStatus.enteredAt,
     waitingOn: input.workspace.waitingOn ?? 0,
@@ -494,16 +491,18 @@ export function shouldShowSidebarHostLabels(input: {
   projects: readonly { hosts: readonly { serverId: string }[] }[];
   unownedWorkspaces: readonly { serverId: string }[];
 }): boolean {
-  const serverIds = new Set<string>();
+  let firstServerId: string | undefined;
   for (const project of input.projects) {
     for (const host of project.hosts) {
-      serverIds.add(host.serverId);
+      firstServerId ??= host.serverId;
+      if (host.serverId !== firstServerId) return true;
     }
   }
   for (const workspace of input.unownedWorkspaces) {
-    serverIds.add(workspace.serverId);
+    firstServerId ??= workspace.serverId;
+    if (workspace.serverId !== firstServerId) return true;
   }
-  return serverIds.size >= 2;
+  return false;
 }
 
 export function applyStoredOrdering<T>(input: {

@@ -1,4 +1,3 @@
-import * as QRCode from "qrcode";
 import type { QRCodeToStringOptionsOther } from "qrcode";
 
 const BLACK_ON_WHITE = "\u001b[47m\u001b[30m";
@@ -10,6 +9,7 @@ export async function renderPairingQr(url: string): Promise<string> {
     margin: 4,
   };
 
+  const QRCode = await import("qrcode");
   const qr = await QRCode.toString(url, utf8Options);
   return qr
     .split("\n")

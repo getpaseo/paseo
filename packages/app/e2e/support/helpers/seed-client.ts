@@ -29,6 +29,9 @@ interface SeedProjectDescriptor {
  * prefer those wrappers over reaching for this client directly.
  */
 export interface SeedDaemonClient {
+  fetchAgentTimeline: import("@getpaseo/client/internal/daemon-client").DaemonClient["fetchAgentTimeline"];
+  listAgentQueue: import("@getpaseo/client/internal/daemon-client").DaemonClient["listAgentQueue"];
+  withdrawAgentQueueItem: import("@getpaseo/client/internal/daemon-client").DaemonClient["withdrawAgentQueueItem"];
   patchDaemonConfig(
     config: import("@getpaseo/protocol/messages").MutableDaemonConfigPatch,
   ): Promise<{ config: import("@getpaseo/protocol/messages").MutableDaemonConfig }>;
@@ -182,7 +185,11 @@ export interface SeedDaemonClient {
   sendAgentMessage(
     agentId: string,
     text: string,
-    options?: { sourceAgentId?: string; activeTurnBehavior?: "interrupt" | "steer" | "queue" },
+    options?: {
+      images?: Array<{ data: string; mimeType: string }>;
+      sourceAgentId?: string;
+      activeTurnBehavior?: "interrupt" | "steer" | "queue";
+    },
   ): Promise<void>;
   listAgentBackgroundWork(
     agentId: string,
@@ -234,6 +241,7 @@ export interface SeedDaemonClient {
   onTerminalStreamEvent(
     handler: (event: { terminalId: string; type: string; data?: Uint8Array }) => void,
   ): () => void;
+  restartServer(reason?: string): Promise<unknown>;
   killTerminal(terminalId: string): Promise<{ error: string | null }>;
   scheduleCreate(input: {
     name?: string;

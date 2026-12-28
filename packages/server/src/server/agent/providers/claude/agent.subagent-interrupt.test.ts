@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { ProviderSubagentInputEvent } from "../../provider-subagents/store.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { FakeClaude } from "./test-utils/fake-claude.js";
+import { createAbortedResult } from "./test-utils/query-factory.js";
 
 /**
  * A subagent's lifecycle when its turn is interrupted.
@@ -12,78 +14,17 @@ import { ClaudeAgentClient } from "./agent.js";
  * warrant is terminalizing the children that were running in the foreground, which died with it.
  */
 
-const queryFactory = vi.fn();
-
-/**
- * A query the test feeds one message at a time and never ends, so a turn can be interrupted while
- * the session stays open and keeps streaming — the shape of "background the child, interrupt, keep
- * working" that the whole feature exists for.
- */
-function buildOpenQueryMock() {
-  const pending: unknown[] = [];
-  let wake: (() => void) | null = null;
-  let finished = false;
-
-  const settle = () => {
-    const resume = wake;
-    wake = null;
-    resume?.();
-  };
-
-  const query = {
-    next: vi.fn(async () => {
-      for (;;) {
-        if (pending.length > 0) return { done: false, value: pending.shift() };
-        if (finished) return { done: true, value: undefined };
-        await new Promise<void>((resolve) => {
-          wake = resolve;
-        });
-      }
-    }),
-    interrupt: vi.fn(async () => undefined),
-    return: vi.fn(async () => {
-      finished = true;
-      settle();
-      return undefined;
-    }),
-    close: vi.fn(() => {
-      finished = true;
-      settle();
-    }),
-    setPermissionMode: vi.fn(async () => undefined),
-    setModel: vi.fn(async () => undefined),
-    supportedModels: vi.fn(async () => []),
-    supportedCommands: vi.fn(async () => []),
-    rewindFiles: vi.fn(async () => ({ canRewind: true })),
-    [Symbol.asyncIterator]() {
-      return this;
-    },
-  };
-
-  return {
-    query,
-    push(message: unknown) {
-      pending.push(message);
-      settle();
-    },
-  };
-}
-
 const TASK_ID = "aa482d02957fe96c8";
 const SUBAGENT_ID = "toolu_01TVF5JXom1yoZVoiaEWAoUV";
 const SECOND_SUBAGENT_ID = "toolu_01SyncMarker";
 
 describe("subagent lifecycle across an interrupt", () => {
-  afterEach(() => {
-    queryFactory.mockReset();
-  });
-
   async function startInterruptibleTurn(taskStarted: Record<string, unknown> = {}) {
-    const channel = buildOpenQueryMock();
-    queryFactory.mockImplementation(() => channel.query);
+    const claude = new FakeClaude();
+    claude.interrupt.mockImplementation(async () => claude.emit(createAbortedResult()));
     const session = await new ClaudeAgentClient({
       logger: createTestLogger(),
-      queryFactory,
+      queryFactory: claude.queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     }).createSession({ provider: "claude", cwd: process.cwd() });
 
@@ -93,13 +34,13 @@ describe("subagent lifecycle across an interrupt", () => {
     });
 
     await session.startTurn("delegate work");
-    channel.push({
+    claude.emit({
       type: "system",
       subtype: "init",
       session_id: "bg-session",
       permissionMode: "default",
     });
-    channel.push({
+    claude.emit({
       type: "system",
       subtype: "task_started",
       task_id: TASK_ID,
@@ -111,7 +52,7 @@ describe("subagent lifecycle across an interrupt", () => {
     });
     await vi.waitFor(() => expect(subagentEvents.length).toBeGreaterThan(0));
 
-    return { channel, session, subagentEvents };
+    return { claude, session, subagentEvents };
   }
 
   function statuses(events: ProviderSubagentInputEvent[], id: string): string[] {
@@ -121,9 +62,9 @@ describe("subagent lifecycle across an interrupt", () => {
   }
 
   test("a backgrounded child settles after the turn that spawned it is canceled", async () => {
-    const { channel, session, subagentEvents } = await startInterruptibleTurn();
+    const { claude, session, subagentEvents } = await startInterruptibleTurn();
 
-    channel.push({
+    claude.emit({
       type: "system",
       subtype: "task_updated",
       task_id: TASK_ID,
@@ -132,7 +73,7 @@ describe("subagent lifecycle across an interrupt", () => {
     // Backgrounding is a silent patch — nothing observable follows from it alone. The stream is
     // ordered, so declaring a second subagent behind it and waiting for that declaration proves
     // the patch was consumed.
-    channel.push({
+    claude.emit({
       type: "system",
       subtype: "task_started",
       task_id: "second-task",
@@ -148,7 +89,7 @@ describe("subagent lifecycle across an interrupt", () => {
     await session.interrupt();
 
     // The child was told to outlive the turn, so cancellation says nothing about it...
-    channel.push({
+    claude.emit({
       type: "system",
       subtype: "task_notification",
       task_id: TASK_ID,
@@ -172,12 +113,12 @@ describe("subagent lifecycle across an interrupt", () => {
 
   test("a child spawned in the background is not canceled with the turn that spawned it", async () => {
     // Claude announces a background spawn on task_started itself and sends no task_updated patch.
-    const { channel, session, subagentEvents } = await startInterruptibleTurn({
+    const { claude, session, subagentEvents } = await startInterruptibleTurn({
       is_backgrounded: true,
     });
 
     await session.interrupt();
-    channel.push({
+    claude.emit({
       type: "system",
       subtype: "task_notification",
       task_id: TASK_ID,

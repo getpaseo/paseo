@@ -15,7 +15,10 @@ import type { SendShortcut } from "@/hooks/use-settings";
 import { HardwareKeyboardPresenceProvider, type HardwareKeyboardPresenceSource } from "@/keyboard";
 import { createHardwareKeyboardPresence } from "@/keyboard/internal/hardware-presence";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { createConnectedHostClient } from "@/test/connected-host";
 import { MessageInput } from "./input";
+
+const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
 
 vi.stubGlobal("React", React);
 
@@ -42,11 +45,16 @@ const NO_HARDWARE_KEYBOARD: HardwareKeyboardPresenceSource = createHardwareKeybo
 const EMPTY_REPLACEMENT: TextReplacement = {
   kind: "initial",
   key: "initial:0",
+  documentKey: "initial",
   text: "",
 };
 
 const EMPTY_ATTACHMENTS: [] = [];
 const EMPTY_MENU_ITEMS: [] = [];
+function getEmptyMenuItems(): [] {
+  return EMPTY_MENU_ITEMS;
+}
+const NOOP = () => {};
 
 function renderComposer(options: {
   sendShortcut?: SendShortcut;
@@ -54,10 +62,17 @@ function renderComposer(options: {
   hardwareKeyboard?: HardwareKeyboardPresenceSource;
   onSubmit: (payload: MessagePayload) => void;
 }) {
+  // The draft the composer last reported to its owner.
+  let draft = "";
   const Harness = () => {
     const [value, setValue] = React.useState("");
+    const handleChangeText = React.useCallback((text: string) => {
+      draft = text;
+      setValue(text);
+    }, []);
     const handleSubmit = React.useCallback((payload: MessagePayload) => {
       options.onSubmit(payload);
+      draft = "";
       setValue("");
     }, []);
     return (
@@ -68,14 +83,16 @@ function renderComposer(options: {
               <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
                 <MessageInput
                   value={value}
-                  onChangeText={setValue}
+                  onChangeText={handleChangeText}
                   onSubmit={handleSubmit}
                   attachments={EMPTY_ATTACHMENTS}
                   cwd="/workspace"
-                  attachmentMenuItems={EMPTY_MENU_ITEMS}
+                  getAttachmentMenuItems={getEmptyMenuItems}
                   client={null}
                   defaultSendBehavior="interrupt"
                   sendShortcut={options.sendShortcut ?? "enter"}
+                  dictationTarget={DICTATION_TARGET}
+                  muteAudioWhileDictating={false}
                   textReplacement={EMPTY_REPLACEMENT}
                 />
               </ComposerKeyboardScopeProvider>
@@ -94,7 +111,8 @@ function renderComposer(options: {
     <Harness />
   );
 
-  return render(tree);
+  render(tree);
+  return { draft: () => draft };
 }
 
 describe("MessageInput Enter-to-send across compact and desktop/touch capabilities", () => {
@@ -113,13 +131,13 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await expect.poll(() => Dimensions.get("window").width).toBe(520);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({ onSubmit: (payload) => submitted.push(payload) });
+    const composer = renderComposer({ onSubmit: (payload) => submitted.push(payload) });
 
     const textbox = page.getByRole("textbox", { name: "Message agent..." });
     await textbox.click();
     await userEvent.type(textbox, "hello compact web");
     await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
-    await expect.element(textbox).toHaveValue("hello compact web\n");
+    await expect.poll(composer.draft).toBe("hello compact web\n");
     expect(submitted).toEqual([]);
 
     await userEvent.type(textbox, "second line");
@@ -133,13 +151,16 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await expect.poll(() => Dimensions.get("window").width).toBe(520);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({ sendShortcut: "mod-enter", onSubmit: (payload) => submitted.push(payload) });
+    const composer = renderComposer({
+      sendShortcut: "mod-enter",
+      onSubmit: (payload) => submitted.push(payload),
+    });
 
     const textbox = page.getByRole("textbox", { name: "Message agent..." });
     await textbox.click();
     await userEvent.type(textbox, "line 1");
     await userEvent.keyboard("{Enter}");
-    await expect.element(textbox).toHaveValue("line 1\n");
+    await expect.poll(composer.draft).toBe("line 1\n");
     expect(submitted).toEqual([]);
 
     await userEvent.type(textbox, "line 2");
@@ -153,7 +174,7 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await expect.poll(() => Dimensions.get("window").width).toBe(390);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({
+    const composer = renderComposer({
       pointer: COARSE_POINTER_SOURCE,
       hardwareKeyboard: NO_HARDWARE_KEYBOARD,
       onSubmit: (payload) => submitted.push(payload),
@@ -163,8 +184,58 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await textbox.click();
     await userEvent.type(textbox, "touch draft");
     await userEvent.keyboard("{Enter}");
-    await expect.element(textbox).toHaveValue("touch draft\n");
+    await expect.poll(composer.draft).toBe("touch draft\n");
     expect(submitted).toEqual([]);
+
+    await userEvent.type(textbox, "second line");
+    await expect.poll(composer.draft).toBe("touch draft\nsecond line");
+    expect(submitted).toEqual([]);
+  });
+
+  it("builds attachment menu items lazily when opened rather than on render", async () => {
+    await page.viewport(1280, 800);
+    const onSelectItem = vi.fn();
+    const getItems = vi.fn(() => [
+      { id: "sample", label: "Sample attachment", onSelect: onSelectItem },
+    ]);
+    const connectedClient = createConnectedHostClient({ serverId: "srv-attach" });
+
+    render(
+      <CoreRegistriesProvider>
+        <ViewportProvider>
+          <ToastProvider>
+            <PointerCapabilitiesProvider value={FINE_POINTER_SOURCE}>
+              <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
+                <MessageInput
+                  value=""
+                  onChangeText={NOOP}
+                  onSubmit={NOOP}
+                  attachments={EMPTY_ATTACHMENTS}
+                  cwd="/workspace"
+                  getAttachmentMenuItems={getItems}
+                  client={connectedClient}
+                  defaultSendBehavior="interrupt"
+                  sendShortcut="enter"
+                  dictationTarget={DICTATION_TARGET}
+                  muteAudioWhileDictating={false}
+                  textReplacement={EMPTY_REPLACEMENT}
+                />
+              </ComposerKeyboardScopeProvider>
+            </PointerCapabilitiesProvider>
+          </ToastProvider>
+        </ViewportProvider>
+      </CoreRegistriesProvider>,
+    );
+
+    expect(getItems).not.toHaveBeenCalled();
+
+    const attachButton = page.getByTestId("message-input-attach-button");
+    await attachButton.click();
+    expect(getItems).toHaveBeenCalled();
+
+    const menuItem = page.getByTestId("message-input-attachment-menu-item-sample");
+    await menuItem.click();
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
   });
 
   // Keep this last: getIsElectron() latches true once window.paseoDesktop is observed.
