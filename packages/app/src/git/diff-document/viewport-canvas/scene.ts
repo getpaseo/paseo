@@ -76,6 +76,15 @@ function toDevicePixel(value: number, pixelRatio: number): number {
   return Math.round(value * pixelRatio) / pixelRatio;
 }
 
+/**
+ * Where a document offset lands on the canvas. Each end snaps before subtracting, so things fixed
+ * apart in the document stay that far apart on screen at every scroll offset.
+ */
+function toCanvasY<Paint>(documentY: number, view: SceneView<Paint>): number {
+  "worklet";
+  return toDevicePixel(documentY, view.pixelRatio) - toDevicePixel(view.top, view.pixelRatio);
+}
+
 function paintBody<Picture, Paint>(
   canvas: SceneCanvas<Picture, Paint>,
   scene: DiffScene<Picture>,
@@ -83,7 +92,7 @@ function paintBody<Picture, Paint>(
   view: SceneView<Paint>,
 ): void {
   "worklet";
-  const bodyY = toDevicePixel(file.top + file.headerHeight - view.top, view.pixelRatio);
+  const bodyY = toCanvasY(file.top + file.headerHeight, view);
   const slide = scene.wrapLines ? 0 : horizontalOffsetForPath(view.horizontalOffsets, file.path);
   for (const chunk of file.chunks) {
     const y = bodyY + chunk.offset;
@@ -116,7 +125,7 @@ export function paintScene<Picture, Paint>(
     if (file.bottom <= view.top || file.top >= view.top + view.height) continue;
     paintBody(canvas, scene, file, view);
     // The header goes last, over the rows that scroll beneath it once it is pinned.
-    const headerY = toDevicePixel(pinnedHeaderTop(file, view.top) - view.top, view.pixelRatio);
+    const headerY = toCanvasY(pinnedHeaderTop(file, view.top), view);
     canvas.drawRect(
       { x: 0, y: headerY, width: scene.width, height: file.headerHeight },
       file.path === view.activePath ? view.activeHeaderPaint : view.headerPaint,
