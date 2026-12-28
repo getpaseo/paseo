@@ -185,16 +185,32 @@ test("notes render the same text for the same record", () => {
     const first = renderNightlyNotes(state, { repository: "getpaseo/paseo" });
     const second = renderNightlyNotes(structuredClone(state), { repository: "getpaseo/paseo" });
     assert.equal(first, second);
-    assert.match(first, /## Changes since v0\.21\.3-nightly\.20261214\.1\n\n- Reconnect after/);
-    assert.match(
-      first,
-      /<summary>All changes since Stable 0\.21\.2 \(2 pull requests\)<\/summary>\n\n- Reconnect after the laptop wakes/,
+    const sidebar =
+      "- Move workspaces into a collapsible sidebar ([#201](https://github.com/getpaseo/paseo/pull/201))";
+    const reconnect =
+      "- Reconnect after the laptop wakes from sleep ([#202](https://github.com/getpaseo/paseo/pull/202))";
+    assert.equal(
+      first.slice(first.indexOf("## Changes")),
+      [
+        "## Changes",
+        "",
+        "<details>",
+        "<summary>Changes since v0.21.3-nightly.20261214.1 (1 pull request)</summary>",
+        "",
+        reconnect,
+        "",
+        "</details>",
+        "",
+        "<details>",
+        "<summary>All changes since Stable 0.21.2 (2 pull requests)</summary>",
+        "",
+        reconnect,
+        sidebar,
+        "",
+        "</details>",
+        "",
+      ].join("\n"),
     );
-    assert.match(
-      first,
-      /Move workspaces into a collapsible sidebar \(\[#201\]\(https:\/\/github\.com\/getpaseo\/paseo\/pull\/201\)\)/,
-    );
-    assert.doesNotMatch(first, /first in Nightly/);
   } finally {
     repository.cleanup();
   }
@@ -294,11 +310,9 @@ test("a Nightly that published nowhere is not a baseline and does not block the 
 
     const tuesdayState = recordAll(tuesday.state, tuesday.version, 15);
     const notes = renderNightlyNotes(tuesdayState, { repository: "getpaseo/paseo" });
-    assert.match(
-      notes,
-      /## Changes since Stable 0\.21\.2\n\n- Move workspaces into a collapsible sidebar \(\[#201\]\(https:\/\/github\.com\/getpaseo\/paseo\/pull\/201\)\)/,
-    );
-    assert.doesNotMatch(notes, /<details>/);
+    assert.equal(notes.split("<details>").length - 1, 1, "the lone list is collapsed");
+    assert.match(notes, /All changes since Stable 0\.21\.2 \(1 pull request\)/);
+    assert.match(notes, /- Move workspaces into a collapsible sidebar \(\[#201\]/);
     assert.doesNotMatch(notes, /Changes since v0\.21\.3-nightly/);
 
     // Wednesday's notes measure from Tuesday, the Nightly testers actually had.
@@ -490,7 +504,7 @@ test("the command line plans, retries and renders from nightly.json with v<versi
       `action=skip\nreason=main is still at ${source.slice(0, 12)}, published as 0.21.3-nightly.20261214.1.\ntarget_version=0.21.3-nightly.20261214.1\n`,
     );
     const notes = run(["notes", "--state", statePath, "--repository", "getpaseo/paseo"]);
-    assert.match(notes, /## Changes since Stable 0\.21\.2/);
+    assert.match(notes, /All changes since Stable 0\.21\.2/);
     assert.match(notes, /- Move workspaces into a collapsible sidebar \(\[#201\]/);
     assert.equal(JSON.parse(readFileSync(statePath, "utf8")).nightlies.length, 1);
   } finally {
@@ -1097,11 +1111,11 @@ test("notes include the GPUI preview section only when GPUI builds are attached"
     assert.equal(serializeNightlyState(withGpui), snapshotBefore);
     const downloadsHeading = notes.indexOf("## Downloads");
     const gpuiHeading = notes.indexOf("### Experimental native desktop preview (GPUI)");
-    const changelogHeading = notes.indexOf("## Changes since v0.21.3-nightly.20261214.1");
+    const changesHeading = notes.indexOf("## Changes");
 
     assert.ok(downloadsHeading !== -1);
     assert.ok(gpuiHeading > downloadsHeading);
-    assert.ok(changelogHeading > gpuiHeading);
+    assert.ok(changesHeading > gpuiHeading);
     assert.match(
       notes,
       /The `Paseo-GPUI-NATIVE-EXPERIMENTAL` files in \*\*Assets\*\* are an early native preview for testers on macOS 15\+ \(Apple Silicon\) and Linux x64 \(Vulkan\)\./,
