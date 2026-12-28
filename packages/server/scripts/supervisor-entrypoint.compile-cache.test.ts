@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { getPidLockInfo } from "../src/server/pid-lock.js";
 import { compileCacheReadOf, compileCacheWriteOf } from "../src/test-utils/compile-cache-report.js";
 import { spawnIsolatedSupervisor } from "../src/test-utils/isolated-supervisor.js";
+import { isPlatform } from "../src/test-utils/platform.js";
 import { createTempDir } from "../src/test-utils/temp-dir.js";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
 
@@ -44,10 +45,15 @@ async function bootUntilNodeReports(home: string, expected: (module: string) => 
   }
 }
 
-test("a killed daemon leaves a compile cache that its next start reads", async () => {
-  // Removed last, after both daemons are dead.
-  const home = await createTempDir("paseo-supervisor-compile-cache-");
+// Windows leaves the cache off.
+test.skipIf(isPlatform("win32"))(
+  "a killed daemon leaves a compile cache that its next start reads",
+  async () => {
+    // Removed last, after both daemons are dead.
+    const home = await createTempDir("paseo-supervisor-compile-cache-");
 
-  await bootUntilNodeReports(home, compileCacheWriteOf);
-  await bootUntilNodeReports(home, compileCacheReadOf);
-}, 150_000);
+    await bootUntilNodeReports(home, compileCacheWriteOf);
+    await bootUntilNodeReports(home, compileCacheReadOf);
+  },
+  150_000,
+);

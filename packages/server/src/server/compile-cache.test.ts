@@ -4,6 +4,7 @@ import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, test, vi } from "vitest";
+import { isPlatform } from "../test-utils/platform.js";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import { enableCompileCache, flushCompileCacheAfterReady } from "./compile-cache.js";
 import { sourceLoaderExecArgv } from "./source-loader.js";
@@ -38,14 +39,18 @@ function enableInNewProcess(paseoHome: string, modulePath = MODULE_PATH) {
   return JSON.parse(run.stdout) as { directory: string | null; childSees: string };
 }
 
-test("caches under the Paseo home without handing the cache to child processes", async () => {
-  const home = await createTempDir("paseo-compile-cache-");
+// Windows leaves the cache off.
+test.skipIf(isPlatform("win32"))(
+  "caches under the Paseo home without handing the cache to child processes",
+  async () => {
+    const home = await createTempDir("paseo-compile-cache-");
 
-  const { directory, childSees } = enableInNewProcess(home);
+    const { directory, childSees } = enableInNewProcess(home);
 
-  expect(path.dirname(directory ?? "")).toBe(path.join(home, "cache", "compile"));
-  expect(childSees).toBe("");
-});
+    expect(path.dirname(directory ?? "")).toBe(path.join(home, "cache", "compile"));
+    expect(childSees).toBe("");
+  },
+);
 
 test("does not create a Paseo home that does not exist yet", async () => {
   const home = path.join(await createTempDir("paseo-compile-cache-"), "home");
@@ -69,6 +74,26 @@ test("does not cache a program running from an AppImage mount", async () => {
   const { directory } = enableInNewProcess(home, path.join(mount, "compile-cache.ts"));
 
   expect(directory).toBeNull();
+});
+
+test("leaves the cache off on Windows and schedules no write", async () => {
+  const home = await createTempDir("paseo-compile-cache-");
+  vi.useFakeTimers();
+  let directory: string | undefined;
+  const runtime = {
+    enableCompileCache: (requested?: string) => {
+      directory = requested;
+      return { status: 1 };
+    },
+    getCompileCacheDir: () => directory,
+    flushCompileCache: () => {},
+  };
+
+  enableCompileCache({ PASEO_HOME: home }, runtime, { platform: "win32" });
+  flushCompileCacheAfterReady(runtime);
+
+  expect(directory).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test("starts without a cache when its directory cannot be created", async () => {
@@ -96,6 +121,7 @@ test("flushes once the daemon has had time to serve its first requests, not at r
   let flushes = 0;
 
   flushCompileCacheAfterReady({
+    getCompileCacheDir: () => "cache/compile",
     flushCompileCache: () => {
       flushes += 1;
     },
@@ -111,6 +137,7 @@ test("keeps running when the flush fails", () => {
   vi.useFakeTimers();
 
   flushCompileCacheAfterReady({
+    getCompileCacheDir: () => "cache/compile",
     flushCompileCache: () => {
       throw new Error("disk full");
     },

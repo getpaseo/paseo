@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { resolvePaseoHome } from "./paseo-home.js";
 
 export type CompileCacheRuntime = Partial<
-  Pick<typeof nodeModule, "enableCompileCache" | "flushCompileCache">
+  Pick<typeof nodeModule, "enableCompileCache" | "flushCompileCache" | "getCompileCacheDir">
 >;
 
 // Long enough for a client that connects at ready to get its first answers: writing a cold
@@ -22,7 +22,13 @@ const FLUSH_DELAY_MS = 10_000;
 export function enableCompileCache(
   env: NodeJS.ProcessEnv,
   runtime: CompileCacheRuntime = nodeModule,
+  options: { platform?: NodeJS.Platform } = {},
 ): void {
+  // On Windows (NTFS, Microsoft Defender) the cache costs more than it saves: Defender scans its
+  // thousands of files on every warm start, and writing them the first time froze the daemon for
+  // seconds.
+  if ((options.platform ?? process.platform) === "win32") return;
+
   // Node keys the cache by file path, and an AppImage mounts at a new path on every launch: the
   // cache would grow each time and never be read.
   if (isRunningFromAppImageMount()) return;
@@ -44,6 +50,8 @@ function isRunningFromAppImageMount(): boolean {
  * writes once it has settled.
  */
 export function flushCompileCacheAfterReady(runtime: CompileCacheRuntime = nodeModule): void {
+  // Nothing to write where the cache was left off.
+  if (!runtime.getCompileCacheDir?.()) return;
   setTimeout(() => {
     try {
       runtime.flushCompileCache?.();
