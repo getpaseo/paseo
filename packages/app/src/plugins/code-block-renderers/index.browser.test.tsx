@@ -330,6 +330,25 @@ describe("plugin code block renderers", () => {
     expect(drawnBy()).toEqual(["alpha"]);
   });
 
+  it("reads character references in a fence label", () => {
+    const inputs: PluginCodeBlockRenderInput[] = [];
+    install(
+      plugin("alpha", [renderer("alpha", { languages: ["chart", "c\\+"], inputs })]),
+      plugin("beta", [renderer("beta", { languages: ["c++"] })]),
+    );
+
+    renderOnHost(fence("first", "ch&#97;rt"));
+    expect(drawnBy()).toEqual(["alpha"]);
+    expect(inputs.at(-1)).toMatchObject({ code: "first", language: "chart" });
+
+    renderOnHost(`${fence("first", "ch&#97;rt")}\n\n${fence("second")}`);
+    expect(drawnBy()).toEqual(["alpha", "alpha"]);
+
+    // The parser removes escapes itself, so what is left of an escaped backslash is literal.
+    renderOnHost(`${fence("a", "c\\+&#43;")}\n\n${fence("b", "c\\\\+")}`);
+    expect(drawnBy()).toEqual(["beta", "alpha"]);
+  });
+
   it("keeps the code block while its fence streams and draws it once the fence closes", () => {
     install(
       plugin("alpha", [

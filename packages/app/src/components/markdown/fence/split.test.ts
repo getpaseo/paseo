@@ -1,5 +1,6 @@
 import { createElement, type ReactElement } from "react";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import type { RootContent } from "mdast";
 import { describe, expect, it } from "vitest";
 import { createCodeFenceRegistry, type CodeFence, type CodeFenceRegistry } from "./registry";
 import { splitCodeFences, type CodeFenceSegment } from "./split";
@@ -165,6 +166,240 @@ describe("splitting registered code fences out of Markdown", () => {
 
     expect(lastKey(registryFor(["csv"], (fence) => fence.code !== "first"))).toBe("fence:1");
     expect(lastKey(registryFor(["csv"]))).toBe("fence:1");
+  });
+});
+
+describe("fence labels", () => {
+  const languages = (markdown: string, registered = ["chart"]) =>
+    fences(split(markdown, { registry: registryFor(registered) })).map((fence) => fence.language);
+
+  it.each(["ch&#97;rt", "ch&#x61;rt", "Ch&#65;rt title"])("reads %s alone as chart", (label) => {
+    expect(languages(`\`\`\`${label}\na,b\n\`\`\``)).toEqual(["chart"]);
+    expect(languages(`- ~~~~ ${label}\n  a,b\n  ~~~~`)).toEqual(["chart"]);
+  });
+
+  it("reads escaped punctuation and named references", () => {
+    expect(languages("```c\\+&plus;\nint n;\n```", ["c++"])).toEqual(["c++"]);
+  });
+
+  it("does not decode a label twice", () => {
+    expect(languages("```ch&amp;#97;rt\na,b\n```\n\n```chart\na,b\n```")).toEqual(["chart"]);
+  });
+});
+
+describe("Markdown after a fence in a container", () => {
+  type Shape = string | { [type: string]: Shape[] };
+
+  /** What a fragment draws: list numbers, text and code. Unused definitions draw nothing. */
+  function drawn(nodes: readonly RootContent[]): Shape[] {
+    return nodes.flatMap((node): Shape[] => {
+      if (node.type === "definition") return [];
+      if (node.type === "text") return [node.value];
+      if (node.type === "code") return [{ code: [node.value] }];
+      if (node.type === "paragraph") return drawn(node.children);
+      if (node.type === "list") {
+        const first = node.start ?? 0;
+        return node.children.map((item, index) => ({
+          [node.ordered ? `${first + index}.` : "-"]: drawn(item.children),
+        }));
+      }
+      return "children" in node ? [{ [node.type]: drawn(node.children) }] : [];
+    });
+  }
+
+  function drawing(markdown: string): (Shape[] | "FENCE")[] {
+    return split(markdown).map((segment) =>
+      segment.kind === "fence" ? "FENCE" : drawn(fromMarkdown(segment.source).children),
+    );
+  }
+
+  const lines = (...text: string[]) => text.join("\n");
+
+  it("keeps prose, code and the numbers of every open list", () => {
+    const source = lines(
+      "1. One",
+      "   1. Inner",
+      "",
+      "      ```mermaid",
+      "      graph TD",
+      "      ```",
+      "",
+      "      Continuation",
+      "",
+      "      ```ts",
+      "      if (a) {",
+      "        b();",
+      "      ```",
+      "",
+      "          indented",
+      "",
+      "   2. Next",
+      "2. Two",
+      "",
+      "End",
+    );
+
+    expect(drawing(source)).toEqual([
+      [{ "1.": ["One", { "1.": ["Inner"] }] }],
+      "FENCE",
+      [
+        "Continuation",
+        { code: ["if (a) {\n  b();"] },
+        { code: ["indented"] },
+        { "2.": ["Next"] },
+        { "2.": ["Two"] },
+        "End",
+      ],
+    ]);
+  });
+
+  it("starts the next item after prose that touches it", () => {
+    expect(
+      drawing("1. One\n   ```mermaid\n   graph TD\n   ```\n   Then this.\n2. Two\n3. Three"),
+    ).toEqual([
+      [{ "1.": ["One"] }],
+      "FENCE",
+      ["Then this.", { "2.": ["Two"] }, { "3.": ["Three"] }],
+    ]);
+  });
+
+  it.each([
+    ["one list marker for every item", "1."],
+    ["counted markers", "11."],
+  ])("numbers items by their position with %s", (_name, eleventh) => {
+    const source = lines(
+      ...Array.from({ length: 9 }, (_, index) => `1. item ${index + 1}`),
+      "1. ten",
+      "",
+      "   ```mermaid",
+      "   graph TD",
+      "   ```",
+      "",
+      `${eleventh} eleven`,
+      "",
+      `${" ".repeat(eleventh.length + 1)}more`,
+    );
+
+    expect(drawing(source).at(-1)).toEqual([{ "11.": ["eleven", "more"] }]);
+  });
+
+  it("measures tabs in four-column stops", () => {
+    const after = (marker: string, indent: string, ...rest: string[]) =>
+      drawing(
+        lines(`${marker}item`, "", `${indent}\`\`\`mermaid`, `${indent}\`\`\``, "", ...rest),
+      ).at(-1);
+
+    // The tab is the item's four columns; the two spaces belong to the code.
+    expect(after("1.  ", "    ", "\t```ts", "\t  code", "\t```")).toEqual([{ code: ["  code"] }]);
+    // Two columns are the item's, four make indented code.
+    expect(after("- ", "  ", "\t  code")).toEqual([{ code: ["code"] }]);
+    expect(after("- ", "  ", "\t\tcode")).toEqual([{ code: ["  code"] }]);
+    // Half of the tab belongs to the item.
+    expect(after("- ", "  ", "\tprose")).toEqual(["prose"]);
+    // A tab inside a fence is code, whatever column it starts at.
+    expect(after("1. ", "   ", "   ```make", "   all:", "   \tcmd", "   ```")).toEqual([
+      { code: ["all:\n\tcmd"] },
+    ]);
+  });
+
+  it("keeps quotes around and inside lists", () => {
+    const source = lines(
+      "> 1. One",
+      ">",
+      ">    ```mermaid",
+      ">    graph TD",
+      ">    ```",
+      ">",
+      ">    more",
+      "> 2. Two",
+      "",
+      "- Three",
+      "",
+      "  > ```mermaid",
+      "  > graph TD",
+      "  > ```",
+      "  > quoted",
+      "",
+      "  tail",
+    );
+
+    expect(drawing(source)).toEqual([
+      [{ blockquote: [{ "1.": ["One"] }] }],
+      "FENCE",
+      [{ blockquote: ["more", { "2.": ["Two"] }] }, { "-": ["Three"] }],
+      "FENCE",
+      [{ blockquote: ["quoted"] }, "tail"],
+    ]);
+  });
+
+  it("keeps a quote nested after a quoted list", () => {
+    const source = lines(
+      "> 1. ```mermaid",
+      ">    graph TD",
+      ">    ```",
+      ">",
+      "> > ```ts",
+      "> > code",
+      "> > ```",
+    );
+
+    expect(drawing(source).at(-1)).toEqual([
+      { blockquote: [{ blockquote: [{ code: ["code"] }] }] },
+    ]);
+  });
+
+  it("keeps a tab-indented fence closed when its item gets a longer number", () => {
+    const source = lines(
+      "9.   ```mermaid",
+      "     graph TD",
+      "     ```",
+      "",
+      "9.   ```make",
+      "\t all:",
+      "\t \tcmd",
+      "\t ```",
+      "",
+      "\t after",
+    );
+
+    expect(drawing(source).at(-1)).toEqual([{ "10.": [{ code: ["all:\n\tcmd"] }, "after"] }]);
+  });
+
+  it("draws no empty quote or fragment beside a fence", () => {
+    expect(drawing("> ```mermaid\n> graph TD\n> ```\n\nAfter")).toEqual(["FENCE", ["After"]]);
+    expect(drawing(`- a\n\n  \`\`\`mermaid\n  \`\`\`\n\n  \`\`\`mermaid\n  \`\`\``)).toEqual([
+      [{ "-": ["a"] }],
+      "FENCE",
+      "FENCE",
+    ]);
+  });
+
+  it("keeps lists that start on their parent's line", () => {
+    expect(
+      drawing(lines("- 3. a", "", "     ```mermaid", "     ```", "", "     b", "  4. c", "- d")),
+    ).toEqual([[{ "-": [{ "3.": ["a"] }] }], "FENCE", ["b", { "4.": ["c"] }, { "-": ["d"] }]]);
+  });
+
+  it("cuts several fences out of one list", () => {
+    const card = (indent: string) => [`${indent}\`\`\`mermaid`, `${indent}\`\`\``];
+    const source = lines(
+      "1. a",
+      ...card("   "),
+      "   b",
+      "1. c",
+      ...card("   "),
+      "1. d",
+      "",
+      "   e",
+    );
+
+    expect(drawing(source)).toEqual([
+      [{ "1.": ["a"] }],
+      "FENCE",
+      ["b", { "2.": ["c"] }],
+      "FENCE",
+      [{ "3.": ["d", "e"] }],
+    ]);
   });
 });
 
