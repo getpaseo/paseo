@@ -72,6 +72,7 @@ describe("persistence hooks", () => {
         toolPolicy: {
           preapproved: [{ kind: "mcp", server: "paseo", tool: "report_status" }],
         },
+        paseoTools: { enabled: false },
         systemPrompt: "Use speak first.",
         mcpServers: {
           paseo: {
@@ -95,6 +96,7 @@ describe("persistence hooks", () => {
       toolPolicy: {
         preapproved: [{ kind: "mcp", server: "paseo", tool: "report_status" }],
       },
+      paseoTools: { enabled: false },
       systemPrompt: "Use speak first.",
       mcpServers: {
         paseo: {
@@ -113,6 +115,7 @@ describe("persistence hooks", () => {
       lastModeId: null,
       config: {
         model: "gpt-5.4-mini",
+        paseoTools: { disabledTools: ["create_agent"] },
         systemPrompt: "Confirm and speak first.",
         mcpServers: {
           paseo: {
@@ -129,6 +132,7 @@ describe("persistence hooks", () => {
       cwd: "/tmp/project",
       modeId: undefined,
       model: "gpt-5.4-mini",
+      paseoTools: { disabledTools: ["create_agent"] },
       systemPrompt: "Confirm and speak first.",
       mcpServers: {
         paseo: {

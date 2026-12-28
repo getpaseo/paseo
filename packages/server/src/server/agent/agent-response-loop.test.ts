@@ -475,3 +475,43 @@ describe("generateStructuredAgentResponseWithFallback", () => {
     ).rejects.toBeInstanceOf(StructuredAgentFallbackError);
   });
 });
+
+describe("generateStructuredAgentResponse", () => {
+  it("creates the helper outside any workspace, with what it is for", async () => {
+    const created: unknown[][] = [];
+    const manager = {
+      createAgent: async (...args: unknown[]) => {
+        created.push(args);
+        return { id: "helper-1" };
+      },
+      runAgent: async () => ({ finalText: '{"message":"Add tests"}', timeline: [] }),
+      closeAgent: async () => undefined,
+      deleteAgentState: async () => undefined,
+    } as unknown as AgentManager;
+
+    const result = await generateStructuredAgentResponse({
+      manager,
+      agentConfig: { provider: "claude", cwd: "/project", internal: true },
+      prompt: "Write a commit message",
+      schema: z.object({ message: z.string() }),
+      helper: { kind: "commit-message", workspaceId: "wks_1" },
+    });
+
+    expect(result).toEqual({ message: "Add tests" });
+    expect(created).toEqual([
+      [
+        {
+          provider: "claude",
+          cwd: "/project",
+          internal: true,
+        },
+        undefined,
+        {
+          persistSession: undefined,
+          workspaceId: undefined,
+          helper: { kind: "commit-message", workspaceId: "wks_1" },
+        },
+      ],
+    ]);
+  });
+});

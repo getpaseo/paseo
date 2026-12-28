@@ -15,11 +15,12 @@ const GIT_MENU_PAGE_ID = "workspace-git-actions";
 
 interface WorkspaceActionsProps {
   serverId: string;
+  workspaceId: string;
   cwd: string;
 }
 
-export function WorkspaceActions({ serverId, cwd }: WorkspaceActionsProps) {
-  const { gitActions } = useGitActions({ serverId, cwd });
+export function WorkspaceActions({ serverId, workspaceId, cwd }: WorkspaceActionsProps) {
+  const { gitActions } = useGitActions({ serverId, workspaceId, cwd });
 
   return <GitActionsSplitButton gitActions={gitActions} />;
 }
@@ -35,14 +36,16 @@ export interface WorkspaceGitMenuPage {
  */
 export function useWorkspaceGitMenuPage({
   serverId,
+  workspaceId,
   cwd,
 }: {
   serverId: string;
+  workspaceId: string;
   cwd: string | null;
 }): WorkspaceGitMenuPage {
   const { t } = useTranslation();
   const runGitAction = useGitActionRunner();
-  const { gitActions } = useGitActions({ serverId, cwd: cwd ?? "" });
+  const { gitActions } = useGitActions({ serverId, workspaceId, cwd: cwd ?? "" });
 
   return useMemo(() => {
     if (!cwd) {

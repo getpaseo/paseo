@@ -74,6 +74,7 @@ Paseo 通过两个入口提供自动化能力：面向 Paseo 内部 Agent 的内
 - 设置 `enabled: false` 会为该 Provider ID 移除内置 Paseo 工具。
 - 在 `disabledTools` 中列出确切的工具 ID 只会隐藏这些工具。
 - 自定义 Provider 定义不会通过 `extends` 继承 `paseoTools`。请为每个自定义 Provider ID 单独配置。
+- Agent 可以用自己的 `paseoTools` 收窄其 Provider 的策略，在创建时设置，例如由插件的 [`agent.create.before`](/docs/reference/plugins#agentcreatebefore) 钩子设置。任一策略都可以移除整个目录，两者的 `disabledTools` 会合并，所以 Agent 永远不会得到其 Provider 隐藏的工具。
 - 浏览器工具仍然需要开启 `daemon.tools.groups.browser: true` 并连接一个浏览器主机。仅用于语音的 `speak` 工具不受此策略控制。
 
 这项设置仅限制呈现给 Agent 的工具目录。对于可以通过 shell 访问主机的 Agent，它不是安全边界。

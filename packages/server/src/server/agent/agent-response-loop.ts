@@ -1,7 +1,7 @@
 import { z } from "zod";
 import Ajv, { type ErrorObject, type Options as AjvOptions } from "ajv";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
-import type { AgentManager } from "./agent-manager.js";
+import type { AgentManager, CreateAgentOptions } from "./agent-manager.js";
 
 export interface StructuredGenerationLogger {
   info: (obj: object, msg?: string) => void;
@@ -102,6 +102,8 @@ export interface StructuredAgentGenerationOptions<T> {
   maxRetries?: number;
   schemaName?: string;
   timeoutMs?: number;
+  /** Which of Paseo's helpers this is, and the workspace it works for; plugins see it on open. */
+  helper?: CreateAgentOptions["helper"];
 }
 
 export interface StructuredAgentGenerationWithFallbackOptions<T> {
@@ -120,6 +122,7 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
   timeoutMs?: number;
   logger?: StructuredGenerationLogger;
   runner?: <TResult>(options: StructuredAgentGenerationOptions<TResult>) => Promise<TResult>;
+  helper?: CreateAgentOptions["helper"];
 }
 
 // Re-export from the legacy module path so existing server consumers keep working.
@@ -385,6 +388,7 @@ export async function generateStructuredAgentResponse<T>(
   const agent = await manager.createAgent(agentConfig, agentId, {
     persistSession,
     workspaceId: undefined,
+    ...(options.helper ? { helper: options.helper } : {}),
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
@@ -453,6 +457,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     timeoutMs,
     logger,
     runner,
+    helper,
   } = options;
 
   if (providers.length === 0) {
@@ -519,6 +524,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
         schemaName,
         persistSession,
         timeoutMs: remainingMs,
+        ...(helper ? { helper } : {}),
         agentConfig: {
           ...agentConfigOverrides,
           provider: candidate.provider,

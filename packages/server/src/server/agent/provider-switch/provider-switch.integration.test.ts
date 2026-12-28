@@ -535,6 +535,30 @@ describe("AgentManager provider switching", () => {
     expect(manager.getAgent(created.id)?.config.toolPolicy).toEqual(toolPolicy);
   });
 
+  it("keeps Paseo's tools off for a chat that turned them off, on the provider it switches to", async () => {
+    const { cwd, manager } = createHarness();
+    const paseoTools = { enabled: false };
+    const live = await manager.createAgent(
+      { provider: "claude", cwd, paseoTools },
+      randomUUID(),
+      {},
+    );
+    await runAndWaitIdle(manager, live.id, "On Claude", "msg-1");
+    await manager.switchAgentProvider(live.id, { toProvider: "codex" });
+    expect(manager.getAgent(live.id)?.config.paseoTools).toEqual(paseoTools);
+    expect(manager.getPaseoToolPolicy(live.id)).toEqual(paseoTools);
+
+    const closed = await manager.createAgent(
+      { provider: "claude", cwd, paseoTools },
+      randomUUID(),
+      {},
+    );
+    await runAndWaitIdle(manager, closed.id, "Stored turn", "msg-2");
+    await manager.closeAgent(closed.id);
+    await manager.switchAgentProvider(closed.id, { toProvider: "codex" });
+    expect(manager.getPaseoToolPolicy(closed.id)).toEqual(paseoTools);
+  });
+
   it("switches a closed agent directly from SQLite history without booting the old provider", async () => {
     const { cwd, manager, claude, codex } = createHarness();
     const created = await manager.createAgent(

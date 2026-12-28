@@ -5390,6 +5390,40 @@ test("metadata needs a host that advertises entityMetadata and sends nothing to 
   expect(mock.sent).toHaveLength(0);
 });
 
+test("an agent's own Paseo tools policy needs a host that keeps it", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  // An older host would drop the policy and leave Paseo's tools on, so nothing is sent.
+  const update = "Update the host to set an agent's Paseo tools.";
+  await expect(
+    client.createAgent({ provider: "codex", cwd: "/tmp/project", paseoTools: { enabled: false } }),
+  ).rejects.toThrow(update);
+  await expect(
+    client.createWorkspace({
+      source: { kind: "directory", path: "/tmp/project" },
+      agent: { provider: "codex", cwd: "/tmp/project", paseoTools: { enabled: false } },
+    }),
+  ).rejects.toThrow(update);
+  await expect(
+    client.resumeAgent(
+      { provider: "codex", sessionId: "session-1" },
+      { paseoTools: { enabled: false } },
+    ),
+  ).rejects.toThrow(update);
+  expect(mock.sent).toHaveLength(0);
+});
+
 test("sends internal workspace creation and internal listings only to hosts that support them", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -13967,6 +14001,9 @@ const gatedCalls: Record<string, GatedCall> = {
   setWorkspaceMetadata: { call: (c) => c.setWorkspaceMetadata("w", {}) },
   "resumeAgent with a tool policy": {
     call: (c) => c.resumeAgent(persistence, { toolPolicy: { preapproved: [], unmatched: "deny" } }),
+  },
+  "resumeAgent with its own Paseo tools policy": {
+    call: (c) => c.resumeAgent(persistence, { paseoTools: { enabled: false } }),
   },
   listAgentTimelinePrompts: {
     call: (c) => c.listAgentTimelinePrompts("a"),

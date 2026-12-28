@@ -165,6 +165,8 @@ function readCheckoutFacts(gitStatus: CheckoutStatusPayload | null): CheckoutFac
 
 interface UseGitActionsInput {
   serverId: string;
+  /** The workspace these actions are started from; several can share a checkout. */
+  workspaceId: string | null | undefined;
   cwd: string;
 }
 
@@ -179,7 +181,11 @@ interface OperationToasts {
   failure: string;
 }
 
-export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActionsResult {
+export function useGitActions({
+  serverId,
+  workspaceId,
+  cwd,
+}: UseGitActionsInput): UseGitActionsResult {
   const { t } = useTranslation();
   const toast = useToast();
   const reportError = useGitErrorToast();
@@ -270,7 +276,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
 
   const handlers = useMemo(() => {
     const store = useCheckoutGitActionsStore.getState();
-    const target = { serverId, cwd };
+    const target = { serverId, cwd, workspaceId: workspaceId ?? undefined };
     const vocabulary = forgeVocabulary(forge);
 
     function report(operation: Promise<void>, { success, failure }: OperationToasts) {
@@ -369,6 +375,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
     serverId,
     t,
     toast,
+    workspaceId,
   ]);
 
   const actionsDisabled = !isGit || Boolean(status?.error) || isStatusLoading;

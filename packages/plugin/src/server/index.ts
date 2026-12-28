@@ -53,6 +53,7 @@ export type {
   PluginCommandRunRequest,
   PluginHookAgent,
   PluginSessionOpenCapabilities,
+  PluginAgentHelper,
   PluginSessionOpenRequest,
   PluginTurnOutcome,
   PluginLifecycleEvents,

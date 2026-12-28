@@ -76,6 +76,7 @@ Run `paseo reload` after editing [`config.json`](/docs/reference/configuration#c
 - Setting `enabled: false` removes built-in Paseo tools for that provider ID.
 - Listing exact tool IDs in `disabledTools` hides only those tools.
 - Custom provider definitions do not inherit `paseoTools` through `extends`. Configure each custom provider ID separately.
+- An agent can narrow its provider's policy with its own `paseoTools`, set at creation, for example by a plugin's [`agent.create.before`](/docs/reference/plugins#agentcreatebefore) hook. Either policy can remove the catalog, and their `disabledTools` add up, so an agent never gets a tool its provider hides.
 - Browser tools still require `daemon.tools.groups.browser: true` and a connected browser host. The voice-only `speak` tool is separate from this policy.
 
 This setting limits the tool catalog presented to an agent. It is not a security boundary for an agent that can access the host through a shell.

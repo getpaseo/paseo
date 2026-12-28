@@ -1833,14 +1833,15 @@ Receives `{ request: { config, env?, metadata, workspaceId } }`. Config and `met
 
 **`agent.create.before.config`** uses `AgentSessionConfig`:
 
-| Fields                       | Constraint                                                                 |
-| ---------------------------- | -------------------------------------------------------------------------- |
-| `provider`, `model`          | Separate fields; changing provider may require changing model/mode/options |
-| `modeId`, `thinkingOptionId` | Provider-specific selections                                               |
-| `title`, `systemPrompt`      | Agent configuration                                                        |
-| `providerOptions`            | Provider options, including speed and auto-accept selections               |
-| `mcpServers`, `toolPolicy`   | MCP configuration and [tool policy](/docs/reference/sdk#tool-policy)       |
-| `cwd`                        | Cannot change                                                              |
+| Fields                       | Constraint                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `provider`, `model`          | Separate fields; changing provider may require changing model/mode/options                          |
+| `modeId`, `thinkingOptionId` | Provider-specific selections                                                                        |
+| `title`, `systemPrompt`      | Agent configuration                                                                                 |
+| `providerOptions`            | Provider options, including speed and auto-accept selections                                        |
+| `mcpServers`, `toolPolicy`   | MCP configuration and [tool policy](/docs/reference/sdk#tool-policy)                                |
+| `paseoTools`                 | Narrows the provider's [Paseo tools policy](/docs/mcp#limit-paseo-tools-by-provider) for this agent |
+| `cwd`                        | Cannot change                                                                                       |
 
 #### Change saved configuration
 
@@ -1933,6 +1934,7 @@ server.addHook("agent.open.before", async ({ request }, { paseo }) => {
 | `labels`       | Read-only string map; creation labels on create, stored labels on resume.                                                                                                                                                                                                                                                                                                                                                                             |
 | `metadata`     | Read-only JSON map; the [metadata](#metadata) stored on the agent.                                                                                                                                                                                                                                                                                                                                                                                    |
 | `capabilities` | Read-only `PluginSessionOpenCapabilities` (`tools`, `disabledTools`, `appendSystemPrompt`, `mcpServers`). Omitted returns keep it unchanged. `tools`, `appendSystemPrompt`, and `mcpServers` are `false` for `purpose: "history"`; on ACP providers, HTTP MCP support is finalized after the agent connects; on plugin providers, `appendSystemPrompt` indicates that Paseo delivers `config.systemPrompt` rather than whether the plugin applies it. |
+| `helper`       | Read-only `{ kind, workspaceId }`, only on Paseo's own helper agents. See [Paseo's helper agents](#helper-agents).                                                                                                                                                                                                                                                                                                                                    |
 | `tools`        | Editable `AgentToolDefinition[]`, local to this plugin. See [Attach tools to agents](#attach-tools-to-agents).                                                                                                                                                                                                                                                                                                                                        |
 | `mcpServers`   | Editable launch-only server map, local to this plugin. See [Inject MCP servers](#inject-mcp-servers).                                                                                                                                                                                                                                                                                                                                                 |
 | `reason`       | `create`, `resume`, `refresh`, `import`                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -1957,6 +1959,20 @@ server.addHook("agent.open.before", async ({ request }) => ({
 - The harness does not always start in the agent's directory. Codex starts it in the daemon's directory, and OpenCode starts its server in the `opencode-home` directory under the Paseo home. Both send the session directory over their protocol. If your launcher needs the directory, put `request.cwd` in the wrap's arguments.
 - Keep the system temp directory visible inside the wrap. Paseo writes the Pi extension there before it starts Pi, and Claude Code writes its tool output there. A launcher that hides it behind an empty private directory breaks those sessions.
 - The wrap covers the processes that Paseo starts for the session: the harness, the stdio MCP servers that Paseo hosts for the agent, and the terminals that an ACP agent asks Paseo to run. Paseo's host terminal tools, provider availability and catalog probes, and draft discovery run outside it.
+
+#### Paseo's helper agents {#helper-agents}
+
+Paseo starts short-lived helper agents to write commit messages (`commit-message`), pull request titles and bodies (`pull-request`), and a new workspace's title and branch name (`workspace-name`). Agent creation, archive, and close hooks skip them; `agent.open.before` runs for them. A helper belongs to no workspace, so `workspaceId` is `null`. `helper.workspaceId` names the workspace whose content the helper reads, or is `null` when the request named none, such as a commit made through the SDK without one.
+
+To run a workspace's helpers where its agents run, wrap them by `helper.workspaceId`:
+
+```ts
+server.addHook("agent.open.before", async ({ request }) => {
+  const workspaceId = request.workspaceId ?? request.helper?.workspaceId ?? null;
+  if (!workspaceId || !isSandboxed(workspaceId)) return undefined;
+  return { ...request, wrap: sandboxWrap(workspaceId, request.cwd) };
+});
+```
 
 #### Append instructions on every session opening
 
@@ -2392,7 +2408,7 @@ Runs before the daemon creates or redeems an access invitation. Receives `{ requ
 
 ### Background agents
 
-Agent hooks exclude the daemon's private disposable helpers. Background agents and the agents in background workspaces use the same hooks.
+Agent hooks other than `agent.open.before` exclude [Paseo's own helper agents](#helper-agents). Background agents and the agents in background workspaces use the same hooks.
 
 A [background agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent) is a helper hidden from tabs, lists and attention. Every hook's `agent.background` and the `agent.open.before` request's `background` are `true` for one, so you can skip it without a lookup:
 
