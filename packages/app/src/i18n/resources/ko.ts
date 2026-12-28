@@ -4023,6 +4023,10 @@ export const ko: TranslationResources = {
           accessibilityLabel: "도구 활성화",
           updateFailed: "도구를 업데이트할 수 없습니다.",
         },
+        defaultSystemPrompt: {
+          title: "기본 시스템 프롬프트",
+          hint: "에이전트에게 Paseo에서 실행 중이라는 것과 활성화된 Paseo 기능을 알려 줍니다",
+        },
         systemPrompt: {
           title: "시스템 프롬프트",
           hint: "모든 에이전트에 시스템 프롬프트를 추가합니다",

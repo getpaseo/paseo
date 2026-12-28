@@ -149,6 +149,37 @@ export function paseoToolsSwitch(scope: Page | Locator): Locator {
   return scope.getByRole("switch", { name: "Enable tools", exact: true });
 }
 
+export function defaultSystemPromptSwitch(scope: Page | Locator): Locator {
+  return scope.getByRole("switch", { name: "Default system prompt", exact: true });
+}
+
+/** The host's two system prompt settings, read from the host itself. */
+export async function hostSystemPrompts(host: {
+  port: number;
+}): Promise<{ defaultSystemPrompt: boolean | undefined; appendSystemPrompt: string }> {
+  const client = await connectDaemonClient<
+    Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
+  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
+  try {
+    const { defaultSystemPrompt, appendSystemPrompt } = (await client.getDaemonConfig()).config;
+    return { defaultSystemPrompt, appendSystemPrompt };
+  } finally {
+    await client.close();
+  }
+}
+
+/** Writes the user's own "System prompt" in Settings → Tools & prompts. */
+export async function saveSystemPrompt(page: Page, prompt: string): Promise<void> {
+  await page
+    .getByTestId("host-page-append-system-prompt-card")
+    .getByRole("button", { name: "Edit", exact: true })
+    .click();
+  const sheet = page.getByTestId("host-page-append-system-prompt-sheet");
+  await sheet.getByRole("textbox", { name: "Append system prompt", exact: true }).fill(prompt);
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+}
+
 /** Whether the host gives its agents Paseo tools, read from the host itself. */
 export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise<boolean> {
   const client = await connectDaemonClient<

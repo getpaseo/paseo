@@ -3985,6 +3985,10 @@ export const ja: TranslationResources = {
           accessibilityLabel: "ツールを有効にする",
           updateFailed: "ツールを更新できませんでした。",
         },
+        defaultSystemPrompt: {
+          title: "デフォルトのシステムプロンプト",
+          hint: "Paseo 内で実行していることと、有効な Paseo の機能をエージェントに伝えます",
+        },
         systemPrompt: {
           title: "システムプロンプト",
           hint: "すべてのエージェントにシステムプロンプトを追加します",

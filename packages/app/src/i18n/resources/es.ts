@@ -4008,6 +4008,10 @@ export const es: TranslationResources = {
           accessibilityLabel: "Habilitar herramientas",
           updateFailed: "No se pudieron actualizar las herramientas.",
         },
+        defaultSystemPrompt: {
+          title: "Aviso del sistema predeterminado",
+          hint: "Indica a los agentes que se ejecutan en Paseo y qué funciones de Paseo están habilitadas",
+        },
         systemPrompt: {
           title: "Aviso del sistema",
           hint: "Agrega un mensaje del sistema a todos los agentes.",

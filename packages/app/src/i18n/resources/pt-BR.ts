@@ -3988,6 +3988,10 @@ export const ptBR: TranslationResources = {
           accessibilityLabel: "Ativar ferramentas",
           updateFailed: "Não foi possível atualizar as ferramentas.",
         },
+        defaultSystemPrompt: {
+          title: "Prompt do sistema padrão",
+          hint: "Informa aos agentes que estão sendo executados no Paseo e quais recursos do Paseo estão ativados",
+        },
         systemPrompt: {
           title: "Prompt do sistema",
           hint: "Adiciona um prompt do sistema a todos os agentes",
