@@ -183,6 +183,62 @@ describe("diff hit testing", () => {
     ).toMatchObject({ kind: "cell", position: { rowIndex: visible!.index } });
   });
 
+  it("hits the active pinned header while an incoming header slides underneath it", () => {
+    const fileAInput = singleAdditionFile("src/a.ts", "first line");
+    const fileBInput = singleAdditionFile("src/b.ts", "second line");
+    const model = buildModel("unused", { files: [fileAInput, fileBInput], wrapLines: false });
+    const fileA = model.files[0]!;
+    const fileB = model.files[1]!;
+    // Scroll so fileB's header is halfway underneath fileA's stationary pinned header (overlap = 15px).
+    const scrollTop = fileB.top - 15;
+    expect(scrollTop).toBeGreaterThan(fileA.top);
+    expect(scrollTop).toBeLessThan(fileA.bottom);
+
+    // Upper half (0..15) hits the active pinned fileA.
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: scrollTop + 5,
+        horizontalOffset: 0,
+        scrollTop,
+      }),
+    ).toEqual({ kind: "header", path: fileA.path });
+
+    // Lower half (15..30) is still covered by fileA on top, so it hits fileA (NOT fileB underneath).
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: scrollTop + 20,
+        horizontalOffset: 0,
+        scrollTop,
+      }),
+    ).toEqual({ kind: "header", path: fileA.path });
+
+    // Exposed portion below the pinned header (30..45) hits fileB's inline header.
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: scrollTop + 35,
+        horizontalOffset: 0,
+        scrollTop,
+      }),
+    ).toEqual({ kind: "header", path: fileB.path });
+
+    // At scrollTop === fileB.top, fileB swaps in as the sole active pinned header.
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: fileB.top + 5,
+        horizontalOffset: 0,
+        scrollTop: fileB.top,
+      }),
+    ).toEqual({ kind: "header", path: fileB.path });
+  });
+
   it("selects one source line for context-menu copy", () => {
     const model = buildModel("copy this", { wrapLines: false });
     const cell = changedCell(model);
@@ -320,6 +376,28 @@ function position(
     cellIndex,
     side: cell.reviewTarget?.side ?? (cellIndex === 0 ? "old" : "new"),
     sourceOffset: cellOffset,
+  };
+}
+
+function singleAdditionFile(path: string, content: string): ParsedDiffFile {
+  return {
+    path,
+    isNew: false,
+    isDeleted: false,
+    additions: 1,
+    deletions: 0,
+    hunks: [
+      {
+        oldStart: 1,
+        oldCount: 0,
+        newStart: 1,
+        newCount: 1,
+        lines: [
+          { type: "header", content: "@@ -1,0 +1,1 @@" },
+          { type: "add", content },
+        ],
+      },
+    ],
   };
 }
 
