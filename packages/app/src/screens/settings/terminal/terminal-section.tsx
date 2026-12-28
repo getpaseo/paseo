@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { FormTextInput } from "@/components/ui/form-field";
 import { parseTerminalScrollbackLines, useAppSettings } from "@/hooks/use-settings";
-import { settingsStyles } from "@/styles/settings";
 
 export function TerminalSection() {
   const { t } = useTranslation();
@@ -31,16 +29,11 @@ export function TerminalSection() {
 
   return (
     <SettingsSection title={t("settings.sections.terminal")}>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>
-              {t("settings.general.terminalScrollback.label")}
-            </Text>
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.general.terminalScrollback.description")}
-            </Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.general.terminalScrollback.label")}
+          hint={t("settings.general.terminalScrollback.description")}
+        >
           <FormTextInput
             initialValue={scrollbackValue}
             onChangeText={handleChangeText}
@@ -49,18 +42,21 @@ export function TerminalSection() {
             keyboardType="number-pad"
             inputMode="numeric"
             selectTextOnFocus
-            style={styles.scrollbackInput}
+            frameStyle={styles.scrollbackFrame}
+            inputStyle={styles.scrollbackInput}
             accessibilityLabel={t("settings.general.terminalScrollback.accessibilityLabel")}
           />
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
     </SettingsSection>
   );
 }
 
 const styles = StyleSheet.create({
-  scrollbackInput: {
+  scrollbackFrame: {
     width: 112,
+  },
+  scrollbackInput: {
     textAlign: "right",
   },
 });

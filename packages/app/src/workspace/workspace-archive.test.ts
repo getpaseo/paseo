@@ -8,8 +8,6 @@ import {
   isWorkspaceArchiveUndoPending,
   isWorkspaceArchiveUndoRestoringAgent,
 } from "@/contexts/session-workspace-upserts";
-import { queryClient } from "@/data/query-client";
-import { allAgentHistoryQueryKey } from "@/hooks/agent-history-query-key";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
 import {
@@ -22,6 +20,7 @@ import {
   runWorkspaceArchiveAttempt,
   subscribeWorkspaceArchiveAttempts,
   undoWorkspaceArchiveOptimistically,
+  WorkspaceArchiveBlockedError,
   type WorkspaceArchiveTarget,
 } from "@/workspace/workspace-archive";
 
@@ -285,17 +284,6 @@ describe("archiveWorkspaceOptimistically", () => {
     expect(storedWorkspace(archived.id)).toBeUndefined();
   });
 
-  it("marks cached agent history stale once the host has archived the workspace", async () => {
-    const historyKey = [...allAgentHistoryQueryKey([SERVER_ID]), "workspace-1"];
-    queryClient.setQueryData(historyKey, { pages: [], pageParams: [] });
-    const client = createClient(vi.fn(async () => archivePayload({ workspaceId: "workspace-1" })));
-
-    await archiveWorkspaceOptimistically({ client, workspace: target() });
-
-    expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(true);
-    queryClient.removeQueries({ queryKey: historyKey });
-  });
-
   it("restores the workspace and clears pending state when the daemon rejects the archive", async () => {
     const archived = workspace();
     getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [archived]);
@@ -317,6 +305,45 @@ describe("archiveWorkspaceOptimistically", () => {
         workspaceId: archived.id,
       }),
     ).toBe(false);
+  });
+  it("puts the row back and hands over the host's warnings when the host blocks the archive", async () => {
+    const archived = workspace();
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [archived]);
+    const warnings = [
+      {
+        code: "worktree.uncommitted_changes",
+        params: { files: 1, additions: 2, deletions: 0 },
+        message: "1 file has uncommitted changes that will be deleted.",
+      },
+    ];
+    const client = createClient(
+      vi.fn(async () => ({
+        ...archivePayload({ workspaceId: archived.id, error: warnings[0]!.message }),
+        warnings,
+      })),
+    );
+
+    const archive = archiveWorkspaceOptimistically({ client, workspace: target() });
+
+    await expect(archive).rejects.toBeInstanceOf(WorkspaceArchiveBlockedError);
+    await expect(archive).rejects.toMatchObject({ warnings });
+    expect(storedWorkspace(archived.id)).toEqual(archived);
+    expect(isWorkspaceArchivePending(target())).toBe(false);
+  });
+
+  it("reports the directory the host archived but could not remove", async () => {
+    const client = createClient(
+      vi.fn(async () => ({
+        ...archivePayload({ workspaceId: "workspace-1" }),
+        archivedAt: "2026-12-15T00:00:00.000Z",
+        directoryLeftBehind: { path: "/repo/project/workspace-1", reason: "EBUSY" },
+      })),
+    );
+
+    await expect(archiveWorkspaceOptimistically({ client, workspace: target() })).resolves.toEqual({
+      status: "archived",
+      directoryLeftBehind: { path: "/repo/project/workspace-1", reason: "EBUSY" },
+    });
   });
 });
 
@@ -413,7 +440,7 @@ describe("undoWorkspaceArchiveOptimistically", () => {
 
     // The host answers the canceled archive before the undo.
     archiveResponse.resolve(archivePayload({ workspaceId: archived.id, canceled: true }));
-    await expect(archive.done).resolves.toBe("canceled");
+    await expect(archive.done).resolves.toEqual({ status: "canceled" });
     undoResponse.resolve();
     await undo;
 
@@ -500,7 +527,7 @@ describe("undoWorkspaceArchiveOptimistically", () => {
       workspace: target(),
     });
 
-    await expect(archive.done).resolves.toBe("canceled");
+    await expect(archive.done).resolves.toEqual({ status: "canceled" });
 
     expect({
       row: storedWorkspace(archived.id),

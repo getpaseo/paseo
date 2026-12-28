@@ -1,10 +1,11 @@
 import { ActionScope } from "@/actions";
-import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { hasSoftwareKeyboard, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useSettledKeyboardHeight } from "@/keyboard/shift";
 import { Modal } from "@/components/ui/modal";
 import {
   createContext,
   createElement,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -62,6 +63,7 @@ import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
   useIsolatedBottomSheetVisibility,
+  useOverlayDismissal,
 } from "./isolated-bottom-sheet-modal";
 import {
   InlineHeaderView,
@@ -76,6 +78,7 @@ import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { density, densityIconBox } from "@/styles/density";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { MenuSeparator } from "@/components/ui/menu/menu-item";
 import { buildDesktopFrameStyle } from "./combobox-frame-style";
 
 export { buildDesktopFrameStyle } from "./combobox-frame-style";
@@ -133,6 +136,8 @@ export interface ComboboxProps {
   presentation?: "push" | "replace";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Runs after the combobox finishes dismissing (sheet dismissal or desktop popover close). */
+  onDismissed?: () => void;
   desktopPlacement?: ComboboxDesktopPlacement;
   /**
    * Prevents an initial frame at 0,0 by hiding desktop content until floating
@@ -230,15 +235,16 @@ export function SearchInput({
   ariaActiveDescendant,
 }: SearchInputProps): ReactElement {
   const inputRef = useRef<EditingTextInputHandle>(null);
+  const shouldAutoFocus = autoFocus && !hasSoftwareKeyboard;
 
   useEffect(() => {
-    if (autoFocus && IS_WEB && inputRef.current) {
+    if (shouldAutoFocus && inputRef.current) {
       const timer = setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
       return () => clearTimeout(timer);
     }
-  }, [autoFocus]);
+  }, [shouldAutoFocus]);
 
   return (
     <View style={styles.searchInputContainer}>
@@ -255,6 +261,7 @@ export function SearchInput({
         onChangeText={onChangeText}
         autoCapitalize="none"
         autoCorrect={false}
+        autoFocus={shouldAutoFocus}
         onSubmitEditing={onSubmitEditing}
       />
     </View>
@@ -566,17 +573,22 @@ function OptionsList({
   return (
     <>
       {options.map((opt, index) => (
-        <OptionRow
-          key={opt.id}
-          index={index}
-          option={opt}
-          selected={opt.id === value}
-          active={index === activeIndex}
-          onSelect={onSelect}
-          renderOption={renderOption}
-          optionIdPrefix={optionIdPrefix}
-          rowTabIndex={rowTabIndex}
-        />
+        <Fragment key={opt.id}>
+          {/* Pinned options sit apart from the rest, in either list direction. */}
+          {index > 0 && Boolean(options[index - 1]?.pinned) !== Boolean(opt.pinned) ? (
+            <MenuSeparator testID="combobox-pinned-separator" />
+          ) : null}
+          <OptionRow
+            index={index}
+            option={opt}
+            selected={opt.id === value}
+            active={index === activeIndex}
+            onSelect={onSelect}
+            renderOption={renderOption}
+            optionIdPrefix={optionIdPrefix}
+            rowTabIndex={rowTabIndex}
+          />
+        </Fragment>
       ))}
     </>
   );
@@ -1159,14 +1171,13 @@ interface MobileBodyProps {
   children: ReactNode;
 }
 
-function MobileComboboxBody(props: MobileBodyProps): ReactElement | null {
-  const active = useRetainedPanelActive();
-  if (!active) return null;
-  // The visibility tracker must leave the tree with its sheet.
-  return <MobileComboboxSheet {...props} />;
+function MobileComboboxBody(
+  props: MobileBodyProps & { mounted: boolean; onDismissed: () => void },
+): ReactElement | null {
+  return props.mounted ? <MobileComboboxSheet {...props} /> : null;
 }
 
-function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
+function MobileComboboxSheet(props: MobileBodyProps & { onDismissed: () => void }): ReactElement {
   const {
     sheetRef: bottomSheetRef,
     handleSheetChange,
@@ -1174,6 +1185,7 @@ function MobileComboboxSheet(props: MobileBodyProps): ReactElement {
   } = useIsolatedBottomSheetVisibility({
     visible: props.isOpen,
     onClose: props.onClose,
+    onDismissed: props.onDismissed,
   });
   const comboboxTitleStyle = useMemo(
     () => [styles.comboboxTitle, { color: props.titleColor }],
@@ -1646,6 +1658,7 @@ export function Combobox({
   presentation,
   open,
   onOpenChange,
+  onDismissed,
   desktopPlacement = "bottom-start",
   desktopPreventInitialFlash = true,
   desktopMinWidth,
@@ -1708,6 +1721,12 @@ export function Combobox({
   useEffect(() => {
     if (!active && isOpen) handleClose();
   }, [active, isOpen, handleClose]);
+  const { sheetMounted, handleSheetDismissed } = useOverlayDismissal({
+    open: isOpen,
+    active,
+    isSheet: isMobile,
+    onDismissed,
+  });
   useDismissibleOverlay(isOpen, handleClose);
 
   useResetSearchOnOpen(isOpen, setSearchQueryWithCallback, bumpSearchResetKey);
@@ -1991,6 +2010,7 @@ export function Combobox({
   if (isMobile) {
     return (
       <MobileComboboxBody
+        mounted={sheetMounted}
         overlayLayer={floatingLayer}
         isOpen={isOpen}
         snapPoints={snapPoints}
@@ -1999,6 +2019,7 @@ export function Combobox({
         title={resolvedTitle}
         header={header}
         onClose={handleClose}
+        onDismissed={handleSheetDismissed}
         stickyHeader={stickyHeader}
         toolbar={toolbar}
         footer={footer}
@@ -2243,7 +2264,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     ...theme.shadow.md,
     maxHeight: 400,
     overflow: "hidden",

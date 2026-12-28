@@ -10,9 +10,7 @@ export type CommandCenterIcon = ComponentType<CommandCenterIconProps>;
 /**
  * A scoped drill-down list opened inside Command Center instead of closing it.
  * `items` filters in-memory contributions; `workspace-files` delegates to Command Center's
- * daemon-backed workspace file search so `Cmd+P` and the `Search files` action share one view;
- * `archived-workspaces` lists what the hosts have archived; `archived-agents` lists what the open
- * workspace's host has archived of its agents.
+ * daemon-backed workspace file search so `Cmd+P` and the `Search files` action share one view.
  */
 export type CommandCenterSublist =
   | {
@@ -24,18 +22,6 @@ export type CommandCenterSublist =
     }
   | {
       kind: "workspace-files";
-      id: string;
-      title: string;
-      placeholder: string;
-    }
-  | {
-      kind: "archived-workspaces";
-      id: string;
-      title: string;
-      placeholder: string;
-    }
-  | {
-      kind: "archived-agents";
       id: string;
       title: string;
       placeholder: string;
@@ -58,6 +44,8 @@ export interface CommandCenterChoicePresentation {
   path: readonly [string, ...string[]];
   icon?: CommandCenterIcon;
   selected: boolean;
+  /** Quiet trailing hint explaining why the choice cannot currently run (e.g. host offline). */
+  hint?: string;
   testId?: string;
 }
 
@@ -82,6 +70,8 @@ interface CommandCenterContributionBase {
   rank: number;
   keywords: readonly string[];
   visibility: "always" | "query";
+  /** Visible for reference, but selecting it does not run or close Command Center. */
+  disabled?: boolean;
   presentation: CommandCenterContributionPresentation;
 }
 

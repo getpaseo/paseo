@@ -74,7 +74,7 @@ export function TrailingActionScrim({
   );
 }
 
-const NO_OVERHANG: LayoutValue = { xs: 0, md: 0 };
+const NO_OVERHANG: LayoutValue = 0;
 
 const styles = StyleSheet.create({
   scrim: (width: number, overhang: LayoutValue) => ({

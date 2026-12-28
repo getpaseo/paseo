@@ -5,6 +5,8 @@ import type { AgentMetric, AgentStreamEvent } from "../../../agent-sdk-types.js"
 import { V2Harness } from "../test-utils/v2-harness.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { latestTurnMetrics, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
+import { retainParentHistory } from "./history.js";
+import { STRUCTURED_OUTPUT_TOOL, structuredOutput } from "./structured-output.js";
 
 type Assistant = Extract<SessionMessageInfo, { type: "assistant" }>;
 type Content = Assistant["content"][number];
@@ -411,5 +413,86 @@ describe("OpenCode v2 metrics through the session", () => {
     } finally {
       await session.close();
     }
+  });
+
+  test("retainParentHistory preserves full metrics and structured output for a completed turn over 64 messages while evicting earlier turns", () => {
+    const oldTurn: SessionMessageInfo[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `old-${i}`,
+      type: "user",
+      text: "x".repeat(4096),
+      time: { created: i + 1 },
+    }));
+    const oldIdle: SessionMessageInfo = {
+      id: "old-idle",
+      type: "idle",
+      outcome: "succeeded",
+      time: { created: 50 },
+    };
+    const longTurn: SessionMessageInfo[] = [
+      {
+        id: "long-user",
+        type: "user",
+        text: "solve everything",
+        metadata: { paseoOutputSchema: { type: "object", properties: { ok: { const: true } } } },
+        time: { created: 100 },
+      },
+      ...Array.from(
+        { length: 80 },
+        (_, stepIndex): SessionMessageInfo => ({
+          id: `long-step-${stepIndex}`,
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "model" },
+          time: {
+            created: 101 + stepIndex * 10,
+            firstToken: 102 + stepIndex * 10,
+            streamed: 105 + stepIndex * 10,
+            completed: 106 + stepIndex * 10,
+          },
+          content:
+            stepIndex === 5
+              ? [
+                  {
+                    type: "tool",
+                    id: "so-call",
+                    name: STRUCTURED_OUTPUT_TOOL,
+                    state: {
+                      status: "completed",
+                      input: { ok: true },
+                      content: [{ type: "text", text: "ok" }],
+                      metadata: { paseoStructuredOutput: { ok: true } },
+                    },
+                    time: {
+                      created: 102 + stepIndex * 10,
+                      ran: 103 + stepIndex * 10,
+                      completed: 104 + stepIndex * 10,
+                    },
+                  },
+                ]
+              : [{ type: "text", text: "y".repeat(4096) }],
+          tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+          cost: 0.001,
+        }),
+      ),
+      {
+        id: "long-idle",
+        type: "idle",
+        outcome: "succeeded",
+        time: { created: 2000 },
+      },
+    ];
+
+    const retained = retainParentHistory([...oldTurn, oldIdle, ...longTurn]);
+    // Earlier turns before old-idle are evicted, while the entire 82-message completed turn stays intact.
+    expect(retained.some((msg) => msg.id === "old-0")).toBe(false);
+    expect(retained.some((msg) => msg.id === "long-user")).toBe(true);
+    const metrics = latestTurnMetrics(retained);
+    expect(metrics.find((m) => m.label === "Steps")?.value).toBe("80");
+    const validator = structuredOutput({
+      type: "object",
+      properties: { ok: { const: true } },
+      required: ["ok"],
+    });
+    expect(() => validator.assert(retained)).not.toThrow();
   });
 });

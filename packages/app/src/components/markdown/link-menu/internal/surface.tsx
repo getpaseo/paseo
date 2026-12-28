@@ -35,18 +35,39 @@ const ThemedGlobe = withUnistyles(Globe);
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedCopy = withUnistyles(Copy);
 
-export function LinkMenuSurface({ link }: { link: OpenedLink }): ReactElement {
-  return link.kind === "link" ? <UrlLinkMenu link={link} /> : <PathLinkMenu link={link} />;
+export function LinkMenuSurface({
+  link,
+  onDismissed,
+}: {
+  link: OpenedLink;
+  onDismissed?: () => void;
+}): ReactElement {
+  return link.kind === "link" ? (
+    <UrlLinkMenu link={link} onDismissed={onDismissed} />
+  ) : (
+    <PathLinkMenu link={link} onDismissed={onDismissed} />
+  );
 }
 
-function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }): ReactElement {
+function UrlLinkMenu({
+  link,
+  onDismissed,
+}: {
+  link: Extract<OpenedLink, { kind: "link" }>;
+  onDismissed?: () => void;
+}): ReactElement {
   const { t } = useTranslation();
   const toast = useToast();
   const { linkKind, url, workspace } = link;
   const openInWorkspaceBrowser = useMemo(() => {
-    const workspaceId = workspace?.workspaceId;
-    if (linkKind !== "web" || !getIsElectron() || !workspace || !workspaceId) return null;
-    return () => openUrlInWorkspaceBrowser({ serverId: workspace.serverId, workspaceId, url });
+    const targetWorkspace = workspace?.workspace;
+    if (linkKind !== "web" || !getIsElectron() || !targetWorkspace) return null;
+    return () =>
+      openUrlInWorkspaceBrowser({
+        serverId: targetWorkspace.serverId,
+        workspaceId: targetWorkspace.workspaceId,
+        url,
+      });
   }, [linkKind, url, workspace]);
   const openLink = useCallback(() => {
     void openExternalUrl(url).catch((error) => {
@@ -62,7 +83,7 @@ function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }):
   }, [t, toast, url]);
 
   return (
-    <ContextMenuContent testID={TEST_ID} sheetTitle={url}>
+    <ContextMenuContent testID={TEST_ID} sheetTitle={url} onDismissed={onDismissed}>
       {openInWorkspaceBrowser ? (
         <LinkItem
           icon={ThemedGlobe}
@@ -90,7 +111,13 @@ function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }):
   );
 }
 
-function PathLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "path" }> }): ReactElement {
+function PathLinkMenu({
+  link,
+  onDismissed,
+}: {
+  link: Extract<OpenedLink, { kind: "path" }>;
+  onDismissed?: () => void;
+}): ReactElement {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const links = useAssistantFileLinkActions();
@@ -117,7 +144,7 @@ function PathLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "path" }> })
   const canOpen = shown.kind === "file" && Boolean(onOpenWorkspaceFile);
 
   return (
-    <ContextMenuContent testID={TEST_ID} sheetTitle={shown.path}>
+    <ContextMenuContent testID={TEST_ID} sheetTitle={shown.path} onDismissed={onDismissed}>
       {canOpen ? (
         <>
           <LinkItem icon={ThemedFileText} onSelect={open} testID={`${TEST_ID}-open`}>

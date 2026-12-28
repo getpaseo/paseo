@@ -14,6 +14,7 @@ import * as ReactNative from "react-native";
 import * as ReactQuery from "@tanstack/react-query";
 import * as Zod from "zod";
 import { type PluginCleanup } from "@getpaseo/plugin";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import {
   type PluginClientContext,
   type PluginAgentPanelContribution,
@@ -46,40 +47,71 @@ import type {
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
-import { parsePluginThemeContribution } from "./themes";
+import { parsePluginThemeContribution } from "./themes/palette";
+import { parsePluginMarkdownMatcher } from "./markdown-matchers/contribution";
 import { evaluatePluginSource } from "./uncaught-errors";
 import { createPluginShortcutRuntime, requireBareId } from "./shortcuts";
 import { parseChordString } from "@/keyboard/shortcut-string";
+import {
+  createPluginSidebarViewController,
+  defaultSidebarViewSelectionStore,
+  type SidebarViewSelectionStore,
+} from "./sidebar-view/selection";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
-const TIMELINE_ITEM_TYPES = new Set([
-  "user_message",
-  "assistant_message",
-  "reasoning",
-  "tool_call",
-  "todo",
-  "notification",
-  "error",
-  "compaction",
-]);
+// Exhaustive so that a new item type does not compile until it is marked here.
+const TRANSFORMABLE_ITEM_TYPES: Record<AgentTimelineItem["type"], boolean> = {
+  user_message: true,
+  assistant_message: true,
+  reasoning: true,
+  tool_call: true,
+  todo: true,
+  notification: true,
+  error: true,
+  compaction: true,
+  provider_switch: true,
+  // Transformers emit plugin rows, so they never receive them.
+  plugin: false,
+};
+const TIMELINE_ITEM_TYPES = new Set(
+  Object.entries(TRANSFORMABLE_ITEM_TYPES).flatMap(([type, transformable]) =>
+    transformable ? [type] : [],
+  ),
+);
 
 function normalizePanelLocations(
   panelId: string,
   locations: PluginWorkspacePanelContribution["locations"],
-): readonly (typeof PANEL_LOCATIONS)[number][] {
+): readonly (typeof PANEL_LOCATIONS)[number][] | null {
   if (locations === undefined) return ["workspace"];
   if (!Array.isArray(locations) || locations.length === 0) {
     throw new Error(`Workspace panel ${panelId} must support at least one location`);
   }
-  const normalized = locations.map((location) => {
-    if (!PANEL_LOCATIONS.includes(location as never)) {
-      throw new Error(`Workspace panel ${panelId} has invalid location: ${String(location)}`);
-    }
-    return location;
-  });
-  if (new Set(normalized).size !== normalized.length) {
+  if (locations.some((location) => typeof location !== "string")) {
+    throw new Error(`Workspace panel ${panelId} has invalid location`);
+  }
+  if (new Set(locations).size !== locations.length) {
     throw new Error(`Workspace panel ${panelId} has duplicate locations`);
+  }
+  const normalized: (typeof PANEL_LOCATIONS)[number][] = [];
+  const unknown: string[] = [];
+  for (const location of locations) {
+    if (PANEL_LOCATIONS.includes(location as never)) {
+      normalized.push(location as (typeof PANEL_LOCATIONS)[number]);
+    } else {
+      unknown.push(location);
+    }
+  }
+  if (unknown.length > 0) {
+    console.warn(
+      `[Plugins] Workspace panel ${panelId} ignored unsupported locations: ${unknown.join(", ")}`,
+    );
+  }
+  if (normalized.length === 0) {
+    console.warn(`[Plugins] Skipping workspace panel ${panelId}: no supported locations`);
+    return null;
   }
   return normalized;
 }
@@ -97,6 +129,22 @@ function isComponentType(value: unknown): boolean {
     typeof value === "function" ||
     (typeof value === "object" && value !== null && "$$typeof" in value)
   );
+}
+
+function isFenceLanguageName(name: unknown): name is string {
+  return typeof name === "string" && name.trim() !== "";
+}
+
+/** A copy of a code block renderer's fence languages. The fence registry decides what they match. */
+function requireFenceLanguages(rendererId: string, languages: unknown): string[] {
+  // `Array.from` also visits the holes of a sparse array.
+  const names: unknown[] = Array.isArray(languages) ? Array.from(languages) : [];
+  if (names.length === 0 || !names.every(isFenceLanguageName)) {
+    throw new Error(
+      `Code block renderer ${rendererId} needs languages: a non-empty array of fence language names`,
+    );
+  }
+  return names;
 }
 
 function normalizePluginText(text: import("@getpaseo/plugin/client").PluginText) {
@@ -133,7 +181,11 @@ export type PluginClientRuntime = Pick<
   | "subscribe"
   | "addComposerPill"
   | "addHeaderButton"
-> & { hosts: ReturnType<typeof createPluginHosts> };
+> & {
+  hosts: ReturnType<typeof createPluginHosts>;
+  sidebarViewStore?: SidebarViewSelectionStore;
+  lifetimeSignal?: AbortSignal;
+};
 
 // COMPAT(pluginReactNativeEntrypoint): added in v0.13.0, remove after 2027-04-20
 // The 0.12 entry exposed the reveal hook as well as UI components.
@@ -169,29 +221,7 @@ export function runPluginClientBundle(
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
   const id = installation.pluginId;
-  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
-    surfaces: [],
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-  };
+  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = emptyPluginContributions();
   const surfaceIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
   const settingsScreenIds = new Set<string>();
@@ -207,6 +237,7 @@ export function runPluginClientBundle(
   const workspacePanelIds = new Set<string>();
   const commandCenterItemIds = new Set<string>();
   const actionIds = new Set<string>();
+  const skippedActionIds = new Set<string>();
   const keybindingIds = new Set<string>();
   const clientSlashCommandNames = new Set<string>();
   const attachmentSourceIds = new Set<string>();
@@ -214,9 +245,23 @@ export function runPluginClientBundle(
   const chatFooterItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
+  const markdownMatcherIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
   let setupComplete = false;
   let stopped = false;
+  function trackCleanup(cleanup: PluginCleanup): PluginCleanup {
+    let active = true;
+    const remove = () => {
+      if (!active) return;
+      active = false;
+      removals.delete(remove);
+      void Promise.resolve(cleanup()).catch((error) => {
+        console.warn(`[Plugins] Cleanup failed for ${id}`, error);
+      });
+    };
+    removals.add(remove);
+    return remove;
+  }
   function trackButton(
     registration: PluginButtonRegistration<PluginText>,
   ): PluginButtonRegistration<PluginText> {
@@ -235,34 +280,50 @@ export function runPluginClientBundle(
       remove,
     };
   }
-  /** An action this plugin has added, by bare id; anything else is an author error. */
-  function requireAction(value: unknown): string {
+  /** An action this plugin has added, by bare id; skipped actions propagate skipping, unknown ids throw. */
+  function resolveRegisteredAction(
+    value: unknown,
+  ): { ok: true; action: string } | { ok: false; skipped: string } {
     const action = typeof value === "string" ? value.trim() : "";
+    if (skippedActionIds.has(action)) {
+      return { ok: false, skipped: action };
+    }
     if (!actionIds.has(action)) {
       throw new Error(`Unknown action "${String(value)}": add it with client.addAction first`);
     }
-    return action;
+    return { ok: true, action };
   }
-  function keybindingScope(bindingId: string, when: unknown): string | undefined {
-    if (when === undefined) return undefined;
-    if (
-      typeof when !== "object" ||
-      when === null ||
-      Object.keys(when).some((key) => key !== "scope")
-    ) {
+  function keybindingScope(
+    bindingId: string,
+    when: unknown,
+  ): { supported: true; scope: string | undefined } | { supported: false } {
+    if (when === undefined) return { supported: true, scope: undefined };
+    if (typeof when !== "object" || when === null || Array.isArray(when)) {
       throw new Error(`Keybinding ${bindingId}: when supports only scope`);
     }
+    const unknownKeys = Object.keys(when).filter((key) => key !== "scope");
+    if (unknownKeys.length > 0) {
+      console.warn(
+        `[Plugins] Skipping keybinding ${bindingId}: unsupported when predicate keys (${unknownKeys.join(", ")})`,
+      );
+      return { supported: false };
+    }
     const scope = (when as { scope?: unknown }).scope;
-    return scope === undefined ? undefined : requireBareId(scope, `keybinding ${bindingId} scope`);
+    return {
+      supported: true,
+      scope:
+        scope === undefined ? undefined : requireBareId(scope, `keybinding ${bindingId} scope`),
+    };
   }
   const shortcutRuntime = createPluginShortcutRuntime({
     pluginId: id,
     hasAction: (actionId) => actionIds.has(actionId),
+    isSkippedAction: (actionId) => skippedActionIds.has(actionId),
   });
   const notifyChange = () => {
     if (setupComplete) onChange();
   };
-  function register<T>(items: T[], item: T, release: () => void): PluginCleanup {
+  function register<T>(items: T[], item: T, release?: () => void): PluginCleanup {
     items.push(item);
     notifyChange();
     let active = true;
@@ -271,17 +332,22 @@ export function runPluginClientBundle(
       active = false;
       const index = items.indexOf(item);
       if (index !== -1) items.splice(index, 1);
-      release();
+      release?.();
       removals.delete(remove);
       notifyChange();
     };
     removals.add(remove);
     return remove;
   }
-  function addSidebarItem(
-    section: PluginSidebarSection,
-    contribution: PluginSidebarItemContribution,
-  ): PluginCleanup {
+  function addSidebarItem({
+    section,
+    contribution,
+    presentation,
+  }: {
+    section: PluginSidebarSection;
+    contribution: PluginSidebarItemContribution;
+    presentation?: "icon";
+  }): PluginCleanup {
     const ids = sidebarItemIds[section];
     const normalizedId = requireId(contribution.id, `sidebar ${section} item id`);
     if (ids.has(normalizedId))
@@ -294,7 +360,7 @@ export function runPluginClientBundle(
     ids.add(normalizedId);
     return register(
       collector.sidebarItems[section],
-      { id: normalizedId, title, Component: contribution.Component },
+      { id: normalizedId, title, Component: contribution.Component, presentation },
       () => ids.delete(normalizedId),
     );
   }
@@ -327,6 +393,7 @@ export function runPluginClientBundle(
       throw new Error(`Workspace panel ${normalizedId} has invalid identity function`);
     }
     const locations = normalizePanelLocations(normalizedId, contribution.locations);
+    if (!locations) return () => {};
     const minWidth = normalizePanelMinWidth(
       `Workspace panel ${normalizedId}`,
       contribution.minWidth,
@@ -360,8 +427,17 @@ export function runPluginClientBundle(
       workspacePanelIds.delete(normalizedId),
     );
   }
+  const sidebarView = createPluginSidebarViewController({
+    pluginId: id,
+    isOwnedViewId: (viewId) => sidebarViewIds.has(viewId),
+    isStopped: () => stopped,
+    signal: runtime.lifetimeSignal,
+    store: runtime.sidebarViewStore ?? defaultSidebarViewSelectionStore,
+    trackCleanup,
+  });
   const pluginContext: PluginClientContext = {
     ...runtime,
+    sidebarView,
     addSettingsScreen(contribution) {
       const screenId = requireId(contribution.id, "settings screen id");
       if (settingsScreenIds.has(screenId))
@@ -448,10 +524,13 @@ export function runPluginClientBundle(
       );
     },
     addSidebarHeaderItem(contribution: PluginSidebarItemContribution) {
-      return addSidebarItem("header", contribution);
+      return addSidebarItem({ section: "header", contribution });
+    },
+    addSidebarFooterIcon(contribution: PluginSidebarItemContribution) {
+      return addSidebarItem({ section: "footer", contribution, presentation: "icon" });
     },
     addSidebarFooterItem(contribution: PluginSidebarItemContribution) {
-      return addSidebarItem("footer", contribution);
+      return addSidebarItem({ section: "footer", contribution });
     },
     addWorkspaceRowBadgeItem(contribution: PluginWorkspaceRowBadgeItemContribution) {
       const itemId = requireId(contribution.id, "workspace row badge item id");
@@ -513,13 +592,39 @@ export function runPluginClientBundle(
             !/[\\/*?]/.test(entry) &&
             (!extension || !entry.includes(".")),
         );
-      if (
-        !files ||
-        Object.keys(files).some((key) => key !== "extensions" && key !== "filenames") ||
-        !validEntries(files.extensions, true) ||
-        (files.filenames !== undefined && !validEntries(files.filenames, false)) ||
-        (files.extensions.length === 0 && !files.filenames?.length)
-      ) {
+      if (!files || typeof files !== "object" || Array.isArray(files)) {
+        throw new Error(`File panel ${panelId} has invalid selector`);
+      }
+      const unknownKeys = Object.keys(files).filter(
+        (key) => key !== "extensions" && key !== "filenames",
+      );
+      if (unknownKeys.length > 0) {
+        console.warn(
+          `[Plugins] File panel ${panelId} ignored unknown matcher keys: ${unknownKeys.join(", ")}`,
+        );
+      }
+      const rawExtensions = (files as { extensions?: unknown }).extensions;
+      const rawFilenames = (files as { filenames?: unknown }).filenames;
+      let extensions: string[];
+      if (rawExtensions === undefined) {
+        if (unknownKeys.length === 0) {
+          throw new Error(`File panel ${panelId} has invalid selector`);
+        }
+        extensions = [];
+      } else if (!validEntries(rawExtensions, true)) {
+        throw new Error(`File panel ${panelId} has invalid selector`);
+      } else {
+        extensions = [...rawExtensions];
+      }
+      if (rawFilenames !== undefined && !validEntries(rawFilenames, false)) {
+        throw new Error(`File panel ${panelId} has invalid selector`);
+      }
+      const filenames = rawFilenames !== undefined ? [...rawFilenames] : undefined;
+      if (extensions.length === 0 && !filenames?.length) {
+        if (unknownKeys.length > 0) {
+          console.warn(`[Plugins] Skipping file panel ${panelId}: no supported file matchers`);
+          return () => {};
+        }
         throw new Error(`File panel ${panelId} has invalid selector`);
       }
       if (typeof contribution.Component !== "function")
@@ -535,8 +640,8 @@ export function runPluginClientBundle(
           icon,
           ...(minWidth !== undefined ? { minWidth } : {}),
           files: {
-            extensions: [...files.extensions],
-            ...(files.filenames ? { filenames: [...files.filenames] } : {}),
+            extensions,
+            ...(filenames ? { filenames } : {}),
           },
         },
         () => filePanelIds.delete(panelId),
@@ -561,6 +666,12 @@ export function runPluginClientBundle(
       if (input.context === "agent") return pluginContext.addAgentPanel(input);
       // COMPAT(pluginPanelFlatProps): added in v0.13.0, remove after 2027-04-23
       if (input.context !== undefined && input.context !== "workspace") {
+        if (typeof input.context === "string") {
+          console.warn(
+            `[Plugins] Skipping workspace panel ${String(input.id)}: unsupported context "${input.context}"`,
+          );
+          return () => {};
+        }
         throw new Error(`Workspace panel ${input.id} has invalid context`);
       }
       return registerPanel({
@@ -570,7 +681,9 @@ export function runPluginClientBundle(
     },
     addAction(contribution: PluginActionContribution<PluginText>) {
       const actionId = requireBareId(contribution.id, "action id");
-      if (actionIds.has(actionId)) throw new Error(`Duplicate action: ${actionId}`);
+      if (actionIds.has(actionId) || skippedActionIds.has(actionId)) {
+        throw new Error(`Duplicate action: ${actionId}`);
+      }
       const title = normalizePluginText(contribution.title);
       if (!title) throw new Error(`Action ${actionId} has no title`);
       if (
@@ -578,6 +691,22 @@ export function runPluginClientBundle(
         contribution.context !== "workspace" &&
         contribution.context !== "agent"
       ) {
+        const rawContext: unknown = Reflect.get(contribution, "context");
+        if (typeof rawContext === "string") {
+          console.warn(
+            `[Plugins] Skipping action ${actionId}: unsupported context "${rawContext}"`,
+          );
+          skippedActionIds.add(actionId);
+          let active = true;
+          const remove = () => {
+            if (!active) return;
+            active = false;
+            skippedActionIds.delete(actionId);
+            removals.delete(remove);
+          };
+          removals.add(remove);
+          return remove;
+        }
         throw new Error(`Action ${actionId} has invalid context`);
       }
       if (contribution.run !== undefined && typeof contribution.run !== "function") {
@@ -595,7 +724,14 @@ export function runPluginClientBundle(
       );
     },
     addKeybinding(contribution: PluginKeybindingContribution) {
-      const action = requireAction(contribution.action);
+      const resolvedAction = resolveRegisteredAction(contribution.action);
+      if (!resolvedAction.ok) {
+        console.warn(
+          `[Plugins] Skipping keybinding for skipped action "${resolvedAction.skipped}"`,
+        );
+        return () => {};
+      }
+      const action = resolvedAction.action;
       const bindingId =
         contribution.id === undefined ? action : requireBareId(contribution.id, "keybinding id");
       if (keybindingIds.has(bindingId)) {
@@ -611,11 +747,17 @@ export function runPluginClientBundle(
       } catch {
         throw new Error(`Invalid combo for keybinding ${bindingId}: ${String(contribution.combo)}`);
       }
-      const scope = keybindingScope(bindingId, contribution.when);
+      const when = keybindingScope(bindingId, contribution.when);
+      if (!when.supported) return () => {};
       keybindingIds.add(bindingId);
       return register(
         collector.keybindings,
-        { id: bindingId, action, combo, ...(scope !== undefined ? { scope } : {}) },
+        {
+          id: bindingId,
+          action,
+          combo,
+          ...(when.scope !== undefined ? { scope: when.scope } : {}),
+        },
         () => keybindingIds.delete(bindingId),
       );
     },
@@ -625,12 +767,19 @@ export function runPluginClientBundle(
         throw new Error(`Duplicate Command Center item: ${normalizedId}`);
       }
       if ("action" in contribution) {
-        const action = requireAction(contribution.action);
         if (["onSelect", "title", "icon", "context"].some((field) => field in contribution)) {
           throw new Error(
             `Command Center item ${normalizedId} runs an action, so it takes its title, icon and context from the action and has no onSelect`,
           );
         }
+        const resolvedAction = resolveRegisteredAction(contribution.action);
+        if (!resolvedAction.ok) {
+          console.warn(
+            `[Plugins] Skipping Command Center item ${normalizedId} for skipped action "${resolvedAction.skipped}"`,
+          );
+          return () => {};
+        }
+        const action = resolvedAction.action;
         commandCenterItemIds.add(normalizedId);
         return register(
           collector.commandCenterItems,
@@ -650,6 +799,13 @@ export function runPluginClientBundle(
         contribution.context !== "workspace" &&
         contribution.context !== "agent"
       ) {
+        const rawContext: unknown = Reflect.get(contribution, "context");
+        if (typeof rawContext === "string") {
+          console.warn(
+            `[Plugins] Skipping Command Center item ${normalizedId}: unsupported context "${rawContext}"`,
+          );
+          return () => {};
+        }
         throw new Error(`Command Center item ${normalizedId} has invalid context`);
       }
       if (typeof contribution.onSelect !== "function") {
@@ -676,6 +832,13 @@ export function runPluginClientBundle(
       const description = normalizePluginText(contribution.description);
       if (!description) throw new Error(`Client slash command ${name} has no description`);
       if (contribution.context !== "workspace" && contribution.context !== "agent") {
+        const rawContext: unknown = Reflect.get(contribution, "context");
+        if (typeof rawContext === "string") {
+          console.warn(
+            `[Plugins] Skipping client slash command ${name}: unsupported context "${rawContext}"`,
+          );
+          return () => {};
+        }
         throw new Error(`Client slash command ${name} has invalid context`);
       }
       if (typeof contribution.onSubmit !== "function") {
@@ -726,10 +889,30 @@ export function runPluginClientBundle(
         () => attachmentSourceIds.delete(normalizedId),
       );
     },
+    addMarkdownMatcher(contribution) {
+      if (typeof contribution !== "object" || contribution === null) {
+        throw new Error("addMarkdownMatcher takes { id, pattern, onPress }");
+      }
+      const normalizedId = requireId(contribution.id, "Markdown matcher id");
+      if (markdownMatcherIds.has(normalizedId)) {
+        throw new Error(`Duplicate Markdown matcher: ${normalizedId}`);
+      }
+      const matcher = parsePluginMarkdownMatcher(normalizedId, contribution);
+      markdownMatcherIds.add(normalizedId);
+      return register(collector.markdownMatchers, matcher, () =>
+        markdownMatcherIds.delete(normalizedId),
+      );
+    },
     addTheme(contribution: PluginThemeContribution) {
       const normalizedId = requireId(contribution.id, "theme id");
       if (themeIds.has(normalizedId)) throw new Error(`Duplicate theme: ${normalizedId}`);
-      const theme = parsePluginThemeContribution({ ...contribution, id: normalizedId });
+      let theme: PluginThemeContribution;
+      try {
+        theme = parsePluginThemeContribution({ ...contribution, id: normalizedId });
+      } catch (error) {
+        console.warn(`[Plugins] Skipping unsupported theme ${normalizedId}`, error);
+        return () => {};
+      }
       themeIds.add(normalizedId);
       return register(collector.themes, theme, () => themeIds.delete(normalizedId));
     },
@@ -746,6 +929,19 @@ export function runPluginClientBundle(
         () => chatFooterItemIds.delete(normalizedId),
       );
     },
+    addCodeBlockRenderer(contribution) {
+      const normalizedId = requireId(contribution.id, "code block renderer id");
+      if (collector.codeBlockRenderers.some((renderer) => renderer.id === normalizedId))
+        throw new Error(`Duplicate code block renderer: ${normalizedId}`);
+      const languages = requireFenceLanguages(normalizedId, contribution.languages);
+      if (typeof contribution.render !== "function")
+        throw new Error(`Code block renderer ${normalizedId} has no render function`);
+      return register(collector.codeBlockRenderers, {
+        id: normalizedId,
+        languages,
+        render: contribution.render,
+      });
+    },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
       const normalizedId = requireId(contribution.id, "timeline transformer id");
       if (timelineTransformerIds.has(normalizedId)) {
@@ -755,9 +951,10 @@ export function runPluginClientBundle(
         throw new Error(`Timeline transformer ${normalizedId} has no item type`);
       }
       if (!TIMELINE_ITEM_TYPES.has(contribution.query.itemType)) {
-        throw new Error(
-          `Timeline transformer ${normalizedId} has invalid item type: ${contribution.query.itemType}`,
+        console.warn(
+          `[Plugins] Skipping timeline transformer ${normalizedId}: unsupported item type "${contribution.query.itemType}"`,
         );
+        return () => {};
       }
       if (typeof contribution.transform !== "function") {
         throw new Error(`Timeline transformer ${normalizedId} has no transform`);
@@ -900,6 +1097,8 @@ export function runPluginClientBundle(
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
+    codeBlockRenderers: collector.codeBlockRenderers,
+    markdownMatchers: collector.markdownMatchers,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

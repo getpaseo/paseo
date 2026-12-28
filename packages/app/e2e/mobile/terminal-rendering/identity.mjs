@@ -13,8 +13,13 @@ import { checkTerminalScreenshot } from "./check.mjs";
 //   FONTCONFIG_FILE=<fonts.conf> node e2e/mobile/terminal-rendering/identity.mjs <run dir> [control]
 //
 // The fonts.conf lists the device's font files and prefers, for `monospace`, the terminal font
-// followed by the device's fallbacks; `docs/terminal-rendering.md` says how to build one. Needs
-// `pango-view` on the PATH.
+// followed by the device's fallbacks for Hangul, Arabic, Devanagari, CJK, emoji and symbols:
+//   Android: `adb pull` from /system/fonts. The terminal font is Droid Sans Mono.
+//   iOS: copy the simulator runtime's RuntimeRoot/System/Library/Fonts. The terminal font is Menlo.
+//     FreeType cannot draw PingFang (`hvgl` outlines), so CJK references come from Apple SD Gothic
+//     Neo, and `語` scores below the threshold although the device draws it correctly. The tail of
+//     `م` in the Arabic row reaches into the `ن` below it, so `ن` fails too.
+// Needs `pango-view` on the PATH. See docs/terminal.md.
 //
 // control:
 //   none  judge the screenshot (default); exits 1 when a cluster fails.

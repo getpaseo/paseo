@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { ToastApiProvider } from "@/contexts/toast-api-context";
-import { act, useCallback, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { waitFor } from "@testing-library/dom";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -26,18 +26,21 @@ function cleanup() {
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import {
-  PullRequestConnectionProvider,
-  type PullRequestConnection,
-} from "@/git/pull-request-connection";
+  connectHostRuntime,
+  createConnectedHostClient,
+  createHostConnection,
+} from "@/test/connected-host";
 import { usePullRequestPanelDescriptor } from "./descriptor";
 import { useRetainedPullRequestData } from "./data";
 import { useWorkspacePullRequestDiscovery } from "./discovery";
 import { useSessionStore } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { workspaceRef } from "@/workspace/ref";
 const serverId = "pr-demand",
   workspaceId = "workspace",
-  workspaceKey = `${serverId}:${workspaceId}`,
+  workspaceKey = workspaceRef(serverId, workspaceId).key,
   cwd = "/repo";
 function Content() {
   const data = useRetainedPullRequestData({ serverId, cwd }, "content");
@@ -50,8 +53,9 @@ function Rail() {
   );
   return <span>{descriptor.label}</span>;
 }
+let latestDiscoveredPullRequest = false;
 function Discovery({ active, workspaceActive }: { active: boolean; workspaceActive: boolean }) {
-  useWorkspacePullRequestDiscovery({
+  latestDiscoveredPullRequest = useWorkspacePullRequestDiscovery({
     workspaceKey,
     serverId,
     cwd,
@@ -64,47 +68,52 @@ function Discovery({ active, workspaceActive }: { active: boolean; workspaceActi
 }
 function createSource() {
   const calls = { status: 0, timeline: 0 };
-  const client: NonNullable<PullRequestConnection["client"]> = {
-    async checkoutPrStatus() {
-      calls.status++;
-      return {
-        cwd,
-        forge: "github",
-        requestId: "status",
-        error: null,
-        githubFeaturesEnabled: true,
-        status: {
+  const connection = createHostConnection();
+  const client = createConnectedHostClient({
+    serverId,
+    connection,
+    answers: {
+      async checkoutPrStatus() {
+        calls.status++;
+        return {
+          cwd,
           forge: "github",
-          number: 42,
-          url: "https://github.com/acme/repo/pull/42",
-          title: "Retained PR",
-          state: "open",
-          baseRefName: "main",
-          headRefName: "feature",
-          isMerged: false,
-          isDraft: false,
-          mergeable: "UNKNOWN",
-          checks: [],
-          reviewDecision: null,
-          repoOwner: "acme",
-          repoName: "repo",
-        },
-      };
+          requestId: "status",
+          error: null,
+          githubFeaturesEnabled: true,
+          status: {
+            forge: "github",
+            number: 42,
+            url: "https://github.com/acme/repo/pull/42",
+            title: "Retained PR",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "feature",
+            isMerged: false,
+            isDraft: false,
+            mergeable: "UNKNOWN",
+            checks: [],
+            reviewDecision: null,
+            repoOwner: "acme",
+            repoName: "repo",
+          },
+        };
+      },
+      async pullRequestTimeline() {
+        calls.timeline++;
+        return {
+          cwd,
+          requestId: "timeline",
+          prNumber: 42,
+          items: [],
+          truncated: false,
+          error: null,
+          githubFeaturesEnabled: true,
+        };
+      },
     },
-    async pullRequestTimeline() {
-      calls.timeline++;
-      return {
-        cwd,
-        requestId: "timeline",
-        prNumber: 42,
-        items: [],
-        truncated: false,
-        error: null,
-        githubFeaturesEnabled: true,
-      };
-    },
-  };
-  return { client, calls };
+  });
+  return { client, connection, calls };
 }
 beforeEach(async () => {
   useSessionStore.getState().initializeSession(serverId, null);
@@ -149,6 +158,33 @@ afterEach(() => {
 it("runs real PR descriptor/content/discovery hooks through hidden invalidation, reconnect and close opt-out", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const source = createSource();
+  const store: HostRuntimeStore = await connectHostRuntime({ serverId, client: source.client });
+  useSessionStore.getState().setWorkspaces(
+    serverId,
+    new Map([
+      [
+        workspaceId,
+        {
+          id: workspaceId,
+          projectId: "project",
+          projectDisplayName: "Project",
+          projectCustomName: null,
+          projectRootPath: cwd,
+          workspaceDirectory: cwd,
+          projectKind: "git",
+          workspaceKind: "local_checkout",
+          name: "main",
+          status: "done",
+          createdAt: null,
+          lastUserMessageAt: null,
+          statusEnteredAt: null,
+          archivingAt: null,
+          diffStat: null,
+          scripts: [],
+        },
+      ],
+    ]),
+  );
   useWorkspaceLayoutStore
     .getState()
     .openTab({ workspaceKey, target: { kind: "files" }, intent: "reveal" });
@@ -156,22 +192,16 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
     surface,
     content,
     otherRail = false,
-    connected = true,
     workspaceActive = true,
   }: {
     surface: boolean;
     content: boolean;
     otherRail?: boolean;
-    connected?: boolean;
     workspaceActive?: boolean;
   }) {
-    const connection = useCallback(
-      () => ({ client: source.client, isConnected: connected }),
-      [connected],
-    );
     return (
       <QueryClientProvider client={queryClient}>
-        <PullRequestConnectionProvider connection={connection}>
+        <HostRuntimeStoreProvider store={store}>
           <ToastApiProvider api={toastApi}>
             <Discovery active={surface} workspaceActive={workspaceActive} />
           </ToastApiProvider>
@@ -182,7 +212,7 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
             </RetainedPanelActivity>
           </RetainedPanelActivity>
           {otherRail ? <Rail /> : null}
-        </PullRequestConnectionProvider>
+        </HostRuntimeStoreProvider>
       </QueryClientProvider>
     );
   }
@@ -206,11 +236,16 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
     .getQueryCache()
     .getAll()
     .map((query) => query.state.data);
-  view.rerender(<Tree surface={false} content={false} connected={false} />);
+  expect(latestDiscoveredPullRequest).toBe(true);
+  view.rerender(<Tree surface={false} content={false} />);
+  // Closing Explorer keeps reporting the known cached PR (e.g. for the New Tab menu) without refetching.
+  expect(latestDiscoveredPullRequest).toBe(true);
   await act(async () => {
+    source.connection.disconnect();
     onlineManager.setOnline(false);
     await queryClient.invalidateQueries();
     onlineManager.setOnline(true);
+    source.connection.reconnect();
   });
   view.rerender(<Tree surface={false} content={false} />);
   await act(async () => {
@@ -247,5 +282,117 @@ it("runs real PR descriptor/content/discovery hooks through hidden invalidation,
   await waitFor(() => expect(source.calls).toEqual({ status: 4, timeline: 3 }));
   expect(tabs().some((tab) => tab.target.kind === "pull_request")).toBe(false);
   view.unmount();
+  store.dispose();
+  queryClient.clear();
+});
+
+it("avoids creating PR query cache entries while compact Explorer is closed across workspace switches", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const source = createSource();
+  const store: HostRuntimeStore = await connectHostRuntime({ serverId, client: source.client });
+
+  function CompactDiscovery({
+    currentWorkspaceKey,
+    currentCwd,
+  }: {
+    currentWorkspaceKey: string;
+    currentCwd: string;
+  }) {
+    useWorkspacePullRequestDiscovery({
+      workspaceKey: currentWorkspaceKey,
+      serverId,
+      cwd: currentCwd,
+      workspaceActive: true,
+      isGit: true,
+      layoutMode: "compact",
+      explorerOpen: false,
+    });
+    return null;
+  }
+
+  const renderFor = (currentWorkspaceKey: string, currentCwd: string) => (
+    <QueryClientProvider client={queryClient}>
+      <HostRuntimeStoreProvider store={store}>
+        <CompactDiscovery currentWorkspaceKey={currentWorkspaceKey} currentCwd={currentCwd} />
+      </HostRuntimeStoreProvider>
+    </QueryClientProvider>
+  );
+
+  const view = render(renderFor(workspaceKey, "/repo-one"));
+  view.rerender(renderFor(workspaceRef(serverId, "workspace-2").key, "/repo-two"));
+
+  expect(source.calls).toEqual({ status: 0, timeline: 0 });
+  expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+
+  view.unmount();
+  store.dispose();
+  queryClient.clear();
+});
+
+it("updates discovered PR status when an in-flight read finishes after Explorer closes", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let releaseStatus: (() => void) | null = null;
+  const connection = createHostConnection();
+  const client = createConnectedHostClient({
+    serverId,
+    connection,
+    answers: {
+      async checkoutPrStatus() {
+        await new Promise<void>((resolve) => {
+          releaseStatus = resolve;
+        });
+        return {
+          cwd,
+          forge: "github",
+          requestId: "status",
+          error: null,
+          githubFeaturesEnabled: true,
+          status: {
+            forge: "github",
+            number: 99,
+            url: "https://github.com/acme/repo/pull/99",
+            title: "Late PR",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "feature",
+            isMerged: false,
+            isDraft: false,
+            mergeable: "UNKNOWN",
+            checks: [],
+            reviewDecision: null,
+            repoOwner: "acme",
+            repoName: "repo",
+          },
+        };
+      },
+    },
+  });
+  const store: HostRuntimeStore = await connectHostRuntime({ serverId, client });
+
+  latestDiscoveredPullRequest = false;
+  const renderDiscovery = (active: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <HostRuntimeStoreProvider store={store}>
+        <Discovery active={active} workspaceActive />
+      </HostRuntimeStoreProvider>
+    </QueryClientProvider>
+  );
+
+  const view = render(renderDiscovery(true));
+  await waitFor(() => expect(releaseStatus).toBeTypeOf("function"));
+
+  // Close Explorer while the initial status read is still in flight.
+  view.rerender(renderDiscovery(false));
+  expect(latestDiscoveredPullRequest).toBe(false);
+
+  // When the in-flight read resolves, useHasPullRequest must observe the cache write.
+  await act(async () => {
+    releaseStatus?.();
+  });
+
+  await waitFor(() => expect(latestDiscoveredPullRequest).toBe(true));
+
+  view.unmount();
+  store.dispose();
   queryClient.clear();
 });

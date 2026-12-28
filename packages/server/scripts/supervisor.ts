@@ -27,9 +27,15 @@ type WorkerLifecycleMessage =
       type: "paseo:ready";
       listen: string;
       serverId: string;
+      ownerEndpoint?: string;
     }
   | {
       type: "paseo:restart";
+      reason?: string;
+      keepTerminals: boolean;
+    }
+  | {
+      type: "paseo:fatal";
       reason?: string;
       keepTerminals: boolean;
     };
@@ -58,7 +64,13 @@ interface SupervisorOptions {
     args: string[];
     env?: NodeJS.ProcessEnv;
   } | null;
-  onWorkerReady?: (message: { listen: string; serverId: string }) => Promise<void> | void;
+  spawn?: typeof spawn;
+  fork?: typeof fork;
+  onWorkerReady?: (message: {
+    listen: string;
+    serverId: string;
+    ownerEndpoint?: string;
+  }) => Promise<void> | void;
   onWorkerExit?: () => Promise<void> | void;
   restartOnCrash?: boolean;
   onSupervisorExit?: () => Promise<void> | void;
@@ -77,35 +89,55 @@ function describeExit(code: number | null, signal: NodeJS.Signals | null): strin
   return signal ?? (typeof code === "number" ? `code ${code}` : "unknown");
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function parseReadyLifecycleMessage(
+  msg: Record<string, unknown>,
+): Extract<WorkerLifecycleMessage, { type: "paseo:ready" }> | null {
+  const listen = nonEmptyString(msg.listen);
+  const serverId = nonEmptyString(msg.serverId);
+  if (!listen || !serverId) return null;
+  if (msg.ownerEndpoint !== undefined && !nonEmptyString(msg.ownerEndpoint)) return null;
+  const ownerEndpoint = nonEmptyString(msg.ownerEndpoint);
+  return {
+    type: "paseo:ready",
+    listen,
+    serverId,
+    ...(ownerEndpoint ? { ownerEndpoint } : {}),
+  };
+}
+
 function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
   if (typeof msg !== "object" || msg === null || !("type" in msg)) {
     return null;
   }
-  const type = (msg as { type?: unknown }).type;
+  const record = msg as Record<string, unknown>;
+  const type = record.type;
+  if (type === "paseo:ready") {
+    return parseReadyLifecycleMessage(record);
+  }
+  const reason = nonEmptyString(record.reason);
   if (type === "paseo:shutdown") {
-    const { reason, keepTerminals } = msg as { reason?: unknown; keepTerminals?: unknown };
     return {
       type: "paseo:shutdown",
-      ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
-      keepTerminals: keepTerminals === true,
+      ...(reason ? { reason } : {}),
+      keepTerminals: record.keepTerminals === true,
     };
   }
-  if (type === "paseo:ready") {
-    const { listen, serverId } = msg as { listen?: unknown; serverId?: unknown };
-    if (typeof listen !== "string" || listen.trim().length === 0) {
-      return null;
-    }
-    if (typeof serverId !== "string" || serverId.trim().length === 0) {
-      return null;
-    }
-    return { type: "paseo:ready", listen, serverId };
-  }
   if (type === "paseo:restart") {
-    const { reason, keepTerminals } = msg as { reason?: unknown; keepTerminals?: unknown };
     return {
       type: "paseo:restart",
-      ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
-      keepTerminals: keepTerminals === true,
+      ...(reason ? { reason } : {}),
+      keepTerminals: record.keepTerminals === true,
+    };
+  }
+  if (type === "paseo:fatal") {
+    return {
+      type: "paseo:fatal",
+      ...(reason ? { reason } : {}),
+      keepTerminals: false,
     };
   }
   return null;
@@ -192,10 +224,13 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   const workerEnv = options.workerEnv ?? process.env;
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
   const resolveWorkerSpawnSpec = options.resolveWorkerSpawnSpec;
+  const spawnProcess = options.spawn ?? spawn;
+  const forkProcess = options.fork ?? fork;
 
   let child: ChildProcess | null = null;
   let restarting = false;
   let shuttingDown = false;
+  let shutdownExitCode = 0;
   // The resolved terminal decision of the pending restart or stop. It survives the force-kill
   // path, so a hung kill restart still closes terminals before the respawn.
   let pendingKeepTerminals = false;
@@ -321,17 +356,19 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     const detached = process.platform !== "win32";
     writeLifecycleLog("Spawning worker", { workerEntry });
     if (spawnSpec) {
-      child = spawn(spawnSpec.command, spawnSpec.args, {
+      child = spawnProcess(spawnSpec.command, spawnSpec.args, {
         detached,
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: spawnSpec.env ?? workerEnv,
+        windowsHide: true,
       });
     } else {
-      child = fork(workerEntry, workerArgs, {
+      child = forkProcess(workerEntry, workerArgs, {
         detached,
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: workerEnv,
         execArgv: workerExecArgv,
+        windowsHide: true,
       });
     }
 
@@ -382,6 +419,9 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
             options.onWorkerReady?.({
               listen: lifecycleMessage.listen,
               serverId: lifecycleMessage.serverId,
+              ...(lifecycleMessage.ownerEndpoint
+                ? { ownerEndpoint: lifecycleMessage.ownerEndpoint }
+                : {}),
             }),
           )
           .catch((error) => {
@@ -400,6 +440,16 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
           keepTerminals: lifecycleMessage.keepTerminals,
         });
         requestShutdown(reason, { keepTerminals: lifecycleMessage.keepTerminals });
+        return;
+      }
+
+      if (lifecycleMessage.type === "paseo:fatal") {
+        const reason = lifecycleMessage.reason ?? "worker_fatal_shutdown";
+        writeLifecycleLog("Worker reported fatal error; shutting down without restart", {
+          reason,
+          keepTerminals: false,
+        });
+        requestShutdown(reason, { keepTerminals: false, exitCode: 1 });
         return;
       }
 
@@ -439,7 +489,9 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
         if (shuttingDown) {
           log(`Worker exited (${exitDescriptor}). Supervisor shutting down.`);
-          exitSupervisor(0, { keepTerminals: pendingKeepTerminals });
+          exitSupervisor(lifecycleFailed ? 1 : shutdownExitCode, {
+            keepTerminals: pendingKeepTerminals,
+          });
           return;
         }
 
@@ -525,7 +577,13 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     scheduleForceKill(reason);
   };
 
-  const requestShutdown = (reason: string, shutdownOptions: { keepTerminals?: boolean } = {}) => {
+  const requestShutdown = (
+    reason: string,
+    shutdownOptions: { keepTerminals?: boolean; exitCode?: number } = {},
+  ) => {
+    if (shutdownOptions.exitCode !== undefined && shutdownOptions.exitCode !== 0) {
+      shutdownExitCode = shutdownOptions.exitCode;
+    }
     if (shuttingDown) {
       return;
     }
@@ -535,11 +593,14 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     writeLifecycleLog("Supervisor shutdown requested", {
       reason,
       keepTerminals: pendingKeepTerminals,
+      exitCode: shutdownExitCode,
     });
     log(`${reason}. Stopping worker...`);
     if (!child) {
       void publication.then(() => {
-        exitSupervisor(lifecycleFailed ? 1 : 0, { keepTerminals: pendingKeepTerminals });
+        exitSupervisor(lifecycleFailed ? 1 : shutdownExitCode, {
+          keepTerminals: pendingKeepTerminals,
+        });
         return;
       });
       return;

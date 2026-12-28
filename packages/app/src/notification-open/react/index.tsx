@@ -1,5 +1,10 @@
 import { useEffect } from "react";
-import { router, usePathname, useRootNavigationState, type Href } from "expo-router";
+import { router, type Href } from "expo-router";
+import {
+  useIsStartupIndexRoute,
+  useRouteLocationSelector,
+  type RouteLocation,
+} from "@/navigation/route-location";
 import { openPluginNotification } from "@/plugins/notification-open";
 import { pluginRegistry } from "@/plugins/registry";
 import { getHostRuntimeStore, useHostRegistryStatus } from "@/runtime/host-runtime";
@@ -9,6 +14,7 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { createNotificationOpenRouter } from "../model";
 import { createNotificationOpenSource } from "../source";
 
@@ -17,6 +23,7 @@ const waiters = new Set<() => void>();
 
 function navigateFromNotification(route: string): void {
   if (!route.startsWith("/settings")) {
+    clearSettingsSidebarVisit();
     if (router.canDismiss()) {
       router.dismissAll();
     }
@@ -47,7 +54,12 @@ const notificationRouter = createNotificationOpenRouter({
           .some((host) => host.serverId === targetServerId),
       focusHost: (targetServerId) => useSidebarViewStore.getState().focusHost(targetServerId),
     }),
-  openRoute: (route) => router.navigate(route as Href),
+  openRoute: (route) => {
+    if (!route.startsWith("/settings")) {
+      clearSettingsSidebarVisit();
+    }
+    router.navigate(route as Href);
+  },
   whenReadyToNavigate: () =>
     ready
       ? Promise.resolve()
@@ -56,15 +68,18 @@ const notificationRouter = createNotificationOpenRouter({
         }),
 });
 
+function selectHasRootNavigation(location: RouteLocation): boolean {
+  return location.rootRouteKey !== null;
+}
+
 export function NotificationOpenRouter({ startupBlocked }: { startupBlocked: boolean }) {
-  const root = useRootNavigationState();
-  const pathname = usePathname();
+  const hasRootNavigation = useRouteLocationSelector(selectHasRootNavigation);
+  const atStartupIndex = useIsStartupIndexRoute();
   const registryStatus = useHostRegistryStatus();
   const selectionHydrated = useIsLastWorkspaceSelectionHydrated();
   // Index routes redirect during startup. Let their final leaf commit before dispatching a tap.
-  const atStartupIndex = pathname === "/" || /^\/h\/[^/]+\/?$/.test(pathname);
   const canNavigate = Boolean(
-    root?.key &&
+    hasRootNavigation &&
     registryStatus === "ready" &&
     selectionHydrated &&
     !startupBlocked &&

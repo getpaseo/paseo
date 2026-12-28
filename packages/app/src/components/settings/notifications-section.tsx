@@ -1,27 +1,27 @@
-import { AppearanceText as Text } from "@/appearance/text";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { normalizeNotificationPreferences } from "@getpaseo/protocol/notification-preferences";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsInfoTip, SettingsRow, SettingsSection } from "@/components/settings";
 import {
   collectNotificationPlugins,
+  hasConnectedHostMissingPushHidePreviews,
   hasConnectedHostMissingPushPreferences,
   setNotificationEventEnabled,
+  setNotificationHidePreviews,
   setNotificationPluginMuted,
   type NotificationEventKey,
 } from "@/components/settings/notifications-model";
 import { Alert } from "@/components/ui/alert";
 import { Switch } from "@/components/ui/switch";
-import { isNative } from "@/constants/platform";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useConfiguredPluginsAcrossHosts } from "@/plugins/plugin-list";
 import { useInstalledPlugins } from "@/plugins/registry";
+import { supportsPushNotifications } from "@/push-notifications";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { settingsStyles } from "@/styles/settings";
 
 const EVENT_KEYS: readonly NotificationEventKey[] = [
   "agentPermission",
@@ -37,7 +37,6 @@ interface EventSwitchRowProps {
   description: string;
   value: boolean;
   disabled: boolean;
-  showBorder: boolean;
   onChange: (eventKey: NotificationEventKey, value: boolean) => void;
 }
 
@@ -47,7 +46,6 @@ function EventSwitchRow({
   description,
   value,
   disabled,
-  showBorder,
   onChange,
 }: EventSwitchRowProps) {
   const handleChange = useCallback(
@@ -56,17 +54,9 @@ function EventSwitchRow({
     },
     [eventKey, onChange],
   );
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, showBorder ? settingsStyles.rowBorder : null],
-    [showBorder],
-  );
 
   return (
-    <View style={rowStyle}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{label}</Text>
-        <Text style={settingsStyles.rowHint}>{description}</Text>
-      </View>
+    <SettingsRow label={label} hint={description}>
       <Switch
         value={value}
         onValueChange={handleChange}
@@ -74,7 +64,7 @@ function EventSwitchRow({
         accessibilityLabel={label}
         testID={`notifications-event-${eventKey}-switch`}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -101,11 +91,7 @@ function PluginSwitchRow({
   );
 
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{label}</Text>
-        {label !== pluginId ? <Text style={settingsStyles.rowHint}>{pluginId}</Text> : null}
-      </View>
+    <SettingsRow label={label} hint={label !== pluginId ? pluginId : undefined}>
       <Switch
         value={!muted}
         onValueChange={handleChange}
@@ -113,7 +99,7 @@ function PluginSwitchRow({
         accessibilityLabel={label}
         testID={`notifications-plugin-switch-${pluginId}`}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -140,8 +126,16 @@ export function NotificationsSection() {
     [preferences.plugins.muted],
   );
   const showLegacyHostHint = useMemo(
-    () => isNative && hasConnectedHostMissingPushPreferences(hosts, sessions),
+    () => supportsPushNotifications && hasConnectedHostMissingPushPreferences(hosts, sessions),
     [hosts, sessions],
+  );
+  const showLegacyHidePreviewsHostHint = useMemo(
+    () =>
+      supportsPushNotifications &&
+      preferences.enabled &&
+      preferences.hidePreviews &&
+      hasConnectedHostMissingPushHidePreviews(hosts, sessions),
+    [hosts, preferences.enabled, preferences.hidePreviews, sessions],
   );
 
   const handleMasterEnabledChange = useCallback(
@@ -151,6 +145,15 @@ export function NotificationsSection() {
           ...current.notifications,
           enabled,
         }),
+      }));
+    },
+    [updateSettings],
+  );
+
+  const handleHidePreviewsChange = useCallback(
+    (hidePreviews: boolean) => {
+      void updateSettings((current) => ({
+        notifications: setNotificationHidePreviews(current.notifications, hidePreviews),
       }));
     },
     [updateSettings],
@@ -189,9 +192,23 @@ export function NotificationsSection() {
     [updateSettings],
   );
 
-  const subCardStyle = useMemo(
-    () => [settingsStyles.card, !preferences.enabled ? styles.disabledCard : null],
-    [preferences.enabled],
+  const hidePreviewsInfoTip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={t("settings.notifications.hidePreviews.label")}
+        info={t("settings.notifications.hidePreviews.info")}
+        testID="notifications-hide-previews-info"
+      />
+    ),
+    [t],
+  );
+  const emptyPluginsHint = useMemo(
+    () => (
+      <Text style={styles.emptyHint} testID="notifications-plugins-empty">
+        {t("settings.notifications.plugins.empty")}
+      </Text>
+    ),
+    [t],
   );
   const showEmptyPluginsRow = preferences.plugins.enabled && plugins.length === 0;
   const showPluginRows = preferences.plugins.enabled && plugins.length > 0;
@@ -202,26 +219,40 @@ export function NotificationsSection() {
         title={t("settings.notifications.title")}
         testID="notifications-master-section"
       >
-        <View style={settingsStyles.card} testID="notifications-master-card">
-          <View style={settingsStyles.row}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>
-                {t("settings.notifications.enabled.label")}
-              </Text>
-              <Text style={settingsStyles.rowHint}>
-                {preferences.enabled
-                  ? t("settings.notifications.enabled.description")
-                  : t("settings.notifications.enabled.pausedDescription")}
-              </Text>
-            </View>
+        <SettingsCard testID="notifications-master-card">
+          <SettingsRow
+            label={t("settings.notifications.enabled.label")}
+            hint={
+              preferences.enabled
+                ? t("settings.notifications.enabled.description")
+                : t("settings.notifications.enabled.pausedDescription")
+            }
+          >
             <Switch
               value={preferences.enabled}
               onValueChange={handleMasterEnabledChange}
               accessibilityLabel={t("settings.notifications.enabled.label")}
               testID="notifications-master-switch"
             />
-          </View>
-        </View>
+          </SettingsRow>
+          {supportsPushNotifications ? (
+            <View style={!preferences.enabled ? styles.disabledCard : undefined}>
+              <SettingsRow
+                label={t("settings.notifications.hidePreviews.label")}
+                labelAccessory={hidePreviewsInfoTip}
+                hint={t("settings.notifications.hidePreviews.description")}
+              >
+                <Switch
+                  value={preferences.hidePreviews}
+                  onValueChange={handleHidePreviewsChange}
+                  disabled={!preferences.enabled}
+                  accessibilityLabel={t("settings.notifications.hidePreviews.label")}
+                  testID="notifications-hide-previews-switch"
+                />
+              </SettingsRow>
+            </View>
+          ) : null}
+        </SettingsCard>
         {showLegacyHostHint ? (
           <Alert
             size="sm"
@@ -231,25 +262,35 @@ export function NotificationsSection() {
             testID="notifications-legacy-host-alert"
           />
         ) : null}
+        {!showLegacyHostHint && showLegacyHidePreviewsHostHint ? (
+          <Alert
+            size="sm"
+            variant="info"
+            title={t("settings.notifications.legacyHidePreviewsHostTitle")}
+            description={t("settings.notifications.legacyHidePreviewsHostHint")}
+            testID="notifications-legacy-hide-previews-host-alert"
+          />
+        ) : null}
       </SettingsSection>
 
       <SettingsSection
         title={t("settings.notifications.events.title")}
         testID="notifications-events-section"
       >
-        <View style={subCardStyle} testID="notifications-events-card">
-          {EVENT_KEYS.map((eventKey, index) => (
-            <EventSwitchRow
-              key={eventKey}
-              eventKey={eventKey}
-              label={t(`settings.notifications.events.${eventKey}.label`)}
-              description={t(`settings.notifications.events.${eventKey}.description`)}
-              value={preferences.events[eventKey]}
-              disabled={!preferences.enabled}
-              showBorder={index > 0}
-              onChange={handleEventChange}
-            />
-          ))}
+        <View style={!preferences.enabled ? styles.disabledCard : undefined}>
+          <SettingsCard testID="notifications-events-card">
+            {EVENT_KEYS.map((eventKey) => (
+              <EventSwitchRow
+                key={eventKey}
+                eventKey={eventKey}
+                label={t(`settings.notifications.events.${eventKey}.label`)}
+                description={t(`settings.notifications.events.${eventKey}.description`)}
+                value={preferences.events[eventKey]}
+                disabled={!preferences.enabled}
+                onChange={handleEventChange}
+              />
+            ))}
+          </SettingsCard>
         </View>
       </SettingsSection>
 
@@ -257,45 +298,34 @@ export function NotificationsSection() {
         title={t("settings.notifications.plugins.title")}
         testID="notifications-plugins-section"
       >
-        <View style={subCardStyle} testID="notifications-plugins-card">
-          <View style={settingsStyles.row}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>
-                {t("settings.notifications.plugins.enabled.label")}
-              </Text>
-              <Text style={settingsStyles.rowHint}>
-                {t("settings.notifications.plugins.enabled.description")}
-              </Text>
-            </View>
-            <Switch
-              value={preferences.plugins.enabled}
-              onValueChange={handlePluginsEnabledChange}
-              disabled={!preferences.enabled}
-              accessibilityLabel={t("settings.notifications.plugins.enabled.label")}
-              testID="notifications-plugins-enabled-switch"
-            />
-          </View>
-          {showEmptyPluginsRow ? (
-            <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-              <View style={settingsStyles.rowContent}>
-                <Text style={settingsStyles.rowHint} testID="notifications-plugins-empty">
-                  {t("settings.notifications.plugins.empty")}
-                </Text>
-              </View>
-            </View>
-          ) : null}
-          {showPluginRows
-            ? plugins.map((plugin) => (
-                <PluginSwitchRow
-                  key={plugin.id}
-                  pluginId={plugin.id}
-                  label={plugin.label}
-                  muted={mutedPluginIds.has(plugin.id)}
-                  disabled={!preferences.enabled}
-                  onToggleMuted={handlePluginMutedChange}
-                />
-              ))
-            : null}
+        <View style={!preferences.enabled ? styles.disabledCard : undefined}>
+          <SettingsCard testID="notifications-plugins-card">
+            <SettingsRow
+              label={t("settings.notifications.plugins.enabled.label")}
+              hint={t("settings.notifications.plugins.enabled.description")}
+            >
+              <Switch
+                value={preferences.plugins.enabled}
+                onValueChange={handlePluginsEnabledChange}
+                disabled={!preferences.enabled}
+                accessibilityLabel={t("settings.notifications.plugins.enabled.label")}
+                testID="notifications-plugins-enabled-switch"
+              />
+            </SettingsRow>
+            {showEmptyPluginsRow ? <SettingsRow hint={emptyPluginsHint} /> : null}
+            {showPluginRows
+              ? plugins.map((plugin) => (
+                  <PluginSwitchRow
+                    key={plugin.id}
+                    pluginId={plugin.id}
+                    label={plugin.label}
+                    muted={mutedPluginIds.has(plugin.id)}
+                    disabled={!preferences.enabled}
+                    onToggleMuted={handlePluginMutedChange}
+                  />
+                ))
+              : null}
+          </SettingsCard>
         </View>
       </SettingsSection>
 
@@ -307,5 +337,9 @@ export function NotificationsSection() {
 const styles = StyleSheet.create((theme) => ({
   disabledCard: {
     opacity: theme.opacity[50],
+  },
+  emptyHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));

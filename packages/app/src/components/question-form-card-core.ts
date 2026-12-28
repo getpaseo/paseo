@@ -109,6 +109,11 @@ export function buildQuestionFormAnswers(
   otherTexts: QuestionOtherTexts,
 ): Record<string, string> {
   const answers: Record<string, string> = {};
+  // Headers may repeat across questions; the question-text key keeps each answer distinct.
+  const setAnswer = (q: QuestionFormQuestion, value: string) => {
+    answers[q.header] = value;
+    answers[q.question] = value;
+  };
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
     const selected = selections[i];
@@ -119,17 +124,17 @@ export function buildQuestionFormAnswers(
       if (otherText && otherText.length > 0) {
         // Multi-select keeps the checked options and appends the custom answer, the way
         // Claude Code's own AskUserQuestion UI does. Single-select replaces the option.
-        answers[q.header] = q.multiSelect ? [...labels, otherText].join(", ") : otherText;
+        setAnswer(q, q.multiSelect ? [...labels, otherText].join(", ") : otherText);
         continue;
       }
       if (q.allowEmpty && q.options.length === 0) {
-        answers[q.header] = "";
+        setAnswer(q, "");
         continue;
       }
     }
 
     if (labels.length > 0) {
-      answers[q.header] = labels.join(", ");
+      setAnswer(q, labels.join(", "));
     }
   }
   return answers;

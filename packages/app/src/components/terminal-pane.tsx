@@ -1,9 +1,20 @@
+import { requestTerminalAutofocus } from "./terminal-autofocus";
+import { getUploadMaxBytes } from "@/attachments/upload-limit";
 import { TerminalFind, type TerminalPaneFindHandle } from "@/terminal/find";
-import type { TerminalFindResult } from "@/terminal/runtime/terminal-emulator-runtime";
 import type { TerminalCharacterWidths } from "@/terminal/character-widths";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as Clipboard from "expo-clipboard";
 import {
   Pressable,
@@ -22,12 +33,18 @@ import {
   type TerminalInputModeState,
 } from "@getpaseo/protocol/terminal-input-mode";
 import { useTranslation } from "react-i18next";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import {
+  useHostRuntimeClient,
+  useHostRuntimeHelloRejection,
+  useHostRuntimeIsConnected,
+} from "@/runtime/host-runtime";
+import { useHostFeatureAvailability } from "@/runtime/host-features";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useKeyboardShiftStyle } from "@/keyboard/shift";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
+  type TerminalDataInput,
   hasPendingTerminalModifiers,
   resolvePendingModifierDataInput,
 } from "@/utils/terminal-keys";
@@ -48,7 +65,6 @@ import {
 import { encodeTerminalPaste, pasteTerminalClipboard } from "@/terminal/runtime/terminal-paste";
 import {
   TerminalFilePasteQueue,
-  TerminalFileTooLargeError,
   terminalFileFromBase64,
   type TerminalFile,
 } from "@/terminal/file-paste";
@@ -59,7 +75,7 @@ import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { getDesktopHost } from "@/desktop/host";
-import { routeTerminalDrop } from "@/terminal/drop/terminal-file-drop";
+import { routeTerminalDrop, type TerminalFileReader } from "@/terminal/drop/terminal-file-drop";
 import { prepareDroppedPathsForTerminal } from "@/terminal/drop/terminal-path";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
@@ -76,15 +92,23 @@ import {
   terminalDefaultColorsKey,
 } from "@/utils/terminal-default-colors";
 import {
-  TerminalStreamController,
-  type TerminalStreamControllerStatus,
-} from "@/terminal/runtime/terminal-stream-controller";
+  isQueueableTerminalData,
+  TerminalConnectionSession,
+} from "@/terminal/runtime/terminal-connection";
+import type { PendingCreation } from "@/workspace/screen-model";
+import { TerminalStreamController } from "@/terminal/runtime/terminal-stream-controller";
 import { resolveTerminalRestoreOptions } from "@/terminal/runtime/terminal-restore-options";
-import { usePanelStore } from "@/stores/panel-store";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import { useSessionStore } from "@/stores/session-store";
-import { toXtermTheme } from "@/utils/to-xterm-theme";
-import TerminalEmulator, { type TerminalEmulatorHandle } from "./terminal-emulator";
+import TerminalEmulator from "./terminal-emulator";
+import type {
+  TerminalEmulatorHandle,
+  TerminalFindResult,
+  TerminalLocalFileLinkSource,
+  TerminalLocalFileLinkTarget,
+} from "./terminal-emulator-contract";
+import { PanelProgressToast } from "./panel-progress-toast";
 import { TerminalFloatingCopyAction, TerminalPasteAction } from "./terminal-copy-paste-actions";
 import {
   createTerminalResizeDebouncer,
@@ -100,26 +124,21 @@ import {
 } from "@/utils/terminal-renderer-readiness";
 import { useAppSettings } from "@/hooks/use-settings";
 import { classifyForResolution, fetchDaemonResolution } from "@/assistant-file-links/resolver";
-import type {
-  TerminalLocalFileLinkSource,
-  TerminalLocalFileLinkTarget,
-} from "@/terminal/local-links/terminal-local-link-provider";
-import {
-  normalizeWorkspaceFileLocation,
-  type OpenFileDisposition,
-  type WorkspaceFileOpenRequest,
-} from "@/workspace/file-open";
+import type { OpenFileDisposition } from "@/workspace/file-open";
 import { shouldRouteWorkspaceUrlToProxiedBrowser } from "@/desktop/browser/proxy";
 import { openExternalUrl } from "@/utils/open-external-url";
 
 interface TerminalPaneProps {
   serverId: string;
-  cwd: string;
+  workspaceId: string;
+  cwd: string | null;
   terminalId: string;
+  pendingCreation?: PendingCreation | null;
+  onRetryPendingCreation?: () => void;
   isWorkspaceFocused: boolean;
   isPaneFocused: boolean;
   onOpenFileExplorer: () => void;
-  onOpenWorkspaceFile: (request: WorkspaceFileOpenRequest) => void;
+  onOpenPath: (target: TerminalLocalFileLinkTarget, disposition: OpenFileDisposition) => void;
   onOpenBrowserUrl?: (url: string) => void;
 }
 
@@ -137,7 +156,7 @@ const EMPTY_MODIFIERS = EMPTY_TERMINAL_KEY_MODIFIERS;
 
 type ModifierState = TerminalKeyModifierState;
 
-type PendingTerminalInput =
+type TerminalInputEntry =
   | {
       type: "data";
       data: string;
@@ -165,36 +184,39 @@ function TerminalFileDropSink({ onFiles }: { onFiles: (items: DroppedItem[]) => 
   return null;
 }
 
-function terminalScopeKey(input: { serverId: string; cwd: string }): string {
-  return `${input.serverId}:${input.cwd}`;
+function terminalScopeKey(input: { serverId: string; workspaceId: string }): string {
+  return `${input.serverId}:${input.workspaceId}`;
 }
 
 interface ModifierButtonProps {
   modifier: keyof ModifierState;
   active: boolean;
+  disabled: boolean;
   onToggle: (modifier: keyof ModifierState) => void;
 }
 
-function ModifierButton({ modifier, active, onToggle }: ModifierButtonProps) {
+function ModifierButton({ modifier, active, disabled, onToggle }: ModifierButtonProps) {
   const handlePress = useCallback(() => onToggle(modifier), [onToggle, modifier]);
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.keyButton,
       active && styles.keyButtonActive,
-      (Boolean(hovered) || pressed) && styles.keyButtonHovered,
+      disabled && styles.keyButtonDisabled,
+      (Boolean(hovered) || pressed) && !disabled && styles.keyButtonHovered,
     ],
-    [active],
+    [active, disabled],
   );
   const textStyle = useMemo(
     () => [styles.keyButtonText, active && styles.keyButtonTextActive],
     [active],
   );
-  const accessibilityState = useMemo(() => ({ selected: active }), [active]);
+  const accessibilityState = useMemo(() => ({ selected: active, disabled }), [active, disabled]);
   return (
     <Pressable
       accessibilityLabel={MODIFIER_LABELS[modifier]}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
+      disabled={disabled}
       testID={`terminal-key-${modifier}`}
       onPress={handlePress}
       style={pressableStyle}
@@ -208,22 +230,27 @@ interface VirtualKeyButtonProps {
   id: string;
   label: string;
   keyValue: string;
+  disabled: boolean;
   onSend: (key: string) => void;
 }
 
-function VirtualKeyButton({ id, label, keyValue, onSend }: VirtualKeyButtonProps) {
+function VirtualKeyButton({ id, label, keyValue, disabled, onSend }: VirtualKeyButtonProps) {
   const handlePress = useCallback(() => onSend(keyValue), [onSend, keyValue]);
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.keyButton,
-      (Boolean(hovered) || pressed) && styles.keyButtonHovered,
+      disabled && styles.keyButtonDisabled,
+      (Boolean(hovered) || pressed) && !disabled && styles.keyButtonHovered,
     ],
-    [],
+    [disabled],
   );
+  const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
   return (
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="button"
+      accessibilityState={accessibilityState}
+      disabled={disabled}
       testID={`terminal-key-${id}`}
       onPress={handlePress}
       style={pressableStyle}
@@ -267,22 +294,97 @@ function KeyboardToggleButton({
   );
 }
 
-export function TerminalPane({
+function TerminalStartFailedView({
+  failure,
+  onRetry,
+}: {
+  failure: Extract<PendingCreation, { phase: "failed" }>["failure"];
+  onRetry?: () => void;
+}) {
+  const { t } = useTranslation();
+  const detail =
+    failure.kind === "directoryUnavailable"
+      ? t("workspace.terminal.directoryUnavailable")
+      : failure.reason;
+  return (
+    <View style={styles.failedContainer} testID="terminal-start-failed">
+      <View style={styles.failedCard}>
+        <Alert
+          variant="error"
+          title={t("workspace.terminal.startFailedTitle")}
+          description={detail}
+        >
+          {onRetry ? (
+            <Button variant="outline" onPress={onRetry} testID="terminal-start-retry">
+              {t("common.actions.retry")}
+            </Button>
+          ) : null}
+        </Alert>
+      </View>
+    </View>
+  );
+}
+
+function useTerminalHostFeatures(serverId: string) {
+  const supportsTerminalRestoreModes = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.["terminal-restore-modes"] === true,
+  );
+  const supportsTerminalInputModeReplay = useHostFeatureAvailability(
+    serverId,
+    "terminal-input-mode-replay",
+  );
+  const supportsTerminalSizeOwnership = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.["terminal-size-ownership"] === true,
+  );
+  const supportsTerminalPaletteOwnership = useSessionStore(
+    (state) =>
+      state.sessions[serverId]?.serverInfo?.features?.["terminal-palette-ownership"] === true,
+  );
+  const characterWidths: TerminalCharacterWidths = useSessionStore((state) =>
+    state.sessions[serverId]?.serverInfo?.features?.["terminal-grapheme-widths"] === true
+      ? "graphemes"
+      : "legacy",
+  );
+  return {
+    supportsTerminalRestoreModes,
+    supportsTerminalInputModeReplay,
+    supportsTerminalSizeOwnership,
+    supportsTerminalPaletteOwnership,
+    characterWidths,
+  };
+}
+
+export function TerminalPane(props: TerminalPaneProps) {
+  if (props.pendingCreation?.phase === "failed") {
+    return (
+      <View style={styles.container}>
+        <TerminalStartFailedView
+          failure={props.pendingCreation.failure}
+          onRetry={props.onRetryPendingCreation}
+        />
+      </View>
+    );
+  }
+  return <TerminalPaneLive {...props} pendingPhase={props.pendingCreation?.phase ?? null} />;
+}
+
+function TerminalPaneLive({
   serverId,
+  workspaceId,
   cwd,
   terminalId,
+  pendingPhase,
   isWorkspaceFocused,
   isPaneFocused,
   onOpenFileExplorer,
-  onOpenWorkspaceFile,
+  onOpenPath,
   onOpenBrowserUrl,
-}: TerminalPaneProps) {
+}: TerminalPaneProps & { pendingPhase: "waiting" | "creating" | null }) {
   const { t } = useTranslation();
   const retainedPanelActive = useRetainedPanelActive();
   const isAppActivelyVisible = useAppActivelyVisible();
   const { theme } = useUnistyles();
   const { settings } = useAppSettings();
-  const xtermTheme = useMemo(() => toXtermTheme(theme.colors.terminal), [theme]);
   const {
     foreground: terminalForeground,
     background: terminalBackground,
@@ -315,7 +417,7 @@ export function TerminalPane({
     isCompact: isMobile,
     availableWidth: keyBarWidth,
   });
-  const mobileView = usePanelStore((state) => state.mobilePanel.target);
+  const mobileView = usePanelStore(selectPresentedMobilePanel);
   const showMobileAgentList = usePanelStore((state) => state.showMobileAgentList);
   const swipeGesturesEnabled = isMobile;
   const { shift: keyboardShift, style: keyboardPaddingStyle } = useKeyboardShiftStyle({
@@ -327,37 +429,86 @@ export function TerminalPane({
 
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const isConnectionRefused = useHostRuntimeHelloRejection(serverId) !== null;
   const isTerminalPresented = retainedPanelActive && isWorkspaceFocused;
-  const supportsTerminalRestoreModes = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.features?.["terminal-restore-modes"] === true,
-  );
-  const supportsTerminalInputModeReplay = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.serverInfo?.features?.["terminal-input-mode-replay"] === true,
-  );
-  const supportsTerminalSizeOwnership = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.features?.["terminal-size-ownership"] === true,
-  );
-  const supportsTerminalPaletteOwnership = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.serverInfo?.features?.["terminal-palette-ownership"] === true,
-  );
-  const characterWidths: TerminalCharacterWidths = useSessionStore((state) =>
-    state.sessions[serverId]?.serverInfo?.features?.["terminal-grapheme-widths"] === true
-      ? "graphemes"
-      : "legacy",
-  );
+  const {
+    supportsTerminalRestoreModes,
+    supportsTerminalInputModeReplay,
+    supportsTerminalSizeOwnership,
+    supportsTerminalPaletteOwnership,
+    characterWidths,
+  } = useTerminalHostFeatures(serverId);
   const setFocusedTerminalId = useSessionStore((state) => state.setFocusedTerminalId);
 
-  const scopeKey = useMemo(() => terminalScopeKey({ serverId, cwd }), [serverId, cwd]);
+  const scopeKey = useMemo(
+    () => terminalScopeKey({ serverId, workspaceId }),
+    [serverId, workspaceId],
+  );
   const terminalStreamKey = useMemo(() => `${scopeKey}:${terminalId}`, [scopeKey, terminalId]);
+  const isPendingCreation = pendingPhase !== null;
   // Keep the latest measured size for whichever client currently owns the pane,
   // but only dedupe resizes that this specific client has already pushed.
   const measuredTerminalSizeRef = useRef<{ rows: number; cols: number } | null>(null);
   const lastSentTerminalSizeRef = useRef<{ rows: number; cols: number } | null>(null);
   const streamControllerRef = useRef<TerminalStreamController | null>(null);
-  const [isAttaching, setIsAttaching] = useState(false);
-  const [streamError, setStreamError] = useState<string | null>(null);
+  const terminalIdRef = useRef<string>(terminalId);
+  const inputModeRef = useRef<TerminalInputModeState>(DEFAULT_TERMINAL_INPUT_MODE_STATE);
+  const dispatchInputNow = useStableEvent((entry: TerminalInputEntry) => {
+    if (!client) return;
+    const sendData = (data: string) =>
+      client.sendTerminalInput(terminalIdRef.current, { type: "input", data });
+    if (entry.type === "data") {
+      sendData(entry.data);
+      return;
+    }
+    dispatchTerminalKeyInput({
+      keyInput: entry.input,
+      inputMode: inputModeRef.current,
+      sendData,
+    });
+  });
+  const [connectionSession] = useState(
+    () =>
+      new TerminalConnectionSession<TerminalInputEntry>({
+        deliver: (entry) => dispatchInputNow(entry),
+        canQueue: (entry) => entry.type !== "data" || isQueueableTerminalData(entry.data),
+      }),
+  );
+  useSyncExternalStore(
+    connectionSession.subscribe,
+    connectionSession.getConnection,
+    connectionSession.getConnection,
+  );
+  const {
+    isReconnecting,
+    isAttaching,
+    acceptsInput,
+    inputMode,
+    error: streamError,
+  } = connectionSession.getView({
+    isConnected,
+    isConnectionRefused,
+    hasClient: client !== null,
+    pendingPhase,
+  });
+  const canPaste = inputMode === "send";
+  useLayoutEffect(() => {
+    connectionSession.sync({
+      streamKey: terminalStreamKey,
+      isConnected,
+      isConnectionRefused,
+      hasClient: client !== null,
+      pendingPhase,
+    });
+  }, [
+    client,
+    connectionSession,
+    isConnected,
+    isConnectionRefused,
+    pendingPhase,
+    terminalStreamKey,
+  ]);
+  useEffect(() => () => connectionSession.dispose(), [connectionSession]);
   const [rendererReadyStreamKey, setRendererReadyStreamKey] = useState<string | null>(null);
   const [modifiers, setModifiers] = useState<ModifierState>(EMPTY_MODIFIERS);
   const [hasSelection, setHasSelection] = useState(false);
@@ -381,11 +532,7 @@ export function TerminalPane({
     toast.show(t("workspace.terminal.fileUploaded"), { variant: "success" });
   });
   const reportFilePasteFailure = useStableEvent((error: unknown) => {
-    const reason =
-      error instanceof TerminalFileTooLargeError
-        ? t("composer.errors.fileTooLarge", { size: "50MB", fileName: error.fileName })
-        : toErrorMessage(error);
-    toast.error(t("workspace.terminal.pasteFileFailed", { reason }));
+    toast.error(t("workspace.terminal.pasteFileFailed", { reason: toErrorMessage(error) }));
   });
   const [filePastes] = useState(
     () =>
@@ -411,11 +558,8 @@ export function TerminalPane({
     (result: TerminalFindResult) => findRef.current?.update(result),
     [],
   );
-  const terminalIdRef = useRef<string>(terminalId);
   const terminalPresentedRef = useRef(isTerminalPresented);
   terminalPresentedRef.current = isTerminalPresented;
-  const inputModeRef = useRef<TerminalInputModeState>(DEFAULT_TERMINAL_INPUT_MODE_STATE);
-  const pendingTerminalInputRef = useRef<PendingTerminalInput[]>([]);
   const keyboardRefitTimeoutsRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const lastAutoFocusKeyRef = useRef<string | null>(null);
   const paneFocusResizeClaimRef = useRef(EMPTY_FOCUS_CLAIM_STATE);
@@ -482,19 +626,31 @@ export function TerminalPane({
   );
 
   useEffect(() => {
-    if (isMobile || !isPaneFocused || !terminalId) {
+    if (isMobile || !isPaneFocused || !isTerminalPresented || !terminalId) {
       lastAutoFocusKeyRef.current = null;
+      if (!isTerminalPresented || !isPaneFocused) setFocusRequestToken(0);
       return;
     }
-    if (!isWorkspaceFocused) {
+    if (rendererReadyStreamKey !== terminalStreamKey) {
       return;
     }
     const focusKey = `${scopeKey}:${terminalId}`;
-    if (lastAutoFocusKeyRef.current !== focusKey) {
-      lastAutoFocusKeyRef.current = focusKey;
+    if (lastAutoFocusKeyRef.current === focusKey) return;
+    function focus() {
       requestTerminalFocus();
+      lastAutoFocusKeyRef.current = focusKey;
     }
-  }, [isMobile, isPaneFocused, isWorkspaceFocused, requestTerminalFocus, scopeKey, terminalId]);
+    return requestTerminalAutofocus(focus);
+  }, [
+    isMobile,
+    isPaneFocused,
+    isTerminalPresented,
+    rendererReadyStreamKey,
+    requestTerminalFocus,
+    scopeKey,
+    terminalId,
+    terminalStreamKey,
+  ]);
 
   useKeyboardFocusSurface("terminal", isTerminalPresented && isPaneFocused && terminalId != null);
 
@@ -503,7 +659,7 @@ export function TerminalPane({
       isWorkspaceFocused: isTerminalPresented,
       isPaneFocused,
       isAppActivelyVisible,
-      isClientReady: client !== null,
+      isClientReady: client !== null && !isPendingCreation,
       isConnected,
       isRendererReady: rendererReadyStreamKey === terminalStreamKey,
     });
@@ -522,6 +678,7 @@ export function TerminalPane({
     isAppActivelyVisible,
     isConnected,
     isPaneFocused,
+    isPendingCreation,
     isTerminalPresented,
     rendererReadyStreamKey,
     requestTerminalReflow,
@@ -540,7 +697,7 @@ export function TerminalPane({
         isWorkspaceFocused: isTerminalPresented,
         isPaneFocused,
         isAppActivelyVisible,
-        isClientReady: client !== null,
+        isClientReady: client !== null && !isPendingCreation,
         isConnected,
       },
     });
@@ -561,6 +718,7 @@ export function TerminalPane({
     isAppActivelyVisible,
     isConnected,
     isPaneFocused,
+    isPendingCreation,
     isTerminalPresented,
     scopeKey,
     supportsTerminalPaletteOwnership,
@@ -644,11 +802,6 @@ export function TerminalPane({
     lastSentTerminalSizeRef.current = null;
   }, [scopeKey]);
 
-  const handleStreamControllerStatus = useCallback((status: TerminalStreamControllerStatus) => {
-    setIsAttaching(status.isAttaching);
-    setStreamError(status.error);
-  }, []);
-
   const getPreferredStreamSize = useStableEvent(() => {
     if (
       !canRequestFocusClaim({
@@ -693,10 +846,14 @@ export function TerminalPane({
   useEffect(() => {
     streamControllerRef.current?.dispose();
     streamControllerRef.current = null;
-    setIsAttaching(false);
-    setStreamError(null);
+
+    if (isPendingCreation) {
+      connectionSession.dispatch({ type: "reset" });
+      return;
+    }
 
     if (!client || !isConnected) {
+      connectionSession.dispatch({ type: "disconnected" });
       return;
     }
 
@@ -704,12 +861,11 @@ export function TerminalPane({
       client,
       getPreferredSize: getPreferredStreamSize,
       onOutput: handleStreamOutput,
-      onReplay: ({ terminalId: id, replay }) => {
-        if (terminalIdRef.current === id) emulatorRef.current?.replay(replay);
-      },
+      onReplay: ({ terminalId: id, replay }) =>
+        terminalIdRef.current === id ? emulatorRef.current?.replay(replay) : undefined,
       onExit: handleStreamExit,
       getRestoreOptions: getStreamRestoreOptions,
-      onStatusChange: handleStreamControllerStatus,
+      onStatusChange: (stream) => connectionSession.dispatch({ type: "stream", stream }),
     });
 
     streamControllerRef.current = controller;
@@ -722,21 +878,22 @@ export function TerminalPane({
     };
   }, [
     client,
+    connectionSession,
     getPreferredStreamSize,
     getStreamRestoreOptions,
-    handleStreamControllerStatus,
     handleStreamOutput,
     handleStreamExit,
     isConnected,
+    isPendingCreation,
   ]);
 
   useEffect(() => {
-    pendingTerminalInputRef.current = [];
     const nextTerminalId = resolveTerminalStreamTarget({
       terminalId,
       terminalStreamKey,
       rendererReadyStreamKey,
       isWorkspaceFocused,
+      isCreationPending: isPendingCreation,
     });
     streamControllerRef.current?.setTerminal({
       terminalId: nextTerminalId,
@@ -744,138 +901,42 @@ export function TerminalPane({
   }, [
     client,
     isConnected,
+    isPendingCreation,
     isWorkspaceFocused,
     rendererReadyStreamKey,
     terminalId,
     terminalStreamKey,
   ]);
 
-  const enqueuePendingTerminalInput = useCallback((entry: PendingTerminalInput) => {
-    const queue = pendingTerminalInputRef.current;
-    queue.push(entry);
-    if (queue.length > 512) {
-      queue.splice(0, queue.length - 512);
-    }
-  }, []);
-
-  const dispatchTerminalInputEntry = useCallback(
-    (entry: PendingTerminalInput): boolean => {
-      if (!client) {
-        return false;
-      }
-
-      const currentTerminalId = terminalIdRef.current;
-      if (!currentTerminalId) {
-        return false;
-      }
-
-      if (entry.type === "data") {
-        client.sendTerminalInput(currentTerminalId, {
-          type: "input",
-          data: entry.data,
-        });
-        return true;
-      }
-
-      dispatchTerminalKeyInput({
-        keyInput: entry.input,
-        inputMode: inputModeRef.current,
-        sendData: (data) =>
-          client.sendTerminalInput(currentTerminalId, {
-            type: "input",
-            data,
-          }),
-      });
-      return true;
-    },
-    [client],
-  );
-
-  const flushPendingTerminalInput = useCallback(() => {
-    const queue = pendingTerminalInputRef.current;
-    if (queue.length === 0) {
-      return;
-    }
-
-    let sentCount = 0;
-    while (sentCount < queue.length) {
-      const entry = queue[sentCount];
-      if (!entry) {
-        break;
-      }
-      if (!dispatchTerminalInputEntry(entry)) {
-        break;
-      }
-      sentCount += 1;
-    }
-
-    if (sentCount > 0) {
-      queue.splice(0, sentCount);
-    }
-  }, [dispatchTerminalInputEntry]);
-
-  useEffect(() => {
-    if (!isAttaching && !streamError) {
-      flushPendingTerminalInput();
-    }
-  }, [flushPendingTerminalInput, isAttaching, streamError]);
+  const sendInput = useStableEvent((entry: TerminalInputEntry) => {
+    connectionSession.submit(entry);
+  });
 
   const clearPendingModifiers = useCallback(() => {
     setModifiers({ ...EMPTY_MODIFIERS });
   }, []);
 
   const sendTerminalKey = useCallback(
-    (input: {
-      key: string;
-      ctrl: boolean;
-      shift: boolean;
-      alt: boolean;
-      meta?: boolean;
-    }): boolean => {
+    (input: { key: string; ctrl: boolean; shift: boolean; alt: boolean; meta?: boolean }) => {
       if (input.ctrl && input.key.toLowerCase() === "c") {
         filePastes.cancel();
       }
-      if (!client || !terminalIdRef.current) {
-        enqueuePendingTerminalInput({
-          type: "key",
-          input: {
-            ...createTerminalKeyInput({
-              key: input.key,
-              modifiers: {
-                ctrl: input.ctrl,
-                shift: input.shift,
-                alt: input.alt,
-              },
-              meta: input.meta,
-            }),
-          },
-        });
-        return true;
-      }
-
-      const pendingEntry: PendingTerminalInput = {
+      sendInput({
         type: "key",
         input: createTerminalKeyInput({
           key: input.key,
-          modifiers: {
-            ctrl: input.ctrl,
-            shift: input.shift,
-            alt: input.alt,
-          },
+          modifiers: { ctrl: input.ctrl, shift: input.shift, alt: input.alt },
           meta: input.meta,
         }),
-      };
-      if (!dispatchTerminalInputEntry(pendingEntry)) {
-        enqueuePendingTerminalInput(pendingEntry);
-      }
-      return true;
+      });
     },
-    [client, dispatchTerminalInputEntry, enqueuePendingTerminalInput, filePastes],
+    [filePastes, sendInput],
   );
 
   const handleTerminalData = useCallback(
-    async (data: string) => {
-      if (data.length === 0) {
+    async (input: TerminalDataInput) => {
+      const { data } = input;
+      if (data.length === 0 || !acceptsInput) {
         return;
       }
       // Ctrl+C abandons file pastes that have not landed yet.
@@ -885,22 +946,19 @@ export function TerminalPane({
 
       if (hasPendingTerminalModifiers(modifiers)) {
         const pendingResolution = resolvePendingModifierDataInput({
-          data,
+          ...input,
           pendingModifiers: modifiers,
         });
         if (pendingResolution.mode === "key") {
-          if (
-            sendTerminalKey({
-              key: pendingResolution.key,
-              ctrl: modifiers.ctrl,
-              shift: modifiers.shift,
-              alt: modifiers.alt,
-              meta: false,
-            })
-          ) {
-            clearPendingModifiers();
-            return;
-          }
+          sendTerminalKey({
+            key: pendingResolution.key,
+            ctrl: modifiers.ctrl,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            meta: false,
+          });
+          clearPendingModifiers();
+          return;
         }
 
         if (pendingResolution.clearPendingModifiers) {
@@ -908,49 +966,33 @@ export function TerminalPane({
         }
       }
 
-      if (!client || !terminalIdRef.current) {
-        enqueuePendingTerminalInput({
-          type: "data",
-          data,
-        });
-        return;
-      }
-      const pendingEntry: PendingTerminalInput = {
-        type: "data",
-        data,
-      };
-      if (!dispatchTerminalInputEntry(pendingEntry)) {
-        enqueuePendingTerminalInput(pendingEntry);
-      }
+      sendInput({ type: "data", data });
     },
-    [
-      clearPendingModifiers,
-      client,
-      dispatchTerminalInputEntry,
-      filePastes,
-      modifiers,
-      sendTerminalKey,
-      enqueuePendingTerminalInput,
-    ],
+    [acceptsInput, clearPendingModifiers, filePastes, modifiers, sendInput, sendTerminalKey],
   );
 
   const pasteTerminalText = useStableEvent((text: string) => {
-    const entry: PendingTerminalInput = {
+    if (!canPaste) {
+      return;
+    }
+    sendInput({
       type: "data",
       data: encodeTerminalPaste({
         text,
         bracketedPaste: inputModeRef.current.bracketedPaste ?? false,
       }),
-    };
-    if (!dispatchTerminalInputEntry(entry)) {
-      enqueuePendingTerminalInput(entry);
-    }
+    });
   });
 
-  const handleFilePaste = useStableEvent((file: Promise<TerminalFile | null>) => {
-    filePastes.add(file, {
+  const pasteFile = useStableEvent((read: TerminalFileReader) => {
+    if (!client || !canPaste) {
+      return;
+    }
+    const maxUploadBytes = getUploadMaxBytes(client);
+    filePastes.add(read(maxUploadBytes), {
+      maxUploadBytes,
       upload: async (upload) => {
-        if (!client || !isConnected) {
+        if (!client || !canPaste) {
           throw new Error(t("workspace.terminal.hostDisconnected"));
         }
         const response = await client.uploadFile(upload);
@@ -963,7 +1005,14 @@ export function TerminalPane({
     });
   });
 
+  const handleFilePaste = useStableEvent((file: Promise<TerminalFile | null>) => {
+    pasteFile(() => file);
+  });
+
   const handleDroppedFiles = useStableEvent((items: DroppedItem[]) => {
+    if (!canPaste) {
+      return;
+    }
     const bridge = getDesktopHost();
     const paths: string[] = [];
     for (const item of items) {
@@ -971,7 +1020,7 @@ export function TerminalPane({
       if (delivery.kind === "path") {
         paths.push(delivery.path);
       } else {
-        handleFilePaste(delivery.read());
+        pasteFile(delivery.read);
       }
     }
     if (paths.length > 0) {
@@ -992,7 +1041,7 @@ export function TerminalPane({
         isWorkspaceFocused: isTerminalPresented,
         isPaneFocused,
         isAppActivelyVisible,
-        isClientReady: client !== null,
+        isClientReady: client !== null && !isPendingCreation,
         isConnected,
         isRendererReady: rendererReadyStreamKey === terminalStreamKey,
       },
@@ -1056,6 +1105,9 @@ export function TerminalPane({
   }, [clearPendingModifiers]);
 
   const handleTerminalPaste = useCallback(() => {
+    if (!canPaste) {
+      return;
+    }
     requestTerminalReflow();
     const image = pasteTerminalClipboard({
       clipboard: { readText: () => Clipboard.getStringAsync() },
@@ -1065,7 +1117,7 @@ export function TerminalPane({
       .then((pastedText) => (pastedText ? null : readNativeClipboardImage()));
     handleFilePaste(image);
     void image.catch(() => null).then(() => refreshClipboardAvailability());
-  }, [handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
+  }, [canPaste, handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
 
   const handleTerminalCopy = useCallback(() => {
     void emulatorRef.current
@@ -1095,6 +1147,9 @@ export function TerminalPane({
   }, []);
   const handleResolveLocalFileLink = useCallback(
     async (source: TerminalLocalFileLinkSource): Promise<TerminalLocalFileLinkTarget | null> => {
+      if (!cwd) {
+        return null;
+      }
       const resolution = classifyForResolution(
         { href: source.text, text: source.text, sourceType: "inline-code" },
         { workspaceRoot: cwd },
@@ -1119,17 +1174,6 @@ export function TerminalPane({
     },
     [client, cwd],
   );
-  const handleOpenLocalFileLink = useCallback(
-    (target: TerminalLocalFileLinkTarget, disposition: OpenFileDisposition) => {
-      const location = normalizeWorkspaceFileLocation(target);
-      if (!location) {
-        return;
-      }
-      onOpenWorkspaceFile({ location, disposition });
-    },
-    [onOpenWorkspaceFile],
-  );
-
   const toggleModifier = useCallback(
     (modifier: keyof ModifierState) => {
       setModifiers((current) => ({ ...current, [modifier]: !current[modifier] }));
@@ -1190,50 +1234,9 @@ export function TerminalPane({
     hasSoftwareKeyboard,
   });
   const keyboardToggleIconColor = theme.colors.foregroundMuted;
-
-  const renderVirtualKeyboardControl = (control: TerminalVirtualKeyboardControl) => {
-    const controlId = getTerminalVirtualKeyboardControlId(control);
-    switch (control.type) {
-      case "key":
-        return (
-          <VirtualKeyButton
-            key={controlId}
-            id={control.button.id}
-            label={control.button.label}
-            keyValue={control.button.key}
-            onSend={sendVirtualKey}
-          />
-        );
-      case "modifier":
-        return (
-          <ModifierButton
-            key={controlId}
-            modifier={control.modifier}
-            active={modifiers[control.modifier]}
-            onToggle={toggleModifier}
-          />
-        );
-      case "paste":
-        return showPasteAction ? (
-          <TerminalPasteAction
-            key={controlId}
-            hasClipboardContent={hasClipboardText || hasClipboardImage}
-            onPaste={handleTerminalPaste}
-          />
-        ) : null;
-      case "keyboardToggle":
-        return (
-          <KeyboardToggleButton
-            key={controlId}
-            iconColor={keyboardToggleIconColor}
-            isKeyboardVisible={isKeyboardToggleVisible}
-            onToggle={handleKeyboardToggle}
-          />
-        );
-    }
-  };
   const showLoadingOverlay = shouldShowTerminalLoadingOverlay({
     isWorkspaceFocused: isTerminalPresented,
+    isReconnecting,
     hasStreamError: Boolean(streamError),
     isAttaching,
     rendererReadyStreamKey,
@@ -1251,13 +1254,49 @@ export function TerminalPane({
     [onOpenBrowserUrl, serverId],
   );
 
-  if (!client || !isConnected) {
-    return (
-      <View style={styles.centerState}>
-        <Text style={styles.stateText}>{t("workspace.terminal.hostDisconnected")}</Text>
-      </View>
-    );
-  }
+  const renderVirtualKeyboardControl = (control: TerminalVirtualKeyboardControl) => {
+    const controlId = getTerminalVirtualKeyboardControlId(control);
+    switch (control.type) {
+      case "key":
+        return (
+          <VirtualKeyButton
+            key={controlId}
+            id={control.button.id}
+            label={control.button.label}
+            keyValue={control.button.key}
+            disabled={!acceptsInput}
+            onSend={sendVirtualKey}
+          />
+        );
+      case "modifier":
+        return (
+          <ModifierButton
+            key={controlId}
+            modifier={control.modifier}
+            active={modifiers[control.modifier]}
+            disabled={!acceptsInput}
+            onToggle={toggleModifier}
+          />
+        );
+      case "paste":
+        return showPasteAction ? (
+          <TerminalPasteAction
+            key={controlId}
+            disabled={!canPaste || !(hasClipboardText || hasClipboardImage)}
+            onPaste={handleTerminalPaste}
+          />
+        ) : null;
+      case "keyboardToggle":
+        return (
+          <KeyboardToggleButton
+            key={controlId}
+            iconColor={keyboardToggleIconColor}
+            isKeyboardVisible={isKeyboardToggleVisible}
+            onToggle={handleKeyboardToggle}
+          />
+        );
+    }
+  };
 
   return (
     <Animated.View style={containerStyle}>
@@ -1266,12 +1305,12 @@ export function TerminalPane({
         <View style={styles.terminalGestureContainer}>
           <TerminalEmulator
             ref={emulatorRef}
-            dom={TERMINAL_EMULATOR_DOM_PROPS}
             streamKey={terminalStreamKey}
             supportsTerminalInputModeReplay={supportsTerminalInputModeReplay}
             characterWidths={characterWidths}
+            allowPaste={canPaste}
             testId="terminal-surface"
-            xtermTheme={xtermTheme}
+            terminalTheme={theme.colors.terminal}
             scrollbackLines={settings.terminalScrollbackLines}
             fontFamily={terminalFontFamily}
             fontSize={settings.codeFontSize}
@@ -1291,7 +1330,7 @@ export function TerminalPane({
             onInputModeChange={handleInputModeChange}
             onSelectionChange={handleSelectionChange}
             onResolveLocalFileLink={handleResolveLocalFileLink}
-            onOpenLocalFileLink={handleOpenLocalFileLink}
+            onOpenLocalFileLink={onOpenPath}
             onOpenExternalUrl={handleOpenExternalUrl}
             onPendingModifiersConsumed={handlePendingModifiersConsumed}
             pendingModifiers={modifiers}
@@ -1321,10 +1360,12 @@ export function TerminalPane({
             <TerminalFloatingCopyAction hasSelection={hasSelection} onCopy={handleTerminalCopy} />
           </View>
         ) : null}
+
+        <PanelProgressToast panel="terminal" progress={isReconnecting ? "reconnecting" : null} />
       </FileDropZone>
 
       {streamError ? (
-        <View style={styles.errorRow}>
+        <View style={styles.errorRow} testID="terminal-stream-error">
           <Text style={styles.statusError} numberOfLines={2}>
             {streamError}
           </Text>
@@ -1367,6 +1408,18 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     backgroundColor: theme.colors.background,
   },
+  failedContainer: {
+    flex: 1,
+    minHeight: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: theme.spacing[6],
+    backgroundColor: theme.colors.surface0,
+  },
+  failedCard: {
+    width: "100%",
+    maxWidth: 420,
+  },
   terminalGestureContainer: {
     flex: 1,
     minHeight: 0,
@@ -1375,7 +1428,6 @@ const styles = StyleSheet.create((theme) => ({
     ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(0, 0, 0, 0.16)",
   },
   floatingCopyContainer: {
     position: "absolute",
@@ -1427,6 +1479,9 @@ const styles = StyleSheet.create((theme) => ({
   keyButtonHovered: {
     backgroundColor: theme.colors.surface2,
   },
+  keyButtonDisabled: {
+    opacity: 0.45,
+  },
   keyButtonActive: {
     borderColor: theme.colors.primary,
     backgroundColor: theme.colors.surface2,
@@ -1440,26 +1495,4 @@ const styles = StyleSheet.create((theme) => ({
   keyButtonTextActive: {
     color: theme.colors.foreground,
   },
-  centerState: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: theme.spacing[4],
-  },
-  stateText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    textAlign: "center",
-  },
 }));
-
-const TERMINAL_EMULATOR_DOM_PROPS = {
-  style: { flex: 1 },
-  matchContents: false,
-  scrollEnabled: true,
-  nestedScrollEnabled: true,
-  overScrollMode: "never" as const,
-  bounces: false,
-  automaticallyAdjustContentInsets: false,
-  contentInsetAdjustmentBehavior: "never" as const,
-};

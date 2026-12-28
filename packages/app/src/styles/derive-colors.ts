@@ -60,9 +60,23 @@ const NEUTRAL_FILL_MIN_STEP = 1.25;
 const TERTIARY_TEXT_FADE = 0.35;
 const TERTIARY_TEXT_FLOOR = 2.55;
 
-// Focused input borders step from the resting accent border toward the foreground so focus
-// stays equally legible across dark and light palettes without borrowing `surface4`.
+// Focused input borders for themes that supply an explicit `borderAccent` (e.g. plugin themes)
+// step from that border toward the foreground so focus stays legible without borrowing `surface4`.
 const BORDER_FOCUS_STEP = 1.3;
+
+// 3-rung translucent border ladder calibrated against `surface0` so seams, interactive/floating
+// control edges, and focused frames keep a consistent calm weight across the sidebar, page, and
+// raised surfaces without per-theme hex overrides.
+const BORDER_STEPS = {
+  dark: { border: 1.09, borderAccent: 1.16, borderFocus: 1.36 },
+  light: { border: 1.12, borderAccent: 1.2, borderFocus: 1.44 },
+} as const;
+
+export interface BorderLadder {
+  border: string;
+  borderAccent: string;
+  borderFocus: string;
+}
 
 function deriveStates({
   surface,
@@ -107,6 +121,63 @@ export function derivePageSurfaceStates({
  */
 export function deriveTreeGuide(sidebar: string, foreground: string, scheme: ColorScheme): string {
   return translucentStep(sidebar, foreground, TREE_GUIDE_STEPS[scheme]);
+}
+
+/**
+ * Translucent hairline border calibrated against `surface0` so seams keep consistent quiet
+ * weight across the sidebar, page and `surface1`.
+ */
+export function deriveBorder(surface0: string, foreground: string, scheme: ColorScheme): string {
+  return translucentStep(surface0, foreground, BORDER_STEPS[scheme].border);
+}
+
+/**
+ * Translucent interactive/floating border calibrated against `surface0` for pills, outline
+ * buttons, hovered controls, and floating overlays.
+ */
+export function deriveBorderAccent(
+  surface0: string,
+  foreground: string,
+  scheme: ColorScheme,
+): string {
+  return translucentStep(surface0, foreground, BORDER_STEPS[scheme].borderAccent);
+}
+
+/**
+ * Complete 3-rung border ladder for a theme. Built-in themes omit `border` and `borderAccent` to
+ * derive all three translucent rungs from `(surface0, foreground, scheme)`. Themes that supply an
+ * explicit `borderAccent` override (such as plugin themes) keep it and derive `borderFocus` above
+ * it via `deriveBorderFocus`.
+ */
+export function deriveBorderLadder({
+  surface0,
+  surface1,
+  surface2,
+  foreground,
+  scheme,
+  border,
+  borderAccent,
+}: {
+  surface0: string;
+  surface1: string;
+  surface2: string;
+  foreground: string;
+  scheme: ColorScheme;
+  border?: string;
+  borderAccent?: string;
+}): BorderLadder {
+  return {
+    border: border ?? deriveBorder(surface0, foreground, scheme),
+    borderAccent: borderAccent ?? deriveBorderAccent(surface0, foreground, scheme),
+    borderFocus: borderAccent
+      ? deriveBorderFocus(
+          borderAccent,
+          foreground,
+          paintHexOver(surface0, surface1),
+          paintHexOver(surface0, surface2),
+        )
+      : translucentStep(surface0, foreground, BORDER_STEPS[scheme].borderFocus),
+  };
 }
 
 /** The neutral fills that sit on the page background. */

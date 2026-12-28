@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { copyStoredAgents } from "../../../../../scripts/copy-stored-agents.mjs";
+import { copyStoredWorkspaces } from "../../../../../scripts/copy-stored-workspaces.mjs";
 
 export interface PaseoHomeMetadataForkResult {
   sourceHome: string;
@@ -75,7 +77,8 @@ async function copyProjectRegistryFiles(
   const targetProjectsDir = path.join(targetHome, "projects");
   await mkdir(targetProjectsDir, { recursive: true });
 
-  for (const fileName of ["projects.json", "workspaces.json"]) {
+  // `workspaces.v2.json` is authoritative once it exists; `workspaces.json` seeds it before then.
+  for (const fileName of ["projects.json", "workspaces.json", "workspaces.v2.json"]) {
     const sourcePath = path.join(sourceProjectsDir, fileName);
     const targetPath = path.join(targetProjectsDir, fileName);
     if (!existsSync(sourcePath)) {
@@ -89,6 +92,19 @@ async function copyProjectRegistryFiles(
   }
 
   return stats;
+}
+
+/** Backups left by an earlier import of the fork, which would otherwise pile up run after run. */
+async function removeBackups(directory: string, name: RegExp): Promise<void> {
+  const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const entry of entries) {
+    if (name.test(entry)) {
+      await rm(path.join(directory, entry), { recursive: true, force: true });
+    }
+  }
 }
 
 export async function forkPaseoHomeMetadata(input: {
@@ -110,12 +126,20 @@ export async function forkPaseoHomeMetadata(input: {
   await rm(path.join(targetHome, "agents"), { recursive: true, force: true });
   await rm(path.join(targetHome, "projects", "projects.json"), { force: true });
   await rm(path.join(targetHome, "projects", "workspaces.json"), { force: true });
-
-  const agents = await copyJsonTree(
-    path.join(sourceHome, "agents"),
-    path.join(targetHome, "agents"),
+  await rm(path.join(targetHome, "projects", "workspaces.v2.json"), { force: true });
+  await removeBackups(
+    path.join(targetHome, "projects"),
+    /^workspaces(\.v2)?\.json\.migrated(-\d+)?$/,
   );
+  await removeBackups(targetHome, /^agents\.migrated(-\d+)?$/);
+  // A database that already holds workspaces or agents would ignore the copied records.
+  for (const suffix of ["", "-wal", "-shm"]) {
+    await rm(path.join(targetHome, `paseo.db${suffix}`), { force: true });
+  }
+
+  const agents = await copyStoredAgents(sourceHome, targetHome, copyJsonTree);
   const projects = await copyProjectRegistryFiles(sourceHome, targetHome);
+  copyStoredWorkspaces(sourceHome, targetHome);
 
   return {
     sourceHome,

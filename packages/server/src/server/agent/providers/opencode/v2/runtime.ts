@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import type { Logger } from "pino";
 import type { LaunchWrap } from "../../../../../utils/launch-wrap.js";
-import { spawnProcess } from "../../../../../utils/spawn.js";
+import { spawnProcess, waitForSpawnedPid } from "../../../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
 import {
   createProviderEnvSpec,
@@ -15,7 +15,7 @@ import {
 } from "../../../provider-launch-config.js";
 import type { ManagedProcessRegistry } from "../../../../managed-processes/managed-processes.js";
 import { resolveOpenCodeHomeDir } from "../paths.js";
-import { validateOpenCodeResponse } from "./http-response.js";
+import { AbortGroup } from "./abort-scope.js";
 import { raceProviderRefreshAbort } from "../../../provider-refresh-deadline.js";
 import { resolveExternalOpenCodeServer, type ExternalOpenCodeServer } from "./external-server.js";
 import {
@@ -265,29 +265,32 @@ export class V2Runtime {
         overlays: [{ ...decorated, OPENCODE_PASSWORD: password }],
       }),
     });
-    const processAbort = new AbortController();
+    const requestAbort = new AbortGroup();
     const exited = new Promise<Error>((resolve) =>
       process.once("exit", (code) => {
         const error = new Error(`OpenCode helper server exited (${code})`);
-        processAbort.abort(error);
+        requestAbort.abort(error);
         resolve(error);
       }),
     );
     let stopped: Promise<void> | undefined;
-    const record =
-      process.pid && managedProcesses
-        ? managedProcesses
-            .record({
-              owner: { provider: "opencode", kind: "helper-server" },
-              pid: process.pid,
-              command: launch.command,
-              args,
-            })
-            .catch((error: unknown) => {
-              logger.warn({ error }, "Could not record OpenCode helper process");
-              return null;
-            })
-        : Promise.resolve(null);
+    const record = managedProcesses
+      ? waitForSpawnedPid(process).then((pid) =>
+          pid === null
+            ? null
+            : managedProcesses
+                .record({
+                  owner: { provider: "opencode", kind: "helper-server" },
+                  pid,
+                  command: launch.command,
+                  args,
+                })
+                .catch((error: unknown) => {
+                  logger.warn({ error }, "Could not record OpenCode helper process");
+                  return null;
+                }),
+        )
+      : Promise.resolve(null);
     const stop = () => {
       stopped ??= (async () => {
         await terminateWithTreeKill(process, { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 });
@@ -331,13 +334,7 @@ export class V2Runtime {
         headers: {
           Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
         },
-        fetch: async (request, init) => {
-          const signal = init?.signal
-            ? AbortSignal.any([init.signal, processAbort.signal])
-            : processAbort.signal;
-          const response = await fetch(request, { ...init, signal });
-          return validateOpenCodeResponse(request, response);
-        },
+        fetch: requestAbort.createFetch(),
       });
       await client.server.info({ signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
       const generation: Generation = {

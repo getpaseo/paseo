@@ -9,6 +9,7 @@ import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
+  toDaemonServerInfo,
   useSessionStore,
   type Agent,
   type WorkspaceDescriptor,
@@ -596,6 +597,27 @@ describe("normalizeWorkspaceDescriptor", () => {
     expect(blank.workspaceDirectory).toBe("");
   });
 
+  it("preserves persisted workspace branch for cold-start fallback", () => {
+    const withBranch = normalizeWorkspaceDescriptor({
+      id: "1",
+      projectId: "1",
+      projectDisplayName: "Project 1",
+      projectRootPath: "/repo",
+      workspaceDirectory: "/repo",
+      projectKind: "git",
+      workspaceKind: "worktree",
+      name: "feat/idle",
+      branch: "feat/idle",
+      archivingAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      activityAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+    expect(withBranch.branch).toBe("feat/idle");
+  });
+
   it("preserves informational workspace parentage", () => {
     const payload = {
       id: "child",
@@ -793,6 +815,21 @@ describe("mergeWorkspaces", () => {
     ]);
   });
 
+  it("clears a pending restore without replacing the map for an equal descriptor", () => {
+    const store = useSessionStore.getState();
+    initializeTestSession();
+    const workspace = createWorkspace({ id: "/repo/main" });
+    store.mergeWorkspaces("test-server", [workspace]);
+    store.setWorkspaceRestoreStatus("test-server", workspace.id, "restoring");
+    const before = getTestSessionReferences();
+
+    store.mergeWorkspaces("test-server", [{ ...workspace, scripts: [...workspace.scripts] }]);
+
+    const session = store.getSession("test-server");
+    expect(session?.restoringWorkspaces.has(workspace.id)).toBe(false);
+    expect(session?.workspaces).toBe(before.workspaces);
+  });
+
   it("preserves identity when merging content-equal workspace descriptors", () => {
     const store = useSessionStore.getState();
     initializeTestSession();
@@ -971,5 +1008,20 @@ describe("updateSessionServerInfo", () => {
     const updated = useSessionStore.getState().sessions["test-server"]?.serverInfo;
     expect(updated?.passwordConfigured).toBe(true);
     expect(updated?.localCredentialAuth).toBe(true);
+  });
+
+  it("keeps a session with no credential apart from a host that does not name one", () => {
+    const info = {
+      status: "server_info",
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.22.4",
+    } as const;
+
+    expect(toDaemonServerInfo({ ...info, currentCredentialId: null })).toHaveProperty(
+      "currentCredentialId",
+      null,
+    );
+    expect(toDaemonServerInfo(info)).not.toHaveProperty("currentCredentialId");
   });
 });

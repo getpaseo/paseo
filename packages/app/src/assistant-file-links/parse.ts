@@ -18,6 +18,8 @@ export interface InlinePathTarget {
 }
 
 const FILE_PROTOCOL = "file:";
+// Codex writes links to files it saw in its sandbox as `sandbox:/absolute/path`.
+const SANDBOX_ABSOLUTE_PATH_LINK = /^sandbox:(\/(?!\/).*)$/i;
 const INLINE_LINE_FRAGMENT = /^L([0-9]+)(?:C[0-9]+)?(?:-L?([0-9]+)(?:C[0-9]+)?)?$/i;
 const INLINE_COLON_LINE_SUFFIX = /^(.+?):([0-9]+)(?::[0-9]+)?(?:-([0-9]+)(?::[0-9]+)?)?$/;
 const INLINE_PAREN_LINE_SUFFIX = /^(.+?)\(([0-9]+)(?:,[0-9]+)?(?:-([0-9]+)(?:,[0-9]+)?)?\)$/;
@@ -29,10 +31,12 @@ export interface AssistantHrefParseOptions {
   /** Authored links identify a file; only inferred text needs filename heuristics. */
   explicitLink?: boolean;
   /**
-   * True only when `value` is a markdown href — the renderer percent-encodes
-   * non-ASCII and space characters, so the path must be decoded. Raw path
-   * text (inline code, linkified tokens) is not encoded; decoding it would
-   * send a real file named `my%20file.md` to `my file.md`.
+   * True only when `value` is a markdown href. Hrefs may be percent-encoded
+   * (`my%20file.md`), so the path must be decoded. md4c passes an
+   * angle-bracket destination through as written, so a href may also hold
+   * literal spaces and non-ASCII characters. Raw path text (inline code,
+   * linkified tokens) is not encoded; decoding it would send a real file
+   * named `my%20file.md` to `my file.md`.
    */
   decodeHref?: boolean;
 }
@@ -223,6 +227,11 @@ export function classifyAssistantFileLink(
     return null;
   }
 
+  const sandboxTarget = parseSandboxAbsolutePathLink(trimmed, options);
+  if (sandboxTarget) {
+    return { kind: "directFile", target: sandboxTarget };
+  }
+
   if (isExternalHref(trimmed)) {
     return {
       kind: "external",
@@ -230,7 +239,9 @@ export function classifyAssistantFileLink(
     };
   }
 
-  if (/\s/.test(trimmed)) {
+  // Inferred text with whitespace is prose, not a path. Authored link
+  // destinations may hold spaces: `[x](<C:/paseo-link-test/claude code>)` reaches here raw.
+  if (!options.explicitLink && /\s/.test(trimmed)) {
     return null;
   }
 
@@ -250,6 +261,22 @@ export function classifyAssistantFileLink(
     kind: "directFile",
     target,
   };
+}
+
+/** A `sandbox:/abs/path` link is the plain absolute path; `raw` drops the prefix
+ * so every later absolute-path check treats it like any other absolute path. */
+function parseSandboxAbsolutePathLink(
+  trimmed: string,
+  options: AssistantHrefParseOptions,
+): InlinePathTarget | null {
+  const absolutePath = trimmed.match(SANDBOX_ABSOLUTE_PATH_LINK)?.[1];
+  if (!absolutePath) {
+    return null;
+  }
+  return parseAssistantFileLink(absolutePath, {
+    ...options,
+    explicitLink: true,
+  });
 }
 
 export function parseAssistantFileLink(
@@ -577,7 +604,7 @@ const OPAQUE_EXTERNAL_URI_SCHEMES = new Set([
   "urn:",
 ]);
 
-function isExternalHref(value: string): boolean {
+export function isExternalHref(value: string): boolean {
   if (value.includes("://")) {
     return !value.toLowerCase().startsWith(`${FILE_PROTOCOL}//`);
   }

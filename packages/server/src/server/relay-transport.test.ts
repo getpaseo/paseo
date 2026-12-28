@@ -33,6 +33,7 @@ class FakeRelayWebSocket {
   terminateCalls = 0;
   pingCalls = 0;
   deferSendCompletion = false;
+  ignoresClose = false;
   onSend: ((data: string | Uint8Array | ArrayBuffer) => void) | null = null;
   private readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   private readonly pendingSendCallbacks: Array<(error?: Error) => void> = [];
@@ -54,6 +55,7 @@ class FakeRelayWebSocket {
   }
 
   close(code?: number, reason?: string) {
+    if (this.ignoresClose) return;
     this.readyState = FakeRelayWebSocket.CLOSED;
     this.emit("close", code ?? 1000, reason ?? "");
   }
@@ -87,6 +89,11 @@ class FakeRelayWebSocket {
       throw new Error(`WebSocket not open (readyState=${this.readyState})`);
     }
     this.pingCalls += 1;
+  }
+
+  fail(error: Error) {
+    this.emit("error", error);
+    this.close(1006);
   }
 
   open() {
@@ -133,9 +140,11 @@ function createFakeWebSockets() {
 describe("relay-transport control lifecycle", () => {
   const controllers: Array<{ stop: () => Promise<void> }> = [];
   let relay: ReturnType<typeof createFakeWebSockets>;
+  let attached: unknown[];
 
   beforeEach(() => {
     relay = createFakeWebSockets();
+    attached = [];
   });
 
   afterEach(async () => {
@@ -272,5 +281,122 @@ describe("relay-transport control lifecycle", () => {
 
     expect(relay.sockets[0]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
     expect(relay.sockets[1]?.url).toMatch(/^wss:\/\/\[::1\]\/ws\?/);
+  });
+
+  test("never logs raw relay URLs on timeouts or disconnects", () => {
+    vi.useFakeTimers();
+    const logger = createMockLogger();
+    const controller = startRelayTransport({
+      logger: logger as unknown as pino.Logger,
+      attachSocket: async () => {},
+      relayEndpoint: "relay.paseo.sh:443",
+      relayUseTls: true,
+      serverId: "srv_secret_slot",
+      createWebSocket: relay.createWebSocket,
+    });
+    controllers.push(controller);
+
+    const firstControl = relay.sockets[0];
+    firstControl.open();
+    vi.advanceTimersByTime(8_000);
+
+    vi.advanceTimersByTime(1_000);
+    const secondControl = relay.sockets[1];
+    secondControl.open();
+    secondControl.message(JSON.stringify({ type: "sync", connectionIds: [] }));
+    secondControl.message(JSON.stringify({ type: "connected", connectionId: "clt_test" }));
+    const dataSocket = relay.sockets[2];
+    dataSocket.open();
+    dataSocket.close(1006, "dropped");
+
+    vi.advanceTimersByTime(40_000);
+
+    const serializedLogs = JSON.stringify(logger.messages);
+    expect(serializedLogs).not.toContain("wss://");
+    expect(serializedLogs).not.toContain("srv_secret_slot");
+    expect(serializedLogs).not.toContain('"url"');
+  });
+
+  function startTransport() {
+    const controller = startRelayTransport({
+      logger: createMockLogger() as unknown as pino.Logger,
+      attachSocket: async (socket) => {
+        attached.push(socket);
+      },
+      relayEndpoint: "relay.example.test:443",
+      relayUseTls: true,
+      serverId: "srv_test",
+      createWebSocket: relay.createWebSocket,
+    });
+    controllers.push(controller);
+    return controller;
+  }
+
+  test("reports connecting, connected, reconnecting, then connected again", () => {
+    vi.useFakeTimers();
+    const controller = startTransport();
+    expect(controller.status()).toEqual({ state: "connecting", lastError: null });
+
+    const first = relay.sockets[0];
+    first.open();
+    expect(controller.status().state).toBe("connecting");
+    first.message(JSON.stringify({ type: "sync", connectionIds: [] }));
+    expect(controller.status()).toEqual({ state: "connected", lastError: null });
+
+    first.close(1012, "Restarting");
+    expect(controller.status()).toEqual({
+      state: "reconnecting",
+      lastError: "Relay closed the connection: Restarting (1012)",
+    });
+
+    vi.advanceTimersByTime(1_000);
+    const second = relay.sockets[1];
+    second.open();
+    second.message(JSON.stringify({ type: "sync", connectionIds: [] }));
+    expect(controller.status()).toEqual({ state: "connected", lastError: null });
+  });
+
+  test("reports why a relay cannot be reached", () => {
+    vi.useFakeTimers();
+    const controller = startTransport();
+
+    relay.sockets[0].fail(new Error("connect ECONNREFUSED 127.0.0.1:9"));
+
+    expect(controller.status()).toEqual({
+      state: "error",
+      lastError: "connect ECONNREFUSED 127.0.0.1:9",
+    });
+  });
+
+  test("stopping cuts off a client connection that is still opening and leaves no timer", async () => {
+    vi.useFakeTimers();
+    const controller = startTransport();
+    const control = relay.sockets[0];
+    control.open();
+    control.message(JSON.stringify({ type: "sync", connectionIds: ["clt_test"] }));
+    const opening = relay.sockets[1];
+
+    await controller.stop();
+
+    expect(opening.terminateCalls).toBe(1);
+    expect(control.readyState).toBe(FakeRelayWebSocket.CLOSED);
+    expect(vi.getTimerCount()).toBe(0);
+    opening.open();
+    expect(attached).toEqual([]);
+  });
+
+  test("stopping cuts off a relay that does not answer the close", async () => {
+    vi.useFakeTimers();
+    const controller = startTransport();
+    const control = relay.sockets[0];
+    control.open();
+    control.ignoresClose = true;
+
+    const stopped = controller.stop();
+    expect(control.terminateCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await stopped;
+
+    expect(control.terminateCalls).toBe(1);
   });
 });
