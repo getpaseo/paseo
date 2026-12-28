@@ -2,9 +2,10 @@
 //
 //   node assets/readme-screenshots/render.mjs
 //
-// The backgrounds are transparent, so the images work on GitHub's light and
-// dark themes.
+// It also writes the picture on the website's comparison pages. The backgrounds
+// are transparent, so the images work on light and dark themes.
 
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
@@ -26,6 +27,15 @@ const PHONE = {
 const PHONE_WIDTH = 600;
 const PHONE_GAP = 60;
 
+// The Mac window with a phone over its bottom-right corner.
+const WEBSITE = {
+  file: path.join(root, "../../packages/website/public/hero-mockup.png"),
+  width: 2048,
+  height: 1233,
+  window: { left: 74, top: 28, width: 1770 },
+  phone: { left: 1580, top: 330, width: 410, name: "iphone-chat" },
+};
+
 // macOS draws the window buttons, so page captures leave their place empty.
 // Position and size are in points; the captures are 2x.
 const BUTTONS = { colors: ["#ff5f57", "#febc2e", "#28c840"], x: 23, y: 18, step: 20, radius: 6 };
@@ -39,24 +49,28 @@ const svg = (width, height, body) =>
 const roundedRect = (width, height, radius, attributes) =>
   svg(width, height, `<rect width="${width}" height="${height}" rx="${radius}" ${attributes}/>`);
 
-async function renderWindow(name) {
+async function frameWindow(name) {
   const { width, height } = await sharp(raw(name)).metadata();
   const buttons = BUTTONS.colors.map(
     (color, index) =>
       `<circle cx="${(BUTTONS.x + index * BUTTONS.step) * 2}" cy="${BUTTONS.y * 2}" r="${BUTTONS.radius * 2}" fill="${color}"/>`,
   );
   const edge = `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="${WINDOW_RADIUS * 2 - 1}" fill="none" stroke="#fff" stroke-opacity="0.16" stroke-width="2"/>`;
-  await sharp(raw(name))
+  return sharp(raw(name))
     .ensureAlpha()
     .composite([
       { input: svg(width, height, buttons.join("") + edge) },
       { input: roundedRect(width, height, WINDOW_RADIUS * 2, 'fill="#fff"'), blend: "dest-in" },
     ])
     .png({ compressionLevel: 9 })
-    .toFile(output(name));
+    .toBuffer();
 }
 
-async function framePhone(name) {
+async function renderWindow(name) {
+  await writeFile(output(name), await frameWindow(name));
+}
+
+async function framePhone(name, targetWidth) {
   const { width, height, radius, bezel, island } = PHONE;
   const meta = await sharp(raw(name)).metadata();
   if (meta.width !== width || meta.height !== height) {
@@ -77,11 +91,11 @@ async function framePhone(name) {
     .composite([{ input: screen, left: bezel, top: bezel }])
     .png()
     .toBuffer();
-  return sharp(framed).resize({ width: PHONE_WIDTH, kernel: "lanczos3" }).png().toBuffer();
+  return sharp(framed).resize({ width: targetWidth, kernel: "lanczos3" }).png().toBuffer();
 }
 
 async function renderPhones() {
-  const phones = await Promise.all(PHONES.map(framePhone));
+  const phones = await Promise.all(PHONES.map((name) => framePhone(name, PHONE_WIDTH)));
   const { height } = await sharp(phones[0]).metadata();
   const width = phones.length * PHONE_WIDTH + (phones.length - 1) * PHONE_GAP;
   await sharp({ create: { width, height, channels: 4, background: "#0000" } })
@@ -92,4 +106,24 @@ async function renderPhones() {
     .toFile(output("iphone"));
 }
 
-await Promise.all([renderWindow("desktop"), renderWindow("desktop-terminal"), renderPhones()]);
+async function renderWebsite() {
+  const { file, width, height, window, phone } = WEBSITE;
+  const desktop = await sharp(await frameWindow("desktop"))
+    .resize({ width: window.width, kernel: "lanczos3" })
+    .png()
+    .toBuffer();
+  await sharp({ create: { width, height, channels: 4, background: "#0000" } })
+    .composite([
+      { input: desktop, left: window.left, top: window.top },
+      { input: await framePhone(phone.name, phone.width), left: phone.left, top: phone.top },
+    ])
+    .png({ compressionLevel: 9 })
+    .toFile(file);
+}
+
+await Promise.all([
+  renderWindow("desktop"),
+  renderWindow("desktop-terminal"),
+  renderPhones(),
+  renderWebsite(),
+]);

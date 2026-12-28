@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsDetailRow, SettingsSection } from "@/components/settings";
 import { PairDeviceModal } from "./pair-device-modal";
 import { CONNECTIVITY_DOCS_URL } from "./pair-device-section";
+import { RelayRow, type RelayRowProps } from "./relay-row";
 import { TailscaleRow } from "./tailscale-row";
 
 export interface WaysToConnectProps {
@@ -24,16 +25,17 @@ function useConnectivityDocsLink() {
 }
 
 /**
- * Tailscale on its own, for the Devices screen of a host that pairs devices through
- * `Pair or invite`: the switch, its refresh and the address a phone on the tailnet adds.
+ * The ways into a host and their switches, for the Devices screen of a host that pairs devices
+ * through `Pair or invite`.
  */
-export function TailscaleSection({ serverId }: { serverId: string }) {
+export function ConnectivitySection(props: RelayRowProps) {
   const { t } = useTranslation();
   const docsLink = useConnectivityDocsLink();
   return (
     <SettingsSection title={t("devices.waysToConnect")} link={docsLink}>
       <SettingsCard testID="devices-connectivity-card">
-        <TailscaleRow serverId={serverId} />
+        <RelayRow {...props} />
+        <TailscaleRow serverId={props.serverId} />
       </SettingsCard>
     </SettingsSection>
   );

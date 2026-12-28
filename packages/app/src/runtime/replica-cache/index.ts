@@ -7,9 +7,9 @@ import {
   AgentOptionControlSchema,
   AgentRuntimeInfoSchema,
   AgentStatusSchema,
-  AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
   ProviderOptionsSchema,
+  ToolCallTimelineItemPayloadSchema,
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
@@ -224,7 +224,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("tool_call"),
     provider: AgentProviderSchema,
-    item: AgentTimelineItemPayloadSchema.refine((item) => item.type === "tool_call"),
+    item: ToolCallTimelineItemPayloadSchema,
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -431,7 +431,14 @@ const StoredProjectSchema = z.strictObject({
   projectKind: z.enum(["git", "non_git", "directory"]),
 });
 
+// A saved chat is trusted only when this version wrote it. Builds before #15002 could save a chat
+// with rows missing, repeated or stuck in an old state, under a range the daemon answers as
+// current, so it would never be corrected. Their copies have no version. A rejected chat is read
+// from the daemon when it is next opened; no other row kind is touched.
+const TIMELINE_VERSION = 1 as const;
+
 const StoredTimelineSchema = z.strictObject({
+  version: z.literal(TIMELINE_VERSION),
   agentId: z.string(),
   items: z.array(StoredTimelineItemSchema),
   range: z
@@ -782,9 +789,6 @@ function deserializeAgentToolCall(
   stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
 ): AgentToolCallData {
   const tool = stored.item;
-  if (tool.type !== "tool_call") {
-    throw new Error("Stored tool call contains a non-tool timeline item");
-  }
   return {
     provider: stored.provider,
     callId: tool.callId,
@@ -1014,6 +1018,7 @@ function encodeTimelineEnvelope(
   coverage: Pick<StoredTimeline, "range" | "hasOlder">,
 ) {
   const fields = {
+    version: TIMELINE_VERSION,
     agentId: timeline.agentId,
     ...coverage,
     ...(timeline.unsettledTurn

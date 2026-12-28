@@ -46,12 +46,17 @@ export interface SortableControllerConfig {
   keys: readonly string[];
   disabled: boolean;
   writeDisplacement: DisplacementWriter;
+  /**
+   * Commits a reorder. Return `true` when the host will reconcile row displacements atomically
+   * with the reordered commit (e.g. fresh epoch transform hosts on Fabric or post-commit
+   * `resetDisplacements()`), or `false`/`void` to reset displacements immediately.
+   */
   onCommitReorder: (
     movedKey: string,
     fromIndex: number,
     toIndex: number,
     dragStartKeys: readonly string[],
-  ) => void;
+  ) => boolean | void;
   onExternalDrop?: (payload: DragPayload, insertionIndex: number) => void;
 }
 
@@ -73,7 +78,7 @@ interface ActivePointerDrag extends MeasuredListTrack {
   targetIndex: number;
   dragStartKeys: readonly string[];
   startPointer: { x: number; y: number } | null;
-  anchorSource: "none" | "layout" | "measured";
+  anchorSource: "none" | "live-layout" | "snapshot-layout" | "measured";
   activeRawRect: WindowRect | null;
 }
 
@@ -160,11 +165,14 @@ export function createSortableController(initial: SortableControllerConfig) {
 
   const buildSlotsFromLayouts = (orderedKeys: readonly string[]): SortableItemSlot[] => {
     const slots: SortableItemSlot[] = [];
-    for (const key of orderedKeys) {
+    for (let i = 0; i < orderedKeys.length; i += 1) {
+      const key = orderedKeys[i];
+      if (key === undefined) continue;
       const box = rowLayouts.get(key);
       if (!box) continue;
       slots.push({
         key,
+        index: i,
         start: axis === "vertical" ? box.y : box.x,
         size: axis === "vertical" ? box.height : box.width,
       });
@@ -231,11 +239,13 @@ export function createSortableController(initial: SortableControllerConfig) {
       });
       return;
     }
-    if (drag.anchorSource !== "none") return;
+    if (drag.anchorSource === "measured" || drag.anchorSource === "snapshot-layout") return;
     const listRect = drag.snapshotListRect ?? drag.liveListRect;
+    const nextSource = drag.snapshotListRect ? "snapshot-layout" : "live-layout";
+    if (!listRect || drag.anchorSource === nextSource) return;
     const layout = rowLayouts.get(drag.key);
-    if (!listRect || !layout) return;
-    drag.anchorSource = "layout";
+    if (!layout) return;
+    drag.anchorSource = nextSource;
     setPreviewAnchor({
       width: layout.width,
       height: layout.height,
@@ -244,10 +254,12 @@ export function createSortableController(initial: SortableControllerConfig) {
     });
   };
 
-  const clearPointerDrag = () => {
+  const clearPointerDrag = (options?: { resetOffsets?: boolean }) => {
     activeDrag = null;
     externalHover = null;
-    resetDisplacements();
+    if (options?.resetOffsets !== false) {
+      resetDisplacements();
+    }
     setIndicatorState(null);
     setPreviewAnchor(null);
   };
@@ -335,6 +347,18 @@ export function createSortableController(initial: SortableControllerConfig) {
     return externalHover;
   };
 
+  const commitReorder = (
+    movedKey: string,
+    fromIndex: number,
+    toIndex: number,
+    startKeys: readonly string[],
+  ) => {
+    const deferred = onCommitReorder(movedKey, fromIndex, toIndex, startKeys) === true;
+    if (!deferred) {
+      resetDisplacements();
+    }
+  };
+
   const keyboard = createKeyboardReorderController({
     keys,
     axis,
@@ -359,9 +383,8 @@ export function createSortableController(initial: SortableControllerConfig) {
       }
     },
     onCommit: (movedKey, fromIndex, toIndex, liftKeys) => {
-      resetDisplacements();
       setIndicatorState(null);
-      onCommitReorder(movedKey, fromIndex, toIndex, liftKeys);
+      commitReorder(movedKey, fromIndex, toIndex, liftKeys);
     },
   });
 
@@ -390,15 +413,27 @@ export function createSortableController(initial: SortableControllerConfig) {
       const targetIndex = insertionIndexToTargetIndex(
         insertionIndex,
         drag.fromIndex,
-        drag.slots.length,
+        drag.dragStartKeys.length,
       );
       return {
         targetIndex,
         indicatorIndex: targetIndex === drag.fromIndex ? null : insertionIndex,
       };
     }
+    let activeBounds: { start: number; end: number } | undefined;
+    if (
+      previewAnchor &&
+      (drag.anchorSource === "measured" || drag.anchorSource === "snapshot-layout")
+    ) {
+      const start =
+        axis === "vertical"
+          ? localPointer + previewAnchor.offsetY
+          : localPointer + previewAnchor.offsetX;
+      const size = axis === "vertical" ? previewAnchor.height : previewAnchor.width;
+      activeBounds = { start, end: start + size };
+    }
     return {
-      targetIndex: computeTargetIndex(localPointer, drag.slots, drag.fromIndex),
+      targetIndex: computeTargetIndex(localPointer, drag.slots, drag.fromIndex, activeBounds),
       indicatorIndex: null,
     };
   };
@@ -446,8 +481,20 @@ export function createSortableController(initial: SortableControllerConfig) {
       if (next.onCommitReorder) onCommitReorder = next.onCommitReorder;
       onExternalDrop = next.onExternalDrop;
       keyboard.syncList({ keys, axis, disabled });
-      if (keysChanged && externalHover) {
-        externalHover.slotsDirty = true;
+      if (keysChanged) {
+        const keySet = new Set(next.keys);
+        for (const existingKey of rowLayouts.keys()) {
+          if (!keySet.has(existingKey)) {
+            rowLayouts.delete(existingKey);
+          }
+        }
+        if (activeDrag && !keySet.has(activeDrag.key)) {
+          cancelActiveDrag();
+          return;
+        }
+        if (externalHover) {
+          externalHover.slotsDirty = true;
+        }
       }
       if (disabled && (activeDrag || externalHover)) {
         cancelActiveDrag();
@@ -590,10 +637,12 @@ export function createSortableController(initial: SortableControllerConfig) {
         const resolved = rect ? resolvePointerDestination(drag, ctx.pointer, rect) : null;
         const finalTarget = resolved ? resolved.targetIndex : drag.targetIndex;
         const { key, fromIndex, dragStartKeys } = drag;
-        clearPointerDrag();
         if (finalTarget !== fromIndex) {
-          onCommitReorder(key, fromIndex, finalTarget, dragStartKeys);
+          clearPointerDrag({ resetOffsets: false });
+          commitReorder(key, fromIndex, finalTarget, dragStartKeys);
+          return;
         }
+        clearPointerDrag();
         return;
       }
 
@@ -613,6 +662,7 @@ export function createSortableController(initial: SortableControllerConfig) {
       clearPointerDrag();
     },
 
+    resetDisplacements,
     cancelActiveDrag,
 
     getLiveListRect: (): WindowRect | null => activeDrag?.liveListRect ?? null,
@@ -623,6 +673,8 @@ export function createSortableController(initial: SortableControllerConfig) {
     subscribeIndicator: (fn: () => void) => subscribe(indicatorListeners, fn),
 
     isKeyboardLifted: (itemKey: string): boolean => keyboard.getState().activeKey === itemKey,
+    hasActiveKeyboardLift: (): boolean => keyboard.getState().activeKey !== null,
+    cancelKeyboardLift: () => keyboard.cancel(),
     getAnnouncement: (): string => keyboard.getState().announcement,
     subscribeKeyboard: keyboard.subscribe,
     handleKeyDown: (itemKey: string, event: DragHandleKeyEvent): boolean =>

@@ -12,7 +12,6 @@ interface FetchProjectedTimelineItemsInput {
   agentId: string;
   limit?: number;
   timeoutMs?: number;
-  sinceTimestampMs?: number;
 }
 
 export async function fetchProjectedTimelineItems(
@@ -28,12 +27,7 @@ export async function fetchProjectedTimelineItems(
     projection: "projected",
     timeout: input.timeoutMs,
   });
-  let entries = timeline.entries;
-  const sinceTimestampMs = input.sinceTimestampMs;
-  if (sinceTimestampMs !== undefined) {
-    entries = entries.filter((entry) => Date.parse(entry.timestamp) >= sinceTimestampMs);
-  }
-  return entries.map((entry) => entry.item);
+  return timeline.entries.map((entry) => entry.item);
 }
 
 /**
@@ -42,13 +36,13 @@ export async function fetchProjectedTimelineItems(
  * timeouts and other transient history errors warn and fall back to empty.
  */
 export async function fetchLiveTimelineHistory(
-  input: FetchProjectedTimelineItemsInput,
+  load: () => Promise<AgentTimelineItem[]>,
   stopped: Promise<void>,
 ): Promise<AgentTimelineItem[] | null> {
   let finished = false;
   try {
     const result = await Promise.race([
-      fetchProjectedTimelineItems(input).catch((error: unknown) => {
+      load().catch((error: unknown) => {
         if (finished) return [];
         if (isDaemonConnectionLostError(error)) {
           throw createDaemonConnectionLostError();

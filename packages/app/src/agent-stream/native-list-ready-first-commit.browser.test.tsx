@@ -304,8 +304,9 @@ describe("Fabric list_ready at first commit", () => {
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
 
-    // 1. list_ready fires after Commit 1's task ends and BEFORE passive effects run.
-    expect(order).toEqual(["commit", "task end", "list ready", "effects"]);
+    // 1. list_ready fires in a post-commit microtask: strictly after Commit 1's layout effects
+    // finish and strictly BEFORE deferred passive effects run.
+    expect(order).toEqual(["commit", "list ready", "task end", "effects"]);
 
     // 2. At Commit 1, content height and row geometry are already exact (0 overlap, 0 gap).
     expect(commitContentHeight).toBe(720);
@@ -347,7 +348,7 @@ describe("Fabric list_ready at first commit", () => {
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
 
-    expect(order).toEqual(["commit", "task end", "list ready", "effects"]);
+    expect(order).toEqual(["commit", "list ready", "task end", "effects"]);
     // Mounted subset ends at row-19, has unmounted rows above (top > 0), and zero gap/overlap.
     expect(commitRowRects.at(-1)?.id).toBe("chat-row-19");
     expect(commitRowRects[0]!.top).toBeGreaterThan(0);
@@ -387,7 +388,7 @@ describe("Fabric list_ready at first commit", () => {
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
 
-    expect(order).toEqual(["commit", "task end", "list ready", "effects"]);
+    expect(order).toEqual(["commit", "list ready", "task end", "effects"]);
     // Row is pinned to the exact bottom of the viewport at Commit 1 (no bottom-gap flash).
     expect(Math.abs(commitViewportBottom - commitRowBottom)).toBeLessThanOrEqual(1);
 
@@ -421,7 +422,7 @@ describe("Fabric list_ready at first commit", () => {
     await expect.poll(() => order).toContain("effects");
     await expect.poll(() => order).toContain("list ready");
 
-    expect(order).toEqual(["commit", "task end", "list ready", "effects"]);
+    expect(order).toEqual(["commit", "list ready", "task end", "effects"]);
     expect(commitFooterTop).toBe(commitLastRowBottom);
     // Settled offset includes the 48px footer: 6 * 90 + 48 - 400 = 188.
     expect(listRef.current?.getState().scroll).toBe(6 * 90 + FOOTER_HEIGHT - VIEWPORT_HEIGHT);
@@ -450,7 +451,7 @@ describe("Fabric list_ready at first commit", () => {
     const contentNode = scroller?.firstElementChild as Element | null;
     expect(contentNode).not.toBeNull();
     expect(observerGate.observedTargets.has(contentNode!)).toBe(true);
-    expect(order).toEqual(["commit", "task end", "list ready", "effects"]);
+    expect(order).toEqual(["commit", "list ready", "task end", "effects"]);
     expect(observerDeliveriesAtReady).toBe(0);
     expect(observerGate.deliveredCount).toBe(0);
 

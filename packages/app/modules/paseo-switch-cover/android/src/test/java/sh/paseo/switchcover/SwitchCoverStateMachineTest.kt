@@ -207,4 +207,179 @@ class SwitchCoverStateMachineTest {
     sm.onPreDrawOrLayout()
     assertTrue("Switch 45 has not mounted yet", effects.coverVisible)
   }
+
+  private class StateMachineHost(
+    val sm: SwitchCoverStateMachine,
+  ) : SwitchCoverHost {
+    override fun cover(switchId: Int) = sm.cover(switchId)
+
+    override fun requestUncover(switchId: Int, force: Boolean) = sm.requestUncover(switchId, force)
+
+    override fun noteMounted(switchId: Int, liftOnMount: Boolean) = sm.noteMounted(switchId, liftOnMount)
+
+    override fun onDidMountItems(consumePendingUncover: (Int) -> Boolean) =
+      sm.onDidMountItems(consumePendingUncover)
+
+    override fun destroyCoverState() = sm.reset()
+  }
+
+  private class CoordinatorHarness {
+    val effects = RecordingEffects()
+    val sm = SwitchCoverStateMachine(effects)
+    val mainQueue = ArrayDeque<() -> Unit>()
+    val coordinator = SwitchCoverCoordinator(enqueueOnMain = { mainQueue.addLast(it) })
+
+    init {
+      coordinator.attachHost(StateMachineHost(sm))
+    }
+
+    fun drainMainQueue() {
+      while (mainQueue.isNotEmpty()) {
+        mainQueue.removeFirst().invoke()
+      }
+    }
+  }
+
+  @Test
+  fun midFramePendingUncoverLiftsInsideCfBeforeDrawWithoutWaitingForMainLooper() {
+    val h = CoordinatorHarness()
+
+    // 1. JS starts switch 42 and the main queue processes cover(42).
+    h.coordinator.dispatchCover(42)
+    h.drainMainQueue()
+    assertTrue(h.effects.coverVisible)
+
+    // 2. While CF's doFrame() is already running on the main thread, JS calls
+    //    dispatchRequestUncover(42, false): its queued main-Looper action is held behind doFrame().
+    h.coordinator.dispatchRequestUncover(42, force = false)
+    assertEquals(1, h.mainQueue.size)
+    assertTrue("Cover stays up until CF finishes mounting", h.effects.coverVisible)
+
+    // 3. Inside CF DISPATCH_UI: SwitchMountMarker(42, liftOnMount=false) mounts, then
+    //    didMountItems() consumes the pending uncover and lifts inside CF before draw.
+    h.coordinator.noteMounted(42, liftOnMount = false)
+    assertTrue("Must not lift before didMountItems", h.effects.coverVisible)
+
+    h.coordinator.onDidMountItems()
+    assertFalse("Mid-frame uncover must lift atomically inside CF before queue drains", h.effects.coverVisible)
+    assertEquals(1, h.effects.spinnerCancelledCount)
+
+    // 4. Draining the delayed main-Looper runnable after CF returns is a safe no-op.
+    assertEquals(1, h.mainQueue.size)
+    h.drainMainQueue()
+    assertFalse(h.effects.coverVisible)
+    assertEquals(1, h.effects.spinnerCancelledCount)
+  }
+
+  @Test
+  fun midFramePendingUncoverNeverLiftsBeforeDestinationMountsOrWhenListReadyIsDeferred() {
+    val h = CoordinatorHarness()
+
+    // Case A: requestUncover arrives mid-doFrame of an unrelated frame BEFORE T_dest mounts.
+    h.coordinator.dispatchCover(42)
+    h.drainMainQueue()
+    h.coordinator.dispatchRequestUncover(42, force = false)
+
+    // Unrelated frame's didMountItems() sees pending uncover 42, records liftRequestedSwitchId=42,
+    // and must NOT lift because mountedSwitchId != 42 (zero old-workspace flash).
+    h.coordinator.onDidMountItems()
+    assertTrue("Must never lift early before SwitchMountMarker(42) mounts", h.effects.coverVisible)
+    assertEquals(42, h.sm.liftRequestedSwitchId)
+
+    // Next frame mounts T_dest while mainQueue STILL holds the delayed runnable -> lifts in CF.
+    h.coordinator.noteMounted(42, liftOnMount = false)
+    h.coordinator.onDidMountItems()
+    assertFalse(h.effects.coverVisible)
+    h.drainMainQueue()
+    assertFalse(h.effects.coverVisible)
+
+    // Case B: T11 deferred list_ready — Commit 1 mounts with liftOnMount=false and NO uncover yet.
+    h.coordinator.dispatchCover(43)
+    h.drainMainQueue()
+    h.coordinator.noteMounted(43, liftOnMount = false)
+    h.coordinator.onDidMountItems()
+    assertTrue("Deferred list_ready must keep cover opaque on Commit 1", h.effects.coverVisible)
+
+    // Later Commit 2 dispatches requestUncover mid-frame (held in queue) -> lifts inside Commit 2's CF.
+    h.coordinator.dispatchRequestUncover(43, force = false)
+    h.coordinator.onDidMountItems()
+    assertFalse(h.effects.coverVisible)
+    h.drainMainQueue()
+  }
+
+  @Test
+  fun pendingUncoverIsClearedOnNewCoverHandlesIdResetAndPreservesNewerSwitchOnMismatch() {
+    val h = CoordinatorHarness()
+
+    // Switch 42 is covered on main; JS dispatches uncover(42) and immediately starts cover(43)
+    // and uncover(43) before main processes those queued commands.
+    h.coordinator.dispatchCover(42)
+    h.drainMainQueue()
+    h.coordinator.dispatchRequestUncover(42, force = false)
+    h.coordinator.dispatchCover(43)
+
+    // While main is still in 42's doFrame(), 43 cleared 42's pending slot -> 42 must NOT lift.
+    h.coordinator.noteMounted(42, liftOnMount = false)
+    h.coordinator.onDidMountItems()
+    assertTrue("Switch 42 must not lift after cover(43) cleared its pending uncover", h.effects.coverVisible)
+
+    // JS now also finishes 43 (pending slot = 43) while main is still on activeSwitchId = 42.
+    // Running didMountItems() for 42 must NOT consume/erase 43's pending uncover.
+    h.coordinator.dispatchRequestUncover(43, force = false)
+    h.coordinator.onDidMountItems()
+    assertTrue("Pending uncover 43 must not lift active switch 42", h.effects.coverVisible)
+
+    // Main processes queued uncover(42) and cover(43), leaving queued uncover(43) held behind 43's CF.
+    h.mainQueue.removeFirst().invoke() // stale requestUncover(42)
+    h.mainQueue.removeFirst().invoke() // cover(43)
+    assertEquals(1, h.mainQueue.size) // requestUncover(43) still queued
+    assertTrue(h.effects.coverVisible)
+    assertEquals(43, h.sm.activeSwitchId)
+
+    // Switch 43 mounts and consumes its preserved pending uncover inside CF before queue drains.
+    h.coordinator.noteMounted(43, liftOnMount = false)
+    h.coordinator.onDidMountItems()
+    assertFalse("Preserved pending uncover 43 must lift inside 43's CF", h.effects.coverVisible)
+    h.drainMainQueue()
+
+    // Force uncover does not write pending non-force uncover; remounted provider restarting at 1 lifts cleanly.
+    h.coordinator.dispatchCover(44)
+    h.drainMainQueue()
+    h.coordinator.dispatchRequestUncover(44, force = true)
+    h.coordinator.noteMounted(44, liftOnMount = false)
+    h.coordinator.onDidMountItems()
+    assertTrue("Force uncover relies on main-queue force path, not non-force pending slot", h.effects.coverVisible)
+    h.drainMainQueue()
+    assertFalse(h.effects.coverVisible)
+
+    h.coordinator.dispatchCover(1)
+    h.drainMainQueue()
+    h.coordinator.dispatchRequestUncover(1, force = false)
+    h.coordinator.noteMounted(1, liftOnMount = false)
+    h.coordinator.onDidMountItems()
+    assertFalse("Remounted provider starting at switchId=1 must lift inside CF", h.effects.coverVisible)
+    h.drainMainQueue()
+  }
+
+  @Test
+  fun midFramePendingUncoverWithZeroSizeDeckPreservesLiftRequestUntilPreDraw() {
+    val h = CoordinatorHarness()
+    h.effects.deckHasNonZeroBounds = false
+
+    h.coordinator.dispatchCover(42)
+    h.drainMainQueue()
+    h.coordinator.dispatchRequestUncover(42, force = false)
+    h.coordinator.noteMounted(42, liftOnMount = false)
+    h.coordinator.onDidMountItems()
+
+    assertTrue(h.effects.coverVisible)
+    assertTrue(h.effects.preDrawRegistered)
+    assertEquals(42, h.sm.liftRequestedSwitchId)
+
+    h.effects.deckHasNonZeroBounds = true
+    h.sm.onPreDrawOrLayout()
+    assertFalse(h.effects.coverVisible)
+    assertFalse(h.effects.preDrawRegistered)
+    h.drainMainQueue()
+  }
 }

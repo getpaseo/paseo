@@ -294,12 +294,73 @@ export interface PreparedMarkdownSource {
   readonly render: ReturnType<typeof createRender>;
 }
 
+interface PreparedSourceCacheEntry {
+  readonly source: string;
+  readonly optionsKey: string;
+  readonly value: PreparedMarkdownSource;
+}
+
+const commandNamesKeyCache = new WeakMap<ReadonlySet<string>, string>();
+const matcherPatternsKeyCache = new WeakMap<readonly MarkdownMatcherPattern[], string>();
+
+function encodeOptionalString(value: string | undefined): string {
+  return value !== undefined ? `${value.length}:${value}` : "-";
+}
+
+function encodeLengthPrefixedList(items: readonly string[]): string {
+  let encoded = "";
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    encoded += `${item.length}:${item}|`;
+  }
+  return `${encoded.length}:${encoded}`;
+}
+
+function getCommandNamesCacheKey(commandNames: ReadonlySet<string> | undefined): string {
+  if (!commandNames || commandNames.size === 0) return "-";
+  const cached = commandNamesKeyCache.get(commandNames);
+  if (cached !== undefined) return cached;
+  // Sort so equivalent command sets share one entry regardless of insertion order.
+  const key = encodeLengthPrefixedList([...commandNames].sort());
+  commandNamesKeyCache.set(commandNames, key);
+  return key;
+}
+
+function getMatcherPatternsCacheKey(
+  matcherPatterns: readonly MarkdownMatcherPattern[] | undefined,
+): string {
+  if (!matcherPatterns || matcherPatterns.length === 0) return "-";
+  const cached = matcherPatternsKeyCache.get(matcherPatterns);
+  if (cached !== undefined) return cached;
+  // Preserve order: matcher precedence depends on array position.
+  const key = encodeLengthPrefixedList(matcherPatterns.map((pattern) => pattern.source));
+  matcherPatternsKeyCache.set(matcherPatterns, key);
+  return key;
+}
+
+function buildOptionsCacheKey(
+  workspaceRoot: string | undefined,
+  options: MarkdownSourceOptions,
+): string {
+  return (
+    `${encodeOptionalString(workspaceRoot)}|` +
+    `${options.supportsSvg === false ? "0" : "1"}|` +
+    `${options.destinations === "https" ? "h" : "d"}|` +
+    `${encodeOptionalString(options.forgeReferencePattern)}|` +
+    `${getCommandNamesCacheKey(options.commandNames)}|` +
+    `${getMatcherPatternsCacheKey(options.matcherPatterns)}`
+  );
+}
+
 /** A preparer with its own bounded cache of the sources it has already adapted. */
 export function createMarkdownSourcePreparer({
   parse = fromMarkdown,
   cacheSize = 128,
 }: { parse?: ParseMarkdown; cacheSize?: number } = {}) {
-  const preparedSources = new LRUCache<string, PreparedMarkdownSource>(cacheSize);
+  // Two-level lookup keyed directly by raw `source` string avoids copying or escaping multi-KB
+  // markdown through JSON.stringify on cache lookups while `lru` preserves exact bounded eviction.
+  const bySource = new Map<string, Map<string, PreparedSourceCacheEntry>>();
+  const lru = new Set<PreparedSourceCacheEntry>();
 
   /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
   return function prepare(
@@ -313,16 +374,39 @@ export function createMarkdownSourcePreparer({
       cache?: boolean;
     } = {},
   ): PreparedMarkdownSource {
-    if (!cache) return adaptMarkdownSource(source, workspaceRoot, options, parse);
-    // Every input of the result. Sets go in by content: command names are rebuilt on each mount.
-    const key = JSON.stringify([source, workspaceRoot, options], (_, value) =>
-      value instanceof Set ? [...value] : value,
-    );
-    let prepared = preparedSources.get(key);
-    if (!prepared) {
-      prepared = adaptMarkdownSource(source, workspaceRoot, options, parse);
-      preparedSources.set(key, prepared);
+    if (!cache || cacheSize <= 0) {
+      return adaptMarkdownSource(source, workspaceRoot, options, parse);
     }
+    const optionsKey = buildOptionsCacheKey(workspaceRoot, options);
+    const existing = bySource.get(source)?.get(optionsKey);
+    if (existing) {
+      lru.delete(existing);
+      lru.add(existing);
+      return existing.value;
+    }
+
+    const prepared = adaptMarkdownSource(source, workspaceRoot, options, parse);
+    if (lru.size >= cacheSize) {
+      const oldest = lru.values().next().value;
+      if (oldest) {
+        lru.delete(oldest);
+        const oldestBucket = bySource.get(oldest.source);
+        if (oldestBucket) {
+          oldestBucket.delete(oldest.optionsKey);
+          if (oldestBucket.size === 0) {
+            bySource.delete(oldest.source);
+          }
+        }
+      }
+    }
+    let bucket = bySource.get(source);
+    if (!bucket) {
+      bucket = new Map();
+      bySource.set(source, bucket);
+    }
+    const entry: PreparedSourceCacheEntry = { source, optionsKey, value: prepared };
+    bucket.set(optionsKey, entry);
+    lru.add(entry);
     return prepared;
   };
 }

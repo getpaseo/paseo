@@ -363,11 +363,15 @@ export const pluginRegistry = new PluginRegistry({
     pluginExecutionApprovals.admitCode(serverId, pluginId, clientBundleHash) === "approved",
 });
 
-export function useInstalledPlugins(): InstalledPlugin[] {
+const NO_SUBSCRIBE = () => () => {};
+const EMPTY_INSTALLED_PLUGINS: InstalledPlugin[] = [];
+const GET_EMPTY_INSTALLED_PLUGINS = () => EMPTY_INSTALLED_PLUGINS;
+
+export function useInstalledPlugins(enabled = true): InstalledPlugin[] {
   return useSyncExternalStore(
-    pluginRegistry.subscribe,
-    pluginRegistry.getSnapshot,
-    pluginRegistry.getSnapshot,
+    enabled ? pluginRegistry.subscribe : NO_SUBSCRIBE,
+    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_INSTALLED_PLUGINS,
+    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_INSTALLED_PLUGINS,
   );
 }
 

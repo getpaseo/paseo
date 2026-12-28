@@ -10,7 +10,6 @@ import {
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
   resolvePromptResetKey,
-  shouldResetPromptInput,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -52,13 +51,12 @@ function createDictationKeyboard({
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
         isDictationProcessing: () => processing,
-        markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
           actions.push("start");
           isRecording = startsRecording;
         },
-        confirmDictation: () => {
-          actions.push("confirm");
+        confirmDictationAndSend: () => {
+          actions.push("confirm and send");
           isRecording = false;
         },
         cancelDictation: () => {
@@ -172,7 +170,7 @@ describe("dictation keyboard behavior", () => {
     keyboard.press("dictation-toggle");
     keyboard.press("dictation-toggle");
 
-    expect(keyboard.actions).toEqual(["start", "send transcript", "confirm", "start"]);
+    expect(keyboard.actions).toEqual(["start", "confirm and send", "start"]);
   });
 
   it("can retry when starting dictation does not enter the recording state", () => {
@@ -749,21 +747,5 @@ describe("resolveShouldSubmitOnEnter", () => {
         isElectron: false,
       }),
     ).toBe(false);
-  });
-});
-
-describe("resetting the prompt input", () => {
-  const empty = { kind: "hydrated", text: "", key: "a:1", documentKey: "a" } as const;
-
-  it("keeps the freshly mounted empty native input when hydration confirms it", () => {
-    expect(shouldResetPromptInput("", empty, true)).toBe(false);
-    expect(shouldResetPromptInput("", empty, false)).toBe(true);
-  });
-
-  it("resets prior sizing when hydration clears text or the user explicitly clears", () => {
-    expect(shouldResetPromptInput("two\nlines", empty, true)).toBe(true);
-    expect(shouldResetPromptInput("", { ...empty, kind: "replace" }, true)).toBe(true);
-    expect(shouldResetPromptInput("old", { ...empty, kind: "initial" }, true)).toBe(false);
-    expect(shouldResetPromptInput("old", { ...empty, text: "loaded" }, true)).toBe(false);
   });
 });

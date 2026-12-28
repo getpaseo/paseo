@@ -13,7 +13,7 @@ import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { DraggableListHandle } from "@/components/draggable-list";
+import { DragHandle } from "@/dnd";
 import { useSelectedRowRef } from "@/components/settings/item-row";
 import { useRowPointer, useRowSelection } from "@/components/settings/row-header";
 import { useRowAffordanceVisibility } from "@/components/settings/row-header-menu";
@@ -469,7 +469,7 @@ export function AgentProfileRow({
             />
           </View>
           {reorderable && !disabled ? (
-            <DraggableListHandle
+            <DragHandle
               accessibilityLabel={t("settings.host.agentProfiles.reorderProfile", {
                 name: profile.name,
               })}
@@ -477,7 +477,7 @@ export function AgentProfileRow({
               testID={`agent-profile-drag-${profile.id}`}
             >
               <ThemedGripVertical size={ICON_SIZE.sm} uniProps={extraMutedIconColorMapping} />
-            </DraggableListHandle>
+            </DragHandle>
           ) : null}
         </>
       }

@@ -1,8 +1,18 @@
-import React, { act, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import React, {
+  act,
+  createRef,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import { FlatList, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { dispatchTopOverlayKeyDown, useOverlayKeyHandler } from "@/keyboard";
+import { OVERLAY_Z } from "@/lib/overlay-root";
 import {
   DragHandle,
   DragProvider,
@@ -41,6 +51,30 @@ const styles = RNStyleSheet.create({
     gap: 8,
     backgroundColor: "#f4f4f5",
   },
+  nestedHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    gap: 8,
+    backgroundColor: "#f4f4f5",
+    height: 32,
+  },
+  nestedWorkspaceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    gap: 8,
+    backgroundColor: "#f4f4f5",
+    height: 36,
+  },
+  virtualizedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 8,
+    gap: 8,
+    backgroundColor: "#f4f4f5",
+    height: 40,
+  },
   handle: { width: 24, height: 24 },
   tabContent: {
     height: 36,
@@ -50,6 +84,7 @@ const styles = RNStyleSheet.create({
     backgroundColor: "#e4e4e7",
   },
   scroller: { width: 280, height: 120 },
+  nestedScroller: { width: 280, height: 160 },
   spacer: { height: 60 },
   customIndicator: { width: 3, height: 36, backgroundColor: "#2563eb" },
   crossPaneRow: { flexDirection: "row", gap: 40 },
@@ -251,6 +286,268 @@ function parseTranslateY(el: HTMLElement): number {
   if (!transform || transform === "none") return 0;
   const matrix = new DOMMatrixReadOnly(transform);
   return Math.round(matrix.m42);
+}
+
+async function scrollElementUntil(
+  el: HTMLElement,
+  targetTop: number,
+  isReady: () => boolean,
+): Promise<void> {
+  await expect
+    .poll(
+      () => {
+        const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        const nextTop = Math.min(targetTop, maxScrollTop);
+        act(() => {
+          el.scrollTop = nextTop;
+          el.dispatchEvent(new Event("scroll"));
+        });
+        return el.scrollTop >= targetTop && isReady();
+      },
+      { timeout: 4000, interval: 40 },
+    )
+    .toBe(true);
+}
+
+// A row is in the DOM before a grown virtualized list has re-measured its drop rect, and releasing
+// then misses the list. A sibling making room for the dragged row shows the drop slot is ready.
+async function hoverUntilTranslateY(
+  sibling: HTMLElement,
+  translateY: number,
+  point: { x: number; y: number },
+  pointerId: number,
+): Promise<void> {
+  await expect
+    .poll(
+      () => {
+        act(() => {
+          firePointer(window, "pointermove", point.x, point.y, pointerId);
+        });
+        return parseTranslateY(sibling);
+      },
+      { timeout: 4000 },
+    )
+    .toBe(translateY);
+}
+
+interface NestedProjectBlock {
+  id: string;
+  rows: RowItem[];
+}
+
+const nestedProjectKey = (p: NestedProjectBlock) => p.id;
+
+function NestedProjectBlockView({
+  project,
+  editingRowId,
+  onReorderRows,
+}: {
+  project: NestedProjectBlock;
+  editingRowId?: string;
+  onReorderRows: (projectId: string, nextRows: RowItem[]) => void;
+}) {
+  const handleRowReorder = useCallback(
+    (nextRows: RowItem[]) => onReorderRows(project.id, nextRows),
+    [onReorderRows, project.id],
+  );
+  const renderRow = useCallback(
+    ({ item: row }: SortableListRenderItemInfo<RowItem>) => (
+      <DragHandle
+        variant="container"
+        disabled={row.id === editingRowId}
+        testID={`ws-handle-${row.id}`}
+      >
+        <View testID={`ws-row-${row.id}`} style={styles.nestedWorkspaceRow}>
+          <Text>{row.label}</Text>
+        </View>
+      </DragHandle>
+    ),
+    [editingRowId],
+  );
+  return (
+    <View testID={`project-${project.id}`}>
+      <DragHandle variant="container" testID={`project-handle-${project.id}`}>
+        <View
+          accessibilityRole="button"
+          testID={`project-header-${project.id}`}
+          style={styles.nestedHeaderRow}
+        >
+          <Text>{project.id}</Text>
+        </View>
+      </DragHandle>
+      <SortableList
+        data={project.rows}
+        keyExtractor={keyOf}
+        onReorder={handleRowReorder}
+        handleOnly
+        testID={`project-rows-${project.id}`}
+        renderItem={renderRow}
+      />
+    </View>
+  );
+}
+
+const INITIAL_NESTED_PROJECTS: NestedProjectBlock[] = [
+  {
+    id: "p1",
+    rows: [
+      { id: "w1", label: "W1", size: 36 },
+      { id: "w2", label: "W2", size: 36 },
+      { id: "w3", label: "W3", size: 36 },
+    ],
+  },
+  {
+    id: "p2",
+    rows: [
+      { id: "w4", label: "W4", size: 36 },
+      { id: "w5", label: "W5", size: 36 },
+    ],
+  },
+];
+
+function NestedSidebarScene({
+  editingRowId,
+  projectReorders,
+  workspaceReorders,
+}: {
+  editingRowId?: string;
+  projectReorders: string[][];
+  workspaceReorders: Array<{ projectId: string; order: string[] }>;
+}) {
+  const scrollRef = useRef<ScrollView>(null);
+  const { scrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+    edgePx: 28,
+    maxSpeedPx: 12,
+  });
+  const [projects, setProjects] = useState<NestedProjectBlock[]>(INITIAL_NESTED_PROJECTS);
+
+  const handleProjectReorder = useCallback(
+    (next: NestedProjectBlock[]) => {
+      projectReorders.push(next.map(nestedProjectKey));
+      setProjects(next);
+    },
+    [projectReorders],
+  );
+
+  const handleReorderRows = useCallback(
+    (projectId: string, nextRows: RowItem[]) => {
+      workspaceReorders.push({ projectId, order: nextRows.map(keyOf) });
+      setProjects((prev) =>
+        prev.map((project) =>
+          project.id === projectId ? { ...project, rows: nextRows } : project,
+        ),
+      );
+    },
+    [workspaceReorders],
+  );
+
+  const renderProject = useCallback(
+    ({ item }: SortableListRenderItemInfo<NestedProjectBlock>) => (
+      <NestedProjectBlockView
+        project={item}
+        editingRowId={editingRowId}
+        onReorderRows={handleReorderRows}
+      />
+    ),
+    [editingRowId, handleReorderRows],
+  );
+
+  return (
+    <ScrollView
+      ref={scrollRef}
+      style={styles.nestedScroller}
+      {...scrollProps}
+      testID="nested-sidebar-scroll"
+    >
+      <ScrollScope>
+        <SortableList
+          data={projects}
+          keyExtractor={nestedProjectKey}
+          renderItem={renderProject}
+          onReorder={handleProjectReorder}
+          handleOnly
+          testID="nested-projects"
+        />
+      </ScrollScope>
+    </ScrollView>
+  );
+}
+
+const INITIAL_VIRTUALIZED_ITEMS: RowItem[] = Array.from({ length: 45 }, (_, i) => ({
+  id: `v${i}`,
+  label: `Row ${i}`,
+  size: 40,
+}));
+const ONE_CELL: readonly number[] = [0];
+const oneCellKey = () => "content";
+
+function VirtualizedSidebarScene({
+  reorderLog,
+  removeKeyRef,
+}: {
+  reorderLog: string[][];
+  removeKeyRef: { current: ((id: string) => void) | null };
+}) {
+  const scrollRef = useRef<FlatList<number>>(null);
+  const { scrollProps, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+  });
+  const [items, setItems] = useState<RowItem[]>(INITIAL_VIRTUALIZED_ITEMS);
+  removeKeyRef.current = (id: string) => {
+    setItems((prev) => removeItemById(prev, id));
+  };
+
+  const handleReorder = useCallback(
+    (next: RowItem[]) => {
+      reorderLog.push(next.map(keyOf));
+      setItems(next);
+    },
+    [reorderLog],
+  );
+
+  const renderRow = useCallback(
+    ({ item }: SortableListRenderItemInfo<RowItem>) => (
+      <DragHandle variant="container" testID={`vhandle-${item.id}`}>
+        <View testID={`vrow-${item.id}`} style={styles.virtualizedRow}>
+          <Text>{item.label}</Text>
+        </View>
+      </DragHandle>
+    ),
+    [],
+  );
+
+  const renderContentCell = useCallback(
+    () => (
+      <ScrollScope>
+        <SortableList
+          data={items}
+          keyExtractor={keyOf}
+          renderItem={renderRow}
+          onReorder={handleReorder}
+          handleOnly
+          virtualized
+          testID="virtualized-sortable"
+        />
+      </ScrollScope>
+    ),
+    [ScrollScope, handleReorder, items, renderRow],
+  );
+
+  return (
+    <FlatList
+      ref={scrollRef}
+      data={ONE_CELL}
+      keyExtractor={oneCellKey}
+      renderItem={renderContentCell}
+      extraData={items}
+      style={styles.scroller}
+      {...scrollProps}
+      testID="virtualized-outer-list"
+    />
+  );
 }
 
 describe("SortableList browser behavior", () => {
@@ -748,5 +1045,325 @@ describe("SortableList browser behavior", () => {
       byId("pane-b-list").querySelectorAll<HTMLElement>('[data-testid^="xtab-"]'),
     ).map((el) => el.getAttribute("data-testid"));
     expect(bOrder).toEqual(["xtab-b1", "xtab-a1"]);
+  });
+
+  it("cancels keyboard reorder and pointer drag on Escape before closing an enclosing modal or window-capture Settings handler, then closes on the second Escape", () => {
+    const initial: RowItem[] = [
+      { id: "e1", label: "First", size: 40 },
+      { id: "e2", label: "Second", size: 40 },
+    ];
+    const reorderLog: string[][] = [];
+    const modalCloses: number[] = [];
+    const settingsCloses: number[] = [];
+    let rowClicks = 0;
+
+    // Simulates Desktop Settings' window-capture shortcut listener (`dom.web.ts` ->
+    // `pipeline.keyDown`): overlays get first refusal; unhandled Escape closes Settings.
+    const onWindowCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const handledByOverlay = dispatchTopOverlayKeyDown({
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        isComposing: event.isComposing,
+        preventDefault: () => event.preventDefault(),
+        stopPropagation: () => event.stopImmediatePropagation(),
+      });
+      if (handledByOverlay) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      settingsCloses.push(settingsCloses.length + 1);
+    };
+
+    function EscapeCoordinationScene({ withModal }: { withModal: boolean }) {
+      const [items, setItems] = useState(initial);
+      const handleReorder = useCallback((next: RowItem[]) => {
+        reorderLog.push(next.map(keyOf));
+        setItems(next);
+      }, []);
+      useOverlayKeyHandler({
+        name: "paseo/dialog",
+        keys: ["Escape"],
+        active: withModal,
+        layer: OVERLAY_Z.modal,
+        onKeyDown: (event) => {
+          if (event.key !== "Escape") return false;
+          event.preventDefault();
+          event.stopPropagation();
+          modalCloses.push(modalCloses.length + 1);
+          return true;
+        },
+      });
+      const renderItem = useCallback(
+        ({ item }: SortableListRenderItemInfo<RowItem>) => (
+          <View testID={`erow-${item.id}`} style={[styles.rowContent, { height: item.size }]}>
+            <DragHandle accessibilityLabel={`Reorder ${item.label}`} testID={`ehandle-${item.id}`}>
+              <Text>grip</Text>
+            </DragHandle>
+            <Text>{item.label}</Text>
+          </View>
+        ),
+        [],
+      );
+      return (
+        <View style={styles.stage}>
+          <SortableList
+            data={items}
+            keyExtractor={keyOf}
+            renderItem={renderItem}
+            onReorder={handleReorder}
+            handleOnly
+            testID="escape-list"
+          />
+        </View>
+      );
+    }
+
+    window.addEventListener("keydown", onWindowCaptureKeyDown, true);
+    try {
+      // 1) Desktop Settings mode (no modal overlay, window-capture Escape closes Settings)
+      mount(<EscapeCoordinationScene withModal={false} />);
+      const handle1 = byId("ehandle-e1");
+      const handleStyle = getComputedStyle(handle1);
+      expect(handleStyle.cursor).toBe("grab");
+      expect(handleStyle.touchAction).toBe("none");
+
+      // Keyboard lift -> first Escape cancels lift and leaves Settings open; second Escape closes Settings.
+      act(() => {
+        handle1.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBe("true");
+      act(() => {
+        handle1.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      act(() => {
+        handle1.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBeNull();
+      expect(settingsCloses).toEqual([]);
+      expect(reorderLog).toEqual([]);
+
+      act(() => {
+        handle1.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(settingsCloses).toEqual([1]);
+
+      // Pointer drag -> first Escape cancels drag, suppresses trailing click, leaves Settings open; second Escape closes Settings.
+      const row1 = byId("erow-e1");
+      const onRowClick = () => {
+        rowClicks += 1;
+      };
+      row1.addEventListener("click", onRowClick);
+      const h1 = centerOf(handle1);
+      act(() => {
+        firePointer(handle1, "pointerdown", h1.x, h1.y, 41);
+        firePointer(window, "pointermove", h1.x, h1.y + 10, 41);
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(handle1.getAttribute("aria-pressed")).toBeNull();
+      expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).toBeNull();
+      expect(settingsCloses).toEqual([1]);
+      act(() => {
+        firePointer(window, "pointerup", h1.x, h1.y + 10, 41);
+        row1.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      });
+      expect(rowClicks).toBe(0);
+      row1.removeEventListener("click", onRowClick);
+
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(settingsCloses).toEqual([1, 2]);
+
+      // 2) Modal mode (AdaptiveModalSheet overlay at OVERLAY_Z.modal): Escape cancels reorder before closing modal.
+      act(() => root?.unmount());
+      container?.remove();
+      mount(<EscapeCoordinationScene withModal />);
+      const modalHandle = byId("ehandle-e1");
+      act(() => {
+        modalHandle.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+      });
+      expect(modalHandle.getAttribute("aria-pressed")).toBe("true");
+      act(() => {
+        modalHandle.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(modalHandle.getAttribute("aria-pressed")).toBeNull();
+      expect(modalCloses).toEqual([]);
+      act(() => {
+        modalHandle.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(modalCloses).toEqual([1]);
+    } finally {
+      window.removeEventListener("keydown", onWindowCaptureKeyDown, true);
+    }
+  });
+
+  it("supports nested SortableLists with container handles, disabled handles, Escape cancel, and outer ScrollScope auto-scroll", async () => {
+    const projectReorders: string[][] = [];
+    const workspaceReorders: Array<{ projectId: string; order: string[] }> = [];
+
+    mount(
+      <NestedSidebarScene
+        editingRowId="w1"
+        projectReorders={projectReorders}
+        workspaceReorders={workspaceReorders}
+      />,
+    );
+
+    // Container handle must not add button role, tabIndex, grab cursor, or touch-action: none.
+    const projectHandle1 = byId("project-handle-p1");
+    expect(projectHandle1.getAttribute("role")).toBeNull();
+    expect(projectHandle1.getAttribute("tabindex")).toBeNull();
+    expect(getComputedStyle(projectHandle1).cursor).not.toBe("grab");
+    expect(getComputedStyle(projectHandle1).touchAction).not.toBe("none");
+
+    // Disabled handle (inline rename) must not activate drag.
+    const w1Pt = centerOf(byId("ws-handle-w1"));
+    act(() => {
+      firePointer(byId("ws-handle-w1"), "pointerdown", w1Pt.x, w1Pt.y, 101);
+      firePointer(window, "pointermove", w1Pt.x, w1Pt.y + 40, 101);
+      firePointer(window, "pointerup", w1Pt.x, w1Pt.y + 40, 101);
+    });
+    expect(workspaceReorders).toEqual([]);
+    expect(projectReorders).toEqual([]);
+
+    // Dragging an inner workspace row reorders ONLY the inner project rows, never outer projects.
+    const w2Pt = centerOf(byId("ws-handle-w2"));
+    const w3Pt = centerOf(byId("ws-handle-w3"));
+    act(() => {
+      firePointer(byId("ws-handle-w2"), "pointerdown", w2Pt.x, w2Pt.y, 102);
+      firePointer(window, "pointermove", w2Pt.x, w2Pt.y + 8, 102);
+      firePointer(window, "pointermove", w3Pt.x, w3Pt.y + 4, 102);
+      firePointer(window, "pointerup", w3Pt.x, w3Pt.y + 4, 102);
+    });
+    expect(workspaceReorders).toEqual([{ projectId: "p1", order: ["w1", "w3", "w2"] }]);
+    expect(projectReorders).toEqual([]);
+
+    // Escape mid-drag in nested sidebar cancels cleanly and leaves order unchanged.
+    const p1Pt = centerOf(byId("project-header-p1"));
+    const p2Pt = centerOf(byId("project-header-p2"));
+    act(() => {
+      firePointer(byId("project-header-p1"), "pointerdown", p1Pt.x, p1Pt.y, 103);
+      firePointer(window, "pointermove", p1Pt.x, p1Pt.y + 10, 103);
+      firePointer(window, "pointermove", p2Pt.x, p2Pt.y, 103);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      firePointer(window, "pointerup", p2Pt.x, p2Pt.y, 103);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).toBeNull();
+    expect(projectReorders).toEqual([]);
+
+    // Dragging near the bottom edge of the enclosing ScrollScope auto-scrolls from the current offset.
+    const scrollerEl = byId("nested-sidebar-scroll");
+    const scrollerRect = scrollerEl.getBoundingClientRect();
+    act(() => {
+      firePointer(byId("ws-handle-w3"), "pointerdown", w2Pt.x, w2Pt.y, 104);
+      firePointer(window, "pointermove", w2Pt.x, w2Pt.y + 8, 104);
+      firePointer(window, "pointermove", scrollerRect.left + 40, scrollerRect.bottom - 4, 104);
+    });
+    await expect.poll(() => scrollerEl.scrollTop).toBeGreaterThan(0);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      firePointer(window, "pointerup", scrollerRect.left + 40, scrollerRect.bottom - 4, 104);
+    });
+  });
+
+  it("preserves an active virtualized SortableList drag across source row unmount and cancels when the dragged key is removed", async () => {
+    const reorderLog: string[][] = [];
+    const removeKeyRef = createRef<((id: string) => void) | null>();
+
+    mount(<VirtualizedSidebarScene reorderLog={reorderLog} removeKeyRef={removeKeyRef} />);
+
+    // Confirm initial window mounts top items and virtualizes far-off rows.
+    expect(document.querySelector('[data-testid="vrow-v0"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="vrow-v35"]')).toBeNull();
+
+    // Wait for ResizeObserver to report initial layout, then advance scrollTop only as the
+    // virtualized list grows its measured scroll range instead of relying on fixed delays.
+    const outerList = byId("virtualized-outer-list");
+    const sortableEl = byId("virtualized-sortable");
+    await expect
+      .poll(() => outerList.clientHeight > 0 && outerList.scrollHeight >= 400, { timeout: 4000 })
+      .toBe(true);
+
+    // Scroll down until a mid-list window mounts past initialNumToRender (10).
+    await scrollElementUntil(
+      outerList,
+      480,
+      () => sortableEl.querySelector('[data-testid="vrow-v20"]') !== null,
+    );
+
+    // Start dragging v20 downward (v20 is outside initialNumToRender=10 so VirtualizedList unmounts it when scrolled past).
+    const v20Handle = sortableEl.querySelector<HTMLElement>('[data-testid="vhandle-v20"]');
+    if (!v20Handle) throw new Error("Missing vhandle-v20");
+    const startPt = centerOf(v20Handle);
+    act(() => {
+      firePointer(v20Handle, "pointerdown", startPt.x, startPt.y, 201);
+      firePointer(window, "pointermove", startPt.x, startPt.y + 8, 201);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+
+    // Scroll far enough down that v20's source row unmounts from the virtualized list while v43 is visible inside the viewport.
+    await scrollElementUntil(
+      outerList,
+      1680,
+      () =>
+        sortableEl.querySelector('[data-testid="vrow-v20"]') === null &&
+        sortableEl.querySelector('[data-testid="vrow-v43"]') !== null,
+    );
+
+    // Active drag stayed alive across v20's unmount; releasing over visible v43 commits exactly one reorder moving v20 to index 43.
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+    const v43El = sortableEl.querySelector<HTMLElement>('[data-testid="vrow-v43"]');
+    const v43Host = v43El?.parentElement?.parentElement?.parentElement;
+    if (!v43El || !v43Host) throw new Error("Missing vrow-v43");
+    const v43Pt = centerOf(v43El);
+    await hoverUntilTranslateY(v43Host, -40, { x: v43Pt.x, y: v43Pt.y + 4 }, 201);
+    act(() => {
+      firePointer(window, "pointerup", v43Pt.x, v43Pt.y + 4, 201);
+    });
+    expect(reorderLog).toHaveLength(1);
+    expect(reorderLog[0]?.indexOf("v20")).toBe(43);
+    expect(reorderLog[0]).toHaveLength(45);
+
+    // Starting another drag and removing its key from data cancels cleanly with no reorder.
+    const v42Handle = sortableEl.querySelector<HTMLElement>('[data-testid="vhandle-v42"]');
+    if (!v42Handle) throw new Error("Missing vhandle-v42");
+    const v42Pt = centerOf(v42Handle);
+    act(() => {
+      firePointer(v42Handle, "pointerdown", v42Pt.x, v42Pt.y, 202);
+      firePointer(window, "pointermove", v42Pt.x, v42Pt.y + 8, 202);
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
+    act(() => {
+      removeKeyRef.current?.("v42");
+    });
+    expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).toBeNull();
+    act(() => {
+      firePointer(window, "pointerup", v42Pt.x, v42Pt.y + 20, 202);
+    });
+    expect(reorderLog).toHaveLength(1);
   });
 });

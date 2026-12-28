@@ -221,7 +221,7 @@ function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunct
 function refusedCopy(hostName: string, t: TFunction): LeadCopy {
   return {
     title: t("hostRefusal.refusedByHost.title", { hostName }),
-    description: t("hostRefusal.refusedByHost.description"),
+    description: t("hostRefusal.refusedByHost.description", { hostName }),
     shortStatus: t("hostRefusal.shortStatus.refused"),
   };
 }

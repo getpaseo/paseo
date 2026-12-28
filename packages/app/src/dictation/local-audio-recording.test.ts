@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PCM_DICTATION_FORMAT, LocalAudioRecording, type AudioBufferReader } from "./index";
+import {
+  DEFAULT_PCM_DICTATION_FORMAT,
+  LocalAudioRecording,
+  type AudioBufferReader,
+} from "./local-audio-recording";
 
 function makeSequentialBytes(length: number, offset = 0): Uint8Array {
   const bytes = new Uint8Array(length);

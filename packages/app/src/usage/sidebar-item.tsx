@@ -29,6 +29,7 @@ import {
   type SkeletonPulseHandle,
   useSkeletonPulse,
 } from "@/components/ui/skeleton";
+import { lucideIcon } from "@/components/ui/icon";
 import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -642,7 +643,7 @@ export const UsageItemButton = memo(function UsageItemButton({
       // survives the transition to `summary` or `entry` without losing its target node.
       <View style={styles.entry} pointerEvents="none">
         <SidebarRowLabel
-          icon={builtinSidebarNavIcon("usage")}
+          icon={lucideIcon(builtinSidebarNavIcon("usage"))}
           label={label}
           iconSize={ENTRY_ICON_SIZE}
           isHighlighted={pressState.hovered === true}
