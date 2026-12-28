@@ -139,12 +139,8 @@ function buildHostProjectEntries(input: {
   unhydratedProjectLinkServerIds?: Iterable<string>;
 }): HostProjectListItem[] {
   return buildWorkspaceStructure({
-    sessions: input.hosts.map((host) => ({
-      serverId: host.serverId,
-      projects: host.projects,
-      // Workspace membership is attached below in descriptor order.
-      workspaces: [],
-    })),
+    // Saved links need checkout facts before addHostProjects attaches membership in descriptor order.
+    sessions: input.hosts,
     localProjectLinks: input.localProjectLinks,
     hydratedProjectLinkServerIds: input.hydratedProjectLinkServerIds,
     unhydratedProjectLinkServerIds: input.unhydratedProjectLinkServerIds,
