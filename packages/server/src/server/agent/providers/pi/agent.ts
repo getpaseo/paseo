@@ -1434,6 +1434,8 @@ export class PiRpcAgentSession implements AgentSession {
                 this.activeTurnId !== turnId ||
                 this.interruptingTurn?.turnId === turnId;
               if (turnCanceled) throw new AgentTurnStartCanceledError();
+              // Extension context received during compaction belongs to that command.
+              preflight.sawCustomMessage = false;
             }
             submitted = true;
             ack = await this.runtimeSession.prompt(payload.text, payload.images);
