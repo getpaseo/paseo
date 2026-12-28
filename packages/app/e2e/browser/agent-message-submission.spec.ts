@@ -1262,7 +1262,9 @@ test.describe("Agent message submission", () => {
         await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(0);
         await page.getByRole("button", { name: "Find message", exact: true }).click();
         await expect(
-          page.getByRole("alert").filter({ hasText: "Delivery is still unconfirmed" }),
+          page
+            .getByTestId("view-submitted-message-error")
+            .filter({ hasText: "Delivery is still unconfirmed" }),
         ).toBeVisible();
         await expect(page.getByTestId("user-message-highlight")).toHaveCount(0);
         await expectComposerText(page, prompt);
