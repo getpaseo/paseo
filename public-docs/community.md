@@ -16,6 +16,10 @@ Browse reviewed community plugins in the [plugin registry](/plugins). To build a
 
 Plugins run unsandboxed with full local access. Review a plugin's listing and source code before installing it.
 
+| Plugin | What it does |
+| --- | --- |
+| [SideDeck](https://github.com/littilesix/paseo-side-deck) | Turns Markdown-superset `.panel` files into live, session-aware control decks in the Explorer sidebar: buttons, native model and session pickers, embedded chat, metrics, shell actions and presets. |
+
 ## Tools and integrations
 
 | Project                                                                                      | What it does                                                                                                                         |
