@@ -37,7 +37,7 @@ export interface PluginCommands {
   reportFailures(outcomes: readonly HostOutcome[]): void;
   /** Brings each copy to its newer version. */
   update(copies: readonly HostCopy[]): void;
-  /** Changes one plugin on the hosts these copies are on. */
+  /** Changes one plugin on the hosts these copies are on. Disabling a required one asks first. */
   change(change: PluginChange, copies: readonly HostCopy[]): void;
   /** Asks first. Resolves true once it is gone from every host asked for. */
   remove(copies: readonly HostCopy[]): Promise<boolean>;
@@ -99,7 +99,30 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
         done(t("settings.plugins.gallery.update.updatedMany", { count: plugins.length }));
     }
 
-    function removeMessage(copies: readonly HostCopy[]): string {
+    /** The daemon drops the required mark when it disables a plugin, so the user agrees to that. */
+    async function confirmDisable(copies: readonly HostCopy[]): Promise<boolean> {
+      const required = copies.filter((copy) => copy.plugin.required);
+      const [first] = required;
+      if (!first) return true;
+      // macOS does not draw the title of a desktop dialog, so the message names the plugin too.
+      const name = pluginDisplayName(first.plugin);
+      const message =
+        hosts.length === 1
+          ? t("settings.plugins.disableRequiredMessage", { name })
+          : t("settings.plugins.disableRequiredHostsMessage", {
+              name,
+              hosts: required.map((copy) => copy.host.label).join(", "),
+            });
+      return confirmDialog({
+        title: t("settings.plugins.disableRequiredTitle", { name }),
+        message,
+        confirmLabel: t("settings.plugins.actions.disable"),
+        cancelLabel: t("common.actions.cancel"),
+        destructive: true,
+      });
+    }
+
+    function removedFiles(copies: readonly HostCopy[]): string {
       // A plugin installed from a source has its download deleted; a local folder is kept.
       const local = copies.every((copy) => !copy.plugin.installation);
       if (hosts.length === 1)
@@ -114,6 +137,14 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
           : "settings.plugins.gallery.hosts.uninstallMessage",
         { hosts: copies.map((copy) => copy.host.label).join(", ") },
       );
+    }
+
+    function removeMessage(copies: readonly HostCopy[]): string {
+      const files = removedFiles(copies);
+      const required = copies.find((copy) => copy.plugin.required);
+      if (!required) return files;
+      const name = pluginDisplayName(required.plugin);
+      return `${files}\n\n${t("settings.plugins.removeRequiredNote", { name })}`;
     }
 
     return {
@@ -141,6 +172,7 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
       async change(change, copies) {
         const plugin = copies[0]?.plugin;
         if (!plugin) return;
+        if (change === "disable" && !(await confirmDisable(copies))) return;
         const serverIds = copies.map((copy) => copy.host.serverId);
         const outcomes = await changePlugin(access, { pluginId: plugin.id, serverIds, change });
         const feedback = CHANGE_FEEDBACK[change];
@@ -156,6 +188,7 @@ export function usePluginCommands(hosts: readonly PluginHost[]): PluginCommands 
           title: t("settings.plugins.removeConfirmTitle", { name }),
           message: removeMessage(copies),
           confirmLabel: t("settings.plugins.actions.remove"),
+          cancelLabel: t("common.actions.cancel"),
           destructive: true,
         });
         if (!confirmed) return false;
