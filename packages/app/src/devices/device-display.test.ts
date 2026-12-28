@@ -26,7 +26,7 @@ const translations: Record<string, string> = {
   "devices.kind.host": "Host",
   "devices.auth.localMachine": "Local machine",
   "devices.auth.password": "Password",
-  "devices.auth.openAccess": "Open access",
+  "devices.auth.openAccess": "No sign-in required",
   "devices.auth.hub": "Hub",
   "devices.status.reconnecting": "Reconnecting",
 };
@@ -162,7 +162,7 @@ describe("device-display formatting", () => {
     expect(formatAuthMethodLabel("local_credential", t)).toBe("Local machine");
     expect(formatAuthMethodLabel("password", t)).toBe("Password");
     expect(formatAuthMethodLabel("header_bearer", t)).toBe("Password");
-    expect(formatAuthMethodLabel("unprotected", t)).toBe("Open access");
+    expect(formatAuthMethodLabel("unprotected", t)).toBe("No sign-in required");
     expect(formatAuthMethodLabel("hub", t)).toBe("Hub");
     expect(formatAuthMethodLabel("plugin", t)).toBe("Plugin");
     expect(formatAuthMethodLabel(null, t)).toBeNull();

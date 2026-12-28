@@ -4224,7 +4224,7 @@ test("usage an agent observes keeps the report's instances", async () => {
 test("a source is told which provider instance a configured scope belongs to", async () => {
   const { registry, scopes } = loginsByHome({
     providerEnvironments: () => [
-      { ...acmeInstance("acme-work", "Acme (Work)", "/work"), instanceDir: "/homes/acme-work" },
+      { ...acmeInstance("acme-work", "Acme (Work)", "/work"), managedDirPath: "/homes/acme-work" },
       {
         id: "other-work",
         provider: "other",

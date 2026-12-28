@@ -49,6 +49,7 @@ import {
   visibleTestId,
 } from "../support/helpers/plugin-sidebar-items";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { getServerId } from "../support/helpers/server-id";
 import {
   closeSheet,
@@ -1401,6 +1402,7 @@ test("workspace and agent panels, Command Center, external links, and cross-host
             remoteAgentId: secondaryAgent.id,
           });
           await primaryClient.reloadPlugin(PANELS_PLUGIN_ID);
+          await approveClientPluginsInUi(page, [PANELS_PLUGIN_ID]);
 
           await runCommand(page, "Open direct collision surface");
           await page.getByRole("button", { name: "Open agent from plugin", exact: true }).click();
@@ -1857,6 +1859,49 @@ test("sidebar showcase, grouped bot rows, dynamic observations, and phone layout
       expect(sheetBox.y).toBeGreaterThan(COMPACT.height / 2);
       await page.getByRole("button", { name: "Close sync details", exact: true }).click();
       await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
+    });
+  } finally {
+    await plugins.cleanup();
+    await workspace.cleanup();
+  }
+});
+
+test("a popover opens a workspace through navigation and closes", async ({ page }) => {
+  const workspace = await seedWorkspace({ repoPrefix: "plugin-sidebar-items-" });
+  const plugins = await installSidebarPlugins();
+  const { workspaceId } = workspace;
+  const workspaceRoute = buildHostWorkspaceRoute(getServerId(), workspaceId);
+  const openWorkspace = (current: Page) =>
+    current.getByRole("button", {
+      name: `Open workspace ${workspaceId} from popover`,
+      exact: true,
+    });
+  try {
+    await test.step("on a wide layout the popover closes after navigating", async () => {
+      await page.setViewportSize(WIDE);
+      await gotoAppShell(page);
+      await approveSidebarPluginsInUi(page);
+      const deploys = headerRow(page, SHOWCASE_PLUGIN_ID, "deploys");
+      await expect(deploys).toBeVisible({ timeout: 30_000 });
+      await deploys.click();
+      await expect(page.getByText("Deploys screen body", { exact: true })).toBeVisible();
+      await footerItem(page, SHOWCASE_PLUGIN_ID, "sync").click();
+      await openWorkspace(page).click();
+      await expect(page).toHaveURL(workspaceRoute);
+      await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
+    });
+
+    await test.step("on a compact layout the sheet, the More sheet and the sidebar close", async () => {
+      await page.setViewportSize(COMPACT);
+      await gotoAppShell(page);
+      await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+      const moreSheet = await openPhoneMoreSheet(page);
+      await footerItem(page, SHOWCASE_PLUGIN_ID, "sync").click();
+      await openWorkspace(page).click();
+      await expect(page).toHaveURL(workspaceRoute);
+      await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
+      await expect(moreSheet).toBeHidden();
+      await expectMobileAgentSidebarHidden(page);
     });
   } finally {
     await plugins.cleanup();

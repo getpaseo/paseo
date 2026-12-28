@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import {
   buildWorkspaceCheckoutStatusQuerySpec,
@@ -43,28 +43,29 @@ export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInpu
       input.workspaceDirectory,
     ],
   );
-  const checkoutQuery = useQuery({
-    queryKey: querySpec.queryKey,
-    enabled: querySpec.enabled,
+  const { activeQueryIdentity, ...hostQuery } = querySpec;
+  const checkoutQuery = useHostQuery({
+    ...hostQuery,
     // The header's title waits on the first status, so only a refresh can wait.
-    queryFn: async ({ client, queryKey }) => {
-      if (client.getQueryData(queryKey) !== undefined) await input.beforeRefresh?.();
-      return await querySpec.queryFn();
+    read: async (hostClient, context) => {
+      if (context.client.getQueryData(context.queryKey) !== undefined) {
+        await input.beforeRefresh?.();
+      }
+      if (typeof hostQuery.read !== "function") {
+        throw new Error(disconnectedMessage);
+      }
+      return await hostQuery.read(hostClient, context);
     },
-    staleTime: querySpec.staleTime,
-    refetchOnMount: querySpec.refetchOnMount,
-    refetchOnReconnect: querySpec.refetchOnReconnect,
-    refetchOnWindowFocus: querySpec.refetchOnWindowFocus,
   });
   const [focusTracker] = useState(() =>
-    createWorkspaceCheckoutStatusFocusTracker(querySpec.activeQueryIdentity),
+    createWorkspaceCheckoutStatusFocusTracker(activeQueryIdentity),
   );
   const { refetch } = checkoutQuery;
   useEffect(() => {
-    if (focusTracker.shouldRefetchOnFocusTransition(querySpec.activeQueryIdentity)) {
+    if (focusTracker.shouldRefetchOnFocusTransition(activeQueryIdentity)) {
       void refetch({ cancelRefetch: false });
     }
-  }, [focusTracker, querySpec.activeQueryIdentity, refetch]);
+  }, [focusTracker, activeQueryIdentity, refetch]);
 
   const isCheckoutStatusLoading = useMemo(
     () =>

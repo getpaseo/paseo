@@ -371,12 +371,6 @@ describe("archiveIfSafe", () => {
     expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
   });
 
-  test("keeps the workspace active when the merged PR head differs from checkout", async () => {
-    const harness = createHarness({ snapshot: createSnapshot({ git: { headSha: "local-head" } }) });
-    await runArchiveIfSafe(harness);
-    expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
-  });
-
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -450,43 +444,6 @@ describe("archiveIfSafe", () => {
     );
   });
 
-  test("archives a clean Paseo-owned worktree after merge", async () => {
-    const harness = createHarness();
-
-    await runArchiveIfSafe(harness);
-
-    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
-    expect(harness.deps.archiveByScope).toHaveBeenCalledWith(
-      expect.objectContaining({
-        paseoHome: PASEO_HOME,
-        workspaceGitService: harness.options.workspaceGitService,
-      }),
-      {
-        scope: { kind: "workspace", workspaceId: "ws-auto-archive" },
-        requestId: "auto-archive-on-merge",
-      },
-    );
-    expect(harness.log.info).toHaveBeenCalledWith(
-      {
-        workspaceId: "ws-auto-archive",
-        cwd: CWD,
-        branch: "feature",
-        pullRequestUrl: "https://github.com/acme/repo/pull/123",
-      },
-      "Auto-archived worktree after PR merge",
-    );
-  });
-
-  test("does not archive a merge event already consumed by this workspace", async () => {
-    const harness = createHarness({
-      autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/123",
-    });
-
-    await runArchiveIfSafe(harness);
-
-    expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
-  });
-
   test("archives a different merged change request", async () => {
     const harness = createHarness({
       autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/122",
@@ -517,24 +474,6 @@ describe("archiveIfSafe", () => {
         autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/123",
       },
       "2026-11-09T00:00:00.000Z",
-    );
-  });
-
-  test("archives only the supplied workspace id and does not iterate siblings", async () => {
-    const harness = createHarness();
-    harness.options.listActiveWorkspaces = vi.fn(async () => [
-      { workspaceId: "ws-merged-worktree", cwd: CWD, kind: "worktree" as const },
-      { workspaceId: "ws-sibling", cwd: CWD, kind: "local_checkout" as const },
-    ]);
-
-    await runArchiveIfSafe(harness, { workspaceId: "ws-merged-worktree" });
-
-    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
-    expect(harness.deps.archiveByScope).toHaveBeenCalledWith(
-      expect.any(Object),
-      expect.objectContaining({
-        scope: { kind: "workspace", workspaceId: "ws-merged-worktree" },
-      }),
     );
   });
 

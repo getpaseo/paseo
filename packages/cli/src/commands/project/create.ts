@@ -38,11 +38,8 @@ export async function runCreateCommand(
   });
 
   try {
-    const payload = await client.addProject(projectPath);
-    if (!payload.project) {
-      throw new Error(payload.error ?? "Project creation failed");
-    }
-    return { type: "single", data: toProjectRow(payload.project), schema: projectSchema };
+    const { project } = await client.addProject(projectPath);
+    return { type: "single", data: toProjectRow(project), schema: projectSchema };
   } catch (error) {
     if (error && typeof error === "object" && "code" in error) throw error;
     const message = error instanceof Error ? error.message : String(error);

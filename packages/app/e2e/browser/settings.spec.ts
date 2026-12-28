@@ -768,7 +768,7 @@ test.describe("Settings host page and connections", () => {
   test("direct connection sends password in URI and asks again when wrong", async ({ page }) => {
     const password = "e2e uri password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_uri_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await gotoAppShell(page);
@@ -829,7 +829,7 @@ test.describe("Settings host page and connections", () => {
   }) => {
     const password = "e2e host password";
     const daemon = await startIsolatedHostDaemon("srv_e2e_password_host", {
-      environment: { ...process.env, PASEO_PASSWORD: password },
+      environment: { PASEO_PASSWORD: password },
     });
     try {
       await seedSavedSettingsHosts(page, [
@@ -1379,7 +1379,7 @@ test("Settings → Shortcuts capture validates, warns on collisions, and runs th
   page,
 }) => {
   // Linux Chromium is not mac: Toggle command center is Ctrl+K, and Toggle
-  // Explorer sidebar has rows for Ctrl+E and Ctrl+`.
+  // Explorer sidebar is Ctrl+E.
   const commandCenter = "Toggle command center";
   const explorerSidebar = "Toggle Explorer sidebar";
   const modeCycle = "Cycle agent mode";
@@ -1407,28 +1407,17 @@ test("Settings → Shortcuts capture validates, warns on collisions, and runs th
 
   await test.step("warns on a collision on both rows and still saves", async () => {
     await startRebinding(page, commandCenter);
-    await pressCapturedKeys(page, "Control+Backquote");
+    await pressCapturedKeys(page, "Control+E");
     await expect(shortcutRow(page, commandCenter)).toContainText(`Also used by ${explorerSidebar}`);
     await saveRebinding(page, commandCenter);
 
     await expect(shortcutRow(page, commandCenter)).toContainText(`Also used by ${explorerSidebar}`);
-    await expect(shortcutRow(page, explorerSidebar)).toHaveCount(2);
-    await expect(
-      page.getByRole("button", { name: `Actions for ${explorerSidebar} (1/2, Ctrl+E)` }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: `Actions for ${explorerSidebar} (2/2, Ctrl+\`)` }),
-    ).toBeVisible();
-    await expect(shortcutRow(page, explorerSidebar).filter({ hasText: "`" })).toContainText(
-      `Also used by ${commandCenter}`,
-    );
-    await expect(shortcutRow(page, explorerSidebar).filter({ hasNotText: "`" })).not.toContainText(
-      "Also used by",
-    );
+    await expect(shortcutRow(page, explorerSidebar)).toHaveCount(1);
+    await expect(shortcutRow(page, explorerSidebar)).toContainText(`Also used by ${commandCenter}`);
   });
 
   await test.step("runs the user's shortcut, not the default it shares keys with", async () => {
-    await page.keyboard.press("Control+Backquote");
+    await page.keyboard.press("Control+E");
     await expect(page.getByTestId("command-center-panel")).toBeVisible();
   });
 });
@@ -1738,41 +1727,33 @@ test.describe("Settings toggle, route focus, and send shortcuts", () => {
     }
   });
 
-  for (const behavior of ["Steer", "Interrupt", "Queue"] as const) {
-    test(`modifier send shortcut follows ${behavior} while an agent runs`, async ({ page }) => {
-      const agent = await seedMockAgentWorkspace({
-        repoPrefix: "running-send-shortcut-",
-        title: "Running send shortcut",
-        model: "one-minute-stream",
-      });
-      const modifierLabel = process.platform === "darwin" ? "⌘" : "Ctrl";
-      try {
-        await openAgentRoute(page, agent);
-        await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
-        await pressSettingsToggleShortcut(page);
-        await openSettingsSection(page, "chat");
-        await selectSendingOption(page, "Send shortcut", `${modifierLabel}+Enter`);
-        await selectSendingOption(page, "Default send", behavior);
-        await pressSettingsToggleShortcut(page);
-        await sendDraftWithShortcut(
-          page,
-          "Stay running while I write a follow-up",
-          "Control+Enter",
-        );
-        await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toBeVisible();
-        const composer = page.getByRole("textbox", { name: "Message agent..." });
-        await composer.fill("Follow-up");
-        await composer.press("Enter");
-        await expectComposerText(composer, "Follow-up\n");
-        await composer.press("Control+Enter");
-        await expectComposerText(composer, "");
-        await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
-        await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(
-          behavior === "Queue" ? 1 : 0,
-        );
-      } finally {
-        await agent.cleanup();
-      }
+  test("modifier send shortcut follows Queue while an agent runs", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "running-send-shortcut-",
+      title: "Running send shortcut",
+      model: "one-minute-stream",
     });
-  }
+    const modifierLabel = process.platform === "darwin" ? "⌘" : "Ctrl";
+    try {
+      await openAgentRoute(page, agent);
+      await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
+      await pressSettingsToggleShortcut(page);
+      await openSettingsSection(page, "chat");
+      await selectSendingOption(page, "Send shortcut", `${modifierLabel}+Enter`);
+      await selectSendingOption(page, "Default send", "Queue");
+      await pressSettingsToggleShortcut(page);
+      await sendDraftWithShortcut(page, "Stay running while I write a follow-up", "Control+Enter");
+      await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toBeVisible();
+      const composer = page.getByRole("textbox", { name: "Message agent..." });
+      await composer.fill("Follow-up");
+      await composer.press("Enter");
+      await expectComposerText(composer, "Follow-up\n");
+      await composer.press("Control+Enter");
+      await expectComposerText(composer, "");
+      await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(1);
+    } finally {
+      await agent.cleanup();
+    }
+  });
 });

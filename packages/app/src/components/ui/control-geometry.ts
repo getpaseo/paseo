@@ -1,5 +1,5 @@
 import type { StyleProp, ViewStyle } from "react-native";
-import { ICON_SIZE, ICON_STROKE_WIDTH, type Theme } from "@/styles/theme";
+import { ICON_SIZE, ICON_STROKE_WIDTH, SPACING, type Theme } from "@/styles/theme";
 import { FLOATING_CAPSULE_PITCH } from "./floating-control";
 import {
   bySizing,
@@ -58,6 +58,12 @@ const CONTROL_SIZES = {
 /** Pointer-sized header controls run tighter than `sm` so they fit the 36pt header. */
 const POINTER_HEADER_CONTROL_HEIGHT = 26;
 const SEGMENTED_INSET = 2;
+
+/**
+ * What a title row puts between a name and what follows it. Every title row takes it from here,
+ * because `TitleEditButton`'s touch target reaches back across it and stops at the name.
+ */
+export const TITLE_GAP = SPACING[2];
 const CONTROL_FOCUS_RING_WIDTH = 2;
 const CONTROL_FOCUS_RING_OFFSET = 1;
 /**
@@ -277,6 +283,9 @@ export const SWITCH_HEIGHT = bySizing({
   pointer: SWITCH_POINTER.trackHeight,
 });
 
+/** What a card's row leaves between the card's border and the row's content. */
+export const CARD_ROW_PADDING = SPACING[4];
+
 /**
  * Standard card-row rail geometry (padding + switch-matched minHeight) shared by settings rows
  * and non-settings card list/skeleton rows so their rails and heights stay in lockstep.
@@ -287,7 +296,7 @@ export function createCardRowGeometry(theme: Theme) {
     alignItems: "center" as const,
     justifyContent: "space-between" as const,
     paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
+    paddingHorizontal: CARD_ROW_PADDING,
     // As tall as a row holding a switch, so rows with and without one line up.
     minHeight: mapLayout(SWITCH_HEIGHT, (height) => height + theme.spacing[4] * 2),
   };
@@ -349,6 +358,7 @@ function createAlertGeometry(theme: Theme) {
       lead: { gap: input.iconGap },
       iconSlot: { width: iconSize },
       indent: { marginLeft: iconSize + input.iconGap },
+      message: { gap: input.textGap },
       text: { fontSize: input.fontSize },
     };
   }

@@ -4,6 +4,7 @@ import type {
   AgentPermissionResponse,
   AgentStreamEvent,
 } from "../../../agent-sdk-types.js";
+import type { ProviderSubagentInputEvent } from "../../../provider-subagents/store.js";
 import type { PiAgentMessage } from "../rpc-types.js";
 import { PiPermissionResponseError } from "../extension-ui-answer.js";
 import { mapPiChildSession, PiChildSessionFollower } from "./child-session.js";
@@ -20,6 +21,7 @@ import type {
 } from "./contract.js";
 
 export type PiExtensionOutput<T> = T & {
+  subagents: ProviderSubagentInputEvent[];
   events: AgentStreamEvent[];
   hydration: Promise<AgentStreamEvent[]>;
 };
@@ -42,6 +44,8 @@ export class PiExtensionHost {
   private readonly sessions: Session[] = [];
   private remainingHydrationBytes: number;
   private readonly followers = new Map<string, Follower>();
+  /** Calls that launched a child and have no row of their own, by the call that has it. */
+  private readonly launchRows = new Map<string, string>();
   private onFollowEvent?: (event: AgentStreamEvent) => void;
   private followTimer?: ReturnType<typeof setInterval>;
   private pollingExtensions = false;
@@ -125,6 +129,7 @@ export class PiExtensionHost {
     for (const { id, adapter } of this.sessions) {
       const mapping = this.safe(id, "mapToolCall", () => adapter.mapToolCall?.(call));
       if (mapping) {
+        this.rememberLaunchRow(call, mapping);
         const prepared = this.safe(id, "prepare", () => this.prepare(id, mapping));
         if (prepared) return prepared;
       }
@@ -162,11 +167,12 @@ export class PiExtensionHost {
     id: string,
     mapping: T,
   ): PiExtensionOutput<T> {
+    const subagents = (mapping.subagents ?? []).map((event) => this.launchedByRow(event));
     const events: AgentStreamEvent[] = [
       ...("timeline" in mapping ? (mapping.timeline ?? []) : []).map(
         (item): AgentStreamEvent => ({ type: "timeline", provider: "pi", item }),
       ),
-      ...(mapping.subagents ?? []).map(
+      ...subagents.map(
         (event): AgentStreamEvent => ({ type: "provider_subagent", provider: "pi", event }),
       ),
     ];
@@ -179,7 +185,22 @@ export class PiExtensionHost {
       );
       return [];
     });
-    return { ...mapping, events, hydration };
+    return { ...mapping, subagents, events, hydration };
+  }
+
+  private rememberLaunchRow(call: PiExtensionToolCall, mapping: PiExtensionToolMapping): void {
+    if (!call.rowCallId || call.rowCallId === call.callId) return;
+    const launched = mapping.subagents?.some(
+      (event) => event.type === "upsert" && event.toolCallId === call.callId,
+    );
+    if (launched) this.launchRows.set(call.callId, call.rowCallId);
+  }
+
+  /** A rewind removes the children of the rows it retires, so a child names a call that has a row. */
+  private launchedByRow(event: ProviderSubagentInputEvent): ProviderSubagentInputEvent {
+    if (event.type !== "upsert" || !event.toolCallId) return event;
+    const rowCallId = this.launchRows.get(event.toolCallId);
+    return rowCallId ? { ...event, toolCallId: rowCallId } : event;
   }
 
   private async followChildren(
