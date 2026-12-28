@@ -1342,8 +1342,7 @@ async function assemblePaseoDaemon({
     timeline,
     appendSystemPrompt: config.appendSystemPrompt,
     defaultSystemPromptEnabled: config.defaultSystemPrompt,
-    resolvePaseoToolGroups: () =>
-      resolveDaemonToolsFromMutableConfig(daemonConfigStore.get()).groups,
+    resolvePaseoToolsConfig: () => resolveDaemonToolsFromMutableConfig(daemonConfigStore.get()),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },

@@ -576,6 +576,7 @@ import {
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
 import { AgentManager } from "../agent-manager.js";
+import { buildDefaultPaseoSystemPrompt } from "../system-prompt.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 import { isolatePaseoHome } from "../../../test-utils/isolated-paseo-home.js";
@@ -665,7 +666,7 @@ function createSession(
 }
 
 function createProviderWithFakeAppServer(
-  appServer: FakeCodexAppServer,
+  appServer: FakeCodexAppServer | (() => FakeCodexAppServer),
   options?: {
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
     providerInstance?: { id: string; label: string; extends: string | null };
@@ -673,7 +674,9 @@ function createProviderWithFakeAppServer(
 ): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger(), options?.runtimeSettings, {
     providerInstance: options?.providerInstance,
-    appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
+    appServerProcess: createFakeCodexAppServerProcess(() =>
+      typeof appServer === "function" ? appServer().child : appServer.child,
+    ),
   });
   const internals = castInternals<{
     goalsEnabledPromise: Promise<boolean> | null;
@@ -2926,15 +2929,7 @@ describe("Codex app-server provider", () => {
 
   test("a host opting into the default system prompt injects it on the next resume", async () => {
     let server = createFakeCodexAppServer();
-    const client = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => server.child),
-    });
-    const internals = castInternals<{
-      goalsEnabledPromise: Promise<boolean> | null;
-      autoReviewEnabledPromise: Promise<boolean> | null;
-    }>(client);
-    internals.goalsEnabledPromise = Promise.resolve(false);
-    internals.autoReviewEnabledPromise = Promise.resolve(false);
+    const client = createProviderWithFakeAppServer(() => server);
     const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
     const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
       workspaceId: undefined,
@@ -2956,7 +2951,7 @@ describe("Codex app-server provider", () => {
 
     expect(injected).toHaveLength(1);
     expect(JSON.stringify(injected[0]?.params)).toContain(
-      "You are running in Paseo, a graphical user interface for agents. Paseo supports Markdown with Mermaid diagrams, images, links, and tables.",
+      buildDefaultPaseoSystemPrompt({ orchestration: false, browser: false }),
     );
     expect(await reload()).toEqual([]);
     await manager.closeAgent(agent.id);

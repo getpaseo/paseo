@@ -191,9 +191,16 @@ import {
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
-import { allowsAnyPaseoToolInGroup, isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
+import {
+  isPaseoToolPolicyEnabled,
+  offersAnyAgentToolInGroup,
+  offersBuiltinTool,
+} from "./paseo-tool-policy.js";
 import { buildDefaultPaseoSystemPrompt, composeDaemonSystemPrompt } from "./system-prompt.js";
-import { normalizeDaemonToolGroups, type ResolvedDaemonToolGroups } from "../tools-config.js";
+import {
+  resolveDaemonToolsFromConfigOptions,
+  type ResolvedDaemonToolsConfig,
+} from "../tools-config.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -823,8 +830,8 @@ export interface AgentManagerOptions {
   appendSystemPrompt?: string;
   /** Whether interactive agents also get Paseo's built-in system prompt. */
   defaultSystemPromptEnabled?: boolean;
-  /** The host's built-in tool group switches, read at each launch. */
-  resolvePaseoToolGroups?: () => ResolvedDaemonToolGroups;
+  /** The host's built-in tool switches, read at each launch. */
+  resolvePaseoToolsConfig?: () => ResolvedDaemonToolsConfig;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
   beforeSteerUnavailableFallback?: (input: {
@@ -1695,7 +1702,7 @@ export class AgentManager {
   ) => ProviderPaseoToolsPolicy | undefined;
   private appendSystemPrompt: string;
   private defaultSystemPromptEnabled: boolean;
-  private readonly resolvePaseoToolGroups: () => ResolvedDaemonToolGroups;
+  private readonly resolvePaseoToolsConfig: () => ResolvedDaemonToolsConfig;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
   private onAgentRemoved?: AgentRemovedCallback;
@@ -1726,7 +1733,8 @@ export class AgentManager {
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.defaultSystemPromptEnabled = options.defaultSystemPromptEnabled === true;
-    this.resolvePaseoToolGroups = options.resolvePaseoToolGroups ?? normalizeDaemonToolGroups;
+    this.resolvePaseoToolsConfig =
+      options.resolvePaseoToolsConfig ?? (() => resolveDaemonToolsFromConfigOptions({}));
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
       reloadSessionCloseMs:
@@ -10291,21 +10299,19 @@ export class AgentManager {
     }
     const tools =
       isInteractive && !isInternal && generalEnabled && (deliversViaNative || deliversViaHttpMcp);
-    const groups = this.resolvePaseoToolGroups();
-    const hasToolGroup = (group: "orchestration" | "browser"): boolean =>
-      tools &&
-      delivery !== "none" &&
-      groups[group] &&
-      allowsAnyPaseoToolInGroup(paseoToolPolicy, group);
+    const receivesCatalog = tools && delivery !== "none";
+    const catalog = { toolsConfig: this.resolvePaseoToolsConfig(), policy: paseoToolPolicy };
     return {
       isInteractive,
       isInternal,
       generalEnabled,
       voiceActive,
       delivery,
-      toolGroups: {
-        orchestration: hasToolGroup("orchestration"),
-        browser: hasToolGroup("browser"),
+      promptTools: {
+        orchestration: receivesCatalog && offersAnyAgentToolInGroup("orchestration", catalog),
+        // The browser sentence promises a new tab, so it takes that tool in particular.
+        browser:
+          receivesCatalog && offersBuiltinTool("browser_new_tab", { scope: "agent", ...catalog }),
       },
       capabilities: {
         tools,
@@ -10325,7 +10331,7 @@ export class AgentManager {
     if (!toolSupport.isInteractive || toolSupport.isInternal) return undefined;
     return composeDaemonSystemPrompt({
       defaultPrompt: this.defaultSystemPromptEnabled
-        ? buildDefaultPaseoSystemPrompt(toolSupport.toolGroups)
+        ? buildDefaultPaseoSystemPrompt(toolSupport.promptTools)
         : undefined,
       userAppendSystemPrompt: this.appendSystemPrompt,
     });
@@ -10686,8 +10692,8 @@ interface SessionToolSupport {
   generalEnabled: boolean;
   voiceActive: boolean;
   delivery: PaseoToolsDelivery;
-  /** Built-in groups this agent can call at least one tool from. */
-  toolGroups: { orchestration: boolean; browser: boolean };
+  /** Which tool sentences the default system prompt may include for this agent. */
+  promptTools: { orchestration: boolean; browser: boolean };
   capabilities: PluginSessionOpenCapabilities;
 }
 

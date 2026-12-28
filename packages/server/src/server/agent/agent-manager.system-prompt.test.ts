@@ -6,7 +6,7 @@ import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { TestAgentStorage } from "../test-utils/agent-storage.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
-import { normalizeDaemonToolGroups } from "../tools-config.js";
+import { resolveDaemonToolsFromConfigOptions } from "../tools-config.js";
 import { AgentManager, type AgentManagerOptions } from "./agent-manager.js";
 import { toAgentPayload } from "./agent-projections.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
@@ -61,7 +61,7 @@ async function launchPrompt(
 }
 
 function toolGroups(groups: { orchestration: boolean; browser: boolean }) {
-  return () => normalizeDaemonToolGroups(groups);
+  return () => resolveDaemonToolsFromConfigOptions({ tools: { groups } });
 }
 
 function toolsOf(group: "orchestration" | "browser"): string[] {
@@ -80,7 +80,7 @@ describe("default system prompt", () => {
     "names the enabled tool groups: orchestration $orchestration, browser $browser",
     async ({ orchestration, browser, expected }) => {
       const host = createHost({
-        resolvePaseoToolGroups: toolGroups({ orchestration, browser }),
+        resolvePaseoToolsConfig: toolGroups({ orchestration, browser }),
       });
 
       expect(await launchPrompt(host)).toBe(expected);
@@ -104,31 +104,34 @@ describe("default system prompt", () => {
     },
   ])("names no tools when $reason", async ({ options, config }) => {
     const host = createHost({
-      resolvePaseoToolGroups: toolGroups({ orchestration: true, browser: true }),
+      resolvePaseoToolsConfig: toolGroups({ orchestration: true, browser: true }),
       ...options,
     });
 
     expect(await launchPrompt(host, config)).toBe(BASE);
   });
 
-  test.each([
-    { group: "orchestration" as const, remaining: BROWSER },
-    { group: "browser" as const, remaining: ORCHESTRATION },
-  ])(
-    "drops the $group section only once every one of its tools is disabled",
-    async ({ group, remaining }) => {
-      let policy: ProviderPaseoToolsPolicy = { disabledTools: toolsOf(group).slice(1) };
-      const host = createHost({
-        resolvePaseoToolGroups: toolGroups({ orchestration: true, browser: true }),
-        resolvePaseoToolPolicy: () => policy,
-      });
+  test("drops the orchestration section only once every one of its tools is disabled", async () => {
+    let policy: ProviderPaseoToolsPolicy = { disabledTools: toolsOf("orchestration").slice(1) };
+    const host = createHost({
+      resolvePaseoToolsConfig: toolGroups({ orchestration: true, browser: true }),
+      resolvePaseoToolPolicy: () => policy,
+    });
 
-      expect(await launchPrompt(host)).toBe(`${BASE}\n\n${ORCHESTRATION}\n\n${BROWSER}`);
+    expect(await launchPrompt(host)).toBe(`${BASE}\n\n${ORCHESTRATION}\n\n${BROWSER}`);
 
-      policy = { disabledTools: toolsOf(group) };
-      expect(await launchPrompt(host)).toBe(`${BASE}\n\n${remaining}`);
-    },
-  );
+    policy = { disabledTools: toolsOf("orchestration") };
+    expect(await launchPrompt(host)).toBe(`${BASE}\n\n${BROWSER}`);
+  });
+
+  test("promises a browser tab only when the agent can open one", async () => {
+    const host = createHost({
+      resolvePaseoToolsConfig: toolGroups({ orchestration: false, browser: true }),
+      resolvePaseoToolPolicy: () => ({ disabledTools: ["browser_new_tab"] }),
+    });
+
+    expect(await launchPrompt(host)).toBe(BASE);
+  });
 
   test("sits between the saved agent prompt and the host prompt, and is never saved", async () => {
     const host = createHost({ appendSystemPrompt: "Host instructions." });

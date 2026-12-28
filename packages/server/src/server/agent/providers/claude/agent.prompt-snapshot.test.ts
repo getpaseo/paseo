@@ -4,6 +4,7 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentPersistenceHandle, AgentSession } from "../../agent-sdk-types.js";
 import { withStoredClaudePromptSnapshot } from "../../../persistence-hooks.js";
 import { AgentManager } from "../../agent-manager.js";
+import { buildDefaultPaseoSystemPrompt } from "../../system-prompt.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeQueryInput } from "./query.js";
 import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
@@ -304,9 +305,7 @@ describe("Claude prompt snapshot on resume", () => {
 
       expect(launchPrompts(harness)).toEqual([
         kept(""),
-        rerendered(
-          "You are running in Paseo, a graphical user interface for agents. Paseo supports Markdown with Mermaid diagrams, images, links, and tables.",
-        ),
+        rerendered(buildDefaultPaseoSystemPrompt({ orchestration: false, browser: false })),
       ]);
     } finally {
       await manager.closeAgent(agent.id);
