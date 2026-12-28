@@ -2,6 +2,8 @@
 export interface DaemonLifecycle<Status> {
   /** Joins the start in flight, or begins one after earlier stops finish. */
   start(): Promise<Status>;
+  /** Cancels the start in flight, whose caller gets `reason` as the error. Later starts may run. */
+  cancelStart(reason: string): void;
   /** Cancels the start in flight, then runs `stop` once that start has settled. */
   stop<Result>(stop: () => Promise<Result>): Promise<Result>;
   /** Cancels the start in flight and refuses every later one. Resolves once all work settled. */
@@ -57,6 +59,7 @@ export function createDaemonLifecycle<Status>(
   }
 
   return {
+    cancelStart,
     async start() {
       if (startsEnded) throw new Error("Paseo is quitting, so it cannot start the daemon.");
       inFlightStart ??= beginStart();

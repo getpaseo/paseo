@@ -94,7 +94,13 @@ vi.mock("../settings/desktop-settings-electron.js", () => ({
       }
       return mocks.settings;
     },
-    patch: vi.fn(),
+    patch: async (patch: { daemon?: Partial<typeof mocks.settings.daemon> }) => {
+      mocks.settings = {
+        ...mocks.settings,
+        daemon: { ...mocks.settings.daemon, ...patch.daemon },
+      };
+      return mocks.settings;
+    },
     migrateLegacyRendererSettings: vi.fn(),
   }),
 }));
@@ -448,25 +454,27 @@ describe("starting the built-in daemon", () => {
     }
   }
 
-  // Stands in for the supervisor: publishes a ready paseo.pid and keeps running. A held one
-  // waits for releaseSupervisor() first, and a failing one exits instead of publishing.
+  // Stands in for the supervisor: publishes a ready paseo.pid and keeps running. Like the real
+  // one it deletes a stale lock and creates its own, because Windows can refuse to rename over a
+  // file the launcher is reading. A held one waits for releaseSupervisor() first, a failing one
+  // exits instead of publishing, and a booting one never gets a listen address.
   function useFakeSupervisor(
-    input: { lockPid?: number; held?: boolean; fails?: boolean } = {},
+    input: { lockPid?: number; held?: boolean; fails?: boolean; booting?: boolean } = {},
   ): void {
     const script = `
-      const { appendFileSync, existsSync, renameSync, writeFileSync } = require("node:fs");
+      const { appendFileSync, existsSync, rmSync, writeFileSync } = require("node:fs");
       const { join } = require("node:path");
       const home = process.env.PASEO_HOME;
       appendFileSync(join(home, "spawned.pids"), process.pid + "\\n");
       function publish() {
         if (${input.fails === true}) process.exit(1);
-        writeFileSync(join(home, "paseo.pid.tmp"), JSON.stringify({
-          ...${JSON.stringify(publishedLock)},
+        rmSync(join(home, "paseo.pid"), { force: true });
+        writeFileSync(join(home, "paseo.pid"), JSON.stringify({
+          ...${JSON.stringify(input.booting ? { ...publishedLock, listen: null } : publishedLock)},
           pid: ${input.lockPid ?? "process.pid"},
           startedAt: new Date().toISOString(),
           desktopManaged: process.env.PASEO_DESKTOP_MANAGED === "1",
-        }));
-        renameSync(join(home, "paseo.pid.tmp"), join(home, "paseo.pid"));
+        }), { flag: "wx" });
       }
       function publishWhenReleased() {
         if (${input.held !== true} || existsSync(join(home, "release"))) return publish();
@@ -695,6 +703,42 @@ describe("starting the built-in daemon", () => {
     const [first, second] = spawnedPids();
     expect(isAlive(first)).toBe(false);
     expect(isAlive(second)).toBe(true);
+  });
+
+  it("cancels a start in flight when settings turn management off before paseo.pid exists", async () => {
+    useFakeSupervisor({ held: true });
+    const cancelled = expect(startDesktopDaemon()).rejects.toThrow("management was turned off");
+    await supervisorSpawned();
+
+    await commandHandlers().patch_desktop_settings({ daemon: { manageBuiltInDaemon: false } });
+    await cancelled;
+
+    expect(isAlive(spawnedPids()[0])).toBe(false);
+  });
+
+  it("stops the booting daemon the user confirmed", async () => {
+    useFakeSupervisor({ booting: true });
+    const cancelled = expect(startDesktopDaemon()).rejects.toThrow("cancelled");
+    const { pid, startedAt } = await vi.waitFor(() => readLock(), { timeout: 10_000 });
+
+    const status = await commandHandlers().stop_desktop_daemon({ pid, startedAt });
+
+    expect(status).toMatchObject({ status: "stopped" });
+    expect(isAlive(pid)).toBe(false);
+    await cancelled;
+  });
+
+  it("leaves a start alone when the user confirmed stopping an earlier daemon", async () => {
+    useFakeSupervisor({ held: true });
+    const started = startDesktopDaemon();
+    await supervisorSpawned();
+
+    await expect(
+      commandHandlers().stop_desktop_daemon({ pid: 4242, startedAt: "2026-10-21T00:00:00.000Z" }),
+    ).rejects.toThrow("Daemon changed since confirmation");
+
+    releaseSupervisor();
+    expect(await started).toEqual(statusOfStartedDaemon());
   });
 
   describe("when the app quits", () => {

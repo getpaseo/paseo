@@ -80,6 +80,30 @@ describe("desktop startup", () => {
     expect(calls).toEqual(["env", "lock", "daemon", "gui"]);
   });
 
+  it("opens the window without waiting for the daemon", async () => {
+    let finishDaemonStart = () => {};
+    let windowOpened = false;
+    const daemonStarted = new Promise<void>((resolve) => {
+      finishDaemonStart = resolve;
+    });
+
+    const startup = runDesktopStartup({
+      hasPendingGuiLaunchRequest: true,
+      runCliPassthroughIfRequested: async () => false,
+      inheritLoginShellEnv: () => {},
+      acquireSingleInstance: () => true,
+      prestartManagedDaemon: () => daemonStarted,
+      bootstrapGui: async () => {
+        windowOpened = true;
+      },
+    });
+    const openedBeforeDaemon = windowOpened;
+    finishDaemonStart();
+    await startup;
+
+    expect(openedBeforeDaemon).toBe(true);
+  });
+
   it("starts neither a daemon nor a window when another instance holds the lock", async () => {
     const calls: string[] = [];
 
