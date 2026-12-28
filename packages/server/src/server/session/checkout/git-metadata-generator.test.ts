@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { join } from "node:path";
 import {
   StructuredAgentFallbackError,
@@ -200,7 +200,7 @@ describe("createGitMetadataGenerator", () => {
   });
 
   it("uses project instructions for issue discovery and fails closed when generation fails", async () => {
-    const repoRoot = mkdtempSync(join(tmpdir(), "paseo-pr-policy-"));
+    const repoRoot = createTempDirSync("paseo-pr-policy-", { cleanup: "manual" });
     try {
       writeFileSync(
         join(repoRoot, "paseo.json"),
@@ -247,7 +247,7 @@ describe("createGitMetadataGenerator", () => {
         "Unable to read project PR instructions",
       );
     } finally {
-      rmSync(repoRoot, { recursive: true, force: true });
+      removeTempDirSync(repoRoot);
     }
   });
 

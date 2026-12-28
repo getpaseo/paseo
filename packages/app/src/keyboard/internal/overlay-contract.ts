@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import type { KeyboardInputEvent } from "./overlays";
+export type ResolvedOverlayRegistration = OverlayRegistration & { manageFocus: boolean };
 export interface OverlayRegistration {
   active: boolean;
   layer: number;
@@ -26,6 +27,6 @@ export interface OverlayRegistration {
    * beneath then reach the overlay itself, not a button in it, and Tab still enters it.
    */
   initialFocus?: "first-control" | "container";
-  /** The action scope name the overlay covers the app with, such as `paseo/dialog`. */
+  /** The action scope name the overlay covers the app with, such as `paseo.dialog`. */
   name?: string;
 }

@@ -1,7 +1,6 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { i18n } from "@/i18n/i18next";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
@@ -114,7 +113,9 @@ export async function submitAgentInput<TAttachment>(
         input.setUserInput(trimmedMessage);
         input.setAttachments(attachments);
       }
-      input.setSendError(describeSendError(error, input.failedToSendMessage));
+      if (!(error instanceof SubmitErrorShownByCaller)) {
+        input.setSendError(describeSendError(error, input.failedToSendMessage));
+      }
       input.setIsProcessing(false);
       return "failed";
     }
@@ -125,8 +126,14 @@ export async function submitAgentInput<TAttachment>(
   }
 }
 
+/**
+ * A rejection whose message the caller already shows through the composer's `error` prop. The
+ * composer restores the draft and keeps no copy of the message.
+ */
+export class SubmitErrorShownByCaller extends Error {}
+
 function describeSendError(error: unknown, fallback?: string): string {
-  if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+  if (isDaemonConnectionLostError(error)) {
     return i18n.t("composer.errors.sendConnectionLost");
   }
   return error instanceof Error

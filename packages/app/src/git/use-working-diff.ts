@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   buildWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -54,14 +54,11 @@ export function useWorkingDiff({
   const currentBranchName =
     gitStatus?.currentBranch && gitStatus.currentBranch !== "HEAD" ? gitStatus.currentBranch : null;
 
-  const { comparison: diffMode, selectComparison } = useWorkingDiffComparison({
+  const { comparison: diffMode, selectComparison: selectMode } = useWorkingDiffComparison({
     serverId,
     workspaceId,
     cwd,
   });
-  const selectUncommitted = useCallback(() => selectComparison("uncommitted"), [selectComparison]);
-  const selectAll = useCallback(() => selectComparison("all"), [selectComparison]);
-  const selectBase = useCallback(() => selectComparison("base"), [selectComparison]);
 
   const {
     files,
@@ -115,9 +112,7 @@ export function useWorkingDiff({
     baseRef,
     currentBranchName,
     diffMode,
-    selectUncommitted,
-    selectBase,
-    selectAll,
+    selectMode,
     files,
     treeFiles,
     diffPayloadError,

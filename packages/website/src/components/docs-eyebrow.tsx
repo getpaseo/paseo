@@ -17,6 +17,8 @@ export function DocsEyebrow({ doc }: { doc: Doc }) {
     ...getDocAncestors(doc, useLocale()).map(sectionLabel),
   ];
 
+  if (parts.length === 0) return null;
+
   return (
     <p className="mb-1.5 flex flex-wrap items-center gap-x-1.5 text-[13px] leading-5 text-muted-foreground">
       {parts.map((part, index) => (

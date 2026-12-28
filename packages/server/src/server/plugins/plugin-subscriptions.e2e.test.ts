@@ -421,7 +421,7 @@ test("reloading the plugin closes its subscriptions with an error", async () => 
   }
 }, 60_000);
 
-test("slow plugin RPC warnings name the plugin and method for JSON and binary calls", async () => {
+test("slow plugin RPCs identify the plugin and method, preserve binary frames and reject nested bytes", async () => {
   const warnings: unknown[] = [];
   const logger = pino(
     { level: "warn" },
@@ -435,41 +435,21 @@ test("slow plugin RPC warnings name the plugin and method for JSON and binary ca
     },
   );
   const harness = await startHarness(logger);
+  const { client } = harness;
   try {
-    expect(await harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 750)).toBe(750);
-    expect(
-      await harness.client.invokePluginRpc(PLUGIN_ID, "reverse", Uint8Array.of(1, 2, 3)),
-    ).toEqual(Uint8Array.of(3, 2, 1));
+    expect(await client.invokePluginRpc(PLUGIN_ID, "delayed", 750)).toBe(750);
+    const reversed = await client.invokePluginRpc(PLUGIN_ID, "reverse", new Uint8Array([1, 2, 3]));
+    expect(reversed).toEqual(Uint8Array.of(3, 2, 1));
+    expect([...(reversed as Uint8Array)]).toEqual([3, 2, 1]);
+
     expect(warnings).toEqual([
       expect.objectContaining({ pluginId: PLUGIN_ID, method: "delayed" }),
       expect.objectContaining({ pluginId: PLUGIN_ID, method: "reverse" }),
     ]);
-  } finally {
-    await harness.close();
-  }
-}, 60_000);
 
-test("plugin RPC timeout errors name the plugin and method", async () => {
-  const harness = await startHarness();
-  try {
-    await expect(harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 35_000)).rejects.toThrow(
-      "Plugin RPC timed out: subscriptions.delayed",
-    );
-  } finally {
-    await harness.close();
-  }
-}, 60_000);
-
-test("RPC bytes ride as binary frames in both directions and nested bytes fail validation", async () => {
-  const harness = await startHarness();
-  const { client } = harness;
-  try {
     const output = await client.invokePluginRpc(PLUGIN_ID, "thumbnail", { size: 4 });
     expect(output).toBeInstanceOf(Uint8Array);
     expect([...(output as Uint8Array)]).toEqual([7, 7, 7, 7]);
-
-    const reversed = await client.invokePluginRpc(PLUGIN_ID, "reverse", new Uint8Array([1, 2, 3]));
-    expect([...(reversed as Uint8Array)]).toEqual([3, 2, 1]);
 
     await expect(client.invokePluginRpc(PLUGIN_ID, "nested-output", {})).rejects.toThrow(
       "output.data is a Uint8Array. Bytes cross the wire only as the whole value",
@@ -484,6 +464,17 @@ test("RPC bytes ride as binary frames in both directions and nested bytes fail v
       .poll(async () => JSON.stringify(await client.getPluginLogs(PLUGIN_ID)))
       .toContain("event.data is a Uint8Array");
     await nested.release();
+  } finally {
+    await harness.close();
+  }
+}, 60_000);
+
+test("plugin RPC timeout errors name the plugin and method", async () => {
+  const harness = await startHarness();
+  try {
+    await expect(harness.client.invokePluginRpc(PLUGIN_ID, "delayed", 35_000)).rejects.toThrow(
+      "Plugin RPC timed out: subscriptions.delayed",
+    );
   } finally {
     await harness.close();
   }

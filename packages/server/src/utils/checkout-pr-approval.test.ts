@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile as writeFileAsync } from "fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
@@ -39,7 +39,7 @@ function initializeRepo(root: string, name: string) {
 it.each(["branch-tag-collision", "equals-in-url"])(
   "preserves approved push identity for %s",
   async (scenario) => {
-    const root = mkdtempSync(join(tmpdir(), "paseo-pr-identity-"));
+    const root = createTempDirSync("paseo-pr-identity-", { cleanup: "manual" });
     try {
       const { repo, remote } = initializeRepo(
         root,
@@ -79,7 +79,7 @@ it.each(["branch-tag-collision", "equals-in-url"])(
         git(root, "--git-dir", remote, "rev-parse", "refs/heads/heads/feature"),
       ).toThrow();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removeTempDirSync(root);
     }
   },
 );
@@ -87,7 +87,7 @@ it.each(["branch-tag-collision", "equals-in-url"])(
 it.each(["publish", "destinations/publish"])(
   "pushes to the relative path %s rather than a same-named remote",
   async (path) => {
-    const root = mkdtempSync(join(tmpdir(), "paseo-pr-relative-push-"));
+    const root = createTempDirSync("paseo-pr-relative-push-", { cleanup: "manual" });
     try {
       const { repo } = initializeRepo(root, "parent");
       const { remote: other } = initializeRepo(root, "other");
@@ -134,13 +134,13 @@ it.each(["publish", "destinations/publish"])(
       expect(git(root, "--git-dir", other, "for-each-ref", "refs/heads/feature")).toBe("");
       expect(readFileSync(join(repo, "hook-args"), "utf8")).toBe(`origin\n${path}\n`);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removeTempDirSync(root);
     }
   },
 );
 
 it("pushes the approved SHA to a home-relative destination, not a checkout-relative lookalike", async () => {
-  const root = mkdtempSync(join(tmpdir(), "paseo-pr-home-push-"));
+  const root = createTempDirSync("paseo-pr-home-push-", { cleanup: "manual" });
   try {
     const { repo, remote } = initializeRepo(root, "parent");
     const lookalike = join(repo, "~", "parent.git");
@@ -174,14 +174,14 @@ it("pushes the approved SHA to a home-relative destination, not a checkout-relat
     expect(featureAt(lookalike)).toBe("");
   } finally {
     vi.unstubAllEnvs();
-    rmSync(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });
 
 it.skipIf(process.platform === "win32")(
   "preserves origin hooks when TMPDIR is symlinked",
   async () => {
-    const root = mkdtempSync(join(tmpdir(), "paseo-pr-hook-symlink-"));
+    const root = createTempDirSync("paseo-pr-hook-symlink-", { cleanup: "manual" });
     try {
       const { repo, remote } = initializeRepo(root, "parent");
       const scratchTarget = join(root, "scratch");
@@ -219,13 +219,13 @@ it.skipIf(process.platform === "win32")(
       );
     } finally {
       vi.unstubAllEnvs();
-      rmSync(root, { recursive: true, force: true });
+      removeTempDirSync(root);
     }
   },
 );
 
 it("snapshots the same exact default ref as the preview diff, even when local main tracks origin", async () => {
-  const root = mkdtempSync(join(tmpdir(), "paseo-pr-comparison-base-"));
+  const root = createTempDirSync("paseo-pr-comparison-base-", { cleanup: "manual" });
   try {
     const { repo } = initializeRepo(root, "parent");
     const upstream = join(root, "upstream.git");
@@ -254,12 +254,12 @@ it("snapshots the same exact default ref as the preview diff, even when local ma
     expect(current).toEqual({ ...approved, baseSha: git(repo, "rev-parse", "upstream/main") });
     expect(current.baseSha).not.toBe(approved.baseSha);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });
 
 it("rejects a push-only rewrite of an explicitly approved push URL without publishing", async () => {
-  const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-rewrite-"));
+  const root = createTempDirSync("paseo-pr-push-rewrite-", { cleanup: "manual" });
   try {
     const { repo, remote } = initializeRepo(root, "parent");
     const { remote: other } = initializeRepo(root, "other");
@@ -290,12 +290,12 @@ it("rejects a push-only rewrite of an explicitly approved push URL without publi
       expect(git(root, "--git-dir", destination, "for-each-ref", "refs/heads/feature")).toBe("");
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });
 
 it("lets an origin-scoped pre-push hook reject the approved SHA", async () => {
-  const root = mkdtempSync(join(tmpdir(), "paseo-pr-pre-push-"));
+  const root = createTempDirSync("paseo-pr-pre-push-", { cleanup: "manual" });
   try {
     const { repo, remote } = initializeRepo(root, "parent");
     git(repo, "switch", "-c", "feature");
@@ -344,14 +344,14 @@ it("lets an origin-scoped pre-push hook reject the approved SHA", async () => {
     expect(git(root, "--git-dir", remote, "for-each-ref", "refs/heads/feature")).toBe("");
     expect(git(repo, "config", "core.hooksPath")).toBe("custom hooks");
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });
 
 it.skipIf(process.platform === "win32")(
   "refuses to publish when Git cannot execute the forwarding hook",
   async () => {
-    const root = mkdtempSync(join(tmpdir(), "paseo-pr-hook-execution-"));
+    const root = createTempDirSync("paseo-pr-hook-execution-", { cleanup: "manual" });
     try {
       const { repo, remote } = initializeRepo(root, "parent");
       git(repo, "switch", "-c", "feature");
@@ -384,13 +384,13 @@ it.skipIf(process.platform === "win32")(
       expect(git(root, "--git-dir", remote, "for-each-ref", "refs/heads/feature")).toBe("");
     } finally {
       vi.mocked(writeFileAsync).mockReset();
-      rmSync(root, { recursive: true, force: true });
+      removeTempDirSync(root);
     }
   },
 );
 
 it("keeps HTTP push credentials out of failures and the Git trace", async () => {
-  const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-redaction-"));
+  const root = createTempDirSync("paseo-pr-push-redaction-", { cleanup: "manual" });
   const server = createServer((_request, response) => response.writeHead(500).end());
   try {
     await new Promise<void>((resolve, reject) => {
@@ -432,12 +432,12 @@ it("keeps HTTP push credentials out of failures and the Git trace", async () => 
     await flushGitCommandTrace();
     vi.unstubAllEnvs();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });
 
 it("records the pushed upstream when the branch already has multiple merge refs", async () => {
-  const root = mkdtempSync(join(tmpdir(), "paseo-pr-multi-upstream-"));
+  const root = createTempDirSync("paseo-pr-multi-upstream-", { cleanup: "manual" });
   try {
     const { repo, remote } = initializeRepo(root, "parent");
     const { repo: legacy } = initializeRepo(root, "legacy");
@@ -479,14 +479,14 @@ it("records the pushed upstream when the branch already has multiple merge refs"
     expect(git(repo, "rev-parse", "HEAD")).toBe(currentHead);
     expect(create).toHaveBeenCalledOnce();
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });
 
 it.each(["local", "symbolic"])(
   "does not rewind a local branch through a %s upstream mapping",
   async (mapping) => {
-    const root = mkdtempSync(join(tmpdir(), "paseo-pr-upstream-"));
+    const root = createTempDirSync("paseo-pr-upstream-", { cleanup: "manual" });
     try {
       const { repo, remote } = initializeRepo(root, "parent");
       git(repo, "switch", "-c", "feature");
@@ -522,7 +522,7 @@ it.each(["local", "symbolic"])(
       if (mapping === "symbolic")
         expect(git(repo, "symbolic-ref", "refs/remotes/origin/feature")).toBe("refs/heads/feature");
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removeTempDirSync(root);
     }
   },
 );
@@ -530,7 +530,7 @@ it.each(["local", "symbolic"])(
 it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote", "rewritten-proxy"])(
   "pushes unpublished %s submodule branches on demand while pinning the parent",
   async (tracking) => {
-    const root = mkdtempSync(join(tmpdir(), "paseo-pr-submodules-[literal] "));
+    const root = createTempDirSync("paseo-pr-submodules-[literal] ", { cleanup: "manual" });
     try {
       const { repo, remote } = initializeRepo(root, "parent");
       const sub = initializeRepo(
@@ -671,13 +671,13 @@ it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote", "
     } finally {
       await flushGitCommandTrace();
       vi.unstubAllEnvs();
-      rmSync(root, { recursive: true, force: true });
+      removeTempDirSync(root);
     }
   },
 );
 
 it("rejects PR preparation while an interactive rebase is paused at an edit", async () => {
-  const root = mkdtempSync(join(tmpdir(), "paseo-pr-rebase-"));
+  const root = createTempDirSync("paseo-pr-rebase-", { cleanup: "manual" });
   try {
     const { repo } = initializeRepo(root, "parent");
     git(repo, "switch", "-c", "feature");
@@ -694,6 +694,6 @@ it("rejects PR preparation while an interactive rebase is paused at an edit", as
       "Finish the rebase or attach a branch before preparing a PR",
     );
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });

@@ -1,45 +1,116 @@
 ---
-title: Schedules
-description: Run fresh agents on cron schedules or wake an existing agent with a heartbeat.
-nav: Overview
-order: 25
-category: Schedules
+title: Schedules & heartbeats
+description: Run new agent sessions on a cron schedule or wake an existing agent session with a heartbeat.
+nav: Schedules & heartbeats
+order: 14
+category: Features
 ---
 
-# Schedules
+# Schedules & heartbeats
 
-A schedule starts a new agent for you on a cron cadence: at this time, run this prompt, in this repo, with these agent settings.
+A **schedule** starts a new agent session on a cron cadence: at a set time, run a saved prompt in a project or directory with saved agent settings. A **heartbeat** sends a recurring prompt back into one existing agent session so it can check progress and continue the same conversation.
 
-Paseo also has **heartbeats**. A heartbeat sends a recurring prompt back into one existing agent so it can reassess and continue the same conversation.
+Both run on a time cadence. To trigger agents from external events such as GitHub comments, Linear issues, Slack or Discord mentions, or webhooks, use [Paseo Hub](/docs/hub).
 
-Both concepts use the same cron engine, but their product surfaces stay separate:
+## Schedules vs heartbeats
 
-- **Schedules** create a new agent each run. You can inspect, pause, resume, run once, update, or delete them.
-- **Heartbeats** target one existing agent. They are intentionally lightweight: create or delete them over MCP; from the CLI you can also update only their cron period.
+Both share the same cron engine, with different scopes and controls:
 
-Cron is the canonical cadence. The CLI accepts simple presets such as `5m` or `1h`, but compiles them to cron rather than storing a separate interval type.
+- **Schedules** support full lifecycle controls across the app, chat, CLI, and MCP: inspect, pause, resume, run once, update, and delete.
+- **Heartbeats** stay intentionally narrow so a running job cannot silently change into a different task or target another agent. Over MCP you can only create or delete a heartbeat (to change one, delete it and create a new one). From the CLI you can also update its cron cadence and time zone, while its target session and prompt stay fixed.
 
-Both run on a cadence you set. To start an agent from an external event instead — a comment, a mention — see [Hub](/docs/hub).
+## Common uses
 
-## What it's for
+- **Daily triage:** start a fresh agent session every weekday morning to scan issues, PRs, and failing checks.
+- **Maintenance sweeps:** refresh dependencies, audit documentation, or clean stale branches on a recurring schedule.
+- **Build babysitting:** keep one agent session checking CI, EAS, Docker, or release builds until they pass.
+- **Self-waking heartbeats:** have a running agent wake itself periodically to verify state and continue long-running work.
 
-- **Fresh recurring jobs:** start a clean agent for daily triage, reports, or maintenance.
-- **Heartbeats:** have the current agent periodically reassess state and keep moving.
-- **Build babysitting:** keep one agent checking CI, EAS, Docker, or release builds until they pass.
-- **Daily triage:** scan issues, PRs, and failing checks every morning.
-- **Maintenance sweeps:** refresh dependencies, audit docs, or clean stale branches.
+## Create and manage from the app or chat
 
-## Ways to create one
+In the app, open the **Schedules** view to create and manage schedules with a project, isolation choice, agent settings, cron cadence, and prompt. Heartbeats for a running agent session appear in the heartbeats pill above its composer.
 
-- **In the app** — open the Schedules view and create one with agent settings, a cron cadence, a repo, and a prompt. This is the main way to create and manage schedules.
-- **[From chat](/docs/schedules-chat)** — ask the agent in a chat and it sets the schedule up for you.
-- **[From the CLI](/docs/schedules-cli)** — `paseo schedule create`, for headless boxes and scripts.
-- **[Over MCP](/docs/mcp)** — agents create and manage schedules programmatically.
+You can also ask any agent with Paseo tools enabled to manage schedules and heartbeats in chat through [`create_schedule`](/docs/reference/mcp#create_schedule) and [`create_heartbeat`](/docs/reference/mcp#create_heartbeat):
 
-## Keep run workspaces
+- "Every weekday at 9am, triage new GitHub issues and PRs and summarize what needs attention."
+- "Check the release build every 5 minutes until it passes, and fix the cause if it fails."
+- "Keep working on this refactor. Wake yourself every 20 minutes and continue where you left off."
 
-Each new-agent schedule run creates a workspace. **Archive on finish** is on by default: when the run ends, Paseo archives that workspace and its agent. With worktree isolation, archiving also removes the worktree after its last active workspace is archived.
+The agent chooses the cadence, settings, and prompt from your request and reports back. You can also ask it to pause, run once, update, or delete an existing schedule.
 
-To keep runs available, turn off **Archive on finish**: open the schedule in the app's Schedules view, turn off the switch, and save; from the CLI, pass `--no-archive-on-finish`; over MCP, pass `archiveOnFinish: false`. Paseo keeps each run's workspace and agent active until you archive them; runs that fail before creating an agent are still cleaned up. This option also applies to **Project directory** isolation; archiving that workspace leaves the project directory in place.
+## Create and manage from the CLI
 
-The stored option is `target.config.archiveOnFinish`, a boolean that defaults to `true` when omitted. Heartbeats use an existing agent and do not have this option.
+Use [`paseo schedule`](/docs/reference/cli#paseo-schedule) on headless machines and in scripts.
+
+Watch a release build every 5 minutes, stopping after 24 runs:
+
+```bash
+paseo schedule create \
+  --every 5m \
+  --name build-watch \
+  --provider claude/opus-4.7 \
+  --cwd ~/dev/my-app \
+  --max-runs 24 \
+  "Check the release build. If it failed, inspect logs, fix the cause, and rerun."
+```
+
+Run weekday morning triage at 9:00 AM in New York across daylight saving time changes:
+
+```bash
+paseo schedule create \
+  --cron "0 9 * * 1-5" \
+  --timezone America/New_York \
+  --name morning-triage \
+  --provider codex/gpt-5.5 \
+  --cwd ~/dev/my-app \
+  "Review overnight CI failures and summarize anything urgent."
+```
+
+Inspect and control existing schedules:
+
+```bash
+paseo schedule ls
+paseo schedule inspect <id>
+paseo schedule pause <id>
+paseo schedule resume <id>
+paseo schedule run-once <id>
+paseo schedule delete <id>
+```
+
+Inside a running Paseo agent session, manage a heartbeat for that same conversation with [`paseo heartbeat`](/docs/reference/cli#paseo-heartbeat):
+
+```bash
+paseo heartbeat create \
+  --cron "*/20 * * * *" \
+  --name heartbeat \
+  "Check the current task state and continue with the next useful step."
+
+paseo heartbeat update <id> --cron "*/10 * * * *"
+paseo heartbeat delete <id>
+```
+
+Heartbeat CLI commands require `PASEO_AGENT_ID`, which Paseo sets automatically inside agent sessions, and require a raw `--cron` expression.
+
+When targeting a remote daemon, prefix commands with `paseo --host <target> schedule ...` and pass `--cwd` explicitly so the daemon does not assume your local working directory exists remotely.
+
+## Cadence and time zones
+
+Cron is the canonical cadence format (`--cron "<5-field expr>"`). For new-agent schedules, `--every <duration>` accepts common presets such as `5m` or `1h` and compiles them to cron rather than storing a rolling interval anchored to creation time.
+
+Schedules default to UTC. Pass `--timezone <IANA>` (for example `America/New_York`) to evaluate cron fields in a local wall-clock time zone. Paseo stores `nextRunAt` as a UTC instant computed from that time zone so recurring runs stay at the same local time across daylight saving time transitions.
+
+Schedules wait for the next matching cron tick by default. Pass `--run-now` on creation to start one immediate run.
+
+## Keep run workspaces {#keep-run-workspaces}
+
+Each schedule run creates a workspace. **Archive on finish** is on by default: when the run ends, Paseo archives that workspace and its agent session, and removes a Paseo-managed worktree once its last active workspace is archived.
+
+To keep run workspaces active until you archive them yourself, turn off **Archive on finish**:
+
+- **In the app:** open the schedule in the **Schedules** view, turn off **Archive on finish**, and save.
+- **In the CLI:** pass `--no-archive-on-finish` to `paseo schedule create` or `paseo schedule update`.
+- **Over MCP:** pass `archiveOnFinish: false` to [`create_schedule`](/docs/reference/mcp#create_schedule) or `update_schedule`.
+
+Runs that fail before creating an agent session are still cleaned up. With **Project directory** isolation, archiving the workspace leaves the project directory untouched.
+
+The persisted field is `target.config.archiveOnFinish` (boolean, defaults to `true`). Heartbeats reuse an existing session and do not have this option.

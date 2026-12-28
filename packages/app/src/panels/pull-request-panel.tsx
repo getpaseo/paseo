@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
 import { createLazyPanel } from "@/panels/lazy-panel";
 import { PanelLoading } from "@/panels/panel-loading";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget } from "@/panels/pane-context";
 import { definePanel } from "@/panels/panel-registry";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 
@@ -28,7 +28,8 @@ const CENTERED_PADDED_STYLE = {
 
 function PullRequestPanel() {
   const { t } = useTranslation();
-  const { workspace, target } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   const cwd = useWorkspaceDirectory(serverId, workspaceId) ?? "";
   invariant(target.kind === "pull_request", "PullRequestPanel requires pull_request target");

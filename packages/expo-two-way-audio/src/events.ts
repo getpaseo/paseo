@@ -1,3 +1,4 @@
+import type { EventSubscription } from "expo-modules-core";
 import ExpoTwoWayAudioModule from "./ExpoTwoWayAudioModule";
 
 export interface MicrophoneDataEvent {
@@ -33,6 +34,6 @@ export type AudioInterruptionCallback = (event: AudioInterruptionEvent) => void;
 export function addExpoTwoWayAudioEventListener<K extends keyof ExpoTwoWayAudioEventMap>(
   eventName: K,
   handler: (ev: ExpoTwoWayAudioEventMap[K]) => void,
-) {
+): EventSubscription {
   return ExpoTwoWayAudioModule.addListener(eventName, handler);
 }

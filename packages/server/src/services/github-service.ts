@@ -18,6 +18,7 @@ import { isExecutableLaunchFailure } from "../executable-resolution/executable-r
 import { createGitMetadataReader, type GitMetadataReader } from "../git-metadata/index.js";
 import { createRunGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 import {
+  describeHeadRepository,
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
 } from "../utils/change-request-checkout.js";
@@ -4424,6 +4425,11 @@ function toPullRequestCheckoutTarget(
   }
   const remoteNames =
     repositoryRemoteNames.length > 0 ? repositoryRemoteNames : ["origin", "upstream"];
+  const headRepository = {
+    headOwnerLogin: pullRequest.headRepositoryOwner?.login || null,
+    headRepositorySshUrl: pullRequest.headRepository?.sshUrl || null,
+    headRepositoryUrl: pullRequest.headRepository?.url || null,
+  };
   return {
     number: pullRequest.number,
     baseRefName: pullRequest.baseRefName,
@@ -4432,11 +4438,12 @@ function toPullRequestCheckoutTarget(
       remoteName,
       remoteRef: `refs/pull/${pullRequest.number}/head`,
     })),
-    headOwnerLogin: pullRequest.headRepositoryOwner?.login || null,
-    headRepositorySshUrl: pullRequest.headRepository?.sshUrl || null,
-    headRepositoryUrl: pullRequest.headRepository?.url || null,
+    ...headRepository,
     isCrossRepository: pullRequest.isCrossRepository,
     headRefKind: "branch",
+    headTrust: pullRequest.isCrossRepository
+      ? { trusted: false, headRepository: describeHeadRepository(headRepository) }
+      : { trusted: true },
   };
 }
 
