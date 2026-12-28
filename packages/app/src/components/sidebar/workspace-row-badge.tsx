@@ -1,7 +1,9 @@
+import { sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
 import type { WorkspaceRowBadgeTone } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+
 import { HOST_BADGE_ICON_SIZE } from "@/hosts/host-badge";
 import type { Theme } from "@/styles/theme";
 
@@ -69,22 +71,25 @@ function textToneStyle(tone: WorkspaceRowBadgeTone) {
   return styles.muted;
 }
 
-const styles = StyleSheet.create((theme) => ({
-  item: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minWidth: 0,
-    flexShrink: 1,
-  },
-  text: {
-    fontSize: theme.fontSize.sm,
-    lineHeight: 16,
-    flexShrink: 1,
-  },
-  muted: { color: toneColor(theme, "muted") },
-  success: { color: toneColor(theme, "success") },
-  warning: { color: toneColor(theme, "warning") },
-  danger: { color: toneColor(theme, "danger") },
-  info: { color: toneColor(theme, "info") },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    item: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 3,
+      minWidth: 0,
+      flexShrink: 1,
+    },
+    text: {
+      fontSize: theme.fontSize.sm,
+      lineHeight: metrics.textLine,
+      flexShrink: 1,
+    },
+    muted: { color: toneColor(theme, "muted") },
+    success: { color: toneColor(theme, "success") },
+    warning: { color: toneColor(theme, "warning") },
+    danger: { color: toneColor(theme, "danger") },
+    info: { color: toneColor(theme, "info") },
+  };
+});

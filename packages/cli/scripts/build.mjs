@@ -1,6 +1,6 @@
 // Bundles @getpaseo/cli into thin ESM entrypoints plus lazy code-split command chunks.
-// Keeps @getpaseo/server/daemon-files bundled for zero-Zod thin RPC startup while leaving
-// @getpaseo/server and its heavy subpaths external so daemon spawning and heavy commands
+// Keeps @getpaseo/server's thin subpaths (daemon-files, compile-cache) bundled for cheap startup
+// while leaving @getpaseo/server and its heavy subpaths external so daemon spawning and heavy commands
 // resolve from the installed @getpaseo/server package.
 
 import { readFile, rm } from "node:fs/promises";
@@ -11,11 +11,17 @@ import { build } from "esbuild";
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const defaultOutDir = path.join(packageRoot, "dist");
 
-const externalServerExceptDaemonFiles = {
-  name: "external-server-except-daemon-files",
+const BUNDLED_SERVER_SUBPATHS = new Set([
+  "@getpaseo/server/daemon-files",
+  "@getpaseo/server/compile-cache",
+]);
+
+// Exported so the startup boundary test analyzes the same graph the build ships.
+export const externalServerExceptThinSubpaths = {
+  name: "external-server-except-thin-subpaths",
   setup(buildContext) {
     buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {
-      if (args.path === "@getpaseo/server/daemon-files") {
+      if (BUNDLED_SERVER_SUBPATHS.has(args.path)) {
         return null;
       }
       return { path: args.path, external: true };
@@ -59,7 +65,7 @@ export async function buildCli(options = {}) {
       "bufferutil",
       "utf-8-validate",
     ],
-    plugins: [externalServerExceptDaemonFiles],
+    plugins: [externalServerExceptThinSubpaths],
     // Bundled CommonJS dependencies (`commander`, `ws`) call require() for Node built-ins.
     banner: {
       js: 'import { createRequire as __paseoCliCreateRequire } from "node:module"; const require = __paseoCliCreateRequire(import.meta.url);',

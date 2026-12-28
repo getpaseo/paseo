@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import {
   areSkillsInstalled,
   hasSelectedSkills,
@@ -15,15 +16,18 @@ import {
   isHostAgentToolsEnabled,
 } from "@/screens/settings/agent-tools-config";
 
-export type OrchestrationChoice = "tools" | "skills" | "cli";
+export type OrchestrationChoice = "tools" | "defaultSystemPrompt" | "skills" | "cli";
 type Choices = Record<OrchestrationChoice, boolean>;
 
-const ALL_ON: Choices = { tools: true, skills: true, cli: true };
+const ALL_ON: Choices = { tools: true, defaultSystemPrompt: true, skills: true, cli: true };
 
 export interface OrchestrationSetupController {
   choices: Choices;
   setChoice: (choice: OrchestrationChoice, on: boolean) => void;
-  /** Only the choices this host and app can act on: skills need host support, the CLI the desktop app. */
+  /**
+   * Only the choices this host and app can act on: the default system prompt and skills need host
+   * support, the CLI the desktop app.
+   */
   offered: Choices;
   /** The skills row's picker and Update act on the host directly, through this. */
   skills: AgentSkillsController;
@@ -45,6 +49,8 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
   const skills = useAgentSkills(serverId);
   const cli = useCliInstall();
   const supportsToolsConfig = useHostFeature(serverId, "daemonToolsConfig");
+  // COMPAT(defaultSystemPrompt): added in v0.23.0, remove gate after 2027-06-28.
+  const supportsDefaultSystemPrompt = useHostFeature(serverId, "defaultSystemPrompt");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const [chosen, setChosen] = useState<Choices>(ALL_ON);
   // With nothing picked there is nothing to install, so skills read as off, as they do in Settings.
@@ -56,6 +62,7 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
   const [isApplying, setIsApplying] = useState(false);
   const offered: Choices = {
     tools: true,
+    defaultSystemPrompt: supportsDefaultSystemPrompt,
     skills: skills.connected && skills.supported,
     cli: cli.available,
   };
@@ -67,27 +74,45 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
   // What the host and this computer have now, or null while it is still being read. A choice is
   // skipped only when it is known to match; an unknown state is always written.
   const toolsEnabled = config ? isHostAgentToolsEnabled(config) : null;
+  const defaultSystemPromptEnabled = config ? config.defaultSystemPrompt === true : null;
   const skillsInstalled = skills.status ? areSkillsInstalled(skills.status) : null;
   const cliInstalled = cli.status ? cli.status.installed : null;
   const { reconcile, uninstall } = skills;
   const { setInstalled: setCliInstalled } = cli;
+  const offersDefaultSystemPrompt = offered.defaultSystemPrompt;
   const offersSkills = offered.skills;
   const offersCli = offered.cli;
 
-  const applyTools = useCallback(() => {
-    const patch = createOnboardingAgentToolsPatch({
-      enabled: choices.tools,
-      currentEnabled: toolsEnabled,
-      supportsToolsConfig,
-    });
-    if (!patch) return Promise.resolve(true);
+  // The host's own settings go in one patch, so they are saved or refused together.
+  const applyHostConfig = useCallback(() => {
+    const patch: MutableDaemonConfigPatch = {
+      ...createOnboardingAgentToolsPatch({
+        enabled: choices.tools,
+        currentEnabled: toolsEnabled,
+        supportsToolsConfig,
+      }),
+    };
+    if (offersDefaultSystemPrompt && choices.defaultSystemPrompt !== defaultSystemPromptEnabled) {
+      patch.defaultSystemPrompt = choices.defaultSystemPrompt;
+    }
+    if (Object.keys(patch).length === 0) return Promise.resolve(true);
     return patchConfig(patch)
       .then(Boolean, () => false)
       .then((done) => {
         if (!done) toast.error(t("settings.host.orchestration.enableTools.updateFailed"));
         return done;
       });
-  }, [choices.tools, toolsEnabled, patchConfig, supportsToolsConfig, t, toast]);
+  }, [
+    choices.tools,
+    choices.defaultSystemPrompt,
+    toolsEnabled,
+    defaultSystemPromptEnabled,
+    offersDefaultSystemPrompt,
+    patchConfig,
+    supportsToolsConfig,
+    t,
+    toast,
+  ]);
 
   const setSkillsInstalled = useCallback(
     (on: boolean) => (on ? reconcile() : uninstall()),
@@ -98,7 +123,7 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
     setIsApplying(true);
     try {
       const results = await Promise.all([
-        applyTools(),
+        applyHostConfig(),
         !offersSkills || choices.skills === skillsInstalled
           ? true
           : setSkillsInstalled(choices.skills),
@@ -109,7 +134,7 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
       setIsApplying(false);
     }
   }, [
-    applyTools,
+    applyHostConfig,
     choices.cli,
     choices.skills,
     skillsInstalled,

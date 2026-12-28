@@ -1,11 +1,8 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { createPaseoApi } from "@getpaseo/client";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
+import { createInstalledPlugin, disposeInstalledPlugin } from "@/test/installed-plugin";
 import { usePaseo, useComposers, type PluginComposerSectionProps } from "@getpaseo/plugin/client";
-import { QueryClient } from "@tanstack/react-query";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import type { InstalledPlugin } from "./types";
 import { PluginComposerSections } from "./composer-sections";
@@ -27,47 +24,9 @@ function Section({ agentId, workspaceId, host }: PluginComposerSectionProps) {
 
 function installation(serverId: string): InstalledPlugin {
   return {
+    ...createInstalledPlugin(serverId),
     id: "replies",
-    serverId,
-    clientBundle: "",
-    lifetime: new AbortController(),
-    locale: "en",
-    i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
-    paseo: createPaseoApi(
-      new DaemonClient({
-        url: "ws://127.0.0.1:1",
-        clientId: "sections-test",
-        reconnect: { enabled: false },
-      }),
-    ),
-    invoke: async () => undefined,
-    subscribe: () => {
-      throw new Error("No subscriptions in this test");
-    },
-    queryClient: new QueryClient(),
-    cleanup: () => {},
-    surfaces: [],
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
     composerSections: [{ id: "suggestions", Component: Section }],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    workspaceRowBadgeItems: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 
@@ -87,10 +46,12 @@ function render(agentId: string, enabled = true) {
 }
 
 describe("composer sections", () => {
-  it("does not mount section content when its host has no visible composer", () => {
-    catalog.plugins = [installation("host-a")];
+  it("does not mount section content when its host has no visible composer", async () => {
+    const plugin = installation("host-a");
+    catalog.plugins = [plugin];
     expect(render("first", false)).toBe("");
     expect(render("first", true)).toBe("<span>host-a/workspace/first</span>");
+    await disposeInstalledPlugin(plugin);
   });
 
   it("scopes sections to the composer host and supplies the current agent with installation hooks", async () => {
@@ -101,14 +62,14 @@ describe("composer sections", () => {
     expect(render("second")).toBe("<span>host-a/workspace/second</span>");
     catalog.plugins = [other];
     expect(render("second")).toBe("");
-    await first.paseo.dispose();
-    await other.paseo.dispose();
+    await disposeInstalledPlugin(first);
+    await disposeInstalledPlugin(other);
   });
   it("adds no title, button, or spacer when a section returns null", async () => {
     const plugin = installation("host-a");
     plugin.composerSections[0].Component = () => null;
     catalog.plugins = [plugin];
     expect(render("agent")).toBe("");
-    await plugin.paseo.dispose();
+    await disposeInstalledPlugin(plugin);
   });
 });

@@ -13,7 +13,7 @@ import type { CommandCenterContribution } from "./contributions";
 import { createCommandCenterRegistry, type CommandCenterRegistry } from "./registry";
 
 /** The action scope the open Command Center covers the app with. */
-export const COMMAND_CENTER_SCOPE = "paseo/command-center";
+export const COMMAND_CENTER_SCOPE = "paseo.command-center";
 
 const CommandCenterRegistryContext = createContext<CommandCenterRegistry | null>(null);
 
@@ -52,12 +52,15 @@ export function useCommandCenterActions(input: {
   const owner = ownerRef.current;
 
   useEffect(() => {
+    return () => registry.remove(owner);
+  }, [owner, registry]);
+
+  useEffect(() => {
     if (!input.enabled) {
       registry.remove(owner);
       return;
     }
     registry.replace({ owner, contributions: input.actions });
-    return () => registry.remove(owner);
   }, [input.actions, input.enabled, owner, registry]);
 }
 

@@ -1,10 +1,10 @@
 import { execSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
+import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
@@ -13,8 +13,8 @@ import {
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
+import { readStoredWorkspaces } from "../test-utils/workspace-registry.js";
 
-const cleanupPaths = new Set<string>();
 const cleanupDaemons = new Set<TestPaseoDaemon>();
 const cleanupClients = new Set<DaemonClient>();
 
@@ -23,33 +23,18 @@ afterEach(async () => {
   cleanupClients.clear();
   await Promise.all(Array.from(cleanupDaemons, (daemon) => daemon.close().catch(() => undefined)));
   cleanupDaemons.clear();
-  await Promise.all(
-    Array.from(cleanupPaths, (target) => rm(target, { recursive: true, force: true })),
-  );
-  cleanupPaths.clear();
 });
 
 test("openProject preserves a worktree's exact-root project without rehoming it", async () => {
   const previousSupervised = process.env.PASEO_SUPERVISED;
   process.env.PASEO_SUPERVISED = "0";
   try {
-    const repoRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "paseo-open-project-repo-")));
-    const worktreeRoot = realpathSync(
-      mkdtempSync(path.join(os.tmpdir(), "paseo-open-project-worktree-")),
-    );
-    const paseoHomeRoot = realpathSync(
-      mkdtempSync(path.join(os.tmpdir(), "paseo-open-project-home-")),
-    );
-    cleanupPaths.add(repoRoot);
-    cleanupPaths.add(worktreeRoot);
-    cleanupPaths.add(paseoHomeRoot);
+    const repoFixture = await createGitFixture();
+    const repoRoot = repoFixture.dir;
+    const worktreeRoot = createTempDirSync("paseo-open-project-worktree-");
+    const paseoHomeRoot = createTempDirSync("paseo-open-project-home-");
+    const workDir = createTempDirSync("paseo-open-project-work-");
 
-    execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.email 'test@getpaseo.dev'", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.name 'Paseo Test'", { cwd: repoRoot, stdio: "pipe" });
-    writeFileSync(path.join(repoRoot, "README.md"), "# repo\n", "utf8");
-    execSync("git add README.md", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgSign=false commit -m 'initial'", { cwd: repoRoot, stdio: "pipe" });
     execSync("git branch feature/desktop-daemon-settings", { cwd: repoRoot, stdio: "pipe" });
     execSync(`git worktree add ${JSON.stringify(worktreeRoot)} feature/desktop-daemon-settings`, {
       cwd: repoRoot,
@@ -58,9 +43,8 @@ test("openProject preserves a worktree's exact-root project without rehoming it"
 
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
     const projectsPath = path.join(paseoHome, "projects", "projects.json");
-    // Seeded as the previous registry file; the daemon migrates it and then only writes v2.
+    // Seeded as a legacy registry file; the daemon imports it into paseo.db on start.
     const workspacesPath = path.join(paseoHome, "projects", "workspaces.json");
-    const persistedWorkspacesPath = path.join(paseoHome, "projects", "workspaces.v2.json");
     const timestamp = "2026-04-24T09:46:43.146Z";
 
     await mkdir(path.dirname(projectsPath), { recursive: true });
@@ -103,7 +87,7 @@ test("openProject preserves a worktree's exact-root project without rehoming it"
       }),
     ]);
 
-    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
+    const daemon = await createTestPaseoDaemon({ paseoHomeRoot, workDir, cleanup: false });
     cleanupDaemons.add(daemon);
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     cleanupClients.add(client);
@@ -112,8 +96,7 @@ test("openProject preserves a worktree's exact-root project without rehoming it"
 
     const response = await client.openProject(worktreeRoot);
     const persistedProjects = await readRegistry<PersistedProjectRecord>(projectsPath);
-    const persistedWorkspaces =
-      await readRegistry<PersistedWorkspaceRecord>(persistedWorkspacesPath);
+    const persistedWorkspaces = readStoredWorkspaces(paseoHome);
 
     expect(response.error).toBeNull();
     expect(response.workspace?.projectId).toBe(worktreeRoot);

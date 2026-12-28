@@ -7,6 +7,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PaseoApi } from "@getpaseo/client";
 import { expect, test } from "vitest";
 import { PluginRegistry } from "./registry";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -44,15 +45,13 @@ function registry(
     getLocale: () => "en",
     subscribe: () => () => {},
   },
-  isExecutionApproved: ((serverId: string, pluginId: string) => boolean) | null = null,
 ) {
   const setupClients = new Map<string, PaseoApi>();
   const plugins = new PluginRegistry({
     localeSource,
     version: "0.8.0",
-    isExecutionApproved,
+    admitCode: null,
     createRuntime: (installation) => {
-      expect(installation.composerSections).toEqual([]);
       setupClients.set(installation.id, installation.paseo);
       return {
         hosts: createPluginHosts(
@@ -91,54 +90,12 @@ function registry(
 
 /** A plugin whose setup opens an observation named after it and never releases it. */
 function catalog(id: string, body = "return function() {};") {
-  return {
+  return catalogFixture({
     id,
     requirements: { paseo: ">=0.8.0" },
     clientBundle: `(function() { return { default: function(plugin) { plugin.paseo.observeEvents(["${id}"]); ${body} } }; })`,
-  };
+  });
 }
-
-test("composer sections follow execution approval, replacement and removal", async () => {
-  let approved = false;
-  const h = registry(undefined, () => approved);
-  const entry = catalog(
-    "suggestions",
-    `
-    plugin.addComposerSection({ id: "replies", Component: function Replies() { return null; } });
-    return function() {};
-  `,
-  );
-  try {
-    h.plugins.installCatalog("host", [entry], { client: h.client, audio });
-    expect(h.plugins.getSnapshot()).toEqual([]);
-    expect(h.open.size).toBe(0);
-
-    approved = true;
-    h.plugins.installCatalog("host", [entry], { client: h.client, audio });
-    const [first] = h.plugins.getSnapshot();
-    expect(first.composerSections.map(({ id }) => id)).toEqual(["replies"]);
-    h.plugins.installCatalog("host", [entry], { client: h.client, audio });
-    expect(h.plugins.getSnapshot()[0]).toBe(first);
-
-    h.plugins.installCatalog("host", [entry], {
-      client: h.client,
-      audio,
-      replacePluginId: entry.id,
-    });
-    const [replacement] = h.plugins.getSnapshot();
-    expect(replacement).not.toBe(first);
-    expect(first.lifetime.signal.aborted).toBe(true);
-    expect(replacement.composerSections.map(({ id }) => id)).toEqual(["replies"]);
-
-    approved = false;
-    h.plugins.pruneDisallowed("host");
-    expect(h.plugins.getSnapshot()).toEqual([]);
-    expect(replacement.lifetime.signal.aborted).toBe(true);
-    await expect.poll(() => h.open.size).toBe(0);
-  } finally {
-    h.plugins.removeHost("host");
-  }
-});
 
 test("setup and every surface share the installation's one Paseo client", () => {
   const h = registry();

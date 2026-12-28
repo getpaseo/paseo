@@ -77,7 +77,7 @@ for (const width of [1200, 390]) {
         await closeSheet(page, child.title);
       }
       const transcript = page
-        .getByTestId("agent-transcript-tracks")
+        .getByTestId(`agent-chat-${workspace.agentId}`)
         .filter({ visible: true })
         .first();
       const before = await transcript.boundingBox();
