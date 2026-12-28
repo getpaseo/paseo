@@ -104,7 +104,10 @@ import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
 import type { WorkspaceRef } from "@/workspace/ref";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import {
+  useRetainedPanelActive,
+  useRetainedPanelContentMounted,
+} from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
@@ -185,8 +188,8 @@ function useDiscardChangesAction({
 
 interface ChangesSurfaceProps {
   workspace: WorkspaceRef;
+  tabId: string;
   cwd: string;
-  enabled?: boolean;
   presentation?: ChangesPresentation;
   focusPath?: string;
   focusRequestId?: number;
@@ -1091,7 +1094,7 @@ function ChangesDiffOptions({ options }: { options: ChangesToolbarDiffOptions })
 const ThemedRotateCw = withUnistyles(RotateCw);
 
 interface DiffBodyContentProps {
-  active: boolean;
+  mounted: boolean;
   isStatusLoading: boolean;
   statusErrorMessage: string | null;
   notGit: boolean;
@@ -1108,7 +1111,7 @@ interface DiffBodyContentProps {
 }
 
 function DiffBodyContent({
-  active,
+  mounted,
   isStatusLoading,
   statusErrorMessage,
   notGit,
@@ -1187,7 +1190,7 @@ function DiffBodyContent({
       </View>
     );
   }
-  if (!active) {
+  if (!mounted) {
     return null;
   }
   return children;
@@ -1498,10 +1501,6 @@ function useDiffTabNavigation({
   };
 }
 
-function resolveSurfaceActive(panelActive: boolean, enabled: boolean | undefined): boolean {
-  return panelActive && enabled !== false;
-}
-
 function useDiffDocumentFocusState(input: {
   focusPath?: string;
   focusRequestId?: number;
@@ -1676,8 +1675,8 @@ function useChangesWorkingMode({
 
 export function ChangesSurface({
   workspace,
+  tabId,
   cwd,
-  enabled,
   presentation = "combined",
   focusPath,
   focusRequestId,
@@ -1691,7 +1690,8 @@ export function ChangesSurface({
   const { serverId, workspaceId } = workspace;
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
-  const isActive = resolveSurfaceActive(useRetainedPanelActive(), enabled);
+  const isActive = useRetainedPanelActive();
+  const diffMounted = useRetainedPanelContentMounted();
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
   const canUseSplitLayout = isWeb && !isMobile;
@@ -1850,9 +1850,10 @@ export function ChangesSurface({
     presentation,
     onSelectDiffFile,
   });
-  const diffScrollStateRef = useDiffScrollStateRef(
-    `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
-  );
+  const diffScrollStateRef = useDiffScrollStateRef({
+    tabId,
+    diffKey: `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
+  });
   const workingMode = useChangesWorkingMode({
     workspace,
     cwd,
@@ -1919,7 +1920,7 @@ export function ChangesSurface({
   const diffContent: ReactElement = (
     <View style={styles.diffContainer}>
       <DiffBodyContent
-        active={isActive}
+        mounted={diffMounted}
         isStatusLoading={isStatusLoading}
         statusErrorMessage={statusErrorMessage}
         notGit={notGit}
