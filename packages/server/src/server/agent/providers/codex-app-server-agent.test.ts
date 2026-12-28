@@ -4762,6 +4762,10 @@ describe("Codex app-server provider", () => {
       continued[0].status = "completed";
       if (outcome === "commentary") {
         Object.assign(continued[1].items[1], { phase: "commentary" });
+        continued[1].status = "inProgress";
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+        continued[1].status = "completed";
       } else {
         continued[target === "b" ? 0 : 1].status = outcome;
       }

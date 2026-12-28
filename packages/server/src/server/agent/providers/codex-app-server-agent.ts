@@ -2544,6 +2544,13 @@ function createReplyVerifier(timeline: PersistedTimelineEntry[]) {
     if (!id) {
       const raw = toObjectRecord(row.item);
       if (item.type === "assistant_message" && raw?.phase === "commentary") {
+        if (row.verifyLatestTurn) {
+          return row.verifyLatestTurn().then((verified) =>
+            verified?.latest && verified.latest !== "running"
+              ? { historyOutcome: "non_final" as const }
+              : undefined,
+          );
+        }
         return { historyOutcome: "non_final" as const };
       }
       return undefined;
