@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo, type ReactElement, type ReactNode } from "react";
+import { decodeString } from "micromark-util-decode-string";
 import { isWeb } from "@/constants/platform";
 import { endsInOpenFence } from "../streaming-stabilize";
 import { mermaidCodeFenceRenderer } from "./mermaid";
@@ -59,6 +60,14 @@ export function CodeFenceDocument({
   return <InOpenFenceContext.Provider value={inOpenFence}>{children}</InOpenFenceContext.Provider>;
 }
 
+/**
+ * Decodes the character references the web engine leaves in a fence's label. It has already removed
+ * the escapes, so a backslash that is still there is literal.
+ */
+function decodeWebLabel(label: string): string {
+  return decodeString(label.replaceAll("\\", "\\\\"));
+}
+
 /** The element that replaces a code block of the surrounding document, or `null` to keep it. */
 export function useRenderedCodeFence({
   code,
@@ -74,7 +83,7 @@ export function useRenderedCodeFence({
   return registry.render({
     // The web engine keeps the final line ending that the other engines' fences never had.
     code: code.replace(/\r?\n$/, ""),
-    language,
+    language: decodeWebLabel(language),
     phase: codeFencePhase({ inOpenFence, endsDocument }),
   });
 }
