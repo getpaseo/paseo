@@ -902,16 +902,15 @@ async function assemblePaseoDaemon({
   let boundListenTarget: ListenTarget | null = null;
   let loopbackAgentEndpoint: LoopbackAgentEndpoint | null = null;
   let workspaceRegistry: SqliteWorkspaceRegistry | null = null;
-  const terminalManager = withTerminalCreateHook(
-    await startWorkerTerminalManager({
-      paseoHome: config.paseoHome,
-      paseoVersion: daemonVersion,
-      logger,
-      getTerminalActivityUrl: () => loopbackAgentEndpoint?.getTerminalActivityUrl() ?? null,
-      eagerLaunch: !dependencies.lazyTerminalWorker,
-    }),
-    pluginRuntime,
-  );
+  // Adopts the workers already running, so terminals kept across a restart are there before the
+  // daemon listens. A new worker is launched only after that.
+  const terminalWorkers = await startWorkerTerminalManager({
+    paseoHome: config.paseoHome,
+    paseoVersion: daemonVersion,
+    logger,
+    getTerminalActivityUrl: () => loopbackAgentEndpoint?.getTerminalActivityUrl() ?? null,
+  });
+  const terminalManager = withTerminalCreateHook(terminalWorkers, pluginRuntime);
   applyTerminalAgentHookSetting({ store: daemonConfigStore, logger });
 
   const scriptRuntimeStore = new WorkspaceScriptRuntimeStore();
@@ -2446,6 +2445,10 @@ async function assemblePaseoDaemon({
             }
             if (config.auth?.password) {
               logger.info("Daemon password authentication enabled");
+            }
+            // Not awaited: boot does not wait for the worker, a terminal creation does.
+            if (!dependencies.lazyTerminalWorker) {
+              void terminalWorkers.launchWorker();
             }
 
             wsServer = new VoiceAssistantWebSocketServer(
