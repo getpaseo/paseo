@@ -12,6 +12,8 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { DirectorySync } from "@/runtime/directory-sync";
+import { openBrowserReplicaCache } from "@/runtime/replica-cache/row-store-web.test-fixture";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
   clearLiveAgentMutationsForServer,
@@ -573,5 +575,90 @@ describe("live agent settings sheet (state & races)", () => {
     await nextPaint();
     await nextPaint();
     expect(sheetScroller.scrollTop).toBeGreaterThan(0);
+  });
+
+  it("renders cached OpenCode Plan/Build mode, option controls, and thinking while hydrating model and rewind capabilities before live sync arrives", async () => {
+    const databaseName = `replica-opencode-frame1-${crypto.randomUUID()}`;
+    const openCache = () => openBrowserReplicaCache(databaseName, SERVER_ID);
+
+    const cachedAgent: Agent = {
+      ...createAgent(),
+      provider: "opencode",
+      status: "idle",
+      turn: { phase: "idle", cancellationRequestId: null },
+      currentModeId: "plan",
+      availableModes: [
+        { id: "plan", label: "Plan" },
+        { id: "build", label: "Build" },
+      ],
+      capabilities: {
+        ...createAgent().capabilities,
+        supportsRewindConversation: true,
+        supportsRewindFiles: true,
+        supportsRewindBoth: true,
+      },
+      model: "anthropic/claude-sonnet-4-5",
+      thinkingOptionId: "high",
+      runtimeInfo: {
+        provider: "opencode",
+        sessionId: "opencode-sess-1",
+        model: "anthropic/claude-sonnet-4-5",
+        modeId: "plan",
+        thinkingOptionId: "high",
+      },
+      options: { fast_mode: true, service_tier: "fast" },
+      controls: CONTROLS,
+    };
+
+    const writer = openCache();
+    writer.replaceDirectoryBaseline(SERVER_ID, {
+      agents: new Map([[AGENT_ID, cachedAgent]]),
+      workspaces: new Map(),
+      projects: new Map(),
+      checkpoint: { agents: { generation: "g", afterSeq: 1 } },
+    });
+    await writer.flush();
+
+    // Simulate an app restart with live sync delayed (client is null, no live directory response).
+    const reader = openCache();
+    const directory = new DirectorySync(
+      SERVER_ID,
+      {
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      reader,
+    );
+    try {
+      useSessionStore.getState().initializeSession(SERVER_ID, null, 1);
+      await directory.restoreCachedDirectory();
+
+      renderSheet();
+      await nextPaint();
+
+      const planRow = screen.getByTestId("mode-option-plan");
+      const buildRow = screen.getByTestId("mode-option-build");
+      const fastSwitch = screen.getByRole("switch", { name: "Fast" });
+      const fastPill = screen.getByTestId("agent-feature-service_tier-fast");
+      const highStop = screen.getByTestId("agent-controls-thinking-high");
+
+      expect(planRow.getAttribute("aria-checked")).toBe("true");
+      expect(buildRow.getAttribute("aria-checked")).toBe("false");
+      expect(fastSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(fastPill.getAttribute("aria-selected")).toBe("true");
+      expect(highStop.getAttribute("aria-selected")).toBe("true");
+
+      const hydrated = useSessionStore.getState().sessions[SERVER_ID]?.agents.get(AGENT_ID);
+      expect(hydrated?.model).toBe("anthropic/claude-sonnet-4-5");
+      expect(hydrated?.runtimeInfo).toEqual(cachedAgent.runtimeInfo);
+      expect(hydrated?.capabilities).toMatchObject({
+        supportsRewindConversation: true,
+        supportsRewindFiles: true,
+        supportsRewindBoth: true,
+      });
+    } finally {
+      directory.dispose();
+    }
   });
 });

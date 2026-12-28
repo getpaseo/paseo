@@ -228,4 +228,48 @@ describe("useOpenAgentTabLabels", () => {
     expect(updateAgent).toHaveBeenCalledTimes(1);
     expect(updateAgent).not.toHaveBeenCalledWith("root", expect.anything());
   });
+
+  it("does not clear the previous workspace's open subagent labels when workspaceId changes in place on the same server", async () => {
+    const label = getOpenAgentTabLabel(TEST_CLIENT_ID);
+    const writes: AgentLabelWrite[] = [];
+    const getClientId = vi.fn(async () => TEST_CLIENT_ID);
+    const updateAgent = vi.fn<DaemonClient["updateAgent"]>(async (agentId, patch) => {
+      recordAgentLabelWrite(writes, agentId, patch);
+    });
+    const client = createClient(updateAgent);
+    seedAgent(makeAgent("parent", { parentAgentId: null }));
+    seedAgent(makeAgent("child", { parentAgentId: "parent" }));
+    seedAgent({
+      ...AGENT_DEFAULTS,
+      serverId: SERVER_ID,
+      id: "other-root",
+      workspaceId: "workspace-other",
+      parentAgentId: null,
+    });
+
+    const { rerender } = renderHook(
+      (props: { workspaceId: string; tabs: WorkspaceTab[] }) =>
+        useOpenAgentTabLabels({
+          client,
+          serverId: SERVER_ID,
+          workspaceId: props.workspaceId,
+          tabs: props.tabs,
+          closingTabIds: noClosingTabs,
+          enabled: true,
+          isConnected: true,
+          getClientId,
+        }),
+      { initialProps: { workspaceId: WORKSPACE_ID, tabs: [agentTab("child")] } },
+    );
+
+    await waitFor(() =>
+      expect(writes).toEqual([{ agentId: "child", labels: { [label]: "true" } }]),
+    );
+
+    // Rebind in place to a different workspace on the same server.
+    rerender({ workspaceId: "workspace-other", tabs: [agentTab("other-root")] });
+    // Flush microtasks/effects and confirm the previous workspace's subagent tab stays open.
+    await waitFor(() => expect(getClientId).toHaveBeenCalledTimes(1));
+    expect(writes).toEqual([{ agentId: "child", labels: { [label]: "true" } }]);
+  });
 });

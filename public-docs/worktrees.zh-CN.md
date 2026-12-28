@@ -38,7 +38,7 @@ Git worktree 为[工作区](/docs/workspaces)提供独立的工作目录和分�
 1. 使用 **新建 worktree** 隔离方式创建工作区。Paseo 会创建 worktree、复制 `.worktreeinclude` 匹配的文件并运行 setup 钩子。
 2. 在该工作区中启动一个或多个 Agent 会话、终端或服务。
 3. 对照基础分支审查 diff，然后合并分支或创建 PR。
-4. 归档工作区。使用某个 Paseo 管理 worktree 的最后一个工作区归档后，Paseo 会运行 teardown 钩子并删除该 worktree 目录。
+4. 归档工作区。参见[归档时会删除什么](#what-archiving-removes)。
 
 定时任务运行结束后默认会自动归档其工作区。关闭 **运行结束后归档**（Archive on finish），即可[保留运行工作区](/docs/schedules#keep-run-workspaces)及其 worktree，直到你手动归档。
 
@@ -325,6 +325,11 @@ Setup 钩子、teardown 钩子、普通脚本和服务都能读取以下环境�
 paseo workspace ls
 paseo run --workspace <workspace-id> "implement auth"
 paseo workspace rename <workspace-id> "Auth rework"
+```
+
+即使不加 `--force`，归档也可能删除 Git 忽略的文件。请先查看[归档时会删除什么](#what-archiving-removes)。
+
+```bash
 paseo workspace archive <workspace-id>
 ```
 
@@ -338,3 +343,11 @@ paseo run \
   --base origin/main \
   "implement auth"
 ```
+
+### 归档时会删除什么 {#what-archiving-removes}
+
+只有确认 worktree 归 Paseo 所有，且没有仍在使用它的活跃工作区时，Paseo 才会删除该 worktree 目录。归档本地工作区或使用手动创建的 worktree 的工作区时，检出目录会保留在磁盘上。
+
+如果归档会删除 Paseo 所有的 worktree，已暂存或未暂存的更改，以及 Git 未忽略的未跟踪文件，默认都会阻止归档。Git 忽略的文件（包括 `.worktreeinclude` 复制的文件）即使未使用 `--force`，也可能随目录一起删除。
+
+使用 `--force`（API 中为 `force: true`）可跳过归档安全检查，允许删除未提交的更改和未跟踪的文件。所有权检查和活跃工作区检查仍然适用。如果 teardown 或删除失败，工作区仍可能成功归档。CLI 会在有原因可报告时显示 **RETAINED PATH** 和 **REASON**。在 JSON 输出中，`removedDirectory` 表示删除是否成功，`directoryLeftBehind`（如果存在）会给出保留的路径和原因。

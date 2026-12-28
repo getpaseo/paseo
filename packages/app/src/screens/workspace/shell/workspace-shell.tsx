@@ -30,6 +30,7 @@ import { WorkspaceCenter } from "./workspace-center";
 const FLOATING_PANEL_PORTAL_HOST_PREFIX = "workspace-floating-panels";
 
 export interface WorkspaceShellProps {
+  slotKey: string;
   screen: WorkspaceScreenState;
   isFocused: boolean;
   onOpenMarkdownFile: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;
@@ -39,7 +40,12 @@ export interface WorkspaceShellProps {
  * The workspace's content: the center column and the Explorer beside it, inside what their panels
  * share, then the dialogs.
  */
-export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: WorkspaceShellProps) {
+export function WorkspaceShell({
+  slotKey,
+  screen,
+  isFocused,
+  onOpenMarkdownFile,
+}: WorkspaceShellProps) {
   const workspace = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
   const desktopFocusModeEnabled = useDesktopFocusMode();
@@ -47,7 +53,7 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspace.key),
   );
-  const { gate, layoutTabs, hasPullRequest, isTerminalCreateActive } = screen;
+  const { gate, layoutTabs, hasPullRequest } = screen;
   const { isGitCheckout } = screen.headerFields;
   const showCreateBrowserTab = commands.create.isBrowserSupported();
   const launcher = useMemo<NewTabLauncher>(
@@ -55,17 +61,17 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
       showChanges: isGitCheckout,
       showPullRequest: hasPullRequest,
       showBrowser: showCreateBrowserTab,
-      terminalDisabled: isTerminalCreateActive,
       launch: commands.create.launch,
     }),
-    [commands, isTerminalCreateActive, hasPullRequest, isGitCheckout, showCreateBrowserTab],
+    [commands, hasPullRequest, isGitCheckout, showCreateBrowserTab],
   );
-  const portalHostName = `${FLOATING_PANEL_PORTAL_HOST_PREFIX}:${workspace.key}`;
+  // Named by slot: a rebound screen keeps its composer mounted, and the panels it anchored there.
+  const portalHostName = `${FLOATING_PANEL_PORTAL_HOST_PREFIX}:${slotKey}`;
 
   return (
     <WorkspaceMarkdownLinks onOpenWorkspaceFile={onOpenMarkdownFile}>
       <RenderProfile id="WorkspaceScreenContent">
-        <View style={styles.container}>
+        <View style={styles.container} testID="workspace-shell">
           <WorkspaceToastChromeSlot active={isFocused} focusMode={desktopFocusModeEnabled} />
           <WorkspacePanelSurface launcher={launcher} uiTabs={layoutTabs.uiTabs}>
             <FloatingPanelPortalHostNameProvider hostName={portalHostName}>
@@ -94,9 +100,10 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
                 />
               </WorkspaceTabDragScope>
             </FloatingPanelPortalHostNameProvider>
+            {/* A portal host registers its name when it mounts. */}
             <FloatingPanelPortalHost name={portalHostName} />
           </WorkspacePanelSurface>
-          <WorkspaceDialogs visible={isFocused} />
+          <WorkspaceDialogs key={workspace.key} visible={isFocused} />
         </View>
       </RenderProfile>
     </WorkspaceMarkdownLinks>
@@ -106,6 +113,6 @@ export function WorkspaceShell({ screen, isFocused, onOpenMarkdownFile }: Worksp
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
-    backgroundColor: theme.colors.surfaceWorkspace,
+    backgroundColor: theme.colors.surface0,
   },
 }));

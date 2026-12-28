@@ -6,6 +6,14 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
 import { createHostLogger } from "@/runtime/host-logger";
+import { createDeferred, type Deferred } from "@/test-utils/deferred";
+
+interface HeldConnect {
+  /** The host has admitted the client, which has not finished connecting yet. */
+  admitted: boolean;
+  started: Deferred;
+  answer: Deferred;
+}
 
 class FakeDaemonClient implements DaemonProbeClient {
   readonly lastError: string | null;
@@ -21,6 +29,12 @@ class FakeDaemonClient implements DaemonProbeClient {
   async connect(): Promise<void> {
     if (this.probe.nextConnectError) {
       throw this.probe.nextConnectError;
+    }
+    const held = this.probe.held;
+    if (held?.admitted) this.connected = true;
+    if (held) {
+      held.started.resolve();
+      await held.answer.promise;
     }
     this.connected = true;
   }
@@ -46,6 +60,7 @@ class FakeDaemonProbe {
   clientIdsRequested = 0;
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
+  held: HeldConnect | null = null;
 
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
     createLogger: (readServerId) => {
@@ -76,6 +91,12 @@ class FakeDaemonProbe {
   failNextConnection(error: Error, lastError: string | null): void {
     this.nextConnectError = error;
     this.nextLastError = lastError;
+  }
+
+  /** The next `connect()` stays open until the test answers it. */
+  holdConnect({ admitted }: { admitted: boolean }): HeldConnect {
+    this.held = { admitted, started: createDeferred(), answer: createDeferred() };
+    return this.held;
   }
 
   createdConfigs(): DaemonClientConfig[] {
@@ -138,6 +159,37 @@ describe("test-daemon-connection connectToDaemon", () => {
     }
   });
 
+  const lanConnection = { id: "direct:lan:6767", type: "directTcp" as const, endpoint: "lan:6767" };
+
+  it("closes a probe aborted while it waits for the host", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const held = probe.holdConnect({ admitted: false });
+    const ended = new AbortController();
+    const connecting = connectToDaemon(lanConnection, { signal: ended.signal }, probe.deps);
+    await held.started.promise;
+
+    ended.abort();
+
+    await expect(connecting).rejects.toThrow("Connection attempt ended");
+    expect(probe.closedClients).toEqual(probe.createdClients);
+  });
+
+  it("keeps a probe aborted after the host admitted it", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const held = probe.holdConnect({ admitted: true });
+    const ended = new AbortController();
+    const connecting = connectToDaemon(lanConnection, { signal: ended.signal }, probe.deps);
+    await held.started.promise;
+
+    ended.abort();
+    held.answer.resolve();
+
+    const result = await connecting;
+    expect(result.serverId).toBe("srv_probe_test");
+    expect(probe.closedClients).toEqual([]);
+    await result.client.close();
+  });
+
   it("reuses the app clientId for direct connections", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const first = await connectToDaemon(
@@ -194,6 +246,7 @@ describe("test-daemon-connection connectToDaemon", () => {
   it("keeps the bundle cache factory on a probe client that the host runtime can adopt", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const createPluginClientBundleStore = () => ({
+      sha256: async () => "",
       async load() {
         return [];
       },

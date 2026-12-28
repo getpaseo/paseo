@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useWorkspaceSwitchDestination } from "@/mobile-panels/switch-cover";
 import { useWorkspacePullRequestDiscovery } from "@/panels/pull-request/discovery";
@@ -18,6 +18,7 @@ import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import { useWorkspaceGate } from "./gate";
 import { deriveWorkspaceHeaderFields } from "./header";
 import { useWorkspaceTerminals } from "./terminals/use-workspace-terminals";
+import { useWaitBeforeChatReads } from "./use-wait-before-chat-reads";
 import { useWorkspaceCheckoutStatus } from "./use-workspace-checkout-status";
 import { deriveWorkspacePaneState } from "./workspace-pane-state";
 import {
@@ -38,7 +39,7 @@ export type WorkspaceScreenState = ReturnType<typeof useWorkspaceScreenState>;
 export function useWorkspaceScreenState(isFocused: boolean) {
   const workspace = useWorkspaceRef();
   const { serverId, workspaceId, key: workspaceKey } = workspace;
-  const { commands, scripts, terminals: terminalQueue } = useWorkspaceScreenModel();
+  const { commands } = useWorkspaceScreenModel();
   const isCompact = useIsCompactFormFactor();
 
   const layoutTabs = useWorkspaceLayoutTabs(workspaceKey);
@@ -49,7 +50,22 @@ export function useWorkspaceScreenState(isFocused: boolean) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const workspaceDirectory = getWorkspaceDirectory(descriptor);
 
-  const scriptOperations = useSyncExternalStore(scripts.subscribe, scripts.getSnapshot);
+  const focusedPaneOrParkedId = useWorkspaceLayoutStore((state) =>
+    selectFocusedPaneId(state, workspaceKey),
+  );
+  const { workspaceLayout, uiTabs } = layoutTabs;
+  const focusedPane = useMemo(
+    () =>
+      deriveWorkspacePaneState({
+        layout: workspaceLayout,
+        tabs: uiTabs,
+        paneId: focusedPaneOrParkedId,
+      }),
+    [uiTabs, workspaceLayout, focusedPaneOrParkedId],
+  );
+
+  const waitBeforeChatReads = useWaitBeforeChatReads(focusedPane);
+
   const terminals = useWorkspaceTerminals({
     client,
     isConnected,
@@ -58,9 +74,8 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     normalizedWorkspaceId: workspaceId,
     workspaceDirectory,
     workspaceScripts: getWorkspaceScripts(descriptor),
-    pendingScriptTerminalIds: scriptOperations.pendingTerminalIds,
+    beforeRead: waitBeforeChatReads,
   });
-  const terminalCreate = useSyncExternalStore(terminalQueue.subscribe, terminalQueue.getSnapshot);
 
   const { checkoutQuery, isCheckoutStatusLoading } = useWorkspaceCheckoutStatus({
     client,
@@ -69,6 +84,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     normalizedServerId: serverId,
     normalizedWorkspaceId: workspaceId,
     workspaceDirectory,
+    beforeRefresh: waitBeforeChatReads,
   });
   const agentsHydrated = useAgentsHydratedForTabs(workspace);
   const layoutMode = resolveWorkspaceLayoutMode({ canDockSidebars: !isCompact });
@@ -94,20 +110,6 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     explorerOpen: useIsExplorerSidebarOpen({ isCompact, workspaceKey }),
   });
 
-  const focusedPaneOrParkedId = useWorkspaceLayoutStore((state) =>
-    selectFocusedPaneId(state, workspaceKey),
-  );
-  const { workspaceLayout, uiTabs } = layoutTabs;
-  const focusedPane = useMemo(
-    () =>
-      deriveWorkspacePaneState({
-        layout: workspaceLayout,
-        tabs: uiTabs,
-        paneId: focusedPaneOrParkedId,
-      }),
-    [uiTabs, workspaceLayout, focusedPaneOrParkedId],
-  );
-
   const supportsSetupObservation = useHostFeature(serverId, "workspaceSetupObservation");
   const showWorkspaceSetup = shouldShowWorkspaceSetup(
     descriptor?.setupStatus ?? null,
@@ -130,7 +132,6 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     gate,
     switchDestination: useWorkspaceSwitchDestination(serverId, workspaceId, isFocused),
     terminals,
-    isTerminalCreateActive: terminalCreate.tag !== "idle",
     headerFields,
     hasPullRequest,
     showWorkspaceSetup,

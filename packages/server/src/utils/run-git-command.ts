@@ -13,6 +13,7 @@ import {
 } from "./git-command-trace.js";
 import {
   DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
+  toGitConfigArgs,
   readRepositoryRootGitDir,
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
@@ -62,6 +63,8 @@ export interface GitCommandOptions {
   /** Raise it when a caller reads stderr as data. The default keeps only a diagnostic preview. */
   maxStderrBytes?: number;
   acceptExitCodes?: number[];
+  /** Aborting it before the process spawns rejects the command. A running process is left alone. */
+  signal?: AbortSignal;
 }
 
 export interface GitCommandResult<Output = string> {
@@ -460,6 +463,11 @@ function executeGitCommand<Output>(
         settle(() => reject(processError));
       };
 
+      if (options.signal?.aborted) {
+        rejectSpawnFailure(options.signal.reason);
+        return;
+      }
+
       let child: ReturnType<typeof spawnProcess>;
       try {
         child = spawnProcess("git", [...launch.configArgs, ...args], {
@@ -688,10 +696,7 @@ async function resolveGitLaunch(
     safeBareRepositorySupported: await readSafeBareRepositorySupport(),
   });
   return {
-    configArgs: [
-      ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-      ...discovery.configArgs,
-    ],
+    configArgs: [...toGitConfigArgs(DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES), ...discovery.configArgs],
     envOverlay: discovery.envOverlay,
   };
 }

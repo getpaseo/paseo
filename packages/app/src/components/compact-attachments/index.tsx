@@ -2,10 +2,17 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
+import {
+  useCombinedMeasuredWidthSelection,
+  useMeasuredWidth,
+  type MeasuredWidthReader,
+} from "@/hooks/use-measured-width";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { readCurrentViewportSnapshot } from "@/shell-layout/viewport-context";
+import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
+import { LRUCache } from "@/utils/lru-cache";
 import { CHIP_HEIGHT } from "./chip";
 import { AttachmentChips } from "./chips";
 import { describeKinds } from "./kinds";
@@ -154,6 +161,43 @@ function AttachmentLine({
 
 /** Half a pixel: layout rounds widths to the pixel grid, so equal widths can differ by that much. */
 const FIT_TOLERANCE = 0.5;
+const CHIP_MAX_WIDTH = 260;
+const CHIP_BASE_CHROME = 40;
+const CHIP_REMOVE_CHROME = 26;
+const CHIP_GAP = 6;
+const CHIP_TITLE_GLYPH_WIDTH = 6.8;
+const CHIP_TYPE_GLYPH_WIDTH = 6.2;
+const ATTACHMENT_LINE_HORIZONTAL_CHROME = 72;
+
+const rememberedAttachmentFit = new LRUCache<string, boolean>(128);
+
+function buildAttachmentFitCacheKey(
+  entriesKey: string,
+  roomWidth: number,
+  fontScale: number,
+): string {
+  return `${entriesKey}:${Math.round(roomWidth / 16)}:${Math.round(fontScale * 100)}`;
+}
+
+function buildAttachmentEntriesKey(entries: readonly AttachmentEntry[]): string {
+  return entries
+    .map((entry) => `${entry.title.length}:${entry.type?.length ?? 0}:${entry.onRemove ? 1 : 0}`)
+    .join(",");
+}
+
+function estimateAttachmentChipsWidth(
+  entries: readonly AttachmentEntry[],
+  fontScale: number,
+): number {
+  let total = Math.max(0, entries.length - 1) * CHIP_GAP;
+  for (const entry of entries) {
+    const titleWidth = entry.title.length * CHIP_TITLE_GLYPH_WIDTH * fontScale;
+    const typeWidth = entry.type ? entry.type.length * CHIP_TYPE_GLYPH_WIDTH * fontScale + 8 : 0;
+    const removeWidth = entry.onRemove ? CHIP_REMOVE_CHROME : 0;
+    total += Math.min(CHIP_MAX_WIDTH, CHIP_BASE_CHROME + titleWidth + typeWidth + removeWidth);
+  }
+  return total;
+}
 
 type SeveralAttachmentsProps = Omit<
   Parameters<typeof SeveralAttachments>[0],
@@ -162,12 +206,8 @@ type SeveralAttachmentsProps = Omit<
 
 /** Several attachments on a line as wide as its parent, which is the room it has. */
 function SeveralInParentWidth(props: SeveralAttachmentsProps) {
-  const lineWidth = useMeasuredWidth();
-  const handleLineLayout = useCallback(
-    (event: LayoutChangeEvent) => lineWidth.set(event.nativeEvent.layout.width),
-    [lineWidth],
-  );
-  return <SeveralAttachments {...props} room={lineWidth} onLineLayout={handleLineLayout} />;
+  const lineWidth = useMeasuredWidth(props.lineRef);
+  return <SeveralAttachments {...props} room={lineWidth} onLineLayout={lineWidth.onLayout} />;
 }
 
 /**
@@ -175,11 +215,11 @@ function SeveralInParentWidth(props: SeveralAttachmentsProps) {
  * always laid out at their natural width, one row, and that width is compared with the room the
  * line has. They fit when it is no greater, so chips that exactly fill the line stay chips.
  *
- * Until both are measured, one frame, the line shows nothing, so a set that does not fit never
- * paints as chips. When an attachment is added the chips are wider before the line has measured
- * them again, so the line always cuts off what overflows rather than letting it show. While the summary is shown the chips stay laid out, unseen, so the line learns
- * when they fit again. The component exists only while there are several attachments, so the
- * list's open state ends with them rather than reopening when more arrive.
+ * Both are measured before the first frame, so a set that does not fit never paints as chips. A
+ * resize is measured only after it is painted, so the line always cuts off what overflows rather
+ * than letting it show. While the summary is shown the chips stay laid out, unseen, so the line
+ * learns when they fit again. The component exists only while there are several attachments, so
+ * the list's open state ends with them rather than reopening when more arrive.
  */
 function SeveralAttachments({
   entries,
@@ -203,21 +243,55 @@ function SeveralAttachments({
   onViewImage: (metadata: AttachmentMetadata) => void;
 }) {
   const { t } = useTranslation();
-  const [chipsWidth, setChipsWidth] = useState<number | null>(null);
-  const [isListOpen, setIsListOpen] = useState(false);
-  // Only the answer is state: a resize that does not change it renders nothing.
-  const fits = room.useSelection((width) =>
-    chipsWidth === null || width === null ? null : chipsWidth <= width + FIT_TOLERANCE,
+  const chipsRef = useRef<View>(null);
+  const viewport = readCurrentViewportSnapshot();
+  const fontScale = viewport.fontScale || 1;
+  const estimatedRoomWidth = Math.max(
+    120,
+    Math.min(viewport.width, DEFAULT_CONTENT_MAX_WIDTH) - ATTACHMENT_LINE_HORIZONTAL_CHROME,
   );
+  const entriesKey = useMemo(() => buildAttachmentEntriesKey(entries), [entries]);
+  const estimatedChipsWidth = useMemo(
+    () => estimateAttachmentChipsWidth(entries, fontScale),
+    [entries, fontScale],
+  );
+  const rememberChipFit = useCallback(
+    (chipsWidth: number) => {
+      const roomWidth = room.getWidth();
+      if (roomWidth === null) return;
+      rememberedAttachmentFit.set(
+        buildAttachmentFitCacheKey(entriesKey, roomWidth, fontScale),
+        chipsWidth <= roomWidth + FIT_TOLERANCE,
+      );
+    },
+    [entriesKey, fontScale, room],
+  );
+  const chips = useMeasuredWidth(chipsRef, {
+    contentKey: entriesKey,
+    onMeasured: rememberChipFit,
+  });
+  const [isListOpen, setIsListOpen] = useState(false);
+  // Only the answer is state: a resize or chip-width change that does not flip fit renders nothing.
+  // Before both widths are measured (e.g. first commit of a split workspace switch), seed from
+  // remembered measurements or a deterministic chip-width estimate so overflowing chips paint as
+  // the summary immediately without flashing raw chips or leaking a SyncLane layout update.
+  const fits = useCombinedMeasuredWidthSelection(room, chips, (roomWidth, chipsWidth) => {
+    if (roomWidth !== null && chipsWidth !== null) {
+      return chipsWidth <= roomWidth + FIT_TOLERANCE;
+    }
+    const targetRoomWidth = roomWidth ?? estimatedRoomWidth;
+    const remembered = rememberedAttachmentFit.peek(
+      buildAttachmentFitCacheKey(entriesKey, targetRoomWidth, fontScale),
+    );
+    if (remembered !== undefined) return remembered;
+    return estimatedChipsWidth <= targetRoomWidth + FIT_TOLERANCE;
+  });
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(
     () => describeKinds(entries, (count) => t("composer.attachments.kindImage", { count })),
     [entries, t],
   );
 
-  const handleChipsLayout = useCallback((event: LayoutChangeEvent) => {
-    setChipsWidth(event.nativeEvent.layout.width);
-  }, []);
   const closeList = useCallback(() => setIsListOpen(false), []);
   const openList = useCallback(() => setIsListOpen(true), []);
   const openEntry = useCallback(
@@ -234,11 +308,12 @@ function SeveralAttachments({
         entries={entries}
         disabled={disabled}
         onOpen={onOpenChip}
-        onLayout={handleChipsLayout}
+        rowRef={chipsRef}
+        onLayout={chips.onLayout}
         natural
-        hidden={fits !== true}
+        hidden={!fits}
       />
-      {fits === false ? (
+      {fits ? null : (
         <View style={styles.summarySlot}>
           <AttachmentSummary
             entries={entries}
@@ -257,7 +332,7 @@ function SeveralAttachments({
             placement={listPlacement}
           />
         </View>
-      ) : null}
+      )}
     </AttachmentLine>
   );
 }

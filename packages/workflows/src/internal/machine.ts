@@ -1,12 +1,13 @@
 import type { StepIR, TransitionTargetIR, WorkflowValidationIssue } from "../ir.js";
+import { outcomeRoute, routesOf, timeoutRoute } from "./routes.js";
 
 /**
  * Validate transition targets and bounded-cycle safety:
  * 1. Every `{ next }` target must refer to an existing state.
  * 2. Every cycle in the state graph must contain at least one state that sets
- *    `maxLoops >= 1` AND declares `on.max_loops_exceeded`.
+ *    `maxLoops >= 1` AND declares `onMaxLoopsExceeded`.
  *    (Graph-theoretically equivalent to: removing all loop-guarded states yields a DAG.)
- * 3. A loop-guarded state's `max_loops_exceeded` transition cannot target itself.
+ * 3. A loop-guarded state's `onMaxLoopsExceeded` route cannot target itself.
  */
 export function validateStateGraph(
   states: Readonly<Record<string, StepIR>>,
@@ -15,24 +16,20 @@ export function validateStateGraph(
   const stateIds = new Set(Object.keys(states));
 
   for (const [stateId, step] of Object.entries(states)) {
-    for (const [outcome, target] of Object.entries(step.on)) {
+    for (const { path, target } of routesOf(step)) {
       if ("next" in target && !stateIds.has(target.next)) {
         issues.push({
-          path: `states.${stateId}.on.${outcome}`,
+          path: `states.${stateId}.${path}`,
           message: `transition target "${target.next}" does not exist in states`,
         });
       }
     }
 
-    const exceededTarget = step.on["max_loops_exceeded"];
-    if (
-      exceededTarget !== undefined &&
-      "next" in exceededTarget &&
-      exceededTarget.next === stateId
-    ) {
+    const exceeded = step.onMaxLoopsExceeded;
+    if (exceeded !== undefined && "next" in exceeded && exceeded.next === stateId) {
       issues.push({
-        path: `states.${stateId}.on.max_loops_exceeded`,
-        message: `max_loops_exceeded transition on "${stateId}" cannot target itself`,
+        path: `states.${stateId}.on_max_loops_exceeded`,
+        message: `on_max_loops_exceeded on "${stateId}" cannot target itself`,
       });
     }
   }
@@ -43,7 +40,7 @@ export function validateStateGraph(
     if (
       step.maxLoops !== undefined &&
       step.maxLoops >= 1 &&
-      step.on["max_loops_exceeded"] !== undefined
+      step.onMaxLoopsExceeded !== undefined
     ) {
       guarded.add(stateId);
     }
@@ -56,12 +53,17 @@ export function validateStateGraph(
       path: `states.${unguardedCycle[0]}`,
       message:
         `unguarded cycle detected (${unguardedCycle.join(" -> ")}): ` +
-        "at least one state in every cycle must declare both maxLoops and on.max_loops_exceeded",
+        "at least one state in every cycle must declare both maxLoops and onMaxLoopsExceeded",
     });
   }
 
   return issues;
 }
+
+/** A way a step ends that the engine decides. It is not an outcome. */
+export type EngineResult = "timed_out" | "skipped" | "max_loops_exceeded";
+
+export type StepEnding = { readonly outcome: string } | { readonly engineResult: EngineResult };
 
 export type TransitionResolution =
   | { readonly kind: "next"; readonly stateId: string }
@@ -69,29 +71,54 @@ export type TransitionResolution =
       readonly kind: "terminal";
       readonly target: Extract<TransitionTargetIR, { readonly terminal: string }>;
     }
-  | { readonly kind: "unhandled"; readonly outcome: string };
+  | { readonly kind: "unhandled"; readonly reason: string };
 
 /**
- * Pure transition resolver: given a completed step's outcome, look up `on[outcome] ?? on["*"]`.
- * If the target state would exceed its `maxLoops` budget, route through `target.on.max_loops_exceeded`.
+ * Pure transition resolver: an outcome routes through its `on` key or `*`, an engine result
+ * through its own field. If the target state would exceed its `maxLoops` budget, route through
+ * the target's `onMaxLoopsExceeded`.
  */
 export function resolveTransition(
   states: Readonly<Record<string, StepIR>>,
   currentStateId: string,
-  outcome: string,
+  ending: StepEnding,
   loopCounts: Readonly<Record<string, number>>,
 ): TransitionResolution {
   const currentStep = states[currentStateId];
-  if (currentStep === undefined) {
-    return { kind: "unhandled", outcome };
-  }
-
-  const target = currentStep.on[outcome] ?? currentStep.on["*"];
+  const target = currentStep === undefined ? undefined : routeFor(currentStep, ending);
   if (target === undefined) {
-    return { kind: "unhandled", outcome };
+    return { kind: "unhandled", reason: unhandledReason(currentStateId, ending) };
   }
 
   return followTarget(states, target, loopCounts, new Set());
+}
+
+function routeFor(step: StepIR, ending: StepEnding): TransitionTargetIR | undefined {
+  if ("outcome" in ending) {
+    return outcomeRoute(step.on, ending.outcome);
+  }
+  switch (ending.engineResult) {
+    case "timed_out":
+      return timeoutRoute(step);
+    case "skipped":
+      return step.onSkipped;
+    case "max_loops_exceeded":
+      return step.onMaxLoopsExceeded;
+  }
+}
+
+function unhandledReason(stepId: string, ending: StepEnding): string {
+  if ("outcome" in ending) {
+    return `unhandled outcome "${ending.outcome}" on step "${stepId}"`;
+  }
+  switch (ending.engineResult) {
+    case "timed_out":
+      return `step "${stepId}" timed out and has no on_timeout route`;
+    case "skipped":
+      return `step "${stepId}" was skipped and has no on_skipped route`;
+    case "max_loops_exceeded":
+      return `step "${stepId}" reached its loop limit and has no on_max_loops_exceeded route`;
+  }
 }
 
 function followTarget(
@@ -105,14 +132,15 @@ function followTarget(
   }
   const nextStep = states[target.next];
   if (nextStep === undefined) {
-    return { kind: "unhandled", outcome: target.next };
+    return { kind: "unhandled", reason: `unknown state "${target.next}"` };
   }
 
   const executedCount = loopCounts[nextStep.id] ?? 0;
   if (nextStep.maxLoops !== undefined && executedCount >= nextStep.maxLoops) {
-    const exceededTarget = nextStep.on["max_loops_exceeded"];
+    const exceededTarget = nextStep.onMaxLoopsExceeded;
     if (exceededTarget === undefined || visited.has(nextStep.id)) {
-      return { kind: "unhandled", outcome: "max_loops_exceeded" };
+      const ending = { engineResult: "max_loops_exceeded" } as const;
+      return { kind: "unhandled", reason: unhandledReason(nextStep.id, ending) };
     }
     visited.add(nextStep.id);
     return followTarget(states, exceededTarget, loopCounts, visited);
@@ -136,7 +164,7 @@ function findCycle(
 
     const step = states[nodeId];
     if (step !== undefined) {
-      for (const target of Object.values(step.on)) {
+      for (const { target } of routesOf(step)) {
         if (!("next" in target)) {
           continue;
         }

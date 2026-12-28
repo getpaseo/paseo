@@ -2,15 +2,21 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHosts } from "@/runtime/host-runtime";
 import { usePanelStore } from "@/stores/panel-store";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { ScrollView, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
-import { usePathname, useRootNavigationState } from "expo-router";
+import {
+  ScrollView,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type View,
+} from "react-native";
 import { useIsFocused, useNavigation, type ParamListBase } from "expo-router/react-navigation";
 import type { NativeStackNavigationProp } from "expo-router/native-stack";
+import { getScrollOffsetToRevealItem } from "@/components/ui/scroll-reveal";
 import { isWeb } from "@/constants/platform";
+import { useRouteLocationSelector, type RouteLocation } from "@/navigation/route-location";
 import { useStore } from "zustand";
 import {
   useIsLastWorkspaceSelectionHydrated,
-  useLastWorkspaceSelection,
+  useLastWorkspaceServerId,
 } from "@/stores/navigation-active-workspace-store";
 import { settingsPresentation as selection } from "./session";
 import {
@@ -19,6 +25,7 @@ import {
   presentSettingsWebContent,
 } from "./content-presentation";
 export {
+  getSettingsSidebarWorkspace,
   isSettingsPathname,
   resolveSettingsSidebarGesturesEnabled,
   useSettingsSidebarWorkspace,
@@ -38,23 +45,44 @@ function openMobileSidebar(): void {
   usePanelStore.getState().showMobileAgentList();
 }
 
+interface ActiveSettingsRouteEntry {
+  readonly key: string;
+  readonly pathname: string;
+}
+
+function selectActiveSettingsRouteEntry(location: RouteLocation): ActiveSettingsRouteEntry | null {
+  if (!location.isSettingsRoute || !location.rootRouteKey) return null;
+  return { key: location.rootRouteKey, pathname: location.pathname };
+}
+
+function areActiveSettingsRouteEntriesEqual(
+  a: ActiveSettingsRouteEntry | null,
+  b: ActiveSettingsRouteEntry | null,
+): boolean {
+  return a?.key === b?.key && a?.pathname === b?.pathname;
+}
+
+function selectHasRootRoute(location: RouteLocation): boolean {
+  return location.rootRouteKey !== null;
+}
+
 // Mount once above the sibling Settings routes so replacements and Back share
 // one visit, and leaving Settings gives the next workspace entry a fresh default.
 export function useSettingsRouteEntry(): void {
-  const pathname = usePathname();
+  const settingsEntry = useRouteLocationSelector(
+    selectActiveSettingsRouteEntry,
+    areActiveSettingsRouteEntriesEqual,
+  );
+  const hasRootRoute = useRouteLocationSelector(selectHasRootRoute);
   const isCompact = useIsCompactFormFactor();
-  const navigationState = useRootNavigationState();
-  const routeKey = navigationState?.routes[navigationState.index]?.key;
-  const workspace = useLastWorkspaceSelection();
+  const workspaceServerId = useLastWorkspaceServerId();
   const isWorkspaceHydrated = useIsLastWorkspaceSelectionHydrated();
-  const workspaceServerId = workspace?.serverId ?? null;
 
   useLayoutEffect(() => {
-    if (isWorkspaceHydrated && routeKey) {
-      if (!isCompact) selection.clearSidebarVisit();
-      selection.enterRoute({ key: routeKey, pathname }, workspaceServerId);
-    }
-  }, [pathname, routeKey, workspaceServerId, isWorkspaceHydrated, isCompact]);
+    if (!isWorkspaceHydrated || !hasRootRoute) return;
+    if (!isCompact) selection.clearSidebarVisit();
+    selection.enterRoute(settingsEntry, workspaceServerId);
+  }, [settingsEntry, hasRootRoute, workspaceServerId, isWorkspaceHydrated, isCompact]);
 }
 
 export function useSettingsHostSelection(): string | null {
@@ -100,26 +128,70 @@ export function useSettingsContentPresented(isRoot = false) {
 
 export const selectSettingsHost = selection.selectHost;
 
-// Sibling routes remount the wide sidebar. Only the current mount owns its
-// offset: RN Web can deliver its final scroll callback after unmount.
-export function useSettingsSidebarScroll(enabled: boolean) {
+/** Where a list still at its top must scroll for `row` to show, or null until both are laid out. */
+function offsetToShow(list: ScrollView | null, row: View | null): number | null {
+  const viewport = list?.getNativeScrollRef()?.getBoundingClientRect();
+  const bounds = row?.getBoundingClientRect();
+  if (!viewport?.height || !bounds?.height) return null;
+  return getScrollOffsetToRevealItem({
+    currentOffset: 0,
+    viewportHeight: viewport.height,
+    itemTop: bounds.top - viewport.top,
+    itemHeight: bounds.height,
+  });
+}
+
+/**
+ * Keeps one scrolling part of Settings where the user left it. `openItem` names the item whose page
+ * is open beside it: a list first shown that way scrolls to the row handed to `revealRow`.
+ */
+export function useSettingsScrollPosition(
+  key: string,
+  enabled: boolean,
+  openItem: string | null = null,
+) {
+  const focused = useIsFocused();
   const ref = useRef<ScrollView>(null);
-  const owner = useRef<ReturnType<typeof selection.attachSidebar> | null>(null);
+  const owner = useRef<ReturnType<typeof selection.attachScroll> | null>(null);
+  const selectedRow = useRef<View | null>(null);
   const restore = useCallback(() => {
-    if (owner.current) ref.current?.scrollTo({ y: owner.current.offset, animated: false });
+    const position = owner.current;
+    if (!position) return;
+    if (!position.isPlaced) {
+      const offset = offsetToShow(ref.current, selectedRow.current);
+      if (offset === null) return;
+      position.reveal(offset);
+    }
+    ref.current?.scrollTo({ y: position.offset, animated: false });
   }, []);
   useLayoutEffect(() => {
-    if (!enabled) return;
-    const sidebar = selection.attachSidebar();
-    owner.current = sidebar;
+    if (!enabled || !focused) return;
+    const position = selection.attachScroll(key, openItem);
+    owner.current = position;
     restore();
     return () => {
-      sidebar.detach();
+      position.detach();
       owner.current = null;
     };
-  }, [enabled, restore]);
+  }, [enabled, focused, key, openItem, restore]);
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    owner.current?.remember(event.nativeEvent.contentOffset.y);
+    owner.current?.scrolled(event.nativeEvent.contentOffset.y);
   }, []);
-  return { ref, onScroll, onContentSizeChange: restore, scrollEventThrottle: 16 };
+  // A row that arrives after the list is shown is revealed before it paints.
+  const revealRow = useCallback(
+    (row: View | null) => {
+      selectedRow.current = row;
+      if (row && owner.current?.isPlaced === false) restore();
+    },
+    [restore],
+  );
+  const scroll = { ref, onScroll, onContentSizeChange: restore, scrollEventThrottle: 16 };
+  return { scroll, revealRow };
+}
+
+/** Keeps a list's search query across route transitions inside Settings. */
+export function useSettingsSearch(key: string) {
+  const query = useStore(selection.store, (state) => state.searches[key] ?? "");
+  const setQuery = useCallback((text: string) => selection.rememberSearch(key, text), [key]);
+  return [query, setQuery] as const;
 }

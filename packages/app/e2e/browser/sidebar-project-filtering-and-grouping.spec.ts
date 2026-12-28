@@ -717,7 +717,7 @@ test.describe("Sidebar project grouping and naming", () => {
       await expect(
         page.getByTestId(`sidebar-project-row-${projectEquivalenceViewKey(project.projectKey)}`),
       ).toBeVisible({ timeout: 60_000 });
-      await expect(page.getByText("Paseo ran into a problem.")).toHaveCount(0);
+      await expect(page.getByText("Paseo crashed")).toHaveCount(0);
     } finally {
       await project.cleanup();
     }

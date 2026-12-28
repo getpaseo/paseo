@@ -10,6 +10,11 @@ import {
   typeInComposerAndClickBeforeRender,
 } from "../support/helpers/composer";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { addConnectedHostsAndReload } from "../support/helpers/hosts";
+import {
+  type IsolatedHostDaemon,
+  startIsolatedHostDaemon,
+} from "../support/helpers/isolated-host-daemon";
 import {
   assertNewWorkspaceSidebarAndHeader,
   chooseProjectWithKeyboard,
@@ -29,16 +34,28 @@ import {
   selectNewWorkspaceHost,
   selectNewWorkspaceProject,
   selectWorkspaceIsolation,
+  watchBrowserBranchSuggestions,
 } from "../support/helpers/new-workspace";
-import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
+import { verifyDelayedWorkspaceCreation } from "../support/helpers/new-workspace-navigation";
+import { openProjectDirectoryWithHosts } from "../support/helpers/project-grouping";
+import {
+  projectEquivalenceViewKey,
+  projectPlacementViewKey,
+} from "../support/helpers/project-view-key";
 import { escapeRegex } from "../support/helpers/regex";
-import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
+import {
+  connectSeedClient,
+  seedWorkspace,
+  type SeedDaemonClient,
+  type SeededWorkspace,
+} from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { seedSavedSettingsHosts } from "../support/helpers/settings";
 import {
   clickArchiveWorkspaceMenuItem,
   expectWorkspaceAbsentFromSidebar,
 } from "../support/helpers/sidebar";
+import { createTempGitRepo } from "../support/helpers/workspace";
 import {
   switchWorkspaceViaSidebar,
   waitForSidebarHydration,
@@ -62,6 +79,165 @@ const OFFLINE_SERVER_IDS = [
   "srv_e2e_preselect_offline_2",
   "srv_e2e_preselect_offline_3",
 ];
+
+const MANY_BRANCHES = Array.from(
+  { length: 12 },
+  (_, index) => `feat/branch-${String(index + 1).padStart(2, "0")}`,
+);
+
+const PRIMARY_HOST_LABEL = "Primary host";
+const SECONDARY_HOST_LABEL = "Secondary host";
+const SHARED_PROJECT_NAME = "Paseo";
+const SHARED_REMOTE_URL = "https://github.com/getpaseo/paseo.git";
+
+interface CreatedProject {
+  projectId: string;
+  projectKey: string;
+  workspaceId: string;
+}
+
+interface CrossHostProjectScenario {
+  contextWorkspaceId: string;
+  primarySharedWorkspaceId: string;
+  selectedProjectViewKey: string;
+  sharedProjectKey: string;
+  secondaryHost: {
+    serverId: string;
+    label: string;
+    port: number;
+  };
+}
+
+async function createCrossHostProject(
+  client: SeedDaemonClient,
+  input: { projectPath: string; projectName: string; workspaceName: string },
+): Promise<CreatedProject> {
+  const created = await client.createWorkspace({
+    source: { kind: "directory", path: input.projectPath },
+    title: input.workspaceName,
+  });
+  if (!created.workspace) {
+    throw new Error(created.error ?? `Failed to create project ${input.projectName}`);
+  }
+
+  await client.renameProject(created.workspace.projectId, input.projectName);
+  const listed = await client.listProjects();
+  const project = listed.projects.find(
+    (candidate) => candidate.projectId === created.workspace?.projectId,
+  );
+  if (!project?.projectKey) {
+    throw new Error(`Created project ${created.workspace.projectId} has no project key`);
+  }
+
+  return {
+    projectId: created.workspace.projectId,
+    projectKey: project.projectKey,
+    workspaceId: created.workspace.id,
+  };
+}
+
+async function createCrossHostProjectScenario(): Promise<{
+  scenario: CrossHostProjectScenario;
+  cleanup: () => Promise<void>;
+}> {
+  const secondaryDaemon: IsolatedHostDaemon = await startIsolatedHostDaemon(
+    "new-workspace-project-preservation-secondary",
+  );
+  const contextRepo = await createTempGitRepo("new-workspace-context-");
+  const primarySharedRepo = await createTempGitRepo("new-workspace-paseo-primary-", {
+    originUrl: SHARED_REMOTE_URL,
+  });
+  const primaryDuplicateRepo = await createTempGitRepo("new-workspace-paseo-duplicate-", {
+    originUrl: SHARED_REMOTE_URL,
+  });
+  const secondaryFallbackRepo = await createTempGitRepo("new-workspace-fallback-");
+  const secondarySharedRepo = await createTempGitRepo("new-workspace-paseo-secondary-", {
+    originUrl: SHARED_REMOTE_URL,
+  });
+  const primaryClient = await connectSeedClient();
+  const secondaryClient = await connectSeedClient({ port: secondaryDaemon.port });
+  const primaryProjects: CreatedProject[] = [];
+  const secondaryProjects: CreatedProject[] = [];
+
+  const cleanup = async () => {
+    for (const project of primaryProjects) {
+      await primaryClient.removeProject(project.projectId).catch(() => undefined);
+    }
+    for (const project of secondaryProjects) {
+      await secondaryClient.removeProject(project.projectId).catch(() => undefined);
+    }
+    await primaryClient.close().catch(() => undefined);
+    await secondaryClient.close().catch(() => undefined);
+    await contextRepo.cleanup().catch(() => undefined);
+    await primarySharedRepo.cleanup().catch(() => undefined);
+    await primaryDuplicateRepo.cleanup().catch(() => undefined);
+    await secondaryFallbackRepo.cleanup().catch(() => undefined);
+    await secondarySharedRepo.cleanup().catch(() => undefined);
+    await secondaryDaemon.close().catch(() => undefined);
+  };
+
+  try {
+    const contextProject = await createCrossHostProject(primaryClient, {
+      projectPath: contextRepo.path,
+      projectName: "Context project",
+      workspaceName: "Context workspace",
+    });
+    primaryProjects.push(contextProject);
+    const primarySharedProject = await createCrossHostProject(primaryClient, {
+      projectPath: primarySharedRepo.path,
+      projectName: SHARED_PROJECT_NAME,
+      workspaceName: "Primary Paseo workspace",
+    });
+    primaryProjects.push(primarySharedProject);
+    const primaryDuplicateProject = await createCrossHostProject(primaryClient, {
+      projectPath: primaryDuplicateRepo.path,
+      projectName: "Paseo duplicate",
+      workspaceName: "Duplicate Paseo workspace",
+    });
+    primaryProjects.push(primaryDuplicateProject);
+    secondaryProjects.push(
+      await createCrossHostProject(secondaryClient, {
+        projectPath: secondaryFallbackRepo.path,
+        projectName: "Aardvark project",
+        workspaceName: "Secondary fallback workspace",
+      }),
+    );
+    const secondarySharedProject = await createCrossHostProject(secondaryClient, {
+      projectPath: secondarySharedRepo.path,
+      projectName: SHARED_PROJECT_NAME,
+      workspaceName: "Secondary Paseo workspace",
+    });
+    secondaryProjects.push(secondarySharedProject);
+
+    if (
+      primarySharedProject.projectKey !== primaryDuplicateProject.projectKey ||
+      primarySharedProject.projectKey !== secondarySharedProject.projectKey
+    ) {
+      throw new Error("Expected the Paseo clones to have the same equivalence key");
+    }
+
+    return {
+      scenario: {
+        contextWorkspaceId: contextProject.workspaceId,
+        primarySharedWorkspaceId: primarySharedProject.workspaceId,
+        selectedProjectViewKey: projectPlacementViewKey(
+          getServerId(),
+          primarySharedProject.projectId,
+        ),
+        sharedProjectKey: primarySharedProject.projectKey,
+        secondaryHost: {
+          serverId: secondaryDaemon.serverId,
+          label: SECONDARY_HOST_LABEL,
+          port: secondaryDaemon.port,
+        },
+      },
+      cleanup,
+    };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
 
 function projectRow(page: Page, project: SeededWorkspace) {
   return page.getByTestId(`sidebar-project-row-${projectEquivalenceViewKey(project.projectKey)}`);
@@ -479,5 +655,142 @@ test.describe("New workspace form", () => {
       creation.release();
       await project.cleanup();
     }
+  });
+
+  test("starting ref popover lists prefetched branches, switches to Pull requests, and fits a short window", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({
+      repoPrefix: "new-workspace-ref-picker-",
+      repo: { branches: MANY_BRANCHES },
+    });
+    try {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const branchSuggestions = await watchBrowserBranchSuggestions(page, { hold: true });
+      const popover = page.getByTestId("combobox-desktop-container");
+      const lastBranch = page.getByTestId("new-workspace-ref-picker-branch-feat/branch-12");
+
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openNewWorkspaceComposer(page, {
+        projectKey: workspace.projectKey,
+        projectDisplayName: workspace.projectDisplayName,
+      });
+      await selectWorkspaceIsolation(page, "worktree");
+
+      await test.step("opens before the branches arrive, then lists them", async () => {
+        await branchSuggestions.waitForFirstResponse();
+        await openStartingRefPicker(page);
+        await expect(popover).toBeVisible();
+        await expect(lastBranch).toHaveCount(0);
+
+        branchSuggestions.release();
+        await expect(lastBranch).toBeVisible();
+      });
+
+      await test.step("switches to Pull requests", async () => {
+        await page.getByTestId("new-workspace-ref-picker-tab-pull-requests").click();
+        await expect(lastBranch).toHaveCount(0);
+        await expect(popover.getByPlaceholder("Search pull requests")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(popover).toBeHidden();
+      });
+
+      await test.step("reopens with the branches already listed", async () => {
+        // With the daemon's replies held, only branches the app already has can appear.
+        branchSuggestions.hold();
+        await openStartingRefPicker(page);
+        await expect(lastBranch).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(popover).toBeHidden();
+      });
+
+      await test.step("stays inside a short window", async () => {
+        await page.setViewportSize({ width: 1280, height: 500 });
+        await openStartingRefPicker(page);
+        await expect(popover).toBeInViewport({ ratio: 1 });
+      });
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("preserves the equivalent or active project when switching hosts", async ({ page }) => {
+    const { scenario, cleanup } = await createCrossHostProjectScenario();
+    try {
+      await test.step("keeps the equivalent project selected when one host has another clone", async () => {
+        await openProjectDirectoryWithHosts(page, {
+          hosts: [scenario.secondaryHost],
+          primaryLabel: PRIMARY_HOST_LABEL,
+        });
+        await expect(
+          page.getByTestId(`sidebar-project-row-${scenario.selectedProjectViewKey}`),
+        ).toBeVisible();
+        await switchWorkspaceViaSidebar({
+          page,
+          serverId: getServerId(),
+          workspaceId: scenario.contextWorkspaceId,
+        });
+        await openGlobalNewWorkspaceComposer(page);
+        await expectNewWorkspaceProjectSelected(page, "Context project");
+
+        await selectNewWorkspaceProject(page, {
+          projectKey: scenario.sharedProjectKey,
+          projectViewKey: scenario.selectedProjectViewKey,
+          projectDisplayName: SHARED_PROJECT_NAME,
+        });
+        await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
+
+        await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+      });
+
+      await test.step("keeps the active workspace project selected when switching hosts and reloading", async () => {
+        await openProjectDirectoryWithHosts(page, {
+          hosts: [scenario.secondaryHost],
+          primaryLabel: PRIMARY_HOST_LABEL,
+        });
+        await switchWorkspaceViaSidebar({
+          page,
+          serverId: getServerId(),
+          workspaceId: scenario.primarySharedWorkspaceId,
+        });
+        await openGlobalNewWorkspaceComposer(page);
+        await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+
+        await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
+
+        await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+
+        await addConnectedHostsAndReload(page, [scenario.secondaryHost], {
+          primaryLabel: PRIMARY_HOST_LABEL,
+        });
+        await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+        await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
+
+        await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+      });
+    } finally {
+      await cleanup();
+    }
+  });
+
+  // Exercise each submit handler's navigation guard. Checkout isolation shares
+  // those handlers; ordinary successful launches live in the creation journeys.
+  test("chat worktree creation keeps the workspace chosen while it was pending", async ({
+    page,
+  }) => {
+    await verifyDelayedWorkspaceCreation(page, "chat", "leave", "worktree");
+  });
+
+  test("terminal creation keeps the workspace chosen while it was pending", async ({ page }) => {
+    await verifyDelayedWorkspaceCreation(page, "terminal", "leave");
+  });
+
+  test("empty creation keeps the workspace chosen while it was pending", async ({ page }) => {
+    await verifyDelayedWorkspaceCreation(page, "empty", "leave");
+  });
+
+  test("preserves a newer draft opened while creation is pending", async ({ page }) => {
+    await verifyDelayedWorkspaceCreation(page, "chat", "new-draft");
   });
 });

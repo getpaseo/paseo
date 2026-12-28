@@ -2,6 +2,7 @@ import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useOpenAddHost } from "@/hosts/add-host";
 import { Modal } from "@/components/ui/modal";
 import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { SearchField } from "@/components/ui/search-field";
 import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
@@ -170,6 +171,7 @@ function HostChooserRow({
 }
 
 export function HostChooserModal() {
+  const { t } = useTranslation();
   const hosts = useHosts();
   const request = useHostChooserStore((state) => state.request);
   const close = useHostChooserStore((state) => state.close);
@@ -315,8 +317,8 @@ export function HostChooserModal() {
                   ref={inputRef}
                   value={query}
                   onChangeText={handleQueryChange}
-                  placeholder="Search hosts..."
-                  clearAccessibilityLabel="Clear search"
+                  placeholder={t("hostChooser.searchPlaceholder")}
+                  clearAccessibilityLabel={t("hostChooser.clearSearch")}
                   fullWidth
                   role={isWeb ? "combobox" : undefined}
                   aria-expanded={isWeb ? true : undefined}
@@ -334,7 +336,7 @@ export function HostChooserModal() {
               showsVerticalScrollIndicator={false}
             >
               {options.length === 0 ? (
-                <Text style={styles.emptyText}>No matching hosts</Text>
+                <Text style={styles.emptyText}>{t("hostChooser.empty")}</Text>
               ) : null}
               {renderedOptionRows}
             </ScrollView>
