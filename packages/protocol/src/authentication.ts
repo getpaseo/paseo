@@ -55,7 +55,7 @@ const AuthAttemptStateSchema = z.enum([
   "expired",
 ]);
 // A newer host can send actions and states this reader has never seen, so the wire leaves both
-// open. Read them with `parseAuthActions` and `parseAuthAttemptState`.
+// open. Read them with `readAuthStep` and `parseAuthAttemptState`.
 export const AuthAttemptSchema = z.object({
   id: z.string(),
   sourceId: z.string(),
@@ -87,16 +87,34 @@ export type AuthAttemptState = z.infer<typeof AuthAttemptStateSchema>;
 export type AuthAttempt = z.infer<typeof AuthAttemptSchema>;
 export type AuthSource = z.infer<typeof AuthSourceSchema>;
 
-/** The actions of a received step that this reader can act on. */
-export function parseAuthActions(raw: readonly unknown[]): AuthAction[] {
-  return raw.flatMap((entry) => {
-    const action = AuthActionSchema.safeParse(entry);
-    return action.success ? [action.data] : [];
-  });
-}
-
 /** A state this reader does not know counts as `waiting`: the sign-in is still in progress. */
 export function parseAuthAttemptState(raw: string): AuthAttemptState {
   const state = AuthAttemptStateSchema.safeParse(raw);
   return state.success ? state.data : "waiting";
+}
+
+export function isAuthAttemptInProgress(raw: string): boolean {
+  const state = parseAuthAttemptState(raw);
+  return state === "starting" || state === "waiting" || state === "finishing";
+}
+
+/**
+ * The actions of an attempt's step that this reader can act on. `needsUpdate` means the sign-in
+ * is still in progress and the host offers only actions this reader cannot use, with no prompt.
+ */
+export function readAuthStep(attempt: AuthAttempt): {
+  actions: AuthAction[];
+  needsUpdate: boolean;
+} {
+  const offered = attempt.step?.actions ?? [];
+  const actions = offered.flatMap((entry) => {
+    const action = AuthActionSchema.safeParse(entry);
+    return action.success ? [action.data] : [];
+  });
+  const needsUpdate =
+    offered.length > 0 &&
+    actions.length === 0 &&
+    !attempt.prompt &&
+    isAuthAttemptInProgress(attempt.state);
+  return { actions, needsUpdate };
 }

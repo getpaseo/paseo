@@ -7,8 +7,8 @@ import { openRecoveryStore } from "./recovery";
 import { openAuthenticationUrl, copyAuthenticationValue } from "./actions";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
-  parseAuthActions,
   parseAuthAttemptState,
+  readAuthStep,
   type AuthAction,
   type AuthAttempt,
   type AuthSource,
@@ -353,18 +353,11 @@ function StepAction({ model, action, disabled, size }: ViewProps & { action: Aut
       return null;
   }
 }
-function Step({
-  model,
-  step,
-  hasPrompt,
-  size,
-  disabled,
-}: ViewProps & { step: NonNullable<AuthAttempt["step"]>; hasPrompt: boolean }) {
-  const actions = parseAuthActions(step.actions);
-  const needsUpdate = !actions.length && step.actions.length > 0 && !hasPrompt;
+function Step({ model, attempt, size, disabled }: ViewProps & { attempt: AuthAttempt }) {
+  const { actions, needsUpdate } = readAuthStep(attempt);
   return (
     <>
-      <Text style={styles.text}>{step.message}</Text>
+      <Text style={styles.text}>{attempt.step?.message}</Text>
       {needsUpdate ? <Text style={styles.muted}>Update Paseo to continue this sign-in</Text> : null}
       {actions.map((action, index) => (
         <StepAction
@@ -393,13 +386,7 @@ function AttemptView({
       </Text>
       {attempt.error ? <Alert variant="error" description={attempt.error} /> : null}
       {active && attempt.step ? (
-        <Step
-          model={model}
-          step={attempt.step}
-          hasPrompt={!!attempt.prompt}
-          size={size}
-          disabled={disabled}
-        />
+        <Step model={model} attempt={attempt} size={size} disabled={disabled} />
       ) : null}
       {active && attempt.prompt ? (
         <Answer

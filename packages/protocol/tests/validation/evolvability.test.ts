@@ -6,7 +6,7 @@ import {
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
 import { parseHelloRejectedAction } from "../../src/access.js";
-import { parseAuthActions, parseAuthAttemptState } from "../../src/authentication.js";
+import { parseAuthAttemptState, readAuthStep } from "../../src/authentication.js";
 import { WSOutboundEnvelopeSchema } from "../../src/validation/ws-outbound-envelope.js";
 import { PaseoConfigRawSchema } from "../../src/paseo-config-schema.js";
 import { findStrictObjectPaths } from "../../src/validation/wire-schema-audit.js";
@@ -465,16 +465,38 @@ describe("future authentication attempt variants", () => {
   }
 
   it.each([
-    ["mixed known and unknown", [openUrl, future, showCode, copyCommand], 3],
-    ["only unknown", [future, "text", null], 0],
-    ["known with invalid fields", [{ ...openUrl, url: "vscode://login" }, showCode], 1],
-    ["more than a plugin may publish", [...Array(8).fill(showCode), future], 8],
+    [
+      "mixed known and unknown",
+      [openUrl, future, showCode, copyCommand],
+      [openUrl, showCode, copyCommand],
+    ],
+    ["only unknown", [future, "text", null], []],
+    ["known with invalid fields", [{ ...openUrl, url: "vscode://login" }, showCode], [showCode]],
+    [
+      "more than a plugin may publish",
+      [...Array(8).fill(showCode), future],
+      Array(8).fill(showCode),
+    ],
   ])("keeps the recognized actions of a step: %s", (_name, actions, recognized) => {
     const attempt = receivedAttempt(attemptUpdate({ step: { message: "Approve", actions } }));
 
-    const parsed = parseAuthActions(attempt.step?.actions ?? []);
-    expect(parsed).toHaveLength(recognized);
-    for (const action of parsed) expect([openUrl, showCode, copyCommand]).toContainEqual(action);
+    expect(readAuthStep(attempt).actions).toEqual(recognized);
+  });
+
+  const prompt = { id: "code", label: "Code", secret: false };
+  it.each([
+    ["offers only unknown actions", { actions: [future] }, {}, true],
+    ["is in an unknown state", { actions: [future] }, { state: "awaiting_approval" }, true],
+    ["offers a known action too", { actions: [future, showCode] }, {}, false],
+    ["is only a message", { actions: [] }, {}, false],
+    ["also asks for input", { actions: [future] }, { prompt }, false],
+    ["belongs to a finished attempt", { actions: [future] }, { state: "failed" }, false],
+  ])("says whether a step that %s needs an update", (_name, step, overrides, needsUpdate) => {
+    const attempt = receivedAttempt(
+      attemptUpdate({ ...overrides, step: { message: "Approve", ...step } }),
+    );
+
+    expect(readAuthStep(attempt).needsUpdate).toBe(needsUpdate);
   });
 
   it("reads a state this reader does not know as waiting", () => {

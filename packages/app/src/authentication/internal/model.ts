@@ -1,5 +1,6 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
+  isAuthAttemptInProgress,
   parseAuthAttemptState,
   type AuthAttempt,
   type AuthSource,
@@ -55,9 +56,7 @@ export interface AuthenticationState {
   submittedPrompt: string | null;
 }
 export function isActiveAttempt(attempt: AuthAttempt | null): boolean {
-  return (
-    !!attempt && ["starting", "waiting", "finishing"].includes(parseAuthAttemptState(attempt.state))
-  );
+  return !!attempt && isAuthAttemptInProgress(attempt.state);
 }
 
 function awaitsAnswer(attempt: AuthAttempt | null, promptId: string): boolean {
