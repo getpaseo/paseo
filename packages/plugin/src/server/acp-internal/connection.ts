@@ -689,6 +689,11 @@ class AcpRuntime {
   private readonly turnMessageIds = new Set<string>();
   /** Tool call ids touched during the current turn; earlier calls are pruned when a turn ends. */
   private readonly turnToolCallIds = new Set<string>();
+  /**
+   * Terminal status of calls pruned from `toolCalls`, so a late partial update cannot make a
+   * finished call look pending and keep a deferred turn open.
+   */
+  private readonly prunedToolCallStatus = new Map<string, "completed" | "failed">();
   private mcpServerNames: readonly string[] = [];
   private readonly liveOpenToolIds = new Set<string>();
   /** IDs of calls that were open when `toolCallTimeline` replaced them; also suppressed on cancel. */
@@ -1306,6 +1311,7 @@ class AcpRuntime {
   private clearTurnState(): void {
     this.messages.clear();
     this.toolCalls.clear();
+    this.prunedToolCallStatus.clear();
     this.turnMessageIds.clear();
     this.turnToolCallIds.clear();
   }
@@ -1618,8 +1624,8 @@ class AcpRuntime {
     if (closingObservers) await closingObservers;
     this.settlePendingWork();
     // A retired turn still needs toolCalls to emit its canceled rows in finalizeRetiredTurn,
-    // which runs after close() resolves; only clear here when no turn is being retired.
-    if (!this.activePrompt) this.clearTurnState();
+    // which runs after close() resolves; keep them while a turn or pending retirement awaits it.
+    if (!this.activePrompt && !this.pendingRetirement) this.clearTurnState();
     await this.closeConnector(options);
     const child = this.child;
     if (!child || this.processFailed) return;
@@ -2260,7 +2266,12 @@ class AcpRuntime {
     update: ToolCall | ToolCallUpdate,
   ): AcpToolCallPresentation & { context: AcpToolCallContext } {
     const tool = this.toolCalls.get(update.toolCallId);
-    const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
+    const source = mergeToolCallSnapshot(
+      update,
+      tool?.source,
+      this.mcpServerNames,
+      tool ? undefined : this.prunedToolCallStatus.get(update.toolCallId),
+    );
     const context: AcpToolCallContext = {
       sessionId: this.options.boundarySessionId,
       mcpServerNames: this.mcpServerNames,
@@ -2299,6 +2310,7 @@ class AcpRuntime {
     }
     if (update.sessionUpdate === "tool_call") {
       this.canceledToolCallIds.delete(update.toolCallId);
+      this.prunedToolCallStatus.delete(update.toolCallId);
     }
     this.turnToolCallIds.add(update.toolCallId);
     const tool = this.toolCalls.get(update.toolCallId);
@@ -2696,8 +2708,12 @@ class AcpRuntime {
     for (const id of this.messages.keys()) {
       if (!this.turnMessageIds.has(id)) this.messages.delete(id);
     }
-    for (const id of this.toolCalls.keys()) {
+    for (const [id, tool] of this.toolCalls) {
       if (!this.turnToolCallIds.has(id) && !this.liveOpenToolIds.has(id)) {
+        const status = tool.presentation.status;
+        if (status === "completed" || status === "failed") {
+          this.prunedToolCallStatus.set(id, status);
+        }
         this.toolCalls.delete(id);
       }
     }
@@ -3341,6 +3357,7 @@ function mergeToolCallSnapshot(
   update: ToolCall | ToolCallUpdate,
   current: AcpToolCallSnapshot | undefined,
   mcpServerNames: readonly string[],
+  prunedStatus?: AcpToolCallSnapshot["status"],
 ): AcpToolCallSnapshot {
   const name = firstText(update.name, current?.name);
   const mcp = name ? parseMcpToolName(name, mcpServerNames) : undefined;
@@ -3350,7 +3367,7 @@ function mergeToolCallSnapshot(
     ...(mcp ? { mcp } : {}),
     title: firstText(update.title, current?.title, update.name) ?? "Tool call",
     kind: firstText(update.kind, current?.kind),
-    status: firstDefined(update.status, current?.status, "pending") ?? "pending",
+    status: firstDefined(update.status, current?.status, prunedStatus, "pending") ?? "pending",
     input: jsonValue(firstDefined(update.rawInput, current?.input, null)),
     output: jsonValue(firstDefined(update.rawOutput, current?.output, null)),
     locations: update.locations?.map((location) => location.path) ?? current?.locations ?? [],

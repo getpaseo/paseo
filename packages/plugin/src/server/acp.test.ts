@@ -3297,6 +3297,217 @@ describe("ACP runtime state retention", () => {
       await connection.close();
     }
   });
+
+  it("does not reopen a pruned completed tool call on a late output-only update", async () => {
+    const harness = connectorHarness({
+      promptUpdates: (promptText) => {
+        if (promptText === "first") {
+          return [
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: "old-tool",
+              title: "Read old",
+              kind: "read",
+              status: "completed",
+            },
+          ];
+        }
+        if (promptText === "second") {
+          return [textChunk("second reply")];
+        }
+        return [
+          textChunk("third reply"),
+          {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "old-tool",
+            rawOutput: { result: "late output" },
+          },
+        ];
+      },
+    });
+    const registration = runAcpProvider({
+      id: "state-retention-stale-update-acp",
+      label: "State Retention Stale Update ACP",
+      connector: harness.connector,
+      acpOptions: {
+        deferTurnOnRunningTools: { settleDelayMs: 20, quietLimitMs: 100 },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      const prompt = async (clientMessageId: string) => {
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId,
+            delivery: "auto",
+            input: { type: "message", content: [{ type: "text", text: clientMessageId }] },
+          },
+        });
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === `acp:${clientMessageId}` &&
+            event.state === "completed",
+        );
+      };
+
+      await prompt("first");
+      await prompt("second");
+      // The second turn's end pruned the old call's snapshot. Its late output-only update must
+      // keep it closed so the deferred turn can still settle.
+      await prompt("third");
+
+      const oldToolStatuses = events.flatMap((event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.id === "old-tool"
+          ? [event.item.status]
+          : [],
+      );
+      expect(oldToolStatuses).toEqual(["completed", "completed"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("retains tool rows for finalization when a stalled retirement is retried", async () => {
+    let connectorCall = 0;
+    let releaseStalledClose: (() => void) | null = null;
+    const base = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.notify("session/update", {
+          sessionId: "connector-session",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "run-tool",
+            title: "Run background job",
+            kind: "execute",
+            status: "in_progress",
+          },
+        });
+        return true; // Never answer prompt or cancel.
+      },
+    });
+    const connector = () => {
+      connectorCall += 1;
+      const stream = base.connector();
+      if (connectorCall !== 2) return stream;
+      const writer = stream.writable.getWriter();
+      let released = false;
+      const releaseOnce = (action: () => Promise<void>, resolve: () => void) => {
+        releaseStalledClose = () => {
+          if (released) return;
+          released = true;
+          void action()
+            .catch(() => undefined)
+            .finally(resolve);
+        };
+      };
+      return {
+        readable: stream.readable,
+        writable: new WritableStream<AcpStreamMessage>({
+          write: (message) => writer.write(message),
+          close: () =>
+            new Promise<void>((resolve) => {
+              releaseOnce(() => writer.close(), resolve);
+            }),
+          abort: () =>
+            new Promise<void>((resolve) => {
+              releaseOnce(() => writer.abort(), resolve);
+            }),
+        }),
+      };
+    };
+    const registration = runAcpProvider({
+      id: "retry-pending-retirement-tool-acp",
+      label: "Retry Pending Retirement Tool ACP",
+      connector,
+      acpOptions: { interruptGraceMs: 80, interruptKillGraceMs: 80 },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "retry-retire-tool",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "hang" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "run-tool" &&
+          event.item.status === "running",
+      );
+
+      // First interrupt times out closing the stalled connector.
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-tool-1",
+        sessionId: "session-1",
+      });
+      const firstFail = await waitForEvent(
+        events,
+        (event) => event.type === "request.failed" && event.requestId === "stop-tool-1",
+        3_000,
+      );
+      expect(firstFail.type === "request.failed" && firstFail.error.message).toContain(
+        "ACP connector did not close",
+      );
+      // Let the aborted prompt clear activePrompt while retirement is still pending.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      await connection.send({
+        type: "session.interrupt",
+        requestId: "stop-tool-2",
+        sessionId: "session-1",
+      });
+      releaseStalledClose!();
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "stop-tool-2",
+        3_000,
+      );
+      await waitForEvent(events, (event) => event.type === "session.closed", 3_000);
+
+      const toolStatuses = events.flatMap((event) =>
+        event.type === "timeline.item" &&
+        event.item.type === "tool_call" &&
+        event.item.id === "run-tool"
+          ? [event.item.status]
+          : [],
+      );
+      // The pending retirement still emitted the canceled row instead of leaving it running.
+      expect(toolStatuses).toEqual(["running", "canceled"]);
+    } finally {
+      releaseStalledClose?.();
+      await connection.close();
+    }
+  });
 });
 
 function userChunk(text: string, messageId?: string): SessionUpdate {
