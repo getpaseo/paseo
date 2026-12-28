@@ -2,7 +2,6 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -13,9 +12,11 @@ import { CompactHeader } from "@/components/headers/compact-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
+import { ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { HostFilter } from "@/components/hosts/host-filter";
 import type { HostPickerHost } from "@/components/hosts/host-picker";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import { Icon } from "@/components/ui/icon";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
@@ -52,7 +53,6 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
-const ThemedX = withUnistyles(X);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const SURFACE_ERRORS = {
   offline: "Plugin host is offline.",
@@ -233,7 +233,7 @@ export function PluginSurfaceScreenView({
   const headerLeft = useMemo(
     () => (
       <>
-        <SidebarMenuToggle />
+        <SidebarMenuToggle pill />
         {icon ? (
           <HeaderIconBadge>
             <ThemedPluginHeaderIcon icon={icon} uniProps={mutedColorMapping} />
@@ -261,16 +261,18 @@ export function PluginSurfaceScreenView({
     () => (
       <>
         {hostFilter}
-        <HeaderToggleButton
-          accessibilityLabel="Close plugin"
-          onPress={onClose}
-          testID="plugin-surface-close"
-          tooltipKeys={EMPTY_SHORTCUT_KEYS}
-          tooltipLabel="Close"
-          tooltipSide="bottom"
-        >
-          <ThemedX size={18} uniProps={mutedColorMapping} />
-        </HeaderToggleButton>
+        <ToolbarPill floating={false}>
+          <HeaderToggleButton
+            accessibilityLabel="Close plugin"
+            onPress={onClose}
+            testID="plugin-surface-close"
+            tooltipKeys={EMPTY_SHORTCUT_KEYS}
+            tooltipLabel="Close"
+            tooltipSide="bottom"
+          >
+            <Icon name="close" bareSize={18} />
+          </HeaderToggleButton>
+        </ToolbarPill>
       </>
     ),
     [hostFilter, onClose],

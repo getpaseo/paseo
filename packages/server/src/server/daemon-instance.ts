@@ -18,6 +18,11 @@ import { daemonLaunchEnvironment } from "./config-environment.js";
 import { ensurePrivateDirectory } from "./private-files.js";
 import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
+// How often startDaemonInstance rereads paseo.pid while a daemon boots. The launch waits half of
+// this on average after the daemon is ready, and a read costs far less. Polling behaves the same
+// on macOS, Linux, and Windows, unlike file watching.
+const START_POLL_INTERVAL_MS = 10;
+
 async function killTree(pid: number, signal: string): Promise<void> {
   const { default: treeKill } = await import("tree-kill");
   await new Promise<void>((resolve, reject) =>
@@ -305,7 +310,7 @@ export async function startDaemonInstance(input: {
           `Supervisor PID ${child.pid} remains running but has not published its lock for ${input.home}. Logs: ${await daemonLogPath(input.home)}. Check paseo daemon status --home ${JSON.stringify(input.home)}. Stop with paseo daemon stop --home ${JSON.stringify(input.home)} once its lock is published, or signal this PID.`,
         );
       }
-      await delay(100, undefined, { signal });
+      await delay(START_POLL_INTERVAL_MS, undefined, { signal });
     }
   }
   try {

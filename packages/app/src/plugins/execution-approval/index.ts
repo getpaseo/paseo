@@ -5,11 +5,15 @@ import {
   PluginExecutionApprovals,
   type PluginExecutionApprovalQueueState,
   type PluginExecutionApprovalRequest,
+  type PluginExecutionCode,
+  type PluginExecutionCodeVerdict,
 } from "./store";
 
 export type {
   PluginExecutionApprovalQueueState,
   PluginExecutionApprovalRequest,
+  PluginExecutionCode,
+  PluginExecutionCodeVerdict,
   PluginExecutionDecision,
 };
 export { PluginExecutionApprovals };

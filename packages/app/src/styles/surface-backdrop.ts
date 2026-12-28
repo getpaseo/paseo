@@ -21,7 +21,43 @@ export type SurfaceBackdrop =
   | "surfaceSidebarHover"
   | "surfaceSidebarSelected";
 
+/**
+ * The background surface role owned by a sidebar (`LeftSidebar` or `Explorer`).
+ * - `"surfaceSidebar"`: docked sidebar beside workspace content.
+ * - `"surface0"`: overlay sidebar, or docked Explorer flush against a trailing vertical bar.
+ */
+export type SidebarSurface = "surfaceSidebar" | "surface0";
+
 export type SidebarSurfaceBackdrop = Extract<
   SurfaceBackdrop,
-  "surfaceSidebar" | "surfaceSidebarHover" | "surfaceSidebarSelected" | "surface2"
+  | "surface0"
+  | "surfaceHover"
+  | "surfaceSelected"
+  | "surfaceSidebar"
+  | "surfaceSidebarHover"
+  | "surfaceSidebarSelected"
+  | "surface2"
 >;
+
+export interface SidebarSurfaceBackdrops {
+  readonly base: Extract<SurfaceBackdrop, "surfaceSidebar" | "surface0">;
+  readonly hover: Extract<SurfaceBackdrop, "surfaceSidebarHover" | "surfaceHover">;
+  readonly selected: Extract<SurfaceBackdrop, "surfaceSidebarSelected" | "surfaceSelected">;
+}
+
+const SIDEBAR_SURFACE_BACKDROPS: Record<SidebarSurface, SidebarSurfaceBackdrops> = {
+  surfaceSidebar: {
+    base: "surfaceSidebar",
+    hover: "surfaceSidebarHover",
+    selected: "surfaceSidebarSelected",
+  },
+  surface0: {
+    base: "surface0",
+    hover: "surfaceHover",
+    selected: "surfaceSelected",
+  },
+};
+
+export function getSidebarSurfaceBackdrops(surface: SidebarSurface): SidebarSurfaceBackdrops {
+  return SIDEBAR_SURFACE_BACKDROPS[surface];
+}

@@ -105,9 +105,7 @@ describe("sidebar workspaces module boundaries", () => {
     expect(pressHighlight).toMatch(/overflow:\s*"hidden"/);
 
     const row = readFileSync(new URL("./sidebar-workspace-row.tsx", import.meta.url), "utf8");
-    expect(row).toMatch(
-      /highlightStyle=\{isEditingTitle \? undefined : styles\.workspaceRowPressed\}/,
-    );
+    expect(row).toMatch(/highlightStyle=\{isEditingTitle \? undefined : surfaceStyles\.selected\}/);
     expect(row).toMatch(/useWorkspaceRowPress/);
   });
 });

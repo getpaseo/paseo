@@ -7,6 +7,7 @@ import {
   SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
   WorkspaceDescriptorPayloadSchema,
+  WSHelloChallengeMessageSchema,
   WSHelloRejectedMessageSchema,
   WSPongMessageSchema,
 } from "../messages.js";
@@ -44,5 +45,6 @@ export const WSOutboundEnvelopeSchema = z.discriminatedUnion("type", [
     type: z.literal("session"),
     message: z.discriminatedUnion("type", [firstSessionTag, ...otherSessionTags]),
   }),
+  WSHelloChallengeMessageSchema,
   WSHelloRejectedMessageSchema,
 ]);

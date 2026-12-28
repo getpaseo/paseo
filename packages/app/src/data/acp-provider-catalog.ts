@@ -311,15 +311,6 @@ const CATALOG_DATA = [
     command: ["uvx", "--from", "minion-code==0.1.45", "minion-code", "acp"],
   },
   {
-    id: "mistral-vibe",
-    title: "Mistral Vibe",
-    description: "Mistral's open-source coding assistant",
-    version: "2.9.3",
-    iconId: "mistral-vibe",
-    installLink: "https://github.com/mistralai/mistral-vibe",
-    command: ["vibe-acp"],
-  },
-  {
     id: "nova",
     title: "Nova",
     description: "Nova by Compass AI - a fully-fledged software engineer at your command",

@@ -6,6 +6,14 @@ export interface LinkPressEvent {
 export interface LinkLongPressEvent {
     url: string;
 }
+export interface LinkContextMenuEvent {
+    url: string;
+    /** Syntax of the clicked occurrence, as on `LinkPressEvent`. */
+    sourceType: NonNullable<LinkPressEvent['sourceType']>;
+    /** The pointer, in window coordinates. */
+    pageX: number;
+    pageY: number;
+}
 export interface ImagePressEvent {
     url: string;
     altText: string;

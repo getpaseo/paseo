@@ -13,18 +13,20 @@
  * - daemon stop handles daemon not running gracefully
  * - daemon restart refuses to start a stopped daemon
  * - daemon status probes the live relay state over local IPC
+ * - daemon set-password refuses a piped password
  */
 
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import YAML from "yaml";
+import { isolatedDaemonEnv, removeDaemonHome } from "./helpers/daemon-env.ts";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
+import { terminateChild } from "./helpers/process.ts";
 
 console.log("=== Daemon Commands ===\n");
 
@@ -35,19 +37,6 @@ const require = createRequire(import.meta.url);
 
 function daemonCommand(args: string[]) {
   return runLocalPaseo(["daemon", ...args], { PASEO_HOME: paseoHome });
-}
-
-async function stopChildProcess(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-
-  const exited = once(child, "exit");
-  child.kill("SIGTERM");
-  const forceKill = setTimeout(() => child.kill("SIGKILL"), 5_000);
-  try {
-    await exited;
-  } finally {
-    clearTimeout(forceKill);
-  }
 }
 
 function resolveDaemonWorkerEntry(): string {
@@ -253,15 +242,7 @@ try {
       : [workerEntry, "--relay"];
     const worker = spawn(process.execPath, workerArgs, {
       cwd: join(import.meta.dirname, ".."),
-      env: {
-        ...process.env,
-        PASEO_HOME: paseoHome,
-        PASEO_LISTEN: listen,
-        PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
-        PASEO_DICTATION_ENABLED: "0",
-        PASEO_VOICE_MODE_ENABLED: "0",
-        CI: "true",
-      },
+      env: isolatedDaemonEnv({ paseoHome, listen }),
       stdio: "ignore",
     });
 
@@ -365,7 +346,7 @@ try {
         await rm(foreignHome, { recursive: true, force: true });
       }
     } finally {
-      await stopChildProcess(worker);
+      await terminateChild(worker);
     }
     console.log("✓ daemon status probes live relay state over local IPC\n");
   }
@@ -399,11 +380,32 @@ try {
     assert.match(JSON.parse(subsequentPairing.stdout).url, /#offer=/);
     console.log("✓ daemon pair --relay persists offline consent for subsequent pairing\n");
   }
+
+  // Test 10: set-password reads a password from a terminal only
+  {
+    console.log("Test 10: daemon set-password refuses piped stdin");
+    const pipedHome = await mkdtemp(join(tmpdir(), "paseo-piped-password-"));
+    try {
+      const run = runLocalPaseo(["daemon", "set-password", "--home", pipedHome, "--json"]).quiet();
+      run.stdin.end("x\nx\n");
+      const refused = await run;
+
+      assert.strictEqual(refused.exitCode, 1, refused.stderr);
+      const { error } = JSON.parse(refused.stderr);
+      assert.strictEqual(error.code, "PASSWORD_TTY_REQUIRED");
+      assert.match(error.message, /needs a terminal/);
+      assert.match(error.details, /PASEO_PASSWORD/);
+      assert.strictEqual(existsSync(join(pipedHome, "config.json")), false);
+    } finally {
+      await rm(pipedHome, { recursive: true, force: true });
+    }
+    console.log("✓ daemon set-password asks for a terminal\n");
+  }
 } finally {
   // Best-effort daemon cleanup in case assertions fail before explicit stop.
   await daemonCommand(["stop", "--force"]);
   // Clean up temp directory
-  await rm(paseoHome, { recursive: true, force: true });
+  await removeDaemonHome(paseoHome);
 }
 
 console.log("=== All daemon tests passed ===");

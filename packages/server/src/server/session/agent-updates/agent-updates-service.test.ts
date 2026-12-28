@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 import type pino from "pino";
-import { createAgentUpdatesService, matchesAgentUpdatesFilter } from "./agent-updates-service.js";
+import {
+  type AgentUpdatesServiceDeps,
+  createAgentUpdatesService,
+  matchesAgentUpdatesFilter,
+} from "./agent-updates-service.js";
 import type {
   AgentSnapshotPayload,
   ProjectPlacementPayload,
@@ -94,7 +98,7 @@ function makeProject(overrides?: Partial<ProjectPlacementPayload>): ProjectPlace
   };
 }
 
-function buildHarness() {
+function buildHarness(includesWorkspace?: AgentUpdatesServiceDeps["includesWorkspace"]) {
   const emitted: SessionOutboundMessage[] = [];
   const workspaceUpdates: string[] = [];
   const queuedWorkspaceUpdates: Promise<void>[] = [];
@@ -111,6 +115,7 @@ function buildHarness() {
   const directorySync = new DirectorySyncService("test-generation");
 
   const service = createAgentUpdatesService({
+    includesWorkspace,
     emit: (message) => emitted.push(message),
     enrichAgentPayload: async (payload) => {
       if (enrichProjectedPayload) {
@@ -152,18 +157,20 @@ function buildHarness() {
         await pending;
       }
     },
-    sequenceAgentUpdate: (payload, agent, project, agentId, includeSequence) =>
+    sequenceAgentUpdate: (payload, agent, project, agentId, includeSequence, visibility) =>
       directorySync.sequenceAgentUpdate(
         payload,
-        agent && project ? { agent, project } : null,
+        agent ? { agent, project } : null,
         agentId,
         includeSequence,
+        visibility,
       ),
     logger: { error: (...args: unknown[]) => loggedErrors.push(args) } as unknown as pino.Logger,
   });
 
   return {
     service,
+    directorySync,
     emitted,
     workspaceUpdates,
     loggedErrors,
@@ -811,6 +818,76 @@ test("flushPendingUpdates waits for in-flight live agent updates to finish", asy
   ]);
 });
 
+test.each(["query", "background"])(
+  "a %s removal leaves a later archive visible on reconnect",
+  async (reason) => {
+    const background = reason === "background";
+    const h = buildHarness(
+      async (agent, visibility) => visibility === true || agent.workspaceId !== "hidden",
+    );
+    const project = makeProject();
+    const a = h.register(
+      { ...makeAgentPayload({ id: "a", workspaceId: "one" }), title: "Alpha" },
+      project,
+    );
+    const b = h.register(makeAgentPayload({ id: "b", workspaceId: "two" }), project);
+    const initial = h.directorySync.synchronizeAgents(
+      [
+        { agent: a, project },
+        { agent: b, project },
+      ],
+      {},
+      true,
+    );
+    h.service.beginSubscription({
+      subscriptionId: "all",
+      backgroundVisibility: true,
+      syncEnabled: true,
+    });
+    h.service.flushBootstrapped("all", { snapshotAgentIds: ["a", "b"] });
+    const filtered: SessionOutboundMessage[] = [];
+    h.service.beginSubscription({
+      subscriptionId: "filtered",
+      filter: background ? {} : { query: "Alpha" },
+      syncEnabled: background,
+      emit: (message) => filtered.push(message),
+    });
+    h.service.flushBootstrapped("filtered", { snapshotAgentIds: background ? ["a", "b"] : ["a"] });
+    h.register({ ...a, title: "Gamma", workspaceId: background ? "hidden" : "one" }, project);
+    await h.service.emitStoredRecord(h.stored("a"));
+    expect(filtered).toEqual([
+      {
+        type: "agent_update",
+        payload: {
+          kind: "remove",
+          agentId: "a",
+          ...(background ? { generation: "test-generation", seq: expect.any(Number) } : {}),
+        },
+      },
+    ]);
+    const updated = h.register({ ...b, title: "Beta" }, project);
+    await h.service.emitStoredRecord(h.stored("b"));
+    const last = h.agentUpdates().at(-1);
+    expect(last).toMatchObject({
+      kind: "upsert",
+      agent: { id: "b" },
+      generation: initial.sync.generation,
+      seq: expect.any(Number),
+    });
+    const afterSeq = last?.seq;
+    if (afterSeq === undefined) throw new Error("Missing live cursor");
+    h.service.clearSubscription("all");
+    const catchup = h.directorySync.synchronizeAgents(
+      [{ agent: updated, project }],
+      { generation: initial.sync.generation, afterSeq },
+      true,
+    );
+    expect(catchup.sync).toMatchObject({
+      mode: "changes",
+      removals: [{ id: "a", seq: afterSeq + 1 }],
+    });
+  },
+);
 test("non-sync paginated subscriptions (snapshotAgentIds: null) still emit removals for page-2+ agents", async () => {
   const h = buildHarness();
   h.service.beginSubscription({ subscriptionId: "sub", filter: { archived: false } });
@@ -1053,4 +1130,36 @@ test("emitStoredRecord rejects caller without triggering an unhandledRejection o
   } finally {
     process.off("unhandledRejection", onUnhandled);
   }
+});
+
+test("does not mutate canonical collections when includeSequence is false", () => {
+  const service = new DirectorySyncService("generation");
+  const agentA = { agent: makeAgentPayload({ id: "agent-a" }), project: null };
+  const agentB = { agent: makeAgentPayload({ id: "agent-b" }), project: null };
+  const initial = service.synchronizeAgents([agentA, agentB], {});
+  expect(initial.sync.headSeq).toBe(2);
+
+  // Filtered/non-sync removal must not tombstone a still-active agent or advance headSeq.
+  const removePayload = { kind: "remove" as const, agentId: "agent-a" };
+  expect(service.sequenceAgentUpdate(removePayload, null, "agent-a", false)).toEqual(removePayload);
+
+  // Advance headSeq via another active agent, then archive agent-a while client is offline.
+  const updatedB = { ...agentB, agent: { ...agentB.agent, title: "Beta-2" } };
+  const sequencedB = service.sequenceAgentUpdate(
+    { kind: "upsert" as const, agent: updatedB.agent, project: null },
+    updatedB,
+    "agent-b",
+    true,
+  );
+  expect(sequencedB.seq).toBe(3);
+
+  const catchup = service.synchronizeAgents([updatedB], {
+    generation: "generation",
+    afterSeq: 3,
+  });
+  expect(catchup.sync).toMatchObject({
+    mode: "changes",
+    headSeq: 4,
+    removals: [{ id: "agent-a", seq: 4 }],
+  });
 });
