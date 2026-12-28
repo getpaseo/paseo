@@ -15682,8 +15682,9 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
   class SlashCommandSession extends TestAgentSession {
     override tryHandleOutOfBand(prompt: AgentPromptInput) {
       seenPrompts.push(prompt);
-      return prompt === "/handled"
+      return prompt === "/handled" || prompt === "/start"
         ? {
+            settlesOnReturn: prompt === "/handled",
             run: async () => {
               acceptanceOrder.push("run");
             },
@@ -15701,6 +15702,17 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
     workspaceId: undefined,
   });
 
+  const completions: number[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (
+        event.type === "out_of_band_completed" ||
+        (event.type === "agent_stream" && event.event.type === "turn_completed")
+      )
+        completions.push(acceptanceOrder.length);
+    },
+    { agentId: agent.id, replayState: false },
+  );
   try {
     const fromAgent = prepareAgentMessage("/handled", { kind: "agent-message", agentId: "sender" });
     expect(
@@ -15720,7 +15732,16 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
     ).toBe(false);
     expect(acceptanceOrder).toEqual(["accepted", "run"]);
     expect(seenPrompts.at(-1)).toBe(pasted.prompt);
+    await vi.waitFor(() => expect(completions).toHaveLength(1));
+    // The final agent command is a barrier for the human command and the start-only handler.
+    const start = prepareAgentMessage("/start", { kind: "agent-message", agentId: "sender" });
+    for (const prompt of ["/handled", start.prompt, fromAgent.prompt]) {
+      expect(await manager.tryRunOutOfBand(agent.id, prompt)).toBe(true);
+    }
+    await vi.waitFor(() => expect(completions).toEqual([2, 5]));
   } finally {
+    unsubscribe();
+
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }
