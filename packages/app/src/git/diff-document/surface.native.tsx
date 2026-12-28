@@ -12,7 +12,6 @@ import {
 import Animated, {
   createAnimatedComponent,
   useAnimatedReaction,
-  useAnimatedScrollHandler,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
@@ -29,20 +28,15 @@ import {
   resolveVisibleFileSections,
 } from "./header-layout";
 import { hitTestDiffBodyPoint } from "./native-hit-testing";
-import { maxDiffScrollTop, retainDiffViewport } from "./viewport";
+import { useNativeScroll } from "./use-native-scroll";
+import { retainDiffViewport } from "./viewport";
 import { HorizontalScroll } from "./horizontal-scroll.native";
 import {
   horizontalOffsetForPath,
   retainHorizontalOffsetsForPaths,
   type DiffHorizontalOffsets,
 } from "./horizontal-offsets";
-import {
-  buildDiffDocumentModel,
-  captureScrollAnchor,
-  resolveRelayoutScrollTop,
-  retainReusableModels,
-  shouldApplyRelayoutScroll,
-} from "./model";
+import { buildDiffDocumentModel, retainReusableModels } from "./model";
 import {
   buildNativeCanvasSlabs,
   nativeCanvasSlabsForViewport,
@@ -83,24 +77,21 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [fileWindowTop, setFileWindowTop] = useState(0);
   const scrollRef = useRef<ScrollView>(null);
-  const previousModelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const reusableModelRef = useRef<{
     dependencies: readonly unknown[];
     models: ReturnType<typeof buildDiffDocumentModel>[];
   } | null>(null);
   const externalScrollStateRef = props.scrollStateRef;
-  const pendingScrollRestoreRef = useRef<number | null>(
-    externalScrollStateRef && externalScrollStateRef.current.verticalOffset > 0
-      ? externalScrollStateRef.current.verticalOffset
-      : null,
-  );
-  const scrollTop = useSharedValue(externalScrollStateRef?.current.verticalOffset ?? 0);
-  const syncScrollOffset = useCallback(
-    (nextTop: number) => {
-      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = nextTop;
-    },
-    [externalScrollStateRef],
-  );
+  const {
+    scrollTop,
+    drawnTop,
+    readDrawnTop,
+    captureAnchor,
+    layOut,
+    scrollTo,
+    onScroll,
+    onContentSizeChange,
+  } = useNativeScroll({ scrollRef, scrollStateRef: externalScrollStateRef });
   const syncHorizontalOffsets = useCallback(
     (nextOffsets: DiffHorizontalOffsets) => {
       if (externalScrollStateRef) externalScrollStateRef.current.horizontalOffsets = nextOffsets;
@@ -168,9 +159,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
         tooLarge: t("workspace.git.diff.tooLarge"),
       },
       materializationWindow: diffMaterializationWindow(fileWindowTop, viewport.height),
-      materializationAnchor: previousModelRef.current
-        ? captureScrollAnchor(previousModelRef.current, scrollTop.get())
-        : null,
+      materializationAnchor: captureAnchor(),
       reuseFrom,
     });
     reusableModelRef.current = {
@@ -181,7 +170,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   }, [
     measurement,
     fileWindowTop,
-    scrollTop,
+    captureAnchor,
     props.collapsedFilePaths,
     props.displayPreferences.layout,
     props.displayPreferences.wrapLines,
@@ -228,7 +217,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
     setFileWindowTop((current) => (current === nextTop ? current : nextTop));
   }, []);
   useAnimatedReaction(
-    () => diffInteractionWindowTop(scrollTop.value, viewport.height),
+    () => diffInteractionWindowTop(drawnTop.value, viewport.height),
     (windowTop, previous) => {
       if (windowTop !== previous) {
         scheduleOnRN(updateFileWindow, windowTop);
@@ -247,38 +236,18 @@ export function DiffSurface(props: DiffSurfaceProps) {
     [fileWindowTop, model.files, viewport.height],
   );
 
-  const scrollHandler = useAnimatedScrollHandler((event) => {
-    scrollTop.value = event.contentOffset.y;
-    scheduleOnRN(syncScrollOffset, event.contentOffset.y);
-  });
-
-  const layout = useCallback((event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    setViewport((current) => retainDiffViewport(current, { width, height }));
-  }, []);
+  const layout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      setViewport((current) => retainDiffViewport(current, { width, height }));
+      if (height > 0) updateFileWindow(diffInteractionWindowTop(readDrawnTop(), height));
+    },
+    [readDrawnTop, updateFileWindow],
+  );
   const contentInsetBottom = props.contentInsetBottom ?? 0;
   useLayoutEffect(() => {
-    const previous = previousModelRef.current;
-    const pendingRestore = pendingScrollRestoreRef.current;
-    if (pendingRestore !== null && model.height > 0 && viewport.width > 0) {
-      const target = Math.min(
-        pendingRestore,
-        maxDiffScrollTop(model.height, viewport.height, contentInsetBottom),
-      );
-      scrollTop.value = target;
-      scrollRef.current?.scrollTo({ y: target, animated: false });
-      syncScrollOffset(target);
-      pendingScrollRestoreRef.current = null;
-    } else if (previous && previous !== model) {
-      const nextScrollTop = resolveRelayoutScrollTop(previous, model, scrollTop.value);
-      if (shouldApplyRelayoutScroll(scrollTop.value, nextScrollTop)) {
-        scrollTop.value = nextScrollTop;
-        scrollRef.current?.scrollTo({ y: nextScrollTop, animated: false });
-        syncScrollOffset(nextScrollTop);
-      }
-    }
-    previousModelRef.current = model;
-  }, [contentInsetBottom, model, scrollTop, syncScrollOffset, viewport.height, viewport.width]);
+    layOut({ model, viewportHeight: viewport.height, contentInsetBottom });
+  }, [contentInsetBottom, layOut, model, viewport.height]);
   useLayoutEffect(() => {
     const retained = retainHorizontalOffsetsForPaths(
       horizontalOffsets.value,
@@ -290,13 +259,10 @@ export function DiffSurface(props: DiffSurfaceProps) {
 
   const scrollToFile = useCallback(
     (file: DiffFileSection) => {
-      pendingScrollRestoreRef.current = null;
-      scrollTop.value = file.top;
-      scrollRef.current?.scrollTo({ y: file.top, animated: false });
-      syncScrollOffset(file.top);
+      scrollTo(file.top);
       return true;
     },
-    [scrollTop, syncScrollOffset],
+    [scrollTo],
   );
   useDiffFocusRequest({
     mode: props.mode,
@@ -318,19 +284,23 @@ export function DiffSurface(props: DiffSurfaceProps) {
         ref={scrollRef}
         style={[StyleSheet.absoluteFill, styles.scroll]}
         contentContainerStyle={contentStyle}
-        onScroll={scrollHandler}
+        onScroll={onScroll}
+        onContentSizeChange={onContentSizeChange}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator
         testID="git-diff-scroll"
       >
-        <NativeCanvasSlabLayer
-          model={model}
-          viewportHeight={viewport.height}
-          scrollTop={scrollTop}
-          textLayout={textLayout}
-          paints={paints}
-          horizontalOffsets={horizontalOffsets}
-        />
+        {viewport.height > 0 ? (
+          <NativeCanvasSlabLayer
+            model={model}
+            viewportHeight={viewport.height}
+            drawnTop={drawnTop}
+            readDrawnTop={readDrawnTop}
+            textLayout={textLayout}
+            paints={paints}
+            horizontalOffsets={horizontalOffsets}
+          />
+        ) : null}
         {interactionFiles.map((file) => (
           <NativeCanvasFileHeader
             key={`${file.path}:header`}
@@ -366,24 +336,28 @@ export function DiffSurface(props: DiffSurfaceProps) {
 function NativeCanvasSlabLayer({
   model,
   viewportHeight,
-  scrollTop,
+  drawnTop,
+  readDrawnTop,
   textLayout,
   paints,
   horizontalOffsets,
 }: {
   model: DiffDocumentModel;
   viewportHeight: number;
-  scrollTop: SharedValue<number>;
+  drawnTop: SharedValue<number>;
+  readDrawnTop: () => number;
   textLayout: NativeTextLayout;
   paints: NativePaints;
   horizontalOffsets: SharedValue<DiffHorizontalOffsets>;
 }) {
-  const [windowTop, setWindowTop] = useState(0);
+  const [windowTop, setWindowTop] = useState(() =>
+    nativeCanvasWindowTop(nativeCanvasWindowBucket(readDrawnTop(), viewportHeight), viewportHeight),
+  );
   const updateWindow = useCallback((nextTop: number) => {
     setWindowTop((current) => (current === nextTop ? current : nextTop));
   }, []);
   useAnimatedReaction(
-    () => nativeCanvasWindowBucket(scrollTop.value, viewportHeight),
+    () => nativeCanvasWindowBucket(drawnTop.value, viewportHeight),
     (bucket, previous) => {
       if (bucket !== previous) {
         scheduleOnRN(updateWindow, nativeCanvasWindowTop(bucket, viewportHeight));
@@ -399,7 +373,7 @@ function NativeCanvasSlabLayer({
     () => nativeCanvasSlabsForViewport(descriptors, windowTop, viewportHeight),
     [descriptors, viewportHeight, windowTop],
   );
-  if (model.viewportWidth <= 0 || viewportHeight <= 0) return null;
+  if (model.viewportWidth <= 0) return null;
   return visible.map((slab) => (
     <NativeCanvasSlabView
       key={slab.key}
