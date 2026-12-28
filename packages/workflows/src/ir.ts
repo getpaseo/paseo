@@ -134,7 +134,20 @@ export interface TimedStepBaseIR extends StepBaseIR {
   readonly onTimeout?: TransitionTargetIR;
 }
 
-export interface AgentStepIR extends StepBaseIR {
+/** At most `max` starts in any `windowMs`. */
+export interface StepPaceIR {
+  readonly max: number;
+  readonly windowMs: number;
+}
+
+/** Limits on one step across all runs of its workflow. */
+export interface StepLimitsIR {
+  /** Most attempts running at once. */
+  readonly concurrency?: number;
+  readonly pace?: StepPaceIR;
+}
+
+export interface AgentStepIR extends StepBaseIR, StepLimitsIR {
   readonly kind: "agent";
   readonly target?: AgentTargetIR;
   readonly agent?: AgentSpecIR;
@@ -155,7 +168,7 @@ export interface AgentStepIR extends StepBaseIR {
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
 }
 
-export interface IntegrationStepIR extends TimedStepBaseIR {
+export interface IntegrationStepIR extends TimedStepBaseIR, StepLimitsIR {
   readonly kind: "integration";
   readonly integration: string;
   readonly step: string;
@@ -407,9 +420,18 @@ const TimedStepBaseFields = {
   onTimeout: TransitionTargetSchema.optional(),
 };
 
+const StepLimitFields = {
+  concurrency: z.number().int().positive().optional(),
+  pace: z
+    .object({ max: z.number().int().positive(), windowMs: z.number().int().positive() })
+    .strict()
+    .optional(),
+};
+
 const AgentStepSchema = z
   .object({
     ...StepBaseFields,
+    ...StepLimitFields,
     kind: z.literal("agent"),
     target: AgentTargetSchema.optional(),
     agent: AgentSpecSchema.optional(),
@@ -436,6 +458,7 @@ const AgentStepSchema = z
 const IntegrationStepSchema = z
   .object({
     ...TimedStepBaseFields,
+    ...StepLimitFields,
     kind: z.literal("integration"),
     integration: z.string().min(1),
     step: z.string().min(1),

@@ -6,9 +6,16 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
+import {
+  unstable_cancelCallback as cancelTask,
+  unstable_NormalPriority as NormalPriority,
+  unstable_scheduleCallback as scheduleTask,
+  type CallbackNode,
+} from "scheduler";
 import { NavigationContainerRefContext } from "expo-router/react-navigation";
 import { useNavigationContainerRef } from "expo-router";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/shim/with-selector";
@@ -16,38 +23,37 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 import type { WorkspaceRef } from "@/workspace/ref";
 import {
   deriveRouteLocationFromPathname,
-  deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
-  getFocusedRouteFromNavigationState,
-  isNavigationStateLike,
-  type NavigationRouteLike,
-  type NavigationStateLike,
   type RouteLocation,
 } from "./internal/derive-route-location";
+import {
+  findFocusedHostStack,
+  findStackKeyWithRoute,
+  HOST_WORKSPACE_ROUTE_NAME,
+  hostWorkspaceRouteParams,
+  ROOT_HOST_ROUTE_NAME,
+} from "./internal/host-stack";
+import { sameHostNavigation, type NavigationSource } from "./internal/same-host-navigation";
 import {
   createMemoryRouteLocationStore,
   createNavigationRouteLocationStore,
   EMPTY_ROUTE_LOCATION_STORE,
   type MemoryRouteLocationStore,
-  type NavigationStateSource,
   type RouteLocationStore,
 } from "./internal/store";
 
 export {
   createMemoryRouteLocationStore,
   deriveRouteLocationFromPathname,
-  deriveRouteLocationFromRootState,
   EMPTY_ROUTE_LOCATION,
-  getFocusedRouteFromNavigationState,
-  isNavigationStateLike,
+  findFocusedHostStack,
+  findStackKeyWithRoute,
+  HOST_WORKSPACE_ROUTE_NAME,
+  hostWorkspaceRouteParams,
+  ROOT_HOST_ROUTE_NAME,
+  sameHostNavigation,
 };
-export type {
-  MemoryRouteLocationStore,
-  NavigationRouteLike,
-  NavigationStateLike,
-  RouteLocation,
-  RouteLocationStore,
-};
+export type { MemoryRouteLocationStore, RouteLocation, RouteLocationStore };
 
 const RouteLocationContext = createContext<RouteLocationStore>(EMPTY_ROUTE_LOCATION_STORE);
 
@@ -115,16 +121,28 @@ function ActiveWorkspaceCommitObserver({
 }: {
   onCommitActiveWorkspace: (selection: ActiveWorkspaceSelection) => void;
 }): null {
-  const activeWorkspace = useActiveWorkspaceSelection();
+  const store = useContext(RouteLocationContext);
   const callbackRef = useRef(onCommitActiveWorkspace);
   callbackRef.current = onCommitActiveWorkspace;
-  const serverId = activeWorkspace?.serverId ?? null;
-  const workspaceId = activeWorkspace?.workspaceId ?? null;
+  const lastCommittedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!serverId || !workspaceId) return;
-    callbackRef.current({ serverId, workspaceId });
-  }, [serverId, workspaceId]);
+    const report = () => {
+      const activeWorkspace = store.getCommittedActiveWorkspace();
+      const serverId = activeWorkspace?.serverId ?? null;
+      const workspaceId = activeWorkspace?.workspaceId ?? null;
+      if (!serverId || !workspaceId) {
+        lastCommittedKeyRef.current = null;
+        return;
+      }
+      const nextKey = `${serverId}\0${workspaceId}`;
+      if (lastCommittedKeyRef.current === nextKey) return;
+      lastCommittedKeyRef.current = nextKey;
+      callbackRef.current({ serverId, workspaceId });
+    };
+    report();
+    return store.subscribeCommitted(report);
+  }, [store]);
 
   return null;
 }
@@ -138,7 +156,7 @@ function NavigationRouteLocationProvider({
 }): ReactElement {
   const containerNavigation = useContext(NavigationContainerRefContext);
   const fallbackNavigationRef = useNavigationContainerRef();
-  const source = (containerNavigation ?? fallbackNavigationRef) as NavigationStateSource | null;
+  const source = (containerNavigation ?? fallbackNavigationRef) as NavigationSource;
 
   const store = useMemo(() => createNavigationRouteLocationStore(source), [source]);
 
@@ -269,6 +287,62 @@ export function useAppChromeRouteSlice(): AppChromeRouteSlice {
 
 export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
   return useRouteLocationSelector(selectActiveWorkspaceSelection);
+}
+
+function areActiveSelectionsEqual(
+  a: ActiveWorkspaceSelection | null,
+  b: ActiveWorkspaceSelection | null,
+): boolean {
+  return (
+    a === b ||
+    (a !== null && b !== null && a.serverId === b.serverId && a.workspaceId === b.workspaceId)
+  );
+}
+
+/**
+ * Follows the active workspace selection in a `NormalPriority` task rather than synchronously
+ * inside React Navigation's route-commit passive effects. Use for background chrome hosts
+ * (Command Center registrations, sidebar callouts, archive holds) that must not force a second
+ * synchronous commit ahead of the destination workspace render.
+ */
+export function useDeferredActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
+  const store = useContext(RouteLocationContext);
+  const [selection, setSelection] = useState<ActiveWorkspaceSelection | null>(
+    () => store.getSnapshot().activeWorkspace,
+  );
+  // Tracks the latest selection either rendered or already handed to `setSelection`, so a bounce
+  // back (A -> B -> A) after `setSelection(B)` was queued but before React renders B still
+  // schedules the corrective update back to A.
+  const latestTargetRef = useRef(selection);
+
+  useEffect(() => {
+    let pendingTask: CallbackNode | null = null;
+    const sync = () => {
+      const next = store.getSnapshot().activeWorkspace;
+      if (pendingTask) {
+        cancelTask(pendingTask);
+        pendingTask = null;
+      }
+      if (areActiveSelectionsEqual(latestTargetRef.current, next)) {
+        return;
+      }
+      pendingTask = scheduleTask(NormalPriority, () => {
+        pendingTask = null;
+        latestTargetRef.current = next;
+        setSelection(next);
+      });
+    };
+    sync();
+    const unsubscribe = store.subscribe(sync);
+    return () => {
+      unsubscribe();
+      if (pendingTask) {
+        cancelTask(pendingTask);
+      }
+    };
+  }, [store]);
+
+  return selection;
 }
 
 export function useActiveWorkspaceRef(): WorkspaceRef | null {

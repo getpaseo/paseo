@@ -324,11 +324,9 @@ export interface UpsertHostConnectionResult {
 
 function resolveUpsertedHostPassword(input: {
   password?: string;
-  clearPassword?: boolean;
   savedPassword?: string;
   identityReplaced: boolean;
 }): string | undefined {
-  if (input.clearPassword) return undefined;
   return input.password || (input.identityReplaced ? undefined : input.savedPassword);
 }
 
@@ -339,7 +337,6 @@ export function upsertHostConnectionInProfiles(input: {
   connection: HostConnection;
   preferConnection?: boolean;
   password?: string;
-  clearPassword?: boolean;
   now?: string;
 }): UpsertHostConnectionResult {
   const serverId = input.serverId.trim();
@@ -409,7 +406,6 @@ export function upsertHostConnectionInProfiles(input: {
   const { password: savedPassword, ...prevWithoutPassword } = prev;
   const nextPassword = resolveUpsertedHostPassword({
     password,
-    clearPassword: input.clearPassword,
     savedPassword,
     identityReplaced,
   });

@@ -1,245 +1,272 @@
 import Download from "lucide-react-native/icons/download";
-import Plus from "lucide-react-native/icons/plus";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import Power from "lucide-react-native/icons/power";
-import Trash2 from "lucide-react-native/icons/trash";
-import { useCallback, useMemo, type ReactElement } from "react";
+import { useCallback, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Button } from "@/components/ui/button";
-import { createControlGeometry } from "@/components/ui/control-geometry";
+import { bySizing, createControlGeometry } from "@/components/ui/control-geometry";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
+  useDropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
-import { mutedIconColorMapping } from "@/components/ui/icon-color";
-import { StatusBadge } from "@/components/ui/status-badge";
-import { SwitchIndicator } from "@/components/ui/switch";
+import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { menuRowBlockInset, menuRowContentInset } from "@/components/ui/menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { HostStatusIcon } from "@/hosts/host-status-icon";
-import type { Theme } from "@/styles/theme";
 import type { PluginCommands } from "./commands";
-import { usePluginActivity, useWhere } from "./host-copy";
-import { installedVersion } from "./listing";
-import type { PluginOperation } from "./operations";
+import { useChangeLabel, usePluginActivity } from "./host-copy";
+import { PluginHostRow } from "./host-row";
+import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
+import { installedVersion, updateVersion } from "./listing";
+import { PluginLogsSheet } from "./menus";
+import type { PluginChange, PluginOperation } from "./operations";
 import {
   connectedHosts,
-  installHostState,
-  pluginHostActions,
+  pluginHostRow,
   type HostCopy,
+  type InstallObstacle,
   type PluginAcrossHosts,
   type PluginHost,
+  type OnlineHostRow,
+  type PluginOnHosts,
 } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 const MENU_WIDTH = 300;
-const dangerIconMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const ThemedDownload = withUnistyles(Download);
-const ThemedPlus = withUnistyles(Plus);
 const ThemedPower = withUnistyles(Power);
-const ThemedTrash = withUnistyles(Trash2);
+const ThemedMore = withUnistyles(MoreHorizontal);
+const ThemedSpinner = withUnistyles(LoadingSpinner);
 const updateIcon = <ThemedDownload size={14} uniProps={mutedIconColorMapping} />;
-const installIcon = <ThemedPlus size={14} uniProps={mutedIconColorMapping} />;
 const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
-const removeIcon = <ThemedTrash size={14} uniProps={dangerIconMapping} />;
+/** Ends the row of a host that is being changed. */
+export const hostRowSpinner = <ThemedSpinner size={14} uniProps={mutedIconColorMapping} />;
 
-function HostName({ host, version }: { host: PluginHost; version?: string }) {
+const OBSTACLE_LABELS = {
+  failed: "settings.plugins.states.errorTitle",
+  unsupported: "settings.plugins.gallery.hosts.cannotInstall.hostOutdated",
+  local: "settings.plugins.gallery.hosts.cannotInstall.local",
+  permission: "settings.plugins.gallery.hosts.cannotInstall.permission",
+} as const satisfies Record<InstallObstacle, string>;
+
+type RowStatus = Pick<ComponentProps<typeof PluginHostRow>, "detail" | "status" | "tone">;
+
+/** How a plugin stands on a connected host, in the words of its row. */
+export function useHostRowStatus(row: OnlineHostRow, entry: PluginOnHosts): RowStatus {
+  const { t } = useTranslation();
+  const changeLabel = useChangeLabel();
+  if (row.kind === "changing") return { status: changeLabel(row.change) };
+  if (row.kind === "installable")
+    return { status: t("settings.plugins.gallery.hosts.notInstalled") };
+  if (row.kind === "notInstallable")
+    return {
+      status: t(OBSTACLE_LABELS[row.reason], {
+        host: entry.copies.map((copy) => copy.host.label).join(", "),
+      }),
+    };
+  const { copy, state } = row;
+  const detail = installedVersion(copy.plugin) ?? t("settings.plugins.gallery.hosts.local");
+  switch (state) {
+    case "failed":
+      return { detail, status: t("settings.plugins.gallery.hosts.failed"), tone: "danger" };
+    case "blocked":
+      return {
+        detail,
+        status: t("settings.plugins.clientExecution.blockedBadge"),
+        tone: "attention",
+      };
+    case "disabled":
+      return { detail, status: t("settings.plugins.gallery.hosts.disabled") };
+    case "outdated":
+      return {
+        detail,
+        status: t("settings.plugins.gallery.hosts.updateTo", {
+          version: updateVersion(copy.update),
+        }),
+        tone: "attention",
+      };
+    case "enabled":
+      return { detail, status: t("settings.plugins.gallery.hosts.enabled") };
+  }
+}
+
+/** A host with nothing to press. */
+function StaticHostRow({ serverId, children }: { serverId: string; children: ReactNode }) {
   return (
-    <View style={styles.host}>
-      <Text style={styles.name} numberOfLines={1}>
-        {host.label}
-      </Text>
-      {version ? <Text style={styles.version}>{version}</Text> : null}
+    <View style={styles.staticRow} testID={`plugin-host-${serverId}`}>
+      {children}
     </View>
   );
 }
 
-/** A host that has the plugin. The whole row is its switch. */
-function InstalledHostRow({
-  copy,
-  running,
-  onChange,
-}: {
-  copy: HostCopy;
-  running: boolean;
-  onChange: PluginCommands["change"];
-}) {
+/** A host that has the plugin. The whole row opens its actions; the dots say so. */
+function InstalledHostRow({ copy, status }: { copy: HostCopy; status: RowStatus }) {
   const { t } = useTranslation();
+  const compact = useIsCompactFormFactor();
+  const glyphSize = useIconButtonChromeGlyphSize("small", compact);
   const { host, plugin } = copy;
-  const leading = useMemo(
-    () => <HostStatusIcon serverId={host.serverId} backdrop="surface1" />,
-    [host.serverId],
-  );
-  const toggle = useCallback(
-    () => onChange(plugin.enabled ? "disable" : "enable", [copy]),
-    [copy, onChange, plugin.enabled],
-  );
-  const failed = copy.error !== undefined;
-  const trailing = useMemo(
-    () => (
-      <View style={styles.trailing}>
-        {failed ? (
-          <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
-        ) : null}
-        {copy.blocked ? (
-          <StatusBadge
-            label={t("settings.plugins.clientExecution.blockedBadge")}
-            variant="warning"
-            size="xs"
-          />
-        ) : null}
-        <SwitchIndicator value={plugin.enabled} />
-      </View>
-    ),
-    [copy.blocked, failed, plugin.enabled, t],
-  );
+  const { serverId, label } = host;
+  const { anchorRef, anchorProps, isOpen, open } = useDropdownMenuSubTrigger({ id: serverId });
+  const actions = useInstalledActions(serverId, plugin, host.canManage);
+  if (actions.length === 0)
+    return (
+      <StaticHostRow serverId={serverId}>
+        <PluginHostRow serverId={serverId} label={label} {...status} />
+      </StaticHostRow>
+    );
   return (
-    <DropdownMenuCheckboxItem
-      checked={plugin.enabled}
-      onToggle={toggle}
-      disabled={running || !host.canManage}
-      leading={leading}
-      trailing={trailing}
-      accessibilityLabel={host.label}
-      testID={`plugin-host-${host.serverId}`}
-    >
-      <HostName host={host} version={installedVersion(plugin)} />
-    </DropdownMenuCheckboxItem>
+    <View ref={anchorRef} collapsable={false} {...anchorProps}>
+      <DropdownMenuItem
+        active={isOpen}
+        closeOnSelect={false}
+        onSelect={open}
+        accessibilityLabel={`${t("settings.plugins.gallery.hosts.actions", { host: label })}: ${status.detail} · ${status.status}`}
+        testID={`plugin-host-${serverId}`}
+      >
+        <View style={styles.pressableRow}>
+          <PluginHostRow serverId={serverId} label={label} {...status} highlighted={isOpen}>
+            <View style={styles.more}>
+              <ThemedMore
+                size={glyphSize}
+                uniProps={isOpen ? foregroundIconColorMapping : mutedIconColorMapping}
+              />
+            </View>
+          </PluginHostRow>
+        </View>
+      </DropdownMenuItem>
+    </View>
   );
 }
 
-/** A host without the plugin: it installs there, or says why it cannot. */
-function MissingHostRow({
+/** A host that can install the plugin. */
+function InstallableHostRow({
   host,
-  entry,
-  operation,
+  retry,
+  status,
   onInstall,
 }: {
   host: PluginHost;
-  entry: PluginAcrossHosts;
-  operation: PluginOperation | undefined;
+  retry: boolean;
+  status: RowStatus;
   onInstall(hosts: readonly PluginHost[]): void;
 }) {
   const { t } = useTranslation();
-  const leading = useMemo(
-    () => <HostStatusIcon serverId={host.serverId} backdrop="surface1" />,
-    [host.serverId],
-  );
-  const state = installHostState(host, entry, entry);
-  const available = state === "available";
-  const retry = operation?.status === "failed";
-  let action = t("settings.plugins.gallery.hosts.offline");
-  if (retry) action = t("settings.plugins.gallery.actions.retry");
-  else if (available) action = t("settings.plugins.gallery.actions.install");
-  else if (state === "unavailable") action = t("settings.plugins.gallery.hosts.notInstalled");
-  else if (state === "unsupported") action = t("settings.plugins.gallery.hosts.updateHost");
   const install = useCallback(() => onInstall([host]), [host, onInstall]);
-  const trailing = useMemo(
-    () =>
-      available ? (
-        <View style={styles.button}>
-          <Text style={styles.buttonText}>{action}</Text>
-        </View>
-      ) : (
-        <Text style={styles.version}>{action}</Text>
-      ),
-    [action, available],
+  const action = t(
+    retry ? "settings.plugins.gallery.actions.retry" : "settings.plugins.gallery.actions.install",
   );
   return (
     <DropdownMenuItem
       onSelect={install}
-      disabled={!available}
-      leading={leading}
-      trailing={trailing}
       accessibilityLabel={`${action} ${host.label}`}
       testID={`plugin-host-${host.serverId}`}
     >
-      <HostName host={host} />
+      <View style={styles.pressableRow}>
+        <PluginHostRow serverId={host.serverId} label={host.label} {...status}>
+          <View style={styles.button}>
+            <Text style={styles.buttonText}>{action}</Text>
+          </View>
+        </PluginHostRow>
+      </View>
     </DropdownMenuItem>
   );
 }
 
-function BulkItems({
+function HostRow({
+  host,
+  row,
   entry,
-  hosts,
-  commands,
   onInstall,
 }: {
+  host: PluginHost;
+  row: OnlineHostRow;
   entry: PluginAcrossHosts;
-  hosts: readonly PluginHost[];
-  commands: PluginCommands;
   onInstall(hosts: readonly PluginHost[]): void;
-}): ReactElement | null {
+}) {
+  const status = useHostRowStatus(row, entry);
+  if (row.kind === "installed") return <InstalledHostRow copy={row.copy} status={status} />;
+  if (row.kind === "installable")
+    return (
+      <InstallableHostRow host={host} retry={row.retry} status={status} onInstall={onInstall} />
+    );
+  return (
+    <StaticHostRow serverId={host.serverId}>
+      <PluginHostRow serverId={host.serverId} label={host.label} {...status}>
+        {row.kind === "changing" ? hostRowSpinner : null}
+      </PluginHostRow>
+    </StaticHostRow>
+  );
+}
+
+/** Everything that can be done to the plugin on one host. */
+export function HostActions({
+  copy,
+  operation,
+  commands,
+  onOpenLogs,
+  onRemoved,
+}: {
+  copy: HostCopy;
+  operation: PluginOperation | undefined;
+  commands: PluginCommands;
+  onOpenLogs(copy: HostCopy): void;
+  onRemoved?(): void;
+}) {
   const { t } = useTranslation();
-  const where = useWhere();
-  const actions = pluginHostActions(entry, hosts);
-  const { install, update, turnOn, turnOff, remove } = actions;
-  const onUpdate = useCallback(() => commands.update(update), [commands, update]);
-  const onInstallRest = useCallback(() => onInstall(install), [install, onInstall]);
-  const onTurnOn = useCallback(() => commands.change("enable", turnOn), [commands, turnOn]);
-  const onTurnOff = useCallback(() => commands.change("disable", turnOff), [commands, turnOff]);
-  const onRemove = useCallback(() => void commands.remove(remove), [commands, remove]);
-  // One host's switch is already on its row.
-  const canTurnOn = turnOn.length > 1;
-  const canTurnOff = turnOff.length > 1;
-  const changes = update.length > 0 || install.length > 0 || canTurnOn || canTurnOff;
-  if (!changes && remove.length === 0) return null;
+  const { host, plugin } = copy;
+  const actions = useInstalledActions(host.serverId, plugin, host.canManage);
+  const pendingAction = operation?.status === "running" ? operation.kind : undefined;
+  const busy = pendingAction !== undefined;
+  const change = useCallback(
+    (next: PluginChange) => commands.change(next, [copy]),
+    [commands, copy],
+  );
+  const update = useCallback(() => commands.update([copy]), [commands, copy]);
+  const toggle = useCallback(
+    () => change(plugin.enabled ? "disable" : "enable"),
+    [change, plugin.enabled],
+  );
+  const openLogs = useCallback(() => onOpenLogs(copy), [copy, onOpenLogs]);
+  const remove = useCallback(async () => {
+    if (await commands.remove([copy])) onRemoved?.();
+  }, [commands, copy, onRemoved]);
   return (
     <>
-      <DropdownMenuSeparator />
-      {update.length > 0 ? (
-        <DropdownMenuItem leading={updateIcon} onSelect={onUpdate} testID="plugin-hosts-update">
-          {t("settings.plugins.gallery.hosts.updateOn", {
-            where: where(update.map((copy) => copy.host)),
-          })}
+      {copy.update ? (
+        <DropdownMenuItem leading={updateIcon} onSelect={update} disabled={busy}>
+          {t("settings.plugins.gallery.hosts.updateTo", { version: updateVersion(copy.update) })}
         </DropdownMenuItem>
       ) : null}
-      {install.length > 0 ? (
-        <DropdownMenuItem
-          leading={installIcon}
-          onSelect={onInstallRest}
-          testID="plugin-hosts-install"
-        >
-          {install.length === 1
-            ? t("settings.plugins.gallery.hosts.installOn", { where: where(install) })
-            : t("settings.plugins.gallery.hosts.installRemaining", { count: install.length })}
+      {host.canManage ? (
+        <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={busy}>
+          {t(
+            plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
+          )}
         </DropdownMenuItem>
       ) : null}
-      {canTurnOn ? (
-        <DropdownMenuItem leading={powerIcon} onSelect={onTurnOn} testID="plugin-hosts-turn-on">
-          {t("settings.plugins.gallery.hosts.turnOnMany", { count: turnOn.length })}
-        </DropdownMenuItem>
-      ) : null}
-      {canTurnOff ? (
-        <DropdownMenuItem leading={powerIcon} onSelect={onTurnOff} testID="plugin-hosts-turn-off">
-          {t("settings.plugins.gallery.hosts.turnOffMany", { count: turnOff.length })}
-        </DropdownMenuItem>
-      ) : null}
-      {changes && remove.length > 0 ? <DropdownMenuSeparator /> : null}
-      {remove.length > 0 ? (
-        <DropdownMenuItem
-          destructive
-          leading={removeIcon}
-          onSelect={onRemove}
-          testID="plugin-hosts-uninstall"
-        >
-          {remove.length === 1
-            ? t("settings.plugins.gallery.hosts.uninstallFrom", { host: remove[0]!.host.label })
-            : t("settings.plugins.gallery.hosts.uninstallFromMany", { count: remove.length })}
-        </DropdownMenuItem>
+      <InstalledPluginItems
+        serverId={host.serverId}
+        plugin={plugin}
+        actions={actions}
+        pendingAction={pendingAction}
+        onChange={change}
+        onOpenLogs={openLogs}
+      />
+      {actions.includes("uninstall") ? (
+        <UninstallItem pendingAction={pendingAction} onSelect={remove} />
       ) : null}
     </>
   );
 }
 
 /**
- * Which hosts have a plugin, on its row. The pill opens every host with its switch or Install, and
- * the changes that reach several hosts at once. While the plugin is being installed, updated or
- * removed the pill counts the hosts instead.
+ * Which hosts have a plugin, on its row. The pill opens every host with its status and one control:
+ * its actions, or Install. The pill counts the hosts while the plugin is being installed or updated.
  */
 export function PluginHostMenu({
   gallery,
@@ -255,15 +282,11 @@ export function PluginHostMenu({
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
+  const [logs, setLogs] = useState<HostCopy | null>(null);
+  const closeLogs = useCallback(() => setLogs(null), []);
   const { hosts, commands } = gallery;
   const subjects = { listingId: entry.listingId, pluginId: entry.id };
   const { run, progress } = usePluginActivity(gallery, subjects, entry);
-  if (progress)
-    return (
-      <Button variant="outline" loading testID={`plugin-hosts-${entry.id}`}>
-        {progress}
-      </Button>
-    );
   const installed = entry.copies.length;
   const total = connectedHosts(hosts).length;
   let coverage = t("settings.plugins.gallery.hosts.count", { count: installed });
@@ -274,57 +297,124 @@ export function PluginHostMenu({
         : "settings.plugins.gallery.hosts.coverage",
       { installed, total },
     );
+  const label = progress ?? coverage;
+  const rows = hosts.map((host) => ({
+    host,
+    row: pluginHostRow(host, entry, run.hosts.get(host.serverId)),
+  }));
+  const offline = rows.filter(({ row }) => row.kind === "offline");
+  const pages = useMemo(
+    () =>
+      entry.copies.map((copy) => ({
+        id: copy.host.serverId,
+        title: copy.host.label,
+        content: (
+          <HostActions
+            copy={copy}
+            operation={run.hosts.get(copy.host.serverId)}
+            commands={commands}
+            onOpenLogs={setLogs}
+          />
+        ),
+      })),
+    [commands, entry.copies, run.hosts],
+  );
   return (
-    <DropdownMenu compactMode="sheet">
-      <DropdownTrigger
-        accessibilityRole="button"
-        accessibilityLabel={`${t("settings.plugins.gallery.hosts.menu", { name })}: ${coverage}`}
-        testID={`plugin-hosts-${entry.id}`}
-      >
-        {coverage}
-      </DropdownTrigger>
-      <DropdownMenuContent side="bottom" align="end" width={MENU_WIDTH} sheetTitle={name}>
-        {hosts.map((host) => {
-          const copy = entry.copies.find((item) => item.host.serverId === host.serverId);
-          const operation = run.hosts.get(host.serverId);
-          return copy ? (
-            <InstalledHostRow
-              key={host.serverId}
-              copy={copy}
-              running={operation?.status === "running"}
-              onChange={commands.change}
-            />
-          ) : (
-            <MissingHostRow
-              key={host.serverId}
-              host={host}
-              entry={entry}
-              operation={operation}
-              onInstall={onInstall}
-            />
-          );
-        })}
-        <BulkItems entry={entry} hosts={hosts} commands={commands} onInstall={onInstall} />
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu compactMode="sheet">
+        <DropdownTrigger
+          accessibilityRole="button"
+          accessibilityLabel={`${t("settings.plugins.gallery.hosts.menu", { name })}: ${label}`}
+          leading={progress ? hostRowSpinner : undefined}
+          testID={`plugin-hosts-${entry.id}`}
+        >
+          {label}
+        </DropdownTrigger>
+        <DropdownMenuContent
+          side="bottom"
+          align="end"
+          width={MENU_WIDTH}
+          sheetTitle={name}
+          testID="plugin-hosts-menu"
+          pages={pages}
+        >
+          {rows.map(({ host, row }) =>
+            row.kind === "offline" ? null : (
+              <HostRow
+                key={host.serverId}
+                host={host}
+                row={row}
+                entry={entry}
+                onInstall={onInstall}
+              />
+            ),
+          )}
+          {offline.length > 0 ? (
+            <View style={styles.offline}>
+              {offline.map(({ host }) => (
+                <View
+                  key={host.serverId}
+                  style={styles.offlineRow}
+                  testID={`plugin-host-${host.serverId}`}
+                >
+                  <Text style={styles.offlineName} numberOfLines={1}>
+                    {host.label}
+                  </Text>
+                  <Text style={styles.offlineText}>
+                    {t("settings.plugins.gallery.hosts.offline")}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {logs ? (
+        <PluginLogsSheet serverId={logs.host.serverId} plugin={logs.plugin} onClose={closeLogs} />
+      ) : null}
+    </>
   );
 }
 
 const styles = StyleSheet.create((theme) => {
   const geometry = createControlGeometry(theme);
+  const inset = menuRowContentInset(theme);
+  const offlineText = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm };
   return {
-    host: { flex: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-    name: { flexShrink: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
-    version: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-    trailing: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-    // The row is the button; this is what it looks like. It adds no height to the row.
+    staticRow: { flexDirection: "row", paddingHorizontal: inset },
+    // Takes back what the menu item adds, so both kinds of row are equally tall.
+    pressableRow: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: "row",
+      marginVertical: -menuRowBlockInset(theme),
+    },
+    // Optical: the dots stop short of the glyph's box, so this puts them on the trailing rail.
+    more: { marginRight: bySizing({ touch: -3, pointer: -2 }) },
+    // The row is the button; this is what it looks like.
     button: {
       ...geometry.buttonSm,
       justifyContent: "center",
-      marginVertical: -theme.spacing[1],
       borderWidth: 1,
       borderColor: theme.colors.borderAccent,
     },
     buttonText: { color: theme.colors.foreground, ...geometry.buttonTextSm },
+    offline: {
+      marginTop: theme.spacing[1],
+      paddingVertical: theme.spacing[1],
+      borderTopWidth: theme.borderWidth[1],
+      borderTopColor: theme.colors.borderAccent,
+    },
+    // The names line up with the ones above, past the icon and its gap.
+    offlineRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+      minHeight: bySizing({ touch: 32, pointer: 24 }),
+      paddingLeft: inset + 16 + theme.spacing[2],
+      paddingRight: inset,
+    },
+    offlineName: { ...offlineText, flex: 1, minWidth: 0 },
+    offlineText,
   };
 });

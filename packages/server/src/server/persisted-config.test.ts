@@ -73,6 +73,28 @@ describe("PersistedConfigSchema daemon browser tools config", () => {
 });
 
 describe("PersistedConfigSchema daemon relay config", () => {
+  test.each([
+    "relay.example.com:443",
+    "127.0.0.1:8080",
+    "[::1]:8443",
+    "wss://relay.example.com/ws",
+  ])("keeps the saved relay address %j as written", (endpoint) => {
+    const parsed = PersistedConfigSchema.parse({
+      daemon: { relay: { endpoint, publicEndpoint: endpoint } },
+    });
+    expect(parsed.daemon?.relay).toMatchObject({ endpoint, publicEndpoint: endpoint });
+  });
+
+  test("explains what is wrong with a saved relay address", () => {
+    const parsed = PersistedConfigSchema.safeParse({
+      daemon: { relay: { endpoint: "relay.example.com:0", publicEndpoint: "wss://host/path" } },
+    });
+    expect(parsed.error?.issues.map((issue) => [issue.path.join("."), issue.message])).toEqual([
+      ["daemon.relay.endpoint", "Port must be between 1 and 65535"],
+      ["daemon.relay.publicEndpoint", "Remove the path — use host:port or wss://host"],
+    ]);
+  });
+
   test("accepts optional relay TLS setting", () => {
     const parsed = PersistedConfigSchema.parse({
       daemon: {
@@ -981,7 +1003,14 @@ describe("speech provider config normalization", () => {
           features: {
             voiceMode: {
               enabled: true,
-              tts: { provider: "openai", apiKey: "key", voice: "alloy", speakerId: 3, speed: 1.2 },
+              tts: {
+                provider: "openai",
+                apiKey: "key",
+                baseUrl: "https://tts.example/v1",
+                voice: "alloy",
+                speakerId: 3,
+                speed: 1.2,
+              },
             },
           },
         }),
@@ -990,11 +1019,12 @@ describe("speech provider config normalization", () => {
       expect(openai.features?.voiceMode?.tts).toEqual({
         provider: "openai",
         apiKey: "key",
+        baseUrl: "https://tts.example/v1",
         voice: "alloy",
       });
       expect(
         resolveSpeechConfig({ paseoHome: home, env: {}, persisted: openai }).openai?.tts,
-      ).toMatchObject({ apiKey: "key", voice: "alloy" });
+      ).toMatchObject({ apiKey: "key", baseUrl: "https://tts.example/v1", voice: "alloy" });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

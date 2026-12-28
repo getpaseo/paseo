@@ -199,8 +199,16 @@ export async function expectProjectSettingsFormHidden(page: Page): Promise<void>
   await expect(page.getByRole("textbox", { name: "Worktree setup commands" })).not.toBeVisible();
 }
 
-export async function expectNoEditableTarget(page: Page): Promise<void> {
-  await expect(page.getByTestId("project-settings-back-button")).toBeVisible({ timeout: 30_000 });
+export async function expectProjectSettingsOffline(page: Page): Promise<void> {
+  await expect(
+    page
+      .getByTestId("host-connection-error")
+      .or(page.getByTestId("project-settings-offline-alert")),
+  ).toBeVisible({ timeout: 30_000 });
+  await expectProjectSettingsFormVisible(page);
+  await expect(page.getByTestId("project-edit-button")).toBeDisabled();
+  await expect(page.getByTestId("project-settings-remove-button")).toBeDisabled();
+  await expect(page.getByTestId("save-button")).toBeDisabled();
 }
 
 export async function expectProjectHostContextHidden(page: Page): Promise<void> {

@@ -556,10 +556,10 @@ export function BrowserDataSection() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // Hold the 16px leading rail of SettingsAddRow so the 24px badge centers on the plus glyph
+  // Hold the 20px leading rail of SettingsAddRow so the 24px badge centers on the plus glyph
   // and every row label in the card starts on one vertical line.
   leadingSlot: {
-    width: ICON_SIZE.md,
+    width: ICON_SIZE.lg,
     alignItems: "center",
     justifyContent: "center",
   },

@@ -179,10 +179,10 @@ export const EnrichedMarkdownText = ({
     });
   }
   const children = visibleParsed?.ast?.children ?? [];
-  const trailing = allowTrailingMargin ? undefined : {
+  const trailing = {
     nodes: trailingNodes(children.at(-1)),
-    style: trailingStyle,
-    styles: trailingStyles
+    style: allowTrailingMargin ? normalizedStyle : trailingStyle,
+    styles: allowTrailingMargin ? styles : trailingStyles
   };
   return /*#__PURE__*/_jsx("div", {
     "aria-busy": visibleParsed?.markdown !== markdown,

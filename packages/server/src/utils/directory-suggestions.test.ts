@@ -465,6 +465,47 @@ describe("searchDirectoryEntries", () => {
     ).resolves.toEqual([]);
   });
 
+  it.skipIf(isWindows)(
+    "evicts the older listing when two directories exceed the child budget",
+    async () => {
+      const first = path.join(searchRoot, "first");
+      const small = path.join(searchRoot, "small");
+      mkdirSync(small);
+      const second = path.join(searchRoot, "second");
+      mkdirSync(first);
+      mkdirSync(second);
+      const reads: string[] = [];
+      const children = Array.from({ length: 100_000 }, (_, i) => ({
+        name: `other-${i}`,
+        kind: "file" as const,
+      }));
+      const readDirectory: ReadDirectory = async (directory) => {
+        reads.push(directory);
+        if (directory === small) return [{ name: "match-small", kind: "file" }];
+        return [{ name: `match-${path.basename(directory)}`, kind: "file" }, ...children];
+      };
+      async function search(root: string) {
+        const entries = await searchDirectoryEntries({
+          root,
+          query: "match",
+          pathFormat: "relative",
+          maxEntriesScanned: 10,
+          includeFiles: true,
+          readDirectory,
+        });
+        return entries.map((entry) => entry.path);
+      }
+
+      expect(await search(first)).toEqual(["match-first"]);
+      expect(await search(small)).toEqual(["match-small"]);
+      expect(await search(first)).toEqual(["match-first"]);
+      expect(await search(second)).toEqual(["match-second"]);
+      expect(await search(second)).toEqual(["match-second"]);
+      expect(await search(first)).toEqual(["match-first"]);
+      expect(reads).toEqual([first, small, second, first]);
+    },
+  );
+
   it("refreshes a cached directory after a child is created", async () => {
     const dynamicRoot = path.join(searchRoot, "dynamic-cache-root");
     mkdirSync(dynamicRoot);
@@ -618,6 +659,52 @@ describe("absolute directory-path configuration", () => {
     });
 
     expect(results).toContain(visibleProjectPath);
+  });
+
+  it.each(["file", ""])("limits repeated files to distinct paths for query %j", async (query) => {
+    const root = path.join(tempRoot, "distinct-limit");
+    mkdirSync(root);
+    const results = await searchDirectoryEntries({
+      root,
+      query,
+      blankQueryBehavior: "children",
+      pathFormat: "relative",
+      includeFiles: true,
+      limit: 2,
+      readDirectory: async () => [
+        { name: "file-b", kind: "file" },
+        { name: "file-a", kind: "file" },
+        { name: "file-a", kind: "file" },
+      ],
+    });
+
+    expect(results).toEqual([
+      { path: "file-a", kind: "file" },
+      { path: "file-b", kind: "file" },
+    ]);
+  });
+
+  it("keeps the confident scan threshold when a lower ranked match is discarded", async () => {
+    const root = path.join(tempRoot, "confidence-limit");
+    for (const name of ["paaaaaaaaaas", "qpas", "z/p/s"]) {
+      mkdirSync(path.join(root, name), { recursive: true });
+    }
+
+    const options = {
+      root,
+      query: "p/s",
+      pathFormat: "relative",
+      pathQueryPolicy: "slashes",
+      includeFiles: false,
+      includeDirectories: true,
+      limit: 1,
+      maxDepth: 3,
+    } as const;
+
+    expect(await searchDirectoryEntries(options)).toEqual([{ path: "z/p/s", kind: "directory" }]);
+    const results = await searchDirectoryEntries({ ...options, confidentResultScanThreshold: 2 });
+
+    expect(results).toEqual([{ path: "paaaaaaaaaas", kind: "directory" }]);
   });
 
   it("keeps scanning past weak fuzzy matches for a stronger late result", async () => {
@@ -1483,10 +1570,15 @@ describe("stalled folder reads", () => {
     };
   }
 
-  function search(options: { readDirectory: ReadDirectory; root?: string; deadlineMs?: number }) {
+  function search(options: {
+    query?: string;
+    readDirectory: ReadDirectory;
+    root?: string;
+    deadlineMs?: number;
+  }) {
     return searchDirectoryEntries({
       root: path.join(scanRoot, options.root ?? "."),
-      query: "match",
+      query: options.query ?? "match",
       pathFormat: "relative",
       pathQueryPolicy: "slashes",
       blankQueryBehavior: "children",
@@ -1552,6 +1644,21 @@ describe("stalled folder reads", () => {
     await Promise.all(Array.from({ length: 8 }, () => search({ readDirectory })));
 
     expect(startedReads.filter((name) => name === "a-stalled")).toHaveLength(1);
+  });
+
+  it("ranks a shared folder listing separately for each overlapping query", async () => {
+    for (const name of ["blue-red", "red-blue", "red", "blue"]) {
+      mkdirSync(path.join(scanRoot, name));
+    }
+    const readDirectory = readDirectoryStallingOn([]);
+
+    const [red, blue] = await Promise.all([
+      search({ readDirectory, query: "red" }),
+      search({ readDirectory, query: "blue" }),
+    ]);
+
+    expect(red).toEqual(["red", "red-blue", "blue-red"]);
+    expect(blue).toEqual(["blue", "blue-red", "red-blue"]);
   });
 
   it("answers with partial results at the deadline", async () => {

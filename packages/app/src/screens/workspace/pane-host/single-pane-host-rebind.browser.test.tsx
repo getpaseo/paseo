@@ -1,8 +1,8 @@
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useLayoutEffect, type ReactNode } from "react";
@@ -31,6 +31,8 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createDeferred } from "@/test-utils/deferred";
+import { dictationStore } from "@/dictation";
+import { createFakeDictationDaemon } from "@/test-utils/fake-dictation-daemon";
 import { createTestIdleAgent } from "@/test/agent";
 import {
   connectHostRuntime,
@@ -131,10 +133,12 @@ function OverlayHosts({ children }: { children: ReactNode }) {
     <CoreActionsProvider>
       <ToastProvider>
         <PortalProvider>
-          <BottomSheetModalProvider>
-            {children}
-            <PortalHost name="modal" />
-          </BottomSheetModalProvider>
+          <DragProvider>
+            <BottomSheetModalProvider>
+              {children}
+              <PortalHost name="modal" />
+            </BottomSheetModalProvider>
+          </DragProvider>
         </PortalProvider>
       </ToastProvider>
     </CoreActionsProvider>
@@ -361,6 +365,9 @@ function fakeMicrophone(opened: Promise<void> = Promise.resolve()) {
     },
   });
   onTestFinished(async () => {
+    // Dictations outlive their composer, so they would outlive the test too.
+    const targetKeys = Object.keys(dictationStore.getState().sessionsByTargetKey);
+    await Promise.all(targetKeys.map((targetKey) => dictationStore.cancel(targetKey)));
     Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
     await context.close();
   });
@@ -368,49 +375,16 @@ function fakeMicrophone(opened: Promise<void> = Promise.resolve()) {
   return { requested: requested.promise, trackStates };
 }
 
-/** A daemon that takes dictated audio and never gets round to the transcript. */
-function fakeDictationDaemon() {
-  const listeners = new Set<(message: SessionOutboundMessage) => void>();
-  const chunkStreams: string[] = [];
-  const finishing: string[] = [];
-  const started: string[] = [];
-  const cancelled: string[] = [];
-  const answers: Partial<DaemonClient> = {
-    subscribeRawMessages: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    startDictationStream: async (dictationId) => {
-      started.push(dictationId);
-    },
-    sendDictationStreamChunk: (dictationId, seq) => {
-      chunkStreams.push(dictationId);
-      queueMicrotask(() => {
-        for (const listener of listeners) {
-          listener({ type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } });
-        }
-      });
-    },
-    finishDictationStream: (dictationId) => {
-      finishing.push(dictationId);
-      return new Promise(() => {});
-    },
-    cancelDictationStream: (dictationId) => {
-      cancelled.push(dictationId);
-    },
-  };
-  return { answers, started, chunkStreams, finishing, cancelled };
-}
-
 /**
  * A recorder whose last audio arrives when the test says. Its bytes are not WAV, so dictation asks
  * the browser to decode them, and the answer is the test's to give. Stands in until the test ends.
  */
 function fakeRecorder() {
-  const { createMediaStreamSource, decodeAudioData } = AudioContext.prototype;
+  const { createMediaStreamSource, decodeAudioData, close } = AudioContext.prototype;
   const realRecorder = window.MediaRecorder;
-  const decodeRequested = createDeferred();
+  let decodeRequested = false;
   const decoded = createDeferred<AudioBuffer>();
+  const closeSettled = createDeferred<void>();
   const recordings: HeldRecorder[] = [];
 
   class HeldRecorder extends EventTarget {
@@ -431,23 +405,29 @@ function fakeRecorder() {
     throw new Error("No stream source");
   };
   AudioContext.prototype.decodeAudioData = () => {
-    decodeRequested.resolve();
+    decodeRequested = true;
     return decoded.promise;
+  };
+  AudioContext.prototype.close = async function () {
+    await close.call(this);
+    if (recordings.length > 0) {
+      closeSettled.resolve();
+    }
   };
   Object.defineProperty(window, "MediaRecorder", { configurable: true, value: HeldRecorder });
   onTestFinished(() => {
-    Object.assign(AudioContext.prototype, { createMediaStreamSource, decodeAudioData });
+    Object.assign(AudioContext.prototype, { createMediaStreamSource, decodeAudioData, close });
     Object.defineProperty(window, "MediaRecorder", { configurable: true, value: realRecorder });
   });
 
   return {
+    didDecodeAudio: () => decodeRequested,
     async handOver() {
       const [recording] = recordings;
       recording.ondataavailable?.({ data: new Blob(["compressed audio"]) });
       recording.dispatchEvent(new Event("stop"));
-      await decodeRequested.promise;
-      // One second of silence. Dictation passes it on in microtasks, all done by the next frame.
       decoded.resolve(new AudioBuffer({ length: 16_000, sampleRate: 16_000 }));
+      await closeSettled.promise;
       await nextFrames();
     },
   };
@@ -826,29 +806,34 @@ describe("a pane host that takes the next workspace in place", () => {
     await expect(firstFrameOfSwitch(B, () => onScreen("agent-not-found"))).resolves.toBe(false);
   });
 
-  it("cancels the dictation of the agent it leaves", async () => {
+  it("keeps recording for the agent it leaves, and shows it only there", async () => {
     fakeMicrophone();
     const recorder = fakeRecorder();
-    const daemon = fakeDictationDaemon();
+    const daemon = createFakeDictationDaemon();
     await connect(daemon.answers);
     await switchTo(A);
     await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
     await expect.poll(() => daemon.started).toHaveLength(1);
 
-    // The reset runs before the first paint, so look once the switch has flushed.
+    // The composer changes agents before the first paint, so look once the switch has flushed.
     await showAgent(B);
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
 
+    await switchTo(A);
+    expect(daemon.cancelled).toEqual([]);
+    await userEvent.click(page.getByRole("button", { name: "Cancel dictation" }));
+
     await expect.poll(() => daemon.cancelled).toEqual(daemon.started);
-    // The stream is cancelled, and the recorder's last audio must not open another.
+    // The stream is cancelled, and the recorder's last audio must be discarded without decoding or opening another stream.
     await recorder.handOver();
+    expect(recorder.didDecodeAudio()).toBe(false);
     expect(daemon.started).toHaveLength(1);
   });
 
-  it("drops a recording still opening for the agent it leaves", async () => {
+  it("opens the microphone for the agent that asked, even after leaving it", async () => {
     const opened = createDeferred();
     const microphone = fakeMicrophone(opened.promise);
-    const daemon = fakeDictationDaemon();
+    const daemon = createFakeDictationDaemon();
     await connect(daemon.answers);
     await switchTo(A);
     await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
@@ -857,16 +842,17 @@ describe("a pane host that takes the next workspace in place", () => {
     await showAgent(B);
     await act(async () => opened.resolve());
 
-    // Startup has run through once it has let go of the microphone it was given.
-    await expect.poll(microphone.trackStates).toEqual(["ended"]);
-
+    await expect.poll(() => daemon.started).toHaveLength(1);
+    expect(microphone.trackStates()).toEqual(["live"]);
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
-    expect(daemon.started).toEqual([]);
+
+    await switchTo(A);
+    await expect.element(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
   });
 
   it("dictates to the next agent while the last one's transcript is still on its way", async () => {
     fakeMicrophone();
-    const daemon = fakeDictationDaemon();
+    const daemon = createFakeDictationDaemon();
     await connect(daemon.answers);
     await switchTo(A);
     await userEvent.click(page.getByRole("button", { name: "Start dictation" }));

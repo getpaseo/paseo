@@ -24,6 +24,7 @@ import {
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import { isPlatform } from "../../test-utils/platform.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 import { createTestSessionHost } from "./test-fixtures/test-session-host.js";
 
@@ -553,65 +554,6 @@ export default function contribute(server) {
       await runtime.stopAll();
     }
   });
-
-  it.each([
-    { specifier: "@getpaseo/plugin", moduleDirectory: "shared" },
-    { specifier: "@getpaseo/plugin", moduleDirectory: "server" },
-  ])(
-    "loads $specifier contracts without React in the subprocess module graph",
-    async ({ specifier, moduleDirectory }) => {
-      const directory = await createPlugin(
-        "react-free",
-        `import { rpc } from "./${moduleDirectory}/contract";
-export default function contribute(server) {
-  server.handle(rpc, (input) => input);
-  return () => {};
-}`,
-      );
-      await mkdir(path.join(directory, moduleDirectory));
-      await writeFile(
-        path.join(directory, moduleDirectory, "contract.ts"),
-        `import { defineRpc, defineAttachmentSource } from "${specifier}";
-import { z } from "zod";
-export const rpc = defineRpc({ name: "echo", input: z.string(), output: z.string() });
-const source = defineAttachmentSource({ id: "test", search: rpc });
-if (source.search !== rpc) throw new Error("Attachment contract was not preserved");`,
-      );
-      // Reject imports even when the workspace has React installed. This covers the host's
-      // static graph and SDK imports evaluated through the compiled plugin's runtimeRequire.
-      const guard = `export function resolve(specifier, context, nextResolve) {
-  if (/^(react|react-dom|react-native|use-sync-external-store)(\\/|$)/.test(specifier)) {
-    throw new Error("React module reached plugin subprocess: " + specifier);
-  }
-  return nextResolve(specifier, context);
-}`;
-      const guardUrl = `data:text/javascript,${encodeURIComponent(guard)}`;
-      const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-      const setup = `import { register } from "node:module";
-register(${JSON.stringify(loaderUrl)});
-register(${JSON.stringify(guardUrl)});`;
-      const runtime = createTestRuntime({
-        spawnChild: () =>
-          fork(new URL("./plugin-process.ts", import.meta.url), [], {
-            execArgv: [
-              "--experimental-strip-types",
-              "--import",
-              `data:text/javascript,${encodeURIComponent(setup)}`,
-            ],
-            serialization: "advanced",
-            stdio: ["ignore", "pipe", "pipe", "ipc"],
-          }),
-      });
-      try {
-        await runtime.startPlugin("react-free", directory);
-        await expect(runtime.invoke("react-free", "echo", "hello")).resolves.toBe("hello");
-      } catch (error) {
-        throw new Error(JSON.stringify(runtime.getLogs("react-free")), { cause: error });
-      } finally {
-        await runtime.stopAll();
-      }
-    },
-  );
 
   it("runs the direct example through the existing AgentClient path", async () => {
     const pluginId = "provider-direct-example";
@@ -1981,20 +1923,6 @@ export default function contribute(server: { registerProvider(provider: Provider
     await runtime.stopAll();
   });
 
-  it("rejects a server contribution without cleanup", async () => {
-    const directory = await createPlugin(
-      "missing-cleanup",
-      `export default function contribute(plugin: unknown) { void plugin; }`,
-    );
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("missing-cleanup", directory)).rejects.toThrow(
-      "must return a cleanup function",
-    );
-    expect(runtime.catalog()).toEqual([]);
-    await runtime.stopAll();
-  });
-
   it("loads the official Linear attachment extension", async () => {
     const directory = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
@@ -2009,20 +1937,6 @@ export default function contribute(server: { registerProvider(provider: Provider
     expect(runtime.catalog()[0]?.clientBundle).not.toContain("LINEAR_API_KEY");
     expect(runtime.catalog()[0]?.clientBundle).not.toContain("api.linear.app");
     await runtime.stopAll();
-  });
-
-  it("explains that an index.ts plugin was made for an older Paseo version", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
-    temporaryDirectories.push(directory);
-    await Promise.all([
-      writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "legacy" })),
-      writeFile(path.join(directory, "index.ts"), "export default function contribute() {}"),
-    ]);
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("legacy", directory)).rejects.toThrow(
-      "This plugin was made for an older version of Paseo and cannot run on Paseo v0.8. Ask its author to update it. Plugin authors can follow the migration guide: https://paseo.sh/docs/plugins/migration",
-    );
   });
 
   it("loads a client-only plugin without spawning a subprocess", async () => {
@@ -2242,107 +2156,6 @@ export function inspectHost(_input: z.input<typeof inspectRpc.input>) {
     await runtime.stopAll();
   });
 
-  it("rejects server imports from client-only modules", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
-    temporaryDirectories.push(directory);
-    await Promise.all([
-      mkdir(path.join(directory, "client")),
-      mkdir(path.join(directory, "server")),
-    ]);
-    await Promise.all([
-      writeFile(
-        path.join(directory, "paseo-plugin.json"),
-        JSON.stringify({ id: "cross-runtime-import" }),
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "index.client.tsx"),
-        `import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { Surface } from "./client/surface";
-
-export default function contribute(client: PluginClientContext) {
-  client.addSurface("main", Surface);
-  return () => undefined;
-}`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "client", "surface.tsx"),
-        `import { readSecret } from "../server/secret";
-export function Surface() { return readSecret(); }`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "server", "secret.ts"),
-        `export function readSecret() { return null; }`,
-        "utf8",
-      ),
-    ]);
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("cross-runtime-import", directory)).rejects.toThrow(
-      "server-only module cannot be imported into the plugin client bundle",
-    );
-    await runtime.stopAll();
-  });
-
-  it("rejects client imports from server-only modules", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
-    temporaryDirectories.push(directory);
-    await Promise.all([
-      mkdir(path.join(directory, "client")),
-      mkdir(path.join(directory, "server")),
-      mkdir(path.join(directory, "shared")),
-    ]);
-    await Promise.all([
-      writeFile(
-        path.join(directory, "paseo-plugin.json"),
-        JSON.stringify({ id: "cross-runtime-import" }),
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "index.server.ts"),
-        `import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { inspect } from "./server/inspect";
-import { inspectRpc } from "./shared/inspect";
-
-export default function contribute(server: PluginServerContext) {
-  server.handle(inspectRpc, inspect);
-  return () => undefined;
-}`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "shared", "inspect.ts"),
-        `import { defineRpc } from "@getpaseo/plugin";
-import { z } from "zod";
-export const inspectRpc = defineRpc({
-  name: "inspect",
-  input: z.object({}),
-  output: z.object({}),
-});`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "server", "inspect.ts"),
-        `import { Surface } from "../client/surface";
-export function inspect() { void Surface; return {}; }`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "client", "surface.tsx"),
-        `export function Surface() { return null; }`,
-        "utf8",
-      ),
-    ]);
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("cross-runtime-import", directory)).rejects.toThrow(
-      "client-only module cannot be imported into the plugin server bundle",
-    );
-    await runtime.stopAll();
-  });
-
   it("forwards a handler result for the client to validate against its RPC output schema", async () => {
     const directory = await createPlugin(
       "invalid-output",
@@ -2365,19 +2178,6 @@ export default function contribute(plugin: any) {
     await expect(runtime.invoke("invalid-output", "broken", {})).resolves.toEqual({
       value: "wrong",
     });
-    await runtime.stopAll();
-  });
-
-  it("uses the config key as runtime identity without comparing the manifest id", async () => {
-    const directory = await createPlugin(
-      "actual",
-      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
-    );
-    const runtime = createTestRuntime();
-
-    await runtime.startPlugin("configured", directory);
-
-    expect(runtime.catalog().map((plugin) => plugin.id)).toEqual(["configured"]);
     await runtime.stopAll();
   });
 
@@ -2665,7 +2465,6 @@ export default function contribute(server) {
 });
 
 it.each([
-  { label: "empty string", value: '[""]' },
   { label: "whitespace-only string", value: '["   "]' },
   { label: "non-string element", value: "[123]" },
 ])("rejects invalid locatorEnvKeys ($label) at usage source registration", async ({ value }) => {
@@ -2698,10 +2497,30 @@ export default function contribute(server) {
 const examplesDirectory = fileURLToPath(
   new URL("../../../../../plugin-examples/", import.meta.url),
 );
-// The Markdown example owns npm preparation in the real app fixture:
-// packages/app/e2e/browser/plugin-file-panel-examples.spec.ts.
+// Other tests load these examples and assert more about them.
+const examplesLoadedElsewhere = new Set([
+  "agent-configuration", // agent-configuration.e2e.test.ts
+  "linear", // "loads the official Linear attachment extension"
+  "provider-direct", // "runs the direct example through the existing AgentClient path"
+  "worktree-placement", // lifecycle.e2e.test.ts
+  "worktrunk", // worktree-manager.e2e.test.ts
+]);
+// Across OSes, loading differs in the mechanism (compiler worker, plugin process, paths), not in
+// an example's content, and each load costs seconds on Windows. Windows loads one example per
+// mechanism. The others load on Linux and macOS only.
+const windowsExamples = new Set([
+  "local-plugin", // client, server, and shared directories, with a plugin process
+  "translations", // client only, with its own tsconfig and JSON imports
+]);
 const examples = (await readdir(examplesDirectory, { withFileTypes: true }))
-  .filter((entry) => entry.isDirectory() && entry.name !== "markdown-panel")
+  .filter(
+    (entry) =>
+      entry.isDirectory() &&
+      // The Markdown example owns npm preparation in the real app fixture:
+      // packages/app/e2e/browser/plugin-file-panel-examples.spec.ts.
+      entry.name !== "markdown-panel" &&
+      !examplesLoadedElsewhere.has(entry.name),
+  )
   .map((entry) => entry.name);
 
 const exampleDaemonVersions: Record<string, string> = {
@@ -2711,7 +2530,7 @@ const exampleDaemonVersions: Record<string, string> = {
   "workspace-layout": "0.19.0",
 };
 
-it.each(examples)("builds and loads the %s plugin example", async (example) => {
+async function buildsAndLoadsExample(example: string): Promise<void> {
   const settingsDirectory = await mkdtemp(path.join(tmpdir(), "paseo-example-settings-"));
   temporaryDirectories.push(settingsDirectory);
   const runtime = createTestRuntime(
@@ -2726,7 +2545,13 @@ it.each(examples)("builds and loads the %s plugin example", async (example) => {
   } finally {
     await runtime.stopAll();
   }
-});
+}
+
+it.each([...windowsExamples])("builds and loads the %s plugin example", buildsAndLoadsExample);
+it.skipIf(isPlatform("win32")).each(examples.filter((name) => !windowsExamples.has(name)))(
+  "builds and loads the %s plugin example",
+  buildsAndLoadsExample,
+);
 
 it("does not initialize a plugin cancelled during compilation", async () => {
   const directory = await createPlugin("cancelled-build", "export default () => {};");

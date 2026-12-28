@@ -39,7 +39,7 @@ export async function unarchiveWorkspaceFromSidebar(
   await unarchiveFromArchivedScreen(page);
 }
 
-export async function expectCommittedFile(page: Page, filename: string): Promise<void> {
+async function expectCommittedFile(page: Page, filename: string): Promise<void> {
   await openChangesPanel(page);
   await expect(page.getByText(filename, { exact: true }).filter({ visible: true })).toBeVisible({
     timeout: 30_000,
