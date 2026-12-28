@@ -316,6 +316,20 @@ function stillOwesResume(
   return Boolean(existing?.resumeOnStartup) && !turnEnded;
 }
 
+function workspaceIdsForSparseIndex(
+  requested: Iterable<string>,
+  index: ReadonlyMap<string, unknown>,
+): Iterable<string> {
+  if (!(requested instanceof Set) || requested.size <= index.size * 4) return requested;
+  let match: string | undefined;
+  for (const id of index.keys()) {
+    if (!requested.has(id)) continue;
+    if (match !== undefined) return requested;
+    match = id;
+  }
+  return match === undefined ? [] : [match];
+}
+
 export interface AgentRecordChange {
   /** Null when the record is new. */
   previous: StoredAgentRecord | null;
@@ -417,11 +431,17 @@ export class AgentStorage {
     options?: { includeArchived?: boolean },
   ): Promise<StoredAgentRecord[]> {
     const table = await this.load();
-    const selected = Array.from(new Set(workspaceIds));
-    if (options?.includeArchived) return this.preferCached(table.readByWorkspaces(selected));
-    return selected.flatMap((workspaceId) =>
-      Array.from(this.activeIdsByWorkspace.get(workspaceId) ?? [], (id) => this.active.get(id)!),
-    );
+    const requested = workspaceIds instanceof Set ? workspaceIds : new Set(workspaceIds);
+    if (options?.includeArchived) {
+      return this.preferCached(table.readByWorkspaces(Array.from(requested)));
+    }
+    const records: StoredAgentRecord[] = [];
+    for (const workspaceId of workspaceIdsForSparseIndex(requested, this.activeIdsByWorkspace)) {
+      for (const id of this.activeIdsByWorkspace.get(workspaceId) ?? []) {
+        records.push(this.active.get(id)!);
+      }
+    }
+    return records;
   }
 
   /** The agents of `workspaceIds`, archived too, without reading their records. */

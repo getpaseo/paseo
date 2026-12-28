@@ -1,4 +1,4 @@
-import { describe, expect, test, beforeEach, afterEach } from "vitest";
+import { describe, expect, test, beforeEach, afterEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -77,6 +77,43 @@ describe("AgentStorage", () => {
       lastStatus: "idle",
     };
   }
+
+  test("avoids traversing a wide request with one indexed workspace match", async () => {
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const base = {
+      provider: "codex",
+      cwd: tmpDir,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      lastUserMessageAt: timestamp,
+      labels: {},
+    };
+    await storage.upsert({ ...base, id: "first", workspaceId: "one" });
+    await storage.upsert({ ...base, id: "second", workspaceId: "two" });
+    const large = process.env.PASEO_BENCH_SPARSE_RESIDENT === "1";
+    const count = large ? 10_000_000 : 100;
+    const requested = new Set<string>();
+    for (let index = 1; index < count; index++) requested.add(String(index));
+    requested.add("two");
+    const iterate = large ? null : vi.spyOn(requested, Symbol.iterator);
+    const samples: number[] = [];
+    for (let index = 0; index < (large ? 5 : 1); index++) {
+      const started = performance.now();
+      const agents = await storage.listByWorkspaces(requested);
+      samples.push(performance.now() - started);
+      expect(agents.map(({ id }) => id)).toEqual(["second"]);
+    }
+    if (large) {
+      samples.sort((a, b) => a - b);
+      process.stdout.write(JSON.stringify({ count, medianMs: samples[2] }) + "\n");
+    }
+    if (iterate) expect(iterate).not.toHaveBeenCalled();
+    requested.add("one");
+    expect((await storage.listByWorkspaces(requested)).map(({ id }) => id)).toEqual([
+      "second",
+      "first",
+    ]);
+  }, 90_000);
 
   test("workspace and active queries follow updates, removal, and reload", async () => {
     const base = {
