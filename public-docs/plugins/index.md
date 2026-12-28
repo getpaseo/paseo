@@ -105,6 +105,8 @@ export default function contribute(server: PluginServerContext) {
 }
 ```
 
+> **Plugin RPCs and subscriptions are Owner-only by default.** Any `defineRpc` or `defineSubscription` that omits `permissions` requires `["daemon.manage"]`. Collaborators still see the plugin UI, then get denied on every call unless you declare a permission they hold (such as `permissions: ["workspace.read"]` or `["workspace.write"]`). Inside handlers, use `context.paseo` so Paseo enforces the caller's live permissions instead of the Owner-level `server.paseo` service account. See [daemon-side RPCs](/docs/reference/plugins#add-plugin-specific-backend-behavior).
+
 The directory is the boundary. Code under `client/` compiles only into the app bundle, code under
 `server/` only into the daemon bundle, and `shared/` into both. Importing across that line, adding
 a code file at the root, or importing a `node:` module from client code is a compile error. A

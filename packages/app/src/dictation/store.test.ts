@@ -103,18 +103,28 @@ describe("the shared microphone", () => {
     expect(statusOf(store, "A")).toBe("recording");
   });
 
-  it("mutes other audio while it captures and restores it when the capture ends", async () => {
+  it("mutes other audio only once capture is live and restores it when capture ends", async () => {
     const { store, microphone, outputMute, input } = createDictationStoreHarness(
       createFakeDictationDaemon({ connected: false }),
     );
+    // Cancel before any audio arrives never acquires a mute lease.
     await store.start(input("A", { muteOutput: true }));
-    expect(outputMute.calls).toEqual(["mute"]);
+    expect(outputMute.calls).toEqual([]);
+    await store.cancel("A");
+    expect(outputMute.calls).toEqual([]);
+
+    await store.start(input("A", { muteOutput: true }));
+    expect(outputMute.calls).toEqual([]);
+    microphone.emitPcm(PCM);
+    expect(outputMute.calls).toEqual(["acquire"]);
     await store.confirm("A", { autoSend: false });
-    expect(outputMute.calls).toEqual(["mute", "restore"]);
+    expect(outputMute.calls).toEqual(["acquire", "release"]);
 
     await store.start(input("B", { muteOutput: true }));
+    microphone.emitPcm(PCM);
+    expect(outputMute.calls).toEqual(["acquire", "release", "acquire"]);
     microphone.triggerInterruption();
-    expect(outputMute.calls).toEqual(["mute", "restore", "mute", "restore"]);
+    expect(outputMute.calls).toEqual(["acquire", "release", "acquire", "release"]);
   });
 });
 

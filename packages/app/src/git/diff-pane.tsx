@@ -65,12 +65,12 @@ import type { GitActions } from "@/git/policy";
 import { BranchSwitcher } from "@/components/branch-switcher";
 import { useGitActions } from "@/git/use-actions";
 import { WorkspaceBaseBranchPicker } from "@/git/workspace-base-branch-picker";
-import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { buildForgeSignInCommand, getForgePresentation, type Forge } from "@/git/forge";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { ForgeAuthState } from "@getpaseo/protocol/messages";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
 import { useToast } from "@/contexts/toast-context";
+import { useGitErrorToast } from "@/git/error-log";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -104,7 +104,10 @@ import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
 import type { WorkspaceRef } from "@/workspace/ref";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import {
+  useRetainedPanelActive,
+  useRetainedPanelContentMounted,
+} from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
@@ -142,7 +145,7 @@ function useDiscardChangesAction({
   diffMode: "uncommitted" | "base" | "all";
 }): ((path: string, oldPath?: string) => void) | undefined {
   const { t } = useTranslation();
-  const toast = useToast();
+  const reportError = useGitErrorToast();
   const discardChanges = useCheckoutGitActionsStore((state) => state.discardChanges);
   // COMPAT(checkoutDiscardChanges): added in v0.3.0, remove gate after 2027-02-08.
   const discardSupported = useSessionStore(
@@ -167,12 +170,10 @@ function useDiscardChangesAction({
           paths: oldPath ? [path, oldPath] : [path],
         });
       } catch (cause) {
-        toast.error(
-          cause instanceof Error ? cause.message : t("workspace.fileActions.confirmRevert.failed"),
-        );
+        reportError(cause, t("workspace.fileActions.confirmRevert.failed"));
       }
     },
-    [cwd, discardChanges, serverId, t, toast],
+    [cwd, discardChanges, reportError, serverId, t],
   );
   const handleDiscardPath = useCallback(
     (path: string, oldPath?: string) => {
@@ -185,8 +186,8 @@ function useDiscardChangesAction({
 
 interface ChangesSurfaceProps {
   workspace: WorkspaceRef;
+  tabId: string;
   cwd: string;
-  enabled?: boolean;
   presentation?: ChangesPresentation;
   focusPath?: string;
   focusRequestId?: number;
@@ -1091,7 +1092,7 @@ function ChangesDiffOptions({ options }: { options: ChangesToolbarDiffOptions })
 const ThemedRotateCw = withUnistyles(RotateCw);
 
 interface DiffBodyContentProps {
-  active: boolean;
+  mounted: boolean;
   isStatusLoading: boolean;
   statusErrorMessage: string | null;
   notGit: boolean;
@@ -1108,7 +1109,7 @@ interface DiffBodyContentProps {
 }
 
 function DiffBodyContent({
-  active,
+  mounted,
   isStatusLoading,
   statusErrorMessage,
   notGit,
@@ -1187,7 +1188,7 @@ function DiffBodyContent({
       </View>
     );
   }
-  if (!active) {
+  if (!mounted) {
     return null;
   }
   return children;
@@ -1498,10 +1499,6 @@ function useDiffTabNavigation({
   };
 }
 
-function resolveSurfaceActive(panelActive: boolean, enabled: boolean | undefined): boolean {
-  return panelActive && enabled !== false;
-}
-
 function useDiffDocumentFocusState(input: {
   focusPath?: string;
   focusRequestId?: number;
@@ -1676,8 +1673,8 @@ function useChangesWorkingMode({
 
 export function ChangesSurface({
   workspace,
+  tabId,
   cwd,
-  enabled,
   presentation = "combined",
   focusPath,
   focusRequestId,
@@ -1691,7 +1688,8 @@ export function ChangesSurface({
   const { serverId, workspaceId } = workspace;
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
-  const isActive = resolveSurfaceActive(useRetainedPanelActive(), enabled);
+  const isActive = useRetainedPanelActive();
+  const diffMounted = useRetainedPanelContentMounted();
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
   const canUseSplitLayout = isWeb && !isMobile;
@@ -1732,7 +1730,7 @@ export function ChangesSurface({
   }, [preferences.layout, updatePreferences]);
   const codeFontSize = appSettings.codeFontSize;
 
-  const toast = useToast();
+  const reportError = useGitErrorToast();
   const {
     openDiff: handleOpenDiff,
     openCommit: handleCommitPress,
@@ -1757,9 +1755,9 @@ export function ChangesSurface({
       return;
     }
     void runRefresh({ serverId, cwd }).catch((error) => {
-      toast.error(error instanceof Error ? error.message : t("workspace.git.diff.failedRefresh"));
+      reportError(error, t("workspace.git.diff.failedRefresh"));
     });
-  }, [cwd, isRefreshing, runRefresh, serverId, t, toast]);
+  }, [cwd, isRefreshing, reportError, runRefresh, serverId, t]);
 
   const {
     status,
@@ -1850,9 +1848,10 @@ export function ChangesSurface({
     presentation,
     onSelectDiffFile,
   });
-  const diffScrollStateRef = useDiffScrollStateRef(
-    `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
-  );
+  const diffScrollStateRef = useDiffScrollStateRef({
+    tabId,
+    diffKey: `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
+  });
   const workingMode = useChangesWorkingMode({
     workspace,
     cwd,
@@ -1895,12 +1894,7 @@ export function ChangesSurface({
     () => computeBaseRefLabel(baseRef, t("workspace.git.diff.base")),
     [baseRef, t],
   );
-  const { gitActions, branchLabel } = useGitActions({
-    serverId,
-    workspaceId,
-    cwd,
-    icons: GIT_ACTION_ICONS,
-  });
+  const { gitActions, branchLabel } = useGitActions({ serverId, cwd });
   const committedDiffDescription = useMemo(
     () => computeCommittedDiffDescription(branchLabel, baseRefLabel),
     [baseRefLabel, branchLabel],
@@ -1919,7 +1913,7 @@ export function ChangesSurface({
   const diffContent: ReactElement = (
     <View style={styles.diffContainer}>
       <DiffBodyContent
-        active={isActive}
+        mounted={diffMounted}
         isStatusLoading={isStatusLoading}
         statusErrorMessage={statusErrorMessage}
         notGit={notGit}

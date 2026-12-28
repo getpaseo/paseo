@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useRetainedPanelContentMounted } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
 import { isWeb } from "@/constants/platform";
@@ -81,7 +81,6 @@ export function ChangesPanel() {
   const [changesState, setChangesState] = usePanelState(changesStateSchema, defaultChangesState);
   const { preferences } = useChangesPreferences();
   const cwd = useWorkspaceDirectory(serverId, workspaceId);
-  const isActive = useRetainedPanelActive();
   const { addFile, canAddToChat } = useAddFileToChat(workspace);
   invariant(
     target.kind === "working_diff" || target.kind === "changes_tree",
@@ -127,8 +126,8 @@ export function ChangesPanel() {
       <RenderProfile id={profileId}>
         <ChangesSurface
           workspace={workspace}
+          tabId={tabId}
           cwd={cwd}
-          enabled={isActive}
           presentation={presentation}
           focusPath={target.kind === "working_diff" ? target.focusPath : undefined}
           focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
@@ -146,14 +145,17 @@ export function ChangesPanel() {
 
 export function CommitDiffPanel() {
   const { t } = useTranslation();
-  const { workspace } = usePaneContext();
+  const { workspace, tabId } = usePaneContext();
   const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
-  const isActive = useRetainedPanelActive();
+  const diffMounted = useRetainedPanelContentMounted();
   const cwd = useWorkspaceDirectory(serverId, workspaceId);
   const panelPreferences = useDiffPanelPreferences();
   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
-  const diffScrollStateRef = useDiffScrollStateRef(`${serverId}:${cwd ?? ""}:${target.sha}`);
+  const diffScrollStateRef = useDiffScrollStateRef({
+    tabId,
+    diffKey: `${serverId}:${cwd ?? ""}:${target.sha}`,
+  });
   const { files, isLoading, error, capabilityMissing } = useCommitDiffFiles({
     serverId,
     cwd: cwd ?? "",
@@ -180,7 +182,7 @@ export function CommitDiffPanel() {
     body = <PanelState message={t("workspace.tabs.loading")} testID="commit-diff-loading" />;
   } else if (files.length === 0) {
     body = <PanelState message={t("panels.diff.empty")} testID="commit-diff-empty" />;
-  } else if (isActive) {
+  } else if (diffMounted) {
     body = (
       <DiffDocument
         files={files}

@@ -5,7 +5,6 @@ import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
 import Copy from "lucide-react-native/icons/copy";
-import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
@@ -22,10 +21,8 @@ import {
   DropdownMenuTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
+import { Icon } from "@/components/ui/icon";
 import {
-  extraMutedIconColorMapping,
-  mutedIconColorMapping,
-  useIconButtonChromeGlyphSize,
   useIconButtonChromeHitSlop,
   useIconButtonChromeScope,
   useIconButtonChromeStyle,
@@ -55,7 +52,6 @@ import {
 } from "@/screens/workspace/scripts";
 import { usePluginWorkspaceMenu } from "@/plugins";
 
-const ThemedEllipsis = withUnistyles(Ellipsis);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedGlobe = withUnistyles(Globe);
@@ -71,15 +67,9 @@ const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
 const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorMapping} />;
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
+
 function WorkspaceHeaderMenuTriggerIcon() {
-  const chromeScope = useIconButtonChromeScope();
-  const glyphSize = useIconButtonChromeGlyphSize("large");
-  return (
-    <ThemedEllipsis
-      size={glyphSize}
-      uniProps={chromeScope === "pill" ? mutedIconColorMapping : extraMutedIconColorMapping}
-    />
-  );
+  return <Icon name="more" bareTone="extraMuted" />;
 }
 
 /** The ⋯ with a dot on it, for when something inside the menu needs looking at. */
@@ -275,7 +265,6 @@ function WorkspaceHeaderMenuCollapsedDesktop({
 }) {
   const gitMenu = useWorkspaceGitMenuPage({
     serverId: workspace.serverId,
-    workspaceId: workspace.workspaceId,
     cwd: collapsedAccessories.cwd,
   });
   const openInEditorMenu = useWorkspaceOpenInEditorMenuPage({
@@ -491,7 +480,7 @@ export function WorkspaceHeaderMenuMobileContent({
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
-  const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
+  const reopenShortcutKeys = useShortcutKeys("paseo.workspace.tab.reopen-closed");
   const reopenShortcut = useMemo(
     () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
     [reopenShortcutKeys],

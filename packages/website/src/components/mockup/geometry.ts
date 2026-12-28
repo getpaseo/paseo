@@ -6,8 +6,8 @@
  *
  * The window is 1280 wide, the widest the hero column ever renders it, so on a
  * wide screen one design pixel is one CSS pixel and the text is as large as the
- * app's. The type and control sizes come from measuring public/homepage-hero.png
- * (a 2x capture of a 2249x1289 window region) and dividing by 1.5617.
+ * app's. The type and control sizes come from measuring a 2x capture of a
+ * 2249x1289 window region of the app and dividing by 1.5617.
  */
 export const DESIGN_WIDTH = 1280;
 export const DESIGN_HEIGHT = 734;

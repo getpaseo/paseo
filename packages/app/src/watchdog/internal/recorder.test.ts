@@ -1,8 +1,13 @@
 import {
+  unstable_ImmediatePriority as ImmediatePriority,
+  unstable_scheduleCallback as scheduleTask,
+} from "scheduler";
+import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { createRecordingSwitchCover } from "@/test/switch-cover";
 import { afterEach, expect, test, vi } from "vitest";
 import { createRecorder } from "./recorder";
 
@@ -173,7 +178,7 @@ test("sidebar switch records the destination commit, readiness and root renders 
   const afterPaint = createManualAfterPaintScheduler();
   const controller = createWorkspaceSwitch({
     diagnostics: recorder.workspaceSwitch,
-    present: () => advance(2),
+    cover: { show: () => advance(2), requestLift: () => {}, forceLift: () => {} },
     prepare: () => () => {},
     navigate: () => {},
     afterPaint,
@@ -199,19 +204,23 @@ test("sidebar switch records the destination commit, readiness and root renders 
     "workspace.switch.cover_on",
   ]);
   advance(17);
-  destination.measure?.("committed");
-  destination.measure?.({ rows: 7 });
+  const trace = recorder.workspaceSwitch;
+  trace.committed(destination.id);
+  trace.rows(destination.id, 7);
   render(5, "WorkspaceDeck");
   render(16);
   advance(10);
   await Promise.resolve();
-  destination.measure?.({ rows: 11 });
+  trace.rows(destination.id, 11);
   render(3.5);
   advance(80);
   destination.laidOut();
   advance(20);
-  destination.measure?.("listReady");
+  trace.listReady(destination.id);
   destination.present({ kind: "fallthrough", view: "chat" });
+  await new Promise<void>((resolve) => {
+    scheduleTask(ImmediatePriority, () => resolve());
+  });
   render(4);
   advance(18);
   afterPaint.run();
@@ -230,10 +239,10 @@ test("sidebar switch records the destination commit, readiness and root renders 
     { name: "workspace.switch.first_task_end", fields: { switchId: "1", jsMonoMs: "30" } },
     { name: "workspace.switch.probe_laid_out", fields: { switchId: "1", jsMonoMs: "110" } },
     { name: "workspace.switch.list_ready", fields: { switchId: "1", jsMonoMs: "130" } },
-    { name: "workspace.switch.cover_off", fields: { switchId: "1", jsMonoMs: "132" } },
+    { name: "workspace.switch.cover_off", fields: { switchId: "1", jsMonoMs: "130" } },
     {
       name: "workspace.switch.finished",
-      fields: { switchId: "1", jsMonoMs: "150", smallCommitCount: "2", smallCommitTotalMs: "7.5" },
+      fields: { switchId: "1", jsMonoMs: "148", smallCommitCount: "2", smallCommitTotalMs: "7.5" },
     },
   ]);
 });
@@ -242,7 +251,7 @@ test("a failed preparation closes the switch window before activity starts", () 
   const { recorder, events } = fixture();
   const controller = createWorkspaceSwitch({
     diagnostics: recorder.workspaceSwitch,
-    present: () => {},
+    cover: createRecordingSwitchCover(),
     prepare: () => {
       throw new Error("prepare failed");
     },

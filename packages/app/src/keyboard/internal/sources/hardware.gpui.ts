@@ -44,17 +44,66 @@ export function subscribeHardwareKeyboard(
     handlers.delete(handler);
   };
 }
-export function setHardwareKeyboardOverlayKeys(_keys: readonly string[]): void {}
+/**
+ * Whether native `Tab` / `Shift+Tab` focus traversal should be suppressed on a
+ * GPUI window so JavaScript key handlers receive those keys without moving focus.
+ */
+export interface TabNavigationSuppression {
+  tab: boolean;
+  shiftTab: boolean;
+}
+
+/**
+ * Computes which plain Tab directions JavaScript currently owns from the active
+ * overlay's declared keys and the app's claimed shortcuts. Modified shortcuts
+ * (such as `Ctrl+Tab` or `Cmd+Tab`) never suppress unmodified Tab traversal.
+ */
+export function resolveTabNavigationSuppression(
+  overlayKeys: readonly string[],
+  claimedShortcuts: readonly ClaimedShortcut[],
+): TabNavigationSuppression {
+  let tab = overlayKeys.includes("Tab");
+  let shiftTab = overlayKeys.includes("Shift+Tab");
+  for (const shortcut of claimedShortcuts) {
+    if (shortcut.code !== "Tab" || shortcut.ctrl || shortcut.meta || shortcut.alt) {
+      continue;
+    }
+    if (shortcut.shift) {
+      shiftTab = true;
+    } else {
+      tab = true;
+    }
+    if (tab && shiftTab) break;
+  }
+  return { tab, shiftTab };
+}
+
+let overlayKeys: readonly string[] = [];
+let claimedShortcuts: readonly ClaimedShortcut[] = [];
+let tabSuppression: TabNavigationSuppression = { tab: false, shiftTab: false };
+const claimListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
+const tabSuppressionListeners = new Set<(next: TabNavigationSuppression) => void>();
+
+function notifyTabSuppressionIfChanged(): void {
+  const next = resolveTabNavigationSuppression(overlayKeys, claimedShortcuts);
+  if (next.tab === tabSuppression.tab && next.shiftTab === tabSuppression.shiftTab) {
+    return;
+  }
+  tabSuppression = next;
+  for (const listener of tabSuppressionListeners) listener(next);
+}
+
+export function setHardwareKeyboardOverlayKeys(keys: readonly string[]): void {
+  overlayKeys = keys;
+  notifyTabSuppressionIfChanged();
+}
 
 export const hardwareKeyboardClaimPolicy: ShortcutClaimPolicy = "every-shortcut";
 
-let claimedShortcuts: readonly ClaimedShortcut[] = [];
-const claimListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
-
-// The runtime moves Tab focus itself, claimed or not.
 export function setHardwareKeyboardClaimedShortcuts(shortcuts: readonly ClaimedShortcut[]): void {
   claimedShortcuts = shortcuts;
   for (const listener of claimListeners) listener(shortcuts);
+  notifyTabSuppressionIfChanged();
 }
 
 /** Calls `listener` with the current shortcuts, then on every change. */
@@ -65,6 +114,17 @@ export function subscribeHardwareKeyboardClaimedShortcuts(
   listener(claimedShortcuts);
   return () => {
     claimListeners.delete(listener);
+  };
+}
+
+/** Calls `listener` with the current Tab suppression state, then whenever it changes. */
+export function subscribeHardwareKeyboardTabSuppression(
+  listener: (next: TabNavigationSuppression) => void,
+): () => void {
+  tabSuppressionListeners.add(listener);
+  listener(tabSuppression);
+  return () => {
+    tabSuppressionListeners.delete(listener);
   };
 }
 

@@ -166,8 +166,19 @@ function writeConfigPassword(paseoHome: string, hash: string | null): void {
   const config = loadPersistedConfig(paseoHome);
   savePersistedConfig(paseoHome, {
     ...config,
-    // A reload applies the whole file, so it must keep the relay on as `startHost` has it.
-    daemon: { ...config.daemon, auth: hash ? { password: hash } : {}, relay: { enabled: true } },
+    daemon: { ...config.daemon, auth: hash ? { password: hash } : {} },
+  });
+}
+
+/** A reload applies the whole file, so it must name the relay this start of the host runs on. */
+function writeConfigRelay(paseoHome: string, port: number): void {
+  const config = loadPersistedConfig(paseoHome);
+  savePersistedConfig(paseoHome, {
+    ...config,
+    daemon: {
+      ...config.daemon,
+      relay: { enabled: true, endpoint: `127.0.0.1:${port}`, useTls: false },
+    },
   });
 }
 
@@ -361,6 +372,7 @@ async function startHost(
         });
       },
       async reloadConfigPassword(hash) {
+        writeConfigRelay(paseoHome, relay.port);
         writeConfigPassword(paseoHome, hash);
         await (await connectOperator()).reloadDaemonConfig();
       },

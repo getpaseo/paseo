@@ -5,6 +5,7 @@ import {
   type ProjectedRow,
 } from "@/timeline/projected-rows";
 import type { StreamItem } from "@/types/stream";
+import { continuesAssistantReply } from "@getpaseo/protocol/timeline-turn";
 
 // COMPAT(canonicalTimelineSeam): added in v0.22.5, remove after 2027-06-26 once every
 // supported host answers with whole rows.
@@ -30,8 +31,9 @@ export function mergeLegacyCanonicalAssistantSeam(
   const newer = loaded
     .filter(isPositioned)
     .find(({ timelineCursor: c }) => c.epoch === epoch && c.anchorSeq === seq + 1);
-  if (newer?.kind !== "assistant_message" || newer.turnId !== older.item.turnId) return olderRows;
-  if (newer.messageId !== undefined && newer.messageId !== older.item.messageId) return olderRows;
+  if (newer?.kind !== "assistant_message" || !continuesAssistantReply(older.item, newer)) {
+    return olderRows;
+  }
   const { seq: endSeq } = newer.timelineCursor;
   return [
     ...olderRows.slice(0, -1),

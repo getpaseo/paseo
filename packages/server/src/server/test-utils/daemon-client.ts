@@ -24,6 +24,12 @@ function nextTestClientId(): string {
   return `clid_test_client_${testClientCounter}`;
 }
 
+/**
+ * Test WebSocket client for driving an in-process daemon.
+ *
+ * Pass `appVersion >= "0.1.45"` when testing non-legacy providers; the daemon
+ * hides them from older or missing versions (see `session.ts`).
+ */
 export class DaemonClient extends SharedDaemonClient {
   constructor(config: DaemonClientConfig) {
     const clientId = config.clientId ?? nextTestClientId();

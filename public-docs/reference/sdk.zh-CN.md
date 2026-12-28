@@ -216,7 +216,7 @@ if (session) {
 | `applyConfig(patch, options?)`                           | `Promise<{ notice }>`                      | 一次性更改模型、模式、思考选项和 Provider 选项。见[更改运行中的 Agent](#change-a-running-agent)。                                                            |
 | `rewind(options)`                                        | `Promise<void>`                            | 把对话、文件或两者回退到较早的某条用户消息。                                                                                                                 |
 | `buildForkContext(options?)`                             | `Promise<PaseoAgentForkContextResult>`     | 把 Agent 的历史打包成附件，供新 Agent 使用。                                                                                                                 |
-| `switchProvider(options)`                                | `Promise<PaseoAgentSwitchProviderResult>`  | 把对话切换到另一个 Provider，并向其发送 `text`。                                                                                                             |
+| `switchProvider(options)`                                | `Promise<PaseoAgentSwitchProviderResult>`  | 把对话切换到另一个 Provider，不发送提示词。                                                                                                                  |
 | `respondToPermission(options)`                           | `Promise<void>`                            | 按 `requestId` 以允许或拒绝的 `response` 回应一个待处理的权限请求。                                                                                          |
 | `setOptions(patch)`                                      | `Promise<void>`                            | 更新 Agent 自身的 Provider 选项。顶层键替换原值；`null` 移除该键以重新应用 `config.json` 或 Provider 默认值。如果 Provider 无法在线应用某个键，则会 reject。 |
 | `setMetadata(patch)`                                     | `Promise<void>`                            | 设置 Agent 上的顶层插件元数据键；`null` 移除该键。需要主机支持 `entityMetadata`。                                                                            |
@@ -242,9 +242,9 @@ if (session) {
 
 ### 时间线句柄 {#timeline-handle}
 
-`agent.timeline.refetch(options?)` 获取单页时间线。选项有 `direction`、`cursor`、`limit`、`projection`、`wholeTurns`、`requestId`、`timeoutMs` 和 `signal`。`wholeTurns: true` 会把 `tail` 或 `before` 页向前扩展到它所触及的最早一轮的开头，因此 `{ direction: "tail", limit: 1, wholeTurns: true }` 返回最近一轮。它需要 `features.wholeTurnTimeline`；旧版主机会忽略它，返回 `limit` 条记录。
+`agent.timeline.refetch(options?)` 获取单页有界时间线（最多 200 条记录和 512 KiB，且始终至少返回 1 条完整记录）。选项有 `direction`、`cursor`、`limit`、`projection`、`wholeTurns`、`requestId`、`timeoutMs` 和 `signal`。省略 `limit` 或传入 `0` 会返回一页默认有界数据，存在更早历史时 `hasOlder` 为真。`wholeTurns: true` 会在主机单页预算内把 `tail` 或 `before` 页尽量向前扩展到所触及的最早一轮开头；超长轮次可能跨页，需要读取更早条目时请用 `startCursor` 继续请求 `before` 页，或直接使用 `pages()`。缺少 `features.wholeTurnTimeline` 的旧版主机会忽略 `wholeTurns`，按 `limit` 返回单页记录。
 
-`agent.timeline.pages(options?)` 返回一个 `AsyncIterable`，每次通过一次 RPC 逐页遍历有界时间线，绝不发送 `limit: 0`。未传 `cursor` 时从 `"tail"` 开始，沿 `"before"` 向前遍历；传入 `cursor` 且未指定 `direction`，或指定 `direction: "after"` 时，沿 `"after"` 向后遍历。选项有 `direction`、`cursor`、`limit`（默认 `200`，必须是正整数）、`projection`、`wholeTurns`（仅向前遍历有效）、`timeoutMs` 和 `signal`。如果主机返回非单调游标、报告 reset / staleCursor / gap，或在遍历中途切换 epoch，迭代会 reject。
+`agent.timeline.pages(options?)` 返回一个 `AsyncIterable`，每次通过一次 RPC 逐页遍历有界时间线，绝不发送 `limit: 0`。未传 `cursor` 时从 `"tail"` 开始，沿 `"before"` 向前遍历；传入 `cursor` 且未指定 `direction`，或指定 `direction: "after"` 时，沿 `"after"` 向后遍历。选项有 `direction`、`cursor`、`limit`（默认 `200`，必须是正整数，受主机单页预算上限约束）、`projection`、`wholeTurns`（仅向前遍历有效）、`timeoutMs` 和 `signal`。如果主机返回非单调游标、报告 reset / staleCursor / gap，或在遍历中途切换 epoch，迭代会 reject。
 
 `agent.timeline.fetchAll(options?)` 通过 `pages()` 从尾部向前翻页，按时间正序返回 `{ agentId, agent, epoch, projection, entries, window, startCursor, endCursor, hasOlder, truncated, pageCount, totalCount? }`。选项有 `pageSize`（默认 `200`）、`maxEntries`、`projection`、`timeoutMs` 和 `signal`。不要在长对话上使用 `fetchAll()`，因为它会把条目缓冲到内存中并逐页发出多次 RPC；只需要最近窗口时请用 `refetch()`，需要流式读取并提前停止时请用 `pages()`。
 
@@ -272,7 +272,21 @@ if (notice) console.log(notice.message);
 
 `buildForkContext` 接收 `{ boundaryCursor?, boundaryMessageId? }`，用于在历史中的某一点截止。它返回 `{ attachment, itemCount, boundaryMessageId, boundaryCursor }`；创建新 Agent 时把 `attachment` 放进 `attachments`。没有历史时它是 `null`。需要 `features.agentForkContext`，使用 `boundaryCursor` 还需要 `features.agentForkContextCursor`。
 
-`switchProvider` 接收 `{ provider, text, model?, modeId?, thinkingOptionId?, options?, messageId?, images?, attachments?, activeTurnBehavior? }`。`provider` 是 Provider ID，`model` 单独传入。`activeTurnBehavior: "queue"` 会等正在进行的轮次结束。结果中的 `deliveryStatus` 为 `switched` 或 `queued`。切换被拒绝时抛出 `AgentProviderSwitchError`。需要 `features.providerSwitching`。
+`switchProvider` 接收 `{ provider, model?, modeId?, thinkingOptionId?, options?, activeTurnBehavior? }`，返回 `{ agent }`。`provider` 是 Provider ID，`model` 单独传入。它不发送提示词：下一条提示词会在新 Provider 上运行，并附带之前对话的摘要。队列中等待的消息也会在新 Provider 上运行。有轮次正在进行时，切换会被拒绝；传入 `activeTurnBehavior: "interrupt"` 则会先确认新 Provider 可用，再停止该轮次。Agent 正在等待权限回应时，切换总会被拒绝。切换被拒绝时抛出 `AgentProviderSwitchError`。需要 `features.imperativeProviderSwitch`。
+
+```ts
+await agent.switchProvider({ provider: "codex", model: "gpt-5.5" });
+await agent.send("Continue where we left off.");
+```
+
+如果要等当前轮次结束后再切换，发送一条带 `providerSwitch` 的排队消息，它接收同样的 Provider 和设置。在它之前排队的消息在当前 Provider 上运行；它和之后的消息在新 Provider 上运行。`activeTurnBehavior` 为其他值，或同时传入 `sessionMode` 时，`send` 和 `run` 会拒绝 `providerSwitch`；请用 `providerSwitch.modeId` 设置模式。
+
+```ts
+await agent.send("Review what you see so far.", {
+  activeTurnBehavior: "queue",
+  providerSwitch: { provider: "codex", model: "gpt-5.5" },
+});
+```
 
 `respondToPermission` 在回应发出后 resolve。传入 `wait: true` 可等到主机确认后再 resolve，时限为 `timeoutMs`（默认 15 秒）。
 

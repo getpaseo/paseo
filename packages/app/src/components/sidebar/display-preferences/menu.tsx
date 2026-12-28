@@ -20,7 +20,6 @@ import Diff from "lucide-react-native/icons/diff";
 import EyeOff from "lucide-react-native/icons/eye-off";
 import Folder from "lucide-react-native/icons/folder";
 import List from "lucide-react-native/icons/list";
-import ListFilter from "lucide-react-native/icons/list-filter";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
@@ -32,10 +31,9 @@ import Tag from "lucide-react-native/icons/tag";
 import Type from "lucide-react-native/icons/type";
 import {
   iconButtonChromeHitSlop,
-  useIconButtonChromeGlyphSize,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
-import { foregroundIconColorMapping } from "@/components/ui/icon-color";
+import { Icon } from "@/components/ui/icon";
 import {
   MenuItem,
   MenuRoot,
@@ -80,7 +78,6 @@ import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-b
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedSettings2 = withUnistyles(Settings2);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
@@ -223,7 +220,6 @@ export function SidebarDisplayPreferencesMenu({
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
   const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
-  const capsuleGlyphSize = useIconButtonChromeGlyphSize("floating", true);
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
@@ -370,7 +366,7 @@ export function SidebarDisplayPreferencesMenu({
             accessibilityLabel={t("sidebar.display.trigger")}
             testID="sidebar-display-preferences-menu"
           >
-            <ThemedListFilter size={capsuleGlyphSize} uniProps={foregroundIconColorMapping} />
+            <Icon name="filter" />
           </MenuTrigger>
         ) : (
           <MenuTrigger
@@ -650,7 +646,7 @@ type Preferences = ReturnType<typeof useSidebarDisplayPreferences>;
 /** One option row: its mark on the left, its label, and a check when it is the chosen one. */
 function OptionItem<Value extends string>({
   value,
-  icon: Icon,
+  icon: OptionGlyph,
   label,
   selected,
   closeOnSelect = true,
@@ -667,8 +663,8 @@ function OptionItem<Value extends string>({
 }): ReactElement {
   const handleSelect = useCallback(() => onSelect(value), [onSelect, value]);
   const leading = useMemo(
-    () => <Icon size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
-    [Icon],
+    () => <OptionGlyph size={OPTION_ICON_SIZE} uniProps={mutedIconMapping} />,
+    [OptionGlyph],
   );
   return (
     <MenuItem

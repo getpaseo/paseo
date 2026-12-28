@@ -299,7 +299,7 @@ function useDaemonPasswordSubmission(
         activeModel.finishSubmitError(
           classifyPasswordSubmitError(error, {
             connectionLost: t("devices.access.changeConnectionLost"),
-            fallback: t("errors.unableToSave"),
+            fallback: t("common.errors.unableToSave"),
           }),
         );
       }
