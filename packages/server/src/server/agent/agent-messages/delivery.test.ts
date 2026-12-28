@@ -1,3 +1,4 @@
+import { gate as createGate } from "../../test-utils/gate.js";
 import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
@@ -5066,4 +5067,53 @@ test("mixed batch carried by an interrupt reports the applied interrupt behavior
 
   deliveredGate.resolve();
   await delivery.close();
+});
+
+test("a second send during archive rollback survives the clear and dispatches once", async () => {
+  const archive = createGate();
+  const clock = createClock();
+  const delivered: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    onError(error) {
+      throw error;
+    },
+    dispatch: async (batch) => {
+      if (batch.messageIds.includes("wake")) {
+        if (batch.rearchiveOnLoadFailure?.()) {
+          await archive.pass();
+          await delivery.clearRecipient(batch.recipientId, "archived");
+        }
+        throw new Error("history failed");
+      }
+      delivered.push(...batch.messageIds);
+      return { disposition: "steered" };
+    },
+  });
+  onTestFinished(() => delivery.close());
+  const first = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "wake",
+    text: "Wake up",
+    direct: true,
+    activeTurnBehavior: "steer",
+  });
+  await archive.entered;
+  const second = delivery.enqueue({
+    recipientId: "chat",
+    messageId: "next",
+    text: "Keep me",
+    activeTurnBehavior: "queue",
+  });
+  archive.release();
+  await expect(first).rejects.toThrow("history failed");
+  const receipt = await second;
+  expect((await delivery.list("chat")).items).toMatchObject([{ id: "next" }]);
+  clock.advance(2000);
+  await receipt.dispatched;
+  await expect
+    .poll(async () => (await delivery.list("chat")).items, { timeout: 10_000 })
+    .toEqual([]);
+  expect(delivered).toEqual(["next"]);
 });
