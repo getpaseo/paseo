@@ -3,6 +3,13 @@
 // which rejects the import and fails every module that reaches the toast context.
 export * from "react-native-web/dist/index.js";
 
+// react-native-web views take no commands. A test that fakes a native view receives them itself.
+export function codegenNativeCommands({ supportedCommands }) {
+  return Object.fromEntries(
+    supportedCommands.map((name) => [name, (view, ...args) => view.dispatchCommand?.(name, args)]),
+  );
+}
+
 export const ToastAndroid = {
   SHORT: 0,
   LONG: 1,

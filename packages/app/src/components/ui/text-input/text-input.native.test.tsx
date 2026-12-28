@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React, { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { TextStyle } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BottomSheetScope } from "@/components/ui/bottom-sheet-scope";
 import { EditingTextInput } from "./text-input.native";
@@ -8,7 +9,7 @@ import type { EditingTextInputHandle } from "./types";
 
 const bottomSheetTextInputRender = vi.hoisted(() => vi.fn());
 const pasteInputRender = vi.hoisted(() => vi.fn());
-const platform = vi.hoisted(() => ({ OS: "ios" }));
+const platform = vi.hoisted(() => ({ OS: "ios", fontScale: 1 }));
 
 vi.mock("react-native", async () => {
   const actual = await vi.importActual<typeof import("react-native")>("react-native");
@@ -20,6 +21,12 @@ vi.mock("react-native", async () => {
         return platform.OS;
       },
     },
+    useWindowDimensions: () => ({
+      width: 390,
+      height: 844,
+      scale: 3,
+      fontScale: platform.fontScale,
+    }),
   };
 });
 
@@ -56,6 +63,7 @@ beforeEach(() => {
   bottomSheetTextInputRender.mockClear();
   pasteInputRender.mockClear();
   platform.OS = "ios";
+  platform.fontScale = 1;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -274,6 +282,28 @@ describe("EditingTextInputNative", () => {
     expect(handleRef.current?.getText()).toBe("あかいう");
     // A new `text` prop makes iOS reassign the native string, cancelling IME composition.
     expect(pasteInputRender.mock.calls.at(-1)?.[0]).toMatchObject({ defaultValue: "あいう" });
+  });
+
+  it("gives iOS the typed text only when the text is drawn differently", () => {
+    const renderInput = (style: TextStyle) =>
+      act(() =>
+        root?.render(<EditingTextInput initialValue="start" onPasteImages={noop} style={style} />),
+      );
+    const nativeText = () => pasteInputRender.mock.calls.at(-1)?.[0].defaultValue;
+
+    renderInput({ fontSize: 16, maxHeight: 100, paddingRight: 0 });
+    typeIntoPasteInput("typed");
+    // The composer changes these while the user types, as the input grows.
+    renderInput({ fontSize: 16, maxHeight: 200, paddingRight: 24 });
+    expect(nativeText()).toBe("start");
+
+    renderInput({ fontSize: 18, maxHeight: 200, paddingRight: 24 });
+    expect(nativeText()).toBe("typed");
+
+    typeIntoPasteInput("typed more");
+    platform.fontScale = 1.5;
+    renderInput({ fontSize: 18, maxHeight: 200, paddingRight: 24 });
+    expect(nativeText()).toBe("typed more");
   });
 
   it("re-renders the Android input with the typed text so Fabric re-measures it", () => {
