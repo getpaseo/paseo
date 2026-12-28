@@ -3,6 +3,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
   AgentTurnStartTimeoutError,
+  AgentTurnStartRejectedError,
   isCommand,
   takeOverOnceAccepted,
   type PromptDispatchDisposition,
@@ -288,9 +289,9 @@ interface Dependencies {
   ): Promise<boolean>;
   /** Live account lookup for resolving queued batch sender identity at dispatch. */
   resolveSenderAccount?: (sender: QueuedMessageSender) => PluginAccount | null;
-  /** Hand a batch to the recipient. Resolves once the provider admitted it. */
-  dispatch(request: DispatchRequest): Promise<PromptDispatchDisposition>;
-  /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
+  /** Hand a batch to the recipient. Return the pending start for delivery to track. */
+  dispatch(request: DispatchRequest): Promise<PromptDispatchResult>;
+  /** Bound the wait for the provider to admit a prompt. Unbounded when absent. */
   awaitStart?(recipientId: string, started: Promise<void>): Promise<void>;
   onError(error: unknown, context: ErrorContext): void;
   /** Return a cancellation function. Production uses the daemon's event loop. */
@@ -1038,10 +1039,30 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
 
+  async function confirmQueuedStart(
+    recipientId: string,
+    started: Promise<void>,
+    messages: Admitted[],
+    completion: CompletionContext,
+  ): Promise<boolean> {
+    try {
+      await (dependencies.awaitStart?.(recipientId, started) ?? started);
+      return true;
+    } catch (error) {
+      if (error instanceof AgentTurnStartTimeoutError) {
+        void trackLateStart(error, started, recipientId, messages, completion);
+        return false;
+      }
+      if (!(error instanceof Error) || error.name === "AbortError") throw error;
+      throw new AgentTurnStartRejectedError(error.message, { cause: error });
+    }
+  }
+
   // The deadline releases the recipient lane, but the provider still owns this batch.
   // Keep it dispatching so reopening the queue cannot submit it a second time.
   async function trackLateStart(
     error: AgentTurnStartTimeoutError,
+    start: Promise<void>,
     recipientId: string,
     messages: Admitted[],
     completion: CompletionContext,
@@ -1052,7 +1073,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     report(error, recipientId, idsOf(messages));
     let started = false;
     try {
-      await error.started;
+      await start;
       started = true;
     } catch {
       // A refused start follows the existing held queue policy.
@@ -1153,15 +1174,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         for (const message of messages) {
           message.beforeDispatch?.();
         }
-        const disposition = await dependencies.dispatch(request);
-        await complete(recipientId, messages, disposition, completion);
+        const result = await dependencies.dispatch(request);
+        if (
+          result.disposition === "turn_started" &&
+          !(await confirmQueuedStart(recipientId, result.started, messages, completion))
+        )
+          return;
+        await complete(recipientId, messages, result.disposition, completion);
         options.onDispatched?.(idsOf(messages));
         return;
       } catch (error) {
-        if (error instanceof AgentTurnStartTimeoutError) {
-          void trackLateStart(error, recipientId, messages, completion);
-          return;
-        }
         const outcome = await handleDispatchError({
           error,
           recipientId,

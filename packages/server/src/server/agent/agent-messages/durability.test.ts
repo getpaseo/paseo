@@ -9,7 +9,7 @@ import {
   waitForDispatchOrEnqueueFailure,
 } from "../../test-utils/agent-messages.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
-import { AgentTurnStartRejectedError, waitForQueuedRunStart } from "../agent-prompt.js";
+import { AgentTurnStartRejectedError, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import { AgentTimeline, createStoredAgentTimeline, type DeliveryKeys } from "../timeline/index.js";
 import { openTestTimelineDatabase, switchProvider } from "../timeline/testing.js";
@@ -176,6 +176,8 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
       purgedClearedIds.push({ recipientId, ids });
     },
     ...timelineEvidence(options.timeline),
+    awaitStart: (id, started) =>
+      waitForAgentRunStartWithTimeout({ getAgent: () => null }, id, started),
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
       if (options.refuseStart?.()) throw new AgentTurnStartRejectedError("no turn");
@@ -186,15 +188,13 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         authors: request.authorsByMessageId,
       });
       dispatchTracker.record(request.messageIds);
-      if (sent.length === 1 && options.firstStart)
-        await waitForQueuedRunStart(
-          { getAgent: () => null },
-          request.recipientId,
-          options.firstStart,
-        );
+
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
-      return "turn_started";
+      return {
+        disposition: "turn_started",
+        started: sent.length === 1 && options.firstStart ? options.firstStart : Promise.resolve(),
+      };
     },
     onError: (error) => {
       errors.push(error);
@@ -666,6 +666,11 @@ test("a late refusal returns the batch to the held queue", async () => {
 
 test("a start acknowledged after the queue deadline is not replayed by the next prompt", async () => {
   const { start, daemon, queued } = await timeOutFirstStart();
+  await daemon.delivery.sendDirect(
+    { recipientId: "parent", prompt: "pending", messageId: "during" },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  expect(daemon.ids()).toEqual([["once"]]);
   start.resolve();
   await daemon.settle();
   await daemon.endTurn();
@@ -989,7 +994,7 @@ test("archive during store.enqueue continuation gap still captures already-commi
   const delivery = createAgentMessageDelivery({
     store: pausedStore,
     isRunning: () => true,
-    dispatch: async () => "turn_started",
+    dispatch: async () => ({ disposition: "turn_started", started: Promise.resolve() }),
     onError: () => undefined,
   });
 
@@ -1038,7 +1043,7 @@ test("a cleared start timing out cannot hold new messages for the same recipient
   } finally {
     vi.useRealTimers();
   }
-  await daemon.settle();
+  await daemon.waitForSent("fresh");
   start.resolve();
   await daemon.settle();
   expect(daemon.ids()).toEqual([["old"], ["fresh"]]);

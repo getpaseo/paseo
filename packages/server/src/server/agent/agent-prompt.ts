@@ -46,12 +46,6 @@ export class AgentTurnStartRejectedError extends Error {}
 
 export class AgentTurnStartTimeoutError extends Error {
   override name = "AbortError";
-  constructor(
-    message: string,
-    readonly started: Promise<void>,
-  ) {
-    super(message);
-  }
 }
 
 export interface StartAgentRunOptions {
@@ -482,7 +476,6 @@ export async function waitForAgentRunStartWithTimeout(
       startAbort.abort(
         new AgentTurnStartTimeoutError(
           `${provider} run did not start within ${AGENT_RUN_START_TIMEOUT_MS / 1000} seconds (phase: run start)`,
-          started,
         ),
       ),
     AGENT_RUN_START_TIMEOUT_MS,
@@ -505,23 +498,6 @@ export async function waitForAgentRunStartWithTimeout(
   } finally {
     clearTimeout(startTimeout);
     if (onAbort) abortSignal.removeEventListener("abort", onAbort);
-  }
-}
-
-/**
- * The start wait for a queued prompt. A refused start means the prompt was not delivered; a
- * timed out one stays an abort, since the provider may still run it.
- */
-export async function waitForQueuedRunStart(
-  agentManager: Pick<AgentManager, "getAgent">,
-  agentId: string,
-  started: Promise<void>,
-): Promise<void> {
-  try {
-    await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
-  } catch (error) {
-    if (!(error instanceof Error) || error.name === "AbortError") throw error;
-    throw new AgentTurnStartRejectedError(error.message, { cause: error });
   }
 }
 
