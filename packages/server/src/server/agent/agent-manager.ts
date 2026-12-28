@@ -1683,11 +1683,23 @@ export class AgentManager {
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
   private readonly timedOutStopRuns = new WeakSet<object>();
+  // Only one native start per session can be awaiting a late echo. A replacement
+  // session must never inherit the old prompt's attachments or author.
+  private readonly unconfirmedPrompts = new WeakMap<
+    AgentSession,
+    {
+      clientMessageId: string;
+      displayText: string;
+      images?: readonly UploadedImage[];
+      author?: UserMessageAuthor;
+    }
+  >();
   private readonly pendingSubmittedPrompts = new Map<
     string,
     {
       agentId: string;
       displayText: string;
+      images?: readonly UploadedImage[];
       providerPromptText: string;
       authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
     }
@@ -5990,6 +6002,9 @@ export class AgentManager {
       {
         agentId,
         displayText: submittedPromptText(effectivePrompt),
+        images: options.uploadedImagesByMessageId
+          ? options.uploadedImagesByMessageId.get(options.clientMessageId)
+          : options.uploadedImages,
         providerPromptText: renderProviderPromptText(effectivePrompt),
         authorsByMessageId: options.authorsByMessageId,
       },
@@ -6020,6 +6035,31 @@ export class AgentManager {
     }
   }
 
+  private rememberUnconfirmedPrompt(
+    error: unknown,
+    session: AgentSession | undefined,
+    agentId: string,
+    options?: AgentPromptSubmissionOptions,
+  ): void {
+    if (
+      !session ||
+      !(error instanceof AgentMessageDeliveryUnconfirmedError) ||
+      !options?.clientMessageId
+    )
+      return;
+    const clientMessageId = options.clientMessageId;
+    const pending = this.pendingSubmittedPrompts.get(
+      this.pendingSubmittedPromptKey(agentId, clientMessageId),
+    );
+    if (!pending) return;
+    this.unconfirmedPrompts.set(session, {
+      clientMessageId,
+      displayText: pending.displayText,
+      images: pending.images,
+      author: pending.authorsByMessageId?.get(clientMessageId),
+    });
+  }
+
   private async recordRejectedPrompt(
     agent: ActiveManagedAgent,
     prompt: AgentPromptInput,
@@ -6048,18 +6088,22 @@ export class AgentManager {
       return null;
     }
     let effectivePrompt = prompt;
+    let session: AgentSession | undefined;
     try {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      session = agent.session;
+      const result = await session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      this.unconfirmedPrompts.delete(session);
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
       return { turnId: result.turnId, effectivePrompt };
     } catch (error) {
+      this.rememberUnconfirmedPrompt(error, session, agentId, options);
       this.clearPendingSubmittedPrompt(agentId, options);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
@@ -9817,17 +9861,21 @@ export class AgentManager {
     const { clientMessageId } = item;
     if (!clientMessageId) return false;
     const scope: TimelineScope = { agentId: agent.id };
+    const unconfirmed = this.unconfirmedPrompts.get(agent.session);
+    const late = unconfirmed?.clientMessageId === clientMessageId ? unconfirmed : undefined;
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
     if (!existing) {
       const pending = this.pendingSubmittedPrompts.get(
         this.pendingSubmittedPromptKey(agent.id, clientMessageId),
       );
-      const author = this.findPendingAuthor(agent.id, clientMessageId);
+      const author = this.findPendingAuthor(agent.id, clientMessageId) ?? late?.author;
+      const images = pending?.images ?? late?.images;
       await this.recordSubmittedPromptItem(
         agent,
         {
           ...item,
-          text: pending ? pending.displayText : item.text,
+          text: pending?.displayText ?? late?.displayText ?? item.text,
+          ...(images?.length ? { images: [...images] } : {}),
           messageId: clientMessageId,
           ...(author ? { author } : {}),
         },
@@ -9837,6 +9885,8 @@ export class AgentManager {
           ...(turnId ? { turnId } : {}),
         },
       );
+      if (late && this.unconfirmedPrompts.get(agent.session) === late)
+        this.unconfirmedPrompts.delete(agent.session);
       return true;
     }
     if (existing.item.type !== "user_message") return false;

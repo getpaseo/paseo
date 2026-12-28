@@ -12863,6 +12863,77 @@ describe("Codex interrupt recovery", () => {
     }
   });
 
+  test("a late user echo keeps its author and image, and completion preserves the process", async () => {
+    let starts = 0;
+    const first = createFakeCodexAppServer({
+      "turn/start": () => (++starts === 1 ? new Promise(() => {}) : { turn: { id: "next-turn" } }),
+    });
+    const manager = new AgentManager({
+      clients: { codex: createFakeCodexManagerClient(() => first.child) },
+      logger: createTestLogger(),
+    });
+    const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
+      workspaceId: undefined,
+    });
+    const image = {
+      id: "img",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      size: 42,
+      path: "/tmp/shot.png",
+    };
+    const author = { accountId: "acct_alex", label: "Alex", avatarRevision: "custom:abc" };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const original = await startAgentRun(
+        manager,
+        agent.id,
+        "inspect screenshot",
+        createTestLogger(),
+        {
+          runOptions: { clientMessageId: "late-client" },
+          uploadedImages: [image],
+          authorsByMessageId: new Map([["late-client", author]]),
+        },
+      );
+      if (original.disposition !== "turn_started") throw new Error("Expected foreground start");
+      const outcome = expect(original.started).rejects.toMatchObject({
+        deliveryOutcome: "unknown",
+      });
+      await first.waitForTurnStart();
+      first.startsTurn({ threadId: "thread-1", turnId: "late-turn" });
+      await vi.advanceTimersByTimeAsync(90_000);
+      await outcome;
+      first.acceptsUserMessage({
+        threadId: "thread-1",
+        turnId: "late-turn",
+        itemId: "late-user",
+        text: "inspect screenshot",
+      });
+      first.completeTurn();
+      await vi.waitFor(async () => {
+        const rows = await readAllAgentTimelineRows(manager, agent.id);
+        expect(rows.map((row) => row.item)).toContainEqual(
+          expect.objectContaining({
+            type: "user_message",
+            clientMessageId: "late-client",
+            author,
+            images: [image],
+          }),
+        );
+      });
+      const next = manager.runAgent(agent.id, "next");
+      await vi.waitFor(() => expect(countMethodRequests(first, "turn/start")).toBe(2));
+      first.startsTurn({ threadId: "thread-1", turnId: "next-turn" });
+      first.completeTurn();
+      await next;
+      expect(first.child.signalCode).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      await manager.closeAgent(agent.id);
+    }
+  });
+
   test("a later send retires an unconfirmed start without replaying it", async ({
     onTestFinished,
   }) => {

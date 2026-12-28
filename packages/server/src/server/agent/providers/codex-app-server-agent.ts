@@ -3079,6 +3079,7 @@ type ParsedCodexNotification =
     }
   | {
       kind: "turn_completed";
+      turnId?: string;
       status: string;
       errorMessage: string | null;
       errorCode?: string;
@@ -3297,6 +3298,7 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "turn_completed",
+        turnId: params.turn.id,
         status: params.turn.status,
         errorMessage: params.turn.error?.message ?? null,
         errorCode: codexTurnErrorCode(params.turn.error?.codexErrorInfo),
@@ -4097,6 +4099,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     client: CodexAppServerClient;
     foregroundTurnId: string;
     nativeTurnId: string | null;
+    terminalConfirmed: boolean;
   } | null = null;
   // The thread the current connection started, resumed, or forked. Codex sends a thread's
   // events only to those connections, even when another one already loaded the thread.
@@ -5390,7 +5393,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.pendingForegroundTurnIdentification?.resolve(null);
       this.pendingForegroundTurnIdentification = null;
       this.activeForegroundTurnId = null;
-      this.pendingSubmissions = [];
+      // A late native echo still needs its original client ID.
+      if (!this.unconfirmedStart) this.pendingSubmissions = [];
       this.acceptedTurnId = null;
       if (pendingStart.cancelRequested && !dispatched) {
         throw new AgentTurnStartCanceledError();
@@ -5423,6 +5427,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           client,
           foregroundTurnId: turnId,
           nativeTurnId: this.currentTurnId,
+          terminalConfirmed: false,
         };
       }
       throw error;
@@ -5434,6 +5439,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!previous || previous.client !== this.client) return;
     if (this.currentTurnId && this.currentTurnId !== previous.nativeTurnId) {
       throw new AgentReplacementNotSubmittedError();
+    }
+    if (previous.terminalConfirmed) {
+      this.unconfirmedStart = null;
+      return;
     }
     // The previous start timed out before this send arrived. Its process may
     // still be running that prompt, even though its local start waiter is gone.
@@ -7892,6 +7901,17 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       this.emitSubAgentActivityUpdate(subAgentCallId, status);
       return;
+    }
+    const previous = this.unconfirmedStart;
+    if (
+      previous &&
+      previous.client === this.client &&
+      previous.nativeTurnId !== null &&
+      previous.nativeTurnId === (parsed.turnId ?? this.currentTurnId)
+    ) {
+      // Preserve any background work left by the completed turn. The owner check
+      // before the next send still protects a newer autonomous turn.
+      previous.terminalConfirmed = true;
     }
     this.completePendingRootCompactions();
     // What a turn that was not interrupted leaves running, it left on purpose; no later
