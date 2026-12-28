@@ -1,5 +1,6 @@
 import { generateMessageId } from "@/types/stream";
 import { isAbsolutePath } from "@/utils/path";
+import { escapeFileUriText } from "@/utils/escape-file-uri-text";
 import { isRasterImageMimeType } from "./file-types";
 
 export function generateAttachmentId(): string {
@@ -131,15 +132,20 @@ export function pathToFileUri(path: string): string {
   }
 
   if (path.startsWith("/")) {
-    return `file://${path}`;
+    return `file://${escapeFileUriText(path)}`;
   }
 
   // UNC paths: \\server\share -> file://server/share
   if (path.startsWith("\\\\")) {
-    return `file:${path.replace(/\\/g, "/")}`;
+    return `file:${escapeFileUriText(path.replace(/\\/g, "/"))}`;
   }
 
-  return `file:///${path.replace(/\\/g, "/")}`;
+  return `file:///${escapeFileUriText(path.replace(/\\/g, "/"))}`;
+}
+
+/** The URI of a file named `fileName` inside `directoryUri`, which ends in `/`. */
+export function appendFileName(directoryUri: string, fileName: string): string {
+  return `${directoryUri}${escapeFileUriText(fileName)}`;
 }
 
 function decodeFilePathSource(source: string): string {

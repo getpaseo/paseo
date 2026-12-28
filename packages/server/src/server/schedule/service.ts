@@ -7,8 +7,12 @@ import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
-import { ensureAgentLoaded } from "../agent/agent-loading.js";
-import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
+import { ensureAgentLoaded, type AgentLoaderManager } from "../agent/agent-loading.js";
+import {
+  startAgentRun,
+  takeOverOnceAccepted,
+  type AgentRunController,
+} from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -22,6 +26,7 @@ import type {
   CreateScheduleInput,
   ScheduleExecutionResult,
   ScheduleRun,
+  ScheduleSummary,
   ScheduleTarget,
   StoredSchedule,
   UpdateScheduleInput,
@@ -270,16 +275,14 @@ type ScheduleAgentManager = Pick<
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
 > &
+  AgentLoaderManager &
   Pick<
     AgentManager,
-    | "createAgentFromRecord"
-    | "getRegisteredProviderIds"
-    | "resumeAgentFromPersistence"
     | "runAgent"
     | "waitForAgentEvent"
-    | "waitForAgentClose"
     | "setDaemonBackgroundWork"
     | "removeDaemonBackgroundWork"
+    | "supersedePendingResume"
   >;
 
 interface ScheduleWorkspaceCreateInput {
@@ -338,6 +341,7 @@ export class ScheduleService {
   ) => Promise<ScheduleExecutionResult>;
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
+  private readonly liveHeartbeatListeners = new Set<() => void>();
   private recovering = false;
   private recovery: Promise<void> | null = null;
   private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
@@ -350,7 +354,7 @@ export class ScheduleService {
     this.store = new ScheduleStore(
       join(options.paseoHome, "schedules"),
       this.logger,
-      (schedule, change) => this.syncHeartbeat(schedule, change),
+      (schedule, change) => this.handleStoreChange(schedule, change),
     );
     this.agentStorage = options.agentStorage;
     this.createAgent = options.createAgent;
@@ -493,6 +497,26 @@ export class ScheduleService {
 
   async list(): Promise<StoredSchedule[]> {
     return this.store.list();
+  }
+
+  async listLiveAgentHeartbeats(): Promise<ScheduleSummary[]> {
+    return this.store.listLiveAgentHeartbeats();
+  }
+
+  /** Fires whenever an agent-targeted schedule is written or deleted (never for `new-agent` schedules). */
+  onLiveHeartbeatsChanged(listener: () => void): () => void {
+    this.liveHeartbeatListeners.add(listener);
+    return () => {
+      this.liveHeartbeatListeners.delete(listener);
+    };
+  }
+
+  private handleStoreChange(schedule: StoredSchedule, change: "write" | "delete"): void {
+    this.syncHeartbeat(schedule, change);
+    if (schedule.target.type !== "agent") return;
+    for (const listener of Array.from(this.liveHeartbeatListeners)) {
+      listener();
+    }
   }
 
   async inspect(id: string): Promise<StoredSchedule> {
@@ -1078,10 +1102,15 @@ export class ScheduleService {
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
-      await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
+      const result = await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
         replaceRunning: true,
         activeTurnBehavior: "steer",
         caller,
+      });
+      void takeOverOnceAccepted({
+        prompt: wrappedPrompt,
+        result,
+        takeOver: () => this.agentManager.supersedePendingResume(agent.id),
       });
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,

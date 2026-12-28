@@ -26,8 +26,8 @@ export function getMountedRecentStreamItems(): number {
 export function findMountedWindowStart(input: {
   items: StreamItem[];
   minMountedCount: number;
-  // Caps how far turn alignment may rewind. History paging and the replica
-  // cache omit it and still keep a whole turn.
+  // Caps how far turn alignment may rewind. History paging omits it and
+  // still reveals a whole turn.
   maxMountedCount?: number;
 }): number {
   const { items, minMountedCount } = input;

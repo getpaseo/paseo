@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { RetainedPanel } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { mountedTabsPerPane } from "@/constants/resource-budget";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import {
   useTabPanelRevision,
@@ -115,7 +116,7 @@ export function useMountedPaneTabs({
     activeTabId,
     tabIds,
     retainedTabIds,
-    cap: 3,
+    cap: mountedTabsPerPane,
   });
   return mountedTabIds.flatMap((tabId) => stableTabs.get(tabId) ?? []);
 }

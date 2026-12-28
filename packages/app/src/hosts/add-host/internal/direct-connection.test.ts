@@ -1,3 +1,4 @@
+import { encodeConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { describe, expect, it } from "vitest";
 import {
   canSwitchToForm,
@@ -12,7 +13,7 @@ import {
   promptForPassword,
   resolveConnection,
   switchMode,
-  uriHostLabel,
+  resolveFriendlyHostName,
   type DirectConnectionForm,
   type DirectConnectionInput,
 } from "./direct-connection";
@@ -24,14 +25,12 @@ const LABELS = {
 };
 const RELAY_LINK = "relay://relay.paseo.test:443/srv_abc?key=daemon-key&ssl=true";
 // The link `paseo daemon pair` prints first, next to the relay:// URI.
-const OFFER_LINK = `https://app.paseo.sh/#offer=${Buffer.from(
-  JSON.stringify({
-    v: 2,
-    serverId: "srv_offer",
-    daemonPublicKeyB64: "daemon-key",
-    relay: { endpoint: "relay.paseo.test:443" },
-  }),
-).toString("base64url")}`;
+const OFFER_LINK = `https://app.paseo.sh/#offer=${encodeConnectionOffer({
+  v: 2,
+  serverId: "srv_offer",
+  daemonPublicKeyB64: "daemon-key",
+  relay: { endpoint: "relay.paseo.test:443" },
+})}`;
 
 function form(fields: Partial<Omit<DirectConnectionForm, "mode">>): DirectConnectionInput {
   const { host = "", ...rest } = fields;
@@ -69,6 +68,7 @@ describe("switching from Form to URI", () => {
     expect(switchMode(openDirectConnection(), "uri")).toEqual({
       mode: "uri",
       uri: "",
+      target: null,
       prompt: null,
     });
   });
@@ -533,12 +533,12 @@ describe("typing in Host", () => {
     expect(editHost(openDirectConnection(), "https://app.paseo.sh/#connect=abc")).toMatchObject({
       mode: "uri",
     });
-    expect(editHost(openDirectConnection(), OFFER_LINK)).toEqual({
+    expect(editHost(openDirectConnection(), OFFER_LINK)).toMatchObject({
       mode: "uri",
       uri: OFFER_LINK,
       prompt: null,
     });
-    expect(pasteDirectConnection(openDirectConnection(), OFFER_LINK)).toEqual({
+    expect(pasteDirectConnection(openDirectConnection(), OFFER_LINK)).toMatchObject({
       mode: "uri",
       uri: OFFER_LINK,
       prompt: null,
@@ -547,17 +547,17 @@ describe("typing in Host", () => {
 
   it("keeps a pasted or typed invited tcp:// link in URI mode and preserves invite", () => {
     const invitedTcp = "tcp://192.168.1.20:6767?ssl=true&invite=inv_direct_abc";
-    expect(pasteDirectConnection(openDirectConnection(), invitedTcp)).toEqual({
+    expect(pasteDirectConnection(openDirectConnection(), invitedTcp)).toMatchObject({
       mode: "uri",
       uri: invitedTcp,
       prompt: null,
     });
-    expect(editHost(openDirectConnection(), invitedTcp)).toEqual({
+    expect(editHost(openDirectConnection(), invitedTcp)).toMatchObject({
       mode: "uri",
       uri: invitedTcp,
       prompt: null,
     });
-    expect(editPort(openDirectConnection(), invitedTcp)).toEqual({
+    expect(editPort(openDirectConnection(), invitedTcp)).toMatchObject({
       mode: "uri",
       uri: invitedTcp,
       prompt: null,
@@ -598,7 +598,7 @@ describe("invited tcp:// links that cannot be redeemed", () => {
     ["has an empty invite", "tcp://100.87.114.102:6767?invite="],
   ])("keeps a pasted link that %s in URI mode and refuses to connect", (_name, link) => {
     const pasted = pasteDirectConnection(openDirectConnection(), link);
-    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(pasted).toMatchObject({ mode: "uri", uri: link, prompt: null });
     expect(() => resolveConnection(pasted ?? openDirectConnection(), LABELS)).toThrow();
   });
 });
@@ -607,7 +607,7 @@ describe("invited tcp:// links with an encoded query key", () => {
   it("keeps the invite instead of converting the link to host and port fields", () => {
     const link = "tcp://100.87.114.102:6767?%69nvite=paseo_inv_test";
     const pasted = pasteDirectConnection(openDirectConnection(), link);
-    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(pasted).toMatchObject({ mode: "uri", uri: link, prompt: null });
     expect(resolveConnection(pasted ?? openDirectConnection(), LABELS)).toMatchObject({
       kind: "direct",
       invite: "paseo_inv_test",
@@ -623,9 +623,9 @@ describe("invited tcp:// links with an encoded query key", () => {
 describe("password prompt", () => {
   it("asks for the host's password and keeps it while the target stays the same", () => {
     const prompted = editPromptPassword(promptForPassword(uri("tcp://h:7000")), "pw");
-    expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
+    expect(prompted).toMatchObject({ prompt: { password: "pw" } });
     expect(editUri(prompted, "tcp://h:7000?foo=bar")).toMatchObject({
-      prompt: { host: "h:7000", password: "pw" },
+      prompt: { password: "pw" },
     });
     expect(editUri(prompted, "tcp://h:70")).toMatchObject({ prompt: null });
   });
@@ -637,7 +637,7 @@ describe("password prompt", () => {
     expect(plaintext).toMatchObject({ prompt: null });
     expect(resolveConnection(plaintext, LABELS)).not.toHaveProperty("password");
     expect(editUri(prompted, "tcp://h:7000?ssl=true&invite=inv_other")).toMatchObject({
-      prompt: { password: "pw" },
+      prompt: null,
     });
   });
 
@@ -655,7 +655,7 @@ describe("password prompt", () => {
     const mixed = `tcp://h:7000?ssl=true&invite=inv_abc#${OFFER_LINK.split("#")[1]}`;
     const prompted = editPromptPassword(promptForPassword(uri(mixed)), "pw");
 
-    expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
+    expect(prompted).toMatchObject({ prompt: { password: "pw" } });
     expect(resolveConnection(prompted, LABELS)).toMatchObject({
       kind: "direct",
       endpoint: "h:7000",
@@ -668,14 +668,13 @@ describe("password prompt", () => {
     });
   });
 
-  it("keeps the prompt while the URI is incomplete", () => {
-    const prompted = promptForPassword(uri("tcp://h:7000"));
-    expect(editUri(prompted, "tcp://")).toMatchObject({ prompt: { host: "h:7000" } });
-  });
+  it("keeps the typed password through an incomplete URI, until another address is complete", () => {
+    const prompted = editPromptPassword(promptForPassword(uri("tcp://h:7000")), "pw");
+    const incomplete = editUri(prompted, "tcp://");
 
-  it("names a relay host by its server id", () => {
-    expect(promptForPassword(uri(RELAY_LINK))).toMatchObject({ prompt: { host: "srv_abc" } });
-    expect(promptForPassword(uri(OFFER_LINK))).toMatchObject({ prompt: { host: "srv_offer" } });
+    expect(incomplete).toMatchObject({ prompt: { password: "pw" } });
+    expect(editUri(incomplete, "tcp://h:7000")).toMatchObject({ prompt: { password: "pw" } });
+    expect(editUri(incomplete, "tcp://other:7000")).toMatchObject({ prompt: null });
   });
 
   it("keeps a typed password when the host asks again", () => {
@@ -753,11 +752,33 @@ describe("resolving the connection", () => {
       password: "pw",
     });
   });
+});
 
-  it("extracts a short host label from pairing links without exposing query credentials", () => {
-    const relayWithPassword = `${RELAY_LINK}&password=top-secret`;
-    expect(uriHostLabel(relayWithPassword)).toBe("srv_abc");
-    expect(uriHostLabel(OFFER_LINK)).toBe("srv_offer");
-    expect(uriHostLabel("relay://invalid?password=top-secret")).toBeNull();
+describe("the name shown for a link's host", () => {
+  const saved = [
+    { serverId: "srv_offer", label: "Studio" },
+    { serverId: "srv_abc", label: "srv_abc" },
+  ];
+
+  it("is the saved name of a host a pairing link names by id", () => {
+    expect(resolveFriendlyHostName(OFFER_LINK, saved)).toBe("Studio");
+    expect(
+      resolveFriendlyHostName(`${RELAY_LINK}&password=top-secret`, [
+        { serverId: "srv_abc", label: "Laptop" },
+      ]),
+    ).toBe("Laptop");
+  });
+
+  it("is the address of a direct link", () => {
+    expect(resolveFriendlyHostName("tcp://10.0.0.2:6767?invite=inv_a", saved)).toBe(
+      "10.0.0.2:6767",
+    );
+  });
+
+  it("is nothing when only a server id is known", () => {
+    expect(resolveFriendlyHostName(OFFER_LINK, [])).toBeNull();
+    expect(resolveFriendlyHostName("relay://relay.example:443/srv_abc?key=AAAA", saved)).toBeNull();
+    expect(resolveFriendlyHostName("not a link", saved)).toBeNull();
+    expect(resolveFriendlyHostName("relay://invalid?password=top-secret", saved)).toBeNull();
   });
 });

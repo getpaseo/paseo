@@ -148,10 +148,11 @@ const AutocompleteRow = memo(function AutocompleteRow({
 
 function AutocompleteStatusRow({ status }: { status: AutocompleteStatus }) {
   const { t } = useTranslation();
+  const testID = `composer-autocomplete-${status.kind}`;
 
   if (status.kind === "error") {
     return (
-      <View style={styles.statusRow} testID="composer-autocomplete-error">
+      <View style={styles.statusRow} testID={testID}>
         <View style={styles.itemIcon}>
           <ErrorIcon size={ROW_ICON_SIZE} />
         </View>
@@ -175,10 +176,7 @@ function AutocompleteStatusRow({ status }: { status: AutocompleteStatus }) {
   }
 
   return (
-    <View
-      style={styles.statusRow}
-      testID={status.kind === "loading" ? "composer-autocomplete-loading" : undefined}
-    >
+    <View style={styles.statusRow} testID={testID}>
       {status.kind === "loading" ? (
         <View style={styles.itemIcon}>
           <ThemedLoadingSpinner size={ROW_ICON_SIZE} />
