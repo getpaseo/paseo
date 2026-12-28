@@ -1413,6 +1413,7 @@ export class VoiceAssistantWebSocketServer {
       createScopeResolver: (authorization) =>
         createDaemonScopeResolver({
           authorization,
+          paseoHome: this.paseoHome,
           projectRegistry: this.projectRegistry,
           workspaceRegistry: this.workspaceRegistry,
           agentManager: this.agentManager,

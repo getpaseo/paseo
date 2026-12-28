@@ -405,6 +405,7 @@ import {
   checkInboundScope,
   filterOutboundScope,
   mayReceiveEvent,
+  needsScopeCheck,
   type SessionScopeResolver,
 } from "./session/session-scope-guard.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
@@ -1283,9 +1284,8 @@ export class Session {
         emitBinary: (frame, source) => this.emitBinaryReply(frame, source),
         hasBinaryChannel: () => this.onBinaryMessage !== null,
         retainWorkspaceDemand: (key, cwd) => this.workspaceObservation.retainCwdDemand(key, cwd),
-        isFilePathAllowed: (cwd, relPath) =>
-          !this.authorization.hasScope() ||
-          this.scopeResolver.allowsCwdAndOptionalRelative(cwd, relPath),
+        isFileReadAllowed: (cwd, relPath) =>
+          !this.authorization.hasScope() || this.scopeResolver.allowsFileRead(cwd, relPath),
       },
       downloadTokenStore,
       paseoHome,
@@ -3181,7 +3181,7 @@ export class Session {
         }
         return;
       }
-      if (this.authorization.hasScope()) {
+      if (this.authorization.hasScope() && needsScopeCheck(msg)) {
         await this.scopeResolver.refresh();
         const scopeCheck = await checkInboundScope(msg, this.scopeResolver);
         if (!scopeCheck.allowed) {
@@ -3335,6 +3335,7 @@ export class Session {
   private createScopeResolver(): SessionScopeResolver {
     return createDaemonScopeResolver({
       authorization: this.authorization,
+      paseoHome: this.paseoHome,
       projectRegistry: this.projectRegistry,
       workspaceRegistry: this.workspaceRegistry,
       agentManager: this.agentManager,

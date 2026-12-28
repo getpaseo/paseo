@@ -1,6 +1,7 @@
 import type { SessionAuthorization, WorkspaceScopeTarget } from "../authorization/index.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
+import { isAttachmentFile } from "../attachment-files.js";
 import type {
   PersistedWorkspaceRecord,
   ProjectRegistry,
@@ -24,6 +25,7 @@ function toScopeTarget(record: PersistedWorkspaceRecord): WorkspaceScopeTarget {
 /** Answers what an authorization's scope covers, from this daemon's projects, workspaces and agents. */
 export function createDaemonScopeResolver(deps: {
   authorization: SessionAuthorization;
+  paseoHome: string;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
   agentManager: AgentManager;
@@ -34,6 +36,7 @@ export function createDaemonScopeResolver(deps: {
   const { authorization, projectRegistry, workspaceRegistry, agentManager, agentStorage } = deps;
   return createSessionScopeResolver({
     authorization,
+    isAttachmentFile: (filePath) => isAttachmentFile(deps.paseoHome, filePath),
     listProjects: async () =>
       (await projectRegistry.list()).map((project) => ({
         id: project.projectId,

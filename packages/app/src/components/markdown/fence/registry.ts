@@ -43,7 +43,8 @@ export function codeFencePhase({
 
 const PRIORITY_ORDER: Record<CodeFenceRenderer["priority"], number> = { plugin: 0, builtin: 1 };
 
-function normalizeLanguage(language: string): string {
+/** How a language is compared, once its label is decoded. */
+export function normalizeLanguage(language: string): string {
   return language.trim().toLowerCase();
 }
 
