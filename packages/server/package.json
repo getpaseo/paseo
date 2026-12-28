@@ -44,6 +44,11 @@
       "source": "./src/server/source-loader.ts",
       "default": "./dist/server/server/source-loader.js"
     },
+    "./compile-cache": {
+      "types": "./dist/server/server/compile-cache.d.ts",
+      "source": "./src/server/compile-cache.ts",
+      "default": "./dist/server/server/compile-cache.js"
+    },
     "./daemon-files": {
       "types": "./dist/server/server/daemon-files.d.ts",
       "source": "./src/server/daemon-files.ts",
