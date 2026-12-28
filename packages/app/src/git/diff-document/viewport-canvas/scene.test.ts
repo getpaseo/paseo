@@ -145,7 +145,7 @@ describe("paintScene", () => {
     expect(headers[0]?.y).toBe(0);
   });
 
-  it("reverses smoothly when scrolling back up off a hand-off", () => {
+  it("positions headers accurately at mid-handoff and earlier offsets", () => {
     const mid = paintedFrom({ top: 515 });
     expect(yOf(mid, "a header")).toBe(0);
     expect(yOf(mid, "b header")).toBe(15);

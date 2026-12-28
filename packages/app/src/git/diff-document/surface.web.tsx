@@ -70,6 +70,28 @@ interface StickyHeaderCanvasSlot {
   typography: DiffSurfaceProps["headerTypography"] | null;
 }
 
+const DIFF_LAYER = {
+  canvas: 1,
+  inlineStickyCanvas: 2,
+  inlineHeaderSection: 3,
+  reviewThread: 4,
+  pinnedStickyCanvas: 5,
+  pinnedHeaderSection: 6,
+} as const;
+
+function headerSectionHeight(
+  file: Pick<DiffFileSection, "top" | "bottom" | "headerHeight">,
+  documentHeight: number,
+): number {
+  return Math.min(documentHeight, file.bottom + file.headerHeight) - file.top;
+}
+
+function applyHeaderSectionLayer(section: HTMLDivElement, isPinned: boolean): void {
+  section.style.zIndex = String(
+    isPinned ? DIFF_LAYER.pinnedHeaderSection : DIFF_LAYER.inlineHeaderSection,
+  );
+}
+
 function updatePinnedSectionOrder(input: {
   sections: Map<string, HTMLDivElement>;
   pinnedPathRef: React.MutableRefObject<string | null>;
@@ -79,9 +101,9 @@ function updatePinnedSectionOrder(input: {
   const previous = input.pinnedPathRef.current
     ? input.sections.get(input.pinnedPathRef.current)
     : undefined;
-  if (previous) previous.style.zIndex = "3";
+  if (previous) applyHeaderSectionLayer(previous, false);
   const next = input.nextPath ? input.sections.get(input.nextPath) : undefined;
-  if (next) next.style.zIndex = "4";
+  if (next) applyHeaderSectionLayer(next, true);
   input.pinnedPathRef.current = input.nextPath;
 }
 
@@ -107,8 +129,10 @@ function paintStickyHeaderSlot(input: {
 
   section.style.display = "block";
   section.style.top = `${file.top}px`;
-  section.style.height = `${Math.min(input.documentHeight, file.bottom + file.headerHeight) - file.top}px`;
-  section.style.zIndex = input.isPinned ? "3" : "2";
+  section.style.height = `${headerSectionHeight(file, input.documentHeight)}px`;
+  section.style.zIndex = String(
+    input.isPinned ? DIFF_LAYER.pinnedStickyCanvas : DIFF_LAYER.inlineStickyCanvas,
+  );
   section.dataset.diffStickyHeaderPath = file.path;
   const active = activePath === file.path;
   const canReusePaint =
@@ -1014,7 +1038,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
               file={file}
               documentHeight={model.height}
               sectionsRef={headerSectionsRef}
-              isPinned={pinnedSectionPathRef.current === file.path}
+              pinnedPathRef={pinnedSectionPathRef}
             >
               <DocumentFileHeader
                 file={file}
@@ -1173,30 +1197,33 @@ function WebFileHeaderSection({
   file,
   documentHeight,
   sectionsRef,
-  isPinned,
+  pinnedPathRef,
   children,
 }: {
   file: ReturnType<typeof buildDiffDocumentModel>["files"][number];
   documentHeight: number;
   sectionsRef: React.RefObject<Map<string, HTMLDivElement>>;
-  isPinned: boolean;
+  pinnedPathRef: React.RefObject<string | null>;
   children: React.ReactNode;
 }) {
   const registerSection = useCallback(
     (node: HTMLDivElement | null) => {
-      if (node) sectionsRef.current.set(file.path, node);
-      else sectionsRef.current.delete(file.path);
+      if (node) {
+        sectionsRef.current.set(file.path, node);
+        applyHeaderSectionLayer(node, pinnedPathRef.current === file.path);
+      } else {
+        sectionsRef.current.delete(file.path);
+      }
     },
-    [file.path, sectionsRef],
+    [file.path, pinnedPathRef, sectionsRef],
   );
   const style = useMemo<React.CSSProperties>(
     () => ({
       ...FILE_SECTION_STYLE,
-      zIndex: isPinned ? 4 : 3,
       top: file.top,
-      height: Math.min(documentHeight, file.bottom + file.headerHeight) - file.top,
+      height: headerSectionHeight(file, documentHeight),
     }),
-    [documentHeight, file.bottom, file.headerHeight, file.top, isPinned],
+    [documentHeight, file],
   );
   const bodyMarkerStyle = useMemo<React.CSSProperties>(
     () => ({
@@ -1307,7 +1334,7 @@ const FILE_SECTION_STYLE: React.CSSProperties = {
   position: "absolute",
   left: 0,
   right: 0,
-  zIndex: 3,
+  zIndex: DIFF_LAYER.inlineHeaderSection,
   pointerEvents: "none",
   userSelect: "none",
 };
@@ -1316,7 +1343,7 @@ const STICKY_CANVAS_SECTION_STYLE: React.CSSProperties = {
   display: "none",
   left: 0,
   right: 0,
-  zIndex: 2,
+  zIndex: DIFF_LAYER.inlineStickyCanvas,
   pointerEvents: "none",
 };
 const STICKY_CANVAS_STYLE: React.CSSProperties = {
@@ -1338,12 +1365,16 @@ const BODY_MARKER_STYLE: React.CSSProperties = {
   right: 0,
   pointerEvents: "none",
 };
-const REVIEW_STYLE: React.CSSProperties = { position: "absolute", zIndex: 4, userSelect: "text" };
+const REVIEW_STYLE: React.CSSProperties = {
+  position: "absolute",
+  zIndex: DIFF_LAYER.reviewThread,
+  userSelect: "text",
+};
 const CANVAS_STYLE: React.CSSProperties = {
   position: "absolute",
   top: 0,
   left: 0,
-  zIndex: 1,
+  zIndex: DIFF_LAYER.canvas,
   pointerEvents: "none",
 };
 const AFFORDANCE_STYLE: ViewStyle = {

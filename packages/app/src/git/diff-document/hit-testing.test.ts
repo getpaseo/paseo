@@ -184,27 +184,9 @@ describe("diff hit testing", () => {
   });
 
   it("hits the active pinned header while an incoming header slides underneath it", () => {
-    const first: ParsedDiffFile = {
-      path: "src/a.ts",
-      isNew: false,
-      isDeleted: false,
-      additions: 1,
-      deletions: 0,
-      hunks: [
-        {
-          oldStart: 1,
-          oldCount: 0,
-          newStart: 1,
-          newCount: 1,
-          lines: [
-            { type: "header", content: "@@ -1,0 +1,1 @@" },
-            { type: "add", content: "first line" },
-          ],
-        },
-      ],
-    };
-    const second: ParsedDiffFile = { ...first, path: "src/b.ts" };
-    const model = buildModel("unused", { files: [first, second], wrapLines: false });
+    const fileAInput = singleAdditionFile("src/a.ts", "first line");
+    const fileBInput = singleAdditionFile("src/b.ts", "second line");
+    const model = buildModel("unused", { files: [fileAInput, fileBInput], wrapLines: false });
     const fileA = model.files[0]!;
     const fileB = model.files[1]!;
     // Scroll so fileB's header is halfway underneath fileA's stationary pinned header (overlap = 15px).
@@ -394,6 +376,28 @@ function position(
     cellIndex,
     side: cell.reviewTarget?.side ?? (cellIndex === 0 ? "old" : "new"),
     sourceOffset: cellOffset,
+  };
+}
+
+function singleAdditionFile(path: string, content: string): ParsedDiffFile {
+  return {
+    path,
+    isNew: false,
+    isDeleted: false,
+    additions: 1,
+    deletions: 0,
+    hunks: [
+      {
+        oldStart: 1,
+        oldCount: 0,
+        newStart: 1,
+        newCount: 1,
+        lines: [
+          { type: "header", content: "@@ -1,0 +1,1 @@" },
+          { type: "add", content },
+        ],
+      },
+    ],
   };
 }
 
