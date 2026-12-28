@@ -2,6 +2,7 @@ import { createElement, type ReactElement } from "react";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { RootContent } from "mdast";
 import { describe, expect, it } from "vitest";
+import { parseFences } from "./closing-lines";
 import { createCodeFenceRegistry, type CodeFence, type CodeFenceRegistry } from "./registry";
 import { splitCodeFences, type CodeFenceSegment } from "./split";
 
@@ -23,7 +24,8 @@ function split(
   markdown: string,
   { streaming = false, registry = registryFor() } = {},
 ): CodeFenceSegment[] {
-  return splitCodeFences(markdown, { registry, streaming });
+  const messagePhase = streaming ? "streaming" : "complete";
+  return splitCodeFences(markdown, { registry, streaming, messagePhase });
 }
 
 function summarize(segments: CodeFenceSegment[]) {
@@ -41,6 +43,8 @@ function fences(segments: CodeFenceSegment[]): CodeFence[] {
 }
 
 const DIAGRAM = "```mermaid\ngraph TD\nA-->B\n```";
+/** What a renderer is told about a fence with its closing line, in a message that is over. */
+const FINISHED = { phase: "complete", closed: true, messagePhase: "complete" } as const;
 
 describe("splitting registered code fences out of Markdown", () => {
   it("cuts only registered fences", () => {
@@ -48,7 +52,7 @@ describe("splitting registered code fences out of Markdown", () => {
 
     expect(summarize(split(source))).toEqual([
       { markdown: "First.\n\n```ts\nconst n = 1;\n```\n\n" },
-      { fence: { code: "graph TD\nA-->B", language: "mermaid", phase: "complete" } },
+      { fence: { code: "graph TD\nA-->B", language: "mermaid", ...FINISHED } },
       { markdown: "\n\n> Last." },
     ]);
   });
@@ -63,9 +67,13 @@ describe("splitting registered code fences out of Markdown", () => {
     const parsed: string[] = [];
     const parse = (markdown: string) => {
       parsed.push(markdown);
-      return fromMarkdown(markdown);
+      return parseFences(markdown);
     };
-    const options = { registry: registryFor(["mermaid", "c++"]), streaming: false };
+    const options = {
+      registry: registryFor(["mermaid", "c++"]),
+      streaming: false,
+      messagePhase: "complete",
+    } as const;
     const prose = "Mermaid and C++ are mentioned here.\n\n```ts\nconst n = 1;\n```";
 
     expect(summarize(splitCodeFences(prose, options, parse))).toEqual([{ markdown: prose }]);
@@ -83,7 +91,7 @@ describe("splitting registered code fences out of Markdown", () => {
 
     expect(summarize(split(source, { registry }))).toEqual([
       { markdown: `${declined}\n\nBetween.\n\n` },
-      { fence: { code: "keep", language: "csv", phase: "complete" } },
+      { fence: { code: "keep", language: "csv", ...FINISHED } },
     ]);
     expect(summarize(split(declined, { registry }))).toEqual([{ markdown: declined }]);
   });
@@ -100,7 +108,15 @@ describe("splitting registered code fences out of Markdown", () => {
 
   it("recognizes mixed-case fence info and unclosed fences", () => {
     expect(summarize(split("```Mermaid title\ngraph TD\nA-->B", { streaming: true }))).toEqual([
-      { fence: { code: "graph TD\nA-->B", language: "mermaid", phase: "streaming" } },
+      {
+        fence: {
+          code: "graph TD\nA-->B",
+          language: "mermaid",
+          phase: "streaming",
+          closed: false,
+          messagePhase: "streaming",
+        },
+      },
     ]);
   });
 
@@ -477,4 +493,44 @@ describe("code fence phase", () => {
   it("closes a fence when its quote ends", () => {
     expect(phases("> ```mermaid\n> graph TD\n\nAfter", true)).toEqual(["complete"]);
   });
+});
+
+describe("code fence closing line", () => {
+  const closed = (markdown: string, streaming = false) =>
+    fences(split(markdown, { streaming })).map((fence) => fence.closed);
+
+  it.each([
+    ["a fence", DIAGRAM, true],
+    ["a fence with no code", "```mermaid\n```", true],
+    ["a longer closing line with spaces after it", "```mermaid\nA\n`````  \n", true],
+    ["a fence in a quote", "> ```mermaid\n> A\n> ```", true],
+    ["a fence in a list item", "- One\n\n  ```mermaid\n  A\n  ```\n- Two", true],
+    ["a fence that stops at its code", "```mermaid\nA", false],
+    ["a fence that stops at its opening line", "```mermaid", false],
+    ["a partial closing line", "```mermaid\nA\n``", false],
+    ["the other fence character", "~~~mermaid\nA\n```", false],
+    ["a quoted closing line outside a quote", "```mermaid\nA\n> ```", false],
+    ["a fence that its quote ended", "> ```mermaid\n> A\n\nAfter.", false],
+    ["a fence that its list item ended", "- ```mermaid\n  A\n- Two\n\nAfter.", false],
+  ])("is read from the source, for %s", (_name, markdown, expected) => {
+    expect(closed(markdown)).toEqual([expected]);
+    expect(closed(markdown, true)).toEqual([expected]);
+  });
+
+  it("is told apart for each fence", () => {
+    expect(closed(`${DIAGRAM}\n\n> \`\`\`mermaid\n> A\n\n${DIAGRAM}\n\n\`\`\`mermaid\nA`)).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+  });
+});
+
+it("tells a fence in a settled part that its message is still streaming", () => {
+  const options = { registry: registryFor(), streaming: false, messagePhase: "streaming" } as const;
+
+  expect(fences(splitCodeFences(DIAGRAM, options))).toEqual([
+    { code: "graph TD\nA-->B", language: "mermaid", ...FINISHED, messagePhase: "streaming" },
+  ]);
 });

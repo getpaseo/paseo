@@ -23,6 +23,7 @@ import {
   useAssistantFileLinkEnvironment,
   type AssistantFileLinkSource,
 } from "@/assistant-file-links";
+import type { MarkdownPhase } from "@/hooks/use-revealed-text";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useLeavePluginOverlay } from "@/plugins/overlay-leave";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
@@ -191,6 +192,7 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   /** Muted text colour. Compact surfaces only. */
   muted?: boolean;
   selectable?: boolean;
+  /** Whether `text` may still grow, because more arrives or paced text is not all shown. */
   streaming?: boolean;
   agentCommands?: boolean;
   /**
@@ -237,6 +239,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
       fenceLanguages: registry.languages(),
       streaming: props.streaming === true,
     }) ?? unsplitMarkdown(props.text);
+  // Every part has the message's phase, also a closed one whose own text no longer streams.
+  const messagePhase = props.streaming ? "streaming" : "complete";
   // The first part stays mounted from the first streamed frame to the completed message, and a part
   // with a rendered fence from the fence's first frame, so completion and every boundary move
   // re-render them instead of replacing them. That needs one list of children. Sealed head
@@ -247,6 +251,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
       {...props}
       text={part.text}
       streaming={false}
+      messagePhase={messagePhase}
       holdsFence={part.holdsFence}
       imageOccurrence={imageOccurrence}
       ephemeralOccurrence={isEphemeral}
@@ -258,6 +263,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
       <Part
         key={tail.key}
         {...props}
+        messagePhase={messagePhase}
         holdsFence={tail.holdsFence}
         imageOccurrence={imageOccurrence}
         ephemeralOccurrence={isEphemeral}
@@ -275,6 +281,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
           text={stableTail}
           revealedText={props.text}
           streaming
+          messagePhase={messagePhase}
           preStabilized
           holdsFence={tail.holdsFence}
           imageOccurrence={imageOccurrence}
@@ -287,6 +294,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
 });
 
 interface MarkdownPartProps extends MarkdownRendererProps {
+  /** The phase of the whole message. `streaming` is about this part's own text. */
+  messagePhase: MarkdownPhase;
   preStabilized?: boolean;
   /** The message as it has arrived, for a part whose `text` was stabilized. */
   revealedText?: string;
@@ -380,6 +389,7 @@ interface MarkdownPartBodyProps {
   muted: boolean;
   selectable: boolean;
   streaming: boolean;
+  messagePhase: MarkdownPhase;
   httpsOnly: boolean;
   softBreaks: MarkdownSoftBreaks;
   revealedText?: string;
@@ -397,6 +407,7 @@ function MarkdownPartBody({
   muted,
   selectable,
   streaming,
+  messagePhase,
   httpsOnly,
   softBreaks,
   revealedText,
@@ -500,10 +511,10 @@ function MarkdownPartBody({
     activeMatchers,
     builtInLinkPattern,
   );
-  const segments = useCodeFenceSegments(markdown, streaming);
+  const segments = useCodeFenceSegments({ markdown, streaming, messagePhase });
   return (
     <LinkModeContext.Provider value={linkMode}>
-      <CodeFenceDocument markdown={markdown} streaming={streaming}>
+      <CodeFenceDocument markdown={markdown} streaming={streaming} messagePhase={messagePhase}>
         <LinkMenu describeLink={describeLink}>
           <MarkdownBlockStack imageSources={imageSources}>
             {segments.map((segment) =>
@@ -576,6 +587,7 @@ const MarkdownPart = memo(function MarkdownPart({
   muted = false,
   selectable = true,
   streaming = false,
+  messagePhase,
   preStabilized = false,
   agentCommands: _agentCommands,
   destinations = "host",
@@ -629,6 +641,7 @@ const MarkdownPart = memo(function MarkdownPart({
         muted={muted}
         selectable={selectable}
         streaming={streaming}
+        messagePhase={messagePhase}
         httpsOnly={httpsOnly}
         softBreaks={softBreaks}
         revealedText={revealedText}
@@ -651,6 +664,7 @@ const MarkdownPart = memo(function MarkdownPart({
       muted={muted}
       selectable={selectable}
       streaming={streaming}
+      messagePhase={messagePhase}
       httpsOnly={httpsOnly}
       softBreaks={softBreaks}
       revealedText={revealedText}

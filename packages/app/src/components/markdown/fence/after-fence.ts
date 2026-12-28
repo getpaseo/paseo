@@ -1,5 +1,6 @@
 import type { Blockquote, Code, List, ListItem, RootContent } from "mdast";
 import { matchListMarkerAt } from "../block-scan";
+import type { ParsedFences } from "./closing-lines";
 
 export type FenceContainer = Blockquote | List | ListItem;
 
@@ -166,23 +167,18 @@ function renumberItem(lines: string[], lineCount: number, number: number): strin
 
 /**
  * The line that closes the fence a container ends in, or `null` if there is none or it has its own.
- * `lines` run to the container's end, and `startLine` is the number of the first one.
+ * Only a fence that opens on `startLine` or later counts.
  */
 function missingFenceEnd(
-  lines: readonly string[],
+  source: string,
   startLine: number,
   container: FenceContainer,
-  prefixes: readonly ContainerPrefix[],
+  closingLines: ParsedFences["closingLines"],
 ): string | null {
   const last = container.children.at(-1);
   if (last?.type !== "code" || last.position!.start.line < startLine) return null;
-  const [opening, ...rest] = lines
-    .slice(last.position!.start.line - startLine)
-    .map((line) => unwrapLine(line, prefixes).trimEnd());
-  const fence = opening?.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
-  if (!fence) return null;
-  const ending = rest.findLast((line) => line)?.match(/^ {0,3}(`+|~+)$/)?.[1];
-  return ending?.startsWith(fence) ? null : fence;
+  if (closingLines.get(last) !== false) return null;
+  return source.slice(last.position!.start.offset).match(/^(?:`+|~+)/)![0];
 }
 
 function trimBlankLines(lines: string[]): string[] {
@@ -193,19 +189,23 @@ function trimBlankLines(lines: string[]): string[] {
 
 /** What follows `child` in one of its containers, before the container ends. */
 function partAfter({
+  source,
   text,
   startLine,
   container,
   child,
   prefixes,
   codeColumns,
+  closingLines,
 }: {
+  source: string;
   text: string;
   startLine: number;
   container: FenceContainer | null;
   child: FenceContainer | Code;
   prefixes: readonly ContainerPrefix[];
   codeColumns: ReadonlyMap<number, number>;
+  closingLines: ParsedFences["closingLines"];
 }): Part {
   const sourceLines = text.split(LINE_ENDING);
   if (!container) return { quotes: 0, lines: trimBlankLines(sourceLines), fenceEnd: null };
@@ -216,7 +216,7 @@ function partAfter({
       unwrapLine(line, prefixes, codeColumns.get(startLine + index)),
     ),
   );
-  const fenceEnd = missingFenceEnd(sourceLines, startLine, container, prefixes);
+  const fenceEnd = missingFenceEnd(source, startLine, container, closingLines);
   if (container.type !== "list" || !container.ordered) return { quotes, lines, fenceEnd };
 
   const index = container.children.indexOf(child as ListItem) + 1;
@@ -256,6 +256,7 @@ export function markdownAfterFence(
   source: string,
   { node, containers }: CutFence,
   end: number,
+  closingLines: ParsedFences["closingLines"],
 ): string {
   let from = node.position!.end.offset!;
   if (containers.length === 0) return source.slice(from, end);
@@ -269,12 +270,14 @@ export function markdownAfterFence(
     const to = container ? Math.min(containerEnd(source, container), end) : end;
     const text = source.slice(from, to);
     const part = partAfter({
+      source,
       text,
       startLine,
       container,
       child: containers[depth] ?? node,
       prefixes: containerPrefixes(source, containers.slice(0, depth)),
       codeColumns,
+      closingLines,
     });
     if (part.lines.length > 0) parts.push(part);
     startLine += text.split(LINE_ENDING).length - 1;

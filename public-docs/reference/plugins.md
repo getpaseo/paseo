@@ -3501,15 +3501,26 @@ export default function contribute(client: PluginClientContext) {
 
 `render` receives `PluginCodeBlockRenderInput`:
 
-| Field                     | Meaning                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------ |
-| `code`                    | The text between the fence lines.                                              |
-| `language`                | The block's language in lowercase. One renderer can handle several.            |
-| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`. |
-| `context`                 | Where the Markdown is shown. See the next table.                               |
-| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                     |
+| Field                     | Meaning                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `code`                    | The text between the fence lines.                                                                                         |
+| `language`                | The block's language in lowercase. One renderer can handle several.                                                       |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`.                                            |
+| `closed`                  | Whether the Markdown has the line that closes the fence.                                                                  |
+| `messagePhase`            | `"streaming"` until the message around the block has finished and its text has stopped appearing, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                                                                          |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                                |
 
-`phase` is about one block. A block becomes `"complete"` when its fence closes, even if the agent is still writing the rest of the reply.
+`phase` and `closed` are about one block, and `messagePhase` is about the whole message:
+
+| The block                                          | `phase`       | `closed` | `messagePhase` |
+| -------------------------------------------------- | ------------- | -------- | -------------- |
+| Is still being written                             | `"streaming"` | `false`  | `"streaming"`  |
+| Is closed, and the agent is still writing below it | `"complete"`  | `true`   | `"streaming"`  |
+| Is closed in a finished message                    | `"complete"`  | `true`   | `"complete"`   |
+| Has no closing line in a finished message          | `"complete"`  | `false`  | `"complete"`   |
+
+Wait for `messagePhase` to be `"complete"` before you offer an action that should follow the whole reply, such as sending a form. Paseo can shorten a very long message, and `messagePhase` is then `"complete"` without the rest on screen. Check `closed` before you act on a block that may have been cut off. In Markdown that does not stream, such as a file preview, `messagePhase` is always `"complete"`.
 
 `context` decides which IDs you get:
 
@@ -3535,7 +3546,7 @@ When several renderers name a language, Paseo asks them in order of plugin ID an
 Failures leave the user with the code:
 
 - If `render` returns `null` or `undefined`, or throws, Paseo asks the next renderer and then shows the normal code block.
-- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block changes or the plugin reloads.
+- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block or its message's phase changes, or the plugin reloads.
 
 Your element fills the Markdown column with no padding or card around it. Copying a selection across it on web and desktop copies the original code block. On iOS and Android, a text selection stops at your element.
 
