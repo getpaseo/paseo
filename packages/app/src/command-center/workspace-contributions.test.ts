@@ -25,13 +25,12 @@ function source(gitActions: GitActions): {
   dispatched: string[];
   copiedPaths: number;
   copiedBranchNames: number;
-  archivedWorkspaces: number;
   toggledLabels: Array<{ name: string; assigned: boolean }>;
 } {
   const runGitActions: GitAction[] = [];
   const dispatched: string[] = [];
   const toggledLabels: Array<{ name: string; assigned: boolean }> = [];
-  const counters = { copiedPaths: 0, copiedBranchNames: 0, archivedWorkspaces: 0 };
+  const counters = { copiedPaths: 0, copiedBranchNames: 0 };
   return {
     value: {
       gitActions,
@@ -91,6 +90,7 @@ function source(gitActions: GitActions): {
         isGit: false,
         canPin: false,
         canShowSetup: false,
+        canArchive: true,
       },
       activeTabKind: null,
       activeTabIndex: -1,
@@ -100,9 +100,6 @@ function source(gitActions: GitActions): {
       labelCatalog: null,
       dispatch: (actionId) => dispatched.push(actionId),
       runGitAction: (action) => runGitActions.push(action),
-      archiveWorkspace: () => {
-        counters.archivedWorkspaces += 1;
-      },
       copyPath: () => {
         counters.copiedPaths += 1;
       },
@@ -122,25 +119,30 @@ function source(gitActions: GitActions): {
     get copiedBranchNames() {
       return counters.copiedBranchNames;
     },
-    get archivedWorkspaces() {
-      return counters.archivedWorkspaces;
-    },
   };
 }
 
 describe("workspace command center contributions", () => {
-  it("offers archive in a non-Git workspace and runs the workspace's archive", () => {
+  it.each([
+    { name: "a Git", isGit: true },
+    { name: "a non-Git", isGit: false },
+  ])("offers archive in $name workspace through the archive action", ({ isGit }) => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
+    fixture.value.capabilities.isGit = isGit;
+    fixture.value.shortcutKeys = (actionId) =>
+      actionId === "paseo.workspace.archive" ? [["mod", "Backspace"]] : undefined;
 
     const archive = buildWorkspaceCommandCenterContributions(fixture.value).find(
       (item) => item.id === "workspace:archive",
     );
 
     expect(archive?.visibility).toBe("query");
-    expect(archive?.presentation).toMatchObject({ title: "Archive workspace" });
+    expect(archive?.presentation).toMatchObject({
+      title: "Archive workspace",
+      shortcutKeys: [["mod", "Backspace"]],
+    });
     archive?.run?.();
-    expect(fixture.archivedWorkspaces).toBe(1);
-    expect(fixture.dispatched).toEqual([]);
+    expect(fixture.dispatched).toEqual(["paseo.workspace.archive"]);
   });
 
   it("offers Search files as an always-visible sub-list action", () => {
@@ -188,23 +190,24 @@ describe("workspace command center contributions", () => {
 
   it("omits archive while the workspace cannot be archived", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
-    fixture.value.archiveWorkspace = null;
+    fixture.value.capabilities.canArchive = false;
 
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
 
     expect(contributions.some((item) => item.id === "workspace:archive")).toBe(false);
   });
 
-  it("lists archive once in a Git workspace, through its Git action", () => {
-    const archive = gitAction("archive-workspace", "Archive workspace");
-    const fixture = source({ primary: null, secondary: [archive], menu: [] });
-    fixture.value.capabilities.isGit = true;
+  it("badges a Git row with the keys bound to its registry action", () => {
+    const fetch: GitAction = { ...gitAction("fetch", "Fetch"), commandId: "paseo.git.fetch" };
+    const fixture = source({ primary: fetch, secondary: [], menu: [] });
+    fixture.value.shortcutKeys = (actionId) =>
+      actionId === "paseo.git.fetch" ? [["mod", "F"]] : undefined;
 
-    const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
+    const row = buildWorkspaceCommandCenterContributions(fixture.value).find(
+      (item) => item.id === "git:fetch",
+    );
 
-    expect(
-      contributions.filter((item) => item.id.includes("archive")).map((item) => item.id),
-    ).toEqual(["git:archive-workspace"]);
+    expect(row?.presentation).toMatchObject({ shortcutKeys: [["mod", "F"]] });
   });
 
   it("makes only the policy-selected primary Git action default-visible and runs it", () => {
@@ -278,6 +281,7 @@ describe("workspace command center contributions", () => {
       isGit: false,
       canPin: false,
       canShowSetup: false,
+      canArchive: false,
     };
 
     const contributions = buildWorkspaceCommandCenterContributions(fixture.value);

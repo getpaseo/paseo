@@ -71,6 +71,32 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
     ],
   },
   {
+    id: "git",
+    titleKey: "settings.shortcuts.sections.git",
+    rows: [
+      { actionId: "paseo.git.fetch", labelKey: "workspace.git.actions.fetch.label" },
+      { actionId: "paseo.git.pull", labelKey: "workspace.git.actions.pull.label" },
+      { actionId: "paseo.git.pull.rebase", labelKey: "workspace.git.actions.pullRebase.label" },
+      { actionId: "paseo.git.push", labelKey: "workspace.git.actions.push.label" },
+      { actionId: "paseo.git.push.force", labelKey: "workspace.git.actions.forcePush.label" },
+      { actionId: "paseo.git.sync", labelKey: "workspace.git.actions.sync.label" },
+      { actionId: "paseo.git.commit", labelKey: "workspace.git.actions.commit.label" },
+      { actionId: "paseo.git.commit.push", labelKey: "workspace.git.actions.commitAndPush.label" },
+      {
+        actionId: "paseo.git.commit.pr",
+        labelKey: "workspace.git.actions.commitPushAndCreatePr.label",
+      },
+      { actionId: "paseo.git.pr.create", labelKey: "workspace.git.actions.createPr.label" },
+      { actionId: "paseo.git.pr.view", labelKey: "workspace.git.actions.viewPr" },
+      { actionId: "paseo.git.pr.merge", labelKey: "workspace.git.actions.mergePr.label" },
+      { actionId: "paseo.git.branch.merge", labelKey: "workspace.git.actions.mergeBranch.label" },
+      {
+        actionId: "paseo.git.branch.update",
+        labelKey: "workspace.git.actions.mergeFromBase.commandLabel",
+      },
+    ],
+  },
+  {
     id: "tabs-panes",
     titleKey: "settings.shortcuts.sections.tabsPanes",
     rows: [
