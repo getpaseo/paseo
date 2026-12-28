@@ -139,7 +139,15 @@ export interface AgentCapabilityFlags extends ProtocolAgentCapabilityFlags {
   supportsAppendSystemPrompt?: boolean;
 }
 
+/** Internal admission constraints for a turn started from a plan review. */
+export interface PlanReviewTurn {
+  mode: "plan" | "implement";
+  permissionRequestId: string;
+  signal: AbortSignal;
+}
+
 export interface AgentRunOptions extends ProtocolAgentRunOptions {
+  planReview?: PlanReviewTurn;
   clientMessageId?: string;
 }
 
@@ -155,6 +163,8 @@ export type SteerResult =
   | { status: "unavailable" };
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
+  /** Supersede only this proposal while delivering a review steer. */
+  planPermissionRequestId?: string;
   expectedTurnId: string;
 }
 
@@ -296,8 +306,8 @@ export function isTurnTerminalEvent(event: AgentStreamEvent): event is TurnTermi
 
 /** A requested turn was canceled before the provider accepted it. */
 export class AgentTurnStartCanceledError extends Error {
-  constructor() {
-    super("Turn was canceled before starting");
+  constructor(message = "Turn was canceled before starting") {
+    super(message);
     this.name = "AgentTurnStartCanceledError";
   }
 }
@@ -531,6 +541,13 @@ export interface AgentPermissionResult {
   followUpPrompt?: AgentPromptInput;
 }
 
+export interface AgentPermissionResolutionOptions {
+  /** Release a blocking native plan prompt while retaining the proposal for a separate turn. */
+  deferPlanApproval?: true;
+  /** Withdraw a plain plan approval before the provider commits it. */
+  planApprovalSignal?: AbortSignal;
+}
+
 export interface AgentUsageSession {
   launch?: import("@getpaseo/plugin/server/provider").ProviderLaunch;
   provider: string;
@@ -606,9 +623,12 @@ export interface AgentSession {
   getCurrentMode(): Promise<string | null>;
   setMode(modeId: string): Promise<void | AgentProviderNotice>;
   getPendingPermissions(): AgentPermissionRequest[];
+  /** A provider-held plan approval whose native request was released and survives turn termination. */
+  getDeferredPlanApprovalId?(): string | undefined;
   respondToPermission(
     requestId: string,
     response: AgentPermissionResponse,
+    options?: AgentPermissionResolutionOptions,
   ): Promise<AgentPermissionResult | void>;
   /**
    * Null until a new provider process could resume this session. Reload, idle runtime collection

@@ -513,6 +513,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "agent.timeline.set_subscription.request": (msg, ctx) =>
     checkAllIds(msg.agentIds, (id) => ctx.allowsAgentId(id), "Agent"),
   agent_permission_response: loc,
+  "agent.plan.review.request": loc,
   "agent.unarchive.request": loc,
   archive_agent_request: loc,
   archive_workspace_request: loc,
@@ -928,6 +929,7 @@ const OUTBOUND_FILTERS: {
         : msg.payload.parentAgentId;
     return ctx.allowsAgentIdSync(parentAgentId) ? msg : null;
   },
+  "agent.plan.review.response": "unrestricted",
   "agent.queue.promote.response": "unrestricted",
   "agent.queue.sync.response": "handled_elsewhere",
   "agent.queue.update": "handled_elsewhere",
