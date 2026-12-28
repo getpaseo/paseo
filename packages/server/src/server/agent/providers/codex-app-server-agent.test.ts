@@ -4574,7 +4574,10 @@ describe("Codex app-server provider", () => {
                 prompt,
                 {
                   ...b,
-                  item: codexAgentItem("B."),
+                  item: {
+                    ...codexAgentItem("B."),
+                    type: emptyLastPage ? "AgentMessage" : "agentMessage",
+                  },
                   completedAtMs:
                     state === "pending" && scenario === "unfinished previous reply" ? null : 1000,
                 },
@@ -4728,6 +4731,85 @@ describe("Codex app-server provider", () => {
           { text: "B." },
           { text: "C?" },
           ...(status === "completed" ? [{ text: "C." }] : []),
+        ]);
+      } finally {
+        await codex.close();
+      }
+    },
+  );
+
+  test.each([
+    ["completed", "b"],
+    ["failed", "b"],
+    ["interrupted", "b"],
+    ["failed", "c"],
+    ["interrupted", "c"],
+    ["commentary", "c"],
+  ] as const)("reconciles adjacent replies after %s on turn %s", async (outcome, target) => {
+    const turns: unknown[] = [{ id: "b", items: [codexUserItem("b", "B")] }];
+    const codex = createReopenableCodexAgent({ "saved-thread": turns });
+    const { manager, agentId } = codex;
+    try {
+      const initial = await codex.loadCloseAndReopen();
+      const continued = ["b", "c"].map((id) => ({
+        id,
+        status: id === "b" ? "inProgress" : "completed",
+        items: [codexUserItem(id, id.toUpperCase()), codexAgentItem(id)],
+      }));
+      turns.splice(0, 1, ...continued);
+      expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+      expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+      continued[0].status = "completed";
+      if (outcome === "commentary") {
+        Object.assign(continued[1].items[1], { phase: "commentary" });
+      } else {
+        continued[target === "b" ? 0 : 1].status = outcome;
+      }
+      expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "appended" });
+      expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "unchanged" });
+      const page = await manager.fetchTimeline(agentId);
+      expect(page.rows.flatMap(({ item }) => ("text" in item ? [item.text] : []))).toEqual([
+        "B",
+        ...(outcome === "completed" ? ["b"] : []),
+        "C",
+        "c",
+      ]);
+      for (const row of page.rows) expect(row).not.toHaveProperty("historyReply");
+    } finally {
+      await codex.close();
+    }
+  });
+
+  test.each(["completed", "failed", "interrupted"])(
+    "keeps commentary out of the gap and appends only the next %s reply",
+    async (status) => {
+      const turns: unknown[] = [{ id: "b", items: [codexUserItem("b", "B")] }];
+      const codex = createReopenableCodexAgent({ "saved-thread": turns });
+      const { manager, agentId } = codex;
+      try {
+        const initial = await codex.loadCloseAndReopen();
+        const next = { id: "c", status, items: [codexUserItem("c", "C")] as unknown[] };
+        turns.splice(
+          0,
+          1,
+          {
+            id: "b",
+            status: "completed",
+            items: [codexUserItem("b", "B"), { ...codexAgentItem("working"), phase: "commentary" }],
+          },
+          next,
+        );
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+        next.items.push(codexAgentItem("c"));
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "appended" });
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+          kind: "unchanged",
+        });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject([
+          { text: "B" },
+          { text: "C" },
+          { text: "c" },
         ]);
       } finally {
         await codex.close();
@@ -8626,8 +8708,15 @@ process.stdin.on("data", (chunk) => {
         (event) => event.type === "timeline" && event.item.type === "assistant_message",
       );
       expect(answers).toHaveLength(2);
-      if (scenario === "commentary") expect(answers.at(-1)).not.toHaveProperty("turnId");
-      else expect(answers.at(-1)).toMatchObject({ turnId: "c" });
+      for (const answer of answers) expect(answer).not.toHaveProperty("turnId");
+      if (scenario === "wrong-thread") expect(answers.at(-1)).not.toHaveProperty("historyReply");
+      else
+        expect(answers.at(-1)).toMatchObject({
+          historyReply: {
+            messageId: "agent-c",
+            status: scenario === "commentary" ? "non_final" : "unsuccessful",
+          },
+        });
       const outcomes = history.filter((event) => event.type !== "timeline");
       if (scenario === "failed" || scenario === "interrupted") {
         expect(outcomes).toMatchObject([

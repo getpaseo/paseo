@@ -10,7 +10,6 @@ export type ProviderHistoryPlan =
       kind: "check_reply";
       promptSeq: number;
       reply: TimelineEntry;
-      messageId: string;
       continuation?: TimelineEntry[];
     }
   | { kind: "append"; entries: TimelineEntry[] }
@@ -117,11 +116,11 @@ function planFinalReply(
     (entries[last.start].provider === undefined || entries[last.start].provider === "codex") &&
     reply?.provider === "codex" &&
     reply.item.type === "assistant_message" &&
-    reply.item.messageId &&
+    (next || reply.item.messageId) &&
     reply.item.text.trim() &&
     !prompts.some((prompt) => prompt !== last && prompt.id === last.id)
   ) {
-    return { kind: "check_reply", promptSeq: row.seqStart, reply, messageId: reply.item.messageId };
+    return { kind: "check_reply", promptSeq: row.seqStart, reply };
   }
   return { kind: "unchanged" };
 }

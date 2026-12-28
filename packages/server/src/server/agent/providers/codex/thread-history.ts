@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { CodexAppServerResponseTooLargeError } from "./app-server-transport.js";
+import { normalizeCodexThreadItemType } from "./thread-item-type.js";
 
 // Codex clamps history pages to 100 rows.
 const PAGE_SIZE = 100;
@@ -225,7 +226,7 @@ function* readLegacyRows(
         verifyLatestTurn:
           turn === turns.at(-1) && index === turn.items.length - 1
             ? async (previousId) => ({
-                latest: previousId && !sameThread ? null : status,
+                latest: sameThread ? status : null,
                 previous:
                   sameThread && previousId && turns.at(-2)?.id === previousId
                     ? readHistoryStatus(undefined, turns.at(-2)?.status)
@@ -293,7 +294,7 @@ function isAgentMessage(item: unknown): boolean {
     typeof item === "object" &&
     item !== null &&
     "type" in item &&
-    (item.type === "agentMessage" || item.type === "AgentMessage")
+    normalizeCodexThreadItemType(item.type) === "agentMessage"
   );
 }
 

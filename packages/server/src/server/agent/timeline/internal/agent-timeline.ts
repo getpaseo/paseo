@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type {
   AgentMetric,
+  HistoryReply,
   AgentPersistenceHandle,
   AgentTimelineItem,
   ConversationRewindCut,
@@ -336,7 +337,8 @@ export class AgentTimeline {
       });
       const gap = plan.kind === "check_reply" ? head.seq - plan.promptSeq : 0;
       const last = gap === 1 ? await this.backendFor(scope).lastItem(scope) : undefined;
-      const resolved = plan.kind === "check_reply" ? resolveReply(plan, gap, last, options) : plan;
+      const resolved =
+        plan.kind === "check_reply" ? resolveReply(plan, entries, gap, last, options) : plan;
       if (resolved.kind !== "append") return resolved;
       const commits = await this.commit(scope, resolved.entries);
       const failure = publishCommitted(options?.publish, commits);
@@ -1037,54 +1039,73 @@ function withProviderMessageId(entry: TimelineEntry): TimelineEntry {
 }
 
 interface ReconcileOptions extends TimelineAppendOptions {
-  completedReplyId?: string;
-  previousReply?: { item: TimelineEntry["item"]; completed: boolean };
-  checkContinuation?: boolean;
+  replies?: readonly HistoryReply[];
   canRecoverReply?: () => boolean;
 }
 
 type ReplyPlan = Extract<ProviderHistoryPlan, { kind: "check_reply" }>;
 
-function verifiedReply(plan: ReplyPlan, options?: ReconcileOptions) {
-  const newer = plan.continuation?.[1]?.item;
-  if (!plan.continuation) return options?.completedReplyId === plan.messageId;
-  if (!newer) return options?.previousReply?.item === plan.reply.item;
-  return (
-    newer.type === "assistant_message" &&
-    !!newer.messageId &&
-    newer.messageId !== plan.messageId &&
-    options?.completedReplyId === newer.messageId &&
-    options?.previousReply?.item === plan.reply.item
-  );
+// Only unique provider message IDs can tie a replay outcome to a candidate.
+// Check the in-memory replay, never scan the owned transcript.
+function replyStatus(
+  item: AgentTimelineItem,
+  entries: readonly TimelineEntry[],
+  replies?: readonly HistoryReply[],
+): HistoryReply["status"] | undefined {
+  if (item.type !== "assistant_message" || !item.messageId?.trim()) return undefined;
+  const matches = replies?.filter((reply) => reply.messageId === item.messageId);
+  if (matches?.length !== 1) return undefined;
+  let seen = false;
+  for (const entry of entries) {
+    if (entry.item.type !== "assistant_message" || entry.item.messageId !== item.messageId)
+      continue;
+    if (seen) return undefined;
+    seen = true;
+  }
+  return matches[0].status;
+}
+
+function replyAction(
+  plan: ReplyPlan,
+  entries: readonly TimelineEntry[],
+  replies?: readonly HistoryReply[],
+): "recover" | "skip" | "retry" {
+  const status = replyStatus(plan.reply.item, entries, replies);
+  if (!plan.continuation) return status === "completed" ? "recover" : "retry";
+  const newer = plan.continuation[1];
+  if (newer) {
+    const nextStatus = replyStatus(newer.item, entries, replies);
+    if (!nextStatus) return "retry";
+    if (nextStatus !== "completed" || status === "non_final") return "skip";
+  }
+  // A prompt alone cannot establish that an earlier commentary was the final answer.
+  if (status === "unsuccessful") return "skip";
+  return status === "completed" ? "recover" : "retry";
 }
 
 function resolveReply(
   plan: ReplyPlan,
+  entries: readonly TimelineEntry[],
   gap: number,
   last: AgentTimelineItem | null | undefined,
   options?: ReconcileOptions,
 ):
   | { kind: "append"; entries: TimelineEntry[] }
   | Extract<TimelineReconcileResult, { kind: "diverged" | "unchanged" }> {
-  // A disconnect may leave one notification. Never repair across other output
-  // or when the next turn was terminally unsuccessful or not a final answer.
-  if (
-    gap > 1 ||
-    (gap === 1 && last?.type !== "notification") ||
-    (plan.continuation?.length === 2 && options?.checkContinuation === false)
-  ) {
+  // A disconnect may leave one notification. Never repair across other output.
+  if (gap > 1 || (gap === 1 && last?.type !== "notification")) {
     return plan.continuation
       ? { kind: "append", entries: plan.continuation }
       : { kind: "unchanged" };
   }
-  if (!verifiedReply(plan, options) || options?.canRecoverReply?.() === false) {
+  const action = replyAction(plan, entries, options?.replies);
+  if (action === "retry" || options?.canRecoverReply?.() === false) {
     return {
       kind: "diverged",
       reason: "The provider has a reply whose completion could not be verified",
     };
   }
-  // A terminal failure is conclusive too. Keep its partial output out of the local gap.
-  if (plan.continuation && options?.previousReply?.completed === false) {
+  if (plan.continuation && action === "skip") {
     return { kind: "append", entries: plan.continuation };
   }
   return { kind: "append", entries: [plan.reply, ...(plan.continuation ?? [])] };

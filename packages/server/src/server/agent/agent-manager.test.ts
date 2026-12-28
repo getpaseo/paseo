@@ -989,6 +989,7 @@ test("Reload agent keeps the history and its identity, and adds only what the pr
     { type: "assistant_message", text: "done" },
   ];
   let completed = false;
+  let misplaced = false;
   let stale = true;
   const starting = deferred<void>();
   const release = deferred<void>();
@@ -1001,10 +1002,21 @@ test("Reload agent keeps the history and its identity, and adds only what the pr
     }
 
     override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-      for (const item of providerHistory) yield { type: "timeline", provider: "codex", item };
-      if (completed) {
-        yield { type: "turn_completed", provider: "codex", turnId: stale ? "turn-3" : "turn-4" };
+      for (const item of providerHistory) {
+        let messageId: string | undefined;
+        if (item.type === "assistant_message") {
+          if (misplaced && item.text === "more") messageId = "answer-3";
+          else if (completed) messageId = item.messageId;
+        }
+        yield {
+          type: "timeline",
+          provider: "codex",
+          item,
+          historyReply: messageId ? { messageId, status: "completed" } : undefined,
+        };
       }
+      // A terminal event on its own does not identify a replayed reply.
+      yield { type: "turn_completed", provider: "codex", turnId: stale ? "turn-3" : "turn-4" };
     }
   }
   class HistoryClient extends TestAgentClient {
@@ -1067,6 +1079,9 @@ test("Reload agent keeps the history and its identity, and adds only what the pr
     expect(await reloadAgent(manager, agent.id)).toEqual({ kind: "appended" });
     providerHistory.push({ type: "assistant_message", text: "recovered", messageId: "answer-3" });
     expect(await reloadAgent(manager, agent.id)).toMatchObject({ kind: "diverged" });
+    misplaced = true;
+    expect(await reloadAgent(manager, agent.id)).toMatchObject({ kind: "diverged" });
+    misplaced = false;
     completed = true;
     const pending = manager.streamAgent(agent.id, "new prompt").next();
     try {
@@ -23371,72 +23386,3 @@ test("error attention first raised by a rename's state update is stored", async 
     attentionReason: "error",
   });
 });
-
-test.each([
-  ["completed", "b"],
-  ["failed", "b"],
-  ["interrupted", "b"],
-  ["failed", "c"],
-  ["interrupted", "c"],
-] as const)(
-  "replay verifies a %s turn %s separately before appending a later Codex turn",
-  async (outcome, target) => {
-    const cwd = mkdtempSync(join(tmpdir(), "agent-replay-continuation-"));
-    const prompt = { type: "user_message", text: "B", messageId: "b" } as const;
-    let replay = false;
-    let verified = false;
-    class Writer extends TestAgentSession {
-      override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-        if (!replay) return;
-        for (const id of ["b", "c"]) {
-          yield {
-            type: "timeline",
-            provider: "codex",
-            item: { ...prompt, text: id.toUpperCase(), messageId: id },
-          };
-          yield {
-            type: "timeline",
-            provider: "codex",
-            turnId: id === "c" ? id : undefined,
-            item: { type: "assistant_message", text: id, messageId: "answer-" + id },
-          };
-          if (id === "b" && !verified) continue;
-          if (verified && id === target && outcome === "failed")
-            yield { type: "turn_failed", provider: "codex", turnId: id, error: "failed" };
-          else if (verified && id === target && outcome === "interrupted")
-            yield { type: "turn_canceled", provider: "codex", turnId: id, reason: "interrupted" };
-          else yield { type: "turn_completed", provider: "codex", turnId: id };
-        }
-      }
-    }
-    const client = new TestAgentClient();
-    const session = new Writer({ provider: "codex", cwd });
-    vi.spyOn(client, "createSession").mockResolvedValue(session);
-    const manager = new AgentManager({
-      clients: { codex: client },
-      logger,
-      timeline: new AgentTimeline(new DeferredTimelineBackend()),
-    });
-    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
-      workspaceId: undefined,
-    });
-    try {
-      await manager.appendTimelineItem(id, prompt);
-      replay = true;
-      expect(await manager.reconcileProviderHistory(id)).toMatchObject({ kind: "diverged" });
-      verified = true;
-      expect(await manager.reconcileProviderHistory(id)).toMatchObject({ kind: "appended" });
-      expect(await manager.reconcileProviderHistory(id)).toMatchObject({ kind: "unchanged" });
-      const page = await manager.fetchTimeline(id);
-      expect(page.rows.flatMap(({ item }) => ("text" in item ? [item.text] : []))).toEqual([
-        "B",
-        ...(outcome === "completed" ? ["b"] : []),
-        "C",
-        "c",
-      ]);
-    } finally {
-      await manager.closeAgent(id);
-      rmSync(cwd, { recursive: true, force: true });
-    }
-  },
-);
