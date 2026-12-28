@@ -263,15 +263,7 @@ describe("Codex prompt hook rejection", () => {
     "fails a fully $status manager run and permits a corrected submission",
     async ({ status, entryKind }) => {
       const appServer = createFakeCodexAppServer();
-      const provider = createProviderWithFakeAppServer(appServer);
-      const client: AgentClient = {
-        provider: "codex",
-        capabilities: provider.capabilities,
-        isAvailable: async () => true,
-        fetchCatalog: async () => ({ models: [], modes: [] }),
-        createSession: (...args) => provider.createSession(...args),
-        resumeSession: (...args) => provider.resumeSession(...args),
-      };
+      const client = asInstalledClient(createProviderWithFakeAppServer(appServer));
       const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
       const agent = await manager.resumeAgentFromPersistence(
         { provider: "codex", sessionId: "thread-1" },
@@ -576,6 +568,7 @@ import {
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
 import { AgentManager } from "../agent-manager.js";
+import { buildDefaultPaseoSystemPrompt } from "../system-prompt.js";
 import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 import { isolatePaseoHome } from "../../../test-utils/isolated-paseo-home.js";
@@ -664,8 +657,20 @@ function createSession(
   return session;
 }
 
+/** The manager checks for a `codex` binary, which a fake app server has no use for. */
+function asInstalledClient(provider: CodexAppServerAgentClient): AgentClient {
+  return {
+    provider: "codex",
+    capabilities: provider.capabilities,
+    isAvailable: async () => true,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+    createSession: (...args) => provider.createSession(...args),
+    resumeSession: (...args) => provider.resumeSession(...args),
+  };
+}
+
 function createProviderWithFakeAppServer(
-  appServer: FakeCodexAppServer,
+  appServer: FakeCodexAppServer | (() => FakeCodexAppServer),
   options?: {
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
     providerInstance?: { id: string; label: string; extends: string | null };
@@ -673,7 +678,9 @@ function createProviderWithFakeAppServer(
 ): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger(), options?.runtimeSettings, {
     providerInstance: options?.providerInstance,
-    appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
+    appServerProcess: createFakeCodexAppServerProcess(() =>
+      typeof appServer === "function" ? appServer().child : appServer.child,
+    ),
   });
   const internals = castInternals<{
     goalsEnabledPromise: Promise<boolean> | null;
@@ -2922,6 +2929,36 @@ describe("Codex app-server provider", () => {
     expect(removal).toHaveLength(1);
     expect(JSON.stringify(removal[0]?.params)).toContain('\\"instructions\\":\\"\\"');
     await empty.close();
+  });
+
+  test("a host opting into the default system prompt injects it on the next resume", async () => {
+    let server = createFakeCodexAppServer();
+    const client = asInstalledClient(createProviderWithFakeAppServer(() => server));
+    const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
+    const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
+      workspaceId: undefined,
+    });
+    const reload = async () => {
+      server = createFakeCodexAppServer();
+      await manager.reloadAgentSession(agent.id);
+      return server.requests().filter((request) => request.method === "thread/inject_items");
+    };
+
+    const run = manager.runAgent(agent.id, "first");
+    await server.waitForTurnStart();
+    server.startsTurn({ threadId: "thread-1" });
+    server.completeTurn();
+    await run;
+
+    manager.setDefaultSystemPromptEnabled(true);
+    const injected = await reload();
+
+    expect(injected).toHaveLength(1);
+    expect(JSON.stringify(injected[0]?.params)).toContain(
+      buildDefaultPaseoSystemPrompt({ orchestration: false, browser: false }),
+    );
+    expect(await reload()).toEqual([]);
+    await manager.closeAgent(agent.id);
   });
 
   test("requires a compatible Codex version before creating a thread with plugin instructions", async () => {
