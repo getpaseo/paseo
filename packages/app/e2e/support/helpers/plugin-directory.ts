@@ -551,6 +551,7 @@ export async function stepThroughOpenListingImages(page: Page) {
   await expectOpenImage(page, "/media/shot-5.png");
   await page.getByTestId("attachment-lightbox-next").click();
   await expect(page.getByTestId("attachment-lightbox-close")).toHaveCSS("opacity", "1");
+  await expect(page.getByTestId("zoomable-viewport-zoom-in")).toHaveCSS("opacity", "1");
   await expectOpenImage(page, "/media/shot-1.png");
   await page.keyboard.press("ArrowLeft");
   await expectOpenImage(page, "/media/shot-5.png");
