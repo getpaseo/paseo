@@ -6,7 +6,6 @@
 | ------------------------------------------ | ----------------------- | ------------------- |
 | Packaged app / production daemon           | `127.0.0.1:6767`        | `~/.paseo`          |
 | Checkout dev daemon (`npm run dev:server`) | `127.0.0.1:6768`        | `.dev/paseo-home`   |
-| Windows dev (`npm run dev:win`)            | `localhost:6768`        | derived / temp home |
 | Expo web (`npm run dev:app`)               | `http://localhost:8081` | uses dev daemon     |
 | Desktop dev Expo (`npm run dev:desktop`)   | first free `8082-8089`  | scoped to dev root  |
 
