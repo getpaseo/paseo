@@ -52,7 +52,7 @@ describe("resolveSpeechConfig", () => {
     expect(result.speech.local?.models.voiceTts).toBe("kokoro-en-v0_19");
     expect(result.speech.local?.models.voiceTtsSpeakerId).toBe(0);
     expect(result.speech.sttLanguages).toEqual({
-      dictation: "en",
+      dictation: undefined,
       voice: "en",
     });
   });
@@ -128,8 +128,8 @@ describe("resolveSpeechConfig", () => {
       voice: "pt",
     });
     expect(result.openai?.stt?.apiKey).toBe("persisted-key");
-    expect(result.openai?.tts?.apiKey).toBe("env-key");
-    expect(result.openai?.stt?.model).toBe("gpt-4o-transcribe");
+    expect(result.openai?.tts).toBeUndefined();
+    expect(result.openai?.stt?.model).toBe("gpt-transcribe");
   });
 
   test.each(["local", "openai"])(

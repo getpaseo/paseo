@@ -2,7 +2,7 @@ import type {
   KnownStatusPayload,
   SessionInboundMessage,
   SessionOutboundMessage,
-} from "../../messages.js";
+} from "@getpaseo/protocol/messages";
 
 type Request = Extract<SessionInboundMessage, { requestId?: string }>;
 type ConventionalReply<T extends string> = T extends `${infer P}.request`

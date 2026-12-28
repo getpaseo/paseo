@@ -1,21 +1,30 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
-import { Keyboard, Pressable, Text, View } from "react-native";
+import { memo, useCallback, useMemo, type ReactElement, type RefObject } from "react";
+import { Keyboard, Pressable, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { SquarePen, SquareTerminal } from "lucide-react-native";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet } from "react-native-unistyles";
+import { TabCountIcon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
-import { useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
+import {
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeStyle,
+  webExpandedProps,
+} from "@/components/ui/icon-button-chrome";
 import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabOptionRow,
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
-import { useFilePanelOpenWithMenu } from "@/file-panels";
+import { useFilePanelOpenWithMenu, type FilePanelOpenWithMenu } from "@/file-panels";
+import type { WorkspaceRef } from "@/workspace/ref";
+import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import { MobileTabTrailingAccessory } from "@/screens/workspace/workspace-tab-trailing-accessory";
 import {
   buildWorkspaceTabMenuEntries,
+  type WorkspaceTabMenuEntry,
   type WorkspaceTabMenuLabels,
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -127,62 +136,147 @@ interface MobileWorkspaceTabSwitcherProps {
   paneId?: string;
   tabs: WorkspaceTabDescriptor[];
   activeTabKey: string;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   onSelectSwitcherTab: (key: string) => void;
-  createTerminalDisabled: boolean;
   onCreateDraftTab: (input?: { paneId?: string }) => void;
   onCreateTerminal: (input?: { paneId?: string }) => void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
+  /** Controlled open state owned by the header so the trigger and More menu share it. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDismissed?: () => void;
+  /** Anchor ref attached to the externally mounted `MobileWorkspaceTabSwitcherTrigger`. */
+  anchorRef: RefObject<View | null>;
+}
+
+export const MobileWorkspaceTabSwitcherTrigger = memo(function MobileWorkspaceTabSwitcherTrigger({
+  tabCount,
+  open = false,
+  onOpen,
+  anchorRef,
+}: {
+  tabCount: number;
+  open?: boolean;
+  onOpen: () => void;
+  anchorRef?: RefObject<View | null>;
+}) {
+  const { t } = useTranslation();
+  const triggerStyle = useIconButtonChromeStyle({ size: "large", active: open });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
+  const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
+  const ariaExpandedProps = useMemo(() => webExpandedProps(open), [open]);
+  const handlePress = useCallback(() => {
+    Keyboard.dismiss();
+    onOpen();
+  }, [onOpen]);
+
+  return (
+    <Pressable
+      ref={anchorRef}
+      {...ariaExpandedProps}
+      testID="workspace-tab-switcher-trigger"
+      accessibilityRole="button"
+      accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabCount })}
+      accessibilityState={accessibilityState}
+      hitSlop={chromeHitSlop ?? TAB_SWITCHER_TRIGGER_HIT_SLOP}
+      style={triggerStyle}
+      onPress={handlePress}
+    >
+      <TabCountIcon count={tabCount} />
+    </Pressable>
+  );
+});
+
+function MobileWorkspaceTabOptionRow({
+  presentation,
+  selected,
+  active,
+  onPress,
+  menuTestIDBase,
+  fallbackLabel,
+  menuEntries,
+  openWith,
+  fileMenu,
+}: {
+  presentation: WorkspaceTabPresentation;
+  selected: boolean;
+  active: boolean;
+  onPress: () => void;
+  menuTestIDBase: string;
+  fallbackLabel: string;
+  menuEntries: WorkspaceTabMenuEntry[];
+  openWith: FilePanelOpenWithMenu;
+  fileMenu: ReactElement | null;
+}) {
+  const presentationLabel =
+    presentation.titleState === "loading" ? fallbackLabel : presentation.label;
+  const trailingAccessory = useMemo(
+    () => (
+      <MobileTabTrailingAccessory
+        menuTestIDBase={menuTestIDBase}
+        presentationLabel={presentationLabel}
+        menuEntries={menuEntries}
+        openWith={openWith}
+        fileMenu={fileMenu}
+      />
+    ),
+    [fileMenu, menuEntries, menuTestIDBase, openWith, presentationLabel],
+  );
+  return (
+    <WorkspaceTabOptionRow
+      presentation={presentation}
+      selected={selected}
+      active={active}
+      onPress={onPress}
+      trailingAccessory={trailingAccessory}
+    />
+  );
 }
 
 function MobileWorkspaceTabOption({
   tab,
   tabIndex,
   tabCount,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   selected,
   active,
   onPress,
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
-  onCopyFilePath,
   onReloadAgent,
   onRenameTab,
   onCloseTab,
   onCloseTabsAbove,
   onCloseTabsBelow,
   onCloseOtherTabs,
+  onDismissSwitcher,
 }: {
   tab: WorkspaceTabDescriptor;
   tabIndex: number;
   tabCount: number;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   selected: boolean;
   active: boolean;
   onPress: () => void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
+  onDismissSwitcher: () => void;
 }) {
   const { t } = useTranslation();
   const tabMenuLabels = useMemo<WorkspaceTabMenuLabels>(
@@ -190,7 +284,6 @@ function MobileWorkspaceTabOption({
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
-      copyFilePath: t("workspace.tabs.menu.copyFilePath"),
       rename: t("workspace.tabs.menu.rename"),
       closeAbove: t("workspace.tabs.menu.closeAbove"),
       closeBelow: t("workspace.tabs.menu.closeBelow"),
@@ -213,7 +306,6 @@ function MobileWorkspaceTabOption({
     onCopyResumeCommand,
     onCopyAgentId,
     onCopyTerminalId,
-    onCopyFilePath,
     onReloadAgent,
     onRenameTab,
     onCloseTab,
@@ -238,41 +330,32 @@ function MobileWorkspaceTabOption({
     [t],
   );
   const fallbackLabel = getFallbackTabOptionLabel(tab, fallbackLabels);
-  const openWith = useFilePanelOpenWithMenu(
-    { serverId: normalizedServerId, workspaceId: normalizedWorkspaceId, tabId: tab.tabId },
-    menuTestIDBase,
-  );
-  const trailingAccessory = useMemo(
-    () => (
-      <MobileTabTrailingAccessory
-        menuTestIDBase={menuTestIDBase}
-        presentationLabel={fallbackLabel}
-        menuEntries={menuEntries}
-        openWith={openWith}
-      />
-    ),
-    [menuTestIDBase, fallbackLabel, menuEntries, openWith],
-  );
-
+  const openWith = useFilePanelOpenWithMenu({ workspace, tabId: tab.tabId }, menuTestIDBase);
+  const fileMenu = useFileTabMenu({
+    workspace,
+    tab,
+    testIDBase: menuTestIDBase,
+    onRevealInFiles: onDismissSwitcher,
+  });
   const renderPresentation = useCallback(
     (presentation: WorkspaceTabPresentation) => (
-      <WorkspaceTabOptionRow
+      <MobileWorkspaceTabOptionRow
         presentation={presentation}
         selected={selected}
         active={active}
         onPress={onPress}
-        trailingAccessory={trailingAccessory}
+        menuTestIDBase={menuTestIDBase}
+        fallbackLabel={fallbackLabel}
+        menuEntries={menuEntries}
+        openWith={openWith}
+        fileMenu={fileMenu}
       />
     ),
-    [selected, active, onPress, trailingAccessory],
+    [selected, active, onPress, menuTestIDBase, fallbackLabel, menuEntries, openWith, fileMenu],
   );
 
   return (
-    <WorkspaceTabPresentationResolver
-      tab={tab}
-      serverId={normalizedServerId}
-      workspaceId={normalizedWorkspaceId}
-    >
+    <WorkspaceTabPresentationResolver tab={tab} workspace={workspace}>
       {renderPresentation}
     </WorkspaceTabPresentationResolver>
   );
@@ -281,23 +364,24 @@ function MobileWorkspaceTabOption({
 export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitcher({
   tabs,
   activeTabKey,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   onSelectSwitcherTab,
-  createTerminalDisabled,
   onCreateDraftTab,
   onCreateTerminal,
   paneId,
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
-  onCopyFilePath,
   onReloadAgent,
   onRenameTab,
   onCloseTab,
   onCloseTabsAbove,
   onCloseTabsBelow,
   onCloseOtherTabs,
+  open,
+  onOpenChange,
+  onDismissed,
+  anchorRef,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
   const tabFallbackLabels = useMemo(
@@ -327,9 +411,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   );
 
   const tabByKey = useMemo(() => new Map(tabs.map((tab) => [tab.key, tab])), [tabs]);
-  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
-  const [isOpen, setIsOpen] = useState(false);
-  const anchorRef = useRef<View>(null);
   const tabIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
     tabs.forEach((tab, index) => {
@@ -338,20 +419,15 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     return map;
   }, [tabs]);
 
-  const handleOpenSwitcher = useCallback(() => {
-    Keyboard.dismiss();
-    setIsOpen(true);
-  }, []);
-
   const handleNewAgent = useCallback(() => {
-    setIsOpen(false);
+    onOpenChange(false);
     onCreateDraftTab({ paneId });
-  }, [onCreateDraftTab, paneId]);
+  }, [onCreateDraftTab, paneId, onOpenChange]);
 
   const handleNewTerminal = useCallback(() => {
-    setIsOpen(false);
+    onOpenChange(false);
     onCreateTerminal({ paneId });
-  }, [onCreateTerminal, paneId]);
+  }, [onCreateTerminal, paneId, onOpenChange]);
 
   const footer = useMemo(
     () => (
@@ -370,15 +446,16 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
           style={styles.tabSwitcherFooterButton}
           variant="secondary"
           leftIcon={SquareTerminal}
-          disabled={createTerminalDisabled}
           onPress={handleNewTerminal}
         >
           {t("workspace.header.actions.newTerminal")}
         </Button>
       </View>
     ),
-    [createTerminalDisabled, handleNewAgent, handleNewTerminal, t],
+    [handleNewAgent, handleNewTerminal, t],
   );
+
+  const dismissSwitcher = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   const renderTabOption = useCallback(
     ({
@@ -405,21 +482,20 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
           tab={tab}
           tabIndex={tabIndex}
           tabCount={tabs.length}
-          normalizedServerId={normalizedServerId}
-          normalizedWorkspaceId={normalizedWorkspaceId}
+          workspace={workspace}
           selected={selected}
           active={active}
           onPress={onPress}
           onCopyResumeCommand={onCopyResumeCommand}
           onCopyAgentId={onCopyAgentId}
           onCopyTerminalId={onCopyTerminalId}
-          onCopyFilePath={onCopyFilePath}
           onReloadAgent={onReloadAgent}
           onRenameTab={onRenameTab}
           onCloseTab={onCloseTab}
           onCloseTabsAbove={onCloseTabsAbove}
           onCloseTabsBelow={onCloseTabsBelow}
           onCloseOtherTabs={onCloseOtherTabs}
+          onDismissSwitcher={dismissSwitcher}
         />
       );
     },
@@ -427,52 +503,36 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       tabByKey,
       tabIndexByKey,
       tabs.length,
-      normalizedServerId,
-      normalizedWorkspaceId,
+      workspace,
       onCopyResumeCommand,
       onCopyAgentId,
       onCopyTerminalId,
-      onCopyFilePath,
       onReloadAgent,
       onRenameTab,
       onCloseTab,
       onCloseTabsAbove,
       onCloseTabsBelow,
       onCloseOtherTabs,
+      dismissSwitcher,
     ],
   );
 
   return (
-    <>
-      <Pressable
-        ref={anchorRef}
-        testID="workspace-tab-switcher-trigger"
-        accessibilityRole="button"
-        accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabs.length })}
-        hitSlop={TAB_SWITCHER_TRIGGER_HIT_SLOP}
-        style={triggerStyle}
-        onPress={handleOpenSwitcher}
-      >
-        <View style={styles.tabCountBadge}>
-          <Text style={styles.tabCountText}>{tabs.length}</Text>
-        </View>
-      </Pressable>
-
-      <Combobox
-        {...workspaceTabSwitcherPopoverLayout}
-        options={tabSwitcherOptions}
-        value={activeTabKey}
-        onSelect={onSelectSwitcherTab}
-        searchable={false}
-        title={t("workspace.tabs.switcher.title")}
-        searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
-        open={isOpen}
-        onOpenChange={setIsOpen}
-        anchorRef={anchorRef}
-        renderOption={renderTabOption}
-        footer={footer}
-      />
-    </>
+    <Combobox
+      {...workspaceTabSwitcherPopoverLayout}
+      options={tabSwitcherOptions}
+      value={activeTabKey}
+      onSelect={onSelectSwitcherTab}
+      searchable={false}
+      title={t("workspace.tabs.switcher.title")}
+      searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
+      open={open}
+      onOpenChange={onOpenChange}
+      onDismissed={onDismissed}
+      anchorRef={anchorRef}
+      renderOption={renderTabOption}
+      footer={footer}
+    />
   );
 });
 
@@ -485,27 +545,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   tabSwitcherFooterButton: {
     flex: 1,
-  },
-  // Sized and stroked like the 16px header glyphs beside it (1.5 stroke on a 24 viewbox = 1px).
-  tabCountBadge: {
-    minWidth: 16,
-    height: 16,
-    paddingHorizontal: 2,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.foregroundMuted,
-  },
-  // Android pads text above the ascender by default, which pushes the digit below center.
-  tabCountText: {
-    fontSize: 10,
-    lineHeight: 12,
-    includeFontPadding: false,
-    textAlign: "center",
-    textAlignVertical: "center",
-    fontWeight: theme.fontWeight.medium,
-    color: theme.colors.foregroundMuted,
-    fontVariant: ["tabular-nums"],
   },
 }));

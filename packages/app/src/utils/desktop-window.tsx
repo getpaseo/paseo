@@ -1,17 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { View, type ViewProps } from "react-native";
-import {
-  DESKTOP_TRAFFIC_LIGHT_HEIGHT,
-  DESKTOP_TRAFFIC_LIGHT_WIDTH,
-  getIsElectronRuntime,
-} from "@/constants/layout";
-import { getDesktopWindow } from "@/desktop/electron/window";
-import { getDesktopWindowChromeMode, type DesktopWindowChromeMode } from "@/desktop/host";
+import { DESKTOP_TRAFFIC_LIGHT_HEIGHT, DESKTOP_TRAFFIC_LIGHT_WIDTH } from "@/constants/layout";
+import type { DesktopWindowChromeMode } from "@/desktop/host";
+import { desktopWindowChromeHost } from "@/desktop/window-chrome-host";
 import {
   getDesktopWindowControlsPresentation,
   getDesktopWindowControlsWidth,
 } from "@/desktop/window-chrome-presentation";
-import { isNative } from "@/constants/platform";
 import { useTopBand, type TopBand } from "@/window-layout";
 
 export type WindowChromeCorners = "none" | "top-left" | "top-right" | "both";
@@ -148,101 +143,23 @@ export function resolveWindowChromeSafeArea(input: {
 }
 
 export function WindowChromeProvider({ children }: { children: ReactNode }) {
-  const [isElectronReady, setIsElectronReady] = useState(getIsElectronRuntime);
-  const [windowState, setWindowState] = useState({ isFullscreen: false, isMaximized: false });
-
-  useEffect(() => {
-    let active = true;
-    let dispose: (() => void) | undefined;
-    let connecting = false;
-    let retryCount = 0;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-
-    function scheduleRetry(warnOnExhaustion = false) {
-      if (!active || dispose || retryTimer) return;
-      if (retryCount >= 40) {
-        if (warnOnExhaustion) {
-          console.warn("[DesktopWindow] Chrome bridge unavailable; window controls may overlap UI");
-        }
-        return;
-      }
-      retryCount += 1;
-      retryTimer = setTimeout(() => {
-        retryTimer = undefined;
-        connect();
-      }, 250);
-    }
-
-    function connect() {
-      if (!active || dispose || connecting) return;
-      if (!getIsElectronRuntime()) return scheduleRetry();
-      const desktopWindow = getDesktopWindow();
-      if (
-        !desktopWindow ||
-        typeof desktopWindow.isFullscreen !== "function" ||
-        typeof desktopWindow.onResized !== "function"
-      )
-        return scheduleRetry(true);
-      const readFullscreen = desktopWindow.isFullscreen;
-      const readMaximized = desktopWindow.isMaximized;
-      const subscribeToResized = desktopWindow.onResized;
-      connecting = true;
-      void (async () => {
-        async function syncWindowState() {
-          try {
-            const [isFullscreen, isMaximized] = await Promise.all([
-              readFullscreen(),
-              readMaximized?.() ?? false,
-            ]);
-            if (active) setWindowState({ isFullscreen, isMaximized });
-          } catch (error) {
-            if (active) console.warn("[DesktopWindow] Failed to read window state", error);
-          }
-        }
-        try {
-          const nextDispose = await subscribeToResized(syncWindowState);
-          if (!active) return nextDispose();
-          dispose = nextDispose;
-          setIsElectronReady(true);
-          await syncWindowState();
-        } catch (error) {
-          if (active) console.warn("[DesktopWindow] Failed to subscribe to resize", error);
-        } finally {
-          connecting = false;
-          if (!dispose) scheduleRetry();
-        }
-      })();
-    }
-
-    if (!isNative) connect();
-
-    return () => {
-      active = false;
-      if (retryTimer) clearTimeout(retryTimer);
-      dispose?.();
-    };
-  }, []);
-
+  const chrome = useSyncExternalStore(
+    desktopWindowChromeHost.subscribe,
+    desktopWindowChromeHost.getSnapshot,
+    desktopWindowChromeHost.getSnapshot,
+  );
   const topBand = useTopBand();
   const obstruction = useMemo(
     () =>
       resolveWindowChromeObstruction({
-        mode: isElectronReady ? getDesktopWindowChromeMode() : null,
-        isFullscreen: windowState.isFullscreen,
+        mode: chrome.mode,
+        isFullscreen: chrome.isFullscreen,
         topBand,
       }),
-    [isElectronReady, windowState.isFullscreen, topBand],
-  );
-  const desktopWindowChrome = useMemo(
-    () => ({
-      mode: isElectronReady ? getDesktopWindowChromeMode() : null,
-      isFullscreen: windowState.isFullscreen,
-      isMaximized: windowState.isMaximized,
-    }),
-    [isElectronReady, windowState],
+    [chrome.mode, chrome.isFullscreen, topBand],
   );
   return (
-    <DesktopWindowChromeContext.Provider value={desktopWindowChrome}>
+    <DesktopWindowChromeContext.Provider value={chrome}>
       <WindowChromeContext.Provider value={obstruction}>
         <WindowChromeCornersContext.Provider value="both">
           {children}
@@ -314,14 +231,26 @@ export function useHasOwnedWindowChromeObstruction(corner: WindowChromeCorner): 
   return resolveHasOwnedWindowChromeObstruction({ obstruction, corners, corner });
 }
 
+/** Width of the system top-band trailing obstruction owned by this surface, or `0`. */
+export function useOwnedTopBandTrailingObstructionWidth(): number {
+  const topBand = useTopBand();
+  const ownsTopRight = useOwnsWindowChromeCorner("top-right");
+  if (!ownsTopRight || !topBand?.trailingObstruction) return 0;
+  return topBand.trailingObstruction.width;
+}
+
 type WindowChromeSafeAreaProps = ViewProps & {
   placement: WindowChromeSafeAreaPlacement;
   horizontalPadding?: number;
+  paddingLeft?: number;
+  paddingRight?: number;
 };
 
 export function WindowChromeSafeArea({
   placement,
   horizontalPadding = 0,
+  paddingLeft: paddingLeftProp,
+  paddingRight: paddingRightProp,
   style,
   ...props
 }: WindowChromeSafeAreaProps) {
@@ -333,10 +262,10 @@ export function WindowChromeSafeArea({
     const paddingLeft = "paddingLeft" in resolved ? resolved.paddingLeft : 0;
     const paddingRight = "paddingRight" in resolved ? resolved.paddingRight : 0;
     return {
-      paddingLeft: paddingLeft + horizontalPadding,
-      paddingRight: paddingRight + horizontalPadding,
+      paddingLeft: paddingLeft + (paddingLeftProp ?? horizontalPadding),
+      paddingRight: paddingRight + (paddingRightProp ?? horizontalPadding),
     };
-  }, [corners, horizontalPadding, obstruction, placement]);
+  }, [corners, horizontalPadding, obstruction, paddingLeftProp, paddingRightProp, placement]);
   const combinedStyle = useMemo(() => [style, safeAreaStyle], [safeAreaStyle, style]);
   return <View {...props} style={combinedStyle} />;
 }

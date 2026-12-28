@@ -37,6 +37,7 @@ const WORKSPACE_FIELDS = [
   "branch",
   "prNumber",
   "forge",
+  "metadata",
 ] as const;
 const AGENT_FIELDS = [
   "title",
@@ -47,6 +48,8 @@ const AGENT_FIELDS = [
   "sessionMode",
   "modeId",
   "background",
+  "detached",
+  "subscribe",
   "notifyOnFinish",
   "internal",
   "settings",
@@ -60,6 +63,7 @@ const AUTOMATION_FIELDS = [
   "provider",
   "cwd",
   "isolation",
+  "archiveOnFinish",
   "maxRuns",
   "expiresIn",
   "clearExpires",
@@ -146,7 +150,7 @@ export const PASEO_TOOL_CATALOG = {
     detail: {
       promptField: "initialPrompt",
       inputOrder: AGENT_FIELDS,
-      outputFields: ["agentId", "status", "currentModeId", "cwd"],
+      outputFields: ["agentId", "status", "detached", "subscribed", "currentModeId", "cwd"],
     },
   },
   send_agent_prompt: {
@@ -156,8 +160,24 @@ export const PASEO_TOOL_CATALOG = {
     detail: {
       promptField: "prompt",
       inputOrder: AGENT_FIELDS,
-      outputFields: ["status", "lastMessage", "permission"],
+      outputFields: ["status", "subscribed", "lastMessage", "permission"],
     },
+  },
+  subscribe_agent: {
+    label: "Subscribe to agent",
+    completedLabel: "Subscribed to agent",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId", "serverId"] },
+  },
+  unsubscribe_agent: {
+    label: "Unsubscribe from agent",
+    completedLabel: "Unsubscribed from agent",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId", "serverId"] },
+  },
+  list_agent_subscriptions: {
+    label: "List agent subscriptions",
+    completedLabel: "Listed agent subscriptions",
   },
   get_agent_status: {
     label: "Check agent",
@@ -174,7 +194,20 @@ export const PASEO_TOOL_CATALOG = {
   list_agents: {
     label: "List agents",
     completedLabel: "Listed agents",
-    detail: { inputOrder: ["cwd", "statuses", "sinceHours", "limit", "includeArchived"] },
+    context: field("query", "workspaceId", "cwd"),
+    detail: {
+      inputOrder: [
+        "query",
+        "workspaceId",
+        "cwd",
+        "statuses",
+        "labels",
+        "includeArchived",
+        "includeBackground",
+        "limit",
+        "serverId",
+      ],
+    },
   },
   update_agent: {
     label: "Update agent",
@@ -222,12 +255,31 @@ export const PASEO_TOOL_CATALOG = {
     detail: { inputOrder: WORKSPACE_FIELDS, outputFields: ["workspaceId", "projectId"] },
   },
   list_hosts: { label: "List hosts", completedLabel: "Listed hosts" },
-  list_workspaces: { label: "List workspaces", completedLabel: "Listed workspaces" },
+  list_workspaces: {
+    label: "List workspaces",
+    completedLabel: "Listed workspaces",
+    context: field("query", "projectId", "cwd"),
+    detail: {
+      inputOrder: ["query", "projectId", "cwd", "includeBackground", "limit", "serverId"],
+    },
+  },
+  inspect_workspace: {
+    label: "Inspect workspace",
+    completedLabel: "Inspected workspace",
+    context: field("workspaceId"),
+    detail: { inputOrder: ["workspaceId", "serverId"] },
+  },
   rename_workspace: {
     label: "Rename workspace",
     completedLabel: "Renamed workspace",
     context: field("title"),
     detail: { inputOrder: ["title", "workspaceId"] },
+  },
+  update_workspace: {
+    label: "Update workspace",
+    completedLabel: "Updated workspace",
+    context: field("title", "workspaceId"),
+    detail: { inputOrder: ["title", "workspaceId", "metadata"] },
   },
   archive_workspace: {
     label: "Archive workspace",
@@ -285,6 +337,21 @@ export const PASEO_TOOL_CATALOG = {
     completedLabel: "Killed terminal",
     context: field("terminalId"),
     detail: { inputOrder: ["terminalId"] },
+  },
+
+  subscribe_change_request: {
+    label: "Watch change request",
+    completedLabel: "Watching change request",
+    context: field("url"),
+  },
+  unsubscribe_change_request: {
+    label: "Stop watching change request",
+    completedLabel: "Stopped watching change request",
+    context: field("url"),
+  },
+  change_request_update: {
+    label: "Change request update",
+    completedLabel: "Change request update",
   },
 
   // Schedules and heartbeats
@@ -375,6 +442,7 @@ export const PASEO_TOOL_CATALOG = {
   },
 
   // Browser
+  browser_list_hosts: browser("List browser hosts", "Listed browser hosts"),
   browser_list_tabs: browser("List browser tabs", "Listed browser tabs"),
   browser_new_tab: browser("Open browser tab", "Opened browser tab", field("url")),
   browser_close_tab: browser("Close browser tab", "Closed browser tab", field("browserId")),

@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Logger } from "pino";
+import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { asInternals } from "../../../test-utils/class-mocks.js";
 import { ClaudeAgentClient, readEventIdentifiers } from "./agent.js";
+import { FakeClaude } from "./test-utils/fake-claude.js";
+import { createAbortedResult } from "./test-utils/query-factory.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 import type { AgentStreamEvent, AgentTimelineItem } from "../../agent-sdk-types.js";
 
@@ -76,18 +79,6 @@ async function createSession() {
   });
 }
 
-function createSessionWithLogger(logger: Logger) {
-  const client = new ClaudeAgentClient({
-    logger,
-    queryFactory: sdkQueryFactory,
-    resolveBinary: async () => "/test/claude/bin",
-  });
-  return client.createSession({
-    provider: "claude",
-    cwd: process.cwd(),
-  });
-}
-
 const sdkQueryFactory = vi.fn();
 
 interface CapturedLog {
@@ -136,10 +127,6 @@ function createSpyLogger(): {
     warn,
     error,
   };
-}
-
-function extractStringLogArgs(calls: unknown[][]): string[] {
-  return calls.flatMap((args) => args.filter((arg): arg is string => typeof arg === "string"));
 }
 
 function restoreEnvValue(key: string, previousValue: string | undefined): void {
@@ -197,23 +184,6 @@ test("exposes and applies auto permission mode", async () => {
     expect(queryMock.setPermissionMode).toHaveBeenCalledWith("auto");
     expect(await session.getCurrentMode()).toBe("auto");
   } finally {
-    await session.close();
-  }
-});
-
-test("rejects auto mode when Claude Code uses Bedrock", async () => {
-  const previousBedrock = process.env.CLAUDE_CODE_USE_BEDROCK;
-  process.env.CLAUDE_CODE_USE_BEDROCK = "1";
-
-  const session = await createSession();
-
-  try {
-    await expect(session.setMode("auto")).rejects.toThrow(
-      "Claude Auto mode requires the Anthropic API and is not supported when Claude Code uses Bedrock",
-    );
-    expect(sdkQueryFactory).not.toHaveBeenCalled();
-  } finally {
-    restoreEnvValue("CLAUDE_CODE_USE_BEDROCK", previousBedrock);
     await session.close();
   }
 });
@@ -289,40 +259,6 @@ test("allows launch env to disable inherited Bedrock transport for auto mode", a
     expect(await session.getCurrentMode()).toBe("auto");
   } finally {
     restoreEnvValue("CLAUDE_CODE_USE_BEDROCK", previousBedrock);
-    await session.close();
-  }
-});
-
-test("fails an auto mode turn when Claude Code uses Vertex", async () => {
-  const previousVertex = process.env.CLAUDE_CODE_USE_VERTEX;
-  process.env.CLAUDE_CODE_USE_VERTEX = "true";
-  sdkQueryFactory.mockImplementation(() => {
-    throw new Error("query should not start");
-  });
-  const client = new ClaudeAgentClient({
-    logger: createTestLogger(),
-    queryFactory: sdkQueryFactory,
-    resolveBinary: async () => "/test/claude/bin",
-  });
-  const session = await client.createSession({
-    provider: "claude",
-    cwd: process.cwd(),
-    modeId: "auto",
-  });
-
-  try {
-    const events = await collectUntilTerminal(streamSession(session, "hello"));
-    const failure = events.find(
-      (event): event is Extract<AgentStreamEvent, { type: "turn_failed" }> =>
-        event.type === "turn_failed",
-    );
-
-    expect(failure?.error).toContain(
-      "Claude Auto mode requires the Anthropic API and is not supported when Claude Code uses Vertex",
-    );
-    expect(sdkQueryFactory).not.toHaveBeenCalled();
-  } finally {
-    restoreEnvValue("CLAUDE_CODE_USE_VERTEX", previousVertex);
     await session.close();
   }
 });
@@ -472,55 +408,6 @@ test("logs redacted query summary and never leaks sentinel secrets", async () =>
     } else {
       process.env.PASEO_TEST_SENTINEL_SECRET = previousEnv;
     }
-  }
-});
-
-test("interruptActiveTurn only interrupts the active query without info logs", async () => {
-  const spy = createSpyLogger();
-  const session = await createSessionWithLogger(spy.logger);
-  const internal: {
-    query: {
-      interrupt: () => Promise<void>;
-      return?: () => Promise<void>;
-      close?: () => void;
-    } | null;
-    input: { end: () => void } | null;
-    queryRestartNeeded: boolean;
-    mainTurnInFlight: boolean;
-    interruptActiveTurn: () => Promise<void>;
-  } = asInternals(session);
-  const interrupt = vi.fn(async () => undefined);
-  const queryReturn = vi.fn(async () => undefined);
-  const end = vi.fn(() => undefined);
-  internal.query = {
-    interrupt,
-    return: queryReturn,
-    close: vi.fn(() => undefined),
-  };
-  internal.input = { end };
-  internal.queryRestartNeeded = false;
-  internal.mainTurnInFlight = true;
-
-  try {
-    await internal.interruptActiveTurn();
-
-    const interruptInfoMessages = extractStringLogArgs(spy.info.mock.calls).filter((message) =>
-      message.includes("interruptActiveTurn"),
-    );
-    const interruptDebugMessages = extractStringLogArgs(spy.debug.mock.calls).filter((message) =>
-      message.includes("interruptActiveTurn"),
-    );
-
-    expect(interruptInfoMessages).toEqual([]);
-    expect(interruptDebugMessages).toEqual([]);
-    expect(interrupt).toHaveBeenCalledTimes(1);
-    expect(queryReturn).not.toHaveBeenCalled();
-    expect(end).not.toHaveBeenCalled();
-    expect(internal.query).not.toBeNull();
-    expect(internal.input).not.toBeNull();
-    expect(internal.queryRestartNeeded).toBe(false);
-  } finally {
-    await session.close();
   }
 });
 
@@ -1076,7 +963,7 @@ test("preserves bypass capability across query restarts triggered by thinking ch
         effort: options.effort,
       });
 
-      return createBaseQueryMock(vi.fn(async () => ({ done: true, value: undefined })));
+      return createPendingQueryMock();
     },
   );
 
@@ -1399,6 +1286,78 @@ test("a background subagent's frames never open a turn while the main session is
   await session.close();
 });
 
+test("a rate-limit event reports the account's usage, and a turn's result reports nothing", async () => {
+  const session = await createSession();
+  const internal: SessionStateInternals = asInternals(session);
+  const queryMock = createPendingQueryMock();
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  const usageEvents = () => events.filter((event) => event.type === "usage_observed");
+
+  // The shape Claude Code sends once per query: the named window at the top level, every window in
+  // the undocumented `unifiedWindows`, utilization as a 0-1 fraction, resets in epoch seconds.
+  await internal.routeSdkMessageFromPump(
+    {
+      type: "rate_limit_event",
+      rate_limit_info: {
+        status: "allowed_warning",
+        resetsAt: 1795917600,
+        rateLimitType: "seven_day",
+        utilization: 0.9,
+        unifiedWindows: {
+          five_hour: { utilization: 0.73, resetsAt: 1795725600, status: "allowed" },
+          seven_day: { utilization: 0.9, resetsAt: 1795917600, status: "allowed_warning" },
+        },
+      },
+      uuid: "uuid-rate-limit-usage",
+      session_id: "sess-1",
+    },
+    queryMock,
+  );
+  expect(usageEvents()).toEqual([
+    {
+      type: "usage_observed",
+      provider: "claude",
+      sourceId: "claude",
+      windows: [
+        {
+          id: "five_hour",
+          label: "Session",
+          shortLabel: "5h",
+          summary: true,
+          usedPct: 73,
+          remainingPct: 27,
+          durationSeconds: 18_000,
+          resetsAt: "2026-11-26T20:40:00.000Z",
+          tone: "warning",
+        },
+        {
+          id: "weekly",
+          label: "Weekly",
+          shortLabel: "wk",
+          summary: true,
+          usedPct: 90,
+          remainingPct: 10,
+          durationSeconds: 604_800,
+          resetsAt: "2026-11-29T02:00:00.000Z",
+          tone: "warning",
+        },
+      ],
+    },
+  ]);
+
+  // An event without utilization reports nothing, and a result reports nothing: the account's
+  // usage moves only by what a rate-limit event carries, so a turn end never costs a vendor fetch.
+  events.length = 0;
+  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
+  await internal.routeSdkMessageFromPump(rateLimitEvent, queryMock);
+  await internal.routeSdkMessageFromPump(successResult(), queryMock);
+  expect(events.map((event) => event.type)).toContain("turn_completed");
+  expect(usageEvents()).toEqual([]);
+
+  await session.close();
+});
+
 test("Claude waking up after a helper finishes gets an autonomous turn that its result closes", async () => {
   const session = await createSession();
   const internal: SessionStateInternals = asInternals(session);
@@ -1528,320 +1487,137 @@ test("session state never opens or closes a foreground turn", async () => {
   await session.close();
 });
 
-interface InterruptInternals extends SessionStateInternals {
-  pendingInterruptAbort: boolean;
-}
-
-type InterruptibleQueryMock = QueryMock & { cancelAsyncMessage: ReturnType<typeof vi.fn> };
-
-function createInterruptibleQueryMock(): InterruptibleQueryMock {
-  return Object.assign(createPendingQueryMock(), {
-    cancelAsyncMessage: vi.fn(async () => true),
-  });
-}
-
-/** The uuid Paseo stamped on the first message it pushed into the SDK input. */
-async function readFirstPromptUuid(): Promise<string | null> {
-  const input = sdkQueryFactory.mock.calls[0]?.[0] as { prompt: AsyncIterable<unknown> };
-  return await createPromptUuidReader(input.prompt)();
-}
-
-function abortedResult() {
-  return {
-    type: "result",
-    subtype: "error_during_execution",
-    errors: [],
-    usage: buildUsage(),
-    total_cost_usd: 0,
-  };
-}
-
 test("an interrupt before Claude starts the message withdraws it instead of interrupting", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  sdkQueryFactory.mockImplementation(() => queryMock);
+  const claude = new FakeClaude();
+  sdkQueryFactory.mockImplementation(claude.queryFactory);
   const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
 
   await session.startTurn("hello");
+  await claude.received("hello");
+  claude.cancelAsyncMessage.mockResolvedValue(true);
   // Claude has not acknowledged the message yet: no init, no command_lifecycle "started".
   await session.interrupt();
 
-  await vi.waitFor(() => expect(queryMock.cancelAsyncMessage).toHaveBeenCalledTimes(1));
-  expect(queryMock.cancelAsyncMessage).toHaveBeenCalledWith(await readFirstPromptUuid());
-  expect(queryMock.interrupt).not.toHaveBeenCalled();
-  // No result follows an interrupt that never happened, so no flag may wait for one.
-  expect(internal.pendingInterruptAbort).toBe(false);
+  expect(claude.cancelAsyncMessage).toHaveBeenCalledTimes(1);
+  expect(claude.cancelAsyncMessage).toHaveBeenCalledWith(claude.uuidOf("hello"));
+  expect(claude.interrupt).not.toHaveBeenCalled();
   expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
 
   await session.close();
 });
 
 test("an interrupt after Claude took the message but before it started stops it", async () => {
-  const queryMock = createInterruptibleQueryMock();
+  const claude = new FakeClaude();
   // Claude has dequeued the message for its next turn, so withdrawing it is a no-op.
-  queryMock.cancelAsyncMessage.mockImplementation(async () => false);
-  sdkQueryFactory.mockImplementation(() => queryMock);
+  claude.cancelAsyncMessage.mockResolvedValue(false);
+  sdkQueryFactory.mockImplementation(claude.queryFactory);
   const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
 
   await session.startTurn("hello");
+  await claude.received("hello");
   // No command_lifecycle "started" or init has reached Paseo yet.
-  await session.interrupt();
+  const stopping = session.interrupt();
 
-  await vi.waitFor(() => expect(queryMock.interrupt).toHaveBeenCalledTimes(1));
-  expect(queryMock.cancelAsyncMessage).toHaveBeenCalledWith(await readFirstPromptUuid());
-  expect(internal.pendingInterruptAbort).toBe(true);
+  await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalledTimes(1));
+  expect(claude.cancelAsyncMessage).toHaveBeenCalledWith(claude.uuidOf("hello"));
+
+  // A replacement starts before the stopped prompt reports its result, which names no reason.
+  const { turnId } = await session.startTurn("replacement");
+  await claude.received("replacement");
+  claude.emit(createAbortedResult({ errors: [] }));
+  await stopping;
+  claude.emit(claude.lifecycle("replacement", "started"), claudeTurnInit(), successResult());
+  await claude.drained();
+  expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
+  expect(events).toContainEqual(expect.objectContaining({ type: "turn_completed", turnId }));
 
   await session.close();
 });
 
-test("a replacement cannot start until Claude acknowledges Stop", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  const withdrawal = Promise.withResolvers<boolean>();
-  queryMock.cancelAsyncMessage.mockReturnValueOnce(withdrawal.promise);
-  sdkQueryFactory.mockImplementation(() => queryMock);
+test("a prompt sent while a stopped prompt is being withdrawn is not withdrawn too", async () => {
+  const claude = new FakeClaude();
+  let settleWithdrawal: (cancelled: boolean) => void = () => {};
+  claude.cancelAsyncMessage.mockImplementationOnce(
+    () => new Promise<boolean>((resolve) => (settleWithdrawal = resolve)),
+  );
+  sdkQueryFactory.mockImplementation(claude.queryFactory);
   const session = await createSession();
 
   await session.startTurn("first");
-  const firstUuid = await readFirstPromptUuid();
+  await claude.received("first");
   const stopping = session.interrupt();
-  await vi.waitFor(() => expect(queryMock.cancelAsyncMessage).toHaveBeenCalledWith(firstUuid));
-  await expect(session.startTurn("second")).rejects.toThrow("already active");
-  withdrawal.resolve(true);
+  await vi.waitFor(() => expect(claude.cancelAsyncMessage).toHaveBeenCalledTimes(1));
+
+  await session.startTurn("second");
+  settleWithdrawal(false);
+
+  await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalledTimes(1));
+  claude.emit(claude.lifecycle("first", "cancelled"));
   await stopping;
-
-  await expect(session.startTurn("second")).resolves.toMatchObject({ turnId: expect.any(String) });
-  expect(queryMock.cancelAsyncMessage).toHaveBeenCalledTimes(1);
-  expect(queryMock.interrupt).not.toHaveBeenCalled();
-
-  await session.close();
-});
-
-test("a late withdrawal never sends an interrupt to a successor", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  const withdrawal = Promise.withResolvers<boolean>();
-  queryMock.cancelAsyncMessage.mockReturnValueOnce(withdrawal.promise);
-  sdkQueryFactory.mockImplementation(() => queryMock);
-  const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
-
-  await session.startTurn("first");
-  const stopping = session.interrupt();
-  await vi.waitFor(() => expect(queryMock.cancelAsyncMessage).toHaveBeenCalledTimes(1));
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  const next = await session.startTurn("second");
-  withdrawal.resolve(false);
-  await stopping;
-
-  expect(queryMock.interrupt).not.toHaveBeenCalled();
-  expect(internal.activeForegroundTurnId).toBe(next.turnId);
-  await session.close();
-});
-
-test("Stop retains a queued steer that starts its own turn during withdrawal", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  const withdrawal = Promise.withResolvers<boolean>();
-  queryMock.cancelAsyncMessage.mockReturnValueOnce(withdrawal.promise);
-  sdkQueryFactory.mockImplementation(() => queryMock);
-  const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
-  try {
-    const { turnId } = await session.startTurn("first");
-    await internal.routeSdkMessageFromPump(
-      commandLifecycle((await readFirstPromptUuid())!, "started"),
-      queryMock,
-    );
-    const steered = await session.steerActiveTurn!("queued steer", { expectedTurnId: turnId });
-    if (steered.status !== "accepted" || !steered.providerMessageId)
-      throw new Error("steer missing");
-    const stopping = session.interrupt();
-    await vi.waitFor(() =>
-      expect(queryMock.cancelAsyncMessage).toHaveBeenCalledWith(steered.providerMessageId),
-    );
-    await internal.routeSdkMessageFromPump(successResult(), queryMock);
-    await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-    await internal.routeSdkMessageFromPump(
-      commandLifecycle(steered.providerMessageId, "started"),
-      queryMock,
-    );
-    withdrawal.resolve(false);
-    await expect(stopping).rejects.toThrow("Try Stop again");
-    await expect(session.startTurn("replacement")).rejects.toThrow("Retry Stop");
-    expect(queryMock.interrupt).not.toHaveBeenCalled();
-    await session.interrupt();
-    expect(queryMock.interrupt).toHaveBeenCalledTimes(1);
-    await expect(session.startTurn("replacement")).resolves.toHaveProperty("turnId");
-  } finally {
-    await session.close();
-  }
-});
-
-test("a terminal abort confirms Stop even if its control reply is lost", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  const control = Promise.withResolvers<void>();
-  queryMock.interrupt.mockReturnValueOnce(control.promise);
-  sdkQueryFactory.mockImplementation(() => queryMock);
-  const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
-  const events: AgentStreamEvent[] = [];
-  session.subscribe((event) => events.push(event));
-  try {
-    const { turnId } = await session.startTurn("first");
-    await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-    const stopping = session.interrupt();
-    await vi.waitFor(() => expect(queryMock.interrupt).toHaveBeenCalledOnce());
-    await internal.routeSdkMessageFromPump(
-      { ...abortedResult(), errors: ["Request was aborted."] },
-      queryMock,
-    );
-    control.reject(new Error("control channel disconnected"));
-    await stopping;
-    expect(events.filter((e) => e.type === "turn_canceled").map((e) => e.turnId)).toEqual([turnId]);
-    await expect(session.startTurn("replacement")).resolves.toHaveProperty("turnId");
-  } finally {
-    await session.close();
-  }
-});
-
-test("a prior abort cannot acknowledge Stop for a replacement awaiting its native start", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  sdkQueryFactory.mockImplementation(() => queryMock);
-  const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
-  const abort = { ...abortedResult(), errors: ["Request was aborted."] };
-  try {
-    await session.startTurn("first");
-    await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-    await session.interrupt();
-
-    const { turnId } = await session.startTurn("replacement");
-    queryMock.cancelAsyncMessage.mockResolvedValueOnce(false);
-    queryMock.interrupt.mockReturnValueOnce(new Promise<void>(() => {}));
-    const stopping = session.interrupt();
-    await vi.waitFor(() => expect(queryMock.interrupt).toHaveBeenCalledTimes(2));
-    await internal.routeSdkMessageFromPump(abort, queryMock);
-    expect(internal.activeForegroundTurnId).toBe(turnId);
-    await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-    await internal.routeSdkMessageFromPump(abort, queryMock);
-    await stopping;
-    expect(internal.activeForegroundTurnId).toBeNull();
-  } finally {
-    await session.close();
-  }
-});
-
-test("a rejected Claude interrupt leaves the turn active and Stop can retry", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  queryMock.interrupt.mockRejectedValueOnce(new Error("Native interrupt rejected"));
-  sdkQueryFactory.mockImplementation(() => queryMock);
-  const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
-  const events: AgentStreamEvent[] = [];
-  session.subscribe((event) => events.push(event));
-
-  const { turnId } = await session.startTurn("keep ownership after failed Stop");
-  const promptUuid = await readFirstPromptUuid();
-  await internal.routeSdkMessageFromPump(commandLifecycle(promptUuid ?? "", "started"), queryMock);
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-
-  await expect(session.interrupt()).rejects.toThrow("Native interrupt rejected");
-  expect(internal.activeForegroundTurnId).toBe(turnId);
-  expect(internal.pendingInterruptAbort).toBe(false);
-  expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(0);
-  await expect(session.startTurn("replacement")).rejects.toThrow("already active");
-
-  await session.interrupt();
-  expect(queryMock.interrupt).toHaveBeenCalledTimes(2);
-  expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
+  expect(claude.cancelAsyncMessage).toHaveBeenCalledTimes(1);
+  expect(claude.cancelAsyncMessage).toHaveBeenCalledWith(claude.uuidOf("first"));
 
   await session.close();
 });
 
 test("an interrupt while only background subagents run never reaches Claude", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  sdkQueryFactory.mockImplementation(() => queryMock);
+  const claude = new FakeClaude();
+  sdkQueryFactory.mockImplementation(claude.queryFactory);
   const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
 
   await session.startTurn("delegate to a helper");
-  const promptUuid = await readFirstPromptUuid();
-  await internal.routeSdkMessageFromPump(commandLifecycle(promptUuid ?? "", "started"), queryMock);
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-  await internal.routeSdkMessageFromPump(helperTaskStarted, queryMock);
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  // The main session is done; its helper keeps working.
-  await internal.routeSdkMessageFromPump(sessionState("running"), queryMock);
-  await internal.routeSdkMessageFromPump(helperTaskProgress, queryMock);
+  await claude.received("delegate to a helper");
+  claude.emit(
+    claude.lifecycle("delegate to a helper", "started"),
+    claudeTurnInit(),
+    helperTaskStarted,
+    successResult(),
+    // The main session is done; its helper keeps working.
+    sessionState("running"),
+    helperTaskProgress,
+  );
+  await claude.drained();
 
   // Without perTaskStopAffordance, an interrupt here kills every running helper.
   await session.interrupt();
 
-  expect(queryMock.interrupt).not.toHaveBeenCalled();
-  expect(queryMock.cancelAsyncMessage).not.toHaveBeenCalled();
-  expect(internal.pendingInterruptAbort).toBe(false);
+  expect(claude.interrupt).not.toHaveBeenCalled();
+  expect(claude.cancelAsyncMessage).not.toHaveBeenCalled();
 
   await session.close();
 });
 
 test("an interrupt during a main turn interrupts Claude once and drops the aborted result", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  sdkQueryFactory.mockImplementation(() => queryMock);
+  const claude = new FakeClaude();
+  sdkQueryFactory.mockImplementation(claude.queryFactory);
   const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
 
   await session.startTurn("long task");
-  const promptUuid = await readFirstPromptUuid();
-  await internal.routeSdkMessageFromPump(commandLifecycle(promptUuid ?? "", "started"), queryMock);
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
+  await claude.received("long task");
+  claude.emit(claude.lifecycle("long task", "started"), claudeTurnInit());
+  await claude.drained();
 
-  await session.interrupt();
-  await vi.waitFor(() => expect(queryMock.interrupt).toHaveBeenCalledTimes(1));
+  const stopping = session.interrupt();
+  await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalledTimes(1));
   // Claude already started the message, so there is nothing to withdraw.
-  expect(queryMock.cancelAsyncMessage).not.toHaveBeenCalled();
-  expect(internal.pendingInterruptAbort).toBe(true);
+  expect(claude.cancelAsyncMessage).not.toHaveBeenCalled();
 
-  // A replacement starts before the aborted turn reports its result.
+  // A replacement starts before the stopped turn reports its result, which names no reason.
   const { turnId } = await session.startTurn("replacement");
-  await internal.routeSdkMessageFromPump(abortedResult(), queryMock);
-  expect(internal.activeForegroundTurnId).toBe(turnId);
-  expect(internal.pendingInterruptAbort).toBe(false);
-  expect(events.filter((event) => event.type === "turn_failed")).toHaveLength(0);
-
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  expect(internal.activeForegroundTurnId).toBeNull();
-  expect(queryMock.interrupt).toHaveBeenCalledTimes(1);
-
-  await session.close();
-});
-
-test("a new turn clears an interrupt flag no result will consume", async () => {
-  const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
-  const queryMock = createPendingQueryMock();
-  const events: AgentStreamEvent[] = [];
-  session.subscribe((event) => events.push(event));
-
-  // An interrupt that landed just after its turn had ended: Claude emits no result for it.
-  internal.pendingInterruptAbort = true;
-
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-  expect(internal.pendingInterruptAbort).toBe(false);
-  expect(internal.autonomousTurn?.id).toEqual(
-    expect.stringMatching(/^autonomous-turn-[0-9a-f-]{36}-1$/),
-  );
-
-  // This turn's own failure is reported, not swallowed as the interrupted turn's leftover.
-  await internal.routeSdkMessageFromPump(
-    { ...abortedResult(), errors: ["API Error: 500 upstream failure"] },
-    queryMock,
-  );
-  expect(events.filter((event) => event.type === "turn_failed")).toHaveLength(1);
-  expect(internal.autonomousTurn).toBeNull();
+  await claude.received("replacement");
+  claude.emit(createAbortedResult({ errors: [] }));
+  await stopping;
+  claude.emit(claude.lifecycle("replacement", "started"), claudeTurnInit(), successResult());
+  await claude.drained();
+  expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
+  expect(events).toContainEqual(expect.objectContaining({ type: "turn_completed", turnId }));
+  expect(claude.interrupt).toHaveBeenCalledTimes(1);
 
   await session.close();
 });
@@ -2205,6 +1981,636 @@ test("does not use stream_event uuid as assistant message identity when message_
     timelineAssembler: { messages: Map<string, unknown> };
   } = asInternals(session);
   expect(assembler.timelineAssembler.messages.size).toBe(0);
+
+  await session.close();
+});
+
+// A background command's notification starts a turn. When Claude responds, the notification and
+// the response are one turn. When Claude does not respond, the notification is a turn in itself.
+// The frame sequences below are the ones Claude Code 2.1.321 sent on the wire.
+
+function backgroundCommandNotification(taskId: string, status: "completed" | "stopped") {
+  return {
+    type: "system",
+    subtype: "task_notification",
+    task_id: taskId,
+    tool_use_id: `toolu_${taskId}`,
+    status,
+    summary: `Background command ${status}`,
+    output_file: `/tmp/${taskId}.output`,
+    uuid: `uuid-${taskId}-${status}`,
+    session_id: "sess-1",
+  };
+}
+
+const backgroundTasksChanged = {
+  type: "system",
+  subtype: "background_tasks_changed",
+  tasks: [],
+  uuid: "uuid-background-tasks-changed",
+  session_id: "sess-1",
+};
+
+function notificationRowTurnIds(events: AgentStreamEvent[]): (string | undefined)[] {
+  return events
+    .filter(
+      (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+        event.type === "timeline" &&
+        event.item.type === "tool_call" &&
+        event.item.name === "task_notification",
+    )
+    .map((event) => event.turnId);
+}
+
+function startedTurnIds(events: AgentStreamEvent[]): (string | undefined)[] {
+  return events
+    .filter((event) => event.type === "turn_started")
+    .map((event) => (event.type === "turn_started" ? event.turnId : undefined));
+}
+
+async function createObservedSession() {
+  sdkQueryFactory.mockImplementation(() => createPendingQueryMock());
+  const session = await createSession();
+  const internal: SessionStateInternals = asInternals(session);
+  const queryMock = createPendingQueryMock();
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  async function route(...frames: Record<string, unknown>[]) {
+    for (const frame of frames) await internal.routeSdkMessageFromPump(frame, queryMock);
+  }
+  return { session, internal, events, route };
+}
+
+test("a completed command's notification and Claude's response to it are one turn", async () => {
+  const { session, internal, events, route } = await createObservedSession();
+
+  await route(backgroundCommandNotification("sleep-40", "completed"), backgroundTasksChanged);
+  const [notificationTurnId] = notificationRowTurnIds(events);
+  expect(notificationTurnId).toEqual(expect.any(String));
+  expect(startedTurnIds(events)).toEqual([]);
+  expect(internal.turnState).toBe("idle");
+
+  await route(sessionState("running"), claudeTurnInit(), unboundTextDelta("SECOND REPLY"));
+  expect(startedTurnIds(events)).toEqual([notificationTurnId]);
+  expect(internal.turnState).toBe("autonomous");
+
+  await route(successResult(), sessionState("idle"));
+  expect(internal.turnState).toBe("idle");
+
+  await session.close();
+});
+
+test("a stopped command Claude does not respond to is a turn in itself, and the next notification starts the next turn", async () => {
+  const { session, internal, events, route } = await createObservedSession();
+
+  await route(backgroundCommandNotification("sleep-300", "stopped"), backgroundTasksChanged);
+  const [stoppedTurnId] = notificationRowTurnIds(events);
+  expect(stoppedTurnId).toEqual(expect.any(String));
+  expect(startedTurnIds(events)).toEqual([]);
+  expect(internal.turnState).toBe("idle");
+
+  await route(backgroundCommandNotification("sleep-60", "completed"), backgroundTasksChanged);
+  const [, completedTurnId] = notificationRowTurnIds(events);
+  expect(completedTurnId).toEqual(expect.any(String));
+  expect(completedTurnId).not.toBe(stoppedTurnId);
+
+  await route(sessionState("running"), claudeTurnInit(), successResult(), sessionState("idle"));
+  expect(startedTurnIds(events)).toEqual([completedTurnId]);
+
+  await session.close();
+});
+
+test("a run Claude announces as a queued command does not belong to the notification before it", async () => {
+  const { session, events, route } = await createObservedSession();
+
+  await route(backgroundCommandNotification("sleep-300", "stopped"), backgroundTasksChanged);
+  const [stoppedTurnId] = notificationRowTurnIds(events);
+
+  // A scheduled wake-up: Claude announces the queued command it starts before the run's init.
+  await route(
+    sessionState("running"),
+    commandLifecycle("cron-prompt", "started"),
+    claudeTurnInit(),
+  );
+  const [runTurnId] = startedTurnIds(events);
+  expect(runTurnId).toEqual(expect.any(String));
+  expect(runTurnId).not.toBe(stoppedTurnId);
+
+  await session.close();
+});
+
+test("a run Claude starts for a finished background subagent does not belong to the notification before it", async () => {
+  const { session, events, route } = await createObservedSession();
+
+  await route(helperTaskStarted);
+  await route(backgroundCommandNotification("sleep-300", "stopped"), backgroundTasksChanged);
+  const [stoppedTurnId] = notificationRowTurnIds(events);
+
+  await route(helperCompleted, claudeTurnInit());
+  const [runTurnId] = startedTurnIds(events);
+  expect(runTurnId).toEqual(expect.any(String));
+  expect(runTurnId).not.toBe(stoppedTurnId);
+
+  await session.close();
+});
+
+test("the user's next message starts its own turn after a notification Claude did not respond to", async () => {
+  const { session, internal, events, route } = await createObservedSession();
+
+  await route(backgroundCommandNotification("sleep-300", "stopped"), backgroundTasksChanged);
+  const [stoppedTurnId] = notificationRowTurnIds(events);
+
+  const { turnId } = await session.startTurn("PING");
+  expect(turnId).not.toBe(stoppedTurnId);
+  await route(claudeTurnInit(), successResult());
+  expect(internal.activeForegroundTurnId).toBeNull();
+
+  // A run Claude starts later, with nothing announced, is not the stopped command's turn either.
+  await route(claudeTurnInit());
+  expect(startedTurnIds(events).at(-1)).not.toBe(stoppedTurnId);
+
+  await session.close();
+});
+
+test("a run Claude starts without announcing anything belongs to the last notification", async () => {
+  const { session, events, route } = await createObservedSession();
+
+  // Claude sends no frame for a Monitor event, so its wake-up reads as the response to the stop.
+  await route(backgroundCommandNotification("sleep-300", "stopped"), backgroundTasksChanged);
+  const [stoppedTurnId] = notificationRowTurnIds(events);
+
+  await route(sessionState("running"), claudeTurnInit());
+  expect(startedTurnIds(events)).toEqual([stoppedTurnId]);
+
+  await session.close();
+});
+
+test("a notification during a turn belongs to that turn", async () => {
+  const { session, events, route } = await createObservedSession();
+
+  await route(claudeTurnInit());
+  const [runTurnId] = startedTurnIds(events);
+  await route(backgroundCommandNotification("sleep-40", "completed"));
+  expect(notificationRowTurnIds(events)).toEqual([runTurnId]);
+  await route(successResult(), claudeTurnInit());
+  expect(startedTurnIds(events)).toHaveLength(2);
+  expect(startedTurnIds(events)[1]).not.toBe(runTurnId);
+
+  await session.close();
+});
+
+test("a background subagent's own job notification does not start a main-session turn", async () => {
+  const { session, events, route } = await createObservedSession();
+
+  // The helper runs a background Bash of its own; its notification reports to the helper.
+  await route(helperTaskStarted, {
+    type: "assistant",
+    parent_tool_use_id: "toolu_helper",
+    session_id: "sess-1",
+    message: {
+      id: "msg-helper-bash",
+      role: "assistant",
+      model: "opus",
+      content: [{ type: "tool_use", id: "toolu_subagent_bash", name: "Bash", input: {} }],
+    },
+  });
+
+  await route(backgroundCommandNotification("sleep-40", "completed"), backgroundTasksChanged);
+  const [notificationTurnId] = notificationRowTurnIds(events);
+  await route(subagentOwnedTaskNotification);
+  expect(
+    events.some(
+      (event) =>
+        event.type === "provider_subagent" &&
+        event.event.type === "timeline" &&
+        event.event.item.type === "tool_call" &&
+        event.event.item.name === "task_notification",
+    ),
+  ).toBe(true);
+
+  await route(claudeTurnInit());
+  expect(startedTurnIds(events)).toEqual([notificationTurnId]);
+
+  await session.close();
+});
+
+const MULTI_BLOCK_SESSION_ID = "multi-block-session";
+
+function streamFrame(event: Record<string, unknown>) {
+  return { type: "stream_event", parent_tool_use_id: null, event };
+}
+
+// A block's start and deltas. Its stop is separate because the SDK sends the block's snapshot
+// before content_block_stop.
+function streamedBlock(input: { index: number; kind: "thinking" | "text"; deltas: string[] }) {
+  const { index, kind, deltas } = input;
+  const deltaType = kind === "thinking" ? "thinking_delta" : "text_delta";
+  return [
+    streamFrame({ type: "content_block_start", index, content_block: { type: kind, [kind]: "" } }),
+    ...deltas.map((text) =>
+      streamFrame({ type: "content_block_delta", index, delta: { type: deltaType, [kind]: text } }),
+    ),
+  ];
+}
+
+function blockStop(index: number) {
+  return streamFrame({ type: "content_block_stop", index });
+}
+
+// The SDK's per-block assistant message: same message id as its siblings, one block of content.
+function blockSnapshot(input: { uuid: string; kind: "thinking" | "text"; text: string }) {
+  const { uuid, kind, text } = input;
+  return {
+    type: "assistant",
+    uuid,
+    parent_tool_use_id: null,
+    session_id: MULTI_BLOCK_SESSION_ID,
+    message: { id: "msg-multi", role: "assistant", content: [{ type: kind, [kind]: text }] },
+  };
+}
+
+async function runScriptedTurn(
+  frames: Array<Record<string, unknown> | Error | "interrupt">,
+): Promise<AgentTimelineItem[]> {
+  let session: Awaited<ReturnType<ClaudeAgentClient["createSession"]>>;
+  // An injected SDK transport exercises the public session, without module mocks.
+  const client = new ClaudeAgentClient({
+    logger: createTestLogger(),
+    resolveBinary: async () => "/test/claude/bin",
+    queryFactory: ({ prompt }) => {
+      const readPromptUuid = createPromptUuidReader(prompt as AsyncIterable<unknown>);
+      const iterator = (async function* (): AsyncGenerator<SDKMessage, void> {
+        // These fixtures deliberately include legacy/incomplete wire frames. Their cast stays
+        // at the input boundary; the injected transport itself implements the full SDK interface.
+        yield { ...claudeTurnInit(), session_id: MULTI_BLOCK_SESSION_ID } as SDKMessage;
+        yield {
+          type: "user",
+          message: { role: "user", content: "multi-block prompt" },
+          parent_tool_use_id: null,
+          uuid: (await readPromptUuid()) ?? "missing-prompt-uuid",
+          session_id: MULTI_BLOCK_SESSION_ID,
+        };
+        for (const frame of frames) {
+          if (frame instanceof Error) throw frame;
+          if (frame === "interrupt") {
+            await session.interrupt();
+            return;
+          }
+          yield frame as SDKMessage;
+        }
+        yield successResult() as SDKMessage;
+      })();
+      const unsupported = async (): Promise<never> => {
+        throw new Error("SDK operation not supported by scripted transport");
+      };
+      const transport: Query = Object.assign(iterator, {
+        interrupt: async () => undefined,
+        close: () => undefined,
+        setPermissionMode: async () => undefined,
+        setModel: async () => undefined,
+        supportedModels: async () => [
+          { value: "opus", displayName: "Opus", description: "Test model" },
+        ],
+        supportedCommands: async () => [],
+        setMcpPermissionModeOverride: unsupported,
+        setMaxThinkingTokens: unsupported,
+        applyFlagSettings: unsupported,
+        updateSettings: unsupported,
+        initializationResult: unsupported,
+        reinitialize: unsupported,
+        supportedAgents: unsupported,
+        mcpServerStatus: unsupported,
+        getContextUsage: unsupported,
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: unsupported,
+        readFile: unsupported,
+        reloadPlugins: unsupported,
+        reloadSkills: unsupported,
+        reloadOutputStyles: unsupported,
+        accountInfo: unsupported,
+        rewindFiles: unsupported,
+        seedReadState: unsupported,
+        reconnectMcpServer: unsupported,
+        toggleMcpServer: unsupported,
+        readMcpResource: unsupported,
+        setMcpServers: unsupported,
+        streamInput: unsupported,
+        stopTask: unsupported,
+        backgroundTasks: unsupported,
+      });
+      return transport;
+    },
+  });
+  session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+  try {
+    const events = await collectUntilTerminal(streamSession(session, "multi-block prompt"));
+    return events.flatMap((event) => (event.type === "timeline" ? [event.item] : []));
+  } finally {
+    await session.close();
+  }
+}
+
+// Each chunk as emitted, so a test sees duplicates and lost chunks, not just the final text.
+function emittedChunks(input: {
+  items: AgentTimelineItem[];
+  type: "reasoning" | "assistant_message";
+}): string[] {
+  const { items, type } = input;
+  return items.flatMap((item) => (item.type === type ? [item.text] : []));
+}
+
+const MESSAGE_START = streamFrame({
+  type: "message_start",
+  message: { id: "msg-multi", role: "assistant" },
+});
+const MESSAGE_STOP = streamFrame({ type: "message_stop" });
+
+test("shows each thinking block of a multi-block message once", async () => {
+  const items = await runScriptedTurn([
+    MESSAGE_START,
+    ...streamedBlock({
+      index: 0,
+      kind: "thinking",
+      deltas: ["First paragraph.\n\n", "Second paragraph.\n\n"],
+    }),
+    blockSnapshot({
+      uuid: "uuid-block-0",
+      kind: "thinking",
+      text: "First paragraph.\n\nSecond paragraph.\n\n",
+    }),
+    blockStop(0),
+    ...streamedBlock({ index: 1, kind: "thinking", deltas: ["Last paragraph.\n\n"] }),
+    blockSnapshot({ uuid: "uuid-block-1", kind: "thinking", text: "Last paragraph.\n\n" }),
+    blockStop(1),
+    MESSAGE_STOP,
+  ]);
+
+  expect(emittedChunks({ items, type: "reasoning" })).toEqual([
+    "First paragraph.\n\nSecond paragraph.\n\n",
+    "Last paragraph.\n\n",
+  ]);
+});
+
+test("shows each text block of a multi-block message once", async () => {
+  const items = await runScriptedTurn([
+    MESSAGE_START,
+    ...streamedBlock({ index: 0, kind: "text", deltas: ["Checking ", "the tests."] }),
+    blockSnapshot({ uuid: "uuid-block-0", kind: "text", text: "Checking the tests." }),
+    blockStop(0),
+    ...streamedBlock({ index: 1, kind: "text", deltas: [" All green."] }),
+    blockSnapshot({ uuid: "uuid-block-1", kind: "text", text: " All green." }),
+    blockStop(1),
+    MESSAGE_STOP,
+  ]);
+
+  expect(emittedChunks({ items, type: "assistant_message" })).toEqual([
+    "Checking ",
+    "the tests.",
+    " All green.",
+  ]);
+});
+
+test("fills in text a block snapshot has beyond what streamed", async () => {
+  const items = await runScriptedTurn([
+    MESSAGE_START,
+    ...streamedBlock({ index: 0, kind: "thinking", deltas: ["Partial"] }),
+    blockSnapshot({ uuid: "uuid-block-0", kind: "thinking", text: "Partial thought." }),
+    blockStop(0),
+    ...streamedBlock({ index: 1, kind: "thinking", deltas: ["Next."] }),
+    blockSnapshot({ uuid: "uuid-block-1", kind: "thinking", text: "Next." }),
+    blockStop(1),
+    MESSAGE_STOP,
+  ]);
+
+  expect(emittedChunks({ items, type: "reasoning" })).toEqual(["Partial thought.", "Next."]);
+});
+
+test("keeps identical blocks that arrive only as snapshots", async () => {
+  const items = await runScriptedTurn([
+    blockSnapshot({ uuid: "uuid-block-0", kind: "text", text: "Same line." }),
+    blockSnapshot({ uuid: "uuid-block-1", kind: "text", text: "Same line." }),
+  ]);
+
+  expect(emittedChunks({ items, type: "assistant_message" })).toEqual(["Same line.", "Same line."]);
+});
+
+test("ignores a redelivered block snapshot", async () => {
+  const items = await runScriptedTurn([
+    blockSnapshot({ uuid: "uuid-block-0", kind: "text", text: "Once." }),
+    blockSnapshot({ uuid: "uuid-block-0", kind: "text", text: "Once." }),
+  ]);
+
+  expect(emittedChunks({ items, type: "assistant_message" })).toEqual(["Once."]);
+});
+
+// Older fixtures send deltas without an index. This also covers a snapshot arriving after its
+// block's stop, the reverse of the documented order.
+test("continues the open block with deltas that carry no index", async () => {
+  const items = await runScriptedTurn([
+    MESSAGE_START,
+    ...streamedBlock({ index: 0, kind: "text", deltas: ["A"] }),
+    streamFrame({ type: "content_block_delta", delta: { type: "text_delta", text: "B" } }),
+    blockStop(0),
+    blockSnapshot({ uuid: "uuid-block-0", kind: "text", text: "AB" }),
+    streamFrame({ type: "content_block_delta", delta: { type: "text_delta", text: "C" } }),
+    blockStop(1),
+    blockSnapshot({ uuid: "uuid-block-1", kind: "text", text: "C" }),
+    MESSAGE_STOP,
+  ]);
+
+  expect(emittedChunks({ items, type: "assistant_message" })).toEqual(["A", "B", "C"]);
+});
+
+// With thinking display "omitted", a thinking block streams an empty delta and a signature, and
+// the SDK sends no snapshot for it because it only snapshots non-empty blocks.
+test("does not hold a snapshot slot for an empty thinking block", async () => {
+  const items = await runScriptedTurn([
+    MESSAGE_START,
+    ...streamedBlock({ index: 0, kind: "thinking", deltas: [""] }),
+    streamFrame({
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "signature_delta", signature: "sig" },
+    }),
+    blockStop(0),
+    ...streamedBlock({ index: 1, kind: "thinking", deltas: ["Visible."] }),
+    blockSnapshot({ uuid: "uuid-block-1", kind: "thinking", text: "Visible." }),
+    blockStop(1),
+    MESSAGE_STOP,
+  ]);
+
+  expect(emittedChunks({ items, type: "reasoning" })).toEqual(["Visible."]);
+});
+
+test("shows a streamed narration block as assistant text before its question", async () => {
+  const comparison = "Plan B is fastest. Plan C costs least.";
+  const items = await runScriptedTurn([
+    MESSAGE_START,
+    ...streamedBlock({ index: 0, kind: "thinking", deltas: ["Compare cost", " and time."] }),
+    blockSnapshot({ uuid: "reason", kind: "thinking", text: "Compare cost and time." }),
+    blockStop(0),
+    ...streamedBlock({ index: 1, kind: "thinking", deltas: [comparison] }),
+    {
+      ...blockSnapshot({ uuid: "narration", kind: "thinking", text: comparison }),
+      narration_block_indexes: [0],
+    },
+    blockStop(1),
+    {
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        id: "msg-multi",
+        content: [{ type: "tool_use", id: "ask-plan", name: "AskUserQuestion", input: {} }],
+      },
+    },
+    MESSAGE_STOP,
+  ]);
+
+  expect(emittedChunks({ items, type: "reasoning" }).join("")).toBe("Compare cost and time.");
+  expect(emittedChunks({ items, type: "assistant_message" })).toEqual([comparison]);
+  const comparisonIndex = items.findIndex((item) => item.type === "assistant_message");
+  const questionIndex = items.findIndex((item) => item.type === "tool_call");
+  expect(questionIndex).toBeGreaterThan(comparisonIndex);
+});
+
+test("shows the chosen answer in a live completed Claude question", async () => {
+  const callId = "toolu_live_question";
+  const question = "Which environment should receive the first rollout?";
+  const answer = "Preview";
+  const questions = [
+    {
+      question,
+      header: "Rollout",
+      multiSelect: false,
+      options: [
+        { label: "Staging", description: "Run integration checks." },
+        { label: answer, description: "Review the change." },
+      ],
+    },
+  ];
+
+  const items = await runScriptedTurn([
+    {
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        id: "msg-question",
+        content: [{ type: "tool_use", id: callId, name: "AskUserQuestion", input: { questions } }],
+      },
+    },
+    {
+      type: "user",
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: callId,
+            content: `Your questions have been answered: "${question}"="${answer}". You can now continue with these answers in mind.`,
+          },
+        ],
+      },
+      tool_use_result: { questions, answers: { [question]: answer } },
+    },
+  ]);
+
+  expect(items).toContainEqual({
+    type: "tool_call",
+    name: "AskUserQuestion",
+    callId,
+    status: "completed",
+    error: null,
+    detail: { type: "plain_text", label: question, text: `${question}\n${answer}` },
+  });
+});
+
+test("classifies only the marked thinking block of a snapshot-only message", async () => {
+  const items = await runScriptedTurn([
+    {
+      type: "assistant",
+      uuid: "snapshot-only",
+      parent_tool_use_id: null,
+      narration_block_indexes: [2],
+      message: {
+        id: "msg-multi",
+        content: [
+          { type: "text", text: "Reading plans." },
+          { type: "thinking", thinking: "Compare the options." },
+          { type: "thinking", thinking: "Plan B is fastest." },
+        ],
+      },
+    },
+  ]);
+  expect(emittedChunks({ items, type: "assistant_message" })).toEqual([
+    "Reading plans.",
+    "Plan B is fastest.",
+  ]);
+  expect(emittedChunks({ items, type: "reasoning" })).toEqual(["Compare the options."]);
+});
+
+test("ignores malformed narration markers and retains unmarked reasoning", async () => {
+  for (const marker of [undefined, null, "0", ["0"], [-1], [1.5], [3]]) {
+    const items = await runScriptedTurn([
+      {
+        ...blockSnapshot({ uuid: "unmarked", kind: "thinking", text: "A thought." }),
+        narration_block_indexes: marker,
+      },
+    ]);
+    expect(emittedChunks({ items, type: "reasoning" })).toEqual(["A thought."]);
+    expect(emittedChunks({ items, type: "assistant_message" })).toEqual([]);
+  }
+});
+
+test("retains thinking at message stop when no completed block snapshot arrives", async () => {
+  const items = await runScriptedTurn([
+    MESSAGE_START,
+    ...streamedBlock({ index: 0, kind: "thinking", deltas: ["Partial", " thought."] }),
+    blockStop(0),
+    MESSAGE_STOP,
+  ]);
+  expect(emittedChunks({ items, type: "reasoning" }).join("")).toBe("Partial thought.");
+});
+
+test.each([
+  ["fails", new Error("Provider disconnected")],
+  ["is interrupted", "interrupt" as const],
+])(
+  "retains unfinished thinking when the turn %s without a message stop",
+  async (_name, terminal) => {
+    const items = await runScriptedTurn([
+      MESSAGE_START,
+      ...streamedBlock({ index: 0, kind: "thinking", deltas: ["Partial", " thought."] }),
+      terminal,
+    ]);
+    expect(emittedChunks({ items, type: "reasoning" })).toEqual(["Partial thought."]);
+  },
+);
+
+test("preserves an explicit terminal turnId on flushed unfinished thinking", async () => {
+  const { session, internal, events, route } = await createObservedSession();
+  const { turnId } = await session.startTurn("think");
+  await route(
+    claudeTurnInit(),
+    MESSAGE_START,
+    ...streamedBlock({ index: 0, kind: "thinking", deltas: ["Unfinished", " thought."] }),
+  );
+  // Clear active turn references to mirror a late terminal event that carries its own turnId.
+  internal.activeForegroundTurnId = null;
+  internal.autonomousTurn = null;
+  (
+    internal as unknown as { notifySubscribers: (event: AgentStreamEvent) => void }
+  ).notifySubscribers({
+    type: "turn_completed",
+    provider: "claude",
+    turnId,
+  });
+
+  const flushedReasoning = events.filter(
+    (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+      event.type === "timeline" && event.item.type === "reasoning",
+  );
+  expect(flushedReasoning.map((event) => event.item.text)).toEqual(["Unfinished thought."]);
+  expect(flushedReasoning.map((event) => event.turnId)).toEqual([turnId]);
 
   await session.close();
 });

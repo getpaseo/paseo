@@ -1,5 +1,14 @@
+import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it, vi } from "vitest";
-import type { StreamItem } from "@/types/stream";
+import type { AttachmentMetadata } from "@/attachments/types";
+import {
+  createPendingProviderSwitchItem,
+  createUserMessage,
+  reduceStreamUpdate,
+  toDaemonUploadedImageAttachments,
+  type StreamItem,
+} from "@/types/stream";
 import type { TimelineItemTransform } from "./model";
 import { projectPluginTimelineItems } from "./projection";
 
@@ -13,7 +22,157 @@ function thought(text: string, status: "loading" | "ready" = "loading"): StreamI
   };
 }
 
+const uploadedImage = {
+  id: "image-1",
+  fileName: "screenshot.png",
+  mimeType: "image/png",
+  size: 2048,
+  path: "/home/dev/.paseo/uploads/screenshot.png",
+};
+
+const localImage: AttachmentMetadata = {
+  id: "local-1",
+  mimeType: "image/png",
+  storageType: "desktop-file",
+  storageKey: "/home/dev/Pictures/private.png",
+  fileName: "private.png",
+  byteSize: 512,
+  createdAt: 1,
+};
+
+function prompt(fields: Partial<Parameters<typeof createUserMessage>[0]> = {}) {
+  return createUserMessage({
+    clientMessageId: "client-1",
+    text: "Look at this",
+    timestamp: new Date(0),
+    ...fields,
+  });
+}
+
+function seenByTransformer(source: StreamItem): AgentTimelineItem[] {
+  const seen: AgentTimelineItem[] = [];
+  projectPluginTimelineItems([source], ({ item }) => {
+    seen.push(item);
+    return undefined;
+  });
+  return seen;
+}
+
+const replaceWithCard: TimelineItemTransform = () => [
+  { type: "plugin", id: "card", pluginId: "cards", kind: "card", version: 1, data: null },
+];
+
+/** The reported plugin: restyle text prompts, leave image-bearing ones to Paseo. */
+const restyleTextPrompts: TimelineItemTransform = (input) =>
+  input.item.type === "user_message" && input.item.images?.length
+    ? undefined
+    : replaceWithCard(input);
+
+const committedSwitch: AgentStreamEventPayload = {
+  type: "timeline",
+  provider: "codex",
+  item: {
+    type: "provider_switch",
+    fromProvider: "claude",
+    toProvider: "codex",
+    fromModel: null,
+    toSessionId: "session-2",
+    context: { includedItems: 4, truncated: false, charCount: 120, budgetChars: 1000 },
+  },
+};
+
 describe("plugin timeline projection", () => {
+  it("passes uploaded images to transformers without app storage fields", () => {
+    const source = prompt({ images: toDaemonUploadedImageAttachments([uploadedImage]) });
+
+    expect(seenByTransformer(source)).toStrictEqual([
+      {
+        type: "user_message",
+        text: "Look at this",
+        clientMessageId: "client-1",
+        images: [uploadedImage],
+      },
+    ]);
+  });
+
+  it("passes images still being sent with no path and no local storage details", () => {
+    const source = prompt({
+      images: [localImage, { ...localImage, id: "local-2", fileName: null, byteSize: null }],
+    });
+
+    expect(seenByTransformer(source)).toStrictEqual([
+      {
+        type: "user_message",
+        text: "Look at this",
+        clientMessageId: "client-1",
+        images: [
+          { id: "local-1", fileName: "private.png", mimeType: "image/png", size: 512, path: "" },
+          { id: "local-2", fileName: "", mimeType: "image/png", size: 0, path: "" },
+        ],
+      },
+    ]);
+  });
+
+  it("omits images and author from a prompt that has neither", () => {
+    expect(seenByTransformer({ ...prompt(), images: [] })).toStrictEqual([
+      { type: "user_message", text: "Look at this", clientMessageId: "client-1" },
+    ]);
+  });
+
+  it("passes the prompt's author as a frozen copy", () => {
+    const author = { accountId: "account-1", label: "Sam", avatarRevision: null };
+    const [item] = seenByTransformer(prompt({ author }));
+
+    if (item?.type !== "user_message") throw new Error("Expected a user message");
+    expect(item.author).toStrictEqual(author);
+    expect(item.author).not.toBe(author);
+    expect(Object.isFrozen(item.author)).toBe(true);
+    expect(Object.isFrozen(author)).toBe(false);
+  });
+
+  it("leaves an image prompt native from send through the daemon echo", () => {
+    const sent = prompt({ images: [localImage] });
+    expect(projectPluginTimelineItems([sent], restyleTextPrompts)).toEqual([sent]);
+
+    const echoed = reduceStreamUpdate(
+      [sent],
+      {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "Look at this",
+          clientMessageId: "client-1",
+          messageId: "message-1",
+          images: [uploadedImage],
+        },
+      },
+      new Date(1),
+    );
+
+    expect(echoed).toMatchObject([{ kind: "user_message", messageId: "message-1" }]);
+    expect(projectPluginTimelineItems(echoed, restyleTextPrompts)).toEqual(echoed);
+  });
+
+  it("transforms a provider switch once the daemon has committed it", () => {
+    const pending = createPendingProviderSwitchItem({
+      clientMessageId: "client-1",
+      fromProvider: "claude",
+      toProvider: "codex",
+      timestamp: new Date(0),
+    });
+    const transform = vi.fn(replaceWithCard);
+
+    expect(projectPluginTimelineItems([pending], transform)).toEqual([pending]);
+    expect(transform).not.toHaveBeenCalled();
+
+    const committed = reduceStreamUpdate([pending], committedSwitch, new Date(1));
+    const projected = projectPluginTimelineItems(committed, transform);
+
+    expect(transform.mock.calls.map(([input]) => input.item)).toStrictEqual([committedSwitch.item]);
+    expect(projected).toMatchObject([{ kind: "plugin", source: committed[0] }]);
+  });
+
   it.each(["message", "finished", "errored", "permission-required", "closed"] as const)(
     "preserves immutable agent-message provenance for %s cards",
     (event) => {
@@ -52,6 +211,98 @@ describe("plugin timeline projection", () => {
       expect(Object.isFrozen(agentMessage.sender)).toBe(false);
     },
   );
+
+  it("passes tool-call metadata to timeline transformers", () => {
+    const source: StreamItem = {
+      kind: "tool_call",
+      id: "tool-intent",
+      timestamp: new Date(0),
+      payload: {
+        source: "agent",
+        data: {
+          provider: "omp",
+          callId: "call-1",
+          name: "bash",
+          status: "running",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+          metadata: { intent: "Inspect files" },
+        },
+      },
+    };
+    const seen: unknown[] = [];
+    const transform: TimelineItemTransform = ({ item }) => {
+      if (item.type === "tool_call") seen.push(item.metadata?.intent);
+      return undefined;
+    };
+
+    projectPluginTimelineItems([source], transform);
+
+    expect(seen).toEqual(["Inspect files"]);
+  });
+
+  it("keeps repeated plugin output IDs distinct across source messages", () => {
+    const transform: TimelineItemTransform = ({ item }) => [
+      {
+        type: "plugin",
+        id: "part-0",
+        pluginId: "split",
+        kind: "part",
+        version: 1,
+        data: { text: item.type === "assistant_message" ? item.text : "" },
+      },
+    ];
+    const first: StreamItem = {
+      kind: "assistant_message",
+      id: "message-1",
+      text: "Short",
+      timestamp: new Date("2026-01-01T00:00:00.000Z"),
+    };
+    const second: StreamItem = { ...first, id: "message-2", text: "A much longer reply" };
+    const rows = projectPluginTimelineItems([first, second], transform);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+    expect(rows).toMatchObject([
+      { source: { id: "message-1" }, pluginItemId: "part-0", data: { text: "Short" } },
+      {
+        source: { id: "message-2" },
+        pluginItemId: "part-0",
+        data: { text: "A much longer reply" },
+      },
+    ]);
+    const updated = projectPluginTimelineItems(
+      [{ ...second, text: "Updated reply" }],
+      transform,
+      "streaming",
+    );
+    expect(updated[0].id).toBe(rows[1].id);
+    const completed = projectPluginTimelineItems([{ ...second, text: "Final reply" }], transform);
+    expect(completed[0].id).toBe(rows[1].id);
+    const prepended = projectPluginTimelineItems(
+      [{ ...first, id: "older-message" }, first, second],
+      transform,
+    );
+    expect(prepended.slice(1).map((row) => row.id)).toEqual(rows.map((row) => row.id));
+  });
+
+  it("keeps source and output ID separators unambiguous", () => {
+    const rows = projectPluginTimelineItems(
+      [
+        { ...thought("First"), id: "message/a" },
+        { ...thought("Second"), id: "message" },
+      ],
+      ({ sourceId }) => [
+        {
+          type: "plugin",
+          id: sourceId === "message/a" ? "b" : "a/b",
+          pluginId: "split",
+          kind: "part",
+          version: 1,
+          data: null,
+        },
+      ],
+    );
+    expect(rows[0].id).not.toBe(rows[1].id);
+  });
 
   it("does not expose mutable tool detail from stream state", () => {
     const detail = { type: "read" as const, filePath: "/repo/original.ts" };
@@ -97,9 +348,8 @@ describe("plugin timeline projection", () => {
     expect(projectPluginTimelineItems([thought("First")], transform)).toMatchObject([
       {
         kind: "plugin",
-        id: "inline-thinking/thought-1/0",
-        sourceId: "thought-1",
-        sourceKind: "thought",
+        source: { kind: "thought", id: "thought-1" },
+        pluginItemId: "thought-1/0",
         data: { text: "First", phase: "streaming" },
       },
     ]);
@@ -186,10 +436,61 @@ describe("plugin timeline projection", () => {
     ]);
     const filtered = projectPluginTimelineItems([source], () => []);
 
-    expect(exploded.map((item) => item.id)).toEqual([
-      "split/thought-1/left",
-      "split/thought-1/right",
+    expect(exploded).toMatchObject([
+      { source: { id: "thought-1" }, pluginItemId: "thought-1/left" },
+      { source: { id: "thought-1" }, pluginItemId: "thought-1/right" },
     ]);
+    expect(new Set(exploded.map((item) => item.id)).size).toBe(2);
     expect(filtered).toEqual([]);
+  });
+
+  it("keeps the replaced reply on every card it was split into", () => {
+    const source: StreamItem = {
+      kind: "assistant_message",
+      id: "assistant-1",
+      messageId: "provider-msg-1",
+      timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 7 },
+      turnId: "turn-1",
+      text: 'Summary\n\n```ui\nCard("Hi", [])\n```',
+      timestamp: new Date("2026-01-01T00:00:02.000Z"),
+    };
+    const split: TimelineItemTransform = ({ sourceId }) => [
+      {
+        type: "plugin",
+        id: `${sourceId}/text`,
+        pluginId: "genui",
+        kind: "genui-text",
+        version: 1,
+        data: { part: "text" },
+      },
+      {
+        type: "plugin",
+        id: `${sourceId}/card`,
+        pluginId: "genui",
+        kind: "genui-block",
+        version: 1,
+        data: { part: "card" },
+      },
+    ];
+    const projected = projectPluginTimelineItems([source], split);
+
+    expect(projected).toMatchObject([
+      {
+        kind: "plugin",
+        pluginItemId: "assistant-1/text",
+        timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 7 },
+        turnId: "turn-1",
+      },
+      {
+        kind: "plugin",
+        pluginItemId: "assistant-1/card",
+        timelineCursor: { epoch: "e1", seq: 7, anchorSeq: 7 },
+        turnId: "turn-1",
+      },
+    ]);
+    expect(projected.map((item) => item.kind === "plugin" && item.source)).toEqual([
+      source,
+      source,
+    ]);
   });
 });

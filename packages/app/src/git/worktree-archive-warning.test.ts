@@ -135,6 +135,30 @@ describe("workspace archive warning for worktree backing", () => {
     ).toBe("Uncommitted changes (1 added line, 3 deleted lines)\n1 unpushed commit");
   });
 
+  it("warns about running agents alone and combined with git risks", () => {
+    expect(
+      buildWorktreeArchiveConfirmationMessage({
+        workspaceName: "clean-running",
+        isDirty: false,
+        aheadOfOrigin: 0,
+        diffStat: null,
+        runningAgentCount: 1,
+      }),
+    ).toBe("1 running agent will be stopped (Undo cannot resume a stopped turn)");
+
+    expect(
+      buildWorktreeArchiveConfirmationMessage({
+        workspaceName: "dirty-running",
+        isDirty: true,
+        aheadOfOrigin: 2,
+        diffStat: { additions: 3, deletions: 0 },
+        runningAgentCount: 2,
+      }),
+    ).toBe(
+      "Uncommitted changes (3 added lines)\n2 unpushed commits\n2 running agents will be stopped (Undo cannot resume a stopped turn)",
+    );
+  });
+
   it("maps archive workspace fields into the shared worktree risk shape", () => {
     expect(
       toWorktreeArchiveRisk({

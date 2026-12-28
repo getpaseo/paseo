@@ -10,6 +10,7 @@ import {
 import type { CachedProviderSnapshot, ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { draftAgentCommandsQueryKey, sessionAgentCommandsQueryKey } from "@/agent-commands/cache";
 import { providerSnapshotIcons } from "@/data/provider-icons";
+import { dropProvidersSnapshotEntry } from "@/data/providers-snapshot";
 import { applyProvidersSnapshotUpdate, type ProvidersSnapshotUpdate } from "@/data/push-router";
 import {
   fetchProvidersSnapshot,
@@ -96,6 +97,9 @@ function createCache(
     writes,
     async readHash(_serverId, hash) {
       return bodyResident && initial?.hash === hash ? initial : null;
+    },
+    async knownHashes() {
+      return initial ? [initial.hash] : [];
     },
     async materialize(_serverId, snapshot) {
       if (initial && initial.hash === snapshot.snapshotHash)
@@ -199,7 +203,9 @@ describe("fetchProvidersSnapshot", () => {
       cache,
     });
 
-    expect(client.getCalls).toEqual([{ cwd: "/repo-a", ifNoneMatch: "snapshot-hash" }]);
+    expect(client.getCalls).toEqual([
+      { cwd: "/repo-a", ifNoneMatch: "snapshot-hash", knownHashes: ["snapshot-hash"] },
+    ]);
     expect(snapshot.entries).toBe(entries);
     expect(cache.writes).toHaveLength(1);
   });
@@ -352,6 +358,19 @@ describe("applyProvidersSnapshotUpdate", () => {
     queryClient = new QueryClient();
   });
 
+  // Announcements only download for directories a screen is showing, so these tests mount one.
+  function showSnapshot(cwd?: string) {
+    const queryKey = providersSnapshotQueryKey(serverId, cwd);
+    if (queryClient.getQueryData(queryKey) === undefined) {
+      queryClient.setQueryData(queryKey, providersSnapshot([]));
+    }
+    return new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: async () => providersSnapshot([]),
+      staleTime: Infinity,
+    }).subscribe(() => {});
+  }
+
   function updateMessage(entries: ProviderSnapshotEntry[], cwd?: string): ProvidersSnapshotUpdate {
     return {
       type: "providers_snapshot_update",
@@ -363,7 +382,37 @@ describe("applyProvidersSnapshotUpdate", () => {
     };
   }
 
+  it("forgets a removed provider whole when the answer beats the announcement", async () => {
+    showSnapshot("/repo-a");
+    const queryKey = providersSnapshotQueryKey(serverId, "/repo-a");
+    const entries = [codexEntry("ready", [readyCodexModel])];
+    queryClient.setQueryData(queryKey, {
+      ...providersSnapshot(entries),
+      snapshotHash: "with-codex",
+      compactSnapshot: compactProviderSnapshot(entries),
+    });
+    const commandsKey = draftAgentCommandsQueryKey({
+      serverId,
+      draftConfig: { provider: "codex", cwd: "/repo-a" },
+    });
+    queryClient.setQueryData(commandsKey, []);
+
+    dropProvidersSnapshotEntry({ queryClient, serverId, providerId: "codex" });
+    // Nothing left in the cached snapshot can bring the provider back.
+    expect(queryClient.getQueryData(queryKey)).toEqual(providersSnapshot([]));
+    await applyProvidersSnapshotUpdate({
+      client: createClient(),
+      serverId,
+      queryClient,
+      message: updateMessage([], "/repo-a"),
+    });
+
+    expect(queryClient.getQueryState(commandsKey)?.isInvalidated).toBe(true);
+    queryClient.clear();
+  });
+
   it("refreshes active commands only when their provider changes after discovery", async () => {
+    showSnapshot("/repo-a");
     const key = sessionAgentCommandsQueryKey({ serverId, agentId: "agent-1" });
     let requests = 0;
     const observer = new QueryObserver(queryClient, {
@@ -447,6 +496,7 @@ describe("applyProvidersSnapshotUpdate", () => {
   });
 
   it("retries a failed command discovery when its provider first becomes ready", async () => {
+    showSnapshot("/repo-a");
     const key = sessionAgentCommandsQueryKey({ serverId, agentId: "agent-1" });
     let ready = false;
     let requests = 0;
@@ -493,6 +543,7 @@ describe("applyProvidersSnapshotUpdate", () => {
       providersSnapshotQueryKey(serverId, "/repo-a"),
       providersSnapshot([codexEntry("ready", [readyCodexModel])]),
     );
+    showSnapshot("/repo-a");
     const send = (label: string) =>
       applyProvidersSnapshotUpdate({
         client: createClient(),
@@ -511,6 +562,7 @@ describe("applyProvidersSnapshotUpdate", () => {
   });
 
   it("routes updates to the home query cache when the message carries no cwd", async () => {
+    showSnapshot();
     await applyProvidersSnapshotUpdate({
       client: createClient(),
       serverId,
@@ -527,6 +579,7 @@ describe("applyProvidersSnapshotUpdate", () => {
 
   it("routes workspace updates to the matching scope without touching siblings", async () => {
     queryClient.setQueryData(providersSnapshotQueryKey(serverId, "/repo-b"), providersSnapshot([]));
+    showSnapshot("/repo-a");
 
     await applyProvidersSnapshotUpdate({
       client: createClient(),
@@ -546,6 +599,7 @@ describe("applyProvidersSnapshotUpdate", () => {
   });
 
   it("persists compact push updates", async () => {
+    showSnapshot("/repo-a");
     const entries = [codexEntry("ready", [readyCodexModel])];
     const compactSnapshot = compactProviderSnapshot(entries);
     const cache = createCache();
@@ -579,6 +633,7 @@ describe("applyProvidersSnapshotUpdate", () => {
       providersSnapshotQueryKey(serverId, workspaceCwd),
       providersSnapshot([codexEntry("loading")]),
     );
+    showSnapshot(workspaceCwd);
 
     await applyProvidersSnapshotUpdate({
       client: createClient(),
@@ -606,6 +661,7 @@ describe("applyProvidersSnapshotUpdate", () => {
       providersSnapshotQueryKey(serverId, "/repo-a"),
       providersSnapshot([codexEntry("ready")]),
     );
+    showSnapshot("/repo-a");
 
     await applyProvidersSnapshotUpdate({
       client: createClient(),
@@ -619,6 +675,48 @@ describe("applyProvidersSnapshotUpdate", () => {
 });
 
 describe("selectorOpenRefetchDecision", () => {
+  it("rechecks external Goose configuration when the combined picker can show Goose", () => {
+    const goose: ProviderSnapshotEntry = { provider: "goose", enabled: true, status: "ready" };
+    const entries = [codexEntry("ready", [readyCodexModel]), goose];
+    expect(
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "codex",
+        supportsBundledGoose: true,
+      }),
+    ).toBe("refetch-always");
+    expect(
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "goose",
+        supportsBundledGoose: true,
+        fixedProvider: true,
+      }),
+    ).toBe("refetch-always");
+    expect(
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "codex",
+        supportsBundledGoose: false,
+      }),
+    ).toBe("refetch-stale");
+    expect(
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "codex",
+        supportsBundledGoose: true,
+        fixedProvider: true,
+      }),
+    ).toBe("refetch-stale");
+    expect(
+      selectorOpenRefetchDecision({
+        entries: [entries[0], { ...goose, enabled: false }],
+        selectedProvider: "codex",
+        supportsBundledGoose: true,
+      }),
+    ).toBe("refetch-stale");
+  });
+
   it("refetches stale entries when no provider is selected", async () => {
     expect(
       selectorOpenRefetchDecision({

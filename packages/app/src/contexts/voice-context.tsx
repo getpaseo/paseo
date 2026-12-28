@@ -11,12 +11,14 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
+import { pluginAudioOutput } from "@/plugins/audio-output";
 import {
   createVoiceRuntime,
   type VoiceRuntime,
   type VoiceRuntimeSnapshot,
   type VoiceRuntimeTelemetrySnapshot,
 } from "@/voice/voice-runtime";
+import { loadThinkingCue } from "@/voice/thinking-cue";
 
 interface VoiceContextValue extends VoiceRuntimeSnapshot {
   startVoice: (serverId: string, agentId: string) => Promise<void>;
@@ -130,9 +132,6 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
           console.error("[VoiceEngine] Failed to stop after audio interruption:", error);
         });
       },
-      onError: (error) => {
-        console.error("[VoiceEngine] Capture error:", error);
-      },
     });
 
     runtime = createVoiceRuntime({
@@ -145,6 +144,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       deactivateKeepAwake: async (tag) => {
         await deactivateKeepAwake(tag);
       },
+      loadThinkingCue,
     });
 
     engineRef.current = engine;
@@ -153,6 +153,8 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
 
   const engine = engineRef.current;
   const runtime = runtimeRef.current!;
+
+  useEffect(() => pluginAudioOutput.attach(engine), [engine]);
 
   useEffect(() => {
     return () => {

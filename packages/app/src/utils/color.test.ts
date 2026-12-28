@@ -3,7 +3,9 @@ import {
   contrastRatio,
   desaturateHexColor,
   hexColorWithAlpha,
+  isTranslucentHexColor,
   mixHexColors,
+  paintHexOver,
   parseHexColor,
   stepContrast,
 } from "./color";
@@ -27,6 +29,13 @@ describe("parseHexColor", () => {
 describe("hexColorWithAlpha", () => {
   it("creates a cross-platform rgba color from an owned theme color", () => {
     expect(hexColorWithAlpha("#3e704a", 0.15)).toBe("rgba(62, 112, 74, 0.15)");
+    expect(hexColorWithAlpha("#fff", 0.5)).toBe("rgba(255, 255, 255, 0.5)");
+  });
+
+  it("multiplies alpha when the hex color already carries an alpha channel", () => {
+    expect(hexColorWithAlpha("#1a1a1e80", 0.5)).toBe("rgba(26, 26, 30, 0.251)");
+    expect(hexColorWithAlpha("#1a1a1eff", 0.5)).toBe("rgba(26, 26, 30, 0.5)");
+    expect(hexColorWithAlpha("#fff8", 0.5)).toBe("rgba(255, 255, 255, 0.267)");
   });
 
   it("rejects colors and alpha values outside its contract", () => {
@@ -116,5 +125,17 @@ describe("mixHexColors", () => {
     expect(mixHexColors("#000000", "#ffffff", 0)).toBe("#000000");
     expect(mixHexColors("#000000", "#ffffff", 1)).toBe("#ffffff");
     expect(mixHexColors("#000000", "#ffffff", 0.5)).toBe("#808080");
+  });
+});
+
+describe("paintHexOver", () => {
+  it("leaves opaque hexes unchanged and composites translucent hexes over the surface", () => {
+    expect(isTranslucentHexColor("#2f3534")).toBe(false);
+    expect(isTranslucentHexColor("#45475aff")).toBe(false);
+    expect(isTranslucentHexColor("#ffffff20")).toBe(true);
+    expect(paintHexOver("#161616", "#2f3534")).toBe("#2f3534");
+    expect(paintHexOver("#161616", "#45475aff")).toBe("#45475aff");
+    expect(paintHexOver("#161616", "#ffffff20")).toBe("#333333");
+    expect(paintHexOver("#000000", "#fff8")).toBe("#888888");
   });
 });

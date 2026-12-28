@@ -15,7 +15,7 @@ export function createDiffPalette(theme: Theme): DiffPalette {
     deletionBackground: hexColorWithAlpha(theme.colors.statusDanger, 0.1),
     emptyBackground: theme.colors.surface0,
     selection: theme.colors.terminal.blue,
-    headerActiveSurface: theme.colors.surface1,
+    headerActiveSurface: theme.colors.surfaceHover,
     headerBorder: theme.colors.borderAccent,
     statusSuccess: theme.colors.statusSuccess,
     statusDanger: theme.colors.statusDanger,

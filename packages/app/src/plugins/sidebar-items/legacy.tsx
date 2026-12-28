@@ -1,9 +1,11 @@
-import { router, usePathname } from "expo-router";
+import { router } from "expo-router";
 import { useCallback } from "react";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { useRouteHostId, useRouteLocationSelector } from "@/navigation/route-location";
+import { usePanelStore } from "@/stores/panel-store";
 import { rememberPluginContributionHost } from "../contribution-host";
 import { pluginIconComponent } from "../icons";
-import { buildPluginSurfaceRoute, hostIdFromPathname } from "../routes";
+import { buildPluginSurfaceRoute } from "../routes";
 import { selectPluginSidebarTarget, type PluginSidebarGroup } from "../sidebar-groups";
 
 // COMPAT(pluginSidebarAliases): added in v0.11.0, remove after 2027-03-29
@@ -18,17 +20,21 @@ export function LegacyPluginSidebarRow({
   group: Extract<PluginSidebarGroup, { kind: "legacy" }>;
   onBeforeNavigate?: () => void;
 }) {
-  const pathname = usePathname();
+  const routeHostId = useRouteHostId();
   const identity = { kind: "sidebar", id: group.contributionId } as const;
-  const target = selectPluginSidebarTarget(group, hostIdFromPathname(pathname));
+  const target = selectPluginSidebarTarget(group, routeHostId);
   const route = buildPluginSurfaceRoute(target.plugin.serverId, group.pluginId, identity);
-  const isActive = group.targets.some(
-    (candidate) =>
-      pathname === buildPluginSurfaceRoute(candidate.plugin.serverId, group.pluginId, identity),
+  const isActive = useRouteLocationSelector((location) =>
+    group.targets.some(
+      (candidate) =>
+        location.pathname ===
+        buildPluginSurfaceRoute(candidate.plugin.serverId, group.pluginId, identity),
+    ),
   );
   const navigate = useCallback(() => {
     rememberPluginContributionHost(group.key, target.plugin.serverId);
     onBeforeNavigate?.();
+    usePanelStore.getState().showMobileAgent();
     router.push(route);
   }, [group.key, onBeforeNavigate, route, target.plugin.serverId]);
   return (

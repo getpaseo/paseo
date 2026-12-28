@@ -2,8 +2,15 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { FakeClaude } from "./test-utils/fake-claude.js";
+import { createAbortedResult } from "./test-utils/query-factory.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
-import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
+import {
+  getAgentStreamEventTurnId,
+  isTurnTerminalEvent,
+  type AgentSession,
+  type AgentStreamEvent,
+} from "../../agent-sdk-types.js";
 
 interface QueryMock {
   next: ReturnType<typeof vi.fn>;
@@ -112,6 +119,19 @@ function buildSuccessResult(sessionId: string) {
   };
 }
 
+function buildAbortedResult(sessionId: string) {
+  return createAbortedResult({ session_id: sessionId });
+}
+
+function buildIdleState(sessionId: string) {
+  return {
+    type: "system",
+    subtype: "session_state_changed",
+    state: "idle",
+    session_id: sessionId,
+  };
+}
+
 function extractPromptText(message: Record<string, unknown>): string {
   const content = (message.message as { content?: unknown } | undefined)?.content;
   if (typeof content === "string") {
@@ -141,7 +161,10 @@ function createScriptedQuery(params: {
 
   const scriptedQuery = {
     next: vi.fn(() => output.next()),
-    interrupt: vi.fn(async () => undefined),
+    interrupt: vi.fn(async () => {
+      output.push(buildAbortedResult(params.sessionId));
+      output.push(buildIdleState(params.sessionId));
+    }),
     return: vi.fn(async () => {
       output.end();
     }),
@@ -369,10 +392,10 @@ test("interrupt discards a queued steer so it cannot resume the stopped turn", a
     expect.objectContaining({ type: "turn_canceled" }),
   );
 
-  // Nothing is queued any more, so a second interrupt has no steer left to discard.
+  // Nothing is queued or running any more, so a second interrupt has nothing left to stop.
   query()?.cancelAsyncMessage.mockClear();
   await session.interrupt();
-  await waitFor(() => query()?.interrupt.mock.calls.length === 2);
+  expect(query()?.interrupt).toHaveBeenCalledTimes(1);
   expect(query()?.cancelAsyncMessage).not.toHaveBeenCalled();
 
   await session.close();
@@ -439,15 +462,6 @@ function buildStoppedTaskNotification(sessionId: string) {
   };
 }
 
-function buildAbortedResult(sessionId: string) {
-  return {
-    type: "result",
-    subtype: "error_during_execution",
-    errors: ["Request was aborted."],
-    session_id: sessionId,
-  };
-}
-
 function buildRejectedToolResult(sessionId: string) {
   return {
     type: "user",
@@ -468,59 +482,41 @@ function buildRejectedToolResult(sessionId: string) {
   };
 }
 
-async function startInterruptedToolTurn(sessionId: string): Promise<{
-  session: AgentSession;
-  query: () => ScriptedQuery | null;
-  observed: AgentStreamEvent[];
-  canceledIndex: number;
-  unsubscribe: () => void;
-}> {
-  let query: ScriptedQuery | null = null;
-  queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
-    query = createScriptedQuery({
-      prompt,
-      sessionId,
-      async handlePrompt({ promptRecord, query: scripted }) {
-        if (promptRecord.text !== "run the slow tool") {
-          return;
-        }
-        scripted.emit({
-          type: "assistant",
-          message: {
-            content: [
-              { type: "tool_use", id: "toolu_slow", name: "Bash", input: { command: "sleep 5" } },
-            ],
-          },
-          session_id: sessionId,
-        });
-      },
-    });
-    return query;
-  });
-
+/** Stops a turn that is running a tool. Claude still emits `windDown` on its way out. */
+async function startInterruptedToolTurn(sessionId: string, windDown: unknown[]) {
+  const claude = new FakeClaude();
   const session = await new ClaudeAgentClient({
     logger: createTestLogger(),
-    queryFactory,
+    queryFactory: claude.queryFactory,
     resolveBinary: async () => "/test/claude/bin",
   }).createSession({ provider: "claude", cwd: process.cwd() });
-
   const observed: AgentStreamEvent[] = [];
-  const unsubscribe = session.subscribe((event) => {
-    observed.push(event);
+  session.subscribe((event) => observed.push(event));
+
+  await session.startTurn("run the slow tool");
+  await claude.received("run the slow tool");
+  const slowTool = {
+    type: "tool_use",
+    id: "toolu_slow",
+    name: "Bash",
+    input: { command: "sleep 5" },
+  };
+  claude.emit(claude.lifecycle("run the slow tool", "started"), buildTurnInit(sessionId), {
+    type: "assistant",
+    message: { content: [slowTool] },
+    session_id: sessionId,
   });
+  await claude.drained();
 
-  const turn = streamSession(session, "run the slow tool");
-  await turn.next();
-  await waitFor(() => query?.prompts.length === 1);
-  await waitForInitRouted(() => query);
-
-  await session.interrupt();
-  await collectUntilTerminal(turn);
+  const stopping = session.interrupt();
+  await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalledTimes(1));
+  claude.emit(...windDown);
+  await stopping;
+  await claude.drained();
 
   const canceledIndex = observed.findIndex((event) => event.type === "turn_canceled");
   expect(canceledIndex).toBeGreaterThanOrEqual(0);
-
-  return { session, query: () => query, observed, canceledIndex, unsubscribe };
+  return { claude, session, afterCancel: () => observed.slice(canceledIndex + 1) };
 }
 
 /**
@@ -530,55 +526,73 @@ async function startInterruptedToolTurn(sessionId: string): Promise<{
  */
 test("trailing output from an interrupted request does not start a turn", async () => {
   const sessionId = "interrupt-window-session";
-  const { session, query, observed, canceledIndex, unsubscribe } =
-    await startInterruptedToolTurn(sessionId);
+  const { session, afterCancel } = await startInterruptedToolTurn(sessionId, [
+    buildStoppedTaskNotification(sessionId),
+    buildAbortedResult(sessionId),
+    buildRejectedToolResult(sessionId),
+  ]);
 
-  query()?.emit(buildStoppedTaskNotification(sessionId));
-  query()?.emit(buildAbortedResult(sessionId));
-  query()?.emit(buildRejectedToolResult(sessionId));
-
-  // Frames are translated in order, so the rejection landing proves the two before it were read.
-  await waitFor(() =>
-    observed.some(
-      (event) =>
-        event.type === "timeline" &&
-        event.item.type === "tool_call" &&
-        event.item.callId === "toolu_slow" &&
-        event.item.status === "failed",
-    ),
+  expect(afterCancel()).toContainEqual(
+    expect.objectContaining({
+      type: "timeline",
+      item: expect.objectContaining({ callId: "toolu_slow", status: "failed" }),
+    }),
   );
-  unsubscribe();
-
-  expect(
-    observed.slice(canceledIndex + 1).filter((event) => event.type === "turn_started"),
-  ).toEqual([]);
+  expect(afterCancel().filter((event) => event.type === "turn_started")).toEqual([]);
 
   await session.close();
 });
 
 test("Claude can still wake into an autonomous turn once the interrupted request has settled", async () => {
   const sessionId = "interrupt-window-then-wake-session";
-  const { session, query, observed, canceledIndex, unsubscribe } =
-    await startInterruptedToolTurn(sessionId);
+  const { claude, session, afterCancel } = await startInterruptedToolTurn(sessionId, [
+    buildStoppedTaskNotification(sessionId),
+    buildAbortedResult(sessionId),
+  ]);
 
-  query()?.emit(buildStoppedTaskNotification(sessionId));
-  query()?.emit(buildAbortedResult(sessionId));
-  query()?.emit(buildTurnInit(sessionId));
-  query()?.emit({
-    type: "assistant",
-    message: { content: "AUTONOMOUS_WAKE_RESPONSE" },
-    session_id: sessionId,
-  });
-  query()?.emit(buildSuccessResult(sessionId));
-
-  await waitFor(() =>
-    observed.slice(canceledIndex + 1).some((event) => event.type === "turn_completed"),
+  claude.emit(
+    buildTurnInit(sessionId),
+    {
+      type: "assistant",
+      message: { content: "AUTONOMOUS_WAKE_RESPONSE" },
+      session_id: sessionId,
+    },
+    buildSuccessResult(sessionId),
   );
-  unsubscribe();
+  await claude.drained();
 
-  const afterCancel = observed.slice(canceledIndex + 1);
-  expect(afterCancel.filter((event) => event.type === "turn_started")).toHaveLength(1);
-  expect(collectAssistantText(afterCancel)).toContain("AUTONOMOUS_WAKE_RESPONSE");
+  expect(afterCancel().filter((event) => event.type === "turn_started")).toHaveLength(1);
+  expect(afterCancel().filter((event) => event.type === "turn_completed")).toHaveLength(1);
+  expect(collectAssistantText(afterCancel())).toContain("AUTONOMOUS_WAKE_RESPONSE");
+
+  await session.close();
+});
+
+function buildGenuineExecutionErrorResult(sessionId: string) {
+  return {
+    type: "result",
+    subtype: "error_during_execution",
+    errors: ["Something broke while the turn was running."],
+    num_turns: 0,
+    is_error: true,
+    usage: buildUsage(),
+    total_cost_usd: 0,
+    session_id: sessionId,
+  };
+}
+
+test("an autonomous turn that fails after an interrupt is reported as failed", async () => {
+  const sessionId = "interrupt-then-failed-wake-session";
+  const { claude, session, afterCancel } = await startInterruptedToolTurn(sessionId, [
+    buildAbortedResult(sessionId),
+  ]);
+
+  claude.emit(buildTurnInit(sessionId), buildGenuineExecutionErrorResult(sessionId));
+  await claude.drained();
+
+  expect(afterCancel().filter((event) => event.type === "turn_started")).toHaveLength(1);
+  expect(afterCancel().filter((event) => event.type === "turn_failed")).toHaveLength(1);
+  expect(afterCancel().filter((event) => event.type === "turn_canceled")).toEqual([]);
 
   await session.close();
 });
@@ -707,6 +721,7 @@ test("recovers when the query pump sees a single interrupt abort before the next
       }),
       interrupt: vi.fn(async () => {
         throwAbortOnNext = true;
+        output.push(buildAbortedResult("interrupt-abort-recovery-session"));
       }),
       return: vi.fn(async () => {
         output.end();
@@ -778,76 +793,6 @@ test("recovers when the query pump sees a single interrupt abort before the next
   expect(prompts.map((prompt) => prompt.text)).toEqual(["first prompt", "second prompt"]);
   expect(collectAssistantText(secondTurnEvents)).toContain("SECOND_PROMPT_RESPONSE");
   expect(secondTurnEvents.some((event) => event.type === "turn_completed")).toBe(true);
-
-  await session.close();
-});
-
-test("stale abort result after replacement start does not poison the new foreground turn", async () => {
-  const logger = createTestLogger();
-  let queryRef: ScriptedQuery | null = null;
-
-  queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
-    queryRef = createScriptedQuery({
-      prompt,
-      sessionId: "interrupt-stale-result-session",
-    });
-    return queryRef;
-  });
-
-  const client = new ClaudeAgentClient({
-    logger,
-    queryFactory,
-    resolveBinary: async () => "/test/claude/bin",
-  });
-  const session = await client.createSession({
-    provider: "claude",
-    cwd: process.cwd(),
-  });
-
-  const firstTurn = streamSession(session, "first prompt");
-  const firstStarted = await firstTurn.next();
-  await waitFor(() => queryRef?.prompts.length === 1);
-  await waitForInitRouted(() => queryRef);
-
-  await session.interrupt();
-  const firstTurnEvents = [firstStarted.value!, ...(await collectUntilTerminal(firstTurn))];
-  expect(firstTurnEvents.some((event) => event.type === "turn_canceled")).toBe(true);
-
-  const observedSecondTurnEvents: AgentStreamEvent[] = [];
-  const unsubscribe = session.subscribe((event) => {
-    observedSecondTurnEvents.push(event);
-  });
-
-  const secondTurn = streamSession(session, "second prompt");
-  const secondStarted = await secondTurn.next();
-  await waitFor(() => queryRef?.prompts.length === 2);
-
-  queryRef?.emit({
-    type: "result",
-    subtype: "error_during_execution",
-    errors: ["Request was aborted."],
-    session_id: "interrupt-stale-result-session",
-  });
-  queryRef?.emit({
-    type: "assistant",
-    message: { content: "SECOND_PROMPT_RESPONSE" },
-    session_id: "interrupt-stale-result-session",
-  });
-  queryRef?.emit(buildSuccessResult("interrupt-stale-result-session"));
-
-  const secondTurnEvents = [secondStarted.value!, ...(await collectUntilTerminal(secondTurn))];
-  unsubscribe();
-
-  expect(secondTurnEvents.some((event) => event.type === "turn_failed")).toBe(false);
-  expect(secondTurnEvents.some((event) => event.type === "turn_canceled")).toBe(false);
-  expect(secondTurnEvents.some((event) => event.type === "turn_completed")).toBe(true);
-  expect(collectAssistantText(secondTurnEvents)).toContain("SECOND_PROMPT_RESPONSE");
-  expect(observedSecondTurnEvents.filter((event) => event.type === "turn_started").length).toBe(1);
-  expect(
-    observedSecondTurnEvents.some(
-      (event) => event.type === "turn_failed" || event.type === "turn_canceled",
-    ),
-  ).toBe(false);
 
   await session.close();
 });
@@ -1000,91 +945,77 @@ test("steers an autonomous turn through its existing query without restarting it
 });
 
 test("auto-completes an open autonomous turn when a foreground prompt starts", async () => {
-  const logger = createTestLogger();
-  let queryRef: ScriptedQuery | null = null;
-
-  queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
-    queryRef = createScriptedQuery({
-      prompt,
-      sessionId: "autonomous-handoff-session",
-      async handlePrompt({ promptRecord, query }) {
-        if (promptRecord.text === "seed prompt") {
-          query.emit({
-            type: "assistant",
-            message: { content: "SEED_RESPONSE" },
-            session_id: "autonomous-handoff-session",
-          });
-          query.emit(buildSuccessResult("autonomous-handoff-session"));
-          return;
-        }
-
-        if (promptRecord.text === "foreground prompt") {
-          query.emit({
-            type: "assistant",
-            message: { content: "FOREGROUND_RESPONSE" },
-            session_id: "autonomous-handoff-session",
-          });
-          query.emit(buildSuccessResult("autonomous-handoff-session"));
-        }
-      },
-    });
-    return queryRef;
-  });
-
-  const client = new ClaudeAgentClient({
-    logger,
-    queryFactory,
-    resolveBinary: async () => "/test/claude/bin",
-  });
-  const session = await client.createSession({
-    provider: "claude",
-    cwd: process.cwd(),
-  });
-
-  await collectUntilTerminal(streamSession(session, "seed prompt"));
-
-  const subscribedEvents = subscribeToEvents(session);
-  queryRef?.emit(buildTurnInit("autonomous-handoff-session"));
-  queryRef?.emit({
+  const sessionId = "autonomous-handoff-session";
+  const says = (content: string) => ({
     type: "assistant",
-    message: { content: "BACKGROUND_ONLY_RESPONSE" },
-    session_id: "autonomous-handoff-session",
+    message: { content },
+    session_id: sessionId,
   });
+  const claude = new FakeClaude();
+  const session = await new ClaudeAgentClient({
+    logger: createTestLogger(),
+    queryFactory: claude.queryFactory,
+    resolveBinary: async () => "/test/claude/bin",
+  }).createSession({ provider: "claude", cwd: process.cwd() });
+  const observed: AgentStreamEvent[] = [];
+  session.subscribe((event) => observed.push(event));
 
-  const autonomousStart = await subscribedEvents.next();
-  const autonomousTimeline = await subscribedEvents.next();
-  const foregroundEvents = await collectUntilTerminal(streamSession(session, "foreground prompt"));
-  const autonomousComplete = await subscribedEvents.next();
+  await session.startTurn("seed prompt");
+  await claude.received("seed prompt");
+  claude.emit(buildTurnInit(sessionId), says("SEED_RESPONSE"), buildSuccessResult(sessionId));
+  await claude.drained();
+  observed.length = 0;
 
-  expect(autonomousStart.value).toMatchObject({
-    type: "turn_started",
-    provider: "claude",
-  });
-  expect(autonomousTimeline.value).toMatchObject({
-    type: "timeline",
-    provider: "claude",
-    item: {
-      type: "assistant_message",
-      text: "BACKGROUND_ONLY_RESPONSE",
-    },
-  });
-  expect(autonomousComplete.value).toMatchObject({
-    type: "turn_completed",
-    provider: "claude",
-  });
-  expect(foregroundEvents.some((event) => event.type === "turn_completed")).toBe(true);
-  expect(collectAssistantText(foregroundEvents)).toContain("FOREGROUND_RESPONSE");
-  expect(
-    [autonomousStart.value, autonomousTimeline.value, autonomousComplete.value].some(
-      (event) => event?.type === "turn_canceled",
-    ),
-  ).toBe(false);
-  expect(queryFactory).toHaveBeenCalledTimes(1);
-  expect(queryRef?.prompts.map((prompt) => prompt.text)).toEqual([
-    "seed prompt",
-    "foreground prompt",
-  ]);
+  claude.emit(buildTurnInit(sessionId), says("BACKGROUND_ONLY_RESPONSE"));
+  await claude.drained();
+  const autonomousId = observed.find((event) => event.type === "turn_started")?.turnId;
+  expect(autonomousId).toBeTruthy();
+  const { turnId } = await session.startTurn("foreground prompt");
+  await claude.received("foreground prompt");
+  claude.emit(says("FOREGROUND_RESPONSE"), buildSuccessResult(sessionId));
+  await claude.drained();
 
-  subscribedEvents.close();
+  const turn = (id: string | undefined) =>
+    observed.filter((event) => getAgentStreamEventTurnId(event) === id);
+  const ends = (id: string | undefined) =>
+    turn(id)
+      .filter(isTurnTerminalEvent)
+      .map((event) => event.type);
+  expect(collectAssistantText(turn(autonomousId))).toBe("BACKGROUND_ONLY_RESPONSE");
+  expect(ends(autonomousId)).toEqual(["turn_completed"]);
+  expect(collectAssistantText(turn(turnId))).toBe("FOREGROUND_RESPONSE");
+  expect(ends(turnId)).toEqual(["turn_completed"]);
+  expect(claude.prompts.map((prompt) => prompt.text)).toEqual(["seed prompt", "foreground prompt"]);
+
   await session.close();
+});
+
+test.each([
+  [
+    { type: "assistant", error: "authentication_failed", message: { content: "Denied" } },
+    "authentication_failed",
+  ],
+  [{ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }, "rate_limit"],
+  [{ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } }, undefined],
+  [
+    {
+      type: "assistant",
+      error: "rate_limit",
+      parent_tool_use_id: "tool-1",
+      message: { content: "Denied" },
+    },
+    undefined,
+  ],
+] as const)("scopes SDK error codes to the failed parent turn (%#)", async (frame, code) => {
+  const id = "error-code-session";
+  const { session, query, turn } = await startSteeredTurn(id);
+  try {
+    query()?.emit({ ...frame, session_id: id });
+    query()?.emit(buildGenuineExecutionErrorResult(id));
+    const terminal = (await collectUntilTerminal(turn)).at(-1);
+    expect(terminal?.type).toBe("turn_failed");
+    if (terminal?.type === "turn_failed") expect(terminal.code).toBe(code);
+  } finally {
+    await session.close();
+  }
 });

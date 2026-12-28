@@ -10,16 +10,24 @@ import {
 import {
   expectScrollStaysFixed,
   clickToolCallBesideScrollToBottomButton,
+  expectChatGrewBelow,
+  expectReadingPositionKept,
   readScrollMetrics,
+  rememberReadingPosition,
   scrollAgentChatToBottom,
   scrollChatAwayFromBottom,
   waitForScrollableChat,
 } from "../support/helpers/agent-bottom-anchor";
-import { delayCreatedAgentInitialTailResponse } from "../support/helpers/agent-timeline-gate";
-import { selectModel } from "../support/helpers/app";
 import { clickNewChat } from "../support/helpers/launcher";
 import { expectComposerVisible, startRunningMockAgent } from "../support/helpers/composer";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
+  disconnectViewedTimeline,
+  releaseHeldCatchUp,
+  restoreViewedTimelineHoldingCatchUp,
+} from "../support/helpers/timeline-resume";
+import {
+  openAgentChat,
   openAgentRoute,
   seedMockAgentWorkspace,
   seedRunningMockAgentWorkspace,
@@ -181,50 +189,42 @@ test.describe("Agent stream UI", () => {
 
   test("keeps the viewport fixed when delayed authoritative history arrives after scroll-away", async ({
     page,
-    withWorkspace,
   }) => {
     test.setTimeout(180_000);
-    const timelineGate = await delayCreatedAgentInitialTailResponse(page);
-    const workspace = await withWorkspace({
-      prefix: "stream-scroll-away-delayed-history-",
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedRunningMockAgentWorkspace({
+      repoPrefix: "stream-scroll-away-delayed-history-",
+      title: "Delayed history scroll-away",
+      model: "five-minute-stream",
+      initialPrompt: "Stream for delayed authoritative history scroll-away test.",
     });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await page.getByText("Model defaults are still loading").waitFor({
-      state: "hidden",
-      timeout: 30_000,
-    });
-    await expectComposerVisible(page);
-    await selectModel(page, "Five minute stream");
+    try {
+      await openAgentChat(page, agent);
+      // Reasoning rows collapse when the mock starts its next assistant response. Wait past
+      // that transition so their temporary height cannot satisfy the scroll-away setup.
+      await awaitAssistantMessage(page, "Now I have a clearer picture.");
+      await waitForScrollableChat(page, {
+        minScrollableDistance: SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE,
+        timeout: 45_000,
+      });
 
-    const prompt = "Stream for delayed authoritative history scroll-away test.";
-    const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
-    await composer.fill(prompt);
-    await page.getByRole("button", { name: "Send message" }).click();
-    await page.getByText(prompt, { exact: true }).first().waitFor({
-      state: "visible",
-      timeout: 30_000,
-    });
-    await timelineGate.waitForCreatedAgent();
-    await timelineGate.waitForDelayedResponse();
-    await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible({
-      timeout: 30_000,
-    });
-    // Reasoning rows collapse when the mock starts its next assistant response. Wait past
-    // that transition so their temporary height cannot satisfy the scroll-away setup.
-    await awaitAssistantMessage(page, "Now I have a clearer picture.");
-    await waitForScrollableChat(page, {
-      minScrollableDistance: SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE,
-      timeout: 45_000,
-    });
-    const baseline = await scrollChatAwayFromBottom(page, {
-      deltaY: -900,
-      minDistanceFromBottom: 300,
-    });
+      await disconnectViewedTimeline(page, gate);
+      await restoreViewedTimelineHoldingCatchUp(page, gate);
+      const baseline = await scrollChatAwayFromBottom(page, {
+        deltaY: -900,
+        minDistanceFromBottom: 300,
+      });
 
-    timelineGate.release();
-    await timelineGate.waitForForwardedResponse();
-    await expectScrollStaysFixed(page, baseline);
+      const reading = await rememberReadingPosition(page);
+
+      await releaseHeldCatchUp(page, gate);
+      await expectChatGrewBelow(page, baseline);
+      await expectScrollStaysFixed(page, baseline);
+      await expectReadingPositionKept(page, reading);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
   });
 
   test("keeps tool calls clickable beside the scroll-to-bottom button", async ({ page }) => {
@@ -294,4 +294,47 @@ test.describe("Agent stream UI", () => {
     await expectInlineWorkingIndicator(page);
     await page.getByTestId("turn-working-elapsed").waitFor({ state: "visible", timeout: 5_000 });
   });
+});
+
+test("reveals Thinking paragraph breaks with the next paragraph", async ({ page }) => {
+  const firstParagraph = "Diagnostic first paragraph.";
+  const secondParagraph = "Diagnostic second paragraph.";
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "@paseo:app-settings",
+      JSON.stringify({ autoExpandReasoning: true, chatDisplay: "full" }),
+    );
+  });
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "thinking-paragraphs-",
+    title: "Thinking paragraphs",
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    const trace = await page.getByTestId("agent-chat-scroll").evaluateHandle((scroll, first) => {
+      const samples: string[] = [];
+      const observer = new MutationObserver(() => {
+        const text = [...scroll.querySelectorAll('[data-testid="tool-call-badge"] *')].find(
+          (entry) => entry.childElementCount === 0 && entry.textContent?.startsWith(first),
+        )?.textContent;
+        if (text && samples.at(-1) !== text) samples.push(text);
+      });
+      observer.observe(scroll, { childList: true, characterData: true, subtree: true });
+      return { samples, observer };
+    }, firstParagraph);
+    try {
+      await agent.client.sendAgentMessage(agent.agentId, "Stream separate Thinking paragraphs.");
+      await expect(page.getByText(secondParagraph, { exact: false })).toBeVisible();
+      const samples = await trace.evaluate((recording) => recording.samples);
+      expect(samples).toContain(firstParagraph);
+      expect(samples).toContain(`${firstParagraph}\n\n${secondParagraph}`);
+      expect(samples.filter((text) => text.endsWith("\n"))).toEqual([]);
+    } finally {
+      await trace.evaluate(({ observer }) => observer.disconnect());
+      await trace.dispose();
+    }
+  } finally {
+    await agent.cleanup();
+  }
 });

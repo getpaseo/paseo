@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -26,7 +27,7 @@ test.each([false, true])(
     try {
       daemon = await createTestPaseoDaemon({
         paseoHomeRoot: fixture.paseoHomeRoot,
-        staticDir: fixture.staticDir,
+        workDir: fixture.workDir,
         cleanup: false,
       });
       const url = `ws://127.0.0.1:${daemon.port}/ws`;
@@ -75,20 +76,17 @@ test.each([false, true])(
       await observer?.close().catch(() => undefined);
       await actor?.close().catch(() => undefined);
       await daemon?.close().catch(() => undefined);
-      for (const target of fixture.cleanupPaths) rmSync(target, { recursive: true, force: true });
     }
   },
 );
 
 function seedFixture() {
-  const artifacts = path.join(process.cwd(), ".artifacts");
-  mkdirSync(artifacts, { recursive: true });
-  const root = mkdtempSync(path.join(artifacts, "archive-detach-"));
+  const root = createTempDirSync("archive-detach-");
   const parentCwd = path.join(root, "parent");
   const childCwd = path.join(root, "child");
   const paseoHomeRoot = path.join(root, "home");
-  const staticDir = path.join(root, "static");
-  mkdirSync(staticDir);
+  const workDir = path.join(root, "static");
+  mkdirSync(workDir);
   mkdirSync(parentCwd);
   mkdirSync(childCwd);
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
@@ -154,7 +152,7 @@ function seedFixture() {
     path.join(agentsDir, "child-manual.json"),
     agent("child-manual", childCwd, "ws-child", { [PARENT_AGENT_ID_LABEL]: "parent" }),
   );
-  return { paseoHomeRoot, staticDir, cleanupPaths: [root] };
+  return { paseoHomeRoot, workDir };
 }
 
 function writeJson(filePath: string, value: unknown): void {

@@ -1,5 +1,14 @@
+import type { ReactNode } from "react";
+import type { StyleProp, ViewStyle } from "react-native";
 import type { ImageAttachment } from "@/composer/types";
-import type { WorkspaceFileDragPayload } from "@/attachments/workspace-file-drag";
+
+export interface FileDropZoneProps {
+  children: ReactNode;
+  /** When true, no drops are accepted and the backdrop stays hidden. */
+  disabled?: boolean;
+  /** Styles the drop area (defaults to filling its parent). The backdrop fills this area. */
+  style?: StyleProp<ViewStyle>;
+}
 
 export interface DroppedFileItem {
   kind: "web-file";
@@ -8,6 +17,7 @@ export interface DroppedFileItem {
 export interface DroppedPathItem {
   kind: "desktop-path";
   path: string;
+  isDirectory?: boolean;
 }
 export type DroppedItem = DroppedFileItem | DroppedPathItem;
 
@@ -19,5 +29,4 @@ export type DroppedItem = DroppedFileItem | DroppedPathItem;
 export interface FileDropSink {
   onFiles?: (images: ImageAttachment[]) => void;
   onGenericFiles?: (items: DroppedItem[]) => void;
-  onWorkspaceFile?: (payload: WorkspaceFileDragPayload) => void;
 }

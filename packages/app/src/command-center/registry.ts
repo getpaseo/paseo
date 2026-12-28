@@ -1,9 +1,11 @@
+import equal from "fast-deep-equal";
 import type {
   CommandCenterContribution,
   CommandCenterContributionSnapshot,
   CommandCenterRegistration,
   CommandCenterRegistrationOwner,
 } from "./contributions";
+import { compareText } from "@/utils/collation";
 
 export interface CommandCenterRegistry {
   getSnapshot(): CommandCenterContributionSnapshot;
@@ -15,6 +17,7 @@ export interface CommandCenterRegistry {
 interface ActiveRegistration {
   owner: CommandCenterRegistrationOwner;
   contributions: readonly CommandCenterContribution[];
+  prefixed: readonly CommandCenterContribution[];
 }
 
 const EMPTY_SNAPSHOT: CommandCenterContributionSnapshot = { contributions: [] };
@@ -28,17 +31,17 @@ function compareContributions(
   right: CommandCenterContribution,
 ): number {
   if (left.groupRank !== right.groupRank) return left.groupRank - right.groupRank;
-  const groupDelta = left.group.localeCompare(right.group);
+  const groupDelta = compareText(left.group, right.group);
   if (groupDelta !== 0) return groupDelta;
   if (left.rank !== right.rank) return left.rank - right.rank;
-  return left.id.localeCompare(right.id);
+  return compareText(left.id, right.id);
 }
 
 function sameContributions(
   left: readonly CommandCenterContribution[],
   right: readonly CommandCenterContribution[],
 ): boolean {
-  return left.length === right.length && left.every((item, index) => item === right[index]);
+  return equal(left, right);
 }
 
 export function createCommandCenterRegistry(): CommandCenterRegistry {
@@ -46,18 +49,38 @@ export function createCommandCenterRegistry(): CommandCenterRegistry {
   const listeners = new Set<() => void>();
   let snapshot = EMPTY_SNAPSHOT;
 
+  function prefixContribution(
+    sourceId: string,
+    contribution: CommandCenterContribution,
+  ): CommandCenterContribution {
+    const id = contributionId(sourceId, contribution.id);
+    if (contribution.sublist) {
+      if (contribution.sublist.kind === "items") {
+        return {
+          ...contribution,
+          id,
+          sublist: {
+            ...contribution.sublist,
+            items: contribution.sublist.items.map((item) => prefixContribution(sourceId, item)),
+          },
+        };
+      }
+      return { ...contribution, id };
+    }
+    return { ...contribution, id };
+  }
+
   function publish(): void {
     const contributions: CommandCenterContribution[] = [];
     const ids = new Set<string>();
 
     for (const registration of registrations.values()) {
-      for (const contribution of registration.contributions) {
-        const id = contributionId(registration.owner.sourceId, contribution.id);
-        if (ids.has(id)) {
-          throw new Error(`Duplicate Command Center contribution id: ${id}`);
+      for (const contribution of registration.prefixed) {
+        if (ids.has(contribution.id)) {
+          throw new Error(`Duplicate Command Center contribution id: ${contribution.id}`);
         }
-        ids.add(id);
-        contributions.push({ ...contribution, id });
+        ids.add(contribution.id);
+        contributions.push(contribution);
       }
     }
     contributions.sort(compareContributions);
@@ -82,12 +105,17 @@ export function createCommandCenterRegistry(): CommandCenterRegistry {
         return;
       }
       const ids = new Set<string>();
+      const prefixed: CommandCenterContribution[] = [];
       for (const contribution of registration.contributions) {
         const id = contributionId(registration.owner.sourceId, contribution.id);
         if (ids.has(id)) throw new Error(`Duplicate Command Center contribution id: ${id}`);
         ids.add(id);
+        prefixed.push(prefixContribution(registration.owner.sourceId, contribution));
       }
-      registrations.set(registration.owner.sourceId, registration);
+      registrations.set(registration.owner.sourceId, {
+        ...registration,
+        prefixed,
+      });
       publish();
     },
     remove(owner) {

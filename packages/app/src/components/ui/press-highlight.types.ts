@@ -2,6 +2,11 @@ import type { PressableProps, StyleProp, ViewStyle } from "react-native";
 
 export interface PressHighlightProps extends PressableProps {
   /**
+   * How long react-native-web holds `onPressIn` back after the pointer goes down (50ms when
+   * unset). A press that must act on pointer-down passes `0`. Other platforms ignore it.
+   */
+  delayPressIn?: number;
+  /**
    * The pressed fill. iOS and web paint it while the pressable is pressed; Android draws the
    * platform ripple over the content instead. Callers do not paint their own pressed fill.
    */

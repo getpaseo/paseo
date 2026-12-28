@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import {
   CHANGES_PREFERENCES_QUERY_KEY,
   DEFAULT_CHANGES_PREFERENCES,
@@ -26,10 +27,12 @@ export interface UseChangesPreferencesReturn {
 
 export function useChangesPreferences(): UseChangesPreferencesReturn {
   const queryClient = useQueryClient();
-  const { data, isPending } = useQuery({
+  const { data, isPending } = useLocalQuery({
     queryKey: CHANGES_PREFERENCES_QUERY_KEY,
     queryFn: loadChangesPreferencesFromStorage,
-    staleTime: Infinity,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     gcTime: Infinity,
   });
 

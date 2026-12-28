@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient, type DaemonTransport } from "./daemon-client";
 
@@ -12,6 +12,7 @@ function connection(
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
     timelineFreshnessCheck?: boolean;
+    workspaceArchiveWarnings?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -49,6 +50,7 @@ function connection(
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
                   timelineFreshnessCheck: options.timelineFreshnessCheck === true,
+                  ...(options.workspaceArchiveWarnings ? { workspaceArchiveWarnings: true } : {}),
                 },
               },
             },
@@ -137,13 +139,25 @@ function connection(
   };
 }
 
-test("a plain client advertises every protocol capability and no browser host", async () => {
+test("a plain client advertises every protocol capability and no host-owned capabilities", async () => {
   const h = connection();
   try {
     const ready = h.client.connect();
     h.open();
     await ready;
-    const { browserHost: _browser, ...protocolCapabilities } = CLIENT_CAPS;
+    const {
+      browserHost: _browser,
+      frameCodecs: _frameCodecs,
+      // COMPAT(projectlessWorkspaces): opt-in in Phase 1 until Phase 2 lands app UI.
+      projectlessWorkspaces: _projectlessWorkspaces,
+      // COMPAT(workspaceArchiveWarnings): opt-in in Phase 1 (CLI opts in; App opts in during Phase 2).
+      workspaceArchiveWarnings: _workspaceArchiveWarnings,
+      // COMPAT(providerSubagentArchive): opt-in in Phase 1 until Phases 2/3 handle archivedAt in packages/app.
+      providerSubagentArchive: _providerSubagentArchive,
+      // Resource-backed: DaemonClient advertises deviceAuth when a deviceKeyStore is configured.
+      deviceAuth: _deviceAuth,
+      ...protocolCapabilities
+    } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0].capabilities).toEqual(
@@ -205,6 +219,37 @@ test("SDK subscribers receive timeline replacement instead of silently losing hi
       payload: { agentId: "agent", epoch: "next", subscriptionId: off.subscriptionId },
     });
     expect(received).toEqual([{ agentId: "agent", event: { type: "replacement", epoch: "next" } }]);
+    off();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("SDK subscribers receive a conversation rewind as a retired range", async () => {
+  const { createPaseoApi } = await import("./index");
+  const h = connection();
+  const received: unknown[] = [];
+  try {
+    const ready = h.client.connect();
+    h.open();
+    await ready;
+    const off = createPaseoApi(h.client)
+      .agents.ref("agent")
+      .timeline.subscribe((event) => received.push(event));
+    await off.ready;
+    h.receive({
+      type: "agent.timeline.rewind",
+      payload: {
+        agentId: "agent",
+        epoch: "epoch-1",
+        seq: 12,
+        retireFromSeq: 7,
+        subscriptionId: off.subscriptionId,
+      },
+    });
+    expect(received).toEqual([
+      { agentId: "agent", event: { type: "rewind", epoch: "epoch-1", seq: 12, retireFromSeq: 7 } },
+    ]);
     off();
   } finally {
     await h.client.close();
@@ -1050,5 +1095,111 @@ test("subscribeFile returns its initial version without calling the change callb
     await file.unsubscribe();
   } finally {
     await h.client.close();
+  }
+});
+
+test("findWorkspace works across legacy pre-workspaceMultiplicity daemons", async () => {
+  const h = connection({ ownedSubscriptions: false, workspaceMultiplicity: false });
+  try {
+    const connecting = h.client.connect();
+    h.open();
+    await connecting;
+    const finding = h.client.findWorkspace("/second");
+    const firstReq = h.sent.at(-1)!.message!;
+    expect(firstReq.type).toBe("fetch_agents_request");
+    h.receive({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: firstReq.requestId,
+        entries: [legacyAgent({ id: "a1", cwd: "/first" })],
+        pageInfo: { hasMore: true, nextCursor: "page-2", prevCursor: null },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(h.sent.filter((frame) => frame.message?.type === "fetch_agents_request")).toHaveLength(
+        2,
+      ),
+    );
+    const secondReq = h.sent.at(-1)!.message!;
+    h.receive({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: secondReq.requestId,
+        entries: [legacyAgent({ id: "a2", cwd: "/second" })],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: "page-2" },
+      },
+    });
+    const found = await finding;
+    expect(found).toMatchObject({ id: "/second", workspaceDirectory: "/second" });
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("inspectWorkspaceArchive gates on features.workspaceArchiveWarnings", async () => {
+  const older = connection({ workspaceArchiveWarnings: false });
+  try {
+    const connecting = older.client.connect();
+    older.open();
+    await connecting;
+    const sentBefore = older.sent.length;
+    await expect(older.client.inspectWorkspaceArchive(["wks_1"])).rejects.toThrow(
+      "Update the host to inspect workspace archive warnings",
+    );
+    expect(older.sent).toHaveLength(sentBefore);
+  } finally {
+    await older.client.close();
+  }
+
+  const capable = connection({ workspaceArchiveWarnings: true });
+  try {
+    const connecting = capable.client.connect();
+    capable.open();
+    await connecting;
+    const inspecting = capable.client.inspectWorkspaceArchive(["wks_1"]);
+    const request = capable.sent.at(-1)!.message!;
+    expect(request).toMatchObject({
+      type: "workspace.archive.inspect.request",
+      workspaceIds: ["wks_1"],
+    });
+    capable.receive({
+      type: "workspace.archive.inspect.response",
+      payload: {
+        requestId: request.requestId,
+        results: [
+          {
+            workspaceId: "wks_1",
+            warnings: [
+              {
+                code: "agents.running",
+                params: { count: 1 },
+                message: "1 agent is still running and will be stopped.",
+              },
+            ],
+            error: null,
+          },
+        ],
+        error: null,
+      },
+    });
+    await expect(inspecting).resolves.toEqual({
+      requestId: request.requestId,
+      results: [
+        {
+          workspaceId: "wks_1",
+          warnings: [
+            {
+              code: "agents.running",
+              params: { count: 1 },
+              message: "1 agent is still running and will be stopped.",
+            },
+          ],
+          error: null,
+        },
+      ],
+      error: null,
+    });
+  } finally {
+    await capable.client.close();
   }
 });

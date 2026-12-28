@@ -62,6 +62,7 @@ export async function acquireNpm(source: string, installRoot: string, target?: N
       "--no-fund",
       "--package-lock=true",
       "--lockfile-version=3",
+      "--omit-lockfile-registry-resolved=false",
       "--include=prod",
       "--omit=dev",
       "--global=false",

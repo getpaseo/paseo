@@ -1,5 +1,6 @@
 import React, { Component, type ErrorInfo, type ReactNode } from "react";
 import { Text, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useTranslation } from "react-i18next";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
@@ -63,8 +64,10 @@ export function RootErrorFallback({ error, onReload }: RootErrorFallbackProps) {
     </Button>
   );
 
+  // The fallback replaces the app tree, so it sits above the app's gesture root and needs its own:
+  // the details scroll sideways under a gesture detector on native.
   return (
-    <View
+    <GestureHandlerRootView
       style={[
         styles.container,
         {
@@ -95,7 +98,7 @@ export function RootErrorFallback({ error, onReload }: RootErrorFallbackProps) {
         {isCompact ? null : reload}
       </View>
       {isCompact ? <View style={styles.footer}>{reload}</View> : null}
-    </View>
+    </GestureHandlerRootView>
   );
 }
 

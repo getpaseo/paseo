@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { waitForNextPaint, waitForSentRowsToShow } from "./agent-stream";
 import type { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { readReplicaCache } from "./replica-cache-storage";
@@ -175,18 +176,25 @@ export async function reopenWithFreshnessCheckUnanswered(
   await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
 }
 
+/** Reopens display-only history with the tail held until the app shows the outstanding update. */
+export async function reopenWithTimelineTailUnanswered({
+  page,
+  gate,
+  agentId,
+}: {
+  page: Page;
+  gate: DaemonWebSocketGate;
+  agentId: string;
+}): Promise<void> {
+  gate.holdTimelineResponses(agentId);
+  await page.reload();
+  await gate.waitForHeldTimelineResponse();
+  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
+}
+
 export async function answerFreshnessCheck(page: Page, gate: DaemonWebSocketGate): Promise<void> {
   gate.releaseHeldClientRequest();
   await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);
-}
-
-async function waitForNextPaint(page: Page): Promise<void> {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
 }
 
 export async function hideTabAndReturn(page: Page): Promise<void> {
@@ -315,6 +323,66 @@ export async function restoreViewedTimelineWithLiveRowsFirst(
   gate.releaseHeldClientRequest();
 }
 
+/** Another client sends the prompt while this chat is open, and its reply starts to show. */
+export async function watchReplyStart(page: Page, agent: StreamingReplyAgent): Promise<void> {
+  await agent.client.sendAgentMessage(agent.agentId, agent.prompt);
+  await expect(assistantMessages(page)).toContainText("word10", { timeout: 30_000 });
+}
+
+async function readSavedReply(page: Page, agentId: string): Promise<string | undefined> {
+  const cache = await readReplicaCache(page);
+  const timeline = cache?.hosts
+    ?.flatMap((host) => host.timelines)
+    .find((entry) => entry.agentId === agentId);
+  return timeline?.items
+    ?.map((item) => (item.kind === "assistant_message" ? String(item.text) : ""))
+    .join("")
+    .trim();
+}
+
+/**
+ * Reloads mid-reply with live chunks reaching the chat before the catch-up page that holds them.
+ * Until that page arrives, the chat shows the reply as it was saved.
+ */
+export async function reloadWithLiveRowsFirst(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  agent: StreamingReplyAgent,
+): Promise<void> {
+  // Saves are batched, so the chunks on screen reach storage about a second later.
+  await expect
+    .poll(() => readSavedReply(page, agent.agentId), { timeout: 15_000 })
+    .toContain("word10");
+  gate.holdNextClientRequest(TIMELINE_REQUEST);
+  await page.reload();
+  await gate.waitForHeldClientRequest();
+  // The gate also counted the chunks of the page before the reload.
+  const chunksBeforeWait = gate.getAgentStreamItemCount("assistant_message");
+  await expect(assistantMessages(page)).toHaveText([/^word0 word1 .*word10/]);
+  const saved = await assistantMessages(page).allInnerTexts();
+  await gate.waitForAgentStreamItem("assistant_message", chunksBeforeWait + 5);
+  await waitForSentRowsToShow(page);
+  expect(await assistantMessages(page).allInnerTexts()).toEqual(saved);
+  gate.releaseHeldClientRequest();
+}
+
+/**
+ * Waits for the whole reply to be saved, then reloads with the daemon silent about this chat, so
+ * only its saved copy can show.
+ */
+export async function reloadFromSavedCopy(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  agent: StreamingReplyAgent,
+  reply: string,
+): Promise<void> {
+  // Saves are batched, so the last chunks reach storage about a second after they show.
+  await expect.poll(() => readSavedReply(page, agent.agentId), { timeout: 15_000 }).toBe(reply);
+  gate.holdNextServerMessage(SUBSCRIPTION_RESPONSE);
+  await page.reload();
+  await gate.waitForHeldServerMessage(SUBSCRIPTION_RESPONSE);
+}
+
 /** Stops the turn and returns the reply as the daemon recorded it. */
 export async function stopStreamingReply(agent: StreamingReplyAgent): Promise<string> {
   await agent.client.cancelAgent(agent.agentId);
@@ -324,18 +392,121 @@ export async function stopStreamingReply(agent: StreamingReplyAgent): Promise<st
   return reply;
 }
 
+interface LoadingSurfaceRecord {
+  loaderText: string[];
+  spinnerYsByTestId: Record<string, number[]>;
+}
+
+declare global {
+  interface Window {
+    __loadingSurfaceRecord?: LoadingSurfaceRecord;
+  }
+}
+
+function recordLoadingSurfaces(): void {
+  const record: LoadingSurfaceRecord = {
+    loaderText: [],
+    spinnerYsByTestId: {},
+  };
+  window.__loadingSurfaceRecord = record;
+
+  const isVisible = (el: Element | null): el is HTMLElement => {
+    if (!(el instanceof HTMLElement)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const sample = () => {
+    if (!document.body) return;
+    for (const testId of [
+      "workspace-loading",
+      "agent-loading",
+      "agent-history-overlay",
+      "agent-initial-fill",
+    ]) {
+      const el = document.querySelector(`[data-testid="${testId}"]`);
+      if (!isVisible(el)) continue;
+      const text = (el.textContent ?? "").trim();
+      if (text.length > 0 && !record.loaderText.includes(text)) {
+        record.loaderText.push(text);
+      }
+      const spinner = el.querySelector('[role="progressbar"]');
+      if (spinner) {
+        const y = Math.round(spinner.getBoundingClientRect().y);
+        const list = record.spinnerYsByTestId[testId] ?? [];
+        if (!list.includes(y)) list.push(y);
+        record.spinnerYsByTestId[testId] = list;
+      }
+    }
+  };
+
+  const start = () => {
+    const observer = new MutationObserver(sample);
+    observer.observe(document.documentElement ?? document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    });
+    sample();
+  };
+
+  if (document.documentElement) start();
+  else document.addEventListener("DOMContentLoaded", start, { once: true });
+}
+
+/** Records loading text, spinner Y positions, and any Updating messages toast from first paint. */
+export async function watchColdAndReloadLoadingSurfaces(page: Page): Promise<void> {
+  await page.addInitScript(recordLoadingSurfaces);
+  await page.addInitScript(recordUpdatingToastTiming);
+}
+
+/** Checks loading geometry and verifies the toast waits for a slow daemon reply. */
+export async function expectCleanLoadingSurfaces(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  before: TimelineRequestCounts,
+): Promise<void> {
+  await gate.waitForServerMessage(TIMELINE_RESPONSE, before.fetches + 1);
+  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);
+  await expectToastWaitedForTheDaemon(page);
+  const record = await page.evaluate(() => window.__loadingSurfaceRecord as LoadingSurfaceRecord);
+  expect(record.loaderText, "loading states must not render visible text").toEqual([]);
+  for (const [testId, ys] of Object.entries(record.spinnerYsByTestId)) {
+    expect(
+      ys.length,
+      `${testId} spinner shifted vertically (${ys.join(", ")})`,
+    ).toBeLessThanOrEqual(1);
+  }
+  expect(
+    gate.getTimelineRequestCount("after", before.agentId) - before.after,
+    "initial tail load must not trigger a redundant after catch-up",
+  ).toBe(0);
+}
+
+function visibleChat(page: Page) {
+  return page.getByTestId("agent-chat-scroll").filter({ visible: true }).first();
+}
+
+function assistantMessages(page: Page) {
+  return visibleChat(page).getByTestId("assistant-message");
+}
+
 export async function expectPromptAndWholeReply(
   page: Page,
   agent: StreamingReplyAgent,
   reply: string,
 ): Promise<void> {
-  const chat = page.getByTestId("agent-chat-scroll").filter({ visible: true }).first();
-  await expect(chat.getByText(agent.prompt, { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(visibleChat(page).getByText(agent.prompt, { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
   await expect
-    .poll(
-      async () =>
-        (await chat.getByTestId("assistant-message").allInnerTexts()).map((text) => text.trim()),
-      { timeout: 30_000 },
-    )
+    .poll(async () => (await assistantMessages(page).allInnerTexts()).map((text) => text.trim()), {
+      timeout: 30_000,
+    })
     .toEqual([reply]);
 }
