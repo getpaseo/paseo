@@ -238,6 +238,18 @@ describe("AgentManager conversation rewind", () => {
     expect(await harness.activeTexts()).toEqual(["A", "reply to A"]);
   });
 
+  test("offers the provider the ids the timeline recorded for its active prompts", async () => {
+    const harness = await createConversationHarness();
+    const { manager, agentId, session } = harness;
+    await harness.prompt("A");
+    await harness.prompt("B");
+    await harness.prompt("C");
+
+    await manager.rewind(agentId, "C", "conversation");
+
+    expect(session.rewindTimelineMessageIds).toEqual([["provider-1", "provider-2", "provider-3"]]);
+  });
+
   test("a failure the provider reports as not applied keeps the conversation", async () => {
     const harness = await createConversationHarness();
     const { manager, agentId, session } = harness;

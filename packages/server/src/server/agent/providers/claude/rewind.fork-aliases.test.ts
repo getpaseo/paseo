@@ -113,6 +113,23 @@ describe("Claude fork aliases in a transcript", () => {
     await expect(resolveClaudeForkSourceMessageId(current, "second-z")).resolves.toBe("second-z");
   });
 
+  test("stops reverse resolution at an ancestor the agent's timeline recorded", async () => {
+    writeJsonl(transcriptPath("session-source"), [plainEntry("source-y")]);
+    writeJsonl(transcriptPath("session-second"), [
+      forkCopy("second-z", "session-source", "source-y"),
+    ]);
+    const current = transcriptPath("session-third");
+    writeJsonl(current, [forkCopy("third-w", "session-second", "second-z")]);
+
+    // A session imported from `session-second` recorded `second-z` in its timeline, while
+    // `source-y` was never in it even though its transcript is still beside it.
+    const resolve = (known: string[]) =>
+      resolveClaudeForkSourceMessageId(current, "third-w", known);
+    await expect(resolve(["third-w", "second-z"])).resolves.toBe("second-z");
+    await expect(resolve(["source-y"])).resolves.toBe("source-y");
+    await expect(resolve(["unrelated"])).resolves.toBe("source-y");
+  });
+
   test("keeps a fork copy's own uuid when its ancestor transcript is not beside it", async () => {
     // A session imported from a fork whose parent Paseo never wrote: the timeline's uuids are this
     // transcript's own, so the reverse direction must not walk to an ancestor it cannot read.

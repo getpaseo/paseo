@@ -530,4 +530,68 @@ describe("Claude rewind to a message an earlier fork copied", () => {
       rmSync(configDir, { recursive: true, force: true });
     }
   });
+
+  test("names the kept prompt by an imported fork's own uuid", async () => {
+    const configDir = mkdtempSync(path.join(tmpdir(), "claude-rewind-imported-fork-"));
+    const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const rewindSdk = new FakeClaudeSdk();
+
+    try {
+      const projectDir = await claudeProjectDir(process.cwd(), { configDir });
+      writeClaudeTranscript(projectDir, "parent-session", [
+        plainTranscriptEntry("user", "parent-user-1", "turn 1"),
+        plainTranscriptEntry("assistant", "parent-assistant-1", "ok"),
+        plainTranscriptEntry("user", "parent-user-2", "turn 2"),
+        plainTranscriptEntry("assistant", "parent-assistant-2", "ok"),
+        plainTranscriptEntry("user", "parent-user-3", "turn 3"),
+        plainTranscriptEntry("assistant", "parent-assistant-3", "ok"),
+      ]);
+      // A session imported from a Claude Code fork: its timeline records the fork's own uuids,
+      // and the transcript it was copied from is still beside it.
+      writeClaudeTranscript(projectDir, "imported-fork", [
+        forkCopyEntry("user", "fork-user-1", "parent-session", "parent-user-1", "turn 1"),
+        forkCopyEntry(
+          "assistant",
+          "fork-assistant-1",
+          "parent-session",
+          "parent-assistant-1",
+          "ok",
+        ),
+        forkCopyEntry("user", "fork-user-2", "parent-session", "parent-user-2", "turn 2"),
+        forkCopyEntry("user", "fork-user-3", "parent-session", "parent-user-3", "turn 3"),
+      ]);
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        queryFactory: (() => {
+          throw new Error("a rewind does not start a query");
+        }) as never,
+        resolveBinary: async () => process.cwd(),
+        resolveVersion: async () => "2.1.220",
+        rewindSdk,
+      });
+      const session = await client.resumeSession(
+        { provider: "claude", sessionId: "imported-fork" },
+        { cwd: process.cwd() },
+      );
+      try {
+        // `fork-user-2` was never answered, so the cut names `fork-user-1` as retained.
+        const cut = await session.revertConversation?.({
+          messageId: "fork-user-3",
+          timelineMessageIds: ["fork-user-1", "fork-user-2", "fork-user-3"],
+        });
+        expect(rewindSdk.recordedForks).toEqual([{ upToMessageId: "fork-assistant-1" }]);
+        expect(cut).toEqual({ kind: "after", retainedMessageId: "fork-user-1" });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      if (previousConfigDir === undefined) {
+        delete process.env.CLAUDE_CONFIG_DIR;
+      } else {
+        process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+      }
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
 });

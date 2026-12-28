@@ -267,35 +267,51 @@ async function resolveForkMessageId(
 
 /**
  * The uuid Paseo's timeline knows a prompt by, for a prompt a fork copied under a new uuid: the
- * oldest ancestor uuid reachable while each ancestor transcript is still beside this one. The
- * timeline records what was sent, so a cut that keeps a prompt names it by that older uuid.
+ * oldest ancestor uuid reachable while each ancestor transcript is still beside this one, limited
+ * to the uuids `timelineMessageIds` lists for the agent's prompts. A session imported from a fork
+ * records the fork's own uuids in its timeline, so the ancestor it was copied from is not one of
+ * them even while its transcript is still beside it. The timeline records what was sent or
+ * imported, so a cut that keeps a prompt names it by that uuid.
  * Returns `messageId` when the entry is not a fork copy or its ancestor transcript is not here.
  */
 export async function resolveClaudeForkSourceMessageId(
   transcriptPath: string,
   messageId: string,
+  timelineMessageIds?: readonly string[],
 ): Promise<string> {
   if (messageId.length === 0) return messageId;
-  return resolveSourceMessageId(transcriptPath, messageId, new Set());
+  const chain = await resolveSourceMessageIdChain(transcriptPath, messageId, new Set());
+  if (timelineMessageIds && timelineMessageIds.length > 0) {
+    const known = new Set(timelineMessageIds);
+    for (let index = chain.length - 1; index >= 0; index -= 1) {
+      const candidate = chain[index];
+      if (candidate !== undefined && known.has(candidate)) return candidate;
+    }
+  }
+  return chain.at(-1) ?? messageId;
 }
 
-async function resolveSourceMessageId(
+/** Every uuid a copied entry is known by, this transcript first and readable ancestors after. */
+async function resolveSourceMessageIdChain(
   transcriptPath: string,
   messageId: string,
   visited: Set<string>,
-): Promise<string> {
-  if (visited.has(transcriptPath)) return messageId;
+): Promise<string[]> {
+  if (visited.has(transcriptPath)) return [messageId];
   visited.add(transcriptPath);
   const copied = (await readClaudeForkedTranscriptEntries(transcriptPath)).find(
     (entry) => entry.uuid === messageId,
   );
-  if (!copied) return messageId;
+  if (!copied) return [messageId];
   const parentPath = siblingTranscriptPath(transcriptPath, copied.forkedFrom.sessionId);
-  if (!parentPath) return messageId;
+  if (!parentPath) return [messageId];
   if (!(await transcriptContainsEntryUuid(parentPath, copied.forkedFrom.messageUuid))) {
-    return messageId;
+    return [messageId];
   }
-  return resolveSourceMessageId(parentPath, copied.forkedFrom.messageUuid, visited);
+  return [
+    messageId,
+    ...(await resolveSourceMessageIdChain(parentPath, copied.forkedFrom.messageUuid, visited)),
+  ];
 }
 
 export async function revertClaudeConversation(input: {
