@@ -1,14 +1,195 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Command, OutputConfiguration } from "commander";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createCli, createCliForArgv } from "./cli.js";
+
+const silent = { writeOut: () => {}, writeErr: () => {} };
+
+/** Every nested command needs its own override, or a parse error exits the test process. */
+function throwInsteadOfExiting(command: Command, output: OutputConfiguration = silent) {
+  command.exitOverride().configureOutput(output);
+  for (const child of command.commands) throwInsteadOfExiting(child, output);
+}
+
+/** A root hook runs before the action of every nested command. */
+function applySafeOverrides(cli: Command) {
+  throwInsteadOfExiting(cli);
+  cli.hook("preAction", () => {
+    throw new Error("unexpected action dispatch");
+  });
+}
+
+/**
+ * Parses a command line through the lazy manifest, as the binary does, and stops
+ * before the command's action so nothing connects to a daemon.
+ */
+async function parseCommandLine(argv: string[]) {
+  const cli = await createCliForArgv(argv);
+  throwInsteadOfExiting(cli);
+
+  const reachedAction = new Error("reached action");
+  let parsed: { command: string; args: unknown[]; options: object } | undefined;
+  cli.hook("preAction", (_program, action) => {
+    const names: string[] = [];
+    for (let command = action; command.parent; command = command.parent) {
+      names.unshift(command.name());
+    }
+    parsed = {
+      command: names.join(" "),
+      args: action.processedArgs,
+      options: action.optsWithGlobals(),
+    };
+    throw reachedAction;
+  });
+
+  await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toBe(reachedAction);
+  return parsed;
+}
 
 describe("canonical CLI surface", () => {
   beforeAll(async () => {
     // Warm lazy command imports once so per-test timeouts measure parsing, not first-time Vite transform.
     await createCli();
   }, 30_000);
+
+  it.each([
+    {
+      line: "-q run --no-wait --title t --name n --provider codex/gpt-5.4 --model gpt-5.4 --mode bypass --cwd /tmp --output-schema schema.json --new-workspace local prompt",
+      command: "run",
+      args: ["prompt"],
+      options: {
+        quiet: true,
+        wait: false,
+        title: "t",
+        name: "n",
+        provider: "codex/gpt-5.4",
+        model: "gpt-5.4",
+        mode: "bypass",
+        cwd: "/tmp",
+        outputSchema: "schema.json",
+        newWorkspace: "local",
+      },
+    },
+    { line: "run -d prompt", command: "run", args: ["prompt"], options: { background: true } },
+    {
+      line: "-q send --no-wait --host localhost:1 --prompt hello abc123",
+      command: "send",
+      args: ["abc123", undefined],
+      options: { quiet: true, wait: false, host: "localhost:1", prompt: "hello" },
+    },
+    {
+      line: "send abc123 --prompt-file prompt.txt",
+      command: "send",
+      args: ["abc123", undefined],
+      options: { promptFile: "prompt.txt" },
+    },
+    { line: "permit ls --json", command: "permit ls", args: [], options: { json: true } },
+    {
+      line: "permit allow abc123 req456 --all --input {}",
+      command: "permit allow",
+      args: ["abc123", "req456"],
+      options: { all: true, input: "{}" },
+    },
+    {
+      line: "permit deny abc123 req456 --all --message no --interrupt",
+      command: "permit deny",
+      args: ["abc123", "req456"],
+      options: { all: true, message: "no", interrupt: true },
+    },
+    {
+      line: "--format yaml inspect abc123 --host localhost:1",
+      command: "inspect",
+      args: ["abc123"],
+      options: { format: "yaml", host: "localhost:1" },
+    },
+    {
+      line: "agent mode abc123 plan --list --host localhost:1",
+      command: "agent mode",
+      args: ["abc123", "plan"],
+      options: { list: true, host: "localhost:1" },
+    },
+    {
+      line: "agent update abc123 --name renamed --label a=1,b=2 --label c=3 --thinking high",
+      command: "agent update",
+      args: ["abc123"],
+      options: { name: "renamed", label: ["a=1,b=2", "c=3"], thinking: "high" },
+    },
+    {
+      line: "logs abc123 -f --tail 50",
+      command: "logs",
+      args: ["abc123"],
+      options: { follow: true, tail: "50" },
+    },
+    {
+      line: "-q ls -ag --json",
+      command: "ls",
+      args: [],
+      options: { quiet: true, all: true, global: true, json: true },
+    },
+    {
+      line: "-q wait abc123 --timeout 30 --host localhost:1 --json",
+      command: "wait",
+      args: ["abc123"],
+      options: { quiet: true, timeout: "30", host: "localhost:1", json: true },
+    },
+    {
+      line: "--format yaml wait abc123",
+      command: "wait",
+      args: ["abc123"],
+      options: { format: "yaml" },
+    },
+    { line: "stop --all", command: "stop", args: [undefined], options: { all: true } },
+    { line: "stop --cwd /tmp", command: "stop", args: [undefined], options: { cwd: "/tmp" } },
+    {
+      line: "-q stop abc123 --host localhost:1",
+      command: "stop",
+      args: ["abc123"],
+      options: { quiet: true, host: "localhost:1" },
+    },
+    { line: "delete --all", command: "delete", args: [undefined], options: { all: true } },
+    { line: "delete --cwd /tmp", command: "delete", args: [undefined], options: { cwd: "/tmp" } },
+    {
+      line: "-q delete abc123 --host localhost:1",
+      command: "delete",
+      args: ["abc123"],
+      options: { quiet: true, host: "localhost:1" },
+    },
+    {
+      line: "-q agent archive abc123 --force --host localhost:1",
+      command: "agent archive",
+      args: ["abc123"],
+      options: { quiet: true, force: true, host: "localhost:1" },
+    },
+    {
+      line: "-q worktree ls --host localhost:1 --json",
+      command: "worktree ls",
+      args: [],
+      options: { quiet: true, host: "localhost:1", json: true },
+    },
+    {
+      line: "worktree archive test-worktree --host localhost:1",
+      command: "worktree archive",
+      args: ["test-worktree"],
+      options: { host: "localhost:1" },
+    },
+  ])("parses `paseo $line`", async ({ line, command, args, options }) => {
+    expect(await parseCommandLine(line.split(" "))).toMatchObject({ command, args, options });
+  });
+
+  it.each(["wait", "agent archive", "worktree archive"])(
+    "rejects `paseo %s` without its required argument",
+    async (line) => {
+      const argv = line.split(" ");
+      const cli = await createCliForArgv(argv);
+      applySafeOverrides(cli);
+
+      await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toMatchObject({
+        code: "commander.missingArgument",
+      });
+    },
+  );
 
   it("produces identical root help whether commands are lazy stubs or hydrated", async () => {
     const lazyHelp = (await createCliForArgv(["--help"])).helpInformation();
@@ -225,15 +406,10 @@ describe("canonical CLI surface", () => {
   it("renders identical help for daemon help options, trailing --help, and daemon -- help subcommands", async () => {
     const captureHelp = async (cli: Awaited<ReturnType<typeof createCli>>, argv: string[]) => {
       const output: string[] = [];
-      const silent = {
-        writeOut: (chunk: string) => output.push(chunk),
-        writeErr: (chunk: string) => output.push(chunk),
-      };
-      const applyOverrides = (cmd: typeof cli) => {
-        cmd.exitOverride().configureOutput(silent);
-        for (const child of cmd.commands) applyOverrides(child);
-      };
-      applyOverrides(cli);
+      throwInsteadOfExiting(cli, {
+        writeOut: (chunk) => output.push(chunk),
+        writeErr: (chunk) => output.push(chunk),
+      });
       try {
         await cli.parseAsync(["node", "paseo", ...argv]);
       } catch (error) {
@@ -264,15 +440,6 @@ describe("canonical CLI surface", () => {
     const selectedHome = mkdtempSync(join(tmpdir(), "paseo-cli-selected-home-"));
     const originalPaseoHome = process.env.PASEO_HOME;
     process.env.PASEO_HOME = defaultHome;
-
-    const applySafeOverrides = (cmd: Awaited<ReturnType<typeof createCliForArgv>>) => {
-      const silent = { writeOut: () => {}, writeErr: () => {} };
-      cmd.exitOverride().configureOutput(silent);
-      cmd.hook("preAction", () => {
-        throw new Error("unexpected action dispatch");
-      });
-      for (const child of cmd.commands) applySafeOverrides(child);
-    };
 
     try {
       for (const argv of [

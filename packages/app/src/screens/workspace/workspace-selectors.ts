@@ -53,7 +53,7 @@ export function useWorkspaceLayoutTabs(workspaceKey: string): WorkspaceLayoutTab
     () => (workspaceLayout ? collectAllTabs(workspaceLayout.root) : EMPTY_UI_TABS),
     [workspaceLayout],
   );
-  return { workspaceLayout, uiTabs };
+  return useMemo(() => ({ workspaceLayout, uiTabs }), [workspaceLayout, uiTabs]);
 }
 
 export function useWorkspaceAgentVisibility(workspace: WorkspaceRef) {

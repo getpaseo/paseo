@@ -28,6 +28,7 @@ function makeHost(overrides: Partial<ProjectSummary["hosts"][number]>) {
     isOnline: true,
     repoRoot: "/tmp/project",
     workspaceCount: 0,
+    worktreeSupport: "supported" as const,
     workspaces: [],
     ...overrides,
   };

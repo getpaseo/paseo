@@ -65,6 +65,7 @@ function validateHelloRejectedOutbound(input: Record<string, unknown>): Outbound
   if (input.message !== undefined && typeof input.message !== "string") {
     return { success: false, error: { message: "Invalid hello.rejected message" } };
   }
+  // Keep `action` open to future action variants; callers validate known actions via `parseHelloRejectedAction`.
   return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
 }
 

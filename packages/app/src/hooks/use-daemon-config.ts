@@ -1,10 +1,9 @@
-import { useCallback, useMemo } from "react";
+import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
 import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
-import { useReplicaQuery } from "@/data/query";
+import { useHostQueries, useHostQuery, type HostQueriesInput } from "@/data/host-query";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 
 interface UseDaemonConfigResult {
   config: MutableDaemonConfig | null;
@@ -12,25 +11,22 @@ interface UseDaemonConfigResult {
   patchConfig: (patch: MutableDaemonConfigPatch) => Promise<MutableDaemonConfig | undefined>;
 }
 
+/** How every reader fills a host's entry in the config cache. */
+function daemonConfigQueryInput(serverId: string | null): HostQueriesInput<MutableDaemonConfig> {
+  return {
+    serverId,
+    queryKey: daemonConfigQueryKey(serverId),
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    gcTime: Infinity,
+    read: async (client) => (await client.getDaemonConfig()).config,
+  };
+}
+
 export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult {
-  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId ?? "");
-  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
-  const queryKey = useMemo(() => daemonConfigQueryKey(serverId), [serverId]);
-
-  const configQuery = useReplicaQuery({
-    queryKey,
-    enabled: Boolean(serverId && client && isConnected),
-    pushEvent: "status:daemon_config_changed",
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      const result = await client.getDaemonConfig();
-      return result.config;
-    },
-  });
+  const configQuery = useHostQuery(daemonConfigQueryInput(serverId));
 
   const patchConfig = useCallback(
     async (patch: MutableDaemonConfigPatch) => {
@@ -47,4 +43,10 @@ export function useDaemonConfig(serverId: string | null): UseDaemonConfigResult 
     isLoading: configQuery.isLoading,
     patchConfig,
   };
+}
+
+/** Several hosts' configs, in the order asked for. Null until a host has answered. */
+export function useDaemonConfigs(serverIds: readonly string[]): (MutableDaemonConfig | null)[] {
+  const queries = useHostQueries(serverIds.map((serverId) => daemonConfigQueryInput(serverId)));
+  return queries.map((query) => query.data ?? null);
 }

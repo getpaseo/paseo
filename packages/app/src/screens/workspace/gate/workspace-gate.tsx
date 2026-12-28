@@ -1,41 +1,97 @@
-import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { schedulePostCommitTask } from "@/agent-stream/post-commit-task";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { isWeb } from "@/constants/platform";
 import {
+  SWITCH_ERROR_CONTENT,
   SwitchDestinationProvider,
+  SwitchMountMarker,
   useSwitchDestinationReport,
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
-import { PostUnarchiveRevealHoldsProvider } from "@/screens/workspace/post-unarchive-reveal-holds";
-import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
+import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
-import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
+import {
+  renderWorkspaceRouteGate,
+  resolveWorkspaceLoadingSwitchContent,
+} from "@/screens/workspace/workspace-route-state-views";
+import { watchdog } from "@/watchdog";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
-const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
-const SWITCH_RECOVERY_USABLE: FirstContent = { kind: "usable", view: "recovery" };
+const SWITCH_RECOVERY_CONTENT: FirstContent = { kind: "fallthrough", view: "recovery" };
 
-function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstContent | null {
-  if (!cover || cover.kind === "loading") return null;
-  if (cover.kind === "unreachable" || cover.kind === "recoveryInspectionFailed") {
-    return SWITCH_ERROR_USABLE;
+/** Single readiness mapping for gated route states, shared by the JS report and native mount marker. */
+export function resolveGateSwitchContent(
+  cover: GatedWorkspaceRouteState | null,
+): FirstContent | null {
+  if (!cover) return null;
+  if (cover.kind === "loading") {
+    return resolveWorkspaceLoadingSwitchContent(cover.waitingFor);
   }
-  return SWITCH_RECOVERY_USABLE;
+  if (cover.kind === "unreachable" || cover.kind === "recoveryInspectionFailed") {
+    return SWITCH_ERROR_CONTENT;
+  }
+  return SWITCH_RECOVERY_CONTENT;
 }
 
-/** Tells an opening workspace switch cover once the screen has a size. */
-function useSwitchLaidOutReport(input: {
+export interface RetainedGateSwitchMount {
+  readonly workspaceKey: string;
+  readonly switchId: number;
+  readonly liftOnMount: boolean;
+}
+
+/**
+ * Retains the destination switch identity for a workspace across post-finish re-renders so that if
+ * Fabric coalesces Commit 1 (switch active) and Commit 2 (`switchDestination` cleared after
+ * `finishIfReady`) before the UI thread pulls the first mount transaction, `SwitchMountMarker`
+ * still attaches with `switchId` and lifts the native cover.
+ */
+export function resolveRetainedGateSwitchMount(
+  previous: RetainedGateSwitchMount | null,
+  input: {
+    workspaceKey: string;
+    switchDestination: SwitchDestination | null;
+    isFocused: boolean;
+    cover: GatedWorkspaceRouteState | null;
+  },
+): RetainedGateSwitchMount {
+  const liftOnMount = resolveGateSwitchContent(input.cover)?.kind === "fallthrough";
+  if (input.isFocused && input.switchDestination) {
+    return {
+      workspaceKey: input.workspaceKey,
+      switchId: input.switchDestination.id,
+      liftOnMount,
+    };
+  }
+  if (previous && previous.workspaceKey === input.workspaceKey) {
+    return previous;
+  }
+  return {
+    workspaceKey: input.workspaceKey,
+    switchId: 0,
+    liftOnMount: false,
+  };
+}
+
+/**
+ * Tells an opening workspace switch cover once the screen has a size. It covers the gate and is
+ * keyed by workspace, so a screen rebound to another workspace is measured again.
+ */
+function SwitchLaidOutProbe({
+  destination,
+  isRouteFocused,
+}: {
   destination: SwitchDestination | null;
   isRouteFocused: boolean;
 }) {
-  const { destination, isRouteFocused } = input;
   const destinationRef = useRef(destination);
   destinationRef.current = destination;
   const hasLaidOutRef = useRef(false);
+  const probeRef = useRef<View>(null);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const layout = event?.nativeEvent?.layout;
@@ -50,19 +106,39 @@ function useSwitchLaidOutReport(input: {
     [isRouteFocused],
   );
   useLayoutEffect(() => {
-    if (destination && isRouteFocused && hasLaidOutRef.current) {
+    if (!destination || !isRouteFocused) return;
+    watchdog?.workspaceSwitch.committed(destination.id);
+    if (hasLaidOutRef.current) {
       destination.laidOut();
+      return;
     }
+    // The commit has already computed the layout, but the layout event that says so is delivered by
+    // a UI frame, behind the effects of this commit and behind its mount. Report the size in a
+    // microtask after commitRoot finishes: the Fabric mount transaction is already on its way to
+    // the UI thread, and running ahead of macrotasks keeps passive effects and inbound WebSocket
+    // updates from delaying native cover uncover past CF's didMountItems().
+    const { width, height } = probeRef.current!.getBoundingClientRect();
+    if (width <= 0 && height <= 0) return;
+    return schedulePostCommitTask(() => {
+      hasLaidOutRef.current = true;
+      destination.laidOut();
+    });
   }, [destination, isRouteFocused]);
-  return handleLayout;
+  return (
+    <View
+      ref={probeRef}
+      style={styles.probe}
+      pointerEvents="none"
+      collapsable={false}
+      onLayout={handleLayout}
+    />
+  );
 }
 
 export interface WorkspaceGateProps {
   gate: WorkspaceGateState;
   isFocused: boolean;
   switchDestination: SwitchDestination | null;
-  /** Where the workspace content's sheets mount. */
-  sheetPaneHost: SheetPaneHost;
   children: ReactNode;
 }
 
@@ -74,19 +150,41 @@ export function WorkspaceGate({
   gate,
   isFocused,
   switchDestination,
-  sheetPaneHost,
   children,
 }: WorkspaceGateProps) {
-  const { serverId } = useWorkspaceRef();
-  const { cover, isHoldingHandoff } = gate;
-  useSwitchDestinationReport(switchDestination, resolveGateSwitchReport(cover));
-  const handleLayout = useSwitchLaidOutReport({
-    destination: switchDestination,
-    isRouteFocused: isFocused,
+  const { serverId, key: workspaceKey } = useWorkspaceRef();
+  const { cover, isHoldingHandoff, isPaneRouteFocused } = gate;
+  // What the content's sheets need from this workspace.
+  const sheetPaneHost = useMemo(
+    () => ({ isWorkspaceFocused: isPaneRouteFocused }),
+    [isPaneRouteFocused],
+  );
+  const retainedMountRef = useRef<RetainedGateSwitchMount | null>(null);
+  const retainedMount = resolveRetainedGateSwitchMount(retainedMountRef.current, {
+    workspaceKey,
+    switchDestination,
+    isFocused,
+    cover,
   });
+  retainedMountRef.current = retainedMount;
+
+  // Loading covers report through `WorkspaceLoading` via `resolveWorkspaceLoadingSwitchContent`.
+  const gateSwitchReport = cover?.kind === "loading" ? null : resolveGateSwitchContent(cover);
+  useSwitchDestinationReport(switchDestination, gateSwitchReport);
 
   return (
-    <View style={styles.host} onLayout={handleLayout}>
+    <View style={styles.host}>
+      {/* The probe, marker, and cover are siblings, so each needs its own key per workspace. */}
+      <SwitchLaidOutProbe
+        key={`probe:${workspaceKey}`}
+        destination={switchDestination}
+        isRouteFocused={isFocused}
+      />
+      <SwitchMountMarker
+        key={`marker:${workspaceKey}`}
+        switchId={retainedMount.switchId}
+        liftOnMount={retainedMount.liftOnMount}
+      />
       {gate.isContentMounted ? (
         <View
           style={isHoldingHandoff ? styles.hiddenContent : styles.visibleContent}
@@ -94,18 +192,16 @@ export function WorkspaceGate({
           accessibilityElementsHidden={isHoldingHandoff}
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
-          <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? gate.revealHolds : null}>
-            <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
-          </PostUnarchiveRevealHoldsProvider>
+          <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
         </View>
       ) : null}
       {cover ? (
-        <View style={styles.overlay}>
+        <View key={`cover:${workspaceKey}`} style={styles.overlay}>
           <SwitchDestinationProvider value={switchDestination}>
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>
                 <View style={styles.gateColumn}>
-                  <MenuHeader />
+                  <MenuHeader verticalBarActive={isFocused} />
                   <View style={styles.gateContent}>
                     {renderWorkspaceRouteGate({
                       serverId,
@@ -140,6 +236,9 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
     ...(isWeb ? ({ visibility: "hidden" } as const) : { opacity: 0 }),
+  },
+  probe: {
+    ...StyleSheet.absoluteFill,
   },
   overlay: {
     ...StyleSheet.absoluteFill,

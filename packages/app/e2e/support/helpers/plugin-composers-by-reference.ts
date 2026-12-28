@@ -15,7 +15,7 @@ import {
   seedAgentWithContextWindow,
 } from "./context-window";
 import { gotoWorkspace } from "./launcher";
-import { openCommandCenter } from "./command-center";
+import { runCommand } from "./command-center";
 import { openAgentRoute, seedMockAgentWorkspace } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient, openGlobalNewWorkspaceComposer } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
@@ -56,13 +56,6 @@ async function createMockAgent(workspace: Workspace, title: string) {
     model: "ten-second-stream",
     modeId: "load-test",
   });
-}
-
-async function runCommand(page: Page, title: string) {
-  const panel = await openCommandCenter(page);
-  await panel.getByTestId("command-center-input").fill(title);
-  await panel.getByRole("button", { name: title, exact: true }).click();
-  await expect(panel).not.toBeVisible();
 }
 
 export async function withComposerToolsExample(

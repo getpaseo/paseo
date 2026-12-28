@@ -69,6 +69,7 @@ function source(gitActions: GitActions): {
         moveTabRight: "Move tab right",
         moveTabUp: "Move tab up",
         moveTabDown: "Move tab down",
+        toggleMaximizePane: "Toggle maximize pane",
         closePane: "Close pane",
         toggleFocusMode: "Toggle focus mode",
         toggleExplorerSidebar: "Toggle Explorer sidebar",
@@ -85,6 +86,7 @@ function source(gitActions: GitActions): {
       shortcutKeys: () => undefined,
       capabilities: {
         canSplitPanes: true,
+        canMaximizePane: true,
         canOpenBrowserTabs: true,
         isGit: false,
         canPin: false,
@@ -271,6 +273,7 @@ describe("workspace command center contributions", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
     fixture.value.capabilities = {
       canSplitPanes: false,
+      canMaximizePane: false,
       canOpenBrowserTabs: false,
       isGit: false,
       canPin: false,
@@ -452,6 +455,20 @@ describe("workspace command center contributions", () => {
     expect(focusToggles[0]?.id).toBe("pane:focus-mode-toggle");
   });
 
+  it("offers pane maximize only when there is a split to act on", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+    const maximizeRow = () =>
+      buildWorkspaceCommandCenterContributions(fixture.value).find(
+        (item) => item.id === "pane:maximize-toggle",
+      );
+
+    maximizeRow()?.run?.();
+    expect(fixture.dispatched).toEqual(["paseo/workspace.pane.maximize.toggle"]);
+
+    fixture.value.capabilities.canMaximizePane = false;
+    expect(maximizeRow()).toBeUndefined();
+  });
+
   it("omits the labels group when the catalog hasn't loaded", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
 
@@ -489,5 +506,26 @@ describe("workspace command center contributions", () => {
       { name: "bug", assigned: false },
       { name: "urgent", assigned: true },
     ]);
+  });
+
+  it("keeps offline cached label choices disabled with a disconnected hint and skips assignment on run", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+    fixture.value.labelCatalog = [
+      { name: "bug", assigned: true, disabled: true, hint: "Host is not connected" },
+    ];
+
+    const contributions = buildWorkspaceCommandCenterContributions(fixture.value);
+    const bug = contributions.find((item) => item.id === "workspace:label:bug");
+
+    expect(bug?.disabled).toBe(true);
+    expect(bug?.presentation).toMatchObject({
+      kind: "choice",
+      path: ["Labels", "bug"],
+      selected: true,
+      hint: "Host is not connected",
+    });
+
+    bug?.run?.();
+    expect(fixture.toggledLabels).toEqual([]);
   });
 });
