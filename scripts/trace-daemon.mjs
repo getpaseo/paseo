@@ -135,6 +135,14 @@ export async function traceRuntimeClosure({
   };
 }
 
+export async function listNativeFiles(rootDir) {
+  const entries = await readdir(rootDir, { withFileTypes: true, recursive: true });
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .sort();
+}
+
 async function main() {
   const repoRoot = DEFAULT_REPO_ROOT;
   const { sherpaPlatformPackageName } = await import(
@@ -171,15 +179,14 @@ async function main() {
   ]);
 
   // Let node-pty select the native build it actually loads. npm hoisting and
-  // prebuild/build layout are owned by the package, not this trace. Its Darwin
-  // spawn-helper lives beside the selected addon; retain the files in that dir.
+  // prebuild/build layout are owned by the package, not this trace. Retain the
+  // full native directory recursively (e.g. Darwin's spawn-helper and Windows'
+  // conpty/conpty.dll + OpenConsole.exe).
   const terminalRequire = requireFrom(repoRoot, terminalModule);
   const ptyLoader = terminalRequire.resolve("node-pty/lib/utils");
   const { dir: ptyNativeDir } = terminalRequire(ptyLoader).loadNativeModule("pty");
   const ptyNativeRoot = path.resolve(path.dirname(ptyLoader), ptyNativeDir);
-  const ptyNativeFiles = (await readdir(ptyNativeRoot, { withFileTypes: true }))
-    .filter((entry) => entry.isFile())
-    .map((entry) => path.join(ptyNativeRoot, entry.name));
+  const ptyNativeFiles = await listNativeFiles(ptyNativeRoot);
 
   // Daemon entry points. Workers forked into their own Node processes have
   // independent require trees; nft does not follow fork boundaries, so trace
