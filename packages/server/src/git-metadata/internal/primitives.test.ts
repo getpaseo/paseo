@@ -1,10 +1,11 @@
-import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { stampFile, withBracketedStamp } from "./file-stamp.js";
 import { parseGitdirMarkerPayload } from "./git-dir-layout.js";
 import { ownRetainedString } from "./own-retained-string.js";
+import { bufferHasPackedRefWithPrefix } from "./packed-refs.js";
 import { isSafeRefName, trimGitSpace } from "./ref-name.js";
 
 function makeFixedNow(value: number): () => number {
@@ -30,11 +31,7 @@ describe("git-metadata internal primitives", () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-meta-primitives-")));
-  });
-
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
+    tempDir = createTempDirSync("paseo-git-meta-primitives-");
   });
 
   it("detaches strings >= 13 chars while preserving lone surrogates and ASCII-only trimGitSpace", () => {
@@ -108,5 +105,33 @@ describe("git-metadata internal primitives", () => {
     );
     expect(bracketed.value).toBe("read-result");
     expect(bracketed.stableStamp).toBeNull();
+  });
+
+  it("scans packed-refs buffers for refs/replace/ entries while ignoring comments and peeled tags", () => {
+    const oidA = "a".repeat(40);
+    const oidB = "b".repeat(40);
+    const clean = Buffer.from(
+      [
+        "# pack-refs with: peeled fully-peeled sorted refs/replace/comment",
+        `${oidA} refs/heads/main`,
+        `${oidB} refs/tags/v1`,
+        `^${oidA}`,
+        `${oidA} refs/heads/refs/replace/not-a-replace`,
+        "",
+      ].join("\r\n"),
+      "utf8",
+    );
+    expect(bufferHasPackedRefWithPrefix(clean, "refs/replace/")).toBe(false);
+
+    const withReplace = Buffer.from(
+      [
+        "# pack-refs with: peeled fully-peeled sorted",
+        `${oidA} refs/heads/main`,
+        `${oidB} refs/replace/${oidA}`,
+        "",
+      ].join("\r\n"),
+      "utf8",
+    );
+    expect(bufferHasPackedRefWithPrefix(withReplace, "refs/replace/")).toBe(true);
   });
 });

@@ -111,7 +111,7 @@ export function WorkspaceNewTabMenuContent({
     void reopenClosedWorkspaceTab(workspace.key);
   }, [workspace.key]);
   const reopenShortcut = useMemo(
-    () => <LaunchItemShortcut actionId="paseo/workspace.tab.reopen-closed" />,
+    () => <LaunchItemShortcut actionId="paseo.workspace.tab.reopen-closed" />,
     [],
   );
   const groups = useWorkspaceTabLaunchCatalog({

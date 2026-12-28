@@ -27,23 +27,35 @@ function bufferSliceEquals(buf: Buffer, start: number, end: number, expected: Bu
   return true;
 }
 
-function matchPackedRefLine(
+function bufferStartsWithAt(buf: Buffer, start: number, end: number, prefix: Buffer): boolean {
+  const len = prefix.length;
+  if (end - start < len) {
+    return false;
+  }
+  for (let index = 0; index < len; index += 1) {
+    if (buf[start + index] !== prefix[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parsePackedRefLineRange(
   buf: Buffer,
   lineStart: number,
   lineEnd: number,
-  targetBytes: Buffer,
-): number {
+): { readonly separator: number; readonly refStart: number; readonly refEnd: number } | null {
   if (lineEnd <= lineStart) {
-    return -1;
+    return null;
   }
   const firstByte = buf[lineStart];
   // Skip '#' (0x23) comment/header lines and '^' (0x5e) peeled-tag lines.
   if (firstByte === 0x23 || firstByte === 0x5e) {
-    return -1;
+    return null;
   }
   const separator = buf.indexOf(0x20, lineStart);
   if (separator <= lineStart || separator >= lineEnd) {
-    return -1;
+    return null;
   }
   let refStart = separator + 1;
   let refEnd = lineEnd;
@@ -53,7 +65,48 @@ function matchPackedRefLine(
   while (refEnd > refStart && buf[refEnd - 1] <= 0x20) {
     refEnd -= 1;
   }
-  return bufferSliceEquals(buf, refStart, refEnd, targetBytes) ? separator : -1;
+  return { separator, refStart, refEnd };
+}
+
+function matchPackedRefLine(
+  buf: Buffer,
+  lineStart: number,
+  lineEnd: number,
+  targetBytes: Buffer,
+): number {
+  const parsed = parsePackedRefLineRange(buf, lineStart, lineEnd);
+  if (!parsed) {
+    return -1;
+  }
+  return bufferSliceEquals(buf, parsed.refStart, parsed.refEnd, targetBytes)
+    ? parsed.separator
+    : -1;
+}
+
+/**
+ * Byte-level scanner checking whether a raw `packed-refs` Buffer contains any ref whose name
+ * starts with `prefix` (e.g. `refs/replace/`). Reuses the same `#` / `^` skipping and CRLF-safe
+ * trimming as `scanPackedRefsBufferForRef` without allocating UTF-8 strings.
+ */
+export function bufferHasPackedRefWithPrefix(buf: Buffer, prefix: string): boolean {
+  const prefixBytes = Buffer.from(prefix, "utf8");
+  const len = buf.length;
+  let lineStart = 0;
+  while (lineStart < len && isAsciiWhitespaceByte(buf[lineStart])) {
+    lineStart += 1;
+  }
+
+  while (lineStart < len) {
+    const nextNewline = buf.indexOf(0x0a, lineStart);
+    const lineEnd = nextNewline === -1 ? len : nextNewline;
+    const parsed = parsePackedRefLineRange(buf, lineStart, lineEnd);
+    if (parsed && bufferStartsWithAt(buf, parsed.refStart, parsed.refEnd, prefixBytes)) {
+      return true;
+    }
+    lineStart = nextNewline === -1 ? len : nextNewline + 1;
+  }
+
+  return false;
 }
 
 /**

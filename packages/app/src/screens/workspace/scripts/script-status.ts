@@ -23,6 +23,14 @@ export function scriptStatus(script: WorkspaceScriptPayload): ScriptTone {
   return "running";
 }
 
+/** True when any running service reports unhealthy, matching `summarizeScripts(scripts).tone === "unhealthy"`. */
+export function hasUnhealthyScripts(scripts: readonly WorkspaceScriptPayload[]): boolean {
+  for (let i = 0; i < scripts.length; i++) {
+    if (scriptStatus(scripts[i]) === "unhealthy") return true;
+  }
+  return false;
+}
+
 /**
  * One unhealthy service makes the whole set unhealthy. The set reads healthy only when every
  * running service says so; a service that has not reported yet keeps it at plain running.

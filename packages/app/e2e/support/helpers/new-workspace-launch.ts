@@ -22,16 +22,24 @@ export async function seedTerminalProfiles(
   profiles: TerminalProfile[],
 ): Promise<TerminalProfileSeed> {
   const client = await connectNewWorkspaceDaemonClient();
-  const previous = await client.getDaemonConfig();
-  await client.patchDaemonConfig({ terminalProfiles: profiles });
-  return {
-    async restore() {
-      await client.patchDaemonConfig({
-        terminalProfiles: previous.config.terminalProfiles ?? [...DEFAULT_TERMINAL_PROFILES],
-      });
-      await client.close();
-    },
-  };
+  try {
+    const previous = await client.getDaemonConfig();
+    await client.patchDaemonConfig({ terminalProfiles: profiles });
+    return {
+      async restore() {
+        try {
+          await client.patchDaemonConfig({
+            terminalProfiles: previous.config.terminalProfiles ?? [...DEFAULT_TERMINAL_PROFILES],
+          });
+        } finally {
+          await client.close();
+        }
+      },
+    };
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
 }
 
 /** Mid-test profile changes (e.g. simulating a profile being removed). Does not manage restoration — pair with `seedTerminalProfiles` for that. */

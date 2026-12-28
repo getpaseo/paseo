@@ -28,3 +28,23 @@ test("concurrent identical timeline reads share one request", async () => {
   await expect(Promise.all([first, second])).resolves.toHaveLength(2);
   expect(requests).toEqual([{ agentId: "agent", direction: "tail" }]);
 });
+
+test("a fresh read is sent after the call, and later identical reads share it", async () => {
+  const answers: Array<(page: TimelinePage) => void> = [];
+  const client = {
+    fetchAgentTimeline: () => new Promise<TimelinePage>((resolve) => answers.push(resolve)),
+  };
+  const request = { direction: "tail" as const, limit: 100, projection: "projected" as const };
+  const page = (requestId: string) => ({ requestId }) as TimelinePage;
+
+  const earlier = fetchAgentTimelineOnce(client, "agent", request);
+  const fresh = fetchAgentTimelineOnce(client, "agent", request, { fresh: true });
+  expect(answers).toHaveLength(2);
+  answers[0](page("earlier"));
+  await expect(earlier).resolves.toEqual(page("earlier"));
+
+  const later = fetchAgentTimelineOnce(client, "agent", request);
+  expect(answers).toHaveLength(2);
+  answers[1](page("fresh"));
+  await expect(Promise.all([fresh, later])).resolves.toEqual([page("fresh"), page("fresh")]);
+});

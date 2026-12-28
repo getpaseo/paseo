@@ -10,7 +10,7 @@ import {
   createAppUpdatePacing,
   type AppUpdatePacing,
 } from "./app-update-pacing";
-import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-rollout";
+import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-types";
 import {
   createAppUpdateService,
   type AppUpdateCheckResult,
