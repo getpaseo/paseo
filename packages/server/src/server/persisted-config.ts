@@ -474,6 +474,12 @@ export const PersistedConfigSchema = z
         idleRuntimeCleanup: z.boolean().optional(),
         resumeOnStartup: z.boolean().optional(),
         resumePrompt: z.string().optional(),
+        shell: z
+          .string()
+          .optional()
+          .describe(
+            "Shell path (SHELL) used when starting agents. Omit to inherit the daemon shell.",
+          ),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
         skills: z

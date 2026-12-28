@@ -7,6 +7,7 @@ import {
   type PersistedConfig,
 } from "./persisted-config.js";
 import { ProviderOverrideSchema, ProviderOverridesSchema } from "./agent/provider-launch-config.js";
+import { normalizeAgentShell } from "./agent/agent-shell.js";
 import {
   convertLegacyClaudeUltracode,
   convertLegacyOptions,
@@ -60,6 +61,7 @@ interface SupportedMutableConfigPatch {
   idleRuntimeCleanup?: boolean;
   resumeOnStartup?: boolean;
   resumePrompt?: string;
+  agentShell?: string | null;
   appendSystemPrompt?: string;
   defaultSystemPrompt?: boolean;
   terminalProfiles?: MutableDaemonConfig["terminalProfiles"];
@@ -340,6 +342,7 @@ const RELOADABLE_PATHS = [
   "agents.idleRuntimeCleanup",
   "agents.resumeOnStartup",
   "agents.resumePrompt",
+  "agents.shell",
   "agents.providers",
   "agents.catalogRefreshTimeoutMs",
   "agents.metadataGeneration",
@@ -377,6 +380,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["agents.idleRuntimeCleanup", "idleRuntimeCleanup"],
   ["agents.resumeOnStartup", "resumeOnStartup"],
   ["agents.resumePrompt", "resumePrompt"],
+  ["agents.shell", "agentShell"],
   ["agents.providers", "providers"],
   ["agents.catalogRefreshTimeoutMs", "catalogRefreshTimeoutMs"],
   ["agents.metadataGeneration", "metadataGeneration"],
@@ -569,6 +573,9 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
     ...(patch.idleRuntimeCleanup !== undefined
       ? { idleRuntimeCleanup: patch.idleRuntimeCleanup }
+      : {}),
+    ...(patch.agentShell !== undefined
+      ? { agentShell: normalizeAgentShell(patch.agentShell) }
       : {}),
     ...(patch.appendSystemPrompt !== undefined
       ? { appendSystemPrompt: patch.appendSystemPrompt }
@@ -1274,6 +1281,7 @@ function mergeMutableAgentPatch(
     patch.skills === undefined &&
     !hasRestartRecoveryPatch(patch) &&
     patch.idleRuntimeCleanup === undefined &&
+    patch.agentShell === undefined &&
     removeProviders.length === 0
   ) {
     return persistedAgents;
@@ -1306,6 +1314,11 @@ function mergeMutableAgentPatch(
   Object.assign(next, restartRecoveryPatch(patch));
   if (patch.idleRuntimeCleanup !== undefined) {
     next["idleRuntimeCleanup"] = patch.idleRuntimeCleanup;
+  }
+  if (patch.agentShell !== undefined) {
+    const normalized = normalizeAgentShell(patch.agentShell);
+    if (normalized) next["shell"] = normalized;
+    else delete next["shell"];
   }
 
   return Object.keys(next).length > 0 ? (next as PersistedConfig["agents"]) : undefined;

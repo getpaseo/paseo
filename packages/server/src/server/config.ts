@@ -1,4 +1,5 @@
 import { configurationEnvironment } from "./config-environment.js";
+import { normalizeAgentShell } from "./agent/agent-shell.js";
 import { DEFAULT_DAEMON_PORT } from "./daemon-config-layout.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -714,6 +715,7 @@ export type ResolvedDaemonSettings = Pick<
   | "idleRuntimeCleanup"
   | "resumeOnStartup"
   | "resumePrompt"
+  | "agentShell"
   | "providerCatalogRefreshTimeoutMs"
   | "metadataGeneration"
   | "providerOverrides"
@@ -792,6 +794,7 @@ export function resolveReloadableConfig(
     relayPublicUseTls: relay.publicUseTls,
     idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
     ...resolveRestartRecoveryConfig(persisted.agents),
+    agentShell: normalizeAgentShell(persisted.agents?.shell),
     providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
     metadataGeneration: persisted.agents?.metadataGeneration,
     providerOverrides: extractProviderOverrides(

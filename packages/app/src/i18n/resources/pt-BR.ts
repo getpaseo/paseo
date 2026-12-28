@@ -4037,6 +4037,15 @@ export const ptBR: TranslationResources = {
           hint: "Libera memória após uma hora de inatividade.",
           info: "Encerra o processo do agente e mantém a conversa. Envie uma mensagem para retomar.\n\nTrabalho ativo, notificações pendentes e verificações de segurança do provedor impedem a limpeza.",
         },
+        shell: {
+          title: "Shell dos agentes",
+          hint: "Shell usado ao iniciar agentes. Os terminais mantêm seu shell padrão.",
+          hintExplicit: "Os agentes iniciam com {{shell}}. Os terminais mantêm seu shell padrão.",
+          systemDefault: "Padrão do sistema",
+          systemDefaultWithPath: "Padrão do sistema ({{shell}})",
+          searchPlaceholder: "Pesquisar shells ou informar um caminho...",
+          customPrefix: "Usar caminho",
+        },
       },
       workspaces: {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,

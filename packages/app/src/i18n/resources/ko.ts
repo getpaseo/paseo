@@ -4072,6 +4072,15 @@ export const ko: TranslationResources = {
           hint: "1시간 동안 활동이 없으면 메모리를 확보합니다.",
           info: "대화를 유지하면서 에이전트 프로세스를 중지합니다. 메시지를 보내면 다시 이어집니다.\n\n진행 중인 작업, 대기 중인 알림, 프로바이더 안전 검사가 있으면 정리하지 않습니다.",
         },
+        shell: {
+          title: "에이전트 셸",
+          hint: "에이전트를 시작할 때 사용하는 셸입니다. 터미널은 기본 셸을 유지합니다.",
+          hintExplicit: "에이전트가 {{shell}}(으)로 시작됩니다. 터미널은 기본 셸을 유지합니다.",
+          systemDefault: "시스템 기본값",
+          systemDefaultWithPath: "시스템 기본값 ({{shell}})",
+          searchPlaceholder: "셸 검색 또는 경로 입력...",
+          customPrefix: "경로 사용",
+        },
       },
       workspaces: {
         archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,

@@ -124,6 +124,12 @@ import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
+import {
+  discoverAvailableAgentShells,
+  hasExplicitProviderShell,
+  normalizeAgentShell,
+  resolveInheritedAgentShell,
+} from "./agent/agent-shell.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
   createStoredAgentTimeline,
@@ -408,6 +414,7 @@ export interface PaseoDaemonConfig {
   idleRuntimeCleanup?: boolean;
   resumeOnStartup?: boolean;
   resumePrompt?: string;
+  agentShell?: string | null;
   providerCatalogRefreshTimeoutMs?: number;
   metadataGeneration?: {
     providers?: Array<{
@@ -545,7 +552,15 @@ function isListenOverridden(config: PaseoDaemonConfig): boolean {
   return config.configReload?.overrideControlledPaths.includes("daemon.listen") === true;
 }
 
-function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): MutableDaemonConfig {
+interface AgentShellHostMetadata {
+  defaultAgentShell: string | null;
+  availableAgentShells: string[];
+}
+
+function createInitialMutableDaemonConfig(
+  config: ResolvedDaemonSettings,
+  shellMetadata?: AgentShellHostMetadata,
+): MutableDaemonConfig {
   const providers = config.providerOverrides ?? {};
   const tools = resolveDaemonToolsFromConfigOptions({
     tools: config.tools,
@@ -584,6 +599,13 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
     resumeOnStartup: config.resumeOnStartup === true,
     resumePrompt: config.resumePrompt ?? "Resume working.",
+    agentShell: normalizeAgentShell(config.agentShell),
+    ...(shellMetadata
+      ? {
+          defaultAgentShell: shellMetadata.defaultAgentShell,
+          availableAgentShells: shellMetadata.availableAgentShells,
+        }
+      : {}),
     appendSystemPrompt: config.appendSystemPrompt ?? "",
     defaultSystemPrompt: config.defaultSystemPrompt ?? false,
     pluginsEnabled: config.pluginsEnabled ?? false,
@@ -699,7 +721,11 @@ async function assemblePaseoDaemon({
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
-  const initialMutableConfig = createInitialMutableDaemonConfig(config);
+  const agentShellMetadata: AgentShellHostMetadata = {
+    defaultAgentShell: resolveInheritedAgentShell(),
+    availableAgentShells: await discoverAvailableAgentShells(),
+  };
+  const initialMutableConfig = createInitialMutableDaemonConfig(config, agentShellMetadata);
   const speechService =
     dependencies.speechService ??
     createSpeechService({
@@ -727,7 +753,7 @@ async function assemblePaseoDaemon({
           relayEnabledFallback: config.configReload?.relayEnabledFallback,
         });
         return {
-          mutable: createInitialMutableDaemonConfig(reloaded),
+          mutable: createInitialMutableDaemonConfig(reloaded, agentShellMetadata),
           listen: config.configReload
             ? resolveListenAddress(resolveReloadEnv(config), config.configReload.cli, persisted)
             : persisted.daemon?.listen,
@@ -1275,6 +1301,9 @@ async function assemblePaseoDaemon({
     timeline,
     appendSystemPrompt: config.appendSystemPrompt,
     defaultSystemPromptEnabled: config.defaultSystemPrompt,
+    agentShell: normalizeAgentShell(config.agentShell),
+    hasExplicitProviderShell: (provider) =>
+      hasExplicitProviderShell(provider, daemonConfigStore.get().providers),
     resolvePaseoToolsConfig: () => resolveDaemonToolsFromMutableConfig(daemonConfigStore.get()),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
@@ -2357,6 +2386,9 @@ async function assemblePaseoDaemon({
             });
             daemonConfigStore.onFieldChange("defaultSystemPrompt", (value) => {
               agentManager.setDefaultSystemPromptEnabled(value === true);
+            });
+            daemonConfigStore.onFieldChange("agentShell", (value) => {
+              agentManager.setAgentShell(typeof value === "string" ? value : null);
             });
             if (boundListenTarget.type === "tcp") {
               logger.info(
