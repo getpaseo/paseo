@@ -1392,13 +1392,13 @@ describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () =
   });
 });
 
-describe.runIf(isPlatform("win32"))("OSC 7501 program status on Windows", () => {
+describe("OSC 7501 program status", () => {
   function findLine(session: TerminalSession, marker: string): string | undefined {
     return session.captureLines().lines.find((line) => line.includes(marker));
   }
 
-  it("delivers OSC 7501;? replies to a raw-mode child via bundled conpty.dll and emits activity transitions", async () => {
-    const dir = createManagedTempDir("paseo-osc-7501-win32-");
+  it("answers OSC 7501;? over the real PTY and emits activity transitions", async () => {
+    const dir = createManagedTempDir("paseo-osc-7501-pty-");
     const helper = join(dir, "osc-7501-probe.js");
     writeFileSync(
       helper,
@@ -1435,6 +1435,7 @@ process.stdin.on("data", (chunk) => {
       "\\x1b]7501;state=working:app=test\\x1b\\\\" +
       "\\x1b]7501;state=blocked:kind=permission:app=test\\x1b\\\\" +
       "\\x1b]7501;state=done:app=test\\x1b\\\\" +
+      "\\x1b]7501;state=idle:app=test\\x1b\\\\" +
       "\\x1b]7501;state=clear\\x1b\\\\"
   );
 });
