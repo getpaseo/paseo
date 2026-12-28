@@ -7,13 +7,23 @@ import type {
 } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { BuiltinFilePanelProps } from "@/file-panels/panels";
-import { openPluginScreen } from "./navigation";
+import { usePanelStore } from "@/stores/panel-store";
+import { createPluginNavigation, openPluginScreen } from "./navigation";
+import { buildPluginSettingsRoute } from "./settings/routes";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
+
+const initialPanelState = usePanelStore.getState();
+
+afterEach(() => {
+  usePanelStore.setState(initialPanelState, true);
+});
 
 function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "review",
     serverId: "host-a",
     clientBundle: "",
@@ -27,26 +37,7 @@ function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: screenIds.map((id) => ({ id, title: id, Component: () => null })),
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 
@@ -103,6 +94,64 @@ describe("openPluginScreen", () => {
     );
     expect(() => call("main")).toThrow("openScreen takes { screenId, params? }");
     expect(sideEffects).toEqual([]);
+  });
+
+  it("dismisses an open mobile sidebar drawer when opening a plugin screen", () => {
+    const plugin = createTestPlugin(["main"]);
+    usePanelStore.getState().showMobileAgentList();
+    const routes: string[] = [];
+
+    openPluginScreen({
+      plugin,
+      screen: { screenId: "main" },
+      rememberHost: () => undefined,
+      navigate: (route) => routes.push(route),
+    });
+
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(routes).toEqual(["/h/host-a/plugin/review/surface/main"]);
+  });
+
+  it("keeps the mobile sidebar drawer open when screen input validation fails", () => {
+    const plugin = createTestPlugin(["main"]);
+    usePanelStore.getState().showMobileAgentList();
+
+    expect(() =>
+      openPluginScreen({
+        plugin,
+        screen: { screenId: "missing" },
+        rememberHost: () => undefined,
+        navigate: () => undefined,
+      }),
+    ).toThrow("Plugin screen is unavailable: missing");
+
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
+  });
+});
+
+describe("createPluginNavigation", () => {
+  it("dismisses an open mobile sidebar drawer on openSurface and openSettings", () => {
+    const routes: unknown[] = [];
+    const navigation = createPluginNavigation(
+      { serverId: "host-a", workspaceId: null },
+      {
+        navigate: (route) => routes.push(route),
+        rememberHost: () => undefined,
+      },
+    );
+
+    usePanelStore.getState().showMobileAgentList();
+    navigation.openSurface("review", "details", { tab: "diff" });
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+
+    usePanelStore.getState().showMobileAgentList();
+    navigation.openSettings("review", "general");
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+
+    expect(routes).toEqual([
+      "/h/host-a/plugin/review/surface/details?param.tab=diff",
+      buildPluginSettingsRoute("host-a", "review", "general"),
+    ]);
   });
 });
 

@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   FlatList,
   Pressable,
@@ -38,7 +39,6 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
-import Settings from "lucide-react-native/icons/settings";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
@@ -79,10 +79,8 @@ import {
 import { useProviderSettingsStore } from "@/stores/provider-settings-store";
 import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import {
-  focusCameFromKeyboard,
-  focusedModelBrowserControlOwnsEnter,
-} from "@/components/model-browser-focus";
+import { focusedModelBrowserControlOwnsEnter } from "@/components/model-browser-focus";
+import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
 import {
   MODEL_BROWSER_CREATE_PROFILE_KEY,
   MODEL_BROWSER_KEYBOARD_KEYS,
@@ -137,7 +135,7 @@ function ProviderSettingsAction({
 
   return (
     <SheetHeaderIconButton
-      icon={Settings}
+      icon="settings"
       label={label}
       onPress={handlePress}
       disabled={!serverId}
@@ -765,6 +763,7 @@ export function ModelBrowserRow({
     () => [styles.browserRowText, description && styles.browserRowTextInline],
     [description],
   );
+  const isCompact = useIsCompactFormFactor();
   const hasTrailing = selected || trailingSlot;
 
   return (
@@ -781,7 +780,12 @@ export function ModelBrowserRow({
       onLayout={active ? onActiveLayout : undefined}
       testID={testID}
     >
-      <View style={styles.browserRowContent}>
+      <View
+        style={[
+          styles.browserRowContent,
+          isCompact ? styles.browserRowContentCompact : styles.browserRowContentWide,
+        ]}
+      >
         <View style={styles.browserRowLeading}>{leadingSlot}</View>
         <View style={contentStyle}>
           <Text
@@ -994,6 +998,7 @@ export function ModelRow({
     [isActive],
   );
 
+  const isCompact = useIsCompactFormFactor();
   return (
     <View
       style={[styles.modelRowHoverBoundary, styles.browserModelRow]}
@@ -1011,7 +1016,12 @@ export function ModelRow({
         onLayout={isActive ? onActiveLayout : undefined}
         testID={`model-row-${row.provider}-${row.modelId}`}
       >
-        <View style={styles.browserRowContent}>
+        <View
+          style={[
+            styles.browserRowContent,
+            isCompact ? styles.browserRowContentCompact : styles.browserRowContentWide,
+          ]}
+        >
           <View style={styles.browserRowLeading}>{leadingSlot}</View>
           <View style={[styles.browserRowText, description && styles.browserRowTextInline]}>
             <Text numberOfLines={1} style={styles.browserRowLabel}>
@@ -1043,7 +1053,15 @@ export function ModelRow({
       {/* The row renders a <button> on web, so its profile action sits beside it,
           over the slot reserved above, rather than inside it. */}
       {profileAction ? (
-        <View style={styles.modelRowProfileActionSlot} pointerEvents="box-none">
+        <View
+          style={[
+            styles.modelRowProfileActionSlot,
+            isCompact
+              ? styles.modelRowProfileActionSlotCompact
+              : styles.modelRowProfileActionSlotWide,
+          ]}
+          pointerEvents="box-none"
+        >
           {profileAction}
         </View>
       ) : null}
@@ -1156,13 +1174,19 @@ function AgentProfilesPickerSection({
   onEditProfiles?: () => void;
 }) {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const handleApply = useCallback(
     (profileId: string) => onApplyProfile?.(profileId),
     [onApplyProfile],
   );
   return (
     <View style={styles.profilesContainer}>
-      <View style={styles.sectionHeading}>
+      <View
+        style={[
+          styles.sectionHeading,
+          isCompact ? styles.sectionHeadingCompact : styles.sectionHeadingWide,
+        ]}
+      >
         <Text style={styles.sectionHeadingText}>{t("modelSelector.profiles")}</Text>
         {onEditProfiles ? (
           <View style={styles.sectionHeadingAction}>
@@ -1231,6 +1255,7 @@ function ProfileSearchResultsHeader({
   onEditProfiles?: () => void;
 }) {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   return (
     <View>
       <AgentProfilesPickerSection
@@ -1240,7 +1265,12 @@ function ProfileSearchResultsHeader({
         onEditProfiles={onEditProfiles}
       />
       {hasModelRows ? (
-        <View style={styles.sectionHeading}>
+        <View
+          style={[
+            styles.sectionHeading,
+            isCompact ? styles.sectionHeadingCompact : styles.sectionHeadingWide,
+          ]}
+        >
           <Text style={styles.sectionHeadingText}>{t("modelSelector.models")}</Text>
         </View>
       ) : null}
@@ -1633,8 +1663,14 @@ export function ModelBrowserSectionHeading({
   title: string;
   action?: React.ReactNode;
 }) {
+  const isCompact = useIsCompactFormFactor();
   return (
-    <View style={styles.sectionHeading}>
+    <View
+      style={[
+        styles.sectionHeading,
+        isCompact ? styles.sectionHeadingCompact : styles.sectionHeadingWide,
+      ]}
+    >
       <Text style={styles.sectionHeadingText}>{title}</Text>
       {action ? <View style={styles.sectionHeadingAction}>{action}</View> : null}
     </View>
@@ -1750,6 +1786,7 @@ function ModelBrowserBrowseView({
   onDrillDown: (providerId: string, providerLabel: string) => void;
 }) {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const nav = useContext(ModelBrowserNavContext);
   const browseScrollRef = useRef<ScrollView>(null);
   const browseReveal = useRevealActiveItem({
@@ -1779,7 +1816,12 @@ function ModelBrowserBrowseView({
         {projection.providers.length > 0 ? (
           <View>
             {projection.showProvidersHeading ? (
-              <View style={styles.sectionHeading}>
+              <View
+                style={[
+                  styles.sectionHeading,
+                  isCompact ? styles.sectionHeadingCompact : styles.sectionHeadingWide,
+                ]}
+              >
                 <Text style={styles.sectionHeadingText}>{t("modelSelector.providers")}</Text>
               </View>
             ) : null}
@@ -2025,7 +2067,12 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
+  },
+  sectionHeadingCompact: {
+    paddingHorizontal: theme.spacing[4],
+  },
+  sectionHeadingWide: {
+    paddingHorizontal: theme.spacing[3],
   },
   sectionHeadingAction: {
     flexShrink: 0,
@@ -2051,8 +2098,13 @@ const styles = StyleSheet.create((theme) => ({
     position: "absolute",
     top: 0,
     bottom: 0,
-    right: { xs: theme.spacing[4], md: theme.spacing[3] },
     justifyContent: "center",
+  },
+  modelRowProfileActionSlotCompact: {
+    right: theme.spacing[4],
+  },
+  modelRowProfileActionSlotWide: {
+    right: theme.spacing[3],
   },
   browserModelRow: {},
   browserRowHovered: {
@@ -2069,10 +2121,16 @@ const styles = StyleSheet.create((theme) => ({
   },
   browserRowContent: {
     flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
+  },
+  browserRowContentCompact: {
+    paddingHorizontal: theme.spacing[4],
+  },
+  browserRowContentWide: {
+    paddingHorizontal: theme.spacing[3],
   },
   browserRowLeading: {
     width: 16,
@@ -2082,6 +2140,7 @@ const styles = StyleSheet.create((theme) => ({
   browserRowText: {
     flex: 1,
     flexShrink: 1,
+    minWidth: 0,
   },
   browserRowTextInline: {
     flexDirection: "row",
@@ -2091,12 +2150,12 @@ const styles = StyleSheet.create((theme) => ({
   browserRowLabel: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
-    flexShrink: 0,
+    flexShrink: 1,
   },
   browserRowLabelMuted: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foregroundMuted,
-    flexShrink: 0,
+    flexShrink: 1,
   },
   browserRowTag: {
     alignSelf: "center",
@@ -2112,7 +2171,10 @@ const styles = StyleSheet.create((theme) => ({
   browserRowDescription: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-    flexShrink: 1,
+    // Zero flex-basis lets the label keep its exact natural width whenever it fits while the
+    // description fills (and ellipsizes in) the remaining space; only an overlong label shrinks.
+    flex: 1,
+    minWidth: 0,
   },
   browserRowTrailing: {
     flexDirection: "row",

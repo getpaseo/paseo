@@ -59,6 +59,34 @@ test.skipIf(!endpoint || appearanceFixture)(
   45_000,
 );
 
+async function draftTabs(): Promise<string[]> {
+  return (await driver.nodes())
+    .map((node) => node.testID)
+    .filter((id) => id.startsWith("workspace-tab-draft_"));
+}
+
+test.skipIf(!endpoint || appearanceFixture)(
+  "real Paseo closes the active tab, not the window, on the close-tab shortcut",
+  async () => {
+    const [workspace] = await sidebarWorkspaceRows(1);
+    await driver.openWorkspace(workspace!);
+    const draftsBefore = await draftTabs();
+
+    await driver.pressKey("secondary-t");
+    await driver.pressKey("secondary-shift-a");
+    await expect.poll(draftTabs).toHaveLength(draftsBefore.length + 1);
+
+    // Press it from inside the composer. Emptied again, the draft closes without asking.
+    const input = await driver.waitForComposer();
+    await driver.replaceText(input.tag, "x");
+    await driver.replaceText(input.tag, "");
+    await driver.pressKey("secondary-w");
+
+    await expect.poll(draftTabs).toEqual(draftsBefore);
+  },
+  45_000,
+);
+
 test.skipIf(!endpoint || appearanceFixture)(
   "real Paseo sizes controls for a pointer, not for touch",
   async () => {
@@ -74,16 +102,20 @@ test.skipIf(!endpoint || appearanceFixture)(
 );
 
 test.skipIf(!endpoint || appearanceFixture)(
-  "real Paseo opens History",
+  "real Paseo opens Schedules",
   async () => {
-    const history = await driver.nodeWithId("sidebar-sessions");
-    await driver.click(history.tag);
+    const schedules = await driver.nodeWithId("sidebar-schedules");
+    await driver.click(schedules.tag);
     await expect
       .poll(
         async () => {
           const current = await driver.nodes();
           if (current.some((node) => node.testID === "root-error-boundary")) return "error screen";
-          return current.some((node) => node.testID.startsWith("agent-row-")) ? "list" : "loading";
+          return current.some(
+            (node) => node.testID === "schedules-list" || node.testID === "schedules-empty",
+          )
+            ? "list"
+            : "loading";
         },
         { timeout: 15_000 },
       )

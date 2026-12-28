@@ -52,12 +52,15 @@ export function useCommandCenterActions(input: {
   const owner = ownerRef.current;
 
   useEffect(() => {
+    return () => registry.remove(owner);
+  }, [owner, registry]);
+
+  useEffect(() => {
     if (!input.enabled) {
       registry.remove(owner);
       return;
     }
     registry.replace({ owner, contributions: input.actions });
-    return () => registry.remove(owner);
   }, [input.actions, input.enabled, owner, registry]);
 }
 

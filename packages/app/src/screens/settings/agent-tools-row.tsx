@@ -9,7 +9,6 @@ import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
 import {
   AGENT_TOOL_GROUP_ORDER,
   createAgentToolGroupPatch,
@@ -102,8 +101,6 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
     [mutation, supportsToolsConfig],
   );
 
-  if (!isConnected) return null;
-
   return (
     <AgentToolsRow
       enabled={state.enabled}
@@ -111,6 +108,7 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
       supportsGroupControls={state.supportsGroupControls}
       onEnabledChange={handleEnabledChange}
       onGroupChange={handleGroupChange}
+      disabled={!isConnected}
       isPending={mutation.isPending}
       error={mutation.error ? toErrorMessage(mutation.error) : null}
     />
@@ -203,7 +201,7 @@ export function AgentToolsRow({
         />
       ))}
       <View style={styles.noteRow}>
-        <Text style={settingsStyles.rowHint}>
+        <Text style={styles.noteText}>
           {supportsGroupControls
             ? t("settings.host.tools.pluginNote")
             : t("settings.host.tools.updateHostForGroups")}
@@ -268,5 +266,9 @@ const styles = StyleSheet.create((theme) => ({
   noteRow: {
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[2],
+  },
+  noteText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));

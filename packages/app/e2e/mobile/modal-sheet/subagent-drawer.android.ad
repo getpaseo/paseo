@@ -1,0 +1,21 @@
+# Use a parent chat with one subagent on a 1080×2400 emulator at density 420.
+context platform=android timeout=120000 retries=0
+env APP_ID=sh.paseo.debug
+
+open "${APP_ID}" "${AGENT_URL}"
+wait "id=\"subagents-track-header\"" 15000
+press "id=\"subagents-track-header\""
+wait "id=\"subagents-track-row-${CHILD_ID}\"" 8000
+press "id=\"subagents-track-row-${CHILD_ID}\""
+wait "id=\"sheet-tab-body\"" 8000
+wait stable
+gesture pan 370 670 580 0 1000
+press "label=\"Close\""
+wait absent "id=\"sheet-tab-body\"" 5000
+wait absent "label=\"Close menu\"" 3000
+
+# The same drawer gesture must work again after the subagent sheet closes.
+gesture pan 370 670 580 0 1000
+wait "label=\"Close menu\"" 5000
+back
+close

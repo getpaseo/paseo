@@ -36,17 +36,17 @@ const projectSchema = z
 
 export const projectsResponseSchema = z.object({ projects: z.array(projectSchema) }).strict();
 
-const triggerSchema = z
-  .object({
-    id: z.string().uuid(),
-    name: z.string().regex(/^[a-z][a-z0-9_-]*$/u),
-    enabled: z.boolean(),
-    format: z.enum(["single_run", "legacy_multistep"]),
-    yaml: z.string(),
-  })
-  .strict();
+// Not strict: newer Hub versions may add trigger formats (such as `workflow_v2`) or
+// metadata fields without breaking existing `export` and `run` callers.
+const triggerSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().regex(/^[a-z][a-z0-9_-]*$/u),
+  enabled: z.boolean(),
+  format: z.string().min(1),
+  yaml: z.string(),
+});
 
-export const triggersResponseSchema = z.object({ triggers: z.array(triggerSchema) }).strict();
+export const triggersResponseSchema = z.object({ triggers: z.array(triggerSchema) });
 
 export const triggerValidationResponseSchema = z
   .object({ name: z.string().regex(/^[a-z][a-z0-9_-]*$/u), valid: z.literal(true) })

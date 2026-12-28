@@ -869,9 +869,8 @@ export function BrowserPane({
   // Screenshot is captured at selection time (overlay already torn down, no
   // scroll drift) and reused when the annotation card is submitted.
   const pendingScreenshotRef = useRef<AttachmentMetadata | undefined>(undefined);
-  const [draftUrl, setDraftUrl] = useState(
-    browser?.url === "about:blank" ? "" : (browser?.url ?? ""),
-  );
+  // The URL bar owns what is typed in it. The tab's URL replaces that text only when it changes.
+  const urlBarText = browser?.url === "about:blank" ? "" : (browser?.url ?? "");
   const workspaceAttachmentScopeKey = useMemo(
     () => buildBrowserAttachmentScopeKey({ cwd, serverId, workspaceId }),
     [cwd, serverId, workspaceId],
@@ -913,12 +912,6 @@ export function BrowserPane({
   );
   const browserErrorLabelsRef = useRef(browserErrorLabels);
   browserErrorLabelsRef.current = browserErrorLabels;
-
-  useEffect(() => {
-    const nextUrl = browser?.url === "about:blank" ? "" : (browser?.url ?? "");
-    urlInputRef.current?.replaceText(nextUrl);
-    setDraftUrl((current) => (current === nextUrl ? current : nextUrl));
-  }, [browser?.url]);
 
   const updateBrowserRef = useRef(updateBrowser);
   updateBrowserRef.current = updateBrowser;
@@ -1051,10 +1044,6 @@ export function BrowserPane({
         ...(normalized !== previousUrl ? { faviconUrl: null } : {}),
         lastError: null,
       });
-      setDraftUrl((current) => {
-        if (normalized === "about:blank") return "";
-        return current === normalized ? current : normalized;
-      });
       syncNavigationState();
     };
     const handleWillNavigate = (event: Event) => {
@@ -1072,7 +1061,6 @@ export function BrowserPane({
         ...(normalized !== browserRef.current?.url ? { faviconUrl: null } : {}),
         lastError: null,
       });
-      setDraftUrl((current) => (current === normalized ? current : normalized));
     };
     const handleTitleUpdated = (event: Event) => {
       const title =
@@ -1218,7 +1206,6 @@ export function BrowserPane({
       if (!webview?.isConnected || !webview.dataset.registeredPartition) {
         // Queue navigation submitted before did-attach finishes registering the guest.
         queuedNavigationUrlRef.current = normalizedUrl;
-        setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
         updateBrowserRef.current(browserIdRef.current, {
           url: normalizedUrl,
           isLoading: true,
@@ -1234,7 +1221,6 @@ export function BrowserPane({
         ...(normalizedUrl !== previousUrl ? { faviconUrl: null } : {}),
         lastError: null,
       });
-      setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
       if (webview?.loadURL) {
         void webview.loadURL(normalizedUrl).catch((error: unknown) => {
           const message = getLoadUrlRejectionMessage(error, browserErrorLabels.failedToLoad);
@@ -1351,9 +1337,9 @@ export function BrowserPane({
     };
   }, [focusUrlBar, isInteractive]);
 
-  const handleNavigateDraftUrl = useCallback(() => {
-    navigate(draftUrl);
-  }, [draftUrl, navigate]);
+  const handleSubmitUrlBar = useCallback(() => {
+    navigate(urlInputRef.current?.getText() ?? "");
+  }, [navigate]);
 
   const addElementAttachment = useCallback(
     (
@@ -1797,13 +1783,13 @@ export function BrowserPane({
             accessibilityLabel={t("workspace.browser.controls.browserUrl")}
             autoCapitalize="none"
             autoCorrect={false}
-            onChangeText={setDraftUrl}
             onFocus={handleUrlBarFocus}
-            onSubmitEditing={handleNavigateDraftUrl}
+            onSubmitEditing={handleSubmitUrlBar}
             placeholder={t("workspace.browser.controls.enterUrl")}
             ref={urlInputRef}
             style={urlInputStyle}
-            initialValue={draftUrl}
+            initialValue={urlBarText}
+            resetKey={urlBarText}
           />
         </View>
         <ProfileSelector

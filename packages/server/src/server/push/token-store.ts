@@ -26,6 +26,7 @@ function areNotificationPreferencesEqual(
   if (left === right) return true;
   if (!left || !right) return false;
   if (left.enabled !== right.enabled) return false;
+  if (left.hidePreviews !== right.hidePreviews) return false;
   if (
     left.events.agentPermission !== right.events.agentPermission ||
     left.events.agentError !== right.events.agentError ||
@@ -101,8 +102,17 @@ export class PushTokenStore {
     if (!normalized) return;
     const now = this.now();
     const current = this.subscriptions.get(normalized);
+    // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove after 2027-06-18.
     const normalizedPreferences =
-      preferences !== undefined ? normalizeNotificationPreferences(preferences) : undefined;
+      preferences !== undefined
+        ? normalizeNotificationPreferences({
+            ...(current?.preferences?.hidePreviews !== undefined &&
+            preferences.hidePreviews === undefined
+              ? { hidePreviews: current.preferences.hidePreviews }
+              : {}),
+            ...preferences,
+          })
+        : undefined;
     const nextPreferences = normalizedPreferences ?? current?.preferences;
     const preferencesChanged =
       normalizedPreferences !== undefined &&

@@ -23,7 +23,7 @@ Orca 由 Stably AI 开发，这是一家获得风险投资的公司（Y Combinat
 
 ## 架构与远程机器 {#architecture-and-remote-machines}
 
-Paseo 桌面应用会自动启动并管理一个本地 daemon。这个 daemon 负责 Agent 和工作区，因此其他客户端可以连接到同一个开发环境。桌面端、Web、移动端和 CLI 客户端可以直接连接、通过 SSH 连接，或者通过可选的端到端加密中继连接。你可以在笔记本、虚拟机、家用服务器或 Docker 中运行 daemon，并从任意客户端连接到其中任何一个。请参阅[连接](/docs/connectivity)。
+Paseo 桌面应用会自动启动并管理一个本地 daemon。这个 daemon 负责 Agent 和工作区，因此其他客户端可以连接到同一个开发环境。桌面端、Web、移动端和 CLI 客户端可以直接连接、通过 SSH 连接，或者通过可选的端到端加密中继连接。你可以在笔记本、虚拟机、家用服务器或 Docker 中运行 daemon，并从任意客户端连接到其中任何一个。请参阅[远程访问](/docs/server/remote-access)。
 
 Orca 默认在其桌面应用内运行，并通过两种方式访问其他机器。SSH worktree 让 Orca 运行时留在你的笔记本上，而在远程主机上运行选定的 worktree 和终端。远程 Orca 服务器（beta）在另一台机器上运行 Orca 桌面端或 `orca serve`，并让客户端与之配对。Orca 的文档建议为远程 Orca 服务器使用 Tailscale 或其他私有网络。
 

@@ -1,17 +1,25 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { openProjectContextMenu } from "../support/helpers/sidebar";
 import {
   addProjectFlowInput,
   addProjectFlowSubmit,
   openAddProjectFlow,
 } from "../support/helpers/add-project-flow";
+import {
+  connectNewWorkspaceDaemonClient,
+  createWorktreeViaDaemon,
+  openProjectViaDaemon,
+} from "../support/helpers/new-workspace";
 import { expectOpenedProject } from "../support/helpers/project-picker-ui";
 import { connectSeedClient, seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { createTempGitRepo } from "../support/helpers/workspace";
+import { answerArchiveWarning } from "../support/helpers/workspace-archive-undo";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 function workspaceRowTestId(workspaceId: string): string {
@@ -33,22 +41,42 @@ async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Pro
   await archiveItem.click();
 }
 
-async function removeProjectFromSidebar(page: Page, projectViewKey: string): Promise<void> {
+async function clickRemoveProjectMenuItem(page: Page, projectViewKey: string): Promise<void> {
   const projectRow = page.getByTestId(`sidebar-project-row-${projectViewKey}`);
   await expect(projectRow).toBeVisible({ timeout: 30_000 });
-  await projectRow.hover();
-
-  const kebab = page.getByTestId(`sidebar-project-kebab-${projectViewKey}`);
-  await expect(kebab).toBeVisible({ timeout: 10_000 });
-  await kebab.click();
-
-  // Removing a project raises a browser confirm; accept it so the
-  // user-confirmed removal proceeds deterministically.
-  page.once("dialog", (dialog) => void dialog.accept());
+  await openProjectContextMenu(page, projectViewKey);
 
   const removeItem = page.getByTestId(`sidebar-project-menu-remove-${projectViewKey}`);
   await expect(removeItem).toBeVisible({ timeout: 10_000 });
   await removeItem.click();
+}
+
+async function answerRemoveProjectWarning(
+  page: Page,
+  projectViewKey: string,
+  action: "accept" | "dismiss",
+) {
+  return await answerArchiveWarning(page, action, () =>
+    clickRemoveProjectMenuItem(page, projectViewKey),
+  );
+}
+
+async function hostListsProject(
+  client: Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>,
+  projectId: string,
+): Promise<boolean> {
+  const { projects } = await client.listProjects();
+  return projects.some((entry) => entry.projectId === projectId);
+}
+
+async function waitForDirectoryRemoved(directoryPath: string): Promise<void> {
+  await expect.poll(() => existsSync(directoryPath), { timeout: 30_000 }).toBe(false);
+}
+
+async function removeProjectFromSidebar(page: Page, projectViewKey: string): Promise<void> {
+  // Removing a project raises a browser confirm; accept it so the
+  // user-confirmed removal proceeds deterministically.
+  await answerRemoveProjectWarning(page, projectViewKey, "accept");
 }
 
 async function addProjectFromPicker(page: Page, projectPath: string): Promise<string> {
@@ -242,6 +270,74 @@ test.describe("Project remove", () => {
         await workspace.client.removeProject(readdedProjectId).catch(() => undefined);
       }
       await workspace.cleanup();
+    }
+  });
+
+  test("removing a project with a dirty worktree warns from the host, Cancel keeps it, and Confirm deletes the worktree", async ({
+    page,
+  }) => {
+    const repo = await createTempGitRepo("project-remove-dirty-wt-");
+    const client = await connectNewWorkspaceDaemonClient();
+    let projectId: string | null = null;
+
+    try {
+      const opened = await openProjectViaDaemon(client, repo.path);
+      projectId = opened.projectId;
+      const worktree = await createWorktreeViaDaemon(client, {
+        cwd: repo.path,
+        slug: `dirty-proj-wt-${Date.now()}`,
+      });
+      const dirtyFile = path.join(worktree.workspaceDirectory, "DIRTY.md");
+      await writeFile(dirtyFile, "# do not lose\n");
+      expect(existsSync(dirtyFile)).toBe(true);
+
+      const projects = await client.listProjects();
+      const projectRecord = projects.projects.find((entry) => entry.projectId === projectId);
+      const projectKey = projectRecord?.projectKey;
+      expect(projectKey).toBeDefined();
+      const projectViewKey = projectEquivalenceViewKey(projectKey!);
+      const projectRow = page.getByTestId(`sidebar-project-row-${projectViewKey}`);
+
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await expect(projectRow).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId(workspaceRowTestId(worktree.workspaceId))).toBeVisible({
+        timeout: 30_000,
+      });
+
+      await test.step("Cancel leaves the project, worktree, and uncommitted file intact", async () => {
+        const canceled = await answerRemoveProjectWarning(page, projectViewKey, "dismiss");
+        expect(canceled.type()).toBe("confirm");
+        expect(canceled.message()).toContain(
+          `${worktree.workspaceName}: 1 uncommitted file will be permanently deleted`,
+        );
+
+        await expect(projectRow).toBeVisible();
+        await expect(page.getByTestId(workspaceRowTestId(worktree.workspaceId))).toBeVisible();
+        expect(existsSync(dirtyFile)).toBe(true);
+        expect(await hostListsProject(client, projectId!)).toBe(true);
+      });
+
+      await test.step("Confirm removes the project and deletes its Paseo worktree from disk", async () => {
+        const confirmed = await answerRemoveProjectWarning(page, projectViewKey, "accept");
+        expect(confirmed.message()).toContain(
+          `${worktree.workspaceName}: 1 uncommitted file will be permanently deleted`,
+        );
+
+        await expect(projectRow).toHaveCount(0, { timeout: 30_000 });
+        await expect(page.getByTestId(workspaceRowTestId(worktree.workspaceId))).toHaveCount(0, {
+          timeout: 30_000,
+        });
+        await waitForDirectoryRemoved(worktree.workspaceDirectory);
+        expect(existsSync(repo.path)).toBe(true);
+        projectId = null;
+      });
+    } finally {
+      if (projectId) {
+        await client.removeProject(projectId, { force: true }).catch(() => undefined);
+      }
+      await client.close().catch(() => undefined);
+      await repo.cleanup().catch(() => undefined);
     }
   });
 });

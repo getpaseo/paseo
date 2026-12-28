@@ -19,9 +19,11 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
 }
 
 /**
- * The composer resizes as its text wraps and as the window resizes. ResizeObserver callbacks run
- * after layout and before paint, so committing the new placement synchronously there paints the
- * popover against the composer's new rect in the same frame.
+ * The composer resizes as its text wraps and as the window resizes, and it moves without resizing
+ * when a sidebar opens or closes in a window wide enough that the composer is at its maximum width.
+ * Only the composer's ancestors resize then, so the observer watches the whole chain. ResizeObserver
+ * callbacks run after layout and before paint, so committing the new placement synchronously there
+ * paints the popover against the composer's new rect in the same frame.
  */
 export function PopoverFrame({
   anchorRef,
@@ -46,7 +48,13 @@ export function PopoverFrame({
     const observer = new ResizeObserver(() => {
       flushSync(() => setAnchor(rectWithin(anchorElement, host)));
     });
-    observer.observe(anchorElement);
+    for (
+      let element: HTMLElement | null = anchorElement;
+      element;
+      element = element.parentElement
+    ) {
+      observer.observe(element);
+    }
     observer.observe(host);
     return () => observer.disconnect();
   }, [anchorAtRest, anchorRef]);

@@ -4,6 +4,7 @@ import {
   canPinBalance,
   choosePinnedUsageLayout,
   resolvePinnedUsage,
+  resolveUsageSidebarItem,
   type PinnedUsageSource,
   type PinnedUsageValue,
 } from "./pinned";
@@ -107,6 +108,36 @@ describe("choosePinnedUsageLayout", () => {
   });
 });
 
+describe("resolveUsageSidebarItem", () => {
+  const summary: PinnedUsageSource[] = [
+    { key: "claude:default", icon: null, tag: null, hasError: false, values: [] },
+  ];
+
+  it("holds a placeholder while the host connects or its first report list loads", () => {
+    expect(
+      resolveUsageSidebarItem({ hostPending: true, reportsSettled: true, sources: [] }),
+    ).toEqual({ kind: "loading" });
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: false, sources: [] }),
+    ).toEqual({ kind: "loading" });
+  });
+
+  it("shows the summary as soon as a pinned value has data, even while other reports load", () => {
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: false, sources: summary }),
+    ).toEqual({ kind: "summary", sources: summary, complete: false });
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: true, sources: summary }),
+    ).toEqual({ kind: "summary", sources: summary, complete: true });
+  });
+
+  it("is a plain Usage entry once loading settles with nothing pinned to show", () => {
+    expect(
+      resolveUsageSidebarItem({ hostPending: false, reportsSettled: true, sources: [] }),
+    ).toEqual({ kind: "entry" });
+  });
+});
+
 describe("resolvePinnedUsage", () => {
   it("defaults to source-wide pins collected from each account", () => {
     const work = report({
@@ -174,6 +205,7 @@ describe("resolvePinnedUsage", () => {
     expect(sources[0]).toEqual({
       key: "claude:default",
       icon: "<svg/>",
+      tag: null,
       hasError: false,
       values: [
         {
@@ -440,6 +472,86 @@ it("localizes pinned labels and meanings while preserving custom window names", 
   }
 });
 
+describe("telling apart logins of one source", () => {
+  const weekly = [{ id: "weekly", label: "Weekly", usedPct: 40 }];
+
+  function login(input: { key: string; instances?: string[]; account?: string }): UsageReportEntry {
+    const entry = report({
+      sourceId: "acme",
+      sourceLabel: "Acme",
+      icon: "<acme/>",
+      windows: weekly,
+      ...(input.account ? { account: input.account } : {}),
+    });
+    return {
+      ...entry,
+      id: `acme:${input.key}`,
+      ...(input.instances
+        ? { providerInstances: input.instances.map((label) => ({ id: label, label })) }
+        : {}),
+    };
+  }
+
+  function tags(reports: UsageReportEntry[]): (string | null)[] {
+    return resolvePinnedUsage(reports, preferences([{ sourceId: "acme", windowId: "weekly" }])).map(
+      (source) => source.tag,
+    );
+  }
+
+  it("leaves a single login untagged", () => {
+    expect(tags([login({ key: "a", instances: ["Acme (Work)"] })])).toEqual([null]);
+  });
+
+  it("tags each with what its provider name adds to the source's", () => {
+    expect(
+      tags([
+        login({ key: "a", instances: ["Acme"] }),
+        login({ key: "b", instances: ["Acme (Work)"] }),
+        login({ key: "c", instances: ["Acme - Home", "Side projects"] }),
+      ]),
+    ).toEqual([null, "Work", "Home · Side projects"]);
+  });
+
+  it("tags logins no provider owns by their account", () => {
+    expect(
+      tags([
+        login({ key: "a", account: "ada@example.com" }),
+        login({ key: "b", account: "Acme Labs" }),
+      ]),
+    ).toEqual(["Labs", "ada"]);
+  });
+
+  it("numbers them when their names would not tell them apart", () => {
+    expect(tags([login({ key: "a" }), login({ key: "b" })])).toEqual(["1", "2"]);
+    expect(
+      tags([
+        login({ key: "a", account: "ada@example.com" }),
+        login({ key: "b", account: "ada@other.example" }),
+      ]),
+    ).toEqual(["1", "2"]);
+  });
+
+  it("leaves different sources untagged", () => {
+    const other = report({ sourceId: "other", sourceLabel: "Other", windows: weekly });
+    const sources = resolvePinnedUsage(
+      [login({ key: "a" }), other],
+      preferences([
+        { sourceId: "acme", windowId: "weekly" },
+        { sourceId: "other", windowId: "weekly" },
+      ]),
+    );
+    expect(sources.map((source) => source.tag)).toEqual([null, null]);
+  });
+
+  it("names a value's source by the providers that run on it", () => {
+    const [value] = windows(
+      [login({ key: "a", instances: ["Acme", "Acme (Work)"] })],
+      preferences([{ sourceId: "acme", windowId: "weekly" }]),
+    );
+    expect(value?.label).toBe("Acme · Acme (Work) Weekly 40% used");
+  });
+});
+
 describe("pinned balances", () => {
   const claudeWithExtra = report({
     sourceId: "claude",
@@ -488,6 +600,7 @@ describe("pinned balances", () => {
       {
         key: "claude:default",
         icon: null,
+        tag: null,
         hasError: false,
         values: [
           {
@@ -511,6 +624,7 @@ describe("pinned balances", () => {
       {
         key: "codex:default",
         icon: null,
+        tag: null,
         hasError: false,
         values: [
           {

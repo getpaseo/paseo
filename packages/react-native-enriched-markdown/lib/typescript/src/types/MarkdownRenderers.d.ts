@@ -5,10 +5,14 @@ export interface CodeBlockRendererProps {
     code: string;
     /** Fence language, or an empty string for an unlabelled block. */
     language: string;
+    /** Nothing follows the block in the document, so an unclosed fence can only be this one. */
+    endsDocument: boolean;
 }
 export interface LinkRendererProps {
     link: LinkPressEvent;
     anchorProps: ComponentProps<'a'>;
+    /** Visible plain text of the link when it contains only text/inline formatting. */
+    plainText?: string;
     children: ReactNode;
 }
 /** A plain quote. Admonitions keep the library's own renderer. */

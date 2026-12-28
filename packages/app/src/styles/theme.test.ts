@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  darkNikusTheme,
   darkPureBlackTheme,
   darkTheme,
   FONT_SIZE,
@@ -29,15 +30,21 @@ describe("Theme catalog", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "light",
       "dark",
-      "auto",
+      "system",
       "zinc",
       "midnight",
       "claude",
       "ghostty",
+      "nikus",
       "pureBlack",
     ]);
-    expect(getNextThemePreference("dark")).toBe("auto");
+    expect(getNextThemePreference("dark")).toBe("system");
+    expect(getNextThemePreference("system")).toBe("zinc");
     expect(getNextThemePreference("pureBlack")).toBe("light");
+  });
+
+  it("cycles on from the older System look as it does from System", () => {
+    expect(getNextThemePreference("auto")).toBe("zinc");
   });
 });
 
@@ -67,6 +74,19 @@ describe("Pure black theme", () => {
   it("keeps ANSI black output readable on its zero-luminance terminal background", () => {
     expect(darkPureBlackTheme.colors.terminal.black).toBe("#595959");
     expect(darkPureBlackTheme.colors.terminal.brightBlack).toBe("#8a8a8a");
+  });
+});
+
+describe("Nikus theme", () => {
+  it("uses warm charcoal surfaces, warm cream text, and muted gold accent with dark foreground", () => {
+    expect(darkNikusTheme.colors.surface0).toBe("#222222");
+    expect(darkNikusTheme.colors.surface1).toBe("#262626");
+    expect(darkNikusTheme.colors.surfaceSidebar).toBe("#222222");
+    expect(darkNikusTheme.colors.foreground).toBe("#dad7cb");
+    expect(darkNikusTheme.colors.foregroundMuted).toBe("#9b968c");
+    expect(darkNikusTheme.colors.border).toMatch(/^rgba\(/);
+    expect(darkNikusTheme.colors.accent).toBe("#e1cd81");
+    expect(darkNikusTheme.colors.accentForeground).toBe("#1e1d1b");
   });
 });
 
