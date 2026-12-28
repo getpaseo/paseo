@@ -684,7 +684,7 @@ export interface SessionOptions {
   agentManager: AgentManager;
   agentProjector?: Pick<AgentProjector, "projectStored">;
   agentStorage: AgentStorage;
-  messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  messageReceipts: Pick<MessageReceipts, "send" | "accept" | "complete">;
   agentMessages: AgentMessageDelivery;
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
@@ -1135,7 +1135,7 @@ export class Session {
   private readonly isSourceOnRelay?: (source: object | undefined) => boolean;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
-  private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
+  private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept" | "complete">;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly agentQueue: AgentQueueBackend;
   private readonly ownsAgentQueue: boolean;
@@ -11609,7 +11609,6 @@ export class Session {
         sourceAgentId: msg.sourceAgentId,
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
-        activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
         ...(msg.providerSwitch ? { providerSwitch: msg.providerSwitch } : {}),
       };
       const fingerprint = messageId ? fingerprintRequest(request) : undefined;
@@ -11673,12 +11672,27 @@ export class Session {
           return;
         }
         if (result.disposition === "turn_started") {
-          await waitForAgentRunStartWithTimeout(
-            this.agentManager,
-            agentId,
-            result.started,
-            this.delivery.requestSignal,
-          );
+          try {
+            await waitForAgentRunStartWithTimeout(
+              this.agentManager,
+              agentId,
+              result.started,
+              this.delivery.requestSignal,
+            );
+          } catch (startError) {
+            if (
+              messageId &&
+              fingerprint &&
+              startError instanceof Error &&
+              startError.name === "AbortError"
+            ) {
+              void result.started.then(
+                () => this.messageReceipts.complete({ agentId, messageId, fingerprint }),
+                () => undefined,
+              );
+            }
+            throw startError;
+          }
         }
       };
       if (msg.sourceAgentId || requested === "queue") {
