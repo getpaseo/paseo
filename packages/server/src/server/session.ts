@@ -9819,16 +9819,16 @@ export class Session {
         this.workspaceRegistry,
         request.workspaceId,
       );
-      const launch = await this.workspaceLaunches.start(
-        context,
-        request.launchName,
-        commandRunHook(this.commandLifecycle, {
+      const caller = this.currentCaller();
+      const launch = await this.workspaceLaunches.start(context, request.launchName, {
+        caller,
+        prepareCommand: commandRunHook(this.commandLifecycle, {
           workspaceId: context.workspaceId,
           cwd: context.workspaceDirectory,
           purpose: "port",
-          caller: this.currentCaller(),
+          caller,
         }),
-      );
+      });
       this.emit({
         type: "workspace.launch.start.response",
         payload: {

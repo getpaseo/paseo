@@ -17,6 +17,8 @@ import {
   createTerminalWorkerPool,
   NoTerminalWorkerAvailableError,
 } from "../terminal/terminal-worker-pool.js";
+import { withTerminalCreateHook } from "../terminal/terminal-create-hook.js";
+import { toDaemonCaller, type DaemonCaller } from "./authorization/index.js";
 import { createWorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
 import {
   WorkspaceLaunchManager,
@@ -76,8 +78,30 @@ describe("WorkspaceLaunchManager", () => {
 
       const terminalManager = createTerminalManager();
       const runtimeEnvironment = new WorkspaceRuntimeEnvironmentService();
+      const hookCallers: DaemonCaller[] = [];
+      const initialCaller: DaemonCaller = {
+        account: { id: "alice", label: "Alice", service: false, permissions: [], metadata: {} },
+        origin: { sessionId: "session-a", transport: "local_ipc" },
+      };
+      const switchCaller: DaemonCaller = {
+        account: { id: "bob", label: "Bob", service: false, permissions: [], metadata: {} },
+        origin: { sessionId: "session-b", transport: "local_ipc" },
+      };
       const manager = createLaunchManager({
-        terminalManager: terminalManager.manager,
+        terminalManager: withTerminalCreateHook(
+          {
+            ...terminalManager.manager,
+            adoptTerminals: async () => 0,
+            closeTerminals: async () => {},
+            detach: async () => {},
+          },
+          {
+            async before(name, request, caller) {
+              if (name === "terminal.create.before") hookCallers.push(toDaemonCaller(caller));
+              return request;
+            },
+          },
+        ),
 
         workspaceRuntimeEnvironment: runtimeEnvironment,
         assertAutomationAllowed: async () => {},
@@ -92,7 +116,8 @@ describe("WorkspaceLaunchManager", () => {
         branchName: "feature/launch",
       };
 
-      const dev = await manager.start(context, initialName);
+      const dev = await manager.start(context, initialName, { caller: initialCaller });
+      expect(hookCallers).toEqual([initialCaller]);
       expect(dev).toMatchObject({
         launchName: initialName,
         lifecycle: "running",
@@ -113,7 +138,10 @@ describe("WorkspaceLaunchManager", () => {
       expect(terminalManager.created).toHaveLength(1);
 
       terminalManager.failNextCreate();
-      await expect(manager.start(context, "full")).rejects.toThrow("Failed to create terminal");
+      await expect(manager.start(context, "full", { caller: switchCaller })).rejects.toThrow(
+        "Failed to create terminal",
+      );
+      expect(hookCallers).toEqual([initialCaller, switchCaller, switchCaller]);
       expect(terminalManager.killed).toEqual([dev.terminalId, expect.any(String)]);
       expect(await manager.buildSnapshot(context)).toEqual(
         expect.arrayContaining([
@@ -331,9 +359,11 @@ describe("WorkspaceLaunchManager", () => {
     };
     const seen: string[] = [];
     await expect(
-      manager.start(context, "dev", async ({ env }) => {
-        seen.push(env.PASEO_SCRIPTNAME);
-        throw new Error("port policy refused");
+      manager.start(context, "dev", {
+        prepareCommand: async ({ env }) => {
+          seen.push(env.PASEO_SCRIPTNAME);
+          throw new Error("port policy refused");
+        },
       }),
     ).rejects.toThrow("port policy refused");
     expect(seen).toEqual(["@workspace"]);

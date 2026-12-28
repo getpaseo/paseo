@@ -45,7 +45,7 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
-import type { WorkspaceLaunchContext, WorkspaceLaunchService } from "./workspace-launch-manager.js";
+import type { WorkspaceLaunchService } from "./workspace-launch-manager.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { createTestMessageReceipts } from "./test-utils/receipt-stores.js";
 import {
@@ -5610,13 +5610,10 @@ describe("session workspace launch handling", () => {
       exitCode: null,
       terminalId: "launch-terminal",
     };
-    const starts: Array<{ context: WorkspaceLaunchContext; launchName: string }> = [];
+    const start = vi.fn<WorkspaceLaunchService["start"]>(async () => launch);
     const workspaceLaunchManager: WorkspaceLaunchService = {
       buildSnapshot: async () => [],
-      async start(context, launchName) {
-        starts.push({ context, launchName });
-        return launch;
-      },
+      start,
       async stop() {
         return launch;
       },
@@ -5644,7 +5641,7 @@ describe("session workspace launch handling", () => {
     };
 
     await session.handleMessage(request);
-    expect(starts).toEqual([]);
+    expect(start).not.toHaveBeenCalled();
     expect(messages).toContainEqual({
       type: "workspace.launch.start.response",
       payload: {
@@ -5658,7 +5655,16 @@ describe("session workspace launch handling", () => {
 
     workspace = trustedWorkspace;
     await session.handleMessage(request);
-    expect(starts).toEqual([{ context, launchName: "dev" }]);
+    expect(start).toHaveBeenCalledExactlyOnceWith(
+      context,
+      "dev",
+      expect.objectContaining({
+        caller: {
+          account: expect.objectContaining({ id: "owner" }),
+          origin: { transport: "local_ipc" },
+        },
+      }),
+    );
     expect(messages.at(-1)).toEqual({
       type: "workspace.launch.start.response",
       payload: { requestId: "start-launch", workspaceId, launchName: "dev", launch, error: null },

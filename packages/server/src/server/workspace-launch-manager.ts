@@ -1,6 +1,7 @@
 import pLimit from "p-limit";
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
 import { NoTerminalWorkerAvailableError } from "../terminal/terminal-worker-pool.js";
@@ -57,12 +58,17 @@ export interface WorkspaceLaunchContext {
   branchName: string | null;
 }
 
+interface WorkspaceLaunchStartOptions {
+  caller?: DaemonCaller;
+  prepareCommand?: PrepareWorktreeLifecycleCommand;
+}
+
 export interface WorkspaceLaunchService {
   buildSnapshot(context: WorkspaceLaunchContext): Promise<WorkspaceLaunchPayload[]>;
   start(
     context: WorkspaceLaunchContext,
     launchName: string,
-    prepareCommand?: PrepareWorktreeLifecycleCommand,
+    options?: WorkspaceLaunchStartOptions,
   ): Promise<WorkspaceLaunchPayload>;
   stop(context: WorkspaceLaunchContext, launchName: string): Promise<WorkspaceLaunchPayload>;
   runWorkspaceOperation<T>(workspaceId: string, operation: () => Promise<T>): Promise<T>;
@@ -89,6 +95,7 @@ interface LaunchEndpointRuntime {
 }
 
 interface PreparedWorkspaceLaunch {
+  caller?: DaemonCaller;
   launchName: string;
   command: string;
   invocation: StringCommandShellInvocation;
@@ -267,7 +274,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   async start(
     context: WorkspaceLaunchContext,
     launchName: string,
-    prepareCommand?: PrepareWorktreeLifecycleCommand,
+    options: WorkspaceLaunchStartOptions = {},
   ): Promise<WorkspaceLaunchPayload> {
     // Reconcile each sibling before taking this workspace's operation lock.
     // Concurrent sibling launches must never hold one lock while waiting on the other.
@@ -275,7 +282,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     return await this.runExclusive(context.workspaceId, async () => {
       // Archive/disposal can finish while this request waits behind another operation.
       await this.deps.assertAutomationAllowed(context.workspaceId);
-      return await this.startInternal(context, launchName, prepareCommand);
+      return await this.startInternal(context, launchName, options);
     });
   }
 
@@ -306,7 +313,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   private async startInternal(
     context: WorkspaceLaunchContext,
     launchName: string,
-    prepareCommand?: PrepareWorktreeLifecycleCommand,
+    { caller, prepareCommand }: WorkspaceLaunchStartOptions,
   ): Promise<WorkspaceLaunchPayload> {
     const configResult = await this.deps.projectConfigStore.read(this.getConfigDirectory(context));
     if (!configResult.ok) {
@@ -373,6 +380,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
         },
       }));
     const preparedLaunch: PreparedWorkspaceLaunch = {
+      caller,
       launchName,
       command: config.command,
       invocation: buildStringCommandShellInvocation({ command: config.command }),
@@ -382,6 +390,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     const supersededLaunch =
       activeRuntime?.lifecycle === "running"
         ? {
+            caller,
             launchName: activeRuntime.launchName,
             command: activeRuntime.command,
             invocation: buildStringCommandShellInvocation({ command: activeRuntime.command }),
@@ -436,6 +445,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     const terminalId = randomUUID();
     this.pendingLaunchCreations.set(context.workspaceId, terminalId);
     const terminal = await terminalManager.createTerminal({
+      origin: { source: "client", caller: prepared.caller },
       id: terminalId,
       cwd: context.workspaceDirectory,
       workspaceId: context.workspaceId,
