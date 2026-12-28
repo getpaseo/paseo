@@ -1,6 +1,6 @@
-import { McpServer } from "@modelcontextprotocol/server";
 import type {
   CallToolResult,
+  McpServer,
   ServerContext,
   StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server";
@@ -49,10 +49,11 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
 }
 
 /** An MCP server that serves exactly the tools in `catalog`, even when it has none. */
-export function createPaseoMcpServer(
+export async function createPaseoMcpServer(
   catalog: PaseoToolCatalog,
   info: { name: string; version: string },
-): McpServer {
+): Promise<McpServer> {
+  const { McpServer } = await import("@modelcontextprotocol/server");
   // Declaring the capability up front keeps tools/list answering with an empty list.
   const server = new McpServer(info, { capabilities: { tools: {} } });
 
