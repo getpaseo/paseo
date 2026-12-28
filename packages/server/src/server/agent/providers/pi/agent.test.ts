@@ -2942,6 +2942,68 @@ describe("PiRpcAgentSession", () => {
     }
   });
 
+  test.each([false, true])(
+    "closing Pi releases an active turn without publishing a terminal outcome (autonomous=%s)",
+    async (autonomous) => {
+      const { pi, session, events } = await createSession();
+      if (autonomous) {
+        pi.latestSession().emit({ type: "agent_start" });
+        pi.latestSession().emit({ type: "turn_start" });
+      } else {
+        await session.startTurn("keep working");
+      }
+      const before = events.turnLifecycleEvents();
+
+      await session.close();
+
+      expect(pi.latestSession().closeCalls).toBe(1);
+      expect(events.turnLifecycleEvents()).toEqual(before);
+    },
+  );
+
+  test("Pi reports cancellation when shutdown joins a timed-out Stop", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("stop working");
+    pi.latestSession().closeOutcome = "stopped";
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_canceled", turnId });
+  });
+
+  test("Pi reports a turn that finishes during shutdown", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("finish working");
+    pi.latestSession().closeOutcome = "completed";
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_completed", turnId });
+  });
+
+  test("closing Pi before prompt acknowledgement preserves the unfinished turn", async () => {
+    const { pi, session, events } = await createSession();
+    pi.latestSession().holdNextPrompt();
+    await session.startTurn("keep working");
+    expect(pi.latestSession().prompts).toHaveLength(1);
+    const before = events.turnLifecycleEvents();
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents()).toEqual(before);
+  });
+
+  test("a rejected prompt still fails an open Pi session", async () => {
+    const { pi, session, events } = await createSession();
+    pi.latestSession().holdNextPrompt();
+    await session.startTurn("keep working");
+
+    await pi.latestSession().failHeldPrompt(new Error("Prompt rejected"));
+
+    await expect(events.nextTurnFailure()).resolves.toMatchObject({ error: "Prompt rejected" });
+    await session.close();
+  });
+
   test("fails the active turn when the Pi process exits mid-turn", async () => {
     const { pi, session, events } = await createSession();
 
@@ -3679,6 +3741,53 @@ describe("PiRpcAgentClient", () => {
         lastPromptPreview: "default dir prompt",
       },
     ]);
+  });
+
+  test.each([
+    { name: "Final session name", expectedTitle: "Final session name" },
+    { name: "  重构登录模块  ", expectedTitle: "重构登录模块" },
+    { name: undefined, expectedTitle: undefined },
+    { name: "   ", expectedTitle: undefined },
+  ])("imports the native Pi session name: $name", async ({ name, expectedTitle }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-pi-import-name-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const cwd = path.join(root, "workspace");
+    mkdirSync(cwd);
+    const sessionFile = path.join(root, "session.jsonl");
+    const firstPrompt = "The first prompt is not the session name";
+    const transcript = `${[
+      { type: "session", version: 3, id: "named-session", cwd },
+      ...(name?.trim() ? [{ type: "session_info", name: "Older name" }] : []),
+      { type: "message", message: { role: "user", content: firstPrompt } },
+      { type: "custom", customType: "padding", data: "a".repeat(70 * 1024) },
+      { type: "session_info", name },
+      { type: "session_info", name: "Generated", autoTitle: true },
+      { type: "custom", customType: "padding", data: "b".repeat(270 * 1024) },
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n")}\n`;
+    writeFileSync(sessionFile, transcript);
+    const pi = new FakePi();
+    pi.queueSessionSetup((session) => {
+      session.state.sessionName = "Generated";
+      session.messages = [{ role: "user", content: firstPrompt }];
+    });
+    const client = new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi });
+    const imported = await client.importSession(
+      { providerHandleId: sessionFile, cwd },
+      { config: createConfig({ cwd }), storedConfig: createConfig({ cwd }) },
+    );
+    onTestFinished(() => imported.session.close());
+
+    expect(imported.config.title).toBe(expectedTitle);
+    expect(imported.timeline).toEqual([
+      expect.objectContaining({
+        item: expect.objectContaining({ type: "user_message", text: firstPrompt }),
+      }),
+    ]);
+    expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.latestSession().sessionNameRequests).toEqual([]);
+    expect(readFileSync(sessionFile, "utf8")).toBe(transcript);
   });
 
   test("imports JSONL sessions with the recorded model and thinking level", async () => {
@@ -5657,5 +5766,34 @@ describe("Pi native Paseo tools", () => {
     await resumed.close();
     expect(existsSync(resumedExtensionPath)).toBe(false);
     await expect(resumedRegistered[0]!.execute("call-4", {})).rejects.toThrow();
+  });
+});
+
+test("live Pi grep shows a multiline diagnostic once as plain text", async () => {
+  const { pi, session, events } = await createSession();
+  onTestFinished(() => session.close());
+  const native = pi.latestSession();
+  await session.startTurn("search");
+  native.emit({
+    type: "tool_execution_start",
+    toolCallId: "missing",
+    toolName: "grep",
+    args: { pattern: "needle" },
+  });
+  const result = { content: [{ type: "text" as const, text: "Missing path\nCheck directory" }] };
+  native.emit({
+    type: "tool_execution_end",
+    toolCallId: "missing",
+    toolName: "grep",
+    result,
+    isError: true,
+  });
+  native.finishTurn();
+  await events.nextTurnCompletion();
+  expect(
+    events.timelineItems().find((item) => item.type === "tool_call" && item.status === "failed"),
+  ).toMatchObject({
+    error: "Missing path\nCheck directory",
+    detail: { type: "search", query: "needle", content: undefined },
   });
 });

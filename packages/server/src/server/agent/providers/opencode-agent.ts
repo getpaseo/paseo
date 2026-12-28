@@ -18,6 +18,7 @@ import fs from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createPathEquivalenceMatcher } from "../../../utils/path.js";
+import { AGENT_IDENTITY_ENV_KEYS } from "../../paseo-env.js";
 import pLimit from "p-limit";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -30,6 +31,7 @@ import {
   type AgentDraftControls,
   type AgentOptionControl,
   type AgentLaunchContext,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentMode,
   type AgentModelDefinition,
@@ -111,7 +113,7 @@ import {
 } from "./provider-image-output.js";
 import { runProviderTurn } from "./provider-runner.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
-import { composeSystemPromptParts } from "../system-prompt.js";
+import { composeAgentSystemPrompt } from "../system-prompt.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
 import { revertOpenCodeConversationAndFiles } from "./opencode/rewind.js";
 import {
@@ -364,18 +366,12 @@ type OpenCodeAgentConfig = Omit<AgentSessionConfig, "providerOptions"> & {
   providerOptions: OpenCodeProviderOptions;
 };
 
-const OPENCODE_SESSION_ENV_KEYS = new Set([
-  "PASEO_AGENT_ID",
-  "PASEO_AGENT_CWD",
-  "PASEO_WORKSPACE_ID",
-]);
-
 function requiresDedicatedOpenCodeServer(
   config: OpenCodeAgentConfig,
   launchContext?: AgentLaunchContext,
 ): boolean {
   if (config.mcpServers && Object.keys(config.mcpServers).length > 0) return true;
-  return Object.keys(launchContext?.env ?? {}).some((key) => !OPENCODE_SESSION_ENV_KEYS.has(key));
+  return Object.keys(launchContext?.env ?? {}).some((key) => !AGENT_IDENTITY_ENV_KEYS.has(key));
 }
 type OpenCodeMessageRole = "user" | "assistant";
 type OpenCodePersistedSession = OpenCodeSession | OpenCodeGlobalSession;
@@ -1565,20 +1561,16 @@ export class OpenCodeAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
-    _options?: AgentResumeSessionOptions,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const cwd = overrides?.cwd ?? metadata.cwd;
-    if (!cwd) {
-      throw new Error("OpenCode resume requires the original working directory");
-    }
-
-    const config: AgentSessionConfig = {
-      ...metadata,
-      ...overrides,
+    const authoritativeConfig = options?.authoritativeConfig === true;
+    const config = resolveResumeSessionConfig({
       provider: "opencode",
-      cwd,
-    };
+      metadata,
+      overrides,
+      authoritativeConfig,
+    });
     const openCodeConfig = this.assertConfig(config);
     // A registered parent server runs outside this launch's wrap, so a wrapped resume starts its own.
     const registeredServerUrl = launchContext?.wrap
@@ -1594,7 +1586,14 @@ export class OpenCodeAgentClient implements AgentClient {
     const { client } = connection;
 
     try {
-      await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId);
+      if (options?.purpose !== "history") {
+        await syncOpenCodeSessionPermissions({
+          client,
+          sessionId: handle.sessionId,
+          config: openCodeConfig,
+          includeAgentDefaults: authoritativeConfig,
+        });
+      }
       await this.populateModelContextWindowCache(client, openCodeConfig.cwd);
       const unbindBridge = this.bindBridgeSession(handle.sessionId, launchContext);
 
@@ -1618,29 +1617,6 @@ export class OpenCodeAgentClient implements AgentClient {
     } catch (error) {
       await connection.release();
       throw error;
-    }
-  }
-
-  private async applySessionPermissionRules(
-    client: OpencodeClient,
-    config: OpenCodeAgentConfig,
-    sessionId: string,
-  ): Promise<void> {
-    const permission = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
-    if (!permission) return;
-    // OpenCode appends updated rules to the session's list and applies the last matching rule,
-    // so a session whose list already ends with these rules is already governed by them.
-    const current = readOpenCodeRecord(
-      await client.session.get({ sessionID: sessionId, directory: config.cwd }),
-    );
-    if (endsWithPermissionRules(readOpenCodeRecord(current?.data)?.permission, permission)) return;
-    const response = readOpenCodeRecord(
-      await client.session.update({ sessionID: sessionId, directory: config.cwd, permission }),
-    );
-    if (response?.error) {
-      throw new Error(
-        `Failed to apply OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
-      );
     }
   }
 
@@ -1746,7 +1722,9 @@ export class OpenCodeAgentClient implements AgentClient {
     });
 
     try {
-      return await listOpenCodeCommandsFromSdk(client, openCodeConfig.cwd);
+      return await listOpenCodeCommandsFromSdk(client, openCodeConfig.cwd, {
+        fallbackToBuiltins: true,
+      });
     } finally {
       await acquisition.release();
     }
@@ -2135,13 +2113,23 @@ function stringifyStructuredAssistantMessage(value: unknown): string | null {
 async function listOpenCodeCommandsFromSdk(
   client: Pick<OpencodeClient, "command">,
   directory: string,
+  options?: { fallbackToBuiltins?: boolean },
 ): Promise<AgentSlashCommand[]> {
-  const result = await client.command.list({ directory });
   const commandsByName = new Map(
     OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS.map((command) => [command.name, command]),
   );
-  if (result.error || !result.data) {
-    return Array.from(commandsByName.values());
+  const result = await client.command.list({ directory });
+  if (result.error) {
+    if (options?.fallbackToBuiltins) {
+      return Array.from(commandsByName.values());
+    }
+    throw new Error(`Failed to list OpenCode commands: ${toDiagnosticErrorMessage(result.error)}`);
+  }
+  if (!result.data) {
+    if (options?.fallbackToBuiltins) {
+      return Array.from(commandsByName.values());
+    }
+    throw new Error("Failed to list OpenCode commands: empty response");
   }
 
   for (const cmd of result.data) {
@@ -2168,6 +2156,128 @@ function endsWithPermissionRules(current: unknown, rules: OpenCodePermissionRule
       existing.action === rule.action
     );
   });
+}
+
+async function readOpenCodeSessionPermissions(
+  client: OpencodeClient,
+  sessionId: string,
+  cwd: string,
+): Promise<unknown> {
+  const current = readOpenCodeRecord(
+    await client.session.get({ sessionID: sessionId, directory: cwd }),
+  );
+  if (current?.error) {
+    throw new Error(
+      `Failed to read OpenCode session permissions: ${toDiagnosticErrorMessage(current.error)}`,
+    );
+  }
+  return readOpenCodeRecord(current?.data)?.permission;
+}
+
+async function resolveOpenCodeTargetAgentName(
+  client: OpencodeClient,
+  cwd: string,
+  modeId: string | undefined,
+  agents: ReadonlyArray<{ name?: string; mode?: string; hidden?: boolean }>,
+): Promise<string> {
+  const explicit = normalizeOpenCodeModeId(modeId);
+  if (explicit) {
+    return explicit;
+  }
+  const configResponse = await client.config.get({ directory: cwd });
+  if (configResponse.error) {
+    throw new Error(
+      `Failed to read OpenCode config to resolve default agent: ${toDiagnosticErrorMessage(configResponse.error)}`,
+    );
+  }
+  const configuredDefault = readNonEmptyString(
+    readOpenCodeRecord(configResponse.data)?.default_agent,
+  );
+  if (configuredDefault) {
+    return configuredDefault;
+  }
+  if (agents.some((entry) => entry.name === OPENCODE_BUILD_MODE_ID)) {
+    return OPENCODE_BUILD_MODE_ID;
+  }
+  return agents.find((entry) => isSelectableOpenCodeAgent(entry))?.name ?? OPENCODE_BUILD_MODE_ID;
+}
+
+async function readOpenCodeDefaultAgentPermissionRules(
+  client: OpencodeClient,
+  cwd: string,
+  modeId: string | undefined,
+): Promise<OpenCodePermissionRule[]> {
+  const response = await client.app.agents({ directory: cwd });
+  if (response.error || !Array.isArray(response.data)) {
+    throw new Error(
+      `Failed to read OpenCode default agent permissions to clear session rules: ${
+        response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
+      }`,
+    );
+  }
+  const targetName = await resolveOpenCodeTargetAgentName(client, cwd, modeId, response.data);
+  const agent =
+    response.data.find((entry) => entry.name === targetName) ??
+    response.data.find((entry) => entry.name === OPENCODE_BUILD_MODE_ID);
+  const rawRules = readOpenCodeRecord(agent)?.permission;
+  const rules = Array.isArray(rawRules)
+    ? rawRules.flatMap((entry): OpenCodePermissionRule[] => {
+        const rule = readOpenCodeRecord(entry);
+        const permission = typeof rule?.permission === "string" ? rule.permission : null;
+        const pattern = typeof rule?.pattern === "string" ? rule.pattern : null;
+        const action =
+          rule?.action === "ask" || rule?.action === "allow" || rule?.action === "deny"
+            ? rule.action
+            : null;
+        return permission && pattern && action ? [{ permission, pattern, action }] : [];
+      })
+    : [];
+  if (rules.length === 0) {
+    throw new Error(
+      `OpenCode agent '${targetName}' did not report default permission rules needed to clear session rules`,
+    );
+  }
+  return rules;
+}
+
+// OpenCode v1 PATCH /session/{id} is append-only; `permission: []` and `permission: null`
+// are no-ops (verified live against OpenCode 1.19.5), and session rules are merged after
+// agent rules with last match winning. Clearing on wake or switching modes with stored
+// rules therefore appends the target agent's defaults (followed by any explicit rules).
+async function syncOpenCodeSessionPermissions(input: {
+  client: OpencodeClient;
+  sessionId: string;
+  config: OpenCodeAgentConfig;
+  includeAgentDefaults: boolean;
+}): Promise<void> {
+  const { client, sessionId, config } = input;
+  const explicitRules = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
+  if (!explicitRules && !input.includeAgentDefaults) return;
+  const existing = await readOpenCodeSessionPermissions(client, sessionId, config.cwd);
+  const hasStoredRules = Array.isArray(existing) && existing.length > 0;
+  if (!explicitRules && !hasStoredRules) return;
+  // OpenCode v1 session rules are append-only, so whenever an authoritative wake or live
+  // mode switch syncs a session with stored rules, restore the target agent's defaults
+  // before appending any remaining overrides (including toolPolicy rules after a clear).
+  const agentDefaults =
+    hasStoredRules && input.includeAgentDefaults
+      ? await readOpenCodeDefaultAgentPermissionRules(client, config.cwd, config.modeId)
+      : [];
+  const targetRules = explicitRules ? [...agentDefaults, ...explicitRules] : agentDefaults;
+  if (targetRules.length === 0 || endsWithPermissionRules(existing, targetRules)) return;
+  const response = readOpenCodeRecord(
+    await client.session.update({
+      sessionID: sessionId,
+      directory: config.cwd,
+      permission: targetRules,
+    }),
+  );
+  if (response?.error) {
+    const action = explicitRules ? "apply" : "reset";
+    throw new Error(
+      `Failed to ${action} OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
+    );
+  }
 }
 
 function readOpenCodeRecord(value: unknown): Record<string, unknown> | null {
@@ -3528,6 +3638,8 @@ class OpenCodeAgentSession implements AgentSession {
     Extract<Extract<AgentStreamEvent, { type: "provider_subagent" }>["event"], { type: "upsert" }>
   >();
   private readonly pendingPermissionDirectories = new Map<string, string>();
+  private readonly pendingPermissionOwners = new Map<string, string>();
+  private readonly replyingPermissions = new Set<string>();
   private childHydrationPromise: Promise<void> | null = null;
   private childHydrationCompleted = false;
   private readonly unrelatedSessionIds = new Set<string>();
@@ -3767,6 +3879,11 @@ class OpenCodeAgentSession implements AgentSession {
     if (this.activeForegroundTurnId !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
+    // Dismissing an open question ends OpenCode's execution and drops a steer admitted into
+    // it, so let AgentManager fall back to interrupt-and-replace for a new turn.
+    if (options.clearPendingPermissions && this.hasPendingQuestionForSession()) {
+      return { status: "unavailable" };
+    }
 
     const promptId = createOpenCodeMessageId();
     const pending: OpenCodePendingSteerSubmission = {
@@ -3777,11 +3894,7 @@ class OpenCodeAgentSession implements AgentSession {
     this.pendingSteerSubmissions.push(pending);
 
     const parts = buildOpenCodePromptParts(prompt);
-    const systemPrompt = composeSystemPromptParts(
-      this.config.systemPrompt,
-      this.config.daemonAppendSystemPrompt,
-      ...(this.config.pluginAppendSystemPrompt ?? []),
-    );
+    const systemPrompt = composeAgentSystemPrompt(this.config);
     const model = this.parseModel(this.config.model);
     const effectiveMode = resolveOpenCodeRuntimeAgentId(this.currentMode);
     const effectiveVariant = this.config.thinkingOptionId ?? undefined;
@@ -3833,10 +3946,56 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
+  private isOwnPendingQuestion(requestId: string, sessionId = this.sessionId): boolean {
+    return (
+      this.pendingPermissions.get(requestId)?.kind === "question" &&
+      this.pendingPermissionOwners.get(requestId) === sessionId
+    );
+  }
+
+  private hasPendingQuestionForSession(sessionId = this.sessionId): boolean {
+    for (const requestId of this.pendingPermissions.keys()) {
+      if (this.isOwnPendingQuestion(requestId, sessionId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolvePendingPermission(
+    requestId: string,
+    resolution: AgentPermissionResponse,
+  ): AgentStreamEvent | null {
+    if (!this.pendingPermissions.delete(requestId)) {
+      return null;
+    }
+    this.pendingPermissionDirectories.delete(requestId);
+    this.pendingPermissionOwners.delete(requestId);
+    return {
+      type: "permission_resolved",
+      provider: "opencode",
+      requestId,
+      resolution,
+    };
+  }
+
+  private clearOwnPendingPermissionsOnStop(): void {
+    for (const requestId of Array.from(this.pendingPermissions.keys())) {
+      if (this.pendingPermissionOwners.get(requestId) !== this.sessionId) continue;
+      const resolved = this.resolvePendingPermission(requestId, {
+        behavior: "deny",
+        message: "Interrupted",
+      });
+      if (resolved) this.notifySubscribers(resolved, null);
+    }
+  }
+
   private async clearPendingPermissionsForSteer(): Promise<void> {
     const requestIds = Array.from(this.pendingPermissions.keys());
     for (const requestId of requestIds) {
-      if (!this.pendingPermissions.has(requestId)) continue;
+      if (!this.pendingPermissions.has(requestId) || this.isOwnPendingQuestion(requestId)) {
+        continue;
+      }
       await this.respondToPermission(requestId, {
         behavior: "deny",
         message: "The user answered with a message instead of approving. Their message follows.",
@@ -4119,11 +4278,7 @@ class OpenCodeAgentSession implements AgentSession {
           partTypes: parts.map((p) => p.type),
         });
         try {
-          const systemPrompt = composeSystemPromptParts(
-            this.config.systemPrompt,
-            this.config.daemonAppendSystemPrompt,
-            ...(this.config.pluginAppendSystemPrompt ?? []),
-          );
+          const systemPrompt = composeAgentSystemPrompt(this.config);
           const promptResponse = await this.client.session.promptAsync({
             sessionID: this.sessionId,
             directory: this.config.cwd,
@@ -4661,21 +4816,13 @@ class OpenCodeAgentSession implements AgentSession {
           if (
             pendingDirectory !== directory ||
             liveIds.has(id) ||
+            this.replyingPermissions.has(id) ||
             (kind === "question") !== (pending?.kind === "question")
           ) {
             continue;
           }
-          this.pendingPermissionDirectories.delete(id);
-          this.pendingPermissions.delete(id);
-          this.notifySubscribers(
-            {
-              type: "permission_resolved",
-              provider: "opencode",
-              requestId: id,
-              resolution: { behavior: "allow" },
-            },
-            null,
-          );
+          const resolved = this.resolvePendingPermission(id, { behavior: "allow" });
+          if (resolved) this.notifySubscribers(resolved, null);
         }
       }
     }
@@ -4721,7 +4868,7 @@ class OpenCodeAgentSession implements AgentSession {
       turnId = this.startAutonomousTurn();
     }
     if (!turnId) {
-      this.emitBackgroundPermissionRequests(foregroundEvents);
+      this.emitBackgroundPermissionEvents(foregroundEvents);
       this.traceOpenCode("provider.opencode.event.skip", {
         n: eventCount,
         reason: "no_active_turn",
@@ -4779,9 +4926,9 @@ class OpenCodeAgentSession implements AgentSession {
     return true;
   }
 
-  private emitBackgroundPermissionRequests(events: readonly AgentStreamEvent[]): void {
+  private emitBackgroundPermissionEvents(events: readonly AgentStreamEvent[]): void {
     for (const event of events) {
-      if (event.type === "permission_requested") {
+      if (event.type === "permission_requested" || event.type === "permission_resolved") {
         this.notifySubscribers(event, null);
       }
     }
@@ -4929,6 +5076,7 @@ class OpenCodeAgentSession implements AgentSession {
     }
     // Acknowledge before leaving the stopping state so a successor run adopted
     // from the very next event cannot start ahead of the cancellation.
+    this.clearOwnPendingPermissionsOnStop();
     this.acknowledgeCancellation(stop);
     resetOpenCodeTurnTrackingState(this.createTranslationState());
     const contextWindowMaxTokens = this.resolveSelectedModelContextWindowMaxTokens();
@@ -5053,7 +5201,15 @@ class OpenCodeAgentSession implements AgentSession {
         directory: this.config.cwd,
       }),
     );
-    const agents = response.error || !response.data ? [] : response.data;
+    if (response.error) {
+      throw new Error(
+        `Failed to list OpenCode agents: ${toDiagnosticErrorMessage(response.error)}`,
+      );
+    }
+    if (!response.data) {
+      throw new Error("Failed to list OpenCode agents: empty response");
+    }
+    const agents = response.data;
 
     const discoveredModes = agents.filter(isSelectableOpenCodeAgent).map(mapOpenCodeAgentToMode);
 
@@ -5071,9 +5227,22 @@ class OpenCodeAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void> {
-    const normalizedModeId = normalizeOpenCodeModeId(modeId);
-    if (normalizedModeId === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID) {
-      this.currentMode = OPENCODE_BUILD_MODE_ID;
+    await this.reconnectIfServerExited();
+    const isLegacyFullAccess =
+      normalizeOpenCodeModeId(modeId) === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID;
+    const nextConfig = normalizeOpenCodeConfig({
+      ...this.config,
+      modeId: normalizeOpenCodeModeId(modeId) ?? undefined,
+    });
+    await syncOpenCodeSessionPermissions({
+      client: this.client,
+      sessionId: this.sessionId,
+      config: nextConfig,
+      includeAgentDefaults: true,
+    });
+    this.currentMode = normalizeOpenCodeModeId(nextConfig.modeId);
+    this.config.modeId = nextConfig.modeId;
+    if (isLegacyFullAccess) {
       this.setAutoAccept(true);
       this.notifySubscribers(
         {
@@ -5083,11 +5252,7 @@ class OpenCodeAgentSession implements AgentSession {
         },
         null,
       );
-      return;
     }
-
-    this.currentMode = normalizedModeId;
-    this.config.modeId = normalizedModeId ?? undefined;
   }
 
   async applyOptions(options: ProviderOptions): Promise<void> {
@@ -5123,51 +5288,52 @@ class OpenCodeAgentSession implements AgentSession {
     }
 
     const directory = this.pendingPermissionDirectories.get(requestId) ?? this.config.cwd;
-    if (pending.kind === "question") {
-      if (response.behavior === "deny") {
-        await this.client.question.reject({
-          requestID: requestId,
-          directory,
-        });
-      } else {
-        const answersRecord = readOpenCodeRecord(response.updatedInput?.answers);
-        const questions = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
-        const answers = questions.map((item) => {
-          const header = readNonEmptyString(readOpenCodeRecord(item)?.header);
-          const rawAnswer = header ? readNonEmptyString(answersRecord?.[header]) : null;
-          if (!rawAnswer) {
-            return [];
-          }
-          return rawAnswer
-            .split(",")
-            .map((entry) => entry.trim())
-            .filter((entry) => entry.length > 0);
-        });
+    this.replyingPermissions.add(requestId);
+    try {
+      if (pending.kind === "question") {
+        if (response.behavior === "deny") {
+          await this.client.question.reject({
+            requestID: requestId,
+            directory,
+          });
+        } else {
+          const answersRecord = readOpenCodeRecord(response.updatedInput?.answers);
+          const questions = Array.isArray(pending.input?.questions) ? pending.input.questions : [];
+          const answers = questions.map((item) => {
+            const header = readNonEmptyString(readOpenCodeRecord(item)?.header);
+            const rawAnswer = header ? readNonEmptyString(answersRecord?.[header]) : null;
+            if (!rawAnswer) {
+              return [];
+            }
+            return rawAnswer
+              .split(",")
+              .map((entry) => entry.trim())
+              .filter((entry) => entry.length > 0);
+          });
 
-        await this.client.question.reply({
+          await this.client.question.reply({
+            requestID: requestId,
+            directory,
+            answers,
+          });
+        }
+      } else {
+        const reply = resolveOpenCodePermissionReply(response);
+        await this.client.permission.reply({
           requestID: requestId,
           directory,
-          answers,
+          reply,
+          message: response.behavior === "deny" ? response.message : undefined,
         });
       }
-    } else {
-      const reply = resolveOpenCodePermissionReply(response);
-      await this.client.permission.reply({
-        requestID: requestId,
-        directory,
-        reply,
-        message: response.behavior === "deny" ? response.message : undefined,
-      });
+    } finally {
+      this.replyingPermissions.delete(requestId);
     }
 
-    this.pendingPermissions.delete(requestId);
-    this.pendingPermissionDirectories.delete(requestId);
-    this.notifySubscribers({
-      type: "permission_resolved",
-      provider: "opencode",
-      requestId,
-      resolution: response,
-    });
+    const resolved = this.resolvePendingPermission(requestId, response);
+    if (resolved) {
+      this.notifySubscribers(resolved);
+    }
   }
 
   describePersistence(): AgentPersistenceHandle | null {
@@ -5298,9 +5464,13 @@ class OpenCodeAgentSession implements AgentSession {
     } catch (error) {
       this.logger.warn(
         { err: error, commandName: parsed.commandName },
-        "Failed to resolve slash command; falling back to plain prompt input",
+        "Failed to resolve slash command; falling back to built-in check",
       );
-      return null;
+      return OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS.some(
+        (command) => command.name === parsed.commandName,
+      )
+        ? parsed
+        : null;
     }
   }
 
@@ -5585,6 +5755,41 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
+  private resolvePermissionEvent(event: OpenCodeEvent): AgentStreamEvent[] | null {
+    if (
+      event.type !== "question.rejected" &&
+      event.type !== "question.replied" &&
+      event.type !== "permission.replied"
+    ) {
+      return null;
+    }
+    if (this.replyingPermissions.has(event.properties.requestID)) {
+      return [];
+    }
+    const behavior =
+      event.type === "question.rejected" ||
+      (event.type === "permission.replied" && event.properties.reply === "reject")
+        ? "deny"
+        : "allow";
+    const resolved = this.resolvePendingPermission(event.properties.requestID, { behavior });
+    return resolved ? [resolved] : [];
+  }
+
+  private async recordPendingPermission(
+    request: AgentPermissionRequest,
+    eventSessionId: string | null,
+  ): Promise<boolean> {
+    const directory =
+      (eventSessionId ? this.childSessionCwds.get(eventSessionId) : undefined) ?? this.config.cwd;
+    if (await this.tryAutoApproveToolPermission(request, directory)) {
+      return false;
+    }
+    this.pendingPermissions.set(request.id, request);
+    this.pendingPermissionDirectories.set(request.id, directory);
+    this.pendingPermissionOwners.set(request.id, eventSessionId ?? this.sessionId);
+    return true;
+  }
+
   private async translateEvent(event: OpenCodeEvent): Promise<AgentStreamEvent[]> {
     const eventSessionId = getOpenCodeEventSessionId(event);
     const runtimeModelChanged = this.syncRuntimeModel(event, eventSessionId);
@@ -5602,6 +5807,10 @@ class OpenCodeAgentSession implements AgentSession {
       if (!this.knownChildSessionIds.has(eventSessionId)) {
         this.unrelatedSessionIds.add(eventSessionId);
       }
+    }
+    const resolvedPermission = this.resolvePermissionEvent(event);
+    if (resolvedPermission) {
+      return resolvedPermission;
     }
     const translated = translateOpenCodeEvent(event, this.createTranslationState());
     if (runtimeModelChanged)
@@ -5626,19 +5835,11 @@ class OpenCodeAgentSession implements AgentSession {
 
     for (const translatedEvent of translated) {
       this.recordProviderInternalEvent(translatedEvent);
-      if (translatedEvent.type === "permission_requested") {
-        const directory =
-          (eventSessionId ? this.childSessionCwds.get(eventSessionId) : undefined) ??
-          this.config.cwd;
-        const autoApproved = await this.tryAutoApproveToolPermission(
-          translatedEvent.request,
-          directory,
-        );
-        if (autoApproved) {
-          continue;
-        }
-        this.pendingPermissions.set(translatedEvent.request.id, translatedEvent.request);
-        this.pendingPermissionDirectories.set(translatedEvent.request.id, directory);
+      if (
+        translatedEvent.type === "permission_requested" &&
+        !(await this.recordPendingPermission(translatedEvent.request, eventSessionId))
+      ) {
+        continue;
       }
       if (translatedEvent.type === "turn_completed") {
         if (hasNormalizedOpenCodeUsage(this.accumulatedUsage)) {

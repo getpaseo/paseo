@@ -2,19 +2,44 @@ import { readFileSync } from "node:fs";
 import { parseMarkdown } from "react-native-enriched-markdown/src/web/parseMarkdown";
 import { recognizeTextLinks } from "react-native-enriched-markdown/src/web/recognizeTextLinks";
 import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
+import { createElement } from "react";
 import { describe, expect, it } from "vitest";
+import { createCodeFenceRegistry } from "./fence/registry";
+import { splitCodeFences } from "./fence/split";
 import { prepareMarkdownSource } from "./source";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
+  unsplitMarkdown,
   PENDING_MARKDOWN_LINK,
   stabilizeStreamingMarkdown,
+  type StreamingMarkdownParser,
+  type StreamingMarkdownPart,
 } from "./streaming";
+
+/** Draws `form` fences, and declines one whose code starts with "decline" from its first letter. */
+const registry = createCodeFenceRegistry([
+  {
+    languages: ["form"],
+    priority: "plugin",
+    render: ({ code }) => ("decline".startsWith(code) ? null : createElement("form")),
+  },
+]);
+const fenceLanguages = registry.languages();
+
+/** One streaming message, with its parts and tail as source text. */
+function createSplit(parse?: StreamingMarkdownParser) {
+  const split = createStreamingMarkdownSplitter(parse);
+  return (text: string) => {
+    const { head, tail } = split(text, { fenceLanguages, streaming: true });
+    return { head: head.map((part) => part.text), tail: tail!.text };
+  };
+}
 
 /** Feeds each prefix of `source` to one splitter, the way a streaming message grows. */
 function streamSplits(source: string, step = 1) {
-  const split = createStreamingMarkdownSplitter();
+  const split = createSplit();
   const splits: { text: string; parts: string[]; head: string; tail: string }[] = [];
   for (let end = 0; end <= source.length; end += step) {
     const text = source.slice(0, end);
@@ -25,7 +50,7 @@ function streamSplits(source: string, step = 1) {
 }
 
 function splitOnce(text: string) {
-  const { head, tail } = createStreamingMarkdownSplitter()(text);
+  const { head, tail } = createSplit()(text);
   return { head: head.join(""), tail };
 }
 
@@ -135,7 +160,7 @@ describe("streaming Markdown split", () => {
   }, 15000);
   it("keeps the tail to the last block across a long reply", () => {
     const reply = longReply(40);
-    const split = createStreamingMarkdownSplitter();
+    const split = createSplit();
     let longestTail = 0;
     for (let end = reply.indexOf("\n") + 1; end > 0; end = reply.indexOf("\n", end) + 1) {
       longestTail = Math.max(longestTail, split(reply.slice(0, end)).tail.length);
@@ -175,7 +200,7 @@ describe("streaming Markdown split", () => {
   }, 30000);
   it("parses only the source after the settled head", () => {
     const parsed: string[] = [];
-    const split = createStreamingMarkdownSplitter((completeLines) => {
+    const split = createSplit((completeLines) => {
       parsed.push(completeLines);
       return fromMarkdown(completeLines);
     });
@@ -189,11 +214,146 @@ describe("streaming Markdown split", () => {
     expect(parsed).toEqual([]);
   });
   it("starts over when the source no longer extends what it split", () => {
-    const split = createStreamingMarkdownSplitter();
+    const split = createSplit();
     expect(split("First.\n\nSecond.\n").head).toEqual(["First.\n\n"]);
     expect(split("Other.\n\nText.\n").head).toEqual(["Other.\n\n"]);
     expect(split("[a]: /b\n\nOther.\n").head).toEqual([]);
     expect(split("Fresh.\n\nText.\n").head).toEqual(["Fresh.\n\n"]);
+  });
+});
+
+describe("rendered fences in a streaming message", () => {
+  const FORM = "```form\nname\n```";
+  const DECLINED = "```form\ndecline\n```";
+  const CODE = "```ts\nconst n = 1;\n```";
+
+  /** The parts of a message that streamed `step` characters at a time and then completed. */
+  function completedParts(source: string, step = 1) {
+    const split = createStreamingMarkdownSplitter();
+    for (let end = 1; end < source.length; end += step) {
+      split(source.slice(0, end), { fenceLanguages, streaming: true });
+    }
+    return split(source, { fenceLanguages, streaming: false }).head;
+  }
+
+  /**
+   * Where each fence is mounted, for the engines that split a part into fences and text: the key of
+   * its part, and its key in that part.
+   */
+  function mountedFences(
+    text: string,
+    split: ReturnType<typeof createStreamingMarkdownSplitter>,
+    { streaming }: { streaming: boolean },
+  ): string[] {
+    const mountedIn = (part: StreamingMarkdownPart, source: string, partStreams: boolean) =>
+      splitCodeFences(source, {
+        registry,
+        streaming: partStreams,
+        messagePhase: streaming ? "streaming" : "complete",
+      })
+        .filter((segment) => segment.kind === "fence")
+        .map((segment) => {
+          expect(part.holdsFence, `${segment.key} of ${part.key}`).toBe(true);
+          return `${part.key}/${segment.key}`;
+        });
+    const { head, tail } = split(text, { fenceLanguages, streaming });
+    const mounted = head.flatMap((part) => mountedIn(part, part.text, false));
+    if (!tail) return mounted;
+    return [...mounted, ...mountedIn(tail, stabilizeStreamingMarkdown(tail.text), true)];
+  }
+
+  it.each([
+    ["prose around it", `Intro.\n\n${FORM}\n\nNext.\n\nEnd.`],
+    ["nothing above it", `${FORM}\n\nNext.\n\nEnd.`],
+    ["other fences", `${CODE}\n\n${FORM}\n\n${DECLINED}\n\n${FORM}\n\n${CODE}\n`],
+    ["a list around it", `- One\n\n  ${FORM.replaceAll("\n", "\n  ")}\n- Two\n\nEnd.`],
+    ["HTML above it", `<b>Note</b>\n\n${FORM}\n\nNext.\n\n${FORM}\n\nEnd.`],
+    ["math around it", `$$\nx\n\ny\n$$\n\n${FORM}\n\n$$\nz\n$$\n\nEnd.`],
+    ["long prose after it", `Intro.\n\n${FORM}\n\n${"Some words.\n\n".repeat(400)}${FORM}\n`],
+  ])("keeps a fence where it was first mounted, with %s", (_name, source) => {
+    const step = source.length > 1000 ? 7 : 1;
+    const split = createStreamingMarkdownSplitter();
+    let mounted: string[] = [];
+    for (let end = 1; end <= source.length; end += step) {
+      const fences = mountedFences(source.slice(0, end), split, { streaming: true });
+      expect(fences.slice(0, mounted.length), `prefix ${end}`).toEqual(mounted);
+      mounted = fences;
+    }
+    const completed = mountedFences(source, split, { streaming: false });
+    expect(completed.slice(0, mounted.length)).toEqual(mounted);
+    expect(completed.length).toBeGreaterThan(0);
+  });
+
+  it("completes a message as one document when it has no rendered fence", () => {
+    for (const source of [longReply(20), `Intro.\n\n${CODE}\n\nNext.`]) {
+      expect(completedParts(source, 13)).toEqual(unsplitMarkdown(source).head);
+    }
+  });
+
+  it("joins the prose between rendered fences when the message completes", () => {
+    const prose = `${"Some words.\n\n".repeat(400)}${CODE}\n\n`;
+    const source = `${prose}${FORM}\n\n${prose}${FORM}`;
+    const parts = completedParts(source, 13);
+
+    expect(parts.map((part) => part.text)).toEqual([prose, FORM, prose, FORM]);
+    expect(parts.map((part) => part.holdsFence)).toEqual([false, true, false, true]);
+  });
+
+  it("never changes the source of a closed part that holds a fence", () => {
+    const source = `Intro.\n\n${FORM}\n\n${"Some words.\n\n".repeat(300)}`;
+    const split = createStreamingMarkdownSplitter();
+    const sources = new Set<string>();
+    for (let end = 1; end <= source.length; end += 5) {
+      const { head } = split(source.slice(0, end), { fenceLanguages, streaming: true });
+      for (const part of head) if (part.holdsFence) sources.add(part.text);
+    }
+    expect([...sources]).toEqual([FORM]);
+  });
+
+  it("gives a fence a part of its own whether or not a renderer declines it", () => {
+    const partsAround = (fence: string) => completedParts(`Intro.\n\n${fence}\n\nNext.`);
+    expect(partsAround(DECLINED).map((part) => part.text)).toEqual([
+      "Intro.\n\n",
+      DECLINED,
+      "Next.",
+    ]);
+    expect(partsAround(DECLINED).map((part) => part.key)).toEqual(
+      partsAround(FORM).map((part) => part.key),
+    );
+  });
+
+  it("keeps the keys of the fences when prose above them changes", () => {
+    const reply = `${FORM}\n\n${FORM}\n\nEnd.`;
+    const split = createStreamingMarkdownSplitter();
+    const fenceKeys = (text: string, streaming: boolean) => {
+      const { head, tail } = split(text, { fenceLanguages, streaming });
+      const parts = tail ? [...head, tail] : head;
+      return parts.filter((part) => part.holdsFence).map((part) => part.key);
+    };
+
+    const keys = fenceKeys(reply, true);
+    expect(new Set(keys).size).toBe(2);
+    expect(fenceKeys(reply, false)).toEqual(keys);
+    for (const above of ["x".repeat(FORM.length), "Short.", "Two.\n\nBlocks."]) {
+      expect(fenceKeys(`${above}\n\n${reply}`, false)).toEqual(keys);
+    }
+  });
+
+  it("cuts only the blank lines after a fence, and none of the code of an open one", () => {
+    const fenceTexts = (source: string) =>
+      completedParts(source)
+        .filter((part) => part.holdsFence)
+        .map((part) => part.text);
+    expect(fenceTexts("```form\nvalue  ")).toEqual(["```form\nvalue  "]);
+    expect(fenceTexts("> ```form\n> value  \n\nEnd.")).toEqual(["> ```form\n> value  "]);
+    expect(fenceTexts(`${FORM}\n\n\nEnd.`)).toEqual([FORM]);
+  });
+
+  it("renders a message with a link definition as one document around its fences", () => {
+    const source = `See [label].\n\n${FORM}\n\n[label]: /target\n\nEnd.`;
+    expect(completedParts(source)).toEqual([
+      { ...unsplitMarkdown(source).head[0], holdsFence: true },
+    ]);
   });
 });
 

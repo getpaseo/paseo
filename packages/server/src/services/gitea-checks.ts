@@ -193,9 +193,9 @@ export function parseGiteaActionTasks(rawTasks: unknown[]): GiteaActionTask[] {
 
 /**
  * Keep all sibling tasks from the latest execution of each workflow.
- * Per docs/forge-providers.md, ambiguous same-run tasks are preserved because
- * display names are not stable job identities and `/actions/tasks` omits rerun
- * attempt numbers.
+ * Ambiguous same-run tasks are preserved because display names are not stable
+ * job identities and `/actions/tasks` omits rerun attempt numbers, so
+ * name-based deduplication can hide a real failure.
  */
 export function latestGiteaActionTasksByWorkflow(tasks: GiteaActionTask[]): GiteaActionTask[] {
   const latestExecutions = new Map<string, GiteaActionTask>();

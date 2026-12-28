@@ -3,11 +3,13 @@ import {
   applyDictationTranscript,
   computeCanStartDictation,
   type MessageInputEnterContext,
+  type MessageInputKeyboardActionKind,
   resolveActiveSendBehavior,
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
+  resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -18,30 +20,51 @@ import {
   stopRealtimeVoice,
 } from "./state";
 
-const connected = { isConnected: true } as never;
-const disconnected = { isConnected: false } as never;
-
-function createDictationKeyboard({ startsRecording }: { startsRecording: boolean }) {
-  let isRecording = false;
+function createDictationKeyboard({
+  startsRecording,
+  recording = false,
+  awaitsDecision = false,
+  processing = false,
+}: {
+  startsRecording: boolean;
+  recording?: boolean;
+  awaitsDecision?: boolean;
+  processing?: boolean;
+}) {
+  let isRecording = recording;
   const actions: string[] = [];
 
   return {
     actions,
-    pressDictationShortcut: () =>
-      runMessageInputKeyboardAction("dictation-toggle", {
+    press: (action: MessageInputKeyboardActionKind) =>
+      runMessageInputKeyboardAction(action, {
+        dictationDecision: awaitsDecision
+          ? {
+              retry: () => {
+                actions.push("retry");
+              },
+              discard: () => {
+                actions.push("discard");
+              },
+            }
+          : null,
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
-        markTranscriptForSend: () => actions.push("send transcript"),
+        isDictationProcessing: () => processing,
         startDictation: () => {
           actions.push("start");
           isRecording = startsRecording;
         },
-        confirmDictation: () => {
-          actions.push("confirm");
+        confirmDictationAndSend: () => {
+          actions.push("confirm and send");
           isRecording = false;
         },
-        cancelDictation: () => undefined,
-        toggleRealtimeVoice: () => undefined,
+        cancelDictation: () => {
+          actions.push("cancel");
+        },
+        toggleRealtimeVoice: () => {
+          actions.push("voice");
+        },
         isRealtimeVoiceActive: false,
         toggleRealtimeVoiceMute: () => undefined,
       }),
@@ -65,53 +88,28 @@ describe("composer surface presentation", () => {
 });
 
 describe("computeCanStartDictation", () => {
-  it("returns false when socket is disconnected", () => {
+  it("allows starting offline when host config has not disabled dictation", () => {
     expect(
       computeCanStartDictation({
-        client: disconnected,
         isReadyForDictation: true,
         disabled: false,
         dictationUnavailableMessage: null,
       }),
-    ).toBe(false);
-  });
+    ).toBe(true);
 
-  it("returns false when isReadyForDictation is explicitly false", () => {
     expect(
       computeCanStartDictation({
-        client: connected,
+        isReadyForDictation: undefined,
+        disabled: false,
+        dictationUnavailableMessage: null,
+      }),
+    ).toBe(true);
+  });
+
+  it("returns false when isReadyForDictation is explicitly false (host disabled)", () => {
+    expect(
+      computeCanStartDictation({
         isReadyForDictation: false,
-        disabled: false,
-        dictationUnavailableMessage: null,
-      }),
-    ).toBe(false);
-  });
-
-  it("returns true when connected and ready", () => {
-    expect(
-      computeCanStartDictation({
-        client: connected,
-        isReadyForDictation: true,
-        disabled: false,
-        dictationUnavailableMessage: null,
-      }),
-    ).toBe(true);
-  });
-
-  it("falls back to socket connected state when isReadyForDictation is undefined", () => {
-    expect(
-      computeCanStartDictation({
-        client: connected,
-        isReadyForDictation: undefined,
-        disabled: false,
-        dictationUnavailableMessage: null,
-      }),
-    ).toBe(true);
-
-    expect(
-      computeCanStartDictation({
-        client: disconnected,
-        isReadyForDictation: undefined,
         disabled: false,
         dictationUnavailableMessage: null,
       }),
@@ -121,7 +119,6 @@ describe("computeCanStartDictation", () => {
   it("returns false when the input is disabled", () => {
     expect(
       computeCanStartDictation({
-        client: connected,
         isReadyForDictation: true,
         disabled: true,
         dictationUnavailableMessage: null,
@@ -132,48 +129,81 @@ describe("computeCanStartDictation", () => {
   it("returns false when a dictation unavailable message is present", () => {
     expect(
       computeCanStartDictation({
-        client: connected,
         isReadyForDictation: true,
         disabled: false,
         dictationUnavailableMessage: "Microphone unavailable",
       }),
     ).toBe(false);
   });
-
-  it("returns false when client is null", () => {
-    expect(
-      computeCanStartDictation({
-        client: null,
-        isReadyForDictation: true,
-        disabled: false,
-        dictationUnavailableMessage: null,
-      }),
-    ).toBe(false);
-  });
 });
 
 describe("dictation keyboard behavior", () => {
+  it("retries on dictation-toggle and discards on cancel when awaiting a failed or empty decision", () => {
+    const keyboard = createDictationKeyboard({ startsRecording: true, awaitsDecision: true });
+    expect(keyboard.press("voice-toggle")).toBe(true);
+    expect(keyboard.press("dictation-confirm")).toBe(false);
+    expect(keyboard.actions).toEqual([]);
+    expect(keyboard.press("dictation-toggle")).toBe(true);
+    expect(keyboard.actions).toEqual(["retry"]);
+    expect(keyboard.press("dictation-cancel")).toBe(true);
+    expect(keyboard.actions).toEqual(["retry", "discard"]);
+  });
+
+  it("cancels while processing and never mutates send intent on toggle, confirm, or send", () => {
+    const keyboard = createDictationKeyboard({
+      startsRecording: true,
+      recording: true,
+      processing: true,
+    });
+    expect(keyboard.press("dictation-toggle")).toBe(true);
+    expect(keyboard.press("dictation-confirm")).toBe(true);
+    expect(keyboard.press("send")).toBe(true);
+    expect(keyboard.actions).toEqual([]);
+    expect(keyboard.press("dictation-cancel")).toBe(true);
+    expect(keyboard.actions).toEqual(["cancel"]);
+  });
+
   it("starts dictation again after the previous dictation finishes", () => {
     const keyboard = createDictationKeyboard({ startsRecording: true });
 
-    keyboard.pressDictationShortcut();
-    keyboard.pressDictationShortcut();
-    keyboard.pressDictationShortcut();
+    keyboard.press("dictation-toggle");
+    keyboard.press("dictation-toggle");
+    keyboard.press("dictation-toggle");
 
-    expect(keyboard.actions).toEqual(["start", "send transcript", "confirm", "start"]);
+    expect(keyboard.actions).toEqual(["start", "confirm and send", "start"]);
   });
 
   it("can retry when starting dictation does not enter the recording state", () => {
     const keyboard = createDictationKeyboard({ startsRecording: false });
 
-    keyboard.pressDictationShortcut();
-    keyboard.pressDictationShortcut();
+    keyboard.press("dictation-toggle");
+    keyboard.press("dictation-toggle");
 
     expect(keyboard.actions).toEqual(["start", "start"]);
   });
 });
 
 describe("dictation transcript behavior", () => {
+  it.each([false, true])(
+    "keeps a blocked transcript in the draft (running: %s)",
+    (isAgentRunning) => {
+      const actions: string[] = [];
+      applyDictationTranscript("spoken prompt", {
+        value: "typed context",
+        defaultSendBehavior: "queue",
+        isAgentRunning,
+        onQueue: () => actions.push("queue"),
+        onSubmit: () => actions.push("submit"),
+        replaceText: (text) => actions.push(text),
+        attachments: [],
+        cwd: "/repo",
+        autoSend: true,
+        isSubmitDisabled: true,
+      });
+      expect(actions).toEqual(["typed context spoken prompt"]);
+    },
+  );
+
   it("publishes an auto-sent transcript to the composer before submitting it", () => {
     const actions: string[] = [];
 
@@ -187,6 +217,7 @@ describe("dictation transcript behavior", () => {
       attachments: [],
       cwd: "/repo",
       autoSend: true,
+      isSubmitDisabled: false,
     });
 
     expect(actions).toEqual([
@@ -581,24 +612,61 @@ describe("stopRealtimeVoice", () => {
 
 describe("composer surface text", () => {
   it("measures a new nonempty replacement before it reaches the editing handle", () => {
-    const replacement = { kind: "replace" as const, key: "draft:2", text: "First\nSecond\nThird" };
+    const replacement = {
+      kind: "replace" as const,
+      key: "draft:2",
+      documentKey: "draft",
+      text: "First\nSecond\nThird",
+    };
     expect(resolveComposerSurfaceText("Short draft", replacement, "draft:1")).toBe(
       replacement.text,
     );
   });
 
   it("keeps live typing once the replacement is applied", () => {
-    const replacement = { kind: "replace" as const, key: "draft:2", text: "First\nSecond\nThird" };
+    const replacement = {
+      kind: "replace" as const,
+      key: "draft:2",
+      documentKey: "draft",
+      text: "First\nSecond\nThird",
+    };
     expect(resolveComposerSurfaceText("Edited live draft", replacement, "draft:2")).toBe(
       "Edited live draft",
     );
   });
 
   it("keeps the live buffer when the initial publication is already applied", () => {
-    const replacement = { kind: "initial" as const, key: "draft:0", text: "Stale publication" };
+    const replacement = {
+      kind: "initial" as const,
+      key: "draft:0",
+      documentKey: "draft",
+      text: "Stale publication",
+    };
     expect(resolveComposerSurfaceText("Live edited draft", replacement, "draft:0")).toBe(
       "Live edited draft",
     );
+  });
+});
+
+describe("prompt reset key", () => {
+  it("reloads the editor, dropping its undo history, when a draft loads", () => {
+    const hydrated = {
+      kind: "hydrated" as const,
+      key: "agent:1",
+      documentKey: "agent",
+      text: "Saved draft",
+    };
+    expect(resolvePromptResetKey("agent:0", hydrated)).toBe("agent:1");
+  });
+
+  it("keeps undo history when the composer rewrites the text being edited", () => {
+    const replaced = {
+      kind: "replace" as const,
+      key: "agent:2",
+      documentKey: "agent",
+      text: "Rewritten",
+    };
+    expect(resolvePromptResetKey("agent:1", replaced)).toBe("agent:1");
   });
 });
 

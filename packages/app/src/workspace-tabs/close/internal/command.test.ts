@@ -4,6 +4,7 @@ import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useBrowserStore } from "@/desktop/browser/store";
 import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import {
   IDLE_ARCHIVE_DISPATCH_DELAY_MS,
@@ -118,7 +119,12 @@ function createFakeDialog() {
 
 let activeReplica: AgentDirectoryReplica | null = null;
 
-function setup() {
+function setup(setupOptions?: {
+  pendingTerminals?: {
+    has(workspaceKey: string, terminalId: string): boolean;
+    cancel(workspaceKey: string, terminalId: string): void;
+  };
+}) {
   const daemon = createFakeDaemon();
   let currentDaemon = daemon;
   const dialog = createFakeDialog();
@@ -172,6 +178,7 @@ function setup() {
         record.dismissed = true;
       };
     },
+    ...(setupOptions?.pendingTerminals ? { pendingTerminals: setupOptions.pendingTerminals } : {}),
     queryClient,
   });
   return {
@@ -482,6 +489,99 @@ describe("closing a terminal tab", () => {
     await first;
     expect(closing.getState()[WORKSPACE_KEY]?.has(tabId)).toBe(false);
     expect(dialog.prompts).toHaveLength(1);
+  });
+});
+
+describe("closing one tab concurrently", () => {
+  it("closes a simple tab once when two closes race and still reopens it", async () => {
+    const { closeTab, closedTabs, reopenClosedTab } = setup();
+    const tabId = open({ kind: "file", path: "src/a.ts" });
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    const second = closeTab(WORKSPACE_KEY, tabId);
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    expect(openTabIds()).not.toContain(tabId);
+    expect(closedTabs.getState()[WORKSPACE_KEY]).toHaveLength(1);
+
+    expect(reopenClosedTab(WORKSPACE_KEY)).toBe(true);
+    expect(openTabIds()).toContain(tabId);
+  });
+
+  it("runs browser cleanup once when two closes race", async () => {
+    const { closeTab } = setup();
+    const browserId = "browser-race";
+    const tabId = open({ kind: "browser", browserId });
+    const browserState = useBrowserStore.getState();
+    const removeBrowser = vi.spyOn(browserState, "removeBrowser");
+
+    try {
+      const first = closeTab(WORKSPACE_KEY, tabId);
+      const second = closeTab(WORKSPACE_KEY, tabId);
+
+      await expect(Promise.all([first, second])).resolves.toEqual([true, false]);
+      expect(removeBrowser).toHaveBeenCalledTimes(1);
+      expect(removeBrowser).toHaveBeenCalledWith(browserId);
+      expect(openTabIds()).not.toContain(tabId);
+    } finally {
+      removeBrowser.mockRestore();
+    }
+  });
+
+  it("guards a modified tab before the discard prompt so only one prompt opens", async () => {
+    const { closeTab, closing, dialog } = setup();
+    const tabId = open({ kind: "file", path: "src/a.ts" });
+    setModified(tabId);
+    const answer = Promise.withResolvers<boolean>();
+    dialog.answer(answer.promise);
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    await vi.waitFor(() => expect(dialog.prompts).toHaveLength(1));
+    expect(closing.getState()[WORKSPACE_KEY]?.has(tabId)).toBe(true);
+
+    await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(false);
+    expect(dialog.prompts).toHaveLength(1);
+
+    answer.resolve(true);
+    await expect(first).resolves.toBe(true);
+    expect(openTabIds()).not.toContain(tabId);
+    expect(closing.getState()[WORKSPACE_KEY]?.has(tabId)).toBe(false);
+  });
+
+  it("dismisses a sheet once when two closes race", async () => {
+    const { closeTab } = setup();
+    open({ kind: "file", path: "src/stays.ts" });
+    useWorkspaceLayoutStore.getState().setLayoutMode("compact");
+    seedAgent("parent");
+    seedAgent("a-sheet", { parentAgentId: "parent" });
+    const tabId = open({ kind: "agent", agentId: "a-sheet" });
+    const sheetTabIds = () =>
+      useWorkspaceLayoutStore
+        .getState()
+        .sheetsByWorkspace[WORKSPACE_KEY]?.map((sheet) => sheet.tab.tabId) ?? [];
+    expect(sheetTabIds()).toEqual([tabId]);
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    const second = closeTab(WORKSPACE_KEY, tabId);
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    expect(sheetTabIds()).toEqual([]);
+  });
+
+  it("archives an agent once when two closes race", async () => {
+    const { closeTab, daemon, toasts } = setup();
+    seedAgent("a-race");
+    const tabId = open({ kind: "agent", agentId: "a-race" });
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    const second = closeTab(WORKSPACE_KEY, tabId);
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    await vi.waitFor(() => expect(daemon.requests).toEqual([["archiveAgent", "a-race"]]));
+    expect(toasts).toHaveLength(1);
   });
 });
 
@@ -1168,5 +1268,80 @@ describe("closed-tab recovery and archive undo toast", () => {
       expect(errors).toEqual(["command not found on PATH"]);
     });
     expect(mainTabIds()).toEqual([keepTab, agentTab]);
+  });
+
+  it("cancels pending terminals in bulk close without calling closeItems for them", async () => {
+    const cancelled: string[] = [];
+    const { closeTabs, daemon, dialog } = setup({
+      pendingTerminals: {
+        has: (wk, id) => wk === WORKSPACE_KEY && id === "trm_pending12345678",
+        cancel: (_wk, id) => cancelled.push(id),
+      },
+    });
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const pendingTab = open({ kind: "terminal", terminalId: "trm_pending12345678" });
+    const liveTab = open({ kind: "terminal", terminalId: "trm_live87654321" });
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, [pendingTab, liveTab], "others")).resolves.toBe(true);
+
+    expect(cancelled).toEqual(["trm_pending12345678"]);
+    expect(daemon.requests).toEqual([
+      ["closeItems", { agentIds: [], terminalIds: ["trm_live87654321"] }],
+    ]);
+    expect(mainTabIds()).toEqual([keepTab]);
+  });
+
+  it("closes a single pending terminal tab immediately without confirmation and cancels it", async () => {
+    const cancelled: string[] = [];
+    const { closeTab, daemon, dialog } = setup({
+      pendingTerminals: {
+        has: (wk, id) => wk === WORKSPACE_KEY && id === "trm_pending12345678",
+        cancel: (_wk, id) => cancelled.push(id),
+      },
+    });
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const pendingTab = open({ kind: "terminal", terminalId: "trm_pending12345678" });
+
+    await expect(closeTab(WORKSPACE_KEY, pendingTab)).resolves.toBe(true);
+
+    expect(dialog.prompts).toEqual([]);
+    expect(cancelled).toEqual(["trm_pending12345678"]);
+    expect(daemon.requests).toEqual([]);
+    expect(mainTabIds()).toEqual([keepTab]);
+  });
+
+  it("kills a terminal in bulk close if it finishes starting before confirmation resolves", async () => {
+    const pendingIds = new Set(["trm_attachduring00"]);
+    const cancelled: string[] = [];
+    const { closeTabs, daemon, dialog } = setup({
+      pendingTerminals: {
+        has: (wk, id) => wk === WORKSPACE_KEY && pendingIds.has(id),
+        cancel: (_wk, id) => cancelled.push(id),
+      },
+    });
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const startingTab = open({ kind: "terminal", terminalId: "trm_attachduring00" });
+
+    let resolveConfirm!: (value: boolean) => void;
+    dialog.answer(
+      new Promise<boolean>((resolve) => {
+        resolveConfirm = resolve;
+      }),
+    );
+
+    const closing = closeTabs(WORKSPACE_KEY, [startingTab], "others");
+    expect(dialog.prompts).toHaveLength(1);
+
+    // Terminal finishes starting and becomes live before the user confirms.
+    pendingIds.delete("trm_attachduring00");
+    resolveConfirm(true);
+    await expect(closing).resolves.toBe(true);
+
+    expect(cancelled).toEqual([]);
+    expect(daemon.requests).toEqual([
+      ["closeItems", { agentIds: [], terminalIds: ["trm_attachduring00"] }],
+    ]);
+    expect(mainTabIds()).toEqual([keepTab]);
   });
 });

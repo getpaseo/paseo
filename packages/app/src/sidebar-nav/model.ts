@@ -1,9 +1,5 @@
-import type { LucideIcon } from "lucide-react-native";
-import CalendarClock from "lucide-react-native/icons/calendar-clock";
-import CircleGauge from "lucide-react-native/icons/circle-gauge";
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
-import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
+import type { IconName } from "@/components/ui/icon";
+import type { PluginFooterSidebarGroup, PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import type { PluginSidebarSection } from "@/plugins/types";
 
 export type SidebarSection = PluginSidebarSection;
@@ -33,16 +29,24 @@ export interface BuiltinSidebarNavItem<Section extends SidebarSection = SidebarS
   visible: boolean;
 }
 
-export interface PluginSidebarNavItem {
+export interface SectionPluginGroups {
+  header: PluginSidebarGroup;
+  footer: PluginFooterSidebarGroup;
+}
+
+export type SectionPluginGroup<Section extends SidebarSection = SidebarSection> =
+  SectionPluginGroups[Section];
+
+export interface PluginSidebarNavItem<Section extends SidebarSection = SidebarSection> {
   kind: "plugin";
   key: string;
-  group: PluginSidebarGroup;
+  group: SectionPluginGroup<Section>;
   visible: boolean;
 }
 
 export type SidebarNavItem<Section extends SidebarSection = SidebarSection> =
   | BuiltinSidebarNavItem<Section>
-  | PluginSidebarNavItem;
+  | PluginSidebarNavItem<Section>;
 
 const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
   "new-workspace": "sidebar.actions.newWorkspace",
@@ -56,14 +60,14 @@ export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
 }
 
 /** Each built-in's icon, wherever the item is drawn or named: the sidebar, More, and Settings. */
-const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
-  "new-workspace": Plus,
-  search: Search,
-  schedules: CalendarClock,
-  usage: CircleGauge,
-};
+const BUILTIN_ICONS = {
+  "new-workspace": "plus",
+  search: "search",
+  schedules: "schedules",
+  usage: "usage",
+} as const satisfies Record<BuiltinSidebarItemId, IconName>;
 
-export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
+export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): IconName {
   return BUILTIN_ICONS[id];
 }
 
@@ -73,8 +77,8 @@ export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
  * two never disagree about which shortcut belongs to which item.
  */
 const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
-  "new-workspace": "paseo/workspace.new",
-  search: "paseo/command-center.toggle",
+  "new-workspace": "paseo.workspace.new",
+  search: "paseo.command-center.toggle",
   schedules: null,
   usage: null,
 };
@@ -103,12 +107,12 @@ export function isBuiltinSidebarItemId<Section extends SidebarSection>(
 
 export function resolveSidebarNavItems<Section extends SidebarSection>(input: {
   section: Section;
-  pluginGroups: readonly PluginSidebarGroup[];
+  pluginGroups: readonly SectionPluginGroup<Section>[];
   preferences: readonly SidebarNavPreference[];
 }): SidebarNavItem<Section>[] {
   const builtinIds: readonly BuiltinSidebarItemId<Section>[] =
     BUILTIN_SIDEBAR_ITEM_IDS[input.section];
-  const groupsByKey = new Map(
+  const groupsByKey = new Map<string, SectionPluginGroup<Section>>(
     input.pluginGroups.map((group) => [pluginSidebarNavKey(group), group] as const),
   );
   const items: SidebarNavItem<Section>[] = [];

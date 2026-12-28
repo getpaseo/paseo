@@ -4,9 +4,12 @@ context platform=ios timeout=180000 retries=0
 env APP_ID=sh.paseo.debug
 
 open "${APP_ID}"
-wait "id=\"welcome-paste-pairing-link\"" 20000
+wait "id=\"welcome-connect-manually\"" 20000
 screenshot "${OUT}/01-welcome.png"
-press "id=\"welcome-paste-pairing-link\""
+press "id=\"welcome-connect-manually\""
+wait stable
+wait "id=\"add-host-method-pair-link\"" 10000
+press "id=\"add-host-method-pair-link\""
 wait stable
 # Type without tapping the input: opening the sheet must retain its autofocus.
 wait "id=\"pair-link-input\"" 10000
@@ -24,12 +27,12 @@ press "id=\"host-confirmation-cancel\""
 wait stable
 wait "id=\"pair-link-submit\" enabled=true" 10000
 screenshot "${OUT}/04-cancel-returns-to-pairing.png"
-# Close and reopen the underlying sheet, then edit it and submit again.
+# Cancel back to the methods and reopen the pairing sheet, then edit it and submit again.
 press "id=\"pair-link-cancel\""
 wait stable
-wait "id=\"welcome-paste-pairing-link\"" 10000
-screenshot "${OUT}/05-underlying-sheet-closes.png"
-press "id=\"welcome-paste-pairing-link\""
+wait "id=\"add-host-method-pair-link\"" 10000
+screenshot "${OUT}/05-cancel-returns-to-methods.png"
+press "id=\"add-host-method-pair-link\""
 wait stable
 wait "id=\"pair-link-input\"" 10000
 fill "id=\"pair-link-input\"" "${PAIRING_LINK}"

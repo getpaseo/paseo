@@ -1,7 +1,14 @@
+import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import type { DaemonPermission } from "./index.js";
 
 type InboundOperation = SessionInboundMessage["type"];
+
+/** What decides the permission an inbound message takes. */
+export interface InboundOperationMessage {
+  type: InboundOperation;
+  providerSwitch?: unknown;
+}
 type OutboundOperation = SessionOutboundMessage["type"];
 export type PermissionRequirement =
   | DaemonPermission
@@ -9,7 +16,26 @@ export type PermissionRequirement =
   | { readonly all: readonly DaemonPermission[] }
   | null;
 
+// Every permission but the Hub's own, so a permission added later reaches these operations too.
+const NON_HUB_CLIENT_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS.filter(
+  (permission) => permission !== "hub.execute",
+);
+
 const INBOUND_PERMISSION = {
+  "access.status.get.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.policy.set.request": "access.manage",
+  "access.accounts.list.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.update.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.set.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.get.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.revoke.request": "access.manage",
+  "access.credential.revoke.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.invitation.create.request": "access.manage",
+  "access.invitation.list.request": "access.manage",
+  "access.invitation.revoke.request": "access.manage",
+  "access.account.upsert_external.request": "access.manage",
+  "access.session.evict.request": "access.manage",
+  "access.session.set_scope.request": "access.manage",
   "hosts.list.request": "daemon.read",
   "hosts.add.request": "tunnel.manage",
   "hosts.update.request": "tunnel.manage",
@@ -30,6 +56,13 @@ const INBOUND_PERMISSION = {
   "hosts.route.open.request": null,
   "hosts.route.frame.request": null,
   "hosts.route.close.request": null,
+  "authentication.list_sources.request": "daemon.read",
+  "authentication.start.request": "daemon.manage",
+  "authentication.observe_attempt.request": "daemon.manage",
+  "authentication.input.request": "daemon.manage",
+  "authentication.cancel.request": "daemon.manage",
+  "authentication.disconnect.request": "daemon.manage",
+  "authentication.revoke.request": "daemon.manage",
   abort_request: "workspace.write",
   "agent.config.apply.request": ["workspace.write", "hub.execute"],
   "agent.detach.request": "workspace.write",
@@ -77,12 +110,14 @@ const INBOUND_PERMISSION = {
   "checkout.commits.list.request": "workspace.read",
   "checkout.worktrees.list.request": "workspace.read",
   "checkout.discard_changes.request": "workspace.write",
+  "checkout.fetch.request": "workspace.write",
   "checkout.forge.get_check_details.request": "workspace.read",
   "checkout.forge.set_auto_merge.request": "workspace.write",
   "checkout.github.get_check_details.request": "workspace.read",
   "checkout.github.set_auto_merge.request": "workspace.write",
   "checkout.refresh.request": "workspace.read",
   "checkout.rename_branch.request": "workspace.write",
+  "checkout.sync.request": "workspace.write",
   checkout_commit_request: "workspace.write",
   checkout_merge_from_base_request: "workspace.write",
   checkout_merge_request: "workspace.write",
@@ -107,6 +142,7 @@ const INBOUND_PERMISSION = {
   "daemon.get_pairing_offer.request": "access.manage",
   "daemon.get_status.request": "daemon.read",
   "daemon.tailscale.set.request": "daemon.manage",
+  "daemon.relay.set.request": "daemon.manage",
   "daemon.update.request": "daemon.manage",
   delete_agent_request: "workspace.write",
   "diagnostics.request": "daemon.read",
@@ -136,6 +172,7 @@ const INBOUND_PERMISSION = {
   get_daemon_config_request: "daemon.read",
   get_providers_snapshot_request: ["daemon.read", "hub.execute"],
   github_search_request: "workspace.read",
+  "heartbeat.live.sync.request": "automation.manage",
   "hub.execution.agent.create.request": "hub.execute",
   "hub.execution.agent.validate.request": "hub.execute",
   "hub.execution.control.request": "hub.execute",
@@ -164,18 +201,18 @@ const INBOUND_PERMISSION = {
   paseo_worktree_archive_request: "workspace.manage",
   paseo_worktree_list_request: "workspace.read",
   ping: "daemon.read",
-  "plugin.catalog.get.request": "daemon.manage",
+  "plugin.catalog.get.request": ["daemon.read", "daemon.manage"],
   "plugin.directory.inspect.request": "daemon.manage",
   "plugin.directory.install.request": "daemon.manage",
   "plugin.disable.request": "daemon.manage",
   "plugin.enable.request": "daemon.manage",
-  "plugin.list.request": "daemon.manage",
+  "plugin.list.request": ["daemon.read", "daemon.manage"],
   "plugin.logs.get.request": "daemon.manage",
   "plugin.reload.request": "daemon.manage",
   "plugin.remove.request": "daemon.manage",
   "plugin.set_required.request": "daemon.manage",
-  "plugin.rpc.invoke.request": "daemon.manage",
-  "plugin.rpc.subscribe.request": "daemon.manage",
+  "plugin.rpc.invoke.request": NON_HUB_CLIENT_PERMISSIONS,
+  "plugin.rpc.subscribe.request": NON_HUB_CLIENT_PERMISSIONS,
   "plugin.source.install.request": "daemon.manage",
   "plugin.source.status.request": "daemon.manage",
   "plugin.registry.list.request": "daemon.manage",
@@ -198,6 +235,7 @@ const INBOUND_PERMISSION = {
   // Runs the provider's updater on the host.
   "provider.installation.update.request": "daemon.manage",
   "provider.installation.update.subscribe.request": "daemon.read",
+  "provider.instance.secrets.set.request": "daemon.manage",
   "provider.usage.list.request": "daemon.read",
   "usage.list_reports.request": "daemon.read",
   provider_diagnostic_request: "daemon.read",
@@ -280,6 +318,21 @@ const INBOUND_PERMISSION = {
 } as const satisfies Record<InboundOperation, PermissionRequirement>;
 
 const OUTBOUND_PERMISSION = {
+  "access.status.get.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.policy.set.response": "access.manage",
+  "access.accounts.list.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.accounts.changed": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.update.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.set.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.get.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.revoke.response": "access.manage",
+  "access.credential.revoke.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.invitation.create.response": "access.manage",
+  "access.invitation.list.response": "access.manage",
+  "access.invitation.revoke.response": "access.manage",
+  "access.account.upsert_external.response": "access.manage",
+  "access.session.evict.response": "access.manage",
+  "access.session.set_scope.response": "access.manage",
   "hosts.list.response": "daemon.read",
   "hosts.changed": "daemon.read",
   "hosts.add.response": "tunnel.manage",
@@ -303,6 +356,15 @@ const OUTBOUND_PERMISSION = {
   "hosts.route.open.response": null,
   "hosts.route.frame": null,
   "hosts.route.closed": null,
+  "authentication.list_sources.response": "daemon.read",
+  "authentication.start.response": "daemon.manage",
+  "authentication.observe_attempt.response": "daemon.manage",
+  "authentication.input.response": "daemon.manage",
+  "authentication.cancel.response": "daemon.manage",
+  "authentication.disconnect.response": "daemon.manage",
+  "authentication.revoke.response": "daemon.manage",
+  "authentication.sources.update": "daemon.read",
+  "authentication.attempt.update": "daemon.manage",
   "agent.create.response": ["workspace.write", "hub.execute"],
   "agent.create.update": ["workspace.write", "hub.execute"],
   "workspace.create.update": "workspace.manage",
@@ -368,12 +430,14 @@ const OUTBOUND_PERMISSION = {
   "checkout.commits.list.response": "workspace.read",
   "checkout.worktrees.list.response": "workspace.read",
   "checkout.discard_changes.response": "workspace.write",
+  "checkout.fetch.response": "workspace.write",
   "checkout.forge.get_check_details.response": "workspace.read",
   "checkout.forge.set_auto_merge.response": "workspace.write",
   "checkout.github.get_check_details.response": "workspace.read",
   "checkout.github.set_auto_merge.response": "workspace.write",
   "checkout.refresh.response": "workspace.read",
   "checkout.rename_branch.response": "workspace.write",
+  "checkout.sync.response": "workspace.write",
   checkout_commit_response: "workspace.write",
   checkout_diff_update: "workspace.read",
   checkout_merge_from_base_response: "workspace.write",
@@ -397,6 +461,7 @@ const OUTBOUND_PERMISSION = {
   "daemon.get_pairing_offer.response": "access.manage",
   "daemon.get_status.response": "daemon.read",
   "daemon.tailscale.set.response": "daemon.manage",
+  "daemon.relay.set.response": "daemon.manage",
   "daemon.update.progress": "daemon.manage",
   "daemon.update.response": "daemon.manage",
   "diagnostics.response": "daemon.read",
@@ -456,21 +521,21 @@ const OUTBOUND_PERMISSION = {
   open_project_response: "workspace.manage",
   paseo_worktree_archive_response: "workspace.manage",
   paseo_worktree_list_response: "workspace.read",
-  "plugin.catalog.get.response": "daemon.manage",
+  "plugin.catalog.get.response": ["daemon.read", "daemon.manage"],
   "plugin.directory.inspect.response": "daemon.manage",
   "plugin.directory.install.response": "daemon.manage",
   "plugin.disable.response": "daemon.manage",
   "plugin.enable.response": "daemon.manage",
-  "plugin.list.response": "daemon.manage",
+  "plugin.list.response": ["daemon.read", "daemon.manage"],
   "plugin.logs.get.response": "daemon.manage",
   "plugin.reload.response": "daemon.manage",
   "plugin.remove.response": "daemon.manage",
   "plugin.set_required.response": "daemon.manage",
   "plugin.notification": "workspace.read",
-  "plugin.rpc.invoke.response": "daemon.manage",
-  "plugin.rpc.subscribe.response": "daemon.manage",
-  "plugin.rpc.event": "daemon.manage",
-  "plugin.rpc.closed": "daemon.manage",
+  "plugin.rpc.invoke.response": NON_HUB_CLIENT_PERMISSIONS,
+  "plugin.rpc.subscribe.response": NON_HUB_CLIENT_PERMISSIONS,
+  "plugin.rpc.event": NON_HUB_CLIENT_PERMISSIONS,
+  "plugin.rpc.closed": NON_HUB_CLIENT_PERMISSIONS,
   "plugin.source.install.response": "daemon.manage",
   "plugin.source.status.response": "daemon.manage",
   "plugin.registry.list.response": "daemon.manage",
@@ -494,6 +559,7 @@ const OUTBOUND_PERMISSION = {
   "provider.installation.check_updates.response": "daemon.read",
   "provider.installation.update.response": "daemon.manage",
   "provider.installation.update.subscribe.response": "daemon.read",
+  "provider.instance.secrets.set.response": "daemon.manage",
   "provider.installation.update.progress": "daemon.read",
   "provider.installation.update.cleared": "daemon.read",
   "provider.usage.list.response": "daemon.read",
@@ -515,6 +581,8 @@ const OUTBOUND_PERMISSION = {
   "schedule/resume/response": "automation.manage",
   "schedule/run-once/response": "automation.manage",
   "schedule/update/response": "automation.manage",
+  "heartbeat.live.sync.response": "automation.manage",
+  "heartbeat.live.update": "automation.manage",
   script_status_update: "workspace.read",
   send_agent_message_response: ["workspace.write", "hub.execute"],
   set_agent_feature_response: "workspace.write",
@@ -579,8 +647,14 @@ const OUTBOUND_PERMISSION = {
   write_project_config_response: "workspace.write",
 } as const satisfies Record<OutboundOperation, PermissionRequirement>;
 
-export function requiredPermissionForInbound(operation: InboundOperation): PermissionRequirement {
-  return INBOUND_PERMISSION[operation];
+export function requiredPermissionForInbound(
+  message: InboundOperationMessage,
+): PermissionRequirement {
+  // It changes the agent's provider, which takes the permission a provider switch takes.
+  if (message.type === "send_agent_message_request" && message.providerSwitch) {
+    return INBOUND_PERMISSION["agent.provider.switch.request"];
+  }
+  return INBOUND_PERMISSION[message.type];
 }
 
 export function requiredPermissionForOutbound(
@@ -592,5 +666,8 @@ export function requiredPermissionForOutbound(
     (message.payload.status === "agent_created" || message.payload.status === "agent_create_failed")
   )
     return ["workspace.write", "hub.execute"];
+  // Answers import and resume, which need `workspace.write` to send.
+  if (message.type === "status" && message.payload.status === "agent_resumed")
+    return "workspace.write";
   return OUTBOUND_PERMISSION[message.type];
 }

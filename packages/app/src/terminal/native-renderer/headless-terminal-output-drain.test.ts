@@ -255,6 +255,38 @@ describe("native terminal output drain", () => {
   });
 });
 
+test("keeps the last picture until a replay is fully parsed", async () => {
+  const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 40, scrollbackLines: 100 });
+  const painted: string[] = [];
+  let replayEnded = false;
+  const drain = createNativeTerminalOutputDrain({
+    restoreSize: () => {
+      replayEnded = true;
+    },
+    write: (text) => terminal.write(text),
+    reset: () => terminal.reset(),
+    getViewportState: () => terminal.getViewportState(),
+    onPaint: (state) =>
+      painted.push(replayEnded ? state.grid.map(rowText).join("\n") : "too early"),
+    chunkChars: 8,
+    scheduleFrame: (paint) => {
+      queueMicrotask(paint);
+      return 0;
+    },
+  });
+  try {
+    drain.replay({ type: "begin" });
+    drain.replay({ type: "data", data: new TextEncoder().encode("restored-one\r\nrestored-two") });
+    drain.replay({ type: "end" });
+    await drain.flush();
+    await Promise.resolve();
+    expect(painted).toEqual(["restored-one\nrestored-two\n\n"]);
+  } finally {
+    drain.dispose();
+    terminal.dispose();
+  }
+});
+
 test("replays split Unicode and ANSI with one reset then live output", async () => {
   const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 40, scrollbackLines: 1000 });
   let resets = 0;
@@ -504,5 +536,69 @@ test("holds captured geometry across mid-replay measurement changes", async () =
     );
   } finally {
     drain.dispose();
+    terminal.dispose();
+    expected.dispose();
   }
 });
+
+test("resolves replay end only after the replacement frame paints", async () => {
+  const frameRecorder = createFrameRecorder();
+  const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 20, scrollbackLines: 100 });
+  const painted: string[] = [];
+  const drain = createNativeTerminalOutputDrain({
+    write: (chunk) => terminal.write(chunk),
+    reset: () => terminal.reset(),
+    restoreSize: () => {},
+    getViewportState: () => terminal.getViewportState(),
+    onPaint: (state) => painted.push(rowText(state.grid[0]!)),
+    scheduleFrame: frameRecorder.scheduleFrame,
+    cancelFrame: frameRecorder.cancelFrame,
+  });
+  try {
+    let result: string | undefined;
+    drain.replay({ type: "begin", rows: 4, cols: 20 });
+    drain.replay({ type: "data", data: new TextEncoder().encode("fresh-prompt") });
+    const done = (async () => {
+      result = (await drain.replay({ type: "end" })) ?? undefined;
+    })();
+    await drain.flush();
+    expect(result).toBeUndefined();
+    expect(painted).toEqual([]);
+    frameRecorder.frames.shift()?.();
+    await done;
+    expect(result).toBe("committed");
+    expect(painted).toEqual(["fresh-prompt"]);
+  } finally {
+    drain.dispose();
+    terminal.dispose();
+  }
+});
+
+test.each(["begin", "clear", "dispose"] as const)(
+  "resolves a pending replay commit as discarded when superseded by %s",
+  async (action) => {
+    const frameRecorder = createFrameRecorder();
+    const terminal = createNativeHeadlessTerminal({ rows: 4, cols: 20, scrollbackLines: 100 });
+    const drain = createNativeTerminalOutputDrain({
+      write: (chunk) => terminal.write(chunk),
+      reset: () => terminal.reset(),
+      restoreSize: () => {},
+      getViewportState: () => terminal.getViewportState(),
+      onPaint: () => {},
+      scheduleFrame: frameRecorder.scheduleFrame,
+      cancelFrame: frameRecorder.cancelFrame,
+    });
+    try {
+      drain.replay({ type: "begin", rows: 4, cols: 20 });
+      drain.replay({ type: "data", data: new TextEncoder().encode("old-prompt") });
+      const pending = drain.replay({ type: "end" });
+      if (action === "begin") drain.replay({ type: "begin", rows: 4, cols: 20 });
+      else if (action === "clear") drain.clear();
+      else drain.dispose();
+      await expect(pending).resolves.toBe("discarded");
+    } finally {
+      drain.dispose();
+      terminal.dispose();
+    }
+  },
+);

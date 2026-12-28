@@ -1079,6 +1079,25 @@ it("discovery and fetch share the explicit macOS keychain route", async () => {
   }
 });
 
+// The daemon deletes this item when it removes a Claude instance, and its hook tests expect the
+// same name: change both together.
+it("reads the Keychain item named after the composed form of the config directory", async () => {
+  const accounts = await discover(
+    { kind: "global" },
+    {
+      platform: "darwin",
+      env: { USER: "fixture", CLAUDE_CONFIG_DIR: "/Users/Jose\u0301/.paseo/providers/claude-work" },
+      home: "/nonexistent-paseo-test-home",
+      readKeychainCredentials: async () => ({ claudeAiOauth: { accessToken: "composed-path" } }),
+    },
+    async () => jsonResponse({ account: { uuid: "a" }, organization: { uuid: "o" } }),
+  );
+
+  expect(accounts.map((account) => account.input.route)).toEqual([
+    { store: "keychain", service: "Claude Code-credentials-4f13ce40", account: "fixture" },
+  ]);
+});
+
 it("discovery and fetch share the explicit Claude credential route", async () => {
   const directory = mkdtempSync(join(tmpdir(), "claude-home-identity-"));
   try {

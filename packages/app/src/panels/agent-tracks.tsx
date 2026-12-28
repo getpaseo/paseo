@@ -1,22 +1,31 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { isAgentBusy, isAgentTurnRunning } from "@getpaseo/protocol/agent-state-bucket";
-import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { View } from "react-native";
 import { BackgroundWorkTrack, createHostBackgroundWorkModel } from "@/background-work";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { AgentTaskList } from "@/composer/task-list";
 import { ComposerTrackBar } from "@/composer/tracks";
+import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
-import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
+import { usePaneContext } from "@/panels/pane-context";
+import {
+  PluginComposerPillItems,
+  PluginComposerPills,
+  useHasPluginComposerPillItems,
+  useHasPluginComposerPills,
+} from "@/plugins";
 import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
+import { useHasAgentHeartbeats } from "@/schedules/live-heartbeats";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
   useArchiveProviderSubagent,
   useArchiveSubagent,
   useDetachSubagent,
+  useHasSubagentsForParent,
+  useRefreshProviderSubagents,
   useSubagentSheetTab,
   useSubagentsForParent,
 } from "@/subagents";
@@ -25,6 +34,7 @@ import { SubagentsTrack } from "@/subagents/track";
 import { isInOtherWorkspace } from "@/subagents/workspace-meta";
 import type { TodoEntry } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
 import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
@@ -42,10 +52,78 @@ export const AgentTracks = memo(function AgentTracks({
 }: {
   agentId: string;
   parentAgentId: string | null;
-}): ReactElement {
+}): ReactElement | null {
   const { workspace, tabId } = usePaneContext();
   const { serverId, workspaceId } = workspace;
-  const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
+  const trackTargetKey = `${serverId}:${workspaceId}:${agentId}`;
+
+  // Single owner for provider subagent discovery across both empty and populated track states.
+  useRefreshProviderSubagents({ serverId, parentAgentId: agentId });
+
+  const hasAgentSessionTracks = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    if ((session?.agentTasks.get(agentId)?.length ?? 0) > 0) return true;
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return (agent?.backgroundWork?.count ?? 0) > 0;
+  });
+  const hasSubagents = useHasSubagentsForParent({ serverId, parentAgentId: agentId });
+  const hasDiffStat = useWorkspaceHasDiffStat(serverId, workspaceId);
+  const hasHeartbeats = useHasAgentHeartbeats(serverId, agentId);
+  const hasPluginPillItems = useHasPluginComposerPillItems(serverId);
+  const hasPluginButtons = useHasPluginComposerPills(serverId, workspaceId, agentId);
+  const hasAnyTrack =
+    parentAgentId !== null ||
+    hasAgentSessionTracks ||
+    hasSubagents ||
+    hasDiffStat ||
+    hasHeartbeats ||
+    hasPluginPillItems ||
+    hasPluginButtons;
+
+  // Keep tracks mounted for the current target once activated so transient error states
+  // (e.g. a failed background-work stop dismissal) stay visible if the summary count drops to 0.
+  const [latchedTargetKey, setLatchedTargetKey] = useState<string | null>(null);
+  const showTracks = hasAnyTrack || latchedTargetKey === trackTargetKey;
+
+  useEffect(() => {
+    if (hasAnyTrack && latchedTargetKey !== trackTargetKey) {
+      setLatchedTargetKey(trackTargetKey);
+    }
+  }, [hasAnyTrack, latchedTargetKey, trackTargetKey]);
+
+  if (!showTracks) {
+    return null;
+  }
+
+  return (
+    <AgentTracksContent
+      agentId={agentId}
+      parentAgentId={parentAgentId}
+      workspace={workspace}
+      tabId={tabId}
+      trackTargetKey={trackTargetKey}
+    />
+  );
+});
+
+const AgentTracksContent = memo(function AgentTracksContent({
+  agentId,
+  parentAgentId,
+  workspace,
+  tabId,
+  trackTargetKey,
+}: {
+  agentId: string;
+  parentAgentId: string | null;
+  workspace: WorkspaceRef;
+  tabId: string;
+  trackTargetKey: string;
+}): ReactElement {
+  const { serverId, workspaceId } = workspace;
+  const subagentRows = useSubagentsForParent(
+    { serverId, parentAgentId: agentId },
+    { refresh: false },
+  );
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
     state.sessions[serverId]?.agentTasks.get(agentId),
   );
@@ -135,15 +213,18 @@ export const AgentTracks = memo(function AgentTracks({
 
   return (
     <ComposerTrackBar trackViewportRef={trackViewportRef}>
+      {/* Track instances stay mounted across agent switches; each pill resets its own panel on targetKey. */}
       <BackgroundWorkTrack
+        targetKey={trackTargetKey}
         model={backgroundModel}
         summary={backgroundWorkSummary}
         bucket={backgroundWorkBucket}
       />
       <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
-      <AgentTaskList tasks={tasks} />
+      <AgentTaskList targetKey={trackTargetKey} tasks={tasks} />
       <SubagentsTrack
+        targetKey={trackTargetKey}
         serverId={serverId}
         workspaceId={workspaceId}
         rows={subagentRows}

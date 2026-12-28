@@ -1,4 +1,3 @@
-import { CharCategory, EditorState } from "@codemirror/state";
 import { graphemeBoundaries } from "./model";
 
 export interface SourceWordRange {
@@ -6,14 +5,29 @@ export interface SourceWordRange {
   end: number;
 }
 
+const enum CharCategory {
+  Word = 0,
+  Space = 1,
+  Other = 2,
+}
+
+// Matches CodeMirror's EditorState.charCategorizer: Alphabetic/Number/underscore anywhere in
+// the cluster counts as Word, and only all-whitespace clusters count as Space.
+const WORD_CHAR_RE = /[\p{Alphabetic}\p{Number}_]/u;
+const SPACE_CHAR_RE = /^\s+$/u;
+
+function categorizeCluster(cluster: string): CharCategory {
+  if (SPACE_CHAR_RE.test(cluster)) return CharCategory.Space;
+  if (WORD_CHAR_RE.test(cluster)) return CharCategory.Word;
+  return CharCategory.Other;
+}
+
 interface SourceText {
-  state: EditorState;
   boundaries: number[];
-  categorize: (cluster: string) => CharCategory;
 }
 
 // Word gestures query the same line repeatedly while dragging. Keep a bounded
-// set of parsed sources instead of rebuilding an EditorState on every move.
+// set of grapheme boundaries instead of recomputing them on every move.
 const SOURCE_CACHE_LIMIT = 8;
 const sources = new Map<string, SourceText>();
 
@@ -23,22 +37,20 @@ const sources = new Map<string, SourceText>();
  */
 export function wordRangeAtOffset(content: string, offset: number): SourceWordRange {
   if (content.length === 0) return { start: 0, end: 0 };
-  const source = sourceText(content);
-  const { boundaries } = source;
+  const { boundaries } = sourceText(content);
   const clusterIndex = clusterIndexAt(boundaries, offset);
-  const category = source.categorize(clusterText(content, boundaries, clusterIndex));
-  if (category === CharCategory.Word) {
-    const word = source.state.wordAt(boundaries[clusterIndex]);
-    if (word) return { start: word.from, end: word.to };
-  }
+  const category = categorizeCluster(clusterText(content, boundaries, clusterIndex));
   let first = clusterIndex;
-  while (first > 0 && categoryAt(source, content, boundaries, first - 1) === category) first -= 1;
+  while (first > 0 && categorizeCluster(clusterText(content, boundaries, first - 1)) === category) {
+    first -= 1;
+  }
   let last = clusterIndex;
   while (
     last < boundaries.length - 2 &&
-    categoryAt(source, content, boundaries, last + 1) === category
-  )
+    categorizeCluster(clusterText(content, boundaries, last + 1)) === category
+  ) {
     last += 1;
+  }
   return { start: boundaries[first], end: boundaries[last + 1] };
 }
 
@@ -49,11 +61,8 @@ function sourceText(content: string): SourceText {
     sources.set(content, cached);
     return cached;
   }
-  const state = EditorState.create({ doc: content });
   const source: SourceText = {
-    state,
     boundaries: graphemeBoundaries(content),
-    categorize: state.charCategorizer(0),
   };
   sources.set(content, source);
   if (sources.size > SOURCE_CACHE_LIMIT) {
@@ -72,15 +81,6 @@ function clusterIndexAt(boundaries: readonly number[], offset: number): number {
     else high = middle - 1;
   }
   return low;
-}
-
-function categoryAt(
-  source: SourceText,
-  content: string,
-  boundaries: readonly number[],
-  index: number,
-): CharCategory {
-  return source.categorize(clusterText(content, boundaries, index));
 }
 
 function clusterText(content: string, boundaries: readonly number[], index: number): string {

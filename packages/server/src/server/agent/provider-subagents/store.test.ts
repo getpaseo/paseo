@@ -296,6 +296,13 @@ describe("ProviderSubagentStore", () => {
     timeline = new AgentTimeline(new SqliteTimelineBackend(database));
     subagents = new ProviderSubagentStore(timeline);
 
+    expect(
+      (
+        await subagents.list("parent-1", {
+          ids: new Set(["done-1", "running-1"]),
+        })
+      ).map((c) => c.id),
+    ).toEqual(["running-1"]);
     expect((await subagents.list("parent-1")).map((c) => c.id)).toEqual([
       "nested-done",
       "running-1",
