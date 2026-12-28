@@ -91,14 +91,18 @@ async function createPaseoWorktreeWithPriority(
   const createdWorktree = await createWorktreeCore(input, deps);
   try {
     if (createdWorktree.created) {
-      await deps.lifecycle?.wait("worktree.create.after", {
-        worktree: {
-          path: createdWorktree.worktree.worktreePath,
-          branch: createdWorktree.worktree.branchName,
-          sourceCheckout: workspaceCwdPlan.sourceCheckout,
-          untrusted: Boolean(createdWorktree.untrustedSource),
+      await deps.lifecycle?.wait(
+        "worktree.create.after",
+        {
+          worktree: {
+            path: createdWorktree.worktree.worktreePath,
+            branch: createdWorktree.worktree.branchName,
+            sourceCheckout: workspaceCwdPlan.sourceCheckout,
+            untrusted: Boolean(createdWorktree.untrustedSource),
+          },
         },
-      });
+        input.caller,
+      );
     }
     await maybeMarkFirstAgentBranchAutoNameEligible({ createdWorktree, input });
     const workspaceCwd = mapWorkspaceRelativeCwdToWorktree({
@@ -131,6 +135,7 @@ async function createPaseoWorktreeWithPriority(
       background: input.background,
       callerWorkspaceId: input.callerWorkspaceId,
       untrustedSource: createdWorktree.untrustedSource,
+      caller: input.caller,
     });
 
     deps.github.invalidate({ cwd: createdWorktree.worktree.worktreePath });
@@ -157,6 +162,7 @@ async function createPaseoWorktreeWithPriority(
         worktreeManagerPluginId: createdWorktree.worktree.worktreeManagerPluginId ?? null,
         removeReason: "rollback",
         untrusted: Boolean(createdWorktree.untrustedSource),
+        caller: input.caller,
       },
       error,
     );

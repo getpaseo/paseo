@@ -141,7 +141,7 @@ export async function openPluginNotification(
       createPluginCapabilities(plugin, {
         openSettings(pluginId, screenId) {
           deps.openRoute(
-            `/settings/hosts/${encodeURIComponent(plugin.serverId)}/plugins/${encodeURIComponent(pluginId)}/${encodeURIComponent(screenId)}`,
+            `/plugins/hosts/${encodeURIComponent(plugin.serverId)}/${encodeURIComponent(pluginId)}/${encodeURIComponent(screenId)}`,
           );
         },
         openSurface(pluginId, surfaceId, params) {

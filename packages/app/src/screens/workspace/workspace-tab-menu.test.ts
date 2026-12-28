@@ -214,8 +214,35 @@ describe("buildWorkspaceTabMenuEntries", () => {
     if (!copyTerminalIdEntry || copyTerminalIdEntry.kind !== "item") {
       throw new Error("Copy terminal id entry missing");
     }
+    expect(copyTerminalIdEntry.hint).toBe("terminal");
     copyTerminalIdEntry.onSelect();
     expect(onCopyTerminalId).toHaveBeenCalledWith("terminal-abc");
+
+    const trmEntries = buildWorkspaceTabMenuEntries({
+      surface: "desktop",
+      tab: {
+        ...terminalTab,
+        target: { kind: "terminal", terminalId: "trm_0123456789abcdef" },
+      },
+      index: 0,
+      tabCount: 1,
+      menuTestIDBase: "workspace-tab-context-terminal_trm",
+      onCopyResumeCommand: vi.fn(),
+      onCopyAgentId: vi.fn(),
+      onCopyTerminalId,
+      onReloadAgent: vi.fn(),
+      onRenameTab,
+      onCloseTab: vi.fn(),
+      onCloseTabsBefore: vi.fn(),
+      onCloseTabsAfter: vi.fn(),
+      onCloseOtherTabs: vi.fn(),
+    });
+    const trmCopyEntry = trmEntries.find(
+      (entry) => entry.kind === "item" && entry.key === "copy-terminal-id",
+    );
+    expect(trmCopyEntry && trmCopyEntry.kind === "item" ? trmCopyEntry.hint : null).toBe(
+      "trm_01234567",
+    );
 
     const renameEntry = entries.find((entry) => entry.kind === "item" && entry.label === "Rename");
     if (!renameEntry || renameEntry.kind !== "item") {

@@ -40,7 +40,7 @@ base64url 负载是一个 `ConnectionOfferV2` 对象，包含 `serverId`、`daem
 
 应用中每条已保存的主机记录都会固定一个 daemon 公钥。如果为已有主机打开了携带不同公钥的配对链接，应用会显示 **Host identity changed** 警告，同时列出已保存的 `sha256:<hex>` 指纹和新指纹。确认替换身份会清除该主机已保存的密码，防止把为一台 daemon 保存的密码发送给另一台 daemon。
 
-请像对待密钥一样保管配对链接和二维码。如果希望在持有链接之外要求额外凭据，请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或启用[受保护访问模式](/docs/server/access-and-permissions#access-modes)。
+请像对待密钥一样保管配对链接和二维码。如果希望在持有链接之外要求额外凭据，请配置 [daemon 密码](/docs/server/access-and-permissions#daemon-password)或启用[访问控制](/docs/server/access-and-permissions#access-control)。
 
 ## 握手流程 {#handshake-flow}
 
