@@ -5,6 +5,7 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
+  MutableDaemonConfig,
   MutableDaemonToolGroups,
   MutableDaemonToolsConfigPatch,
 } from "@getpaseo/protocol/messages";
@@ -157,15 +158,8 @@ export function defaultSystemPromptSwitch(scope: Page | Locator): Locator {
 export async function hostSystemPrompts(host: {
   port: number;
 }): Promise<{ defaultSystemPrompt: boolean | undefined; appendSystemPrompt: string }> {
-  const client = await connectDaemonClient<
-    Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
-  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
-  try {
-    const { defaultSystemPrompt, appendSystemPrompt } = (await client.getDaemonConfig()).config;
-    return { defaultSystemPrompt, appendSystemPrompt };
-  } finally {
-    await client.close();
-  }
+  const { defaultSystemPrompt, appendSystemPrompt } = await readHostConfig(host);
+  return { defaultSystemPrompt, appendSystemPrompt };
 }
 
 /** Writes the user's own "System prompt" in Settings → Tools & prompts. */
@@ -180,31 +174,28 @@ export async function saveSystemPrompt(page: Page, prompt: string): Promise<void
   await expect(sheet).toHaveCount(0);
 }
 
-/** Whether the host gives its agents Paseo tools, read from the host itself. */
-export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise<boolean> {
+async function readHostConfig(host: { port: number }): Promise<MutableDaemonConfig> {
   const client = await connectDaemonClient<
     Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
   >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
   try {
-    const config = (await client.getDaemonConfig()).config;
-    return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
+    return (await client.getDaemonConfig()).config;
   } finally {
     await client.close();
   }
+}
+
+/** Whether the host gives its agents Paseo tools, read from the host itself. */
+export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise<boolean> {
+  const config = await readHostConfig(host);
+  return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
 }
 
 /** The host's saved tool groups, read from the host itself. */
 export async function hostToolGroups(host: {
   port: number;
 }): Promise<MutableDaemonToolGroups | undefined> {
-  const client = await connectDaemonClient<
-    Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
-  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
-  try {
-    return (await client.getDaemonConfig()).config.tools?.groups;
-  } finally {
-    await client.close();
-  }
+  return (await readHostConfig(host)).tools?.groups;
 }
 
 /** Saves tool settings on the host, the way Settings does. */

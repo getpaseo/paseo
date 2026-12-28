@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { MutableDaemonConfig, ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { byTestId, isDisabled, mountWithHost, queryTestId } from "@/test/mount-with-host";
+import { createDeferred } from "@/test-utils/deferred";
 import { HostToolsPage } from "./host-page";
 
 const DEFAULT_PROMPT = "Default system prompt";
@@ -22,6 +23,8 @@ const CONFIG: MutableDaemonConfig = {
 async function openToolsSettings(input: {
   features?: ServerInfoStatusPayload["features"];
   patchDaemonConfig?: DaemonClient["patchDaemonConfig"];
+  /** A first config read still on its way, for a host whose config is not cached yet. */
+  firstRead?: Promise<MutableDaemonConfig>;
 }) {
   const serverId = "srv-default-prompt";
   const patchDaemonConfig = vi.fn<DaemonClient["patchDaemonConfig"]>(
@@ -34,9 +37,12 @@ async function openToolsSettings(input: {
   const { connection } = await mountWithHost({
     serverId,
     features: input.features ?? { daemonToolsConfig: true, defaultSystemPrompt: true },
-    initialConfig: CONFIG,
+    initialConfig: input.firstRead ? undefined : CONFIG,
     answers: {
-      getDaemonConfig: async () => ({ requestId: "cfg-1", config: CONFIG }),
+      getDaemonConfig: async () => ({
+        requestId: "cfg-1",
+        config: (await input.firstRead) ?? CONFIG,
+      }),
       patchDaemonConfig,
     },
     element: <HostToolsPage serverId={serverId} />,
@@ -73,6 +79,20 @@ describe("Settings' Default system prompt switch", () => {
 
     await expect.poll(() => defaultPromptSwitch()?.getAttribute("aria-checked")).toBe("true");
     expect(patchDaemonConfig.mock.calls).toEqual([[{ defaultSystemPrompt: true }]]);
+  });
+
+  it("shows no switch position until the host's config arrives", async () => {
+    const firstRead = createDeferred<MutableDaemonConfig>();
+    await openToolsSettings({ firstRead: firstRead.promise });
+
+    expect(document.body.textContent).toContain(DEFAULT_PROMPT);
+    expect(defaultPromptSwitch()).toBeNull();
+
+    await act(async () => {
+      firstRead.resolve({ ...CONFIG, defaultSystemPrompt: true });
+    });
+
+    await expect.poll(() => defaultPromptSwitch()?.getAttribute("aria-checked")).toBe("true");
   });
 
   it("is hidden on a host without it", async () => {

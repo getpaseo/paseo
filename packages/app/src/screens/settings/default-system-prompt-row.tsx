@@ -1,9 +1,8 @@
-import { useMutation } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsRow } from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useDaemonConfig, useDaemonConfigMutation } from "@/hooks/use-daemon-config";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 /** The "Default system prompt" switch for Settings and setup. Each caller owns the value. */
@@ -13,7 +12,8 @@ export function DefaultSystemPromptSwitchRow({
   disabled,
   error,
 }: {
-  value: boolean;
+  /** `null` while the host's config loads. */
+  value: boolean | null;
   onValueChange: (enabled: boolean) => void;
   disabled?: boolean;
   error?: string;
@@ -41,23 +41,17 @@ export function DefaultSystemPromptSwitchRow({
  * feature.
  */
 export function HostDefaultSystemPromptRow({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const { config, patchConfig } = useDaemonConfig(serverId);
-  const { mutate, isPending, error } = useMutation({
-    mutationFn: async (enabled: boolean) => {
-      const result = await patchConfig({ defaultSystemPrompt: enabled });
-      if (!result) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      return result;
-    },
-  });
-  const handleValueChange = useCallback((enabled: boolean) => mutate(enabled), [mutate]);
+  const { config } = useDaemonConfig(serverId);
+  const { mutate, isPending, error } = useDaemonConfigMutation(serverId);
+  const handleValueChange = useCallback(
+    (enabled: boolean) => mutate({ defaultSystemPrompt: enabled }),
+    [mutate],
+  );
 
   return (
     <DefaultSystemPromptSwitchRow
-      value={config?.defaultSystemPrompt === true}
+      value={config ? config.defaultSystemPrompt === true : null}
       onValueChange={handleValueChange}
       disabled={!isConnected || isPending}
       error={error?.message}
