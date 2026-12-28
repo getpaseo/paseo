@@ -2130,6 +2130,43 @@ test("an interrupt the provider runs as a command beside the turn takes no queue
   await recipient.delivery.close();
 });
 
+test("a queued command from an agent travels alone so a following queued message is not coalesced into it", async () => {
+  const recipient = createRecipient({ outOfBand: () => false });
+  recipient.send("queue", "before");
+  await recipient.tick();
+
+  const compact = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "agent-message", agentId: "sender" },
+    messageId: "compact",
+    text: "/compact",
+    activeTurnBehavior: "queue",
+  });
+  const followUp = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "agent-message", agentId: "sender" },
+    messageId: "follow-up",
+    text: "What changed?",
+    activeTurnBehavior: "queue",
+  });
+
+  await recipient.endTurn();
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["before"]]);
+
+  await recipient.endTurn();
+  await expect(compact.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([["before"], ["compact"]]);
+
+  await recipient.endTurn();
+  await expect(followUp.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent.map((entry) => entry.ids)).toEqual([
+    ["before"],
+    ["compact"],
+    ["follow-up"],
+  ]);
+  await recipient.delivery.close();
+});
+
 test("an interrupt keeps its place ahead of a later person's prompt when a queue step is already in line", async () => {
   // The provider is offered waiting messages as commands, so a closed window lines up a
   // queue step behind the dispatch in flight.
