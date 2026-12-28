@@ -251,7 +251,31 @@ describe("cleanupLegacyTerminalAgentHooks", () => {
     };
     const codexConfig = {
       hooks: {
-        Stop: [{ matcher: "", hooks: [{ type: "command", command: "myhooks codex Stop" }] }],
+        Stop: [
+          { matcher: "", hooks: [{ type: "command", command: "myhooks codex Stop" }] },
+          {
+            matcher: "",
+            hooks: [
+              {
+                type: "command",
+                command:
+                  'if [ -n "$PASEO_TERMINAL_ID" ]; then "${PASEO_HOOK_CLI:-paseo}" hooks codex Stop; fi',
+                commandWindows: "notify-me.exe",
+              },
+            ],
+          },
+          {
+            matcher: "",
+            hooks: [
+              {
+                type: "command",
+                command: "echo custom-posix",
+                commandWindows:
+                  'if defined PASEO_TERMINAL_ID (if defined PASEO_HOOK_CLI ("%PASEO_HOOK_CLI%" hooks codex Stop) else (paseo hooks codex Stop)) else (exit /b 0)',
+              },
+            ],
+          },
+        ],
       },
     };
     writeJson(claudePath, claudeConfig);

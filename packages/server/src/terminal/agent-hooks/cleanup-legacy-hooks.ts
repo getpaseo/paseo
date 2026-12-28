@@ -288,16 +288,27 @@ function isLegacyPaseoHook(hook: unknown, target: LegacyConfigTarget): boolean {
   if (!isRecord(hook)) {
     return false;
   }
-  if (matchesAnyPattern(hook.command, target.shellCommandPatterns)) {
-    return true;
-  }
   if (target.windowsCommandPatterns.length === 0) {
-    return false;
+    return matchesAnyPattern(hook.command, target.shellCommandPatterns);
   }
-  return (
-    matchesAnyPattern(hook.commandWindows, target.windowsCommandPatterns) ||
-    matchesAnyPattern(hook.command_windows, target.windowsCommandPatterns)
-  );
+
+  let matchedAny = false;
+  if (hook.command !== undefined) {
+    if (!matchesAnyPattern(hook.command, target.shellCommandPatterns)) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  for (const field of [hook.commandWindows, hook.command_windows]) {
+    if (field === undefined) {
+      continue;
+    }
+    if (!matchesAnyPattern(field, target.windowsCommandPatterns)) {
+      return false;
+    }
+    matchedAny = true;
+  }
+  return matchedAny;
 }
 
 function matchesAnyPattern(value: unknown, patterns: readonly RegExp[]): boolean {
