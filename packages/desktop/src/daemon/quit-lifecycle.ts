@@ -104,6 +104,7 @@ function createDeferredUpdateQuit(): DeferredUpdateQuit {
 
 export function createQuitLifecycle({
   app,
+  cancelLoginShellEnvRead,
   closeTransportSessions,
   restoreOutputMute,
   stopDesktopManagedDaemonIfNeeded,
@@ -113,6 +114,7 @@ export function createQuitLifecycle({
   onUpdateError,
 }: {
   app: BeforeQuitApp;
+  cancelLoginShellEnvRead: () => void;
   closeTransportSessions: () => void;
   restoreOutputMute: () => Promise<void>;
   stopDesktopManagedDaemonIfNeeded: () => Promise<boolean>;
@@ -130,6 +132,8 @@ export function createQuitLifecycle({
   const updateQuit = createDeferredUpdateQuit();
 
   function handleBeforeQuit(event: BeforeQuitEvent): void {
+    // The steps below may be waiting for that environment, so cancelling it also unblocks them.
+    cancelLoginShellEnvRead();
     closeTransportSessions();
     if (quittingForUpdate) return;
     if (quitting) {

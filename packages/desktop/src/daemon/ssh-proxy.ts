@@ -55,7 +55,7 @@ export function resolveSshFailureDetail(failure: string | null, stderr: string):
 }
 
 export function buildSshSpawnEnv(
-  baseEnv: NodeJS.ProcessEnv = process.env,
+  baseEnv: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const env = { ...baseEnv };
@@ -63,7 +63,10 @@ export function buildSshSpawnEnv(
   return env;
 }
 
-export function createSshProxy(target: SshProxyTarget): Promise<SshProxyEndpoint> {
+export function createSshProxy(
+  target: SshProxyTarget,
+  env: NodeJS.ProcessEnv,
+): Promise<SshProxyEndpoint> {
   const sshArgs = buildSshProxyArgs(target);
   let server: Server | null = null;
   let socket: Socket | null = null;
@@ -89,7 +92,7 @@ export function createSshProxy(target: SshProxyTarget): Promise<SshProxyEndpoint
       server = null;
 
       child = spawn("ssh", sshArgs, {
-        env: buildSshSpawnEnv(),
+        env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

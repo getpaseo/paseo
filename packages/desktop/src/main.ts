@@ -5,7 +5,7 @@ process.emitWarning = (() => {}) as typeof process.emitWarning;
 
 import log from "electron-log/main";
 
-import { inheritLoginShellEnv } from "./login-shell-env.js";
+import { loginShellEnv } from "./login-shell-env.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
 import path from "node:path";
@@ -408,7 +408,11 @@ const externalProtocolPolicy = createExternalProtocolPolicy({
   },
 });
 const externalUrlOpener = createExternalUrlOpener({
-  openExternal: shell.openExternal,
+  openExternal: async (url: string) => {
+    // Linux finds the browser through xdg-open on PATH.
+    await loginShellEnv.whenReady();
+    await shell.openExternal(url);
+  },
   openInternal: (target, options) =>
     desktopWindowOwner.openOrFocusNavigation(target, {
       preferredWindow: options?.parentWindow ? ownedDesktopWindow(options.parentWindow) : null,
@@ -1283,13 +1287,14 @@ async function bootstrap(): Promise<void> {
 void runDesktopStartup({
   hasPendingGuiLaunchRequest,
   runCliPassthroughIfRequested,
-  inheritLoginShellEnv,
+  startLoginShellEnv: loginShellEnv.start,
   acquireSingleInstance: setupSingleInstanceLock,
   prestartManagedDaemon,
   bootstrapGui: bootstrap,
 }).catch((error) => {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
   process.stderr.write(`${message}\n`);
+  loginShellEnv.cancel();
   process.exit(1);
 });
 
@@ -1301,6 +1306,7 @@ function showDaemonShutdownDialog(): void {
 
 const quitLifecycle = createQuitLifecycle({
   app,
+  cancelLoginShellEnvRead: loginShellEnv.cancel,
   closeTransportSessions: () => {
     closeAllTransportSessions();
     void browserProxy.dispose().catch((error) => {

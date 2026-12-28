@@ -10,6 +10,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import { resolveLocalTransportSocketPath } from "../../../daemon/local-transport.js";
 import { buildSshSpawnEnv } from "../../../daemon/ssh-proxy.js";
+import { loginShellEnv } from "../../../login-shell-env.js";
 
 export interface TunnelReadyLimits {
   maxFramePayloadBytes: number;
@@ -217,7 +218,7 @@ export async function openTunnelWireConnection(
   const timeoutMs = input.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const target = await resolveTunnelTarget(input.target);
   const transport = createHostTransportFactory(target, undefined, {
-    sshEnv: buildSshSpawnEnv(),
+    sshEnv: buildSshSpawnEnv(await loginShellEnv.whenReady()),
     connectTimeoutMs: timeoutMs,
   })({ url: TRANSPORT_URL });
   return await openTunnelOnTransport(transport, { ticket: input.ticket, timeoutMs });

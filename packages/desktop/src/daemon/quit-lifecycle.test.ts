@@ -150,6 +150,7 @@ describe("quit-lifecycle", () => {
           events.push(`exit:${code}`);
         },
       },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {
         events.push("close-transports");
       },
@@ -205,6 +206,7 @@ describe("quit-lifecycle", () => {
     const exits: number[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
       restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
@@ -227,6 +229,7 @@ describe("quit-lifecycle", () => {
     let preventedQuitCount = 0;
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
       restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
@@ -252,6 +255,7 @@ describe("quit-lifecycle", () => {
     const exits: number[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
       restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
@@ -274,6 +278,7 @@ describe("quit-lifecycle", () => {
     const events: string[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => events.push(`exit:${code}`) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => events.push("close-transports"),
       restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => {
@@ -303,6 +308,7 @@ describe("quit-lifecycle", () => {
     const exits: number[] = [];
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => {},
       restoreOutputMute: noopRestoreOutputMute,
       stopDesktopManagedDaemonIfNeeded: async () => false,
@@ -338,6 +344,7 @@ describe("quit-lifecycle", () => {
           exited.resolve();
         },
       },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => events.push("close-transports"),
       restoreOutputMute: async () => {
         events.push("restore-mute:start");
@@ -373,6 +380,26 @@ describe("quit-lifecycle", () => {
     ]);
   });
 
+  it("stops reading the login shell env first, so quitting never waits for a slow shell", async () => {
+    const shellEnv = deferred<void>();
+    const exited = deferred<number>();
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: (code) => exited.resolve(code) },
+      cancelLoginShellEnvRead: () => shellEnv.resolve(),
+      closeTransportSessions: () => {},
+      restoreOutputMute: () => shellEnv.promise,
+      stopDesktopManagedDaemonIfNeeded: async () => false,
+      installAppUpdateOnQuit: async () => false,
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => {},
+      onUpdateError: () => {},
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => {} });
+
+    await expect(exited.promise).resolves.toBe(0);
+  });
+
   it("keeps a repeated quit blocked while restoreOutputMute is still running", async () => {
     const restoreStarted = deferred<void>();
     const releaseRestore = deferred<void>();
@@ -387,6 +414,7 @@ describe("quit-lifecycle", () => {
           exited.resolve();
         },
       },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => events.push("close-transports"),
       restoreOutputMute: async () => {
         events.push("restore-mute:start");
@@ -433,6 +461,7 @@ describe("quit-lifecycle", () => {
 
     const quitLifecycle = createQuitLifecycle({
       app: { exit: () => events.push("exit") },
+      cancelLoginShellEnvRead: () => {},
       closeTransportSessions: () => events.push("close-transports"),
       restoreOutputMute: async () => {
         events.push("restore-mute");
