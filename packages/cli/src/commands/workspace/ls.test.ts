@@ -153,12 +153,23 @@ describe("workspace ls", () => {
     fetchWorkspaces.mockResolvedValue(
       page([
         workspace("cold", { project }),
-        workspace("detached", { project, gitRuntime: { currentBranch: null } }),
+        workspace("managed", {
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          projectKind: null,
+          workspaceKind: "local_checkout",
+          branch: "feature/managed",
+        }),
+        workspace("recorded", { project, branch: "feature/preferred" }),
+        workspace("detached", { project, branch: "stale", gitRuntime: { currentBranch: null } }),
       ]),
     );
 
     expect(JSON.parse(await list("--json"))).toMatchObject([
       { workspaceId: "cold", branch: "feature/recorded" },
+      { workspaceId: "managed", branch: "feature/managed" },
+      { workspaceId: "recorded", branch: "feature/preferred" },
       { workspaceId: "detached", branch: null },
     ]);
   });

@@ -21,7 +21,7 @@ function toWorkspaceListRow(workspace: WorkspaceDescriptorPayload) {
     labels: workspace.labels ?? [],
     branch:
       currentBranch === undefined
-        ? (workspace.project?.checkout.currentBranch ?? null)
+        ? (workspace.branch ?? workspace.project?.checkout.currentBranch ?? null)
         : currentBranch,
     pullRequest: pullRequest
       ? {
