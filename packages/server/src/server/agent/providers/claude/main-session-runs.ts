@@ -41,6 +41,8 @@ interface Run {
   openedBy: string | null;
   promptId: string | null;
   stopState: "running" | "pending" | "stopped";
+  /** Sent interrupts that could still account for an abort, even after a local timeout. */
+  interrupts?: number;
 }
 
 /**
@@ -167,6 +169,16 @@ export class ClaudeMainSessionRuns {
     return messageIds;
   }
 
+  trackInterrupt(promptId: string): (() => void) | undefined {
+    const run = this.run;
+    if (!run || run.promptId !== promptId) return;
+    run.interrupts = (run.interrupts ?? 0) + 1;
+    // A retry can overlap the original SDK call. A refusal only retires its own attempt.
+    return () => {
+      if (run.interrupts) run.interrupts--;
+    };
+  }
+
   confirmStop(promptId: string): void {
     if (this.run?.promptId === promptId && this.run.stopState === "pending") {
       this.run.stopState = "stopped";
@@ -232,14 +244,23 @@ export class ClaudeMainSessionRuns {
   private observeRun(message: SDKMessage): MainSessionStep {
     const isInit = isClaudeTurnInit(message);
     if (isInit) this.run ??= { openedBy: null, promptId: null, stopState: "running" };
-    // The aborted result can arrive before interrupt() replies. Route that frame like
-    // a confirmed Stop so the pending caller owns cancellation and tool cleanup.
     if (
-      this.run?.stopState === "pending" &&
+      this.run?.promptId &&
+      this.run.interrupts &&
       message.type === "result" &&
       message.subtype === "error_during_execution" &&
       message.errors.some((error) => /^request was aborted\.?$/i.test(error.trim()))
     ) {
+      if (this.run.stopState === "running") {
+        // The Stop caller timed out. Let the normal dropped-prompt path finish the turn.
+        const promptId = this.run.promptId;
+        this.closeRun();
+        return {
+          owner: { kind: "dropped", promptId },
+          startsMessage: false,
+          autonomousTurn: "unchanged",
+        };
+      }
       this.run.stopState = "stopped";
     }
     const owner = this.owner;

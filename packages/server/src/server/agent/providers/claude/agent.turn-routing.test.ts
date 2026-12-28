@@ -255,6 +255,42 @@ describe("Stop", () => {
     ).toEqual([outcome]);
   });
 
+  test.each([
+    { reply: "pending", outcome: "turn_canceled" },
+    { reply: "accepted", outcome: "turn_canceled" },
+    { reply: "refused", outcome: "turn_failed" },
+  ])(
+    "routes an abort after local timeout with the interrupt $reply",
+    async ({ reply, outcome }) => {
+      const { claude, session, events } = await connectDuringAlpha();
+      let accept!: () => void;
+      let refuse!: (error: Error) => void;
+      claude.interrupt.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            accept = resolve;
+            refuse = reject;
+          }),
+      );
+      vi.useFakeTimers();
+      const timeout = expect(session.interrupt()).rejects.toThrow("Timed out");
+      await vi.advanceTimersByTimeAsync(3_000);
+      await timeout;
+      if (reply === "refused") refuse(new Error("Stop refused"));
+      if (reply === "accepted") accept();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+      claude.emit(createAbortedResult());
+      await claude.drained();
+      accept();
+      expect(
+        events
+          .filter((event) => event.type === "turn_canceled" || event.type === "turn_failed")
+          .map((event) => event.type),
+      ).toEqual([outcome]);
+    },
+  );
+
   test("waits until Claude has finished the stopped turn", async () => {
     const { claude, session } = await connectDuringAlpha();
 

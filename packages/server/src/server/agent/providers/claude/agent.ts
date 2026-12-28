@@ -5762,7 +5762,13 @@ class ClaudeAgentSession implements AgentSession {
         return;
       }
       const settled = this.runs.stoppedWorkSettled();
-      await query.interrupt();
+      const refused = pending && this.runs.trackInterrupt(pending.promptId);
+      try {
+        await query.interrupt();
+      } catch (error) {
+        refused?.();
+        throw error;
+      }
       if (current && pending) {
         this.runs.confirmStop(pending.promptId);
         pending.acknowledge();
