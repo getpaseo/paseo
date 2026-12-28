@@ -75,11 +75,19 @@ export interface FakeCodexAppServer {
   assertNoErrors(): void;
   waitForTurnStart(occurrence?: number): Promise<JsonObject>;
   waitForRequest(method: string): Promise<JsonObject>;
+  waitForInterruptRejection(): Promise<void>;
   disconnect(): void;
   nextResponse(): Promise<string>;
   startsTurn(params: { threadId: string; turnId?: string }): void;
   startsCompaction(params: { threadId: string; itemId: string }): void;
   updatesPlan(params: { threadId: string; steps: string[] }): void;
+  acceptsUserMessage(params: {
+    threadId: string;
+    turnId: string;
+    itemId: string;
+    text: string;
+  }): void;
+  addsHookContext(params: { threadId: string; turnId: string; itemId: string; text: string }): void;
   completesHook(params: FakeHookCompletion): void;
   completeTurn(params?: {
     threadId?: string;
@@ -184,6 +192,10 @@ export function createFakeCodexAppServer(
   const recordedRollbacks: JsonObject[] = [];
   let nextTurnId = 1;
   let activeTurnId: string | null = null;
+  let rejectedInterrupt!: () => void;
+  const interruptRejection = new Promise<void>((resolve) => {
+    rejectedInterrupt = resolve;
+  });
   const pendingInterrupts: Array<{ id: number }> = [];
   const PENDING_RESPONSE = Symbol("pending");
   const responseHandlers: Record<string, FakeCodexAppServerHandler> = {
@@ -312,7 +324,11 @@ export function createFakeCodexAppServer(
         }
         const rpcError = toJsonObject(result).__jsonRpcError;
         if (rpcError) {
-          child.stdout.write(`${JSON.stringify({ id: message.id, error: rpcError })}\n`);
+          child.stdout.write(`${JSON.stringify({ id: message.id, error: rpcError })}\n`, () => {
+            // The in-memory stream delivers the response synchronously. Drain the
+            // client's rejection continuations before releasing the late event.
+            if (message.method === "turn/interrupt") setImmediate(rejectedInterrupt);
+          });
           return undefined;
         }
         child.stdout.write(`${JSON.stringify({ id: message.id, result })}\n`);
@@ -449,6 +465,7 @@ export function createFakeCodexAppServer(
       );
       return toJsonObject(message.params);
     },
+    waitForInterruptRejection: () => interruptRejection,
     disconnect() {
       child.emit("exit", null, "SIGTERM");
     },
@@ -486,6 +503,24 @@ export function createFakeCodexAppServer(
           },
         })}\n`,
       );
+    },
+    acceptsUserMessage({ threadId, turnId, itemId, text }) {
+      const params = {
+        threadId,
+        turnId,
+        item: { type: "userMessage", id: itemId, content: [{ type: "text", text }] },
+      };
+      writeNotification("item/started", params);
+      writeNotification("item/completed", params);
+    },
+    addsHookContext({ threadId, turnId, itemId, text }) {
+      const params = {
+        threadId,
+        turnId,
+        item: { type: "hookPrompt", id: itemId, fragments: [{ text, hookRunId: "hook-run" }] },
+      };
+      writeNotification("item/started", params);
+      writeNotification("item/completed", params);
     },
     completesHook({ threadId, turnId, ...run }) {
       writeNotification("hook/completed", { threadId, turnId, run });

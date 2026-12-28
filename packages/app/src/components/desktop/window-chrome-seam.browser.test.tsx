@@ -1,6 +1,9 @@
+import { page } from "vitest/browser";
+import { CompactSidebarTopChrome } from "./compact-sidebar-top-chrome";
+import { createSettledPanelStore, SettledPanelContext } from "@/mobile-panels/settled-panel";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { Text } from "react-native";
+import { Dimensions, Text } from "react-native";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface.web";
 import { DesktopWindowControls } from "@/components/desktop/window-controls";
@@ -91,27 +94,8 @@ describe("window chrome seam", () => {
       ),
     );
 
-    const onSurface = container.querySelector('[data-testid="drag-surface-on"]');
-    const offSurface = container.querySelector('[data-testid="drag-surface-off"]');
-    const dragRegions = onSurface?.querySelectorAll("[data-window-drag-region]");
-    expect(dragRegions?.length).toBe(1);
-    const dragOverlay = dragRegions?.[0] as HTMLElement;
-    expect(getComputedStyle(dragOverlay).position).toBe("absolute");
-    expect(getComputedStyle(dragOverlay).getPropertyValue("-webkit-app-region")).toBe("drag");
-    const resizer = dragOverlay.nextElementSibling as HTMLElement | null;
-    expect(resizer).not.toBeNull();
-    expect(getComputedStyle(resizer as HTMLElement).position).toBe("absolute");
-    expect(getComputedStyle(resizer as HTMLElement).top).toBe("0px");
-    expect(getComputedStyle(resizer as HTMLElement).height).toBe("4px");
-    expect(getComputedStyle(resizer as HTMLElement).getPropertyValue("-webkit-app-region")).toBe(
-      "no-drag",
-    );
-    expect(offSurface?.querySelectorAll("[data-window-drag-region]").length).toBe(0);
-    expect(
-      [...(offSurface?.querySelectorAll("div") ?? [])].some(
-        (node) => getComputedStyle(node).getPropertyValue("-webkit-app-region") === "no-drag",
-      ),
-    ).toBe(false);
+    expectChrome("drag-surface-on", true);
+    expectChrome("drag-surface-off", false);
   });
 
   it("drives DesktopWindowControls through WindowChromeProvider and DesktopCaptionButton", async () => {
@@ -152,3 +136,59 @@ describe("window chrome seam", () => {
     expect(container.querySelector('[data-testid="desktop-window-controls"]')).toBeNull();
   });
 });
+
+function expectChrome(testID: string, active: boolean) {
+  const surface = container.querySelector(`[data-testid="${testID}"]`)!;
+  const regions = surface.querySelectorAll("[data-window-drag-region]");
+  const edges = [...surface.querySelectorAll("*")].filter(
+    (node) => getComputedStyle(node).getPropertyValue("-webkit-app-region") === "no-drag",
+  );
+  expect(regions).toHaveLength(active ? 1 : 0);
+  expect(edges).toHaveLength(active ? 1 : 0);
+  if (!active) return;
+  const overlay = getComputedStyle(regions[0]);
+  expect(overlay.position).toBe("absolute");
+  expect(overlay.getPropertyValue("-webkit-app-region")).toBe("drag");
+  const edge = getComputedStyle(edges[0]);
+  expect(edge.position).toBe("absolute");
+  expect(edge.top).toBe("0px");
+  expect(edge.height).toBe("4px");
+}
+
+it.each([480, 1024])(
+  "keeps drag and resize regions on the right surfaces at %ipx",
+  async (width) => {
+    await page.viewport(width, 800);
+    await vi.waitFor(() => expect(Dimensions.get("window").width).toBe(width));
+    const compact = width < 600;
+    installElectronDesktop("custom-windows");
+    const settled = createSettledPanelStore({ target: "agent", revision: 0 });
+    act(() =>
+      root.render(
+        <SettledPanelContext.Provider value={settled}>
+          <TitlebarDragSurface testID="center">
+            <Text>New workspace</Text>
+          </TitlebarDragSurface>
+          <div data-testid="drawer">
+            {compact ? (
+              <CompactSidebarTopChrome />
+            ) : (
+              <TitlebarDragSurface>
+                <Text>Sidebar</Text>
+              </TitlebarDragSurface>
+            )}
+          </div>
+        </SettledPanelContext.Provider>,
+      ),
+    );
+
+    expectChrome("center", true);
+    expectChrome("drawer", !compact);
+    act(() => settled.setState({ target: "agent-list", revision: 1 }));
+    expectChrome("center", !compact);
+    expectChrome("drawer", true);
+    act(() => settled.setState({ target: "agent", revision: 2 }));
+    expectChrome("center", true);
+    expectChrome("drawer", !compact);
+  },
+);

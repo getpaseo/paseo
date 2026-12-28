@@ -2,11 +2,21 @@ import React, {
   forwardRef,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useReducer,
   useState,
 } from "react";
-import { Platform, TextInput } from "react-native";
+import {
+  codegenNativeCommands,
+  Platform,
+  type StyleProp,
+  StyleSheet,
+  TextInput,
+  type TextInputProps,
+  type TextStyle,
+  useWindowDimensions,
+} from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import PasteInput, {
@@ -28,12 +38,126 @@ type NativeInput = (TextInput | PasteTextInputInstance) & {
   getNativeRef?(): unknown;
 };
 
+interface NativeTextCommands {
+  /** Null `text` keeps the text; negative offsets keep the caret. */
+  setTextAndSelection(
+    view: unknown,
+    eventCount: number,
+    text: string | null,
+    start: number,
+    end: number,
+  ): void;
+}
+
+const nativeTextCommands = codegenNativeCommands<NativeTextCommands>({
+  supportedCommands: ["setTextAndSelection"],
+});
+
+/**
+ * The styles React Native draws into the text itself (`BaseTextProps.cpp`). If a change to one is
+ * missed, iOS puts old text back. If a layout style were here, typing that grows the input would
+ * send the text back.
+ */
+const TEXT_STYLES = [
+  "backgroundColor",
+  "color",
+  "fontFamily",
+  "fontSize",
+  "fontStyle",
+  "fontVariant",
+  "fontWeight",
+  "letterSpacing",
+  "lineHeight",
+  "opacity",
+  "textAlign",
+  "textDecorationColor",
+  "textDecorationLine",
+  "textDecorationStyle",
+  "textShadowColor",
+  "textShadowOffset",
+  "textShadowRadius",
+  "textTransform",
+  "writingDirection",
+] as const satisfies readonly (keyof TextStyle)[];
+
+function describeTextStyle(style: StyleProp<TextStyle>): string {
+  const flat: TextStyle = StyleSheet.flatten(style) ?? {};
+  return JSON.stringify(TEXT_STYLES.map((name) => flat[name]));
+}
+
+/**
+ * The text React holds for the native input, sent as its `text` prop.
+ *
+ * Most platforms get the current text on every render. Android needs that: Fabric re-measures the
+ * input when the prop changes, while a native edit only refreshes a cached spannable, and batched
+ * IME deletes (Gboard hold-to-delete) leave the height of the previous content behind.
+ *
+ * On iOS a changed prop makes the native view reassign its whole string. While an IME is composing
+ * that cancels the composition and moves the caret (react-native#58807), so typed text stays out of
+ * the prop. It catches up only when:
+ * - The text is drawn differently: React Native draws this prop again when the text style or the
+ *   system font size changes.
+ * - It is empty: until the prop has held text, React Native measures the input as its placeholder,
+ *   so the input would never grow. That write matches the text on screen, which native leaves alone.
+ */
+function useNativeText(
+  textRef: React.RefObject<string>,
+  style: StyleProp<TextStyle>,
+  inputRevision: number,
+): string {
+  const { fontScale } = useWindowDimensions();
+  const drawnAs = `${inputRevision}:${fontScale}:${describeTextStyle(style)}`;
+  const [sent, setSent] = useState(() => ({ drawnAs, text: textRef.current }));
+  if (Platform.OS !== "ios") return textRef.current;
+  const isFirstText = sent.text === "" && textRef.current !== "";
+  if (sent.drawnAs === drawnAs && !isFirstText) return sent.text;
+  const next = { drawnAs, text: textRef.current };
+  setSent(next);
+  return next.text;
+}
+
+interface TextSelection {
+  start: number;
+  end: number;
+}
+
+/**
+ * `setNativeProps` patches the `text` prop. It does nothing when the prop already holds this text,
+ * whatever the user typed over it, and the patch comes back with a later style change. The command
+ * compares against the text on screen and leaves the prop alone.
+ */
+function writeIosText(
+  input: NativeInput,
+  eventCount: number,
+  text: string,
+  selection?: TextSelection,
+): void {
+  const view = input.getNativeRef?.() ?? input;
+  const { start, end } = selection ?? { start: -1, end: -1 };
+  nativeTextCommands.setTextAndSelection(view, eventCount, text, start, end);
+}
+
+function writeNativeText(input: NativeInput, text: string, selection?: TextSelection): void {
+  if (input.replaceText) {
+    input.replaceText(text, selection);
+    return;
+  }
+  if (text === "") {
+    input.clear?.();
+    return;
+  }
+  input.setNativeProps?.({ text, ...(selection ? { selection } : {}) });
+  if (selection) input.setSelection?.(selection.start, selection.end);
+}
+
 export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextInputProps>(
   function EditingTextInputNative(allProps, ref) {
     const isInsideBottomSheet = useIsInsideBottomSheet();
     const {
       initialValue = "",
+      onChange,
       onChangeText,
+      onSelectionChange,
       onPasteImages,
       onPasteError,
       variant = isInsideBottomSheet ? "bottom-sheet" : "default",
@@ -55,16 +179,43 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // once the view is attached.
     const isAwaitingReplacementRef = useRef(false);
     const [replacement, setReplacement] = useState({ revision: 0, autoFocus: false });
-    // Fabric re-measures the Android input when its `text` prop changes. A native edit only
-    // refreshes a cached spannable, and batched IME deletes (Gboard hold-to-delete) leave the
-    // measured height at the previous content, so an emptied draft keeps several lines. Render
-    // again after every edit so `defaultValue` carries the current text and the input is
-    // re-measured. Only this leaf renders; the composer stays isolated from typing.
-    const [, bumpTextRevision] = useReducer((revision: number) => revision + 1, 0);
+    const nativeText = useNativeText(textRef, props.style, replacement.revision);
+    // Renders this leaf alone, so the composer stays isolated from typing. `useNativeText` decides
+    // whether native gets the text.
+    const [, renderText] = useReducer((revision: number) => revision + 1, 0);
+    // Native counts its edits and refuses a command that has not seen the latest one.
+    const nativeEditsRef = useRef<{ input: NativeInput | null; count: number }>({
+      input: null,
+      count: 0,
+    });
+
+    // A caller can replace this whole editor while the native input still has events queued.
+    const isMountedRef = useRef(true);
+    useLayoutEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+      };
+    }, []);
 
     const assignInputRef = useCallback((input: NativeInput | null) => {
       inputRef.current = input;
-      if (input) isAwaitingReplacementRef.current = false;
+      if (!input) return;
+      isAwaitingReplacementRef.current = false;
+      // React Native detaches and attaches the same input after each edit.
+      if (nativeEditsRef.current.input !== input) nativeEditsRef.current = { input, count: 0 };
+    }, []);
+
+    const writeText = useCallback((nextText: string, selection?: TextSelection) => {
+      textRef.current = nextText;
+      const input = inputRef.current;
+      if (!input) return;
+      if (Platform.OS === "ios") {
+        writeIosText(input, nativeEditsRef.current.count, nextText, selection);
+        renderText();
+        return;
+      }
+      writeNativeText(input, nextText, selection);
     }, []);
 
     const setReplacementFocus = useCallback((autoFocus: boolean) => {
@@ -97,22 +248,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         },
         isFocused: () => inputRef.current?.isFocused?.() ?? false,
         getText: () => textRef.current,
-        replaceText: (nextText, selection) => {
-          textRef.current = nextText;
-          if (inputRef.current?.replaceText) {
-            inputRef.current.replaceText(nextText, selection);
-            return;
-          }
-          if (nextText === "") {
-            inputRef.current?.clear?.();
-            return;
-          }
-          inputRef.current?.setNativeProps?.({
-            text: nextText,
-            ...(selection ? { selection } : {}),
-          });
-          if (selection) inputRef.current?.setSelection?.(selection.start, selection.end);
-        },
+        replaceText: (nextText, selection) => writeText(nextText, selection),
         setSelection: (selection) => {
           if (inputRef.current?.setSelection) {
             inputRef.current.setSelection(selection.start, selection.end);
@@ -121,30 +257,40 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           inputRef.current?.setNativeProps?.({ selection });
         },
         reset: () => {
-          textRef.current = "";
           const autoFocus = inputRef.current?.isFocused?.() ?? false;
-          if (inputRef.current?.replaceText) {
-            inputRef.current.replaceText("");
-          } else {
-            inputRef.current?.clear?.();
-          }
+          writeText("");
           isAwaitingReplacementRef.current = true;
           setReplacement((current) => ({ revision: current.revision + 1, autoFocus }));
         },
         getNativeRef: () => inputRef.current?.getNativeRef?.() ?? inputRef.current,
       }),
-      [setReplacementFocus],
+      [setReplacementFocus, writeText],
     );
 
+    // Native reports the count here just before it reports the text.
+    const handleChange = useCallback(
+      (event: Parameters<NonNullable<TextInputProps["onChange"]>>[0]) => {
+        nativeEditsRef.current.count = event.nativeEvent.eventCount;
+        onChange?.(event);
+      },
+      [onChange],
+    );
     const handleChangeText = useCallback(
       (nextText: string) => {
+        if (!isMountedRef.current) return;
         textRef.current = nextText;
         // Soft and hardware keyboards type without touching the app's root view.
         reportNativeUserActivity();
         onChangeText?.(nextText);
-        bumpTextRevision();
+        renderText();
       },
       [onChangeText],
+    );
+    const handleSelectionChange = useCallback(
+      (event: Parameters<NonNullable<typeof onSelectionChange>>[0]) => {
+        if (isMountedRef.current) onSelectionChange?.(event);
+      },
+      [onSelectionChange],
     );
     const handlePaste = useCallback(
       (error: string | null | undefined, files: PastedFile[]) => {
@@ -166,8 +312,10 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           autoFocus={autoFocus}
           key={replacement.revision}
           ref={assignInputRef as React.Ref<PasteTextInputInstance>}
-          defaultValue={textRef.current}
+          defaultValue={nativeText}
+          onChange={handleChange}
           onChangeText={handleChangeText}
+          onSelectionChange={handleSelectionChange}
           onPaste={handlePaste}
         />
       );
@@ -179,8 +327,10 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           autoFocus={autoFocus}
           key={replacement.revision}
           ref={assignInputRef as unknown as React.Ref<never>}
-          defaultValue={textRef.current}
+          defaultValue={nativeText}
+          onChange={handleChange}
           onChangeText={handleChangeText}
+          onSelectionChange={handleSelectionChange}
         />
       );
     }
@@ -190,8 +340,10 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         autoFocus={autoFocus}
         key={replacement.revision}
         ref={assignInputRef as React.Ref<TextInput>}
-        defaultValue={textRef.current}
+        defaultValue={nativeText}
+        onChange={handleChange}
         onChangeText={handleChangeText}
+        onSelectionChange={handleSelectionChange}
       />
     );
   },

@@ -549,7 +549,6 @@ function runWorker(argv: string[]): void {
       const listed: WorkerListedTerminal = {
         terminal: toTerminalInfo(session),
         state: terminalMetadata(session),
-        activityToken: manager.getTerminalActivityToken(session.id),
         replayPreamble: session.getReplayPreamble(),
       };
       if (exitInfo) listed.exitInfo = exitInfo;

@@ -231,6 +231,32 @@ describe("wrapSessionProvider", () => {
     expect(wrapped.steerActiveTurn).toBeUndefined();
   });
 
+  test("reports the derived provider inside model_changed runtime info", () => {
+    class ModelChangingSession extends FakeSession {
+      override subscribe(callback: (event: AgentStreamEvent) => void) {
+        callback({
+          type: "model_changed",
+          provider: "claude",
+          runtimeInfo: { ...RUNTIME_INFO, provider: "claude", model: "sonnet" },
+        });
+        return () => {};
+      }
+    }
+    const events: AgentStreamEvent[] = [];
+
+    wrapSessionProvider("custom-claude", new ModelChangingSession()).subscribe((event) =>
+      events.push(event),
+    );
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "model_changed",
+        provider: "custom-claude",
+        runtimeInfo: expect.objectContaining({ provider: "custom-claude", model: "sonnet" }),
+      }),
+    ]);
+  });
+
   test("propagates steering failure without interrupting or replacing the turn", async () => {
     const error = new Error("Provider steer transport failed");
     class RejectingSession extends FakeSession {

@@ -50,7 +50,7 @@ export interface WorkspaceLaunchesSectionProps {
   liveTerminalIds?: readonly string[];
   onLaunchError: (launchName: string, error: WorkspaceLaunchError) => void;
   onClearLaunchError: (launchName: string) => void;
-  onLaunchTerminalStarted?: (terminalId: string) => void;
+  onLaunchTerminalStarted?: (terminalId: string, launchName: string) => void;
   onViewTerminal?: (terminalId: string) => void;
   onOpenUrlInBrowserTab?: (url: string) => void;
 }
@@ -635,7 +635,7 @@ export function WorkspaceLaunchesSection({
     onSuccess: (result, launchName) => {
       onClearLaunchError(launchName);
       if (result.launch?.terminalId) {
-        onLaunchTerminalStarted?.(result.launch.terminalId);
+        onLaunchTerminalStarted?.(result.launch.terminalId, launchName);
       }
     },
   });

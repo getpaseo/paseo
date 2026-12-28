@@ -12,6 +12,7 @@ import {
   type WorktreeConfig,
   type WorktreeSetupCommandResult,
   type WorktreeRuntimeEnv,
+  type PrepareWorktreeLifecycleCommand,
 } from "../utils/worktree.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
@@ -28,6 +29,7 @@ import {
   getAllReservedWorkspaceServicePorts,
   requirePlannedWorkspaceServicePort,
   refreshWorkspaceServicePort,
+  type WorkspaceServicePortAllocationRequest,
   releaseWorkspaceServicePorts,
 } from "./workspace-service-port-registry.js";
 import type {
@@ -381,6 +383,8 @@ export interface SpawnWorkspaceScriptOptions {
   tunnelManager?: Pick<TunnelManager, "close"> | null;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
   globalServicePorts?: PaseoServicePortAllocation;
+  /** Lets plugins wrap or refuse a service's port script; see `command.run.before`. */
+  prepareCommand?: PrepareWorktreeLifecycleCommand;
   workspaceRuntimeEnvironment?: Pick<WorkspaceRuntimeEnvironmentService, "ensure"> &
     Partial<Pick<WorkspaceRuntimeEnvironmentService, "getReservedPorts">>;
   logger?: Logger;
@@ -402,6 +406,7 @@ async function setupServiceScript(params: {
   daemonListenHost: string | null | undefined;
   existingRuntimeEntry: ReturnType<WorkspaceScriptRuntimeStore["get"]>;
   servicePortAllocation: PaseoServicePortAllocation | undefined;
+  prepareCommand: PrepareWorktreeLifecycleCommand | undefined;
   getReservedPorts?: () => ReadonlySet<number>;
 }): Promise<ServiceScriptSetupResult> {
   const {
@@ -414,6 +419,7 @@ async function setupServiceScript(params: {
     daemonListenHost,
     existingRuntimeEntry,
     servicePortAllocation,
+    prepareCommand,
     getReservedPorts,
   } = params;
 
@@ -430,19 +436,21 @@ async function setupServiceScript(params: {
     serviceDeclarations.map((serviceDeclaration) => serviceDeclaration.scriptName),
   );
 
+  const allocatePort = (request: WorkspaceServicePortAllocationRequest) =>
+    allocateWorkspaceServicePort({
+      allocation: servicePortAllocation,
+      prepareCommand,
+      cwd: repoRoot,
+      scriptName: request.scriptName,
+      workspaceId,
+      branchName,
+      reservedPorts: request.reservedPorts,
+    });
   const plannedPorts = await ensureWorkspaceServicePortPlan({
     workspaceId,
     services: serviceDeclarations,
     getReservedPorts,
-    allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
-      allocateWorkspaceServicePort({
-        allocation: servicePortAllocation,
-        cwd: repoRoot,
-        scriptName: serviceScriptName,
-        workspaceId,
-        branchName,
-        reservedPorts,
-      }),
+    allocatePort,
   });
   const port =
     existingRuntimeEntry?.lifecycle === "stopped"
@@ -450,15 +458,7 @@ async function setupServiceScript(params: {
           workspaceId,
           service: { scriptName, port: config.port },
           getReservedPorts,
-          allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
-            allocateWorkspaceServicePort({
-              allocation: servicePortAllocation,
-              cwd: repoRoot,
-              scriptName: serviceScriptName,
-              workspaceId,
-              branchName,
-              reservedPorts,
-            }),
+          allocatePort,
         })
       : requirePlannedWorkspaceServicePort(plannedPorts, scriptName);
 
@@ -616,6 +616,7 @@ export async function spawnWorkspaceScript(
     tunnelManager,
     projectConfigStore,
     globalServicePorts,
+    prepareCommand,
     workspaceRuntimeEnvironment,
     logger,
     onLifecycleChanged,
@@ -681,6 +682,7 @@ export async function spawnWorkspaceScript(
           }
           return ports;
         },
+        prepareCommand,
       });
       port = serviceSetup.port;
       env = { ...workspaceRuntime?.env, ...serviceSetup.env };

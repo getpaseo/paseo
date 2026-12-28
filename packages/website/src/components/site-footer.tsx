@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { PAGE_INSET_CLASS, PAGE_RAIL_CLASS } from "~/components/page-frame";
+import { DISCORD_URL } from "~/community";
+import { PAGE_CONTAINER_CLASS, PAGE_INSET_CLASS, PAGE_RAIL_CLASS } from "~/components/page-frame";
 import { SponsorsSection } from "~/components/sponsorship";
 import { getAlternativePages } from "~/data/alternative-pages";
 import { appStoreUrl, playStoreUrl, webAppUrl } from "~/downloads";
@@ -13,6 +14,8 @@ export interface SiteFooterProps {
    * sponsors in their content turn the band off.
    */
   sponsors?: "footer" | "sponsor-page" | false;
+  /** Whether the default width continues the page's rules and rails. */
+  framed?: boolean;
 }
 
 const NON_DEFAULT_WIDTH_CLASSES: Record<
@@ -35,7 +38,11 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
   );
 }
 
-export function SiteFooter({ width = "default", sponsors = "footer" }: SiteFooterProps) {
+export function SiteFooter({
+  width = "default",
+  sponsors = "footer",
+  framed = true,
+}: SiteFooterProps) {
   const { t } = useTranslation();
   const locale = useLocale();
   const localize = useLocalizePath();
@@ -69,6 +76,7 @@ export function SiteFooter({ width = "default", sponsors = "footer" }: SiteFoote
           {page("/codex", "Codex")}
           {page("/opencode", "OpenCode")}
           {page("/antigravity", "Antigravity")}
+          {page("/mistral-vibe", "Mistral Vibe")}
           {page("/muse-code", "Muse Code")}
           {page("/agents", t("footer.allProviders"))}
         </div>
@@ -86,7 +94,7 @@ export function SiteFooter({ width = "default", sponsors = "footer" }: SiteFoote
       <div className="space-y-3">
         <p className={COLUMN_HEADING_CLASS}>{t("footer.community")}</p>
         <div className="space-y-2">
-          <ExternalLink href="https://discord.gg/jz8T2uahpH">Discord</ExternalLink>
+          <ExternalLink href={DISCORD_URL}>Discord</ExternalLink>
           <ExternalLink href="https://www.reddit.com/r/PaseoAI/">Reddit</ExternalLink>
           <ExternalLink href="https://github.com/getpaseo/paseo">GitHub</ExternalLink>
         </div>
@@ -104,6 +112,16 @@ export function SiteFooter({ width = "default", sponsors = "footer" }: SiteFoote
       </div>
     </div>
   );
+
+  if (width === "default" && !framed) {
+    return (
+      <footer
+        className={`${PAGE_CONTAINER_CLASS} ${PAGE_INSET_CLASS} pt-24 pb-12 md:pt-30 md:pb-14`}
+      >
+        {columns}
+      </footer>
+    );
+  }
 
   if (width === "default") {
     return (

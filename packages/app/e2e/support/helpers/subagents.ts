@@ -143,6 +143,11 @@ export async function seedParentWithCrossWorkspaceSubagent(
   };
 }
 
+/** The subagents pill on screen. Chats kept mounted in background tabs have their own. */
+export function visibleSubagentsPill(page: Page): Locator {
+  return page.getByTestId("subagents-track-header").filter({ visible: true });
+}
+
 /**
  * Opens the subagents panel, and leaves it open if it already is — the pill is a toggle, and a
  * second click would close the thing the caller is about to assert on. The panel also closes on
@@ -151,7 +156,7 @@ export async function seedParentWithCrossWorkspaceSubagent(
 export async function openSubagentsTrack(page: Page): Promise<void> {
   const panel = page.getByTestId("subagents-track-header-panel");
   if ((await panel.count()) === 0) {
-    await page.getByTestId("subagents-track-header").click();
+    await visibleSubagentsPill(page).click();
   }
   await expect(panel).toBeVisible({ timeout: 30_000 });
 }
@@ -655,52 +660,4 @@ function parseSessionMessage<T>(text: string | null): T | null {
   } catch {
     return null;
   }
-}
-
-export interface SubagentRowFrame {
-  facts: string | null;
-  meta: string | null;
-  /** Layout size, which the panel's open animation does not scale. */
-  rowSize: string;
-  panelSize: string;
-}
-
-/**
- * Opens the subagents panel and reads the row on every painted frame until the panel settles,
- * so a value the row paints and then replaces shows up even when it lasts one frame.
- */
-export async function openSubagentsTrackRecordingRow(
-  page: Page,
-  childId: string,
-): Promise<SubagentRowFrame[]> {
-  await page.evaluate((rowId) => {
-    const frames: SubagentRowFrame[] = [];
-    // The window starts at the row's first painted frame, so a slow click cannot use it up.
-    let firstPaint: number | null = null;
-    const read = (testId: string) =>
-      document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
-    const size = (element: HTMLElement) => `${element.offsetWidth}x${element.offsetHeight}`;
-    const tick = () => {
-      const row = read(`subagents-track-row-${rowId}`);
-      const panel = read("subagents-track-header-panel");
-      if (row && panel) {
-        firstPaint ??= performance.now();
-        frames.push({
-          facts: read(`subagents-track-row-facts-${rowId}`)?.textContent ?? null,
-          meta: read(`subagents-track-row-meta-${rowId}`)?.textContent ?? null,
-          rowSize: size(row),
-          panelSize: size(panel),
-        });
-      }
-      if (firstPaint === null || performance.now() - firstPaint < 1_500) {
-        requestAnimationFrame(tick);
-      } else (window as { __subagentRowFrames?: SubagentRowFrame[] }).__subagentRowFrames = frames;
-    };
-    requestAnimationFrame(tick);
-  }, childId);
-  await page.getByTestId("subagents-track-header").click();
-  const handle = await page.waitForFunction(
-    () => (window as { __subagentRowFrames?: SubagentRowFrame[] }).__subagentRowFrames,
-  );
-  return (await handle.jsonValue()) as SubagentRowFrame[];
 }

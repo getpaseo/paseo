@@ -264,25 +264,27 @@ export function resolveUsageView(
   t: TFunction = i18n.t,
 ): UsageView {
   const { hostLabel, isConnected, supportsUsage, query, refreshState } = input;
-  if (!isConnected)
-    return {
-      kind: "unavailable",
-      message: t("providerUsage.hostUnavailable", { host: hostLabel }),
-    };
-  if (!supportsUsage) {
+  if (isConnected && !supportsUsage) {
     return {
       kind: "unavailable",
       message: t("providerUsage.hostUpgradeRequired", { host: hostLabel }),
     };
   }
-  if (input.enabled === false)
+  if (input.enabled === false) {
     return { kind: "off", message: t("providerUsage.off", { host: hostLabel }) };
+  }
   if (query?.data) {
     return {
       kind: "ready",
       reports: query.data,
       isRefreshing: query.isFetching || refreshState === "pending",
       refreshFailed: refreshState === "failed",
+    };
+  }
+  if (!isConnected) {
+    return {
+      kind: "unavailable",
+      message: t("providerUsage.hostUnavailable", { host: hostLabel }),
     };
   }
   if (query?.error) {
@@ -304,12 +306,18 @@ export type AgentUsageView =
 export function resolveAgentUsageView(
   input: {
     canReport: boolean;
+    isConnected?: boolean;
     query: UsageQueryState;
   },
   t: TFunction = i18n.t,
 ): AgentUsageView {
-  const { canReport, query } = input;
+  const { canReport, isConnected = true, query } = input;
   if (!canReport) return { kind: "none" };
+  if (!isConnected) {
+    return query.data && query.data.length > 0
+      ? { kind: "ready", reports: query.data }
+      : { kind: "none" };
+  }
   // A failed request keeps the reports from before it, or those that streamed in before it failed;
   // shown alone they would pass for the agent's complete, current usage.
   if (query.error) {
@@ -341,13 +349,16 @@ export interface UsageHostChoice {
 
 /**
  * The host the sidebar Usage row reads: the picked host, else the active workspace's host, else the
- * first host. Each only while it is connected and reports usage.
+ * first host. Each only while it reports usage. Connected hosts come first; while none of them
+ * reports usage the row stays with a host that is away and shows what was last read from it.
  */
 export function resolveUsageHostId(choice: UsageHostChoice): string | null {
-  const reporting = choice.hosts.filter((host) => host.isConnected && host.supportsUsage);
-  const find = (serverId: string | null) => reporting.find((host) => host.serverId === serverId);
+  const reporting = choice.hosts.filter((host) => host.supportsUsage);
+  const connected = reporting.filter((host) => host.isConnected);
+  const candidates = connected.length > 0 ? connected : reporting;
+  const find = (serverId: string | null) => candidates.find((host) => host.serverId === serverId);
   return (
-    (find(choice.pickedServerId) ?? find(choice.activeServerId) ?? reporting[0])?.serverId ?? null
+    (find(choice.pickedServerId) ?? find(choice.activeServerId) ?? candidates[0])?.serverId ?? null
   );
 }
 
@@ -358,13 +369,14 @@ export function isUsageHostPending(choice: UsageHostChoice): boolean {
 
 /**
  * The host the Usage modal shows: the picked host while it is connected, even one that cannot
- * report usage so the modal says to update it; else the sidebar row's host; else the first
- * connected host.
+ * report usage so the modal says to update it; else the connected host the sidebar row reads; else
+ * the first connected host.
  */
 export function resolveUsageModalHostId(choice: UsageHostChoice): string | null {
   const connected = choice.hosts.filter((host) => host.isConnected);
   const picked = connected.find((host) => host.serverId === choice.pickedServerId);
-  return picked?.serverId ?? resolveUsageHostId(choice) ?? connected[0]?.serverId ?? null;
+  const reporting = resolveUsageHostId({ ...choice, hosts: connected });
+  return picked?.serverId ?? reporting ?? connected[0]?.serverId ?? resolveUsageHostId(choice);
 }
 
 export interface UsageSnapshot {

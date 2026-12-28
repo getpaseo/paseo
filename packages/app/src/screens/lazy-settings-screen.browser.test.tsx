@@ -16,11 +16,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import type { SettingsView } from "@/navigation/settings-navigation";
+import { RouteLocationProvider } from "@/navigation/route-location";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import { createLazySettingsScreen, type LoadSettingsScreen } from "@/screens/lazy-settings-screen";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import {
+  navigateToWorkspace,
+  recordCommittedWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 
@@ -184,14 +188,21 @@ describe("LazySettingsScreen recovery", () => {
             <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
               <ViewportProvider>
                 <NavigationContainer ref={navRef}>
-                  <RootStack.Navigator>
-                    <RootStack.Screen
-                      name="h/[serverId]"
-                      component={HostRoute}
-                      initialParams={INITIAL_HOST_PARAMS}
-                    />
-                    <RootStack.Screen name="settings/[section]" component={FailingSettingsRoute} />
-                  </RootStack.Navigator>
+                  <RouteLocationProvider
+                    onCommitActiveWorkspace={recordCommittedWorkspaceSelection}
+                  >
+                    <RootStack.Navigator>
+                      <RootStack.Screen
+                        name="h/[serverId]"
+                        component={HostRoute}
+                        initialParams={INITIAL_HOST_PARAMS}
+                      />
+                      <RootStack.Screen
+                        name="settings/[section]"
+                        component={FailingSettingsRoute}
+                      />
+                    </RootStack.Navigator>
+                  </RouteLocationProvider>
                 </NavigationContainer>
               </ViewportProvider>
             </SafeAreaInsetsContext.Provider>

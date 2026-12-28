@@ -52,7 +52,7 @@ interface WorkspaceScriptsButtonProps {
   scripts: WorkspaceDescriptor["scripts"];
   launches?: WorkspaceDescriptor["launches"];
   liveTerminalIds?: readonly string[];
-  onScriptTerminalStarted?: (terminalId: string) => void;
+  onScriptTerminalStarted?: (terminalId: string, launchName: string) => void;
   onViewTerminal?: (terminalId: string) => void;
   onOpenUrlInBrowserTab?: (url: string) => void;
   hideLabels?: boolean;
@@ -508,12 +508,12 @@ function ScriptRow({
   }, [start, script.scriptName]);
 
   const handleStop = useCallback(() => {
-    stop(script.scriptName);
-  }, [stop, script.scriptName]);
+    stop(script);
+  }, [stop, script]);
 
   const handleRestart = useCallback(() => {
-    restart(script.scriptName);
-  }, [restart, script.scriptName]);
+    restart(script);
+  }, [restart, script]);
 
   const scriptNameStyle = useMemo(
     () => (isRunning ? [styles.scriptName, styles.scriptNameActive] : styles.scriptName),

@@ -48,8 +48,6 @@ export interface WorkerCreateTerminalOptions {
   args?: string[];
   rows?: number;
   cols?: number;
-  activityToken?: string;
-  activityUrl?: string | null;
   retainOnExit?: boolean;
   // The worker outlives the daemon that started it, so the controlling daemon
   // sends its own environment and Paseo CLI path with every create instead of
@@ -62,8 +60,8 @@ export interface WorkerCreateTerminalOptions {
 // across versions: the frame format, `hello`/`helloAck`, the `listTerminals` info fields, and
 // `shutdown`. A daemon drives a worker of its own version, drains one a version older (no new
 // terminals; it exits after its last terminal), shuts down anything older, and leaves a newer
-// worker running untouched. See docs/terminal-worker.md.
-export const TERMINAL_WORKER_PROTOCOL_VERSION = 9;
+// worker running untouched. See docs/terminal.md.
+export const TERMINAL_WORKER_PROTOCOL_VERSION = 10;
 
 // Test-only: the protocol version a worker reports, so tests can stand up older and newer
 // workers from one build.
@@ -99,7 +97,6 @@ export interface TerminalWorkerHelloAck {
 export interface WorkerListedTerminal {
   terminal: WorkerTerminalInfo;
   state: WorkerTerminalState;
-  activityToken: string | null;
   replayPreamble: string;
   /** Present for a retained terminal whose process exited while no daemon was connected. */
   exitInfo?: TerminalExitInfo;
