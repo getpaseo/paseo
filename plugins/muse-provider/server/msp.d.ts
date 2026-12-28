@@ -1033,7 +1033,7 @@ export interface PendingUserInputPointer {
   viewCursor: string;
 }
 
-/** The server runtime's platform family (SS1.4.1); may differ from the client's. Closed: SS1.4.1 fixes the value set, so widening it is a deliberate, gate-visible protocol change rather than a silent addition (a later `Closed`→`Open` flip is itself additive, data-model.md §5.2). */
+/** The server runtime's platform family (SS1.4.1); may differ from the client's. Closed: SS1.4.1 fixes the value set, so widening it is a deliberate, gate-visible protocol change rather than a silent addition (a later `Closed`→`Open` flip is itself additive). */
 export type PlatformFamily = "unix" | "windows";
 
 /** The server's operating system (SS1.4.1). Closed, for the same reason as [`PlatformFamily`]. */

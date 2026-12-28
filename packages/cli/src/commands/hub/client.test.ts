@@ -117,6 +117,121 @@ describe("Hub HTTP client", () => {
     assert.deepEqual(requests[0], { url: "/api/v1/triggers", body: "" });
   });
 
+  it("accepts workflow_v2, future unknown trigger formats, and extra trigger fields", async () => {
+    const requests: Array<{ url: string | undefined; body: string }> = [];
+    const origin = await startServer(
+      () => ({
+        status: 200,
+        body: {
+          triggers: [
+            {
+              id: "a50e05af-4f20-4c8f-8dcc-58e5ea360663",
+              name: "slack-help",
+              enabled: true,
+              format: "single_run",
+              yaml: "name: slack-help\n",
+            },
+            {
+              id: "b61f16b0-5031-4d90-9edd-69f6fb471774",
+              name: "triage-v2",
+              enabled: true,
+              format: "workflow_v2",
+              yaml: "version: 2\nname: triage-v2\non:\n  manual.run: {}\ninitial: start\nstates: {}\n",
+              futureField: "ignored",
+            },
+            {
+              id: "c72027c1-6142-4e01-afee-7a070c582885",
+              name: "future-v3",
+              enabled: true,
+              format: "workflow_v3",
+              yaml: "version: 3\n",
+            },
+          ],
+          nextCursor: null,
+        },
+      }),
+      requests,
+    );
+
+    const triggers = await new HubHttpClient().listTriggers(origin, "secret");
+
+    assert.deepEqual(
+      triggers.map(({ name, format }) => ({ name, format })),
+      [
+        { name: "slack-help", format: "single_run" },
+        { name: "triage-v2", format: "workflow_v2" },
+        { name: "future-v3", format: "workflow_v3" },
+      ],
+    );
+  });
+
+  it("rejects empty trigger formats and unsafe trigger names", async () => {
+    for (const bad of [
+      { format: "", name: "valid-name" },
+      { format: "workflow_v2", name: "../escape" },
+    ]) {
+      const requests: Array<{ url: string | undefined; body: string }> = [];
+      const origin = await startServer(
+        () => ({
+          status: 200,
+          body: {
+            triggers: [
+              {
+                id: "a50e05af-4f20-4c8f-8dcc-58e5ea360663",
+                name: bad.name,
+                enabled: true,
+                format: bad.format,
+                yaml: "name: test\n",
+              },
+            ],
+          },
+        }),
+        requests,
+      );
+
+      await assert.rejects(new HubHttpClient().listTriggers(origin, "secret"), {
+        code: "HUB_INVALID_RESPONSE",
+      });
+    }
+  });
+
+  it.each([
+    "queued",
+    "running",
+    "waiting",
+    "paused",
+    "succeeded",
+    "failed",
+    "timed_out",
+    "cancelled",
+    "future_status",
+  ])("accepts manual run workflowStatus %s", async (workflowStatus) => {
+    const requests: Array<{ url: string | undefined; body: string }> = [];
+    const origin = await startServer(
+      () => ({
+        status: 200,
+        body: {
+          deliveryKey: "key-1",
+          providerEventReceiptId: "845e9d26-7977-45e1-bc69-d80a7b55a9cc",
+          triggerRunId: "f83dc934-02a0-4849-8de7-699110be24ed",
+          configuredTriggerName: "triage-v2",
+          workflowStatus,
+        },
+      }),
+      requests,
+    );
+
+    const run = await new HubHttpClient().dispatchManualRun(origin, "secret", {
+      projectSlug: "default",
+      trigger: "triage-v2",
+      actor: "paseo-cli",
+      deliveryKey: "key-1",
+      input: "",
+    });
+
+    assert.equal(run.workflowStatus, workflowStatus);
+  });
+
   it("validates and installs self-contained organization triggers", async () => {
     const requests: Array<{ url: string | undefined; body: string }> = [];
     const triggerId = "a50e05af-4f20-4c8f-8dcc-58e5ea360663";

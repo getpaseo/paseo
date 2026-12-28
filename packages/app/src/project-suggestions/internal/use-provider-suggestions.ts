@@ -1,9 +1,8 @@
 import { useMemo } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useFetchQueries } from "@/data/query";
+import { useHostQueries } from "@/data/host-query";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { ProviderSuggestions } from "./suggestions";
 
 type SuggestionsResponse = Awaited<ReturnType<DaemonClient["listProjectSuggestions"]>>;
@@ -27,26 +26,21 @@ function suggestionsQueryKey(serverId: string, provider: string) {
  */
 export function useProviderSuggestions(serverId: string): ProjectSuggestionsState {
   const supported = useHostFeature(serverId, "projectSuggestions");
-  const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
   const { entries } = useProvidersSnapshot(serverId, { enabled: supported });
   const providers = useMemo(
     () => entries?.filter((entry) => entry.enabled !== false).map((entry) => entry.provider),
     [entries],
   );
 
-  const results = useFetchQueries<SuggestionsResponse>(
+  const results = useHostQueries<SuggestionsResponse>(
     (supported && providers ? providers : []).map((provider) => ({
+      serverId,
       queryKey: suggestionsQueryKey(serverId, provider),
       dataShape: "value",
-      enabled: Boolean(client) && isConnected,
       // Suggestions are a convenience: a provider that cannot answer simply adds nothing.
       retry: false,
       staleTimeMs: SUGGESTIONS_STALE_TIME_MS,
-      queryFn: () => {
-        if (!client) throw new Error("Host disconnected");
-        return client.listProjectSuggestions({ providers: [provider] });
-      },
+      read: (client) => client.listProjectSuggestions({ providers: [provider] }),
     })),
   );
 

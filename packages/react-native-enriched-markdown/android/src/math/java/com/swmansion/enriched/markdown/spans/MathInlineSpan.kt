@@ -16,7 +16,7 @@ class MathInlineSpan(
   internal val latex: String,
   internal val fontSize: Float,
   private val textColor: Int,
-  private val onLatexError: LatexErrorReporter? = null,
+  var onLatexError: LatexErrorReporter? = null,
 ) : ReplacementSpan() {
   private var cachedBitmap: Bitmap? = null
   private var cachedWidth = 0

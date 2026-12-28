@@ -36,8 +36,8 @@ export interface ColumnDef<T> {
 
 /** Schema describing how to render command output */
 export interface OutputSchema<T> {
-  /** Field to use for quiet mode (--quiet outputs just this) */
-  idField: keyof T | ((item: T) => string);
+  /** Quiet mode prints one ID per line. Return null to skip display-only rows. */
+  idField: keyof T | ((item: T) => string | null);
   /** Column definitions for table output */
   columns: ColumnDef<T>[];
   /** Optional: custom renderer for human/table output */

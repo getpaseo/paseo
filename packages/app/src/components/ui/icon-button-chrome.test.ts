@@ -4,12 +4,14 @@ import {
   FLOATING_CAPSULE_BUTTON_HIT_SLOP,
   FLOATING_CAPSULE_END_INSET,
   FLOATING_CAPSULE_PITCH,
+  FLOATING_CAPSULE_VERTICAL_BUTTON_HIT_SLOP,
   FLOATING_CONTROL_CONTENT_SIZE,
 } from "./floating-control";
 import {
   iconButtonChromeFrameStyle,
   iconButtonChromeHitSlop,
   iconButtonChromeStyle,
+  resolveIconButtonChromeSize,
 } from "./icon-button-chrome";
 
 describe("iconButtonChrome", () => {
@@ -47,5 +49,22 @@ describe("iconButtonChrome", () => {
     }
     expect(iconButtonChromeHitSlop("large")).toBeUndefined();
     expect(iconButtonChromeHitSlop("small")).toBeUndefined();
+  });
+
+  it("maps pill scope to floating 40x40 chrome and supplies horizontal/vertical capsule hitSlop", () => {
+    expect(resolveIconButtonChromeSize("pill", "large")).toBe("floating");
+    expect(resolveIconButtonChromeSize("pill", "small")).toBe("floating");
+    expect(resolveIconButtonChromeSize("header-island", "small")).toBe("large");
+    expect(resolveIconButtonChromeSize("default", "small")).toBe("small");
+
+    const verticalHitSlop = iconButtonChromeHitSlop("floating", "vertical");
+    expect(verticalHitSlop).toEqual(FLOATING_CAPSULE_VERTICAL_BUTTON_HIT_SLOP);
+    expect(verticalHitSlop).toEqual({
+      left: FLOATING_CAPSULE_END_INSET,
+      right: FLOATING_CAPSULE_END_INSET,
+    });
+    expect(
+      FLOATING_CAPSULE_PITCH + (verticalHitSlop?.left ?? 0) + (verticalHitSlop?.right ?? 0),
+    ).toBe(FLOATING_CONTROL_CONTENT_SIZE);
   });
 });

@@ -358,6 +358,22 @@ describe("OMP CLI runtime", () => {
     });
   });
 
+  test("reads persistent thinking from OMP 19.6 session state", async () => {
+    const child = createOmpChild();
+    replyToCommands(child, () => ({
+      model: { provider: "openai-codex", id: "gpt-6.3-astra" },
+      thinkingLevel: "persistent",
+      isStreaming: false,
+      isCompacting: false,
+      sessionId: "session-1",
+      messageCount: 0,
+      queuedMessageCount: 0,
+    }));
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    await expect(session.getState()).resolves.toMatchObject({ thinkingLevel: "persistent" });
+  });
+
   test("accepts session state without thinkingLevel for non-reasoning models", async () => {
     const child = createOmpChild();
     // Models like cursor-grok-4.5-high-fast encode effort in the model ID, so

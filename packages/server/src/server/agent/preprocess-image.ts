@@ -20,6 +20,7 @@ export const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 export const MAX_IMAGES_PER_PROMPT = 100;
 
 const JPEG_QUALITIES = [80, 70, 55, 40];
+const JPEG_EOI = Buffer.from([0xff, 0xd9]);
 const SCALE_STEP = 0.75;
 const MIN_DIMENSION = 320;
 const PASSTHROUGH_MIME_TYPES = new Set(["image/gif", "image/svg+xml"]);
@@ -215,6 +216,22 @@ function clampToBudget(options: {
   return result;
 }
 
+function decodePhotonImage(photon: Photon, input: Buffer, mimeType: string): PhotonImage {
+  try {
+    return photon.PhotonImage.new_from_byteslice(input);
+  } catch (error) {
+    // Some Android encoders omit the trailing JPEG EOI marker (0xFF 0xD9), which causes
+    // photon_rs to panic on decode even when the scan data is complete.
+    if (
+      normalizeMimeTypeLabel(mimeType) === "image/jpeg" &&
+      (input.length < 2 || input[input.length - 2] !== 0xff || input[input.length - 1] !== 0xd9)
+    ) {
+      return photon.PhotonImage.new_from_byteslice(Buffer.concat([input, JPEG_EOI]));
+    }
+    throw error;
+  }
+}
+
 function decodeAndClamp(options: {
   photon: Photon;
   input: Buffer;
@@ -227,7 +244,7 @@ function decodeAndClamp(options: {
   const { photon, input } = options;
   let decoded: PhotonImage | undefined;
   try {
-    const raw = photon.PhotonImage.new_from_byteslice(input);
+    const raw = decodePhotonImage(photon, input, options.mimeType);
     decoded = applyExifOrientation({ photon, image: raw, originalBytes: input });
     if (decoded !== raw) {
       raw.free();
