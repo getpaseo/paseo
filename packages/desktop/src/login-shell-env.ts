@@ -12,6 +12,7 @@ import defaultLog from "electron-log/main";
 const DEFAULT_RESOLVE_TIMEOUT_MS = 30_000;
 const TIMEOUT_ENV_KEY = "PASEO_SHELL_ENV_TIMEOUT_MS";
 const STDERR_LOG_LIMIT = 2000;
+const MAX_OUTPUT_LENGTH = 1024 * 1024;
 
 type LoginShellEnvLogger = Pick<typeof defaultLog, "info" | "warn">;
 type ShellEnvAttemptKind = "interactive" | "non-interactive";
@@ -315,7 +316,7 @@ function killWithChildren(child: ChildProcess): void {
 /**
  * Runs the shell without a terminal or input, so startup files that ask for either get an end of
  * file. It leads its own process group because an interactive shell ignores SIGTERM and its
- * children can outlive it: the deadline and `signal` kill the whole group.
+ * children can outlive it: the deadline, too much output, and `signal` kill the whole group.
  */
 function runShell({
   shell,
@@ -350,12 +351,17 @@ function runShell({
       kill();
       reject(signal.reason);
     };
-    const deadline = setTimeout(() => {
+    const killAndFail = (code: string, message: string) => {
       kill();
-      const error = Object.assign(new Error(`login shell timed out after ${timeoutMs}ms`), {
-        code: "ETIMEDOUT",
-      });
+      const error = Object.assign(new Error(message), { code });
       resolve({ status: null, signal: "SIGKILL", stdout, stderr, error });
+    };
+    const failOnTooMuchOutput = (output: string) => {
+      if (output.length <= MAX_OUTPUT_LENGTH) return;
+      killAndFail("ENOBUFS", `login shell printed more than ${MAX_OUTPUT_LENGTH} characters`);
+    };
+    const deadline = setTimeout(() => {
+      killAndFail("ETIMEDOUT", `login shell timed out after ${timeoutMs}ms`);
     }, timeoutMs);
     signal.addEventListener("abort", onAbort);
 
@@ -370,9 +376,11 @@ function runShell({
     // Node creates no pipes when it is out of file descriptors; "error" reports that.
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       stdout += chunk;
+      failOnTooMuchOutput(stdout);
     });
     child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
       stderr += chunk;
+      failOnTooMuchOutput(stderr);
     });
   });
 }

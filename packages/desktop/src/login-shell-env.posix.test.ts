@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoginShellEnv, type LoginShellEnv } from "./login-shell-env";
 
 const zsh = "/bin/zsh";
@@ -51,17 +51,16 @@ function isAlive(pid: number): boolean {
   }
 }
 
-async function waitUntil(condition: () => boolean): Promise<void> {
-  while (!condition()) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+function waitUntil(condition: () => boolean): Promise<void> {
+  return vi.waitFor(() => expect(condition()).toBe(true), { timeout: 10_000, interval: 10 });
 }
 
 function waitUntilExited(pids: number[]): Promise<void> {
   return waitUntil(() => !pids.some(isAlive));
 }
 
-describe.skipIf(process.platform === "win32")("login shell env", () => {
+// Real shells need time to start on a busy runner.
+describe.skipIf(process.platform === "win32")("login shell env", { timeout: 20_000 }, () => {
   let home: string;
   let env: NodeJS.ProcessEnv;
   let logger: RecordingLogger;
@@ -149,7 +148,7 @@ describe.skipIf(process.platform === "win32")("login shell env", () => {
   });
 
   it("kills a shell that ignores SIGTERM, with its children, and does not use its output", async () => {
-    env.PASEO_SHELL_ENV_TIMEOUT_MS = "2000";
+    env.PASEO_SHELL_ENV_TIMEOUT_MS = "4000";
     await useShell(`
       if [ "$1" = "-i" ]; then
         trap '' TERM
@@ -172,14 +171,45 @@ describe.skipIf(process.platform === "win32")("login shell env", () => {
       attemptKind: "interactive",
       signal: "SIGKILL",
       markerFound: true,
-      timeoutMs: 1_000,
+      timeoutMs: 2_000,
     });
     expect(logger.warnings[0]?.fields).not.toHaveProperty("stdout");
     expect(logger.infos[1]?.fields).toMatchObject({
       attemptKind: "non-interactive",
       shellArgs: ["-l", "-c"],
     });
+    // The retry gets only what the first attempt left of the 4 seconds.
+    expect(logger.infos[1]?.fields.timeoutMs).toBeLessThanOrEqual(
+      4_000 - Number(logger.warnings[0]?.fields.durationMs),
+    );
   });
+
+  it.each(["stdout", "stderr"])(
+    "kills a shell that floods %s and does not use it",
+    async (stream) => {
+      const redirect = stream === "stderr" ? ">&2" : "";
+      await useShell(`
+      if [ "$1" = "-i" ]; then
+        PATH=/flooded/bin:$PATH /bin/sh -c "$command"
+        printf "%s\\n" "$$" "$$" > "$HOME/pids"
+        while :; do echo "startup script error"; done ${redirect}
+      fi
+      exec /bin/sh -c "$command"
+    `);
+
+      const ready = start().whenReady();
+      const pids = await pidsWrittenTo(path.join(home, "pids"));
+      await ready;
+
+      await waitUntilExited(pids);
+      expect(env.PATH).toBe(basePath);
+      expect(logger.warnings[0]?.fields).toMatchObject({
+        errorCode: "ENOBUFS",
+        attemptKind: "interactive",
+        markerFound: true,
+      });
+    },
+  );
 
   it("gives startup files that read input an immediate end of file", async () => {
     env.SHELL = bash;
@@ -335,7 +365,7 @@ describe.skipIf(process.platform === "win32")("login shell env", () => {
     });
 
     it("kills an interactive zsh stuck in its startup files, with its children", async () => {
-      env.PASEO_SHELL_ENV_TIMEOUT_MS = "1000";
+      env.PASEO_SHELL_ENV_TIMEOUT_MS = "4000";
       await writeFile(path.join(home, ".zshrc"), `${hangWithChild}\n`);
 
       const ready = start().whenReady();

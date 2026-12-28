@@ -2,7 +2,6 @@ import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport"
 import { readDaemonInstance } from "@getpaseo/server/daemon-files";
 import { connect } from "node:net";
 import type { WebContents } from "electron";
-import { loginShellEnv } from "../login-shell-env.js";
 import { getPaseoHome } from "../paseo-home.js";
 import { onWebContentsDocumentEnd } from "../window/document-lifetime.js";
 import { WebSocket, type RawData } from "ws";
@@ -201,7 +200,7 @@ export async function resolveLocalTransportSocketPath(
 
 async function resolveTransportEndpoint(target: TransportTarget): Promise<TransportEndpoint> {
   if (target.transportType === "ssh") {
-    return createSshProxy(target, buildSshSpawnEnv(await loginShellEnv.whenReady()));
+    return createSshProxy(target);
   }
   const socketPath = await resolveLocalTransportSocketPath(target);
   return {

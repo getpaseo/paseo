@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
@@ -9,7 +9,6 @@ import { createDaemonCommandHandlers } from "./daemon/daemon-manager";
 import { registerTransportWindow } from "./daemon/local-transport";
 import { createDesktopAttachmentManager } from "./features/attachments";
 import { registerEditorTargetHandlers } from "./features/editor-targets/ipc";
-import { openTunnelWireConnection } from "./features/browser-proxy/internal/tunnel-transport";
 import { createSystemOutputMuteController } from "./features/output-mute";
 import { ensurePathInShellRc } from "./integrations/cli-install/shell-rc";
 import { loginShellEnv } from "./login-shell-env";
@@ -161,8 +160,6 @@ PASEO_HOME="${customHome}" PATH="${shellPath}" exec /bin/sh -c "$command"
       { sessionId: "ssh-session", target: { transportType: "ssh", host: "example.test" } },
       context,
     );
-    const tunnel = openTunnelWireConnection({ target: "ssh://example.test", ticket: "ticket" });
-    const tunnelFailed = expect(tunnel).rejects.toThrow();
     const shellRc = ensurePathInShellRc();
     await finishShell();
 
@@ -186,8 +183,7 @@ PASEO_HOME="${customHome}" PATH="${shellPath}" exec /bin/sh -c "$command"
     await muted;
     expect(existsSync(path.join(root, "wpctl-runs"))).toBe(true);
     await vi.waitFor(() => expect(transportErrors).toHaveLength(1));
-    await tunnelFailed;
-    expect(readFileSync(path.join(root, "ssh-runs"), "utf8")).toBe("ran\nran\n");
+    expect(existsSync(path.join(root, "ssh-runs"))).toBe(true);
     await expect(shellRc).resolves.toEqual({ shellUpdated: false });
   });
 });

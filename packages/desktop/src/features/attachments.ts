@@ -336,13 +336,13 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
 
     async deleteManagedAttachmentFile(input, windowId = DEFAULT_WINDOW_ID) {
       const filePath = parseAttachmentPath(input.path);
+      await assertManagedAttachmentPath(filePath);
       const attachmentId = parseAttachmentIdFromPath(filePath);
       const windowState = windows.get(windowId);
       if (attachmentId && windowState) {
         windowState.touchedAt.delete(attachmentId);
         windowState.reportedIds?.delete(attachmentId);
       }
-      await assertManagedAttachmentPath(filePath);
       await rm(filePath, { force: true });
       return true;
     },
