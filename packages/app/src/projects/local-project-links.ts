@@ -160,6 +160,12 @@ export function deriveProjectGitIdentity(input: {
 }): ProjectGitIdentity | null {
   const remote = parseGitRemoteLocation(input.remoteUrl);
   if (!remote) return null;
+  if (remote.transport === "scp" && !canonicalCloudHost(remote.host)) {
+    // On plain SSH servers a relative path depends on the login's home directory.
+    // The saved identity omits the login, so only absolute paths can be verified.
+    const separator = input.remoteUrl.indexOf(":", input.remoteUrl.indexOf("@"));
+    if (input.remoteUrl[separator + 1] !== "/") return null;
+  }
 
   const subdirectory = relativeProjectPath(input.worktreeRoot, input.projectRootPath);
   if (subdirectory === null) return null;

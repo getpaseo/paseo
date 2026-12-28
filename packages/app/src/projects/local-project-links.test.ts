@@ -255,6 +255,19 @@ describe("local project links", () => {
     });
   });
 
+  test("does not verify a home-relative SSH path as an absolute repository", () => {
+    const identity = (remoteUrl: string) =>
+      deriveProjectGitIdentity({
+        projectRootPath: "/repos/app",
+        worktreeRoot: "/repos/app",
+        remoteUrl,
+      });
+    const absolute = identity("ssh://git@git.example.test/repos/app.git");
+    expect(absolute?.repository).toBe("git.example.test/repos/app");
+    expect(identity("git@git.example.test:/repos/app.git")).toEqual(absolute);
+    expect(identity("git@git.example.test:repos/app.git")).toBeNull();
+  });
+
   test("preserves distinct self-hosted SSH and HTTPS origin ports", () => {
     const sshPort2222 = deriveProjectGitIdentity({
       projectRootPath: "/repos/app",
