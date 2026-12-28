@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnProcess } from "@getpaseo/server/process";
 import { buildAgentDeepLink, type AgentDeepLinkTarget } from "@getpaseo/protocol/agent-deep-link";
 
-export function getWindowsDesktopAppCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+function getWindowsDesktopAppCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
   const candidates: string[] = [];
   const seen = new Set<string>();
   const addCandidate = (candidate: string): void => {
