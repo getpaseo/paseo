@@ -1674,6 +1674,39 @@ test("text deltas with an omitted field stream as text", async () => {
     ),
   ).toBe(true);
 });
+test("assistant text with U+2028 and U+2029 arrives in one MSP frame", async () => {
+  const env = { MUSE_TEST_AGENT_TEXT: "before\u2028middle\u2029after" };
+  const h = await harness("text-reasoning", env);
+  await h.open();
+  await h.prompt();
+  await h.wait(
+    (e) =>
+      (e.type === "session.turn" && e.state === "completed") || e.type === "session.runtime_failed",
+  );
+  expect(h.events.filter((e) => e.type === "session.runtime_failed")).toEqual([]);
+  expect(
+    h.events.findLast((e) => e.type === "timeline.item" && e.item.type === "assistant_message"),
+  ).toMatchObject({ item: { text: env.MUSE_TEST_AGENT_TEXT } });
+});
+
+test("the final assistant frame without LF arrives exactly once at EOF", async () => {
+  const text = "Final message without LF";
+  const h = await harness("text-reasoning", {
+    MUSE_TEST_AGENT_TEXT: text,
+    MUSE_TEST_FRAME_ENDING: "eof",
+  });
+  await h.open();
+  await h.prompt();
+  const isFinalMessage = (event: ProviderEvent) =>
+    event.type === "timeline.item" &&
+    event.item.type === "assistant_message" &&
+    event.item.text === text;
+  await h.wait((event) => event.type === "session.turn" && event.state === "started");
+  await h.send({ type: "session.close", sessionId: "paseo-session" });
+  await h.wait((event) => event.type === "session.closed");
+  expect(h.events.filter(isFinalMessage)).toHaveLength(1);
+  expect(h.events.filter((event) => event.type === "session.runtime_failed")).toEqual([]);
+});
 test("sessions with a null model import and resume without a null persistence model", async () => {
   const h = await harness("resume-without-cursor", { MUSE_TEST_NULL_MODEL: "1" });
   await h.send({

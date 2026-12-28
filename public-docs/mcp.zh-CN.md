@@ -1,34 +1,38 @@
 ---
-title: MCP 参考
-description: Agent 用来管理 Agent、工作区、脚本、终端和定时任务的 Paseo 工具参考。
-nav: MCP 参考
+title: MCP 服务器
+description: 配置内置 Paseo Agent 工具、Provider 工具策略，以及支持 Bearer 令牌、OAuth 2.1 和隔离隧道的外部 HTTP MCP 服务器。
+nav: MCP 服务器
 ---
 
-# MCP 参考 {#mcp-reference}
+# MCP 服务器 {#mcp-server}
 
-[启用 Paseo 工具](/docs/orchestration#get-started)，让 Agent 获得这套工具目录。用自然语言说明想要的结果，或者使用下面的工具接口。
+Paseo 通过两个入口提供自动化能力：面向 Paseo 内部 Agent 的内置 Paseo 工具，以及面向外部客户端的可选 HTTP MCP 服务器。在 [MCP 工具参考](/docs/reference/mcp)中可查阅每个工具的名称、作用域、参数和权限要求。
 
-## 配置 {#configuration}
+## 内置 Paseo 工具 {#built-in-paseo-tools}
 
-| 设置                                 | 默认值  | 用途                                        |
-| ------------------------------------ | ------- | ------------------------------------------- |
-| `daemon.tools.enabled`               | `true`  | 让 Paseo 启动的 Agent 可以使用它的工具。    |
-| `daemon.tools.groups.orchestration`  | `true`  | 主机、工作区、Agent、Provider、脚本和终端。 |
-| `daemon.tools.groups.schedules`      | `true`  | 计划任务和心跳。                            |
-| `daemon.tools.groups.changeRequests` | `true`  | 监控 Pull Request 和 Merge Request。        |
-| `daemon.tools.groups.browser`        | `false` | [浏览器自动化](/docs/browser)。             |
+由 Paseo 启动的 Agent 默认自动获得内置 Paseo 工具目录（`daemon.tools.enabled: true`）。该目录包含分布在四个工具组中的 71 个内置工具，以及已安装插件注册的工具。
 
-在应用中，打开 **设置 → 主机 → 工具与提示词**。开启 **启用工具**，然后展开它来开关各个工具组。插件提供的工具同样受 **启用工具** 控制。
+| 设置                                 | 默认值  | 包含的工具                                                                                                        |
+| ------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `daemon.tools.enabled`               | `true`  | Paseo 启动的 Agent 中内置 Paseo 工具和插件工具的总开关。                                                          |
+| `daemon.tools.groups.orchestration`  | `true`  | 主机、Provider、配置、[工作区](/docs/reference/mcp#workspaces)、[Agent](/docs/reference/mcp#agents)、脚本和终端。 |
+| `daemon.tools.groups.schedules`      | `true`  | [定时任务与 heartbeat](/docs/reference/mcp#schedules-and-heartbeats)。                                            |
+| `daemon.tools.groups.changeRequests` | `true`  | Pull Request 和 Merge Request 监听。                                                                              |
+| `daemon.tools.groups.browser`        | `false` | [浏览器工具](/docs/reference/mcp#browser-tools)（需开启[浏览器自动化](/docs/browser)）。                          |
 
-根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent。
+你可以在 **设置 → 主机 → 工具与提示词** 中的 **启用工具** 下管理这些开关，或在 [`config.json`](/docs/reference/configuration#configjson) 的 `daemon.tools` 下配置。如果未配置 `daemon.tools`，Paseo 会回退读取旧的 `daemon.mcp.injectIntoAgents` 和 `daemon.browserTools.enabled` 设置。修改工具设置后，请启动新的 Agent 或重新加载已有 Agent。
 
-对于 Claude，Paseo 通过 Claude Agent SDK 在进程内提供内置工具，因此旧版 Claude Code 无需额外配置即可使用。由 Paseo 注入的外部 HTTP 或 stdio MCP 服务器（例如自定义或插件 MCP 服务器）要求 Claude Code `2.1.326` 或更高版本；在旧版二进制文件上，Paseo 会在会话中发出警告并跳过这些外部服务器，同时继续保留 Paseo 内置工具以及 Claude Code 自身的 `.mcp.json`。
+对于 Claude、Pi、OpenCode 和 Oh My Pi，Paseo 在进程内以原生方式提供内置工具。其他 Provider 通过 daemon 的内部 HTTP 端点（`/_internal/mcp/agents`）连接，并使用每个 Agent 独立的 256 位能力令牌进行身份验证。由于 Claude 通过 Claude Agent SDK 在进程内接收内置工具，旧版 Claude Code 二进制文件无需额外配置即可使用内置工具。由 Paseo 注入的外部 HTTP 或 stdio MCP 服务器（例如自定义或插件 MCP 服务器）要求 Claude Code `2.1.326` 或更高版本；在旧版二进制文件上，Paseo 会在会话中发出警告并跳过这些外部服务器，同时保持内置工具和 `.mcp.json` 正常可用。
 
-如果没有 `daemon.tools`，Paseo 会读取旧的 `daemon.mcp.injectIntoAgents` 和 `daemon.browserTools.enabled` 设置。
+工作区决定工作在哪里执行，父子关系决定工作归谁所有：
+
+- Agent 不带 `workspaceId` 调用 `create_agent` 时，会在自身所在的工作区中启动一个子 Agent。
+- 传入 `workspaceId` 会把子 Agent 放到指定工作区，同时保留它与父 Agent 的归属关系。
+- 外部 MCP 调用方省略 `workspaceId` 时，会创建一个新的本地工作区。
 
 ## 按 Provider 限制 Paseo 工具 {#limit-paseo-tools-by-provider}
 
-当不同的 Agent 配置应获得不同的 Paseo 工具时，请使用 Provider 策略。保持 `daemon.tools.enabled` 开启，然后在你启动所用的确切 Provider ID 上添加 `paseoTools`：
+当不同的 Provider 配置需要获得不同的内置工具子集时，使用 `agents.providers.<id>.paseoTools`。保持 `daemon.tools.enabled` 为 `true`，然后在你启动所用的确切 Provider ID 上配置 `paseoTools`：
 
 ```json
 {
@@ -64,208 +68,73 @@ nav: MCP 参考
 }
 ```
 
-编辑 `~/.paseo/config.json` 后运行 `paseo reload`，然后启动新的 Agent 或重新加载已有的 Agent。正在运行的会话保留它启动时得到的工具目录。
+编辑 [`config.json`](/docs/reference/configuration#configjson) 后运行 `paseo reload`，然后启动新的 Agent 或重新加载已有 Agent。正在运行的会话保留其启动时收到的工具目录。
 
-省略 `paseoTools` 会启用完整的工具目录。把 `enabled` 设为 `false` 会移除整个目录，在 `disabledTools` 中列出确切的工具 ID 则只移除所选的工具。自定义配置不会从 `extends` 继承这一策略；请为每个自定义 Provider ID 分别配置。
+- 省略 `paseoTools` 会公开全部已启用的工具目录。
+- 设置 `enabled: false` 会为该 Provider ID 移除内置 Paseo 工具。
+- 在 `disabledTools` 中列出确切的工具 ID 只会隐藏这些工具。
+- 自定义 Provider 定义不会通过 `extends` 继承 `paseoTools`。请为每个自定义 Provider ID 单独配置。
+- 浏览器工具仍然需要开启 `daemon.tools.groups.browser: true` 并连接一个浏览器主机。仅用于语音的 `speak` 工具不受此策略控制。
 
-浏览器工具仍然需要开启 `browser` 工具组并连接一个浏览器主机。仅用于语音的 `speak` 工具不受此策略控制。
+这项设置仅限制呈现给 Agent 的工具目录。对于可以通过 shell 访问主机的 Agent，它不是安全边界。
 
-这项设置限制的是呈现给 Agent 的工具目录。对于可以通过 shell 访问主机的 Agent，它不是安全边界。
+## 外部 MCP 服务器 {#external-mcp-server}
 
-## 连接其他 MCP 客户端 {#connect-other-mcp-clients}
+外部 MCP 服务器通过无状态 JSON-RPC HTTP 公开 Paseo 的顶层工具，让 Paseo 之外的客户端（例如 Claude、ChatGPT、Claude Code、Codex、Cursor 或自定义脚本）能够读取状态并编排 Agent。它默认关闭（`daemon.mcpServer.enabled: false`）。
 
-MCP 服务器通过 HTTP 为 Paseo 之外的客户端提供相同的顶层工具，例如 Claude Code、Codex、Cursor、Hermes Agent 或脚本。它默认关闭。
+启用后，服务器在 daemon 的 HTTP 地址上挂载 `POST /mcp`（默认为 `http://127.0.0.1:6767/mcp`；在 daemon 端口上，`/mcp/agents` 作为 `/mcp` 的别名兼容旧客户端配置）。非 `POST` 请求返回 `405`。即使关闭了身份验证，携带浏览器 `Origin` 请求头的 `/mcp` 请求也会返回 `403`，防止网页调用该端点。
 
-1. 在应用中打开 **设置 → 主机 → MCP 服务器**，开启 **启用 MCP 服务器**。
-2. 选择 **连接客户端**，然后选择客户端。设置指南会显示 MCP URL、命令或配置项，以及该客户端自己的 MCP 文档链接。开启 **Bearer 令牌** 时，它会创建令牌并自动填入。
+外部服务器最多公开 40 个顶层工具，并严格按调用方权限过滤。它不受 `daemon.tools.enabled` 影响，且永远不会公开仅限 Agent 使用的工具（例如 `browser_*`、heartbeat、持久 Agent 订阅、`speak` 和插件工具）。
 
-服务器挂载在 daemon 的 HTTP 地址 `/mcp` 上（默认为 `http://127.0.0.1:6767/mcp`）。在 daemon 端口上，`/mcp/agents` 作为 `/mcp` 的别名提供相同的认证与工具，以兼容已有客户端配置。
+CLI 不提供 `paseo mcp` 命令。请在 **设置 → 主机 → MCP 服务器** 中配置外部服务器，或编辑 [`config.json`](/docs/reference/configuration#configjson) 中的 `daemon.mcpServer` 并运行 `paseo reload`。
 
-**URL** 列出所有能访问服务器的地址，每个地址都可以 **复制**：
+### 隔离临时隧道与自定义 URL {#isolated-ephemeral-tunnel-and-custom-url}
 
-- 本机和当前网络上的地址。
-- **隧道**，一个公网 HTTPS 地址。选择 **添加隧道** 并选择提供方。URL 就绪之前，该行显示 **正在连接...**。隧道无法打开时，该行显示提供方的错误和 **重试**。隧道仅暴露 MCP 服务器，并且需要开启 **Bearer 令牌** 或 **OAuth**。
-- **自定义 URL**，用于转发到 daemon 的你自己的反向代理。如果反向代理转发自身的 `Host` 请求头，请在 `config.json` 的 `daemon.hostnames` 中添加该主机名。
+**设置 → 主机 → MCP 服务器** 的 **URL** 下显示的所有有效地址都会同时生效：
 
-客户端只能看到其访问权限允许的工具：
+- **本机与网络地址**：直接监听在 daemon 的 `daemon.listen` 地址上。
+- **隧道**：选择 **添加隧道** 并选择隧道提供方，即可为云端客户端公开 HTTPS URL。启用隧道前必须开启 **Bearer 令牌** 或 **OAuth**。Paseo 会在 `127.0.0.1:0`（系统分配的临时端口）上启动一个独立的本地回环 HTTP 服务器，仅公开 `/mcp` 和 OAuth 路由。其他所有路径都返回 `404`，因此 Web UI、`/ws`、`/api/*` 和 `/_internal/*` 永远不会通过隧道暴露。临时隧道重启后会更换地址，云端客户端需要重新连接。
+- **自定义 URL**：通过自有反向代理转发时，配置 `daemon.mcpServer.publicUrl`（必须使用 `https`，回环地址允许 `http`）。请将代理主机名添加到 `config.json` 的 `daemon.hostnames` 中，以便通过 DNS 重绑定校验。
 
-| 访问权限 | 新增                                 |
-| -------- | ------------------------------------ |
-| 只读     | 主机、工作区和 Agent。               |
-| 编排     | 启动 Agent 并向其发送提示词。        |
-| 完全     | 创建和归档工作区，以及管理定时任务。 |
+### 身份验证 {#authentication}
 
-工具与提示词中的 **启用工具** 不会改变此列表。只供 Paseo 自身 Agent 使用的工具，例如 heartbeat、语音和浏览器工具，永远不会出现。
+`daemon.mcpServer.auth` 提供两个独立的身份验证开关：
 
-### 令牌 {#tokens}
+- **Bearer 令牌**（`daemon.mcpServer.auth.bearerTokens`，默认 `true`）：客户端发送 `Authorization: Bearer <token>`。令牌格式为 `pmcp_...`，仅在创建时显示一次，并在 `$PASEO_HOME/paseo.db` 中仅以 SHA-256 哈希保存。撤销令牌会在下一次请求时立即终止访问。
+- **支持 PKCE（`S256`）的 OAuth 2.1**（`daemon.mcpServer.auth.oauth`，默认 `false`）：在 `/.well-known/oauth-protected-resource` 和 `/.well-known/oauth-authorization-server` 提供发现元数据，并在 `POST /oauth/register` 提供无状态 RFC 7591 动态客户端注册。客户端打开 `/oauth/authorize` 后，浏览器会显示一个 6 位验证码（`ddd-ddd`，有效期 3 分钟），主机所有者可在任意已连接的 Paseo 客户端的 **等待批准** 中核对并批准。也可以从 **OAuth → 创建批准码** 生成一次性 10 位批准码（`XXXXX-XXXXX`，有效期 10 分钟），直接在浏览器登录页输入。令牌交换后签发不过期的 Bearer 令牌（不使用刷新令牌；撤销该登录即可终止访问）。
+- **默认访问权限**（`daemon.mcpServer.auth.defaultPermissions`）：仅在 `bearerTokens` 和 `oauth` 都为 `false` 时生效，初始为空（不公开任何工具）。在此模式下，客户端发送的令牌会被忽略，且两者都关闭时无法运行隧道。
 
-**Bearer 令牌** 默认开启。每个客户端发送在 Paseo 中创建的令牌 `Authorization: Bearer <token>`，并获得该令牌的访问权限。Paseo 只显示一次令牌，并只保存其哈希。**撤销** 会在下一次请求时终止该令牌的访问。
+只要开启了 `bearerTokens` 或 `oauth` 中的任意一项，缺失、未知或已撤销的令牌都会返回 `401`，绝不会回退到 `defaultPermissions`。每台 daemon 最多同时保存 200 条凭证（Bearer 令牌与 OAuth 登录合计）。关闭某个开关时已保存的凭证会被保留，重新开启后可恢复生效。
 
-Claude Code：
+### 访问权限预设 {#access-presets}
+
+令牌、OAuth 批准记录和批准码在创建时都会展开为明确的 [daemon 权限](/docs/server/access-and-permissions)并保存，因此后续调整预设不会扩大既有凭证的权限。
+
+| 预设 | 键名          | 授予的权限                                   | 公开工具数 |
+| ---- | ------------- | -------------------------------------------- | ---------- |
+| 只读 | `read`        | `daemon.read`、`workspace.read`              | 14         |
+| 编排 | `orchestrate` | 追加 `workspace.write`                       | 27         |
+| 完全 | `full`        | 追加 `workspace.manage`、`automation.manage` | 40         |
+
+### 连接客户端 {#connect-a-client}
+
+1. 打开 **设置 → 主机 → MCP 服务器**，开启 **启用 MCP 服务器**。
+2. 选择 **连接客户端** 并选择你的应用。为本地应用开启 **Bearer 令牌** 时，指南会创建一个令牌并自动填入配置片段。
+
+内置设置指南支持以下客户端：
+
+- **云端客户端（OAuth，需要隧道或自定义 URL）**：Claude、ChatGPT、Poke 和 Grok Bot。
+- **本地客户端（Bearer 令牌或 OAuth）**：Claude Code、Codex、Cursor、OpenClaw、Hermes Agent 和其他 MCP 客户端。
+
+使用 Bearer 令牌连接 Claude Code：
 
 ```bash
 claude mcp add --transport http paseo http://127.0.0.1:6767/mcp --header 'Authorization: Bearer <token>'
 ```
 
-Codex 从环境变量读取令牌，因此令牌不会写入 `config.toml`：
+对于 Codex，请把令牌保存在环境变量中，避免写入 `config.toml`（同时将 `PASEO_MCP_TOKEN` 添加到你的 shell 配置文件中）：
 
 ```bash
 export PASEO_MCP_TOKEN='<token>'
 codex mcp add paseo --url http://127.0.0.1:6767/mcp --bearer-token-env-var PASEO_MCP_TOKEN
 ```
-
-也请在 shell 配置文件中设置 `PASEO_MCP_TOKEN`。缺少该变量时，Codex 只会报告 `MCP server unavailable … initialization failed`。
-
-### OAuth {#oauth}
-
-对于通过登录而不是发送你粘贴的令牌来连接的客户端，例如 Claude、ChatGPT、Poke 和 Grok，请开启 **OAuth**。它可以与 **Bearer 令牌** 同时开启，也可以单独开启。
-
-1. 在应用中添加 MCP URL。应用会在浏览器中打开 Paseo 登录页面，页面上显示一个代码。
-2. Paseo 会在连接到该主机的每台设备上请你批准这次登录。确认显示的代码相同，选择访问权限，然后选择 **批准**。
-3. 浏览器返回应用，应用即可使用 Paseo 工具。
-
-设置会列出每个已登录的应用，标记为 **已登录**，并显示其浏览器返回的地址。**撤销** 会终止它的访问。如果你关闭了提示，这次登录会在 **等待批准** 下保留 3 分钟，选择 **查看** 可以再次打开。
-
-如果想在登录页面上批准，请打开 **OAuth** 行的菜单，选择 **创建批准码**。在登录页面上选择 **Enter an approval code** 并输入该代码。一个批准码只能批准一次登录，10 分钟后过期。
-
-在云端运行的应用通过互联网访问 Paseo，因此需要 HTTPS 地址。它们的设置指南使用 **自定义 URL**；未设置自定义 URL 时使用隧道 URL。隧道重启后地址会变化，用旧地址保存的应用需要重新连接。
-
-**Bearer 令牌** 和 **OAuth** 都关闭时，任何能访问 MCP URL 的客户端，无论是否带令牌，都获得 **默认访问权限**。令牌既不会扩大也不会缩小该权限。**默认访问权限** 初始为无，不暴露任何工具。两者都关闭时无法使用隧道。
-
-## 心智模型 {#mental-model}
-
-工作区决定工作在哪里进行；Agent 的父子关系决定工作归谁所有。
-
-- 不带 `workspaceId` 调用 `create_agent` 的 Agent，会在它自己的工作区中得到一个子 Agent。
-- 传入 `workspaceId` 会把子 Agent 放到另一个工作区，但不会让它脱离父 Agent。
-- 没有工作区的顶层 MCP 调用方会得到一个新的本地工作区。
-- 需要 worktree 隔离、特定分支或 Pull Request 检出时，请先创建工作区。
-
-MCP 不提供解除 Agent 父子关系的工具。解除关系是用户在应用或 CLI 中手动执行的操作。
-
-## 工具 {#tools}
-
-### Agent {#agents}
-
-| 工具                       | 功能                                                                                                                                                                                                                                                                                                                                                |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_agent`             | 创建 Agent，可用 `workspaceId` 把它放到已有的工作区。用 `initialPrompt` 开始工作；不等待完成就返回。传入 `detached: true` 可创建无父子关系的独立 Agent；`subscribe` 控制持久生命周期订阅（附属子 Agent 默认 `true`，独立 Agent 默认 `false`）。`background: true` 会把它从标签页、默认列表、你的子 Agent 列表和通知中隐藏；省略时继承你自己的设置。 |
-| `send_agent_prompt`        | 用 `agentId` 和 `prompt` 发送提示词；不等待完成就返回，且不改变现有订阅（返回 `subscribed: true \| false`）。由 Agent 发送时，除非 `activeTurnBehavior` 是 `steer` 或 `interrupt`，提示词会等到正在进行的轮次结束。                                                                                                                                 |
-| `subscribe_agent`          | 创建对另一个 Agent 的持久订阅，在其完全空闲（无后台任务或 PR 监听）、出错、需要输入或在活跃状态下关闭时接收通知。                                                                                                                                                                                                                                   |
-| `unsubscribe_agent`        | 取消对另一个 Agent 的持久订阅（幂等）。                                                                                                                                                                                                                                                                                                             |
-| `list_agent_subscriptions` | 列出当前 Agent 活跃的持久订阅。                                                                                                                                                                                                                                                                                                                     |
-| `get_agent_status`         | 返回 Agent 的最新快照。                                                                                                                                                                                                                                                                                                                             |
-| `list_agents`              | 以紧凑行形式跨主机列出 Agent（受 `limit` 限制，默认 `20`，最大 `100`，返回 `totalCount` 和 `hasMore`）。支持按 `query`、`workspaceId`、`cwd`、`statuses`、`labels`、`includeArchived` 或 `includeBackground: true` 过滤。省略 `cwd` 时搜索整台主机，且已移除 `sinceHours`。                                                                         |
-| `cancel_agent`             | 中止 Agent 当前的运行，但保留该 Agent。                                                                                                                                                                                                                                                                                                             |
-| `archive_agent`            | 软删除 Agent，并把它从活动列表中移除。                                                                                                                                                                                                                                                                                                              |
-| `kill_agent`               | 永久终止 Agent 会话。                                                                                                                                                                                                                                                                                                                               |
-| `update_agent`             | 更新 Agent 的名称、标签或运行时设置，例如模式、模型、思考选项和功能。                                                                                                                                                                                                                                                                               |
-| `get_agent_activity`       | 以整理后的摘要返回 Agent 最近的时间线条目。                                                                                                                                                                                                                                                                                                         |
-| `set_agent_mode`           | 切换 Agent 的会话模式。                                                                                                                                                                                                                                                                                                                             |
-
-由 Paseo Agent 创建的附属子 Agent 默认开启持久订阅（`subscribe: true`），会在其完全空闲、出错、需要权限或在活跃时关闭时发送通知；可传 `subscribe: false` 或调用 `unsubscribe_agent` 取消订阅，或调用 `subscribe_agent` 订阅其他 Agent。外部 MCP 客户端使用 `get_agent_status` 和 `get_agent_activity` 查看结果。
-
-### 工作区 {#workspaces}
-
-| 工具                | 功能                                                                                                                                                                                                                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_workspace`  | 创建本地工作区或使用 worktree 隔离的工作区，可选附带初始 `metadata`。worktree 可以从某个分支分出、检出一个分支或一个 PR。`background: true` 会把它从默认列表和侧边栏中隐藏，同时保留历史记录和按 ID 访问。省略时继承调用方 Agent 工作区的设置；没有调用方时默认为 false。 |
-| `list_workspaces`   | 以紧凑行形式列出活动工作区，不包含内联 `metadata`（受 `limit` 限制，默认 `20`，最大 `100`，返回 `totalCount` 和 `hasMore`）。支持按 `query`、`projectId`、`cwd` 或 `includeBackground: true` 过滤。                                                                       |
-| `inspect_workspace` | 返回单个工作区的完整详情，包括 `metadata`、分支、标签、状态和时间戳。在本地主机上省略 `workspaceId` 可查看当前工作区。                                                                                                                                                    |
-| `update_workspace`  | 更新当前或指定工作区的 `title`（传 `null` 清除）和/或结构化 `metadata`（顶层键替换，传 `null` 删除该键）。                                                                                                                                                                |
-| `rename_workspace`  | 修改当前或指定工作区在界面上显示的名称。                                                                                                                                                                                                                                  |
-| `archive_workspace` | 归档工作区及其拥有的会话。                                                                                                                                                                                                                                                |
-
-对于 worktree 隔离，`create_workspace` 接受与应用中相同的常用选择：从某个基础分支分出、检出一个已有分支，或检出一个 Pull Request。worktree 仍然是工作区生命周期的实现细节。
-
-工作区的 `metadata` 在字符串键下存储任意 JSON 值，并在 daemon 重启后保留。常见键包括 `issues`（issue URL 或引用数组）以及 `body`、`summary` 或 `notes`，也可以添加工作流所需的任意自定义键。在 `update_workspace` 中将某个键设为 `null` 即可移除它。
-
-### 工作区脚本 {#workspace-scripts}
-
-这些工具管理在工作区的 `paseo.json` 中配置的脚本。每个工具都需要显式的 `workspaceId`；启动和停止还需要已配置的 `scriptName`。
-
-| 工具                     | 功能                                                                  |
-| ------------------------ | --------------------------------------------------------------------- |
-| `list_workspace_scripts` | 列出已配置的脚本及其生命周期、终端、端口、代理 URL 和健康状态元数据。 |
-| `start_workspace_script` | 通过 Paseo 的托管启动器启动已配置的脚本。                             |
-| `stop_workspace_script`  | 通过受监管的终端停止正在运行的脚本。                                  |
-
-`paseo.json` 的配置见 [Git worktree](/docs/worktrees#scripts-and-services)。
-
-### 终端 {#terminals}
-
-| 工具                 | 功能                                       |
-| -------------------- | ------------------------------------------ |
-| `list_terminals`     | 列出某个工作目录或所有工作目录的终端会话。 |
-| `create_terminal`    | 为某个工作目录创建终端会话。               |
-| `kill_terminal`      | 结束终端会话。                             |
-| `capture_terminal`   | 捕获终端会话的纯文本输出。                 |
-| `send_terminal_keys` | 向终端会话发送文本或特殊按键标记。         |
-
-### 定时任务与 heartbeat {#schedules-and-heartbeats}
-
-两者使用相同的 cron 引擎，但接口有意设计得不同。
-
-| 工具                | 功能                                                      |
-| ------------------- | --------------------------------------------------------- |
-| `create_schedule`   | 创建一个 cron 定时任务，每次运行都启动一个新的 Agent。    |
-| `list_schedules`    | 列出 daemon 管理的新建 Agent 定时任务。                   |
-| `inspect_schedule`  | 查看定时任务及其运行历史。                                |
-| `pause_schedule`    | 暂停一个活动的定时任务。                                  |
-| `resume_schedule`   | 恢复一个已暂停的定时任务。                                |
-| `update_schedule`   | 修改定时任务的 cron、提示词、Agent 设置、限制或其他设置。 |
-| `schedule_logs`     | 返回定时任务最近的运行及输出。                            |
-| `run_schedule_once` | 启动一次新建 Agent 的定时任务运行，不改变它的 cron。      |
-| `delete_schedule`   | 永久删除一个新建 Agent 的定时任务。                       |
-| `create_heartbeat`  | 向当前 Agent 发送一段由 cron 驱动的周期性提示词。         |
-| `delete_heartbeat`  | 删除当前 Agent 的某个 heartbeat。                         |
-
-MCP heartbeat 是临时的：只能创建或删除。要修改一个 heartbeat，请删除它并创建一个替代的。暂停、恢复、更新、查看、日志和单次运行只适用于新建 Agent 的定时任务。
-
-默认情况下，新建 Agent 的定时任务每次运行结束时都会归档其工作区。向 `create_schedule` 或 `update_schedule` 传入 `archiveOnFinish: false`，即可[让之后的运行工作区保持活跃](/docs/schedules#keep-run-workspaces)；它对应应用中的 **Archive on finish** 选项。
-
-### Agent 配置 {#agent-profiles}
-
-| 工具            | 功能                                                                          |
-| --------------- | ----------------------------------------------------------------------------- |
-| `list_profiles` | 返回主机上保存的 Agent 配置，包括它们的说明和启动设置。没有配置时返回空列表。 |
-
-委派之前，请阅读每个配置的 `notes`，选择用户指定的配置或适合该任务的配置。设置方法和说明示例见 [Agent 配置](/docs/agent-profiles)。
-
-`create_agent` 没有配置参数，并且需要 `provider/model` 组合。如果配置中没有模型，请先对其 Provider 调用 `list_models`，为任务选择一个可用的模型再启动。把所选配置的值应用到启动请求中：
-
-| 配置字段                    | `create_agent` 字段                                            |
-| --------------------------- | -------------------------------------------------------------- |
-| `provider` 和可选的 `model` | `provider`，格式为 `provider/model`，使用保存的或发现的模型 ID |
-| `modeId`                    | `settings.modeId`                                              |
-| `thinkingOptionId`          | `settings.thinkingOptionId`                                    |
-| `systemPrompt`              | `settings.systemPrompt`                                        |
-| `options`                   | `settings.features`                                            |
-| `notes`                     | 供编排者选择时参考；任务放在 `initialPrompt` 中                |
-
-省略不存在的可选设置。如果没有合适的配置，请用 Provider 发现来选择可用的设置。
-
-### Provider {#providers}
-
-| 工具               | 功能                                        |
-| ------------------ | ------------------------------------------- |
-| `list_providers`   | 列出已配置的 Agent Provider、可用性和模式。 |
-| `list_models`      | 列出某个 Agent Provider 的模型。            |
-| `inspect_provider` | 查看精简的 Provider 能力和草稿功能设置。    |
-
-### 权限 {#permissions}
-
-| 工具                       | 功能                                |
-| -------------------------- | ----------------------------------- |
-| `list_pending_permissions` | 返回所有 Agent 中待处理的权限请求。 |
-| `respond_to_permission`    | 批准或拒绝一个待处理的权限请求。    |
-
-### 浏览器 {#browser}
-
-浏览器自动化需要主动开启，它会添加用于打开标签页、读取页面、点击、输入和截图的工具。见[浏览器工具参考](/docs/browser-tools)。
-
-### 语音 {#voice}
-
-| 工具    | 功能                                                           |
-| ------- | -------------------------------------------------------------- |
-| `speak` | 通过 daemon 管理的语音输出朗读文本。仅在启用语音的会话中可用。 |

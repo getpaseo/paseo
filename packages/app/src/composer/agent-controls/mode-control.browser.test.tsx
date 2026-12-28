@@ -63,7 +63,7 @@ function cycleMode(): boolean {
   if (!registries) throw new Error("The composer is not rendered");
   let handled = false;
   act(() => {
-    handled = registries.actions.dispatch("paseo/message-input.mode-cycle");
+    handled = registries.actions.dispatch("paseo.message-input.mode-cycle");
   });
   return handled;
 }

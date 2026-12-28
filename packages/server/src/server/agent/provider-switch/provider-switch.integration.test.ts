@@ -4,16 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import { AgentManager, AgentProviderSwitchStartError } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import { AgentManager } from "../agent-manager.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { ensureAgentLoaded } from "../agent-loading.js";
-import { startAgentRun } from "../agent-prompt.js";
+import { AgentTurnBusyError, startAgentRun } from "../agent-prompt.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 import {
   createStoredAgentTimeline,
   TimelineRewindSegmentBoundaryError,
 } from "../timeline/index.js";
-import { openTestTimelineDatabase } from "../timeline/testing.js";
+import { openTestTimelineDatabase, readAllTimelineRows } from "../timeline/testing.js";
 import type {
   AgentClient,
   AgentPersistenceHandle,
@@ -57,6 +57,8 @@ class FakeSession implements AgentSession {
     options?: AgentRunOptions,
   ) => Promise<void> | void;
   private readonly onClose?: () => Promise<void> | void;
+  private readonly holdsTurns: () => boolean;
+  private heldTurnId: string | null = null;
   private readonly persistAfterFirstTurn: boolean;
   private readonly echoBeforeStartResolves: boolean;
 
@@ -72,6 +74,8 @@ class FakeSession implements AgentSession {
       options?: AgentRunOptions,
     ) => Promise<void> | void;
     onClose?: () => Promise<void> | void;
+    /** A turn started while this is true runs until it is interrupted. */
+    holdsTurns?: () => boolean;
   }) {
     this.id = params.id;
     this.provider = params.provider;
@@ -80,6 +84,7 @@ class FakeSession implements AgentSession {
     this.echoBeforeStartResolves = params.echoBeforeStartResolves ?? false;
     this.onStartTurn = params.onStartTurn;
     this.onClose = params.onClose;
+    this.holdsTurns = params.holdsTurns ?? (() => false);
   }
 
   emit(event: AgentStreamEvent): void {
@@ -119,6 +124,10 @@ class FakeSession implements AgentSession {
             clientMessageId: options.clientMessageId,
           },
         });
+      }
+      if (this.holdsTurns()) {
+        this.heldTurnId = turnId;
+        return;
       }
       this.emit({
         type: "timeline",
@@ -162,6 +171,10 @@ class FakeSession implements AgentSession {
 
   async interrupt(): Promise<void> {
     this.interruptCalls += 1;
+    const turnId = this.heldTurnId;
+    if (!turnId) return;
+    this.heldTurnId = null;
+    this.emit({ type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" });
   }
   async getAvailableModes() {
     return [];
@@ -197,6 +210,7 @@ class FakeClient implements AgentClient {
   initialPersistenceNull = false;
   persistAfterFirstTurn = false;
   echoBeforeStartResolves = false;
+  holdTurns = false;
   readonly archivedHandles: AgentPersistenceHandle[] = [];
   readonly unarchivedHandles: AgentPersistenceHandle[] = [];
   failUnarchiveSessionIds = new Set<string>();
@@ -231,6 +245,7 @@ class FakeClient implements AgentClient {
       onStartTurn: (activeSession, prompt, options) =>
         this.onStartTurn?.(activeSession, prompt, options),
       onClose: () => this.onClose?.(),
+      holdsTurns: () => this.holdTurns,
     });
     this.createdSessions.push(session);
     return session;
@@ -273,22 +288,35 @@ function createHarness() {
   const codex = new FakeClient("codex");
   const pi = new FakeClient("pi");
   const definitions = buildProviderRegistry(logger);
-  const manager = new AgentManager({
-    logger,
-    registry: storage,
-    timeline,
-    clients: { claude, codex, pi },
-    providerDefinitions: {
-      claude: definitions.claude,
-      codex: definitions.codex,
-      pi: definitions.pi,
-    },
-  });
+  /** Every lifecycle hook that ran, in order. */
+  const hooks: string[] = [];
+  /** A manager over the same saved chats, as after a daemon restart. */
+  const openManager = () =>
+    new AgentManager({
+      logger,
+      registry: storage,
+      timeline,
+      clients: { claude, codex, pi },
+      providerDefinitions: {
+        claude: definitions.claude,
+        codex: definitions.codex,
+        pi: definitions.pi,
+      },
+      pluginLifecycle: {
+        wait: async () => {},
+        emit: (name) => void hooks.push(name),
+        before: async (name, request) => {
+          hooks.push(name);
+          return request;
+        },
+      },
+    });
+  const manager = openManager();
   onTestFinished(async () => {
     await manager.flush().catch(() => undefined);
     await timeline.close().catch(() => undefined);
   });
-  return { dir, cwd, logger, db, timeline, storage, claude, codex, pi, manager };
+  return { cwd, logger, timeline, storage, claude, codex, pi, manager, openManager, hooks };
 }
 
 async function runAndWaitIdle(
@@ -319,6 +347,26 @@ async function runAndWaitIdle(
   await manager.flush();
 }
 
+/** Start a turn the provider keeps running until something interrupts it. */
+async function startHeldTurn(
+  manager: AgentManager,
+  client: FakeClient,
+  agentId: string,
+): Promise<FakeSession> {
+  client.holdTurns = true;
+  const dispatch = await startAgentRun(manager, agentId, "Long turn", createTestLogger(), {
+    runOptions: { clientMessageId: "msg-held" },
+  });
+  if (dispatch.disposition === "turn_started") await dispatch.started;
+  return client.createdSessions.at(-1)!;
+}
+
+function deliveredPrompts(client: FakeClient): string[] {
+  return client.createdSessions.flatMap((session) =>
+    session.receivedPrompts.map(({ prompt }) => renderProviderPromptText(prompt)),
+  );
+}
+
 describe("AgentManager provider switching", () => {
   it("switches a live agent to a provider with null initial persistence, preserves history, keeps <chat-history-summary> out of item.text, and tracks previousSessions", async () => {
     const { cwd, manager, storage, timeline, claude, codex } = createHarness();
@@ -337,19 +385,17 @@ describe("AgentManager provider switching", () => {
     const switched = await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
       model: "gpt-5.4",
-      prompt: "Now rewrite it cleanly",
-      messageId: "msg-sw1",
     });
 
-    expect(switched.agent.id).toBe(agentId);
-    expect(switched.agent.provider).toBe("codex");
-    expect(switched.agent.workspaceId).toBe("ws-1");
-    expect(switched.agent.labels).toEqual({ team: "core" });
-    expect(switched.agent.metadata).toEqual({ ticket: "P-1" });
+    expect(switched.id).toBe(agentId);
+    expect(switched.provider).toBe("codex");
+    expect(switched.workspaceId).toBe("ws-1");
+    expect(switched.labels).toEqual({ team: "core" });
+    expect(switched.metadata).toEqual({ ticket: "P-1" });
     expect(claude.createdSessions[0]!.closed).toBe(true);
 
     // Marker persisted with toSessionId: null (since codex had null persistence before turn 1)
-    const rowsBeforeTurn1 = await timeline.readRows({ agentId });
+    const rowsBeforeTurn1 = await readAllTimelineRows(timeline, { agentId });
     const marker = rowsBeforeTurn1.find((r) => r.item.type === "provider_switch");
     expect(marker?.item).toMatchObject({
       type: "provider_switch",
@@ -359,8 +405,7 @@ describe("AgentManager provider switching", () => {
       toSessionId: null,
     });
 
-    // Run turn 1 on Codex with the handoffPrompt
-    await runAndWaitIdle(manager, agentId, switched.handoffPrompt, "msg-sw1");
+    await runAndWaitIdle(manager, agentId, "Now rewrite it cleanly", "msg-sw1");
 
     // Codex received the handoff attachment + user prompt
     const codexPrompt1 = codex.createdSessions[0]!.receivedPrompts[0]!.prompt;
@@ -368,7 +413,7 @@ describe("AgentManager provider switching", () => {
     expect(renderProviderPromptText(codexPrompt1)).toContain("Analyze auth.ts");
 
     // Stored timeline rows: earlier rows keep provider "claude", switch prompt keeps clean item.text!
-    const allRows = await timeline.readRows({ agentId });
+    const allRows = await readAllTimelineRows(timeline, { agentId });
     const claudePrompt = allRows.find(
       (r) => r.item.type === "user_message" && r.item.messageId === "msg-c1",
     );
@@ -404,18 +449,14 @@ describe("AgentManager provider switching", () => {
     const { cwd, manager, claude, codex } = createHarness();
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
     await runAndWaitIdle(manager, created.id, "First", "msg-1");
-    const toCodex = await manager.switchAgentProvider(created.id, {
+    await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
-      prompt: "Second",
-      messageId: "msg-2",
     });
-    await runAndWaitIdle(manager, created.id, toCodex.handoffPrompt, "msg-2");
-    const backToClaude = await manager.switchAgentProvider(created.id, {
+    await runAndWaitIdle(manager, created.id, "Second", "msg-2");
+    await manager.switchAgentProvider(created.id, {
       toProvider: "claude",
-      prompt: "Third",
-      messageId: "msg-3",
     });
-    await runAndWaitIdle(manager, created.id, backToClaude.handoffPrompt, "msg-3");
+    await runAndWaitIdle(manager, created.id, "Third", "msg-3");
 
     await manager.archiveAgent(created.id);
 
@@ -438,12 +479,10 @@ describe("AgentManager provider switching", () => {
     const { cwd, manager, storage, claude, codex } = createHarness();
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
     await runAndWaitIdle(manager, created.id, "First", "msg-1");
-    const toCodex = await manager.switchAgentProvider(created.id, {
+    await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
-      prompt: "Second",
-      messageId: "msg-2",
     });
-    await runAndWaitIdle(manager, created.id, toCodex.handoffPrompt, "msg-2");
+    await runAndWaitIdle(manager, created.id, "Second", "msg-2");
     await manager.archiveAgent(created.id);
     expect((await storage.get(created.id))?.archivedAt).toEqual(expect.any(String));
     claude.failUnarchiveSessionIds.add("claude-sess-1");
@@ -463,8 +502,6 @@ describe("AgentManager provider switching", () => {
     await expect(
       manager.switchAgentProvider(created.id, {
         toProvider: "codex",
-        prompt: "Switch now",
-        messageId: "msg-2",
       }),
     ).rejects.toThrow("codex CLI failed to start");
 
@@ -491,11 +528,9 @@ describe("AgentManager provider switching", () => {
 
     const switched = await manager.switchAgentProvider(created.id, {
       toProvider: "pi",
-      prompt: "Continue on Pi",
-      messageId: "msg-2",
     });
 
-    expect(switched.agent.provider).toBe("pi");
+    expect(switched.provider).toBe("pi");
     expect(pi.createdSessions).toHaveLength(1);
     expect(manager.getAgent(created.id)?.config.toolPolicy).toEqual(toolPolicy);
   });
@@ -513,16 +548,16 @@ describe("AgentManager provider switching", () => {
 
     const switched = await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
-      prompt: "Continue on Codex",
-      messageId: "msg-2",
       providerOptions: { plan_mode: false },
     });
 
-    expect(switched.agent.provider).toBe("codex");
+    expect(switched.provider).toBe("codex");
     expect(manager.getAgent(created.id)?.config.providerOptions).toEqual({ plan_mode: false });
     expect(claude.resumeCalls).toBe(0);
-    expect(renderProviderPromptText(switched.handoffPrompt)).toContain("Stored turn");
     expect(codex.createdSessions).toHaveLength(1);
+    await runAndWaitIdle(manager, created.id, "Continue on Codex", "msg-2");
+    const delivered = codex.createdSessions[0]!.receivedPrompts[0]!.prompt;
+    expect(renderProviderPromptText(delivered)).toContain("Stored turn");
   });
 
   it("heals crash recovery for marker_committed with null targetPersistence through ensureAgentLoaded and re-injects context on turn 1", async () => {
@@ -616,17 +651,15 @@ describe("AgentManager provider switching", () => {
       }
     };
 
-    const switched = await manager.switchAgentProvider(created.id, {
+    await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
-      prompt: "Attempt 1",
-      messageId: "msg-sw1",
     });
 
     // Turn 1 rejects before Codex accepts -> rejected user_message recorded
     const logger = createTestLogger();
     await expect(
       (async () => {
-        const dispatch = await startAgentRun(manager, created.id, switched.handoffPrompt, logger, {
+        const dispatch = await startAgentRun(manager, created.id, "Attempt 1", logger, {
           runOptions: { clientMessageId: "msg-sw1" },
         });
         if (dispatch.disposition === "turn_started") await dispatch.started;
@@ -643,7 +676,7 @@ describe("AgentManager provider switching", () => {
     expect(retryDelivered).toContain("Claude context turn");
 
     // Early echo race MUST NOT leak <chat-history-summary> into item.text!
-    const rowsAfterRetry = await timeline.readRows({ agentId: created.id });
+    const rowsAfterRetry = await readAllTimelineRows(timeline, { agentId: created.id });
     const retryRow = rowsAfterRetry.find(
       (r) => r.item.type === "user_message" && r.item.messageId === "msg-sw2",
     );
@@ -655,7 +688,7 @@ describe("AgentManager provider switching", () => {
 
     // Now rewind Attempt 2 (first accepted post-switch turn) -> pre-switch history & marker stay!
     await manager.rewind(created.id, "msg-sw2", "conversation");
-    const rowsAfterRewind = await timeline.readRows({ agentId: created.id });
+    const rowsAfterRewind = await readAllTimelineRows(timeline, { agentId: created.id });
     expect(rowsAfterRewind.some((r) => r.item.type === "provider_switch")).toBe(true);
     expect(
       rowsAfterRewind.some((r) => r.item.type === "user_message" && r.item.messageId === "msg-c1"),
@@ -672,8 +705,7 @@ describe("AgentManager provider switching", () => {
   });
 
   it("keeps waitForAgentEvent following the same chat across provider-switch session replacement while blocking overlapping turns", async () => {
-    const { cwd, manager, claude, codex } = createHarness();
-    const logger = createTestLogger();
+    const { cwd, manager, claude } = createHarness();
 
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
     await runAndWaitIdle(manager, created.id, "Before switch", "msg-before");
@@ -691,33 +723,7 @@ describe("AgentManager provider switching", () => {
       await sourceCloseGate;
     };
 
-    let notifyTargetTurnStarting!: () => void;
-    const targetTurnStarting = new Promise<void>((resolve) => {
-      notifyTargetTurnStarting = resolve;
-    });
-    let releaseTargetTurn!: () => void;
-    const targetTurnGate = new Promise<void>((resolve) => {
-      releaseTargetTurn = resolve;
-    });
-    codex.onStartTurn = async () => {
-      notifyTargetTurnStarting();
-      await targetTurnGate;
-    };
-
-    const switchPromise = manager.switchAgentProvider(created.id, {
-      toProvider: "codex",
-      prompt: "After switch",
-      messageId: "msg-after",
-      admitFirstTurn: async (result, switchReservationToken) => {
-        const dispatch = await startAgentRun(manager, created.id, result.handoffPrompt, logger, {
-          idleOnly: true,
-          skipPluginReload: true,
-          switchReservationToken,
-          runOptions: { clientMessageId: "msg-after" },
-        });
-        expect(dispatch.disposition).toBe("turn_started");
-      },
-    });
+    const switchPromise = manager.switchAgentProvider(created.id, { toProvider: "codex" });
 
     // Wait until the switch holds its reservation and is closing the source session.
     await sourceClosing;
@@ -742,20 +748,12 @@ describe("AgentManager provider switching", () => {
     abortController.abort();
     await expect(abortedWait).rejects.toThrow(/aborted/i);
 
-    // Let source close finish, register Codex, and atomically hand off into Codex's first turn.
-    releaseSourceClose();
-    await targetTurnStarting;
-
-    // Waiter MUST NOT have thrown "Agent not found" or resolved early during session replacement.
-    await Promise.resolve();
+    // The waiter must not throw "Agent not found" or resolve while the session is replaced.
     expect(waitSettled).toBe(false);
-
-    // Complete Codex's turn and confirm the waiter receives Codex's reply on the same chat.
-    releaseTargetTurn();
-    await switchPromise;
-    const waitResult = await waitResultPromise;
-    expect(waitResult.status).toBe("idle");
-    expect(waitResult.lastMessage).toBe("codex reply 1");
+    releaseSourceClose();
+    expect((await switchPromise).provider).toBe("codex");
+    expect((await waitResultPromise).status).toBe("idle");
+    expect(manager.hasInFlightRun(created.id)).toBe(false);
   });
 
   it("refuses files-only rewind across a provider switch before cancelling a running turn", async () => {
@@ -765,12 +763,10 @@ describe("AgentManager provider switching", () => {
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
     await runAndWaitIdle(manager, created.id, "Before switch", "msg-c1");
 
-    const switched = await manager.switchAgentProvider(created.id, {
+    await manager.switchAgentProvider(created.id, {
       toProvider: "codex",
-      prompt: "First Codex turn",
-      messageId: "msg-sw1",
     });
-    await runAndWaitIdle(manager, created.id, switched.handoffPrompt, "msg-sw1");
+    await runAndWaitIdle(manager, created.id, "First Codex turn", "msg-sw1");
 
     let notifyRunning!: () => void;
     const runningReady = new Promise<void>((resolve) => {
@@ -787,7 +783,6 @@ describe("AgentManager provider switching", () => {
 
     const dispatch = await startAgentRun(manager, created.id, "In-flight Codex turn", logger, {
       idleOnly: true,
-      skipPluginReload: true,
       runOptions: { clientMessageId: "msg-sw2" },
     });
     expect(dispatch.disposition).toBe("turn_started");
@@ -810,7 +805,240 @@ describe("AgentManager provider switching", () => {
     const done = await manager.waitForAgentEvent(created.id);
     expect(done.status).toBe("idle");
   });
-});
 
-// Touch AgentProviderSwitchStartError to verify export
-void AgentProviderSwitchStartError;
+  it("preserves all 80 pre-switch rows without wholeTurns or full prompt scans", async () => {
+    const { cwd, manager, timeline, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const scope = { agentId: created.id };
+    const expectedEntries = Array.from(
+      { length: 80 },
+      (_, index) => `[User] pre-switch-${index + 21}`,
+    );
+
+    const extractPreSwitchEntries = (text: string): string[] =>
+      text.split("\n").filter((line) => line.startsWith("[User] pre-switch-"));
+
+    // Build a single long turn (>80 rows) before switching so wholeTurns would pull extra rows.
+    const preSwitchEntries = Array.from({ length: 100 }, (_, index) => ({
+      provider: "claude" as const,
+      turnId: "single-long-turn",
+      item: {
+        type: "user_message" as const,
+        text: `pre-switch-${index + 1}`,
+        messageId: `pre-msg-${index + 1}`,
+      },
+    }));
+    await timeline.append(scope, preSwitchEntries);
+
+    const fetchResults: number[] = [];
+    const fetchWholeTurns: Array<boolean | undefined> = [];
+    const originalFetch = timeline.fetch.bind(timeline);
+    timeline.fetch = (async (fetchScope, options) => {
+      fetchWholeTurns.push(options?.wholeTurns);
+      const result = await originalFetch(fetchScope, options);
+      fetchResults.push(result.rows.length);
+      return result;
+    }) as typeof timeline.fetch;
+
+    let readPromptsCalls = 0;
+    const originalReadPrompts = timeline.readPrompts.bind(timeline);
+    timeline.readPrompts = (async (promptScope) => {
+      readPromptsCalls += 1;
+      return await originalReadPrompts(promptScope);
+    }) as typeof timeline.readPrompts;
+
+    await manager.switchAgentProvider(created.id, { toProvider: "codex" });
+    expect(Math.max(...fetchResults)).toBe(80);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
+
+    // The first prompt on the target carries all 80 entries, in order.
+    fetchResults.length = 0;
+    fetchWholeTurns.length = 0;
+    readPromptsCalls = 0;
+    await runAndWaitIdle(manager, created.id, "Prompt without handoff attachment", "msg-sw3");
+    const delivered = renderProviderPromptText(
+      codex.createdSessions[0]!.receivedPrompts[0]!.prompt,
+    );
+    expect(extractPreSwitchEntries(delivered)).toEqual(expectedEntries);
+    expect(readPromptsCalls).toBeLessThanOrEqual(1);
+    expect(fetchResults.reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(81);
+    expect(fetchWholeTurns.every((flag) => flag === undefined)).toBe(true);
+  });
+
+  it("brings a chat that switched without a prompt back as it was, after eviction and a restart", async () => {
+    const { cwd, logger, manager, openManager, hooks, storage, timeline, codex } = createHarness();
+    codex.initialPersistenceNull = true;
+    const created = await manager.createAgent(
+      { provider: "claude", cwd, title: "Auth refactor" },
+      randomUUID(),
+      { metadata: { ticket: "P-1" }, labels: { team: "core" } },
+    );
+    const scope = { agentId: created.id };
+    await runAndWaitIdle(manager, created.id, "Analyze auth.ts", "msg-1");
+    await manager.switchAgentProvider(created.id, { toProvider: "codex" });
+    await manager.closeAgent(created.id);
+    await manager.flush();
+    const stored = await storage.get(created.id);
+    const rows = await readAllTimelineRows(timeline, scope);
+    expect(stored).toMatchObject({ provider: "codex", persistence: null, title: "Auth refactor" });
+    expect(stored?.lastUserMessageAt).toEqual(expect.any(String));
+    hooks.length = 0;
+
+    for (const reopened of [manager, openManager()]) {
+      const loaded = await ensureAgentLoaded(created.id, {
+        agentManager: reopened,
+        agentStorage: storage,
+        logger,
+      });
+      expect(loaded.provider).toBe("codex");
+      await reopened.closeAgent(created.id);
+      await reopened.flush();
+      expect(await storage.get(created.id)).toMatchObject({
+        createdAt: stored?.createdAt,
+        updatedAt: stored?.updatedAt,
+        lastUserMessageAt: stored?.lastUserMessageAt,
+        title: "Auth refactor",
+        labels: { team: "core" },
+        metadata: { ticket: "P-1" },
+        previousSessions: stored?.previousSessions,
+      });
+      expect(await readAllTimelineRows(timeline, scope)).toEqual(rows);
+    }
+    expect(hooks.filter((name) => name.startsWith("agent.create."))).toEqual([]);
+
+    // The switch is still waiting for its first prompt, which carries the history.
+    await ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger });
+    await runAndWaitIdle(manager, created.id, "Carry on", "msg-2");
+    expect(deliveredPrompts(codex)).toEqual([expect.stringContaining("Analyze auth.ts")]);
+  });
+
+  it("refuses to switch during a turn by default and leaves the turn running", async () => {
+    const { cwd, manager, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const session = await startHeldTurn(manager, claude, created.id);
+
+    await expect(
+      manager.switchAgentProvider(created.id, { toProvider: "codex" }),
+    ).rejects.toBeInstanceOf(AgentTurnBusyError);
+
+    expect(session.interruptCalls).toBe(0);
+    expect(manager.hasInFlightRun(created.id)).toBe(true);
+    expect(codex.createdSessions).toEqual([]);
+    await manager.cancelAgentRun(created.id);
+  });
+
+  it("cuts a running turn only once the target is known to be available", async () => {
+    const { cwd, manager, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const session = await startHeldTurn(manager, claude, created.id);
+
+    codex.available = false;
+    await expect(
+      manager.switchAgentProvider(created.id, { toProvider: "codex", interruptRunning: true }),
+    ).rejects.toThrow(/not available/i);
+    expect(session.interruptCalls).toBe(0);
+    expect(manager.hasInFlightRun(created.id)).toBe(true);
+    expect(manager.getAgent(created.id)?.provider).toBe("claude");
+
+    codex.available = true;
+    const switched = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      interruptRunning: true,
+    });
+    expect(session.interruptCalls).toBe(1);
+    expect(switched).toMatchObject({ provider: "codex", lifecycle: "idle" });
+    await runAndWaitIdle(manager, created.id, "Carry on", "msg-2");
+    expect(deliveredPrompts(codex)).toEqual([expect.stringContaining("Long turn")]);
+  });
+
+  it("refuses to switch while a permission waits for an answer, unless told to deny it", async () => {
+    const { cwd, manager, claude } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const session = await startHeldTurn(manager, claude, created.id);
+    const asked = new Promise<void>((resolve) => {
+      const unsubscribe = manager.subscribe(
+        (event) => {
+          if (event.type !== "agent_state" || event.agent.pendingPermissions.size === 0) return;
+          unsubscribe();
+          resolve();
+        },
+        { agentId: created.id, replayState: false },
+      );
+    });
+    session.emit({
+      type: "permission_requested",
+      provider: "claude",
+      request: { id: "permission-1", provider: "claude", name: "Bash", kind: "tool" },
+    });
+    await asked;
+
+    await expect(
+      manager.switchAgentProvider(created.id, { toProvider: "codex" }),
+    ).rejects.toBeInstanceOf(AgentTurnBusyError);
+    await expect(
+      manager.switchAgentProvider(created.id, { toProvider: "codex", interruptRunning: true }),
+    ).rejects.toThrow(/permission/i);
+    expect(session.interruptCalls).toBe(0);
+    expect([...manager.getAgent(created.id)!.pendingPermissions.keys()]).toEqual(["permission-1"]);
+
+    const switched = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      interruptRunning: true,
+      clearPendingPermissions: true,
+    });
+    expect(switched.provider).toBe("codex");
+    expect(switched.pendingPermissions.size).toBe(0);
+  });
+
+  it.each([
+    { path: ["codex", "pi"], last: "pi" },
+    { path: ["codex", "claude"], last: "claude" },
+  ] as const)(
+    "carries the chat through consecutive switches to $path and hands it over once",
+    async ({ path, last }) => {
+      const harness = createHarness();
+      const { cwd, manager, storage } = harness;
+      const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+      await runAndWaitIdle(manager, created.id, "Analyze auth.ts", "msg-1");
+      const before = deliveredPrompts(harness[last]).length;
+
+      for (const toProvider of path) {
+        await manager.switchAgentProvider(created.id, { toProvider });
+      }
+      await runAndWaitIdle(manager, created.id, "First on the target", "msg-2");
+      await runAndWaitIdle(manager, created.id, "Second on the target", "msg-3");
+
+      const [first, second] = deliveredPrompts(harness[last]).slice(before);
+      expect(first).toContain("<chat-history-summary>");
+      expect(first).toContain("Analyze auth.ts");
+      expect(first).toContain("First on the target");
+      expect(second).toBe("Second on the target");
+      expect(harness.codex.createdSessions[0]!.receivedPrompts).toEqual([]);
+      expect((await storage.get(created.id))?.previousSessions).toContainEqual(
+        expect.objectContaining({ provider: "claude", sessionId: "claude-sess-1" }),
+      );
+
+      // No rewind reaches across either switch, and the target's own first prompt rewinds.
+      for (const mode of ["conversation", "files"] as const) {
+        await expect(manager.rewind(created.id, "msg-1", mode)).rejects.toBeInstanceOf(
+          TimelineRewindSegmentBoundaryError,
+        );
+      }
+      await manager.rewind(created.id, "msg-2", "conversation");
+      await runAndWaitIdle(manager, created.id, "After the rewind", "msg-4");
+      expect(deliveredPrompts(harness[last]).at(-1)).toContain("Analyze auth.ts");
+    },
+  );
+
+  it("switches a chat with no messages and sends its first prompt as written", async () => {
+    const { cwd, manager, codex, pi } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+
+    await manager.switchAgentProvider(created.id, { toProvider: "codex" });
+    await manager.switchAgentProvider(created.id, { toProvider: "pi" });
+    await runAndWaitIdle(manager, created.id, "Hello", "msg-1");
+
+    expect(deliveredPrompts(codex)).toEqual([]);
+    expect(deliveredPrompts(pi)).toEqual(["Hello"]);
+  });
+});

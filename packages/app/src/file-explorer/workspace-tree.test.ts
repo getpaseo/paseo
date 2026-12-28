@@ -4,14 +4,16 @@ import { useFileFilterStore } from "@/file-explorer/filter/internal/store";
 import { selectRevealedExplorerPath, useExplorerRevealStore } from "@/file-explorer/reveal-request";
 import {
   expandWorkspaceExplorerPaths,
+  listWorkspaceExplorerDirectory,
   openWorkspaceExplorerDirectory,
+  reloadWorkspaceExplorerDirectoryBatch,
   revealWorkspaceExplorerDirectory,
   revealWorkspaceExplorerEntry,
 } from "@/file-explorer/workspace-tree";
 import { selectExpandedPathsForWorkspace, usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { workspaceRef } from "@/workspace/ref";
+import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 
 type DirectoryEntries = Record<
   string,
@@ -66,6 +68,16 @@ function seedWorkspace(serverId: string, workspaceId: string, workspaceDirectory
       ],
     ]),
   );
+}
+
+function storedListingPaths(workspace: WorkspaceRef) {
+  const explorer = useSessionStore
+    .getState()
+    .sessions[workspace.serverId]?.fileExplorer.get(workspace.key);
+  return Array.from(explorer?.directories.values() ?? [], ({ path, entries }) => [
+    path,
+    entries.map((entry) => entry.path),
+  ]);
 }
 
 describe("workspace file explorer cross-host isolation", () => {
@@ -151,6 +163,45 @@ describe("workspace file explorer cross-host isolation", () => {
     expect(selectRevealedExplorerPath(useExplorerRevealStore.getState(), hostB)).toBeNull();
     expect(useFileFilterStore.getState().queryByWorkspaceKey[hostA.key]).toBe("");
     expect(useFileFilterStore.getState().queryByWorkspaceKey[hostB.key]).toBe("query-b");
+  });
+
+  it("drops entries an older daemon lists as a folder above them", async () => {
+    const sessions = useSessionStore.getState();
+    sessions.clearSession(hostA.serverId);
+    sessions.initializeSession(
+      hostA.serverId,
+      createFakeClient({
+        ".": [
+          { name: "\r", path: ".", kind: "directory" },
+          { name: "src", path: "src", kind: "directory" },
+        ],
+        src: [
+          { name: "\r", path: "src", kind: "directory" },
+          { name: "lib", path: "src/lib", kind: "directory" },
+        ],
+        "src/lib": [
+          { name: "..\r", path: "src", kind: "directory" },
+          { name: "a.ts", path: "src/lib/a.ts", kind: "file" },
+        ],
+      }),
+    );
+    const tree = { workspace: hostA, workspaceRoot: "/repo-a" };
+
+    await listWorkspaceExplorerDirectory(tree, ".");
+    await listWorkspaceExplorerDirectory(tree, "src");
+    await listWorkspaceExplorerDirectory(tree, "src/lib");
+    expect(storedListingPaths(hostA)).toEqual([
+      [".", ["src"]],
+      ["src", ["src/lib"]],
+      ["src/lib", ["src/lib/a.ts"]],
+    ]);
+
+    await reloadWorkspaceExplorerDirectoryBatch(tree, [".", "src", "src/lib"]);
+    expect(storedListingPaths(hostA)).toEqual([
+      [".", ["src"]],
+      ["src", ["src/lib"]],
+      ["src/lib", ["src/lib/a.ts"]],
+    ]);
   });
 
   it("migrates legacy workspace:${workspaceId} expanded paths when expanding via workspace-tree", () => {

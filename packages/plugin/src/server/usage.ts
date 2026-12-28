@@ -100,6 +100,13 @@ export const UsageScopeSchema = z.discriminatedUnion("kind", [
     launch: ProviderLaunchSchema.optional(),
     /** When true, discovery must stay offline and avoid vendor network calls (e.g. live observation routing). */
     offline: z.boolean().optional(),
+    /**
+     * The configured provider this scope was built from. `dir` is its own folder, when it has one.
+     * Absent for agent sessions and for the host's own logins.
+     */
+    instance: z
+      .object({ id: z.string(), label: z.string(), dir: z.string().optional() })
+      .optional(),
   }),
 ]);
 export type UsageScope = z.infer<typeof UsageScopeSchema>;

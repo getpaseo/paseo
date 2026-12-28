@@ -26,6 +26,10 @@ async function bundleProbe(): Promise<string> {
             UnistylesRuntime.setTheme(name);
           },
           useSystemTheme: () => UnistylesRuntime.setAdaptiveThemes(true),
+          useSystemThemeWithDarkSide: (surface0) => {
+            UnistylesRuntime.updateTheme('dark', () => ({ colors: { surface0 } }));
+            UnistylesRuntime.setAdaptiveThemes(true);
+          },
           read: () => ({
             themeName: UnistylesRuntime.themeName,
             rootClass: document.documentElement.className,
@@ -77,7 +81,10 @@ describe("Unistyles web runtime follows the OS color scheme after switching back
 
   const read = (): Promise<ThemeState> =>
     page.evaluate(() => (window as unknown as { probe: { read(): ThemeState } }).probe.read());
-  const call = (method: "useManualTheme" | "useSystemTheme", arg?: string) =>
+  const call = (
+    method: "useManualTheme" | "useSystemTheme" | "useSystemThemeWithDarkSide",
+    arg?: string,
+  ) =>
     page.evaluate(
       ([name, value]) =>
         (window as unknown as { probe: Record<string, (v?: string) => void> }).probe[name!](value),
@@ -124,4 +131,24 @@ describe("Unistyles web runtime follows the OS color scheme after switching back
     expect(await read()).toEqual({ themeName: "dark", rootClass: "", surface0: "#181b1a" });
     await page.close();
   });
+
+  it.each(["dark", "light"] as const)(
+    "shows a repainted dark side only while the OS is dark, starting from %s",
+    async (from) => {
+      await openApp(from);
+      await call("useSystemThemeWithDarkSide", "#000000");
+
+      await page.emulateMedia({ colorScheme: "dark" });
+      expect(await read()).toEqual({ themeName: "dark", rootClass: "", surface0: "#000000" });
+
+      await page.emulateMedia({ colorScheme: "light" });
+      expect(await read()).toEqual({ themeName: "light", rootClass: "", surface0: "#ffffff" });
+
+      await call("useManualTheme", "zinc");
+      await call("useSystemThemeWithDarkSide", "#181b1a");
+      await page.emulateMedia({ colorScheme: "dark" });
+      expect(await read()).toEqual({ themeName: "dark", rootClass: "", surface0: "#181b1a" });
+      await page.close();
+    },
+  );
 });

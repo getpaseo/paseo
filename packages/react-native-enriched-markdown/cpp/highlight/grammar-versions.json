@@ -75,6 +75,9 @@
       "version": "0.23.1",
       "scanner": true,
       "default": true,
+      "appendQueries": [
+        "queries/jsx.scm"
+      ],
       "size": "2.8 MB",
       "sha256": "90e80b25a67517a4daf6ad751557bee21efbda7b7a5a554897933245d1734398"
     },
@@ -121,6 +124,9 @@
       "inherits": [
         "javascript"
       ],
+      "appendQueries": [
+        "queries/typescript.scm"
+      ],
       "default": true,
       "size": "17 MB",
       "sha256": "0fdf63c35930a75885145d75ee63cb879da2d49db9bfe454bd8e60b08ba778a1"
@@ -135,6 +141,10 @@
       ],
       "inherits": [
         "javascript"
+      ],
+      "appendQueries": [
+        "queries/typescript.scm",
+        "queries/jsx.scm"
       ],
       "default": true,
       "size": "17 MB",

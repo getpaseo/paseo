@@ -142,7 +142,7 @@ export function useOpenAgentTabLabels(input: {
       }
       trackedSubagentIds.clear();
     };
-  }, [input.serverId, label]);
+  }, [input.serverId, input.workspaceId, label]);
 
   useEffect(() => {
     const active = reconcilerRef.current;

@@ -1,6 +1,5 @@
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { fromPayload, type ArchivedWorkspace } from "./hosts";
 
@@ -22,16 +21,14 @@ export function useArchivedWorkspace(
   const active = useSessionStore(
     (state) => state.sessions[serverId]?.workspaces.has(workspaceId) === true,
   );
-  const client = useHostRuntimeClient(serverId);
-  const connected = useHostRuntimeIsConnected(serverId);
   // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
   const listing = useHostFeature(serverId, "workspaceArchiveList");
-  const enabled = ref !== null && !active && connected && listing && client !== null;
-  const query = useFetchQuery({
+  const enabled = ref !== null && !active && listing;
+  const query = useHostQuery({
+    serverId,
     queryKey: ["archivedWorkspace", serverId, workspaceId],
-    queryFn: async ({ signal }): Promise<ArchivedWorkspace | null> => {
-      if (!client) throw new Error("The host is not connected.");
-      const reply = await client.listArchivedWorkspaces({
+    read: async (hostClient, { signal }): Promise<ArchivedWorkspace | null> => {
+      const reply = await hostClient.listArchivedWorkspaces({
         limit: 1,
         workspaceId,
         includeBackground: true,
