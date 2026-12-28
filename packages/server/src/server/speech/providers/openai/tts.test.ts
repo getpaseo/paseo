@@ -31,11 +31,14 @@ describe("OpenAITTS", () => {
     speechCreateMock.mockReset();
   });
 
-  test("passes configured custom baseUrl with org and project isolation", () => {
+  test("passes configured custom baseUrl with org and project isolation", async () => {
+    speechCreateMock.mockResolvedValue(createMockSpeechResponse("audio/pcm"));
     const provider = new OpenAITTS(
       { apiKey: "sk-test", baseUrl: "https://speech.example.com/v1" },
       pino({ level: "silent" }),
     );
+
+    await provider.synthesizeSpeech("hello");
 
     expect(provider.getConfig().baseUrl).toBe("https://speech.example.com/v1");
     expect(openAiConstructorOptionsMock).toHaveBeenCalledWith({
