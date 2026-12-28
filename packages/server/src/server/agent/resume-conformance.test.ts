@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import type {
   AgentClient,
   AgentPersistenceHandle,

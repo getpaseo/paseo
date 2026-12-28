@@ -18,6 +18,7 @@ import {
   HEADER_INNER_HEIGHT_MOBILE,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { useSidebarSurface, useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { isWeb } from "@/constants/platform";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -72,6 +73,8 @@ export function SidebarHeaderRow({
   rowRef,
 }: SidebarHeaderRowProps) {
   const isCompact = useIsCompactFormFactor();
+  const surface = useSidebarSurface();
+  const surfaceStyles = useSidebarSurfaceStyles();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -94,12 +97,12 @@ export function SidebarHeaderRow({
           accessible={false}
           focusable={false}
           style={styles.trailing}
-          highlightStyle={styles.rowPressed}
+          highlightStyle={surfaceStyles.selected}
         >
           {right}
         </PressHighlight>
       ),
-    [right, onPress],
+    [right, onPress, surfaceStyles.selected],
   );
 
   return (
@@ -108,8 +111,8 @@ export function SidebarHeaderRow({
         style={[
           styles.row,
           variant === "compact" && styles.rowCompact,
-          isHighlighted && styles.rowHighlighted,
-          useCssWebHover && styles.rowWebFeedback(isActive),
+          isHighlighted && surfaceStyles.hover,
+          useCssWebHover && styles.rowWebFeedback(isActive, surface === "surface0"),
         ]}
         onPointerEnter={useCssWebHover ? undefined : handlePointerEnter}
         onPointerLeave={useCssWebHover ? undefined : handlePointerLeave}
@@ -123,7 +126,7 @@ export function SidebarHeaderRow({
         accessibilityState={isActive ? SELECTED_STATE : undefined}
         aria-selected={isActive}
         pressTargetStyle={styles.pressTarget}
-        highlightStyle={styles.rowPressed}
+        highlightStyle={surfaceStyles.selected}
         contentStyle={[styles.button, variant === "compact" && styles.buttonCompact]}
         actions={actionSlot}
       >
@@ -227,23 +230,20 @@ const styles = StyleSheet.create((theme) => {
       minHeight: SIDEBAR_ONE_LINE_ROW_HEIGHT,
       borderRadius: theme.borderRadius.lg,
     },
-    rowHighlighted: {
-      backgroundColor: theme.colors.surfaceSidebarHover,
-    },
-    rowWebFeedback: (isActive: boolean) => ({
+    rowWebFeedback: (isActive: boolean, isOverlay: boolean) => ({
       _web: {
         color: isActive ? theme.colors.foreground : theme.colors.foregroundMuted,
         _hover: {
-          backgroundColor: theme.colors.surfaceSidebarHover,
+          backgroundColor: isOverlay ? theme.colors.surfaceHover : theme.colors.surfaceSidebarHover,
           color: theme.colors.foreground,
         },
-        _active: { backgroundColor: theme.colors.surfaceSidebarSelected },
+        _active: {
+          backgroundColor: isOverlay
+            ? theme.colors.surfaceSelected
+            : theme.colors.surfaceSidebarSelected,
+        },
       },
     }),
-    // The workspace rows' pressed fill.
-    rowPressed: {
-      backgroundColor: theme.colors.surfaceSidebarSelected,
-    },
     // The press target follows the row's corners, so the fill and the Android ripple do too.
     pressTarget: {
       borderRadius: theme.borderRadius.lg,

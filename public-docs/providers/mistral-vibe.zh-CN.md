@@ -106,7 +106,7 @@ Paseo 只读取 Vibe 现有的凭据，从不修改或刷新它们，并遵循 V
 
 ## 故障排查 {#troubleshooting}
 
-在 Paseo 中打开 **设置 → 主机 → Providers → Mistral Vibe**。如果 Vibe 不可用，页面会显示原因，例如版本过旧、未登录或配置错误。选择 **诊断报告** 可查看 Paseo 运行的命令以及 daemon 找到它的位置。
+在 Paseo 中打开 **设置 → 主机 → Providers → Mistral Vibe**。如果 Vibe 不可用，选择名称下方的状态行即可查看原因，例如版本过旧、未登录或配置错误。在 ⋮ 菜单中选择 **诊断报告** 可查看 Paseo 运行的命令以及 daemon 找到它的位置。
 
 如果 Agent 提示 Mistral Vibe 未登录，请在 daemon 主机上运行 `vibe --setup`，然后刷新该 Provider。
 

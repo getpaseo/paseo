@@ -5,10 +5,19 @@ import type {
   PluginOpenScreenInput,
   PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
-import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+  type RefObject,
+} from "react";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
+import { PluginMarkdownSurface } from "../markdown-surface";
+import { usePluginHostNavigation } from "../host-navigation";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
 import { openPluginScreen } from "../navigation";
 import {
@@ -18,7 +27,7 @@ import {
   usePluginPopoverAnchor,
   type PluginEnvironment,
 } from "../popover";
-import { useInstalledPlugins } from "../registry";
+import { pluginRegistry, useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
 import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./frame";
@@ -30,6 +39,18 @@ type PopoverContent = ComponentType<PluginComposerPillPopoverProps>;
 interface ComposerPillItemTarget {
   plugin: InstalledPlugin;
   item: PluginComposerPillItemContribution;
+}
+
+/** Lightweight presence check for `PluginComposerPillItems` on one host. */
+export function useHasPluginComposerPillItems(serverId: string): boolean {
+  const getSnapshot = useCallback(
+    () =>
+      pluginRegistry
+        .getSnapshot()
+        .some((plugin) => plugin.serverId === serverId && plugin.composerPillItems.length > 0),
+    [serverId],
+  );
+  return useSyncExternalStore(pluginRegistry.subscribe, getSnapshot, getSnapshot);
 }
 
 /**
@@ -174,6 +195,7 @@ function ComposerPillItemContent({
   );
 
   const close = useCallback(() => showPopover(null), [showPopover]);
+  const navigation = usePluginHostNavigation(plugin.serverId, { onNavigate: close });
   const isAnchoredTo = useCallback(
     (node: View | null) => triggerRef.current === node,
     [triggerRef],
@@ -193,8 +215,8 @@ function ComposerPillItemContent({
   );
 
   const itemProps = useMemo<PluginComposerPillItemProps>(
-    () => ({ ...hostProps, workspaceId, agentId, openScreen, openPopover }),
-    [agentId, hostProps, openPopover, openScreen, workspaceId],
+    () => ({ ...hostProps, navigation, workspaceId, agentId, openScreen, openPopover }),
+    [agentId, hostProps, navigation, openPopover, openScreen, workspaceId],
   );
 
   const Item = item.Component;
@@ -212,17 +234,24 @@ function ComposerPillItemContent({
           testID={`${testID}-popover`}
         >
           <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
-            <PluginEnvironmentProvider environment={environment}>
-              <PluginPopoverContent>
-                <Popover
-                  {...hostProps}
-                  workspaceId={workspaceId}
-                  agentId={agentId}
-                  close={close}
-                  openScreen={openScreen}
-                />
-              </PluginPopoverContent>
-            </PluginEnvironmentProvider>
+            <PluginMarkdownSurface
+              serverId={plugin.serverId}
+              workspaceId={workspaceId}
+              agentId={agentId}
+            >
+              <PluginEnvironmentProvider environment={environment}>
+                <PluginPopoverContent leave={close}>
+                  <Popover
+                    {...hostProps}
+                    navigation={navigation}
+                    workspaceId={workspaceId}
+                    agentId={agentId}
+                    close={close}
+                    openScreen={openScreen}
+                  />
+                </PluginPopoverContent>
+              </PluginEnvironmentProvider>
+            </PluginMarkdownSurface>
           </SurfaceErrorBoundary>
         </PluginPopoverSurface>
       ) : null}

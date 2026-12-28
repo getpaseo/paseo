@@ -13,7 +13,8 @@ import {
   createMemoryAgentMessageQueueStore,
   parseAgentMessages,
 } from "../agent-messages/index.js";
-import { fingerprintRequest, MessageReceipts } from "../../message-receipts/index.js";
+import { fingerprintRequest } from "../../message-receipts/index.js";
+import { createTestMessageReceipts } from "../../test-utils/receipt-stores.js";
 import { createGitHubService } from "../../../services/github-service.js";
 import type { ChangeRequestRouter } from "../../../services/change-request-router.js";
 import type {
@@ -57,7 +58,7 @@ function createHarness(
   const turns: { recipientId: string; prompt: string }[] = [];
   const listeners = new Set<(id: string) => void>();
   const resolveCalls: string[] = [];
-  const receipts = new MessageReceipts(join(home, "agent-requests"));
+  const receipts = createTestMessageReceipts(home);
   const messages = createAgentMessageDelivery({
     store: messageStore,
     onDelivered: async ({ recipientId, id, fingerprint }) => {

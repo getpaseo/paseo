@@ -21,7 +21,7 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
 import { createAgentSubscriptions } from "./index.js";
@@ -975,6 +975,25 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       );
 
       child.session.completeTurn("Real work done");
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("an agent still waiting for its restart resume has local root work", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, {});
+
+    try {
+      const child = await daemon.createAgent("Child");
+      daemon.manager.setPendingResumes({
+        hasPending: (agentId) => agentId === child.id,
+        supersedePending: () => false,
+        cancelPending: () => null,
+      });
+
+      expect(daemon.observation.hasLocalRootWork(child.id)).toBe(true);
     } finally {
       await daemon.close();
     }

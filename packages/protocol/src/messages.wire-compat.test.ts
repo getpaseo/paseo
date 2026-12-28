@@ -250,6 +250,20 @@ describe("wire schema compatibility", () => {
     });
   });
 
+  test("bounded timeline pages are opt-in", () => {
+    const hello = {
+      type: "hello",
+      clientId: "client",
+      clientType: "mobile",
+      protocolVersion: 1,
+    };
+    expect(
+      WSHelloMessageSchema.parse({ ...hello, capabilities: { bounded_timeline_pages: true } })
+        .capabilities,
+    ).toEqual({ bounded_timeline_pages: true });
+    expect(WSHelloMessageSchema.parse({ ...hello, capabilities: {} }).capabilities).toEqual({});
+  });
+
   test("rewind operations are opt-in and older fetch responses still parse", () => {
     expect(
       WSHelloMessageSchema.parse({
@@ -306,6 +320,54 @@ describe("wire schema compatibility", () => {
     expect(older.type === "fetch_agent_timeline_response" && older.payload.retirements).toBe(
       undefined,
     );
+  });
+
+  test("fetch_agent_timeline_response accepts optional totalCount, omits it for older hosts, and rejects invalid values", () => {
+    const base = {
+      requestId: "req-tc",
+      agentId: "ag-1",
+      agent: null,
+      direction: "tail" as const,
+      projection: "projected" as const,
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 250, nextSeq: 251 },
+      startCursor: { epoch: "epoch-1", seq: 51 },
+      endCursor: { epoch: "epoch-1", seq: 250 },
+      hasOlder: true,
+      hasNewer: false,
+      entries: [],
+      error: null,
+    };
+
+    const withTotal = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_timeline_response",
+      payload: { ...base, totalCount: 250 },
+    });
+    expect(
+      withTotal.type === "fetch_agent_timeline_response" ? withTotal.payload.totalCount : undefined,
+    ).toBe(250);
+
+    const withoutTotal = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_timeline_response",
+      payload: base,
+    });
+    expect(
+      withoutTotal.type === "fetch_agent_timeline_response"
+        ? withoutTotal.payload.totalCount
+        : "unexpected",
+    ).toBeUndefined();
+
+    for (const invalid of [-1, 1.5, "250"]) {
+      expect(
+        SessionOutboundMessageSchema.safeParse({
+          type: "fetch_agent_timeline_response",
+          payload: { ...base, totalCount: invalid },
+        }).success,
+      ).toBe(false);
+    }
   });
 
   test("server info strips unknown legacy features while accepting former turn identity", () => {
@@ -960,7 +1022,7 @@ describe("provider metrics", () => {
     ).toBe(false);
   });
 
-  test("send_agent_message_response accepts messageId while older apps ignore it", () => {
+  test("send_agent_message_response accepts messageId and disposition while older apps ignore them", () => {
     const withMessageId = {
       type: "send_agent_message_response",
       payload: {
@@ -974,6 +1036,22 @@ describe("provider metrics", () => {
     };
     expect(SessionOutboundMessageSchema.parse(withMessageId)).toEqual(withMessageId);
 
+    const dispatched = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-2",
+        agentId: "agent-1",
+        accepted: true,
+        disposition: "steered" as const,
+        messageId: "msg-2",
+        activeTurnBehavior: "steer" as const,
+        guidance:
+          "Steered the running turn. The agent reads your message at its next step and keeps working.",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(dispatched)).toEqual(dispatched);
+
     const legacyPayload = z.object({
       requestId: z.string(),
       agentId: z.string(),
@@ -982,6 +1060,7 @@ describe("provider metrics", () => {
       error: z.string().nullable(),
     });
     expect(legacyPayload.parse(withMessageId.payload)).not.toHaveProperty("messageId");
+    expect(legacyPayload.parse(dispatched.payload)).not.toHaveProperty("disposition");
   });
 });
 

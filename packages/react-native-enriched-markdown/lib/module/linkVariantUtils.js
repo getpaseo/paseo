@@ -1,23 +1,10 @@
 "use strict";
 
 import { normalizeColor } from "./styleUtils.js";
-// Lookbehind assertions (?<=...) and (?<!...) are not supported by
-// NSRegularExpression on iOS. Warn early so the issue surfaces in JS tests
-// before it silently misfires on device.
-const UNSAFE_LOOKBEHIND_RE = /\(\?<[=!]/;
-function warnAboutUnsafePattern(owner, pattern) {
-  if (UNSAFE_LOOKBEHIND_RE.test(pattern)) {
-    console.warn(`${owner} pattern "${pattern}" contains a lookbehind assertion (?<= or ?<!). ` + 'Lookbehinds are not supported by NSRegularExpression on iOS and will never match. ' + 'Use a lookahead or restructure the pattern to avoid them.');
-  }
-}
 
-/**
- * Orders URL patterns the way native tries them: longest first, so the most
- * specific pattern wins. Patterns that are not valid regexes are dropped.
- * `owner` names the prop in warnings.
- */
-export function normalizeLinkPatternEntries(entries, owner) {
-  return Object.entries(entries ?? {}).sort(([a], [b]) => b.length - a.length).filter(([pattern]) => {
+/** Drops patterns that are not valid regexes. `owner` names the prop in warnings. */
+function filterValidPatterns(entries, owner) {
+  return entries.filter(([pattern]) => {
     try {
       RegExp(pattern);
     } catch {
@@ -26,14 +13,22 @@ export function normalizeLinkPatternEntries(entries, owner) {
       }
       return false;
     }
-    if (__DEV__) {
-      warnAboutUnsafePattern(owner, pattern);
-    }
     return true;
   });
 }
+
+/**
+ * Orders URL patterns longest first, so the most specific pattern wins. Patterns
+ * that are not valid regexes are dropped. `owner` names the prop in warnings.
+ */
+export function normalizeLinkPatternEntries(entries, owner) {
+  const longestFirst = Object.entries(entries ?? {}).sort(([a], [b]) => b.length - a.length);
+  return filterValidPatterns(longestFirst, owner);
+}
+
+/** Native applies the first variant that matches, so key order is precedence. */
 export function normalizeLinkVariantEntries(linkVariants) {
-  return normalizeLinkPatternEntries(linkVariants, '[MarkdownStyle] linkVariants');
+  return filterValidPatterns(Object.entries(linkVariants ?? {}), '[MarkdownStyle] linkVariants');
 }
 
 /** Native pill geometry is finite and nonnegative before crossing codegen. */
