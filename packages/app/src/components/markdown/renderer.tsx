@@ -55,6 +55,7 @@ import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
+  unsplitMarkdown,
 } from "./streaming";
 import {
   finalizeImageFreeMarkdownSource,
@@ -65,7 +66,7 @@ import {
   type ResolvedMarkdownSource,
 } from "./images";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
-import { CodeFenceDocument, useCodeFenceSegments } from "./fence";
+import { CodeFenceDocument, CodeFenceRegistryContext, useCodeFenceSegments } from "./fence";
 import { HostMarkdownMatchersContext } from "./host-matchers";
 import { LinkModeContext, type LinkMode } from "./link-mode";
 
@@ -228,60 +229,69 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
     [imageOccurrence, isEphemeral],
   );
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
-  const { head, tail } = props.streaming
-    ? (splitRef.current ??= createStreamingMarkdownSplitter())(props.text)
-    : { head: [], tail: "" };
-  // Without a head, the whole message is the first part.
-  const parts =
-    head.length === 0
-      ? [{ text: props.text, streaming: props.streaming }]
-      : head.map((text) => ({ text, streaming: false }));
-  const stableTail =
-    head.length === 0
-      ? ""
-      : (stabilizeTailRef.current ??= createStreamingMarkdownStabilizer().stabilize)(tail);
-  // The first part stays mounted from the first streamed frame to the completed message, so
-  // completion and every boundary move re-render it instead of replacing it. That needs the same
-  // children shape in every render: the parts, then the tail slot. Sealed head parts keep their
-  // text, so they do not render again. A part is keyed by where it starts in the message, which
-  // never changes while it streams.
-  let partStart = 0;
-  return (
-    <MarkdownBlockStack>
-      {parts.map((part) => {
-        const start = partStart;
-        partStart += part.text.length;
-        return (
-          <Part
-            key={start}
-            {...props}
-            text={part.text}
-            streaming={part.streaming}
-            imageOccurrence={imageOccurrence}
-            ephemeralOccurrence={isEphemeral}
-          />
-        );
-      })}
-      {stableTail.trim().length > 0 ? (
+  const registry = useContext(CodeFenceRegistryContext);
+  // A message that never streamed is one document. One that did keeps its fences where they are.
+  if (props.streaming) splitRef.current ??= createStreamingMarkdownSplitter();
+  const { head, tail } =
+    splitRef.current?.(props.text, {
+      fenceLanguages: registry.languages(),
+      streaming: props.streaming === true,
+    }) ?? unsplitMarkdown(props.text);
+  // The first part stays mounted from the first streamed frame to the completed message, and a part
+  // with a rendered fence from the fence's first frame, so completion and every boundary move
+  // re-render them instead of replacing them. That needs one list of children. Sealed head
+  // parts keep their text, so they do not render again.
+  const parts = head.map((part) => (
+    <Part
+      key={part.key}
+      {...props}
+      text={part.text}
+      streaming={false}
+      holdsFence={part.holdsFence}
+      imageOccurrence={imageOccurrence}
+      ephemeralOccurrence={isEphemeral}
+    />
+  ));
+  if (tail && head.length === 0) {
+    // Without a head, the whole message is the first part.
+    parts.push(
+      <Part
+        key={tail.key}
+        {...props}
+        holdsFence={tail.holdsFence}
+        imageOccurrence={imageOccurrence}
+        ephemeralOccurrence={isEphemeral}
+      />,
+    );
+  } else if (tail) {
+    const stableTail = (stabilizeTailRef.current ??= createStreamingMarkdownStabilizer().stabilize)(
+      tail.text,
+    );
+    if (stableTail.trim().length > 0) {
+      parts.push(
         <Part
-          key="tail"
+          key={tail.key}
           {...props}
           text={stableTail}
           revealedText={props.text}
           streaming
           preStabilized
+          holdsFence={tail.holdsFence}
           imageOccurrence={imageOccurrence}
           ephemeralOccurrence={isEphemeral}
-        />
-      ) : null}
-    </MarkdownBlockStack>
-  );
+        />,
+      );
+    }
+  }
+  return <MarkdownBlockStack>{parts}</MarkdownBlockStack>;
 });
 
 interface MarkdownPartProps extends MarkdownRendererProps {
   preStabilized?: boolean;
   /** The message as it has arrived, for a part whose `text` was stabilized. */
   revealedText?: string;
+  /** Whether a renderer may draw one of its fences. Its first image must not remount the fence. */
+  holdsFence: boolean;
   /** Identity of the message's image acquisitions, shared by its parts. */
   imageOccurrence: string;
   ephemeralOccurrence?: boolean;
@@ -575,6 +585,7 @@ const MarkdownPart = memo(function MarkdownPart({
   revealedText,
   commandHints = null,
   occurrenceKey: _occurrenceKey,
+  holdsFence,
   imageOccurrence,
   ephemeralOccurrence,
   ...imageContext
@@ -603,8 +614,11 @@ const MarkdownPart = memo(function MarkdownPart({
     { streaming },
   );
   const imageFreeSource = useMemo(
-    () => (prepared.images.length === 0 ? finalizeImageFreeMarkdownSource(prepared) : null),
-    [prepared],
+    () =>
+      prepared.images.length === 0 && !holdsFence
+        ? finalizeImageFreeMarkdownSource(prepared)
+        : null,
+    [prepared, holdsFence],
   );
   if (imageFreeSource) {
     return (

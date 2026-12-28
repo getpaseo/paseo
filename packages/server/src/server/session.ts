@@ -255,6 +255,7 @@ import {
 } from "./agent/import-sessions.js";
 import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
+import { isAttachmentFile } from "./attachment-files.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
 import { checkoutFromPersistedWorkspacePlacement } from "./workspace-registry-model.js";
 import { findWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
@@ -404,6 +405,7 @@ import {
   checkInboundScope,
   createSessionScopeResolver,
   filterOutboundScope,
+  needsScopeCheck,
   type SessionScopeResolver,
 } from "./session/session-scope-guard.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
@@ -1292,9 +1294,8 @@ export class Session {
         emitBinary: (frame, source) => this.emitBinaryReply(frame, source),
         hasBinaryChannel: () => this.onBinaryMessage !== null,
         retainWorkspaceDemand: (key, cwd) => this.workspaceObservation.retainCwdDemand(key, cwd),
-        isFilePathAllowed: (cwd, relPath) =>
-          !this.authorization.hasScope() ||
-          this.scopeResolver.allowsCwdAndOptionalRelative(cwd, relPath),
+        isFileReadAllowed: (cwd, relPath) =>
+          !this.authorization.hasScope() || this.scopeResolver.allowsFileRead(cwd, relPath),
       },
       downloadTokenStore,
       paseoHome,
@@ -3189,7 +3190,7 @@ export class Session {
         }
         return;
       }
-      if (this.authorization.hasScope()) {
+      if (this.authorization.hasScope() && needsScopeCheck(msg)) {
         await this.scopeResolver.refresh();
         const scopeCheck = await checkInboundScope(msg, this.scopeResolver);
         if (!scopeCheck.allowed) {
@@ -3343,6 +3344,7 @@ export class Session {
   private createScopeResolver(): SessionScopeResolver {
     return createSessionScopeResolver({
       authorization: this.authorization,
+      isAttachmentFile: (filePath) => isAttachmentFile(this.paseoHome, filePath),
       listProjects: async () =>
         (await this.projectRegistry.list()).map((project) => ({
           id: project.projectId,

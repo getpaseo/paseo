@@ -36,7 +36,7 @@ export function useOverlayKeyHandler(input: OverlayKeyRegistration): void {
 export function useOverlayRegistration(input: OverlayRegistration): OverlayHandle {
   const manageFocus = input.manageFocus ?? true;
   const ref = useOverlayKeys({ ...input, manageFocus });
-  const actionScope = useActionScope(input.name ?? "paseo/overlay", {
+  const actionScope = useActionScope(input.name ?? "paseo.overlay", {
     active: input.active && manageFocus,
     covers: true,
   });

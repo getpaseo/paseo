@@ -1433,28 +1433,28 @@ export function BrowserPane({
   // pane chrome itself has focus, the window keydown handler below covers
   // the same chords, mirroring Cmd/Ctrl+L/R.
   useActionHandler(
-    "paseo/browser.find.open",
+    "paseo.browser.find.open",
     () => {
       openFind();
     },
     { enabled: Boolean(isInteractive) },
   );
   useActionHandler(
-    "paseo/browser.zoom.in",
+    "paseo.browser.zoom.in",
     () => {
       stepPaneZoom(1);
     },
     { enabled: Boolean(isInteractive) },
   );
   useActionHandler(
-    "paseo/browser.zoom.out",
+    "paseo.browser.zoom.out",
     () => {
       stepPaneZoom(-1);
     },
     { enabled: Boolean(isInteractive) },
   );
   useActionHandler(
-    "paseo/browser.zoom.reset",
+    "paseo.browser.zoom.reset",
     () => {
       resetPaneZoom();
     },

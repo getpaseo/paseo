@@ -180,9 +180,9 @@ function WorkspacePaneToolbarActions({
   onTogglePaneMaximized?: () => void;
 }) {
   const { t } = useTranslation();
-  const splitRightKeys = useShortcutKeys("paseo/workspace.pane.split.right");
-  const splitDownKeys = useShortcutKeys("paseo/workspace.pane.split.down");
-  const maximizeKeys = useShortcutKeys("paseo/workspace.pane.maximize.toggle");
+  const splitRightKeys = useShortcutKeys("paseo.workspace.pane.split.right");
+  const splitDownKeys = useShortcutKeys("paseo.workspace.pane.split.down");
+  const maximizeKeys = useShortcutKeys("paseo.workspace.pane.maximize.toggle");
   const splitActionsVisible = showSplitActions && Boolean(onSplitRight && onSplitDown);
   const splitRightLeading = useMemo(
     () => <ThemedColumns2 size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />,
@@ -278,7 +278,7 @@ function WorkspaceExitFocusModeButton({
   onPress: () => void;
 }) {
   const { t } = useTranslation();
-  const focusModeKeys = useShortcutKeys("paseo/workspace.focus.toggle");
+  const focusModeKeys = useShortcutKeys("paseo.workspace.focus.toggle");
   if (!visible) {
     return null;
   }
@@ -793,7 +793,7 @@ export function TabStrip({
 }: TabStripProps) {
   const isCompact = useIsCompactFormFactor();
   const panelActive = useRetainedPanelActive();
-  const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
+  const newTabKeys = useShortcutKeys("paseo.workspace.tab.menu.open");
   const tabDrag = useWorkspaceTabDrag();
 
   const layoutMetrics = useMemo(

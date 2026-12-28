@@ -21,7 +21,7 @@ export function WorkspaceArchivedToast({
     <ActionUndoToast
       message={message}
       undoLabel={t("sidebar.workspace.toasts.undoArchive")}
-      shortcutActionId="paseo/workspace.archive.undo"
+      shortcutActionId="paseo.workspace.archive.undo"
       undoTestID="workspace-archived-toast-undo"
       onUndo={onUndo}
     />
