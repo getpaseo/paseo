@@ -201,7 +201,7 @@ import { createRelayControl } from "./relay-control.js";
 import { createRelayRuntime } from "./relay-runtime.js";
 import { resolveRelayLocks, resolveRelayRuntimeConfig } from "./relay-settings.js";
 import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
-import type { PushNotifications, PushNotificationSender } from "./push/index.js";
+import type { PushNotifications } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
@@ -429,6 +429,7 @@ export interface PaseoDaemonConfig {
   autoArchiveAfterMerge?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
+  defaultSystemPrompt?: boolean;
   terminalProfiles?: TerminalProfile[];
   agentProfiles?: AgentProfile[];
   skillSelection?: AgentSkillSelection;
@@ -476,7 +477,6 @@ export interface PaseoDaemonConfig {
   providerOverrides?: Record<string, ProviderOverride>;
   log?: PersistedConfig["log"];
   onLifecycleIntent?: (intent: DaemonLifecycleIntent) => void;
-  pushNotificationSender?: PushNotificationSender;
   pushNotifications?: PushNotifications;
   managedProcesses?: ManagedProcessRegistry;
   configReload?: {
@@ -641,6 +641,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     resumeOnStartup: config.resumeOnStartup === true,
     resumePrompt: config.resumePrompt ?? "Resume working.",
     appendSystemPrompt: config.appendSystemPrompt ?? "",
+    defaultSystemPrompt: config.defaultSystemPrompt ?? false,
     pluginsEnabled: config.pluginsEnabled ?? false,
     plugins: config.plugins ?? {},
     skills: { selection: config.skillSelection },
@@ -1340,6 +1341,8 @@ async function assemblePaseoDaemon({
     registry: agentStorage,
     timeline,
     appendSystemPrompt: config.appendSystemPrompt,
+    defaultSystemPromptEnabled: config.defaultSystemPrompt,
+    resolvePaseoToolsConfig: () => resolveDaemonToolsFromMutableConfig(daemonConfigStore.get()),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
@@ -2420,6 +2423,9 @@ async function assemblePaseoDaemon({
             daemonConfigStore.onFieldChange("appendSystemPrompt", (value) => {
               agentManager.setAppendSystemPrompt(typeof value === "string" ? value : "");
             });
+            daemonConfigStore.onFieldChange("defaultSystemPrompt", (value) => {
+              agentManager.setDefaultSystemPromptEnabled(value === true);
+            });
             if (boundListenTarget.type === "tcp") {
               logger.info(
                 {
@@ -2492,7 +2498,6 @@ async function assemblePaseoDaemon({
                 scriptHealthMonitor.getHealthForScript(workspaceId, scriptName),
               workspaceGitService,
               github,
-              config.pushNotificationSender,
               providerSnapshotManager,
               {
                 listen: formatListenTarget(boundListenTarget ?? listenTarget),

@@ -285,6 +285,8 @@ describe("translation resources", () => {
       "workspace.tabs.confirmations.bulk.archiveAgents",
       "workspace.tabs.confirmations.bulk.closeTerminals",
       "workspace.tabs.confirmations.bulk.closeTabs",
+      "devices.relay.turnOff.deviceCount",
+      "devices.relay.server.deviceCount",
     ] as const;
 
     const arabic = i18n.getFixedT("ar");
@@ -403,6 +405,7 @@ describe("translation resources", () => {
         "settings.plugins.gallery.actions.sponsorPlatforms.buymeacoffee",
         "settings.plugins.gallery.details.platformNames.android",
         "settings.plugins.gallery.details.platformNames.ios",
+        "settings.shortcuts.sections.git",
         "settings.voice.openai.keyPlaceholder",
         "settings.voice.providers.openai",
         "sidebar.help.appName",
@@ -426,7 +429,6 @@ describe("translation resources", () => {
     const branchSwitcher = zhCN.branchSwitcher;
     const stashGuidance = [
       unavailable.pullDirty,
-      unavailable.pullAndPushDirty,
       unavailable.mergeDirty,
       unavailable.updateDirty,
       branchSwitcher.uncommittedMessage,
@@ -868,7 +870,6 @@ describe("translation resources", () => {
     expect(en.imageAttachmentPicker.permissionMessage).toBe(
       "Please allow access to your photo library to attach images.",
     );
-    expect(en.imageAttachmentPicker.errorTitle).toBe("Error");
     expect(en.imageAttachmentPicker.failedToSelect).toBe("Failed to select image");
     expect(en.imageAttachmentPicker.dialogTitle).toBe("Attach images");
     expect(en.imageAttachmentPicker.dialogFilterName).toBe("Images");

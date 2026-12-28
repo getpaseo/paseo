@@ -135,12 +135,14 @@ export default defineConfig({
       name: "compile-react-components",
       enforce: "pre",
       transform(source, id) {
-        // Exercise compiler-sensitive labels, overlay lifetime and timeline row revisions in the same
-        // form as Expo.
+        // Exercise compiler-sensitive labels, overlay lifetime, timeline row revisions and themed
+        // sidebar styles in the same form as Expo.
         const usageComponent = id.includes("/src/usage/") && id.endsWith(".tsx");
         const overlayLayer = id.endsWith("/src/lib/overlay-root.ts");
         const streamRow = id.endsWith("/src/agent-stream/stream-row.tsx");
-        if ((!usageComponent && !overlayLayer && !streamRow) || id.includes(".test.")) return;
+        const sidebarSurface = id.endsWith("/src/components/sidebar-surface.tsx");
+        const compiled = usageComponent || overlayLayer || streamRow || sidebarSurface;
+        if (!compiled || id.includes(".test.")) return;
         const result = transformSync(source, {
           filename: id,
           babelrc: false,
@@ -308,6 +310,8 @@ export default defineConfig({
       // Native only, and faked by the one test that loads the native text input. Bundling it fails
       // on its imports of React Native internals.
       "@mattermost/react-native-paste-input",
+      // GPUI-only package installed under packages/app/gpui, not app node_modules.
+      "@react-native-gpui/core/desktop",
       "react-native-enriched-markdown",
       "react-native-reanimated",
       "react-native-gesture-handler",

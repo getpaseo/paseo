@@ -2945,18 +2945,79 @@ const x = 1;
     );
   });
 
-  it("invalidates GitHub cache after successful local git mutation paths", async () => {
+  it.each(["merge", "rebase"])(
+    "preserves a staged resolution when pulling during an existing %s",
+    async (operation) => {
+      setupRemoteTrackingMain(repoDir, tempDir);
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      const file = join(repoDir, "file.txt");
+      checkoutNewBranch(repoDir, "topic");
+      writeFileSync(file, "topic\n");
+      git("commit", "-am", "topic");
+      git("checkout", "main");
+      writeFileSync(file, "main\n");
+      git("commit", "-am", "main");
+      expect(() => git(operation, "topic")).toThrow();
+      writeFileSync(file, "manual resolution\n");
+      git("add", "file.txt");
+      const marker = operation === "merge" ? "MERGE_HEAD" : "REBASE_HEAD";
+      const stoppedAt = git("rev-parse", "--verify", marker);
+
+      await expect(pullCurrentBranch(repoDir)).rejects.toThrow(
+        `Finish or abort the current ${operation} before pulling.`,
+      );
+
+      expect(readTextFile(file)).toBe("manual resolution\n");
+      expect(git("show", ":file.txt")).toBe("manual resolution");
+      expect(git("rev-parse", "--verify", marker)).toBe(stoppedAt);
+    },
+  );
+
+  it("names a paused git am session when refusing pull", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" });
+    const file = join(repoDir, "file.txt");
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+    const patch = join(tempDir, "topic.patch");
+    writeFileSync(patch, git("format-patch", "-1", "--stdout"));
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+    expect(() => git("am", patch)).toThrow();
 
-    const invalidatedCwds: string[] = [];
-    const github = createGitHubServiceForStatus(null);
-    github.invalidate = ({ cwd }) => {
-      invalidatedCwds.push(cwd);
-    };
+    await expect(pullCurrentBranch(repoDir)).rejects.toThrow("Finish or abort the current git am");
+    expect(existsSync(join(repoDir, ".git", "rebase-apply", "applying"))).toBe(true);
+  });
 
-    await pullCurrentBranch(repoDir, github);
+  it("restores the branch when pull conflicts replaying a merge", async () => {
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    addGitConfig(repoDir, { "pull.rebase": "merges" });
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    const file = join(repoDir, "file.txt");
+    checkoutNewBranch(repoDir, "topic");
+    writeFileSync(file, "topic\n");
+    git("commit", "-am", "topic");
+    git("checkout", "main");
+    writeFileSync(file, "main\n");
+    git("commit", "-am", "main");
+    expect(() => git("merge", "topic")).toThrow();
+    writeFileSync(file, "resolved\n");
+    git("commit", "-am", "resolve merge");
+    const original = git("rev-parse", "HEAD");
+    commitUpstream({ remoteDir, files: { "other.txt": "new\n" }, message: "upstream" });
 
-    expect(invalidatedCwds).toEqual([repoDir]);
+    await expect(pullCurrentBranch(repoDir)).rejects.toThrow();
+
+    expect(git("branch", "--show-current")).toBe("main");
+    expect(git("rev-parse", "HEAD")).toBe(original);
+    expect(git("status", "--porcelain")).toBe("");
+    expect(existsSync(join(repoDir, ".git", "rebase-merge"))).toBe(false);
+    expect(existsSync(join(repoDir, ".git", "MERGE_HEAD"))).toBe(false);
   });
 
   it("aborts pull on merge conflicts and leaves no merge in progress", async () => {

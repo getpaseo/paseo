@@ -29,6 +29,7 @@ public:
   static const std::string ATTR_URL;
   static const std::string ATTR_TITLE;
   static const std::string ATTR_FENCE_CHAR;
+  static const std::string ATTR_FENCE_CLOSED;
   static const std::string ATTR_LANGUAGE;
   static const std::string ATTR_IS_TASK;
   static const std::string ATTR_TASK_CHECKED;
@@ -178,6 +179,7 @@ public:
           if (codeDetail->fence_char != 0) {
             char fenceStr[2] = {static_cast<char>(codeDetail->fence_char), '\0'};
             node->setAttribute(ATTR_FENCE_CHAR, fenceStr);
+            node->setAttribute(ATTR_FENCE_CLOSED, codeDetail->is_closed ? "true" : "false");
           }
           // Extract language from lang attribute
           std::string lang = impl->getAttributeText(&codeDetail->lang);
@@ -925,6 +927,7 @@ const std::string MD4CParser::Impl::ATTR_LEVEL = "level";
 const std::string MD4CParser::Impl::ATTR_URL = "url";
 const std::string MD4CParser::Impl::ATTR_TITLE = "title";
 const std::string MD4CParser::Impl::ATTR_FENCE_CHAR = "fenceChar";
+const std::string MD4CParser::Impl::ATTR_FENCE_CLOSED = "fenceClosed";
 const std::string MD4CParser::Impl::ATTR_LANGUAGE = "language";
 const std::string MD4CParser::Impl::ATTR_IS_TASK = "isTask";
 const std::string MD4CParser::Impl::ATTR_TASK_CHECKED = "taskChecked";

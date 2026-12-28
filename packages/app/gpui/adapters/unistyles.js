@@ -268,6 +268,8 @@ export const UnistylesRuntime = {
 
 export const StyleSheet = {
   ...Native.StyleSheet,
+  // For values read from a stylesheet outside a mounted primitive's `style`.
+  addChangeListener: subscribeTheme,
   configure(config) {
     themes = config.themes;
     for (const name of Object.keys(themes)) themeVersions[name] = (themeVersions[name] ?? 0) + 1;

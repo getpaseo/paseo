@@ -2584,12 +2584,14 @@ describe("plugin code block renderer SDK boundary", () => {
       function describePlace(input: PluginCodeBlockRenderInput): string {
         const fence: string = input.code + input.language;
         const phase: "streaming" | "complete" = input.phase;
+        const closed: boolean = input.closed;
+        const messagePhase: "streaming" | "complete" = input.messagePhase;
         const look: string = input.theme.colors.foreground + input.host.id + input.layout.platform;
         if (input.context === "agent") return input.workspaceId.concat(input.agentId);
         if (input.context === "workspace") {
           // @ts-expect-error a workspace's Markdown names no agent
           input.agentId;
-          return input.workspaceId.concat(fence, phase, look);
+          return input.workspaceId.concat(fence, phase, String(closed), messagePhase, look);
         }
         // @ts-expect-error host-wide Markdown names no workspace
         input.workspaceId;

@@ -2,9 +2,11 @@ import { mkdir } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test } from "vitest";
 import { join } from "node:path";
+import pino from "pino";
 import { WebSocket } from "ws";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
@@ -23,6 +25,7 @@ import {
   makeTestDaemonClient,
   writeTestPlugin,
 } from "./plugins/test-fixtures/access-e2e-harness.js";
+import { createPushNotifications } from "./push/index.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { hashDaemonPassword } from "./auth.js";
@@ -217,6 +220,75 @@ async function openRawWsSession(options: {
         ? Promise.resolve(closedInfo)
         : new Promise((resolve) => closeWaiters.push(resolve)),
   };
+}
+
+/** Opens a client connection that is carried by `linkSession`, like the ones between hosts. */
+async function openRoutedChannel(
+  linkSession: RawWsSession,
+  channelId: string,
+  clientId: string,
+  sessionPermissions?: string[],
+) {
+  const linkOpen = await linkSession.rpc({
+    type: "hosts.link.open.request",
+    channelId,
+  });
+  expect(linkOpen.type).toBe("hosts.link.open.response");
+  const routeId = String(linkOpen.payload.routeId);
+
+  const sendRouted = (payload: Record<string, unknown>) =>
+    linkSession.ws.send(
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "hosts.route.frame.request",
+          routeId,
+          binary: false,
+          data: JSON.stringify(payload),
+        },
+      }),
+    );
+
+  const awaitRoutedSessionMessage = async (
+    predicate: (env: SessionMessageFrame) => boolean,
+  ): Promise<SessionMessageFrame> => {
+    let matched: SessionMessageFrame | null = null;
+    await linkSession.nextEvent((msg) => {
+      if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
+        return false;
+      }
+      const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
+      if (!inner || !predicate(inner)) {
+        return false;
+      }
+      matched = inner;
+      return true;
+    });
+    if (!matched) {
+      throw new Error(`Expected routed session message on route ${routeId}`);
+    }
+    return matched;
+  };
+
+  const serverInfoFrame = awaitRoutedSessionMessage(
+    (env) => env.type === "status" && env.payload.status === "server_info",
+  );
+  sendRouted({
+    type: "hello",
+    protocolVersion: DAEMON_PROTOCOL_VERSION,
+    clientId,
+    clientType: "browser",
+    ...(sessionPermissions ? { sessionPermissions } : {}),
+  });
+  await serverInfoFrame;
+
+  const send = (message: Record<string, unknown>) => sendRouted({ type: "session", message });
+  const rpc = createSessionRpc({
+    prefix: `routed_${clientId}`,
+    send,
+    awaitReply: awaitRoutedSessionMessage,
+  });
+  return { routeId, rpc, send };
 }
 
 async function ipcFetch(socketPath: string, path: string, method = "GET"): Promise<number> {
@@ -866,6 +938,40 @@ describe("daemon accounts & admission integration", () => {
     expect((await closed).code).toBe(4401);
 
     ownerIpc.ws.close();
+  });
+
+  test("a connection that outlives its sign-in cannot renew it by changing the policy", async () => {
+    const version = resolveDaemonVersion(import.meta.url);
+    const daemon = await bootDaemon({ daemonVersion: version });
+    const owner = makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner");
+    let device: DaemonClient | undefined;
+    const database = new DatabaseSync(join(daemon.paseoHome, "paseo.db"), { timeout: 5_000 });
+    try {
+      await owner.connect();
+      await owner.setAccessPolicy({ mode: "protected" });
+      const { token } = await owner.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      device = makeTestDaemonClient(`ws://127.0.0.1:${daemon.port}/ws`, version, "laptop", {
+        deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+        invite: token,
+      });
+      await device.connect();
+      const expired = "2000-01-01T00:00:00.000Z";
+      // Nothing writes an expiry yet, so the test plants one under the open connection.
+      database.prepare("UPDATE device_credentials SET expires_at = ?").run(expired);
+
+      await device.setAccessPolicy({ mode: "protected" });
+
+      expect(database.prepare("SELECT expires_at FROM device_credentials").all()).toEqual([
+        { expires_at: expired },
+      ]);
+    } finally {
+      database.close();
+      await device?.close();
+      await owner.close();
+    }
   });
 
   test("revoking one credential disconnects only that device, which then needs an invite", async () => {
@@ -1720,73 +1826,6 @@ describe("daemon accounts & admission integration", () => {
   }, 60_000);
 
   test("access.session.evict disconnects with 4401, closes routed hostLink channels, revokes tunnels, and cancels reconnect grace", async () => {
-    const openRoutedChannel = async (
-      linkSession: RawWsSession,
-      channelId: string,
-      clientId: string,
-      sessionPermissions?: string[],
-    ) => {
-      const linkOpen = await linkSession.rpc({
-        type: "hosts.link.open.request",
-        channelId,
-      });
-      expect(linkOpen.type).toBe("hosts.link.open.response");
-      const routeId = String(linkOpen.payload.routeId);
-
-      const sendRouted = (payload: Record<string, unknown>) =>
-        linkSession.ws.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "hosts.route.frame.request",
-              routeId,
-              binary: false,
-              data: JSON.stringify(payload),
-            },
-          }),
-        );
-
-      const awaitRoutedSessionMessage = async (
-        predicate: (env: SessionMessageFrame) => boolean,
-      ): Promise<SessionMessageFrame> => {
-        let matched: SessionMessageFrame | null = null;
-        await linkSession.nextEvent((msg) => {
-          if (msg.type !== "hosts.route.frame" || msg.payload.subscriptionId !== routeId) {
-            return false;
-          }
-          const inner = asSessionEnvelope(JSON.parse(String(msg.payload.data)));
-          if (!inner || !predicate(inner)) {
-            return false;
-          }
-          matched = inner;
-          return true;
-        });
-        if (!matched) {
-          throw new Error(`Expected routed session message on route ${routeId}`);
-        }
-        return matched;
-      };
-
-      const serverInfoFrame = awaitRoutedSessionMessage(
-        (env) => env.type === "status" && env.payload.status === "server_info",
-      );
-      sendRouted({
-        type: "hello",
-        protocolVersion: DAEMON_PROTOCOL_VERSION,
-        clientId,
-        clientType: "browser",
-        ...(sessionPermissions ? { sessionPermissions } : {}),
-      });
-      await serverInfoFrame;
-
-      const rpc = createSessionRpc({
-        prefix: `routed_${clientId}`,
-        send: (message) => sendRouted({ type: "session", message }),
-        awaitReply: awaitRoutedSessionMessage,
-      });
-      return { routeId, rpc };
-    };
-
     const daemon = await bootDaemon();
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const serverId = daemon.daemon.getServerId();
@@ -1921,4 +1960,66 @@ describe("daemon accounts & admission integration", () => {
     ext3.ws.close();
     owner.ws.close();
   });
+
+  test("a routed session's own scope limits the phone it registers, also after activity on it", async () => {
+    const home = await createTempDir("paseo-routed-phone-");
+    const deliveries: string[][] = [];
+    const daemon = await bootDaemon({
+      pushNotifications: createPushNotifications({
+        logger: pino({ level: "silent" }),
+        filePath: join(home, "push-tokens.json"),
+        deliver: async (tokens) => deliveries.push([...tokens].sort()),
+      }),
+    });
+    const [allowedDir, otherDir] = [join(home, "allowed"), join(home, "other")];
+    await Promise.all([mkdir(allowedDir), mkdir(otherDir)]);
+    const phone = "ExponentPushToken[routed]";
+    const ownerPhone = "ExponentPushToken[owner]";
+
+    const owner = makeOwnerIpcClient(
+      daemon.ownerEndpoint!,
+      resolveDaemonVersion(import.meta.url),
+      "owner",
+    );
+    await owner.connect();
+    owner.registerPushToken(ownerPhone);
+    const link = await openRawWsSession({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_link",
+        clientType: "browser",
+      },
+    });
+    const routed = await openRoutedChannel(link, "ch-phone", "cid_routed_phone");
+    // Requests on one connection are handled in order, so a reply proves the earlier ones were.
+    const handled = () => routed.rpc({ type: "daemon.clients.list.request" });
+    routed.send({ type: "register_push_token", token: phone });
+    await handled();
+
+    const { sessions } = await owner.listConnectedClients({ includeInternal: true });
+    const routedSession = sessions.find((session) => session.transport === "via")!;
+    await owner.setAccessSessionScope(routedSession.sessionId, { pathPrefixes: [allowedDir] });
+    routed.send({
+      type: "client_heartbeat",
+      deviceType: "mobile",
+      focusedAgentId: null,
+      lastActivityAt: new Date(0).toISOString(),
+      appVisible: false,
+    });
+    await handled();
+
+    const phonesToldOfFinishIn = async (cwd: string) => {
+      const agent = await owner.createAgent({ provider: "claude", model: "haiku", cwd });
+      await owner.sendMessage(agent.id, "Say 'hello' and nothing else");
+      await expect.poll(() => deliveries.length, { timeout: 15_000 }).toBeGreaterThan(0);
+      return deliveries.shift();
+    };
+    expect(await phonesToldOfFinishIn(otherDir)).toEqual([ownerPhone]);
+    expect(await phonesToldOfFinishIn(allowedDir)).toEqual([ownerPhone, phone]);
+
+    await owner.close();
+    link.ws.close();
+  }, 60_000);
 });

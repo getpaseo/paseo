@@ -10,6 +10,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
 import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
+import { toCssColor } from "@/test/highlight-dom";
 import { SidebarModelProvider } from "./model-provider";
 import { SidebarHeader } from "./sidebar-header";
 import type { Header } from "./types";
@@ -42,15 +43,6 @@ const MENU_PROJECT_HEADER: Header = {
   ...PLAIN_PROJECT_HEADER,
   menu: { viewKey: "alpha", hosts: [], projectName: "Alpha" },
 };
-
-function normalizeColor(value: string): string {
-  const probe = document.createElement("div");
-  probe.style.color = value;
-  document.body.appendChild(probe);
-  const computed = getComputedStyle(probe).color;
-  probe.remove();
-  return computed;
-}
 
 function HeaderSurfaceFixture({
   surface,
@@ -102,7 +94,7 @@ function setTheme(name: "darkTeal" | "light" | "darkPureBlack") {
   });
 }
 
-describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name }) => {
+describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name, theme }) => {
   it("keeps hovered and dragging fill and badge cutout on the same selected token", () => {
     setTheme(name);
     const queryClient = new QueryClient();
@@ -111,16 +103,15 @@ describe.each(THEMES)("SidebarHeader surface precedence in $name", ({ name }) =>
       const header = withMenu ? MENU_PROJECT_HEADER : PLAIN_PROJECT_HEADER;
 
       for (const surface of ["surface0", "surfaceSidebar"] as const) {
-        // test-stubs/react-native-unistyles.ts evaluates StyleSheet.create once with lightTheme.
-        const expectedHover = normalizeColor(
-          surface === "surface0"
-            ? lightTheme.colors.surfaceHover
-            : lightTheme.colors.surfaceSidebarHover,
+        const expectedHover = toCssColor(
+          document.body,
+          surface === "surface0" ? theme.colors.surfaceHover : theme.colors.surfaceSidebarHover,
         );
-        const expectedSelected = normalizeColor(
+        const expectedSelected = toCssColor(
+          document.body,
           surface === "surface0"
-            ? lightTheme.colors.surfaceSelected
-            : lightTheme.colors.surfaceSidebarSelected,
+            ? theme.colors.surfaceSelected
+            : theme.colors.surfaceSidebarSelected,
         );
 
         const renderHeader = (isDragging: boolean) => (

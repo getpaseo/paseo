@@ -309,6 +309,27 @@ async function scrollElementUntil(
     .toBe(true);
 }
 
+// A row is in the DOM before a grown virtualized list has re-measured its drop rect, and releasing
+// then misses the list. A sibling making room for the dragged row shows the drop slot is ready.
+async function hoverUntilTranslateY(
+  sibling: HTMLElement,
+  translateY: number,
+  point: { x: number; y: number },
+  pointerId: number,
+): Promise<void> {
+  await expect
+    .poll(
+      () => {
+        act(() => {
+          firePointer(window, "pointermove", point.x, point.y, pointerId);
+        });
+        return parseTranslateY(sibling);
+      },
+      { timeout: 4000 },
+    )
+    .toBe(translateY);
+}
+
 interface NestedProjectBlock {
   id: string;
   rows: RowItem[];
@@ -1065,7 +1086,7 @@ describe("SortableList browser behavior", () => {
         setItems(next);
       }, []);
       useOverlayKeyHandler({
-        name: "paseo/dialog",
+        name: "paseo.dialog",
         keys: ["Escape"],
         active: withModal,
         layer: OVERLAY_Z.modal,
@@ -1316,10 +1337,11 @@ describe("SortableList browser behavior", () => {
     // Active drag stayed alive across v20's unmount; releasing over visible v43 commits exactly one reorder moving v20 to index 43.
     expect(document.querySelector('[data-testid="dnd-overlay-preview"]')).not.toBeNull();
     const v43El = sortableEl.querySelector<HTMLElement>('[data-testid="vrow-v43"]');
-    if (!v43El) throw new Error("Missing vrow-v43");
+    const v43Host = v43El?.parentElement?.parentElement?.parentElement;
+    if (!v43El || !v43Host) throw new Error("Missing vrow-v43");
     const v43Pt = centerOf(v43El);
+    await hoverUntilTranslateY(v43Host, -40, { x: v43Pt.x, y: v43Pt.y + 4 }, 201);
     act(() => {
-      firePointer(window, "pointermove", v43Pt.x, v43Pt.y + 4, 201);
       firePointer(window, "pointerup", v43Pt.x, v43Pt.y + 4, 201);
     });
     expect(reorderLog).toHaveLength(1);

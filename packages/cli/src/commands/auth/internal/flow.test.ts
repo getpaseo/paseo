@@ -298,3 +298,62 @@ test("describeAttempt renders copy_command and skips unknown future action types
   expect(output).not.toContain("future_action");
   expect(output).not.toContain("ignored");
 });
+
+const futureAction = { type: "future_action", foo: 1 };
+
+test("a step with unknown actions prints and opens the known ones", async () => {
+  const mixed: AuthAttempt = {
+    ...waiting,
+    step: { message: "Approve sign-in", actions: [futureAction, ...waiting.step!.actions] },
+  };
+  expect(describeAttempt(mixed)).toContain("Sign in: https://example.com/login");
+  expect(describeAttempt(mixed)).not.toContain("Update the CLI");
+
+  const a = adapter();
+  a.ready.resolve({ subscriptionId: "observation", requestId: "initial", attempt: mixed });
+  const opened = deferred<string>();
+  const flow = observeFlow(a.client, waiting.id, {
+    wait: true,
+    interactive: false,
+    human: false,
+    openBrowser: true,
+    browser: {
+      open: async (url) => {
+        opened.resolve(url);
+      },
+    },
+  });
+  expect(await opened.promise).toBe("https://example.com/login");
+  a.update({ ...waiting, state: "succeeded", step: undefined });
+  await flow;
+});
+
+test("a step with nothing this CLI can act on says to update it", () => {
+  const description = describeAttempt({
+    ...waiting,
+    step: { message: "Approve sign-in", actions: [futureAction] },
+  });
+  expect(description).toContain("Approve sign-in");
+  expect(description).toContain("Update the CLI to continue this sign-in");
+});
+
+test("waiting continues through a state this CLI does not know", async () => {
+  const a = adapter();
+  const unknown: AuthAttempt = { ...waiting, state: "awaiting_approval" };
+  a.ready.resolve({ subscriptionId: "observation", requestId: "initial", attempt: unknown });
+  const opened = deferred<void>();
+  const flow = observeFlow(a.client, waiting.id, {
+    wait: true,
+    interactive: false,
+    human: false,
+    openBrowser: true,
+    browser: {
+      open: async () => {
+        opened.resolve();
+      },
+    },
+  });
+  await opened.promise;
+  a.update({ ...waiting, state: "succeeded", step: undefined });
+  expect((await flow).attempt?.state).toBe("succeeded");
+});
