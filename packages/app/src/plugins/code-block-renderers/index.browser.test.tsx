@@ -2,6 +2,8 @@ import React, {
   act,
   useCallback,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
   type ChangeEvent,
   type ReactElement,
@@ -273,7 +275,12 @@ describe("plugin code block renderers", () => {
         <Probe />
       </PluginMarkdownSurface>,
     );
-    const chart = { language: "chart", phase: "complete" } as const;
+    const chart = {
+      language: "chart",
+      phase: "complete",
+      closed: true,
+      messagePhase: "complete",
+    } as const;
 
     expect(registry!.render({ ...chart, code: "decline:alpha" })).toBeNull();
     expect(registry!.render({ ...chart, code: "a,b" })).not.toBeNull();
@@ -296,6 +303,36 @@ describe("plugin code block renderers", () => {
     expect(container.textContent).toContain("broken");
 
     renderOnHost(fence("fixed"));
+    expect(drawnBy()).toEqual(["chart"]);
+  });
+
+  it("tries a component that threw again when its fence closes and when the message finishes", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    function Chart({ needs }: { needs: string }): ReactElement {
+      if (needs) throw new Error(`waiting for ${needs}`);
+      return <output data-renderer="chart" />;
+    }
+    install(
+      plugin("alpha", [
+        {
+          id: "chart",
+          languages: ["chart", "report"],
+          render({ language, closed, messagePhase }) {
+            if (language === "chart") return <Chart needs={closed ? "" : "the closing line"} />;
+            return <Chart needs={messagePhase === "complete" ? "" : "the message"} />;
+          },
+        },
+      ]),
+    );
+
+    renderOnHost("```chart\na");
+    expect(drawnBy()).toEqual([]);
+    renderOnHost("```chart\na\n```");
+    expect(drawnBy()).toEqual(["chart"]);
+
+    renderOnHost(fence("a", "report"), { streaming: true });
+    expect(drawnBy()).toEqual([]);
+    renderOnHost(fence("a", "report"));
     expect(drawnBy()).toEqual(["chart"]);
   });
 
@@ -428,17 +465,126 @@ describe("plugin code block renderers", () => {
   });
 });
 
-/** A renderer whose card holds what the reader types into it, labelled with the fence's code. */
+/** What a renderer was last told about each fence, by its code. */
+function progress(inputs: PluginCodeBlockRenderInput[]) {
+  return Object.fromEntries(
+    inputs.map(({ code, phase, closed, messagePhase }) => [code, { phase, closed, messagePhase }]),
+  );
+}
+
+describe("a fence's progress and its message's", () => {
+  let inputs: PluginCodeBlockRenderInput[];
+
+  beforeEach(() => {
+    inputs = [];
+    install(plugin("alpha", [renderer("alpha", { inputs })]));
+  });
+
+  /** What the renderer is told in the frame that shows `text`. */
+  function toldFor(text: string, options: { streaming?: boolean } = {}) {
+    inputs.length = 0;
+    renderOnHost(text, options);
+    return progress(inputs);
+  }
+
+  const OPEN = "```chart\na";
+
+  it("reports a fence that opens, closes, and is part of a finished reply", () => {
+    const streaming = { streaming: true };
+    expect(toldFor(OPEN, streaming)).toEqual({
+      a: { phase: "streaming", closed: false, messagePhase: "streaming" },
+    });
+    expect(toldFor(`${OPEN}\n\`\`\``, streaming)).toEqual({
+      a: { phase: "complete", closed: true, messagePhase: "streaming" },
+    });
+    renderOnHost(`${OPEN}\n\`\`\`\n\nBelow.`, streaming);
+    expect(toldFor(`${OPEN}\n\`\`\`\n\nBelow.`)).toEqual({
+      a: { phase: "complete", closed: true, messagePhase: "complete" },
+    });
+  });
+
+  it.each([
+    ["streamed", true],
+    ["never streamed", false],
+  ])("reports a missing closing line in a finished reply that %s", (_name, streamed) => {
+    if (streamed) renderOnHost(OPEN, { streaming: true });
+
+    expect(toldFor(OPEN)).toEqual({
+      a: { phase: "complete", closed: false, messagePhase: "complete" },
+    });
+  });
+
+  it("keeps every fence of a reply on the message's phase until the reply finishes", () => {
+    const seen: PluginCodeBlockRenderInput[] = [];
+    install(plugin("alpha", [renderer("alpha", { inputs: seen })]));
+    const reply = [fence("a"), "Between.", fence("b"), LONG_PARAGRAPH, LONG_PARAGRAPH, "End."].join(
+      "\n\n",
+    );
+    for (let end = 1; end <= reply.length; end += 5) {
+      renderOnHost(reply.slice(0, end), { streaming: true });
+    }
+    expect(new Set(seen.map((input) => input.messagePhase))).toEqual(new Set(["streaming"]));
+
+    seen.length = 0;
+    renderOnHost(reply);
+    const finished = { phase: "complete", closed: true, messagePhase: "complete" };
+    expect(progress(seen)).toEqual({ a: finished, b: finished });
+  });
+
+  it("tells fences apart around other code, HTML and lists", () => {
+    const text = [
+      "    ```chart\n    indented",
+      fence("ts", "ts"),
+      "<b>Note</b>",
+      "- ```chart\n  cut\n- Next",
+      "$$\nx\n$$",
+      `> ${fence("quoted").replaceAll("\n", "\n> ")}`,
+      "```math\ny\n```",
+      "```chart\nlast",
+    ].join("\n\n");
+
+    const told = toldFor(text);
+
+    expect(Object.entries(told).map(([code, { closed }]) => [code, closed])).toEqual([
+      ["cut", false],
+      ["quoted", true],
+      ["last", false],
+    ]);
+  });
+
+  it("reports the closing line of each block as the reader sees it drawn", () => {
+    const text = [
+      "- ```chart\n  closed at the margin\n```",
+      "| a |\n| - |\n```ts",
+      fence("below"),
+    ].join("\n\n");
+
+    const told = toldFor(text);
+
+    expect(Object.entries(told).map(([code, { closed }]) => [code, closed])).toEqual([
+      ["closed at the margin", true],
+      ["below", true],
+    ]);
+  });
+});
+
+/** A card that holds what the reader types, labelled with the code and titled with its progress. */
 function formRenderer(): PluginCodeBlockRendererContribution {
-  function Form({ label }: { label: string }): ReactElement {
+  function Form({ label, status }: { label: string; status: string }): ReactElement {
     const [value, setValue] = useState("");
     const change = useCallback(
       (event: ChangeEvent<HTMLInputElement>) => setValue(event.currentTarget.value),
       [],
     );
-    return <input aria-label={label} value={value} onChange={change} />;
+    return <input aria-label={label} title={status} value={value} onChange={change} />;
   }
-  return { id: "form", languages: ["form"], render: ({ code }) => <Form label={code} /> };
+  return {
+    id: "form",
+    languages: ["form"],
+    render: ({ code, closed, messagePhase }) => (
+      <Form label={code} status={`${closed ? "closed" : "open"}, ${messagePhase}`} />
+    ),
+  };
 }
 
 function field(label: string): HTMLInputElement {
@@ -467,10 +613,13 @@ describe("interactive plugin code blocks", () => {
     ["in a list item", `- Item\n\n  ${fence("name", "form").replaceAll("\n", "\n  ")}`],
     ["after HTML", `<b>Note</b>\n\n${fence("name", "form")}`],
   ])("keeps a field %s mounted and focused until the reply finishes", async (_name, card) => {
+    // The card can be drawn, and filled in, before its closing line arrives.
     let reply = `Fill this in.\n\n${card}`;
-    renderOnHost(reply, { streaming: true });
+    renderOnHost(reply.slice(0, reply.lastIndexOf("\n")), { streaming: true });
     const input = field("name");
+    expect(input.title).toBe("open, streaming");
     await typeInto(input, "Ada");
+    renderOnHost(reply, { streaming: true });
 
     const arriving = [
       "\n\n",
@@ -484,10 +633,12 @@ describe("interactive plugin code blocks", () => {
       reply += text;
       renderOnHost(reply, { streaming: true });
       expect(field("name"), `after ${JSON.stringify(text.slice(0, 30))}`).toBe(input);
+      expect(input.title).toBe("closed, streaming");
     }
     renderOnHost(reply);
 
     expect(field("name")).toBe(input);
+    expect(input.title).toBe("closed, complete");
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("Ada");
   });
@@ -810,29 +961,66 @@ describe("plugin code block surfaces", () => {
     expect(distinctContexts(inputs)).toEqual({ message: inAgent, plan: inAgent });
   });
 
+  const pendingPermissions = new Map<string, PendingPermission>();
+
+  function reply(text: string): StreamItem {
+    const timestamp = new Date("2026-12-01T00:00:00.000Z");
+    return { kind: "assistant_message", id: "message-1", text, timestamp };
+  }
+
+  /** The reply as the live row of a turn that is still running. */
+  function live(text: string): void {
+    renderStream({
+      streamItems: [],
+      streamHead: [reply(text)],
+      turnPresentation: {
+        isActive: true,
+        isCancelling: false,
+        startedAt: new Date("2026-12-01T00:00:00.000Z"),
+        turnId: "turn-1",
+      },
+      pendingPermissions,
+    });
+  }
+
+  it("calls the message complete only once all of its paced text is on screen", async () => {
+    const seen: { messagePhase: string; shown: string }[] = [];
+    function Probe({ messagePhase }: { messagePhase: string }): ReactElement {
+      const ref = useRef<HTMLOutputElement>(null);
+      useLayoutEffect(() => {
+        const message = ref.current!.closest('[data-testid="assistant-message"]');
+        seen.push({ messagePhase, shown: message!.textContent });
+      });
+      return <output ref={ref} />;
+    }
+    install(
+      plugin("alpha", [
+        {
+          id: "probe",
+          languages: ["chart"],
+          render: ({ messagePhase }) => <Probe messagePhase={messagePhase} />,
+        },
+      ]),
+    );
+    const start = `${fence("a")}\n\nStart.`;
+    const text = `${start}${" More words.".repeat(200)} The end.`;
+    live(start);
+    await expect.poll(() => container.querySelector("output")).not.toBeNull();
+
+    // Arrives at once and is revealed over several frames. The turn ends before the last one.
+    live(text);
+    expect(container.textContent).not.toContain("The end.");
+    expect(seen.map((frame) => frame.messagePhase)).not.toContain("complete");
+    renderStream({ streamItems: [], streamHead: [reply(text)], pendingPermissions });
+    await expect.poll(() => seen.at(-1)?.messagePhase).toBe("complete");
+
+    for (const { messagePhase, shown } of seen)
+      if (messagePhase === "complete") expect(shown).toContain("The end.");
+  });
+
   it("keeps a field focused while its reply streams, finishes and joins the history", async () => {
     install(plugin("alpha", [formRenderer()]));
-    const reply = (text: string): StreamItem => ({
-      kind: "assistant_message",
-      id: "message-1",
-      text,
-      timestamp: new Date("2026-12-01T00:00:00.000Z"),
-    });
-    const activeTurn = {
-      isActive: true,
-      isCancelling: false,
-      startedAt: new Date("2026-12-01T00:00:00.000Z"),
-      turnId: "turn-1",
-    };
-    const pendingPermissions = new Map();
     const card = `Fill this in.\n\n${fence("name", "form")}\n`;
-    const live = (text: string) =>
-      renderStream({
-        streamItems: [],
-        streamHead: [reply(text)],
-        turnPresentation: activeTurn,
-        pendingPermissions,
-      });
     live(card);
     await expect.poll(() => container.querySelector("input")).not.toBeNull();
     const input = field("name");
