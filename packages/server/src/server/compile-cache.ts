@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { resolvePaseoHome } from "./paseo-home.js";
 
 export type CompileCacheRuntime = Partial<
-  Pick<typeof nodeModule, "enableCompileCache" | "flushCompileCache" | "getCompileCacheDir">
+  Pick<typeof nodeModule, "enableCompileCache" | "flushCompileCache">
 >;
 
 // Long enough for a client that connects at ready to get its first answers: writing a cold
@@ -24,10 +24,7 @@ export function enableCompileCache(
   runtime: CompileCacheRuntime = nodeModule,
   options: { platform?: NodeJS.Platform } = {},
 ): void {
-  // On Windows (NTFS, Microsoft Defender) the cache costs more than it saves: Defender scans its
-  // thousands of files on every warm start, and writing them the first time froze the daemon for
-  // seconds.
-  if ((options.platform ?? process.platform) === "win32") return;
+  if (isExcludedPlatform(options.platform)) return;
 
   // Node keys the cache by file path, and an AppImage mounts at a new path on every launch: the
   // cache would grow each time and never be read.
@@ -40,6 +37,13 @@ export function enableCompileCache(
   runtime.enableCompileCache?.(path.join(paseoHome, "cache", "compile"));
 }
 
+// On Windows (NTFS, Microsoft Defender) the cache costs more than it saves: Defender scans its
+// thousands of files on every warm start, and writing them the first time froze the daemon for
+// seconds.
+function isExcludedPlatform(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "win32";
+}
+
 // Read from the program's own path: the daemon's environment is stripped of APPDIR and APPIMAGE.
 function isRunningFromAppImageMount(): boolean {
   return fileURLToPath(import.meta.url).includes(`${path.sep}.mount_`);
@@ -49,9 +53,12 @@ function isRunningFromAppImageMount(): boolean {
  * Node writes the cache when a process exits normally. A daemon that is killed never does, so it
  * writes once it has settled.
  */
-export function flushCompileCacheAfterReady(runtime: CompileCacheRuntime = nodeModule): void {
-  // Nothing to write where the cache was left off.
-  if (!runtime.getCompileCacheDir?.()) return;
+export function flushCompileCacheAfterReady(
+  runtime: CompileCacheRuntime = nodeModule,
+  options: { platform?: NodeJS.Platform } = {},
+): void {
+  // A NODE_COMPILE_CACHE from the shell has a cache on without Paseo; writing it would still stall.
+  if (isExcludedPlatform(options.platform)) return;
   setTimeout(() => {
     try {
       runtime.flushCompileCache?.();

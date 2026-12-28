@@ -79,20 +79,21 @@ test("does not cache a program running from an AppImage mount", async () => {
 test("leaves the cache off on Windows and schedules no write", async () => {
   const home = await createTempDir("paseo-compile-cache-");
   vi.useFakeTimers();
-  let directory: string | undefined;
+  let enabled = false;
   const runtime = {
-    enableCompileCache: (requested?: string) => {
-      directory = requested;
+    enableCompileCache: () => {
+      enabled = true;
       return { status: 1 };
     },
-    getCompileCacheDir: () => directory,
+    // A NODE_COMPILE_CACHE from the shell has a cache on before Paseo starts.
+    getCompileCacheDir: () => "inherited-cache",
     flushCompileCache: () => {},
   };
 
   enableCompileCache({ PASEO_HOME: home }, runtime, { platform: "win32" });
-  flushCompileCacheAfterReady(runtime);
+  flushCompileCacheAfterReady(runtime, { platform: "win32" });
 
-  expect(directory).toBeUndefined();
+  expect(enabled).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -120,12 +121,13 @@ test("flushes once the daemon has had time to serve its first requests, not at r
   vi.useFakeTimers();
   let flushes = 0;
 
-  flushCompileCacheAfterReady({
-    getCompileCacheDir: () => "cache/compile",
+  const runtime = {
     flushCompileCache: () => {
       flushes += 1;
     },
-  });
+  };
+
+  flushCompileCacheAfterReady(runtime, { platform: "linux" });
 
   vi.advanceTimersByTime(5_000);
   expect(flushes).toBe(0);
@@ -136,12 +138,13 @@ test("flushes once the daemon has had time to serve its first requests, not at r
 test("keeps running when the flush fails", () => {
   vi.useFakeTimers();
 
-  flushCompileCacheAfterReady({
-    getCompileCacheDir: () => "cache/compile",
+  const runtime = {
     flushCompileCache: () => {
       throw new Error("disk full");
     },
-  });
+  };
+
+  flushCompileCacheAfterReady(runtime, { platform: "linux" });
 
   expect(() => vi.runAllTimers()).not.toThrow();
 });
