@@ -159,6 +159,25 @@ describe("AccessService", () => {
     }
   }
 
+  function sayHello(
+    service: AccessService,
+    device: ProvenDeviceIdentity,
+    extra?: { invite?: string; password?: string },
+  ) {
+    return service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-device",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        ...(extra?.invite ? { invite: extra.invite } : {}),
+        ...(extra?.password ? { auth: { kind: "password", password: extra.password } } : {}),
+      },
+      proof: proofOf(device),
+    });
+  }
+
   async function admitNewAccount(
     service: AccessService,
     label: string,
@@ -175,17 +194,7 @@ describe("AccessService", () => {
       label,
       clientType: "browser",
     };
-    const resolution = await service.resolveHello({
-      hello: {
-        type: "hello",
-        protocolVersion: 1,
-        clientId: `cid-${label}`,
-        clientType: "browser",
-        capabilities: { device_auth: true },
-        invite: token,
-      },
-      proof: proofOf(provenDevice),
-    });
+    const resolution = await sayHello(service, provenDevice, { invite: token });
     if (resolution.kind !== "admitted") {
       throw new Error(`expected ${label} to be admitted, got ${resolution.kind}`);
     }
@@ -231,25 +240,6 @@ describe("AccessService", () => {
         publicKeyB64,
       ),
     );
-  }
-
-  function sayHello(
-    service: AccessService,
-    device: ProvenDeviceIdentity,
-    extra?: { invite?: string; password?: string },
-  ) {
-    return service.resolveHello({
-      hello: {
-        type: "hello",
-        protocolVersion: 1,
-        clientId: "cid-expiry",
-        clientType: "browser",
-        capabilities: { device_auth: true },
-        ...(extra?.invite ? { invite: extra.invite } : {}),
-        ...(extra?.password ? { auth: { kind: "password", password: extra.password } } : {}),
-      },
-      proof: proofOf(device),
-    });
   }
 
   test("runs two independent AccessService instances side-by-side without shared state", async () => {
@@ -2267,17 +2257,50 @@ describe("AccessService", () => {
     });
   });
 
-  test("the host password taking over another account's expired key ends its connections", async () => {
+  test.each([
+    {
+      takeover: "an invite",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        const { token } = service.createInvitation(LOCAL_OWNER, {
+          targetKind: "new_account",
+          targetLabel: "Bob",
+          targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+        });
+        await sayHello(service, device, { invite: token });
+      },
+    },
+    {
+      takeover: "the host password",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        await sayHello(service, device, { password: "secret-pass" });
+      },
+    },
+    {
+      takeover: "a policy change",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        const caller = { ...LOCAL_OWNER, transport: "direct" as const, provenDevice: device };
+        service.setPolicy(caller, { mode: "protected" });
+      },
+    },
+    {
+      takeover: "password removal",
+      enroll: async (service: AccessService, device: ProvenDeviceIdentity) => {
+        service.prepareForPasswordRemoval({
+          accountId: "owner",
+          transport: "direct",
+          provenDevice: device,
+        });
+      },
+    },
+  ])("$takeover taking over an expired key ends the old connections", async ({ enroll }) => {
     const { service, database } = await createExpiryHarness({ password: "secret-pass" });
     const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
     setExpiry(database, alice.credentialId, EARLIER);
     const events: AccessChangeEvent[] = [];
     service.subscribe((event) => events.push(event));
 
-    expect(await sayHello(service, alice.provenDevice, { password: "secret-pass" })).toMatchObject({
-      kind: "admitted",
-      admission: { accountId: "owner" },
-    });
+    await enroll(service, alice.provenDevice);
+
     expect(events).toContainEqual({
       kind: "credential_revoked",
       credentialId: alice.credentialId,

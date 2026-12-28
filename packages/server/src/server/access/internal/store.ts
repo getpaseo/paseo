@@ -89,7 +89,7 @@ export interface ResolvedDeviceCredential {
  * A sign-in, not signed out, that another account's enrollment took the key from. Its connections
  * may still be open, expired or not.
  */
-interface ReplacedCredential {
+export interface ReplacedCredential {
   credentialId: string;
   accountId: string;
 }
@@ -116,6 +116,7 @@ export type InviteRedemptionResult =
       createdAccount: boolean;
       account: ResolvedAccountRecord;
       credential: AccessCredentialSummary;
+      replaced: ReplacedCredential | null;
     }
   | {
       kind: "rejected";
@@ -419,6 +420,7 @@ export class AccessStore {
   }): {
     policy: AccessPolicy;
     enrolledCredential: AccessCredentialSummary | null;
+    replaced: ReplacedCredential | null;
   } {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
@@ -441,14 +443,9 @@ export class AccessStore {
         nowIso,
       );
 
-      let enrolledCredential: AccessCredentialSummary | null = null;
-      if (input.enrollCallerDevice) {
-        ({ credential: enrolledCredential } = this.enrollCallerDeviceInTx(
-          sql,
-          input.enrollCallerDevice,
-          nowIso,
-        ));
-      }
+      const enrolled = input.enrollCallerDevice
+        ? this.enrollCallerDeviceInTx(sql, input.enrollCallerDevice, nowIso)
+        : null;
 
       return {
         policy: {
@@ -456,15 +453,13 @@ export class AccessStore {
           relayRequiresAuth: nextRelayRequiresAuth,
           updatedAt: nowIso,
         },
-        enrolledCredential,
+        enrolledCredential: enrolled?.credential ?? null,
+        replaced: enrolled?.replaced ?? null,
       };
     });
   }
 
-  enrollCallerDevice(input: EnrollCallerDeviceInput): {
-    credential: AccessCredentialSummary;
-    created: boolean;
-  } {
+  enrollCallerDevice(input: EnrollCallerDeviceInput): UpsertedCredential {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => this.enrollCallerDeviceInTx(sql, input, nowIso));
   }
@@ -473,7 +468,7 @@ export class AccessStore {
     sql: WriteSql,
     input: EnrollCallerDeviceInput,
     nowIso: string,
-  ): { credential: AccessCredentialSummary; created: boolean } {
+  ): UpsertedCredential {
     const account = sql.get<AccountRow>(
       `${SELECT_ACCOUNTS} WHERE id = ? AND revoked_at IS NULL`,
       input.accountId,
@@ -481,7 +476,7 @@ export class AccessStore {
     if (!account) {
       throw new AccessError("account_revoked", "Account is revoked or missing");
     }
-    const { credential, created } = this.upsertDeviceCredentialInTx(sql, {
+    return this.upsertDeviceCredentialInTx(sql, {
       accountId: account.id,
       alg: input.alg,
       publicKeyB64: input.publicKeyB64,
@@ -490,7 +485,6 @@ export class AccessStore {
       nowIso,
       allowReassignAccount: false,
     });
-    return { credential, created };
   }
 
   listAccounts(options: { includeSensitive: boolean; selfAccountId: string | undefined }): {
@@ -1097,7 +1091,7 @@ export class AccessStore {
           createdAccount = true;
         }
 
-        const { credential } = this.upsertDeviceCredentialInTx(sql, {
+        const { credential, replaced } = this.upsertDeviceCredentialInTx(sql, {
           accountId: accountRow.id,
           alg: input.alg,
           publicKeyB64: input.publicKeyB64,
@@ -1113,6 +1107,7 @@ export class AccessStore {
           createdAccount,
           account: toResolvedAccount(accountRow),
           credential,
+          replaced,
         };
       });
     } catch (error) {
