@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TerminalActivityTracker } from "./activity/terminal-activity-tracker.js";
-import { createHeadlessTerminalEmulator } from "./headless-terminal.js";
-import type { GhosttyVtProgramStatus } from "./ghostty-vt/index.js";
+import { createHeadlessTerminalEmulator, type TerminalProgramStatus } from "./headless-terminal.js";
 import { resolveTerminalPalette } from "./terminal-palette.js";
 import { cursorColAfter } from "./test-utils/emulator-cursor.js";
 
@@ -12,7 +11,7 @@ const EMOJI_ROW_END_COL = 1 + 6 * 2 + 1;
 async function createEmulator(
   replies: string[] = [],
   extras: {
-    programStatuses?: GhosttyVtProgramStatus[];
+    programStatuses?: TerminalProgramStatus[];
     onPromptStart?: () => void;
     onCommandFinished?: (info: { exitCode: number | null }) => void;
   } = {},
@@ -158,7 +157,7 @@ describe("createHeadlessTerminalEmulator", () => {
 
   it("passes OSC 7501 query replies through toPaseoReply and forwards status events", async () => {
     const replies: string[] = [];
-    const programStatuses: GhosttyVtProgramStatus[] = [];
+    const programStatuses: TerminalProgramStatus[] = [];
     const terminal = await createEmulator(replies, { programStatuses });
     try {
       terminal.write(
@@ -170,9 +169,9 @@ describe("createHeadlessTerminalEmulator", () => {
       expect(replies).toEqual([
         "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\",
       ]);
-      expect(programStatuses).toMatchObject([
-        { state: "working", id: "", app: "claude-code" },
-        { state: "blocked", kind: "permission", id: "sub/1" },
+      expect(programStatuses).toEqual([
+        { id: "", state: "working" },
+        { id: "sub/1", state: "blocked" },
       ]);
     } finally {
       terminal.dispose();
@@ -228,7 +227,7 @@ describe("retained history", () => {
 
 describe("recovery after a WASM trap", () => {
   it("replays no input modes from the screen it lost and clears program status", async () => {
-    const programStatuses: GhosttyVtProgramStatus[] = [];
+    const programStatuses: TerminalProgramStatus[] = [];
     const terminal = await createHeadlessTerminalEmulator({
       rows: 4,
       cols: 20,
@@ -251,7 +250,7 @@ describe("recovery after a WASM trap", () => {
       terminal.write("\x1b[5n\x1b[>2u");
 
       expect(terminal.getInputModePreamble()).toBe("");
-      expect(programStatuses.at(-1)).toMatchObject({ state: "clear", id: "" });
+      expect(programStatuses.at(-1)).toEqual({ id: "", state: "clear" });
     } finally {
       terminal.dispose();
     }

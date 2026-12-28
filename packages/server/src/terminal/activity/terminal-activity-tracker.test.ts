@@ -264,17 +264,67 @@ describe("TerminalActivityTracker — OSC 7501 program status", () => {
     expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
   });
 
-  it("clears all records and interruption state on tracker.clear()", () => {
+  it("clears an interrupted working state without leaking stale main status", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("working"));
+    tracker.interrupt();
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    tracker.clear();
+
+    // A child update before any new main report must not revive the old main working state.
+    tracker.applyProgramStatus(record("idle", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    // A fresh working -> idle cycle after clear must mark finished again.
+    tracker.applyProgramStatus(record("working"));
+    tracker.applyProgramStatus(record("idle"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+  });
+
+  it("clears blocked children alongside main state on tracker.clear()", () => {
     const tracker = new TerminalActivityTracker();
 
     tracker.applyProgramStatus(record("working"));
     tracker.applyProgramStatus(record("blocked", "agents/1"));
-    tracker.interrupt();
-    tracker.clear();
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
 
-    // After clear, a new working -> idle must mark finished again.
-    tracker.applyProgramStatus(record("working"));
-    tracker.applyProgramStatus(record("idle"));
-    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "finished" });
+    tracker.clear();
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    tracker.applyProgramStatus(record("idle", "agents/2"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+  });
+
+  it("drops inactive child records without clearing descendants and bounds active children", () => {
+    const tracker = new TerminalActivityTracker();
+
+    tracker.applyProgramStatus(record("blocked", "agents/1/shell"));
+    tracker.applyProgramStatus(record("working", "agents/1"));
+    tracker.applyProgramStatus(record("done", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+
+    tracker.applyProgramStatus(record("clear", "agents/1"));
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    // Cycling through many distinct completed child IDs must leave status clean.
+    for (let i = 0; i < 1000; i += 1) {
+      tracker.applyProgramStatus(record("working", `job/${i}`));
+      tracker.applyProgramStatus(record("done", `job/${i}`));
+    }
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
+
+    // More than 256 simultaneously active children remain bounded (evicting oldest active).
+    for (let i = 0; i < 257; i += 1) {
+      tracker.applyProgramStatus(record("blocked", `stuck/${i}`));
+    }
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+    tracker.applyProgramStatus(record("clear", "stuck/0"));
+    expect(snapshotState(tracker)).toEqual({ state: "idle", attentionReason: "needs_input" });
+    for (let i = 1; i < 257; i += 1) {
+      tracker.applyProgramStatus(record("clear", `stuck/${i}`));
+    }
+    expect(snapshotState(tracker)).toEqual({ state: null, attentionReason: null });
   });
 });

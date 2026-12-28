@@ -2,7 +2,7 @@ import type {
   TerminalActivityAttentionReason,
   TerminalActivityState,
 } from "@getpaseo/protocol/terminal-activity";
-import type { GhosttyVtProgramStatusState } from "../ghostty-vt/index.js";
+import type { TerminalProgramStatus, TerminalProgramStatusState } from "../headless-terminal.js";
 
 export interface TerminalActivitySnapshot {
   state: TerminalActivityState | null;
@@ -10,19 +10,40 @@ export interface TerminalActivitySnapshot {
   changedAt: number;
 }
 
-export interface ProgramStatusRecord {
-  id: string;
-  state: GhosttyVtProgramStatusState;
+type ActiveProgramStatusState = Exclude<TerminalProgramStatusState, "clear">;
+
+const MAX_ACTIVE_CHILDREN = 256;
+
+function recordBounded(set: Set<string>, id: string): void {
+  if (set.has(id)) {
+    return;
+  }
+  if (set.size >= MAX_ACTIVE_CHILDREN) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) {
+      set.delete(oldest);
+    }
+  }
+  set.add(id);
 }
 
-type ActiveProgramStatusState = Exclude<GhosttyVtProgramStatusState, "clear">;
+function deleteSubtree(set: Set<string>, id: string): void {
+  const prefix = `${id}/`;
+  for (const key of set) {
+    if (key === id || key.startsWith(prefix)) {
+      set.delete(key);
+    }
+  }
+}
 
 export class TerminalActivityTracker {
   // unknown != idle: a plain shell, or a terminal whose agent was killed, has no dot or rollup.
   private resolvedState: TerminalActivityState | null = null;
   private attentionReason: TerminalActivityAttentionReason | null = null;
   private changedAt = Date.now();
-  private readonly programStatusRecords = new Map<string, ActiveProgramStatusState>();
+  private mainStatus: ActiveProgramStatusState | undefined = undefined;
+  private readonly blockedChildren = new Set<string>();
+  private readonly workingChildren = new Set<string>();
   private interruptedWorking = false;
   private finishedAcknowledged = false;
 
@@ -46,33 +67,49 @@ export class TerminalActivityTracker {
     );
   }
 
-  applyProgramStatus(record: ProgramStatusRecord): void {
+  applyProgramStatus(record: TerminalProgramStatus): void {
     if (record.state === "clear") {
       if (record.id === "") {
         this.clear();
         return;
       }
-      this.deleteProgramStatusSubtree(record.id);
+      deleteSubtree(this.blockedChildren, record.id);
+      deleteSubtree(this.workingChildren, record.id);
       this.applyAggregatedProgramStatus(undefined, this.interruptedWorking);
       return;
     }
 
-    const previousMain = this.programStatusRecords.get("");
+    const previousMain = this.mainStatus;
     const wasInterrupted = this.interruptedWorking;
-    this.programStatusRecords.set(record.id, record.state);
 
     if (record.id === "") {
+      this.mainStatus = record.state;
       if (record.state !== previousMain) {
         this.finishedAcknowledged = false;
       }
       this.interruptedWorking = false;
+    } else {
+      // Inactive child states (idle, done, error) cannot affect aggregation, so drop them
+      // immediately while leaving any descendants untouched.
+      if (record.state === "blocked") {
+        this.workingChildren.delete(record.id);
+        recordBounded(this.blockedChildren, record.id);
+      } else if (record.state === "working") {
+        this.blockedChildren.delete(record.id);
+        recordBounded(this.workingChildren, record.id);
+      } else {
+        this.blockedChildren.delete(record.id);
+        this.workingChildren.delete(record.id);
+      }
     }
 
     this.applyAggregatedProgramStatus(previousMain, wasInterrupted);
   }
 
   clear(): void {
-    this.programStatusRecords.clear();
+    this.mainStatus = undefined;
+    this.blockedChildren.clear();
+    this.workingChildren.clear();
     this.interruptedWorking = false;
     this.finishedAcknowledged = false;
     this.setState(null, null);
@@ -82,8 +119,10 @@ export class TerminalActivityTracker {
     if (!this.attentionReason) {
       return false;
     }
-    const mainState = this.programStatusRecords.get("");
-    if (this.attentionReason === "finished" && (mainState === "done" || mainState === "error")) {
+    if (
+      this.attentionReason === "finished" &&
+      (this.mainStatus === "done" || this.mainStatus === "error")
+    ) {
       this.finishedAcknowledged = true;
     }
     this.setState("idle", null);
@@ -98,36 +137,17 @@ export class TerminalActivityTracker {
     this.setState(null, null);
   }
 
-  private deleteProgramStatusSubtree(id: string): void {
-    const prefix = `${id}/`;
-    for (const key of this.programStatusRecords.keys()) {
-      if (key === id || key.startsWith(prefix)) {
-        this.programStatusRecords.delete(key);
-      }
-    }
-  }
-
-  private hasRecordInState(target: ActiveProgramStatusState): boolean {
-    for (const state of this.programStatusRecords.values()) {
-      if (state === target) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   private applyAggregatedProgramStatus(
     previousMain: ActiveProgramStatusState | undefined,
     wasInterrupted: boolean,
   ): void {
-    if (this.hasRecordInState("blocked")) {
+    if (this.blockedChildren.size > 0 || this.mainStatus === "blocked") {
       this.setState("idle", "needs_input");
       return;
     }
 
-    const mainState = this.programStatusRecords.get("");
-    if (mainState === undefined) {
-      if (this.hasRecordInState("working")) {
+    if (this.mainStatus === undefined) {
+      if (this.workingChildren.size > 0) {
         this.setState("working", null);
         return;
       }
@@ -135,7 +155,7 @@ export class TerminalActivityTracker {
       return;
     }
 
-    switch (mainState) {
+    switch (this.mainStatus) {
       case "working":
         if (this.interruptedWorking) {
           this.setState(null, null);

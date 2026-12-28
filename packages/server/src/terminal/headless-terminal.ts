@@ -1,9 +1,5 @@
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
-import {
-  loadGhosttyVtModule,
-  type GhosttyVtModule,
-  type GhosttyVtProgramStatus,
-} from "./ghostty-vt/index.js";
+import { loadGhosttyVtModule, type GhosttyVtModule } from "./ghostty-vt/index.js";
 import {
   captureTerminalLines,
   lastOutputLines,
@@ -17,14 +13,22 @@ const DEFAULT_SCROLLBACK_LINES = 10_000;
 const OSC_633_PREFIX = "633;";
 const OSC_633_PROMPT_START = "A";
 
-const CLEARED_PROGRAM_STATUS: GhosttyVtProgramStatus = {
-  state: "clear",
-  kind: null,
-  progress: null,
+export type TerminalProgramStatusState =
+  | "idle"
+  | "working"
+  | "done"
+  | "blocked"
+  | "error"
+  | "clear";
+
+export interface TerminalProgramStatus {
+  readonly id: string;
+  readonly state: TerminalProgramStatusState;
+}
+
+const CLEARED_PROGRAM_STATUS: TerminalProgramStatus = {
   id: "",
-  app: "",
-  title: "",
-  message: "",
+  state: "clear",
 };
 
 export interface TerminalCommandFinishedInfo {
@@ -44,7 +48,7 @@ export interface HeadlessTerminalCallbacks {
   /** Fired on OSC 633;A shell prompt start. */
   onPromptStart?(): void;
   /** Fired on OSC 7501 Program Status Protocol reports (and `clear` on reset / recovery). */
-  onProgramStatus?(status: GhosttyVtProgramStatus): void;
+  onProgramStatus?(status: TerminalProgramStatus): void;
 }
 
 export interface HeadlessTerminalOptions {
@@ -193,7 +197,8 @@ export async function createHeadlessTerminalEmulator(
         }
       },
       onTitleChange: (title) => callbacks.onTitleChange(title),
-      onProgramStatus: (status) => callbacks.onProgramStatus?.(status),
+      onProgramStatus: (status) =>
+        callbacks.onProgramStatus?.({ id: status.id, state: status.state }),
       onUnknownOsc: (content) => {
         // OSC 633 is not an OSC libghostty-vt implements, so it arrives here.
         if (!content.startsWith(OSC_633_PREFIX)) {
