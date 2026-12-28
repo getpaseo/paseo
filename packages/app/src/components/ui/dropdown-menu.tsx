@@ -8,6 +8,7 @@ import {
   MenuSeparator,
   MenuSurface,
   MenuTrigger,
+  MenuTriggerButton,
   useMenuContext,
   type MenuSurfaceProps,
   type MenuTriggerProps,
@@ -17,12 +18,13 @@ import {
  * A menu opened by pressing its trigger.
  *
  * Everything below the trigger is the shared menu engine — see `@/components/ui/menu` and
- * docs/menus.md. This file is the press-to-open shape and the `DropdownMenu*` names the app
+ * docs/design.md §6. This file is the press-to-open shape and the `DropdownMenu*` names the app
  * already uses; `context-menu.tsx` is the same engine behind a long press.
  */
 
 export { MenuRoot as DropdownMenu };
 export { MenuTrigger as DropdownMenuTrigger };
+export { MenuTriggerButton as DropdownMenuTriggerButton };
 export { MenuItem as DropdownMenuItem };
 export { MenuCheckboxItem as DropdownMenuCheckboxItem };
 export { MenuLabel as DropdownMenuLabel };

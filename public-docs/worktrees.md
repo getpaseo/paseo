@@ -40,7 +40,7 @@ Typical worktree lifecycle:
 1. Create a workspace with **New worktree** isolation. Paseo creates the worktree, copies files matched by `.worktreeinclude`, and runs your setup hook.
 2. Launch one or more agent sessions, terminals, or services in that workspace.
 3. Review the diff against the base branch and merge or open a pull request.
-4. Archive the workspace. After the last workspace using a Paseo-managed worktree is archived, Paseo runs teardown and removes the worktree directory.
+4. Archive the workspace. See [what archiving removes](#what-archiving-removes).
 
 Scheduled runs archive their workspaces when they finish by default. Turn off **Archive on finish** to [keep run workspaces](/docs/schedules#keep-run-workspaces) and their worktrees until you archive them manually.
 
@@ -327,6 +327,11 @@ List, run agents in, rename, and archive workspaces with the CLI ([CLI workspace
 paseo workspace ls
 paseo run --workspace <workspace-id> "implement auth"
 paseo workspace rename <workspace-id> "Auth rework"
+```
+
+Archiving can delete ignored files even without `--force`. Before running this command, check [what archiving removes](#what-archiving-removes).
+
+```bash
 paseo workspace archive <workspace-id>
 ```
 
@@ -340,3 +345,11 @@ paseo run \
   --base origin/main \
   "implement auth"
 ```
+
+### What archiving removes
+
+Paseo removes a worktree directory only if it can verify that it owns the worktree and no active workspace still uses it. Archiving a local workspace or a workspace using a manually created worktree keeps the checkout on disk.
+
+If an owned worktree is due for removal, staged or unstaged changes and untracked files that Git does not ignore block the archive by default. Gitignored files, including files copied by `.worktreeinclude`, can be deleted with the directory even without `--force`.
+
+Use `--force` (`force: true` in the API) to skip archive safety checks and allow deletion of uncommitted changes and untracked files. Ownership and active workspace checks still apply. If teardown or removal fails, the workspace can still be archived. The CLI reports **RETAINED PATH** and **REASON** when it has a reason to report. In JSON output, `removedDirectory` reports whether removal succeeded, and `directoryLeftBehind`, when present, gives the retained path and reason.

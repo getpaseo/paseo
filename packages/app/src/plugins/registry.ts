@@ -18,15 +18,22 @@ import { createPluginSubscribe } from "./subscriptions";
 import { runPluginClientBundle } from "./evaluate";
 import { pluginExecutionApprovals } from "./execution-approval";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
-type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
+/** The parts of a catalog entry the registry reads. */
+type CatalogPlugin = Pick<
+  Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number],
+  "id" | "clientBundle" | "clientBundleHash" | "requirements"
+>;
+/** A running installation and the hash of the code it was admitted with. */
+type Installation = InstalledPlugin & Pick<CatalogPlugin, "clientBundleHash">;
 export type PluginCatalogStatus = "loading" | "ready" | "error";
 
 const pluginSortCollator = new Intl.Collator();
 
-type PluginIndexEntry = InstalledPlugin | InstalledPlugin[];
+type PluginIndexEntry = Installation | Installation[];
 
-function addToPluginIndex(index: Map<string, PluginIndexEntry>, plugin: InstalledPlugin): void {
+function addToPluginIndex(index: Map<string, PluginIndexEntry>, plugin: Installation): void {
   const existing = index.get(plugin.id);
   if (existing === undefined) {
     index.set(plugin.id, plugin);
@@ -37,49 +44,25 @@ function addToPluginIndex(index: Map<string, PluginIndexEntry>, plugin: Installe
   }
 }
 
+function matchesCatalogPlugin(plugin: Installation, entry: CatalogPlugin): boolean {
+  return (
+    plugin.clientBundle === entry.clientBundle &&
+    plugin.clientBundleHash === entry.clientBundleHash &&
+    plugin.requirements?.paseo === entry.requirements?.paseo &&
+    plugin.requirements?.app === entry.requirements?.app
+  );
+}
+
 function findMatchingPrevious(
   previousById: Map<string, PluginIndexEntry>,
   entry: CatalogPlugin,
   replacePluginId: string | undefined,
-): InstalledPlugin | undefined {
+): Installation | undefined {
   if (entry.id === replacePluginId) return undefined;
   const candidate = previousById.get(entry.id);
-  if (candidate === undefined) return undefined;
-  if (Array.isArray(candidate)) {
-    for (let i = 0; i < candidate.length; i += 1) {
-      const plugin = candidate[i]!;
-      if (
-        plugin.clientBundle === entry.clientBundle &&
-        plugin.requirements?.paseo === entry.requirements?.paseo &&
-        plugin.requirements?.app === entry.requirements?.app
-      ) {
-        return plugin;
-      }
-    }
-    return undefined;
-  }
-  return candidate.clientBundle === entry.clientBundle &&
-    candidate.requirements?.paseo === entry.requirements?.paseo &&
-    candidate.requirements?.app === entry.requirements?.app
-    ? candidate
-    : undefined;
-}
-
-function findPreservedPlugin(
-  preservedById: Map<string, PluginIndexEntry>,
-  id: string,
-  clientBundle: string,
-): InstalledPlugin | undefined {
-  const candidate = preservedById.get(id);
-  if (candidate === undefined) return undefined;
-  if (Array.isArray(candidate)) {
-    for (let i = 0; i < candidate.length; i += 1) {
-      const plugin = candidate[i]!;
-      if (plugin.clientBundle === clientBundle) return plugin;
-    }
-    return undefined;
-  }
-  return candidate.clientBundle === clientBundle ? candidate : undefined;
+  if (Array.isArray(candidate))
+    return candidate.find((plugin) => matchesCatalogPlugin(plugin, entry));
+  return candidate && matchesCatalogPlugin(candidate, entry) ? candidate : undefined;
 }
 
 function collectTimelineBundles(plugins: InstalledPlugin[]): string[] {
@@ -110,7 +93,7 @@ function timelineBundlesChanged(previous: string[], installed: string[]): boolea
 }
 
 export class PluginRegistry {
-  private readonly byHost = new Map<string, InstalledPlugin[]>();
+  private readonly byHost = new Map<string, Installation[]>();
   private readonly listeners = new Set<() => void>();
   private snapshot: InstalledPlugin[] = [];
   private readonly disposed = new WeakSet<InstalledPlugin>();
@@ -127,11 +110,12 @@ export class PluginRegistry {
       version: string | null;
       createRuntime: typeof createPluginClientRuntime;
       /**
-       * Checks whether `(serverId, pluginId)` is approved to evaluate client code.
+       * Whether this client bundle may run for `(serverId, pluginId)`. A yes may be recorded
+       * against the hash, so it is asked only for a bundle that runs when allowed.
        * Required so no caller can omit the gate; pass `null` only in unit tests that
        * exercise unrelated registry mechanics.
        */
-      isExecutionApproved: ((serverId: string, pluginId: string) => boolean) | null;
+      admitCode: ((serverId: string, pluginId: string, clientBundleHash: string) => boolean) | null;
     },
   ) {}
 
@@ -144,10 +128,13 @@ export class PluginRegistry {
     }
   }
 
-  private isAllowed(serverId: string, pluginId: string): boolean {
-    return this.dependencies.isExecutionApproved === null
+  private isAllowed(
+    serverId: string,
+    { id, clientBundleHash }: Pick<CatalogPlugin, "id" | "clientBundleHash">,
+  ): boolean {
+    return this.dependencies.admitCode === null
       ? true
-      : this.dependencies.isExecutionApproved(serverId, pluginId);
+      : this.dependencies.admitCode(serverId, id, clientBundleHash);
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -213,12 +200,12 @@ export class PluginRegistry {
     for (let i = 0; i < previous.length; i += 1) {
       addToPluginIndex(previousById, previous[i]!);
     }
-    const preserved: InstalledPlugin[] = [];
-    const preservedSet = new Set<InstalledPlugin>();
+    const preserved: Installation[] = [];
+    const preservedSet = new Set<Installation>();
     const preservedById = new Map<string, PluginIndexEntry>();
     for (let i = 0; i < catalog.length; i += 1) {
       const entry = catalog[i]!;
-      if (!this.isAllowed(serverId, entry.id)) continue;
+      if (!this.isAllowed(serverId, entry)) continue;
       const existing = findMatchingPrevious(previousById, entry, options.replacePluginId);
       if (existing !== undefined) {
         preserved.push(existing);
@@ -236,7 +223,7 @@ export class PluginRegistry {
       this.publish();
       for (const plugin of removed) this.dispose(plugin);
     }
-    const installed: InstalledPlugin[] = [];
+    const installed: Installation[] = [];
     for (let i = 0; i < catalog.length; i += 1) {
       const plugin = this.installPlugin({
         serverId,
@@ -275,8 +262,8 @@ export class PluginRegistry {
   pruneDisallowed(serverId: string): void {
     const previous = this.byHost.get(serverId);
     if (!previous || previous.length === 0) return;
-    const kept = previous.filter((plugin) => this.isAllowed(serverId, plugin.id));
-    const removed = previous.filter((plugin) => !this.isAllowed(serverId, plugin.id));
+    const kept = previous.filter((plugin) => this.isAllowed(serverId, plugin));
+    const removed = previous.filter((plugin) => !kept.includes(plugin));
     if (removed.length === 0) return;
     for (const plugin of removed) {
       this.evaluationErrors.delete(`${serverId}/${plugin.id}`);
@@ -322,23 +309,14 @@ export class PluginRegistry {
     preservedById: Map<string, PluginIndexEntry>;
     channel: ServerChannel;
     audio: Pick<AudioEngine, "play">;
-  }): InstalledPlugin | null {
+  }): Installation | null {
     const key = `${serverId}/${entry.id}`;
-    let installation: InstalledPlugin | undefined;
+    let installation: Installation | undefined;
     try {
       if (!entry.clientBundle) return null;
-      const existing = findPreservedPlugin(preservedById, entry.id, entry.clientBundle);
-      if (
-        existing &&
-        existing.requirements?.paseo === entry.requirements?.paseo &&
-        existing.requirements?.app === entry.requirements?.app &&
-        this.isAllowed(serverId, entry.id)
-      ) {
-        this.evaluationErrors.delete(key);
-        return existing;
-      }
+      const existing = findMatchingPrevious(preservedById, entry, undefined);
       assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
-      if (!this.isAllowed(serverId, entry.id)) {
+      if (!this.isAllowed(serverId, entry)) {
         this.evaluationErrors.delete(key);
         return null;
       }
@@ -348,6 +326,7 @@ export class PluginRegistry {
       }
       const lifetime = new AbortController();
       installation = {
+        ...emptyPluginContributions(),
         lifetime,
         locale: this.dependencies.localeSource.getLocale(),
         i18n: new PluginTranslationRuntime(this.dependencies.localeSource),
@@ -365,30 +344,10 @@ export class PluginRegistry {
         id: entry.id,
         serverId,
         clientBundle: entry.clientBundle,
+        clientBundleHash: entry.clientBundleHash,
         requirements: entry.requirements,
         queryClient: new QueryClient(),
         cleanup: () => undefined,
-        surfaces: [],
-        settingsScreens: [],
-        sidebarViews: [],
-        sidebarItems: { header: [], footer: [] },
-        legacySidebarItems: [],
-        workspaceRowBadgeItems: [],
-        filePanels: [],
-        composerItems: [],
-        composerPillItems: [],
-        newWorkspaceItems: [],
-        workspacePanels: [],
-        actions: [],
-        keybindings: [],
-        commandCenterItems: [],
-        clientSlashCommands: [],
-        attachmentSources: [],
-        themes: [],
-        chatFooterItems: [],
-        timelineTransformers: [],
-        timelineRenderers: [],
-        notificationOpenHandlers: [],
       };
       const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
       installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
@@ -491,15 +450,19 @@ export const pluginRegistry = new PluginRegistry({
   },
   version: resolveAppVersion(),
   createRuntime: createPluginClientRuntime,
-  isExecutionApproved: (serverId, pluginId) =>
-    pluginExecutionApprovals.isApproved(serverId, pluginId),
+  admitCode: (serverId, pluginId, clientBundleHash) =>
+    pluginExecutionApprovals.admitCode(serverId, pluginId, clientBundleHash) === "approved",
 });
 
-export function useInstalledPlugins(): InstalledPlugin[] {
+const NO_SUBSCRIBE = () => () => {};
+const EMPTY_INSTALLED_PLUGINS: InstalledPlugin[] = [];
+const GET_EMPTY_INSTALLED_PLUGINS = () => EMPTY_INSTALLED_PLUGINS;
+
+export function useInstalledPlugins(enabled = true): InstalledPlugin[] {
   return useSyncExternalStore(
-    pluginRegistry.subscribe,
-    pluginRegistry.getSnapshot,
-    pluginRegistry.getSnapshot,
+    enabled ? pluginRegistry.subscribe : NO_SUBSCRIBE,
+    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_INSTALLED_PLUGINS,
+    enabled ? pluginRegistry.getSnapshot : GET_EMPTY_INSTALLED_PLUGINS,
   );
 }
 

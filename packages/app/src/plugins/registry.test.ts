@@ -2,7 +2,9 @@ import appPackage from "../../package.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { pluginExecutionApprovals } from "./execution-approval";
-import { pluginRegistry as registry } from "./registry";
+import { PluginRegistry, pluginRegistry as registry } from "./registry";
+import { createPluginClientRuntime } from "./client-runtime";
+import { catalogFixture } from "./catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -27,7 +29,7 @@ const pluginRegistry = {
   removeHost: registry.removeHost.bind(registry),
   installCatalog(
     serverId: string,
-    catalog: Parameters<typeof registry.installCatalog>[1],
+    catalog: Omit<Parameters<typeof registry.installCatalog>[1][number], "clientBundleHash">[],
     options: { replacePluginId?: string; client?: DaemonClient } = {},
   ) {
     for (const entry of catalog) {
@@ -35,7 +37,9 @@ const pluginRegistry = {
     }
     return registry.installCatalog(
       serverId,
-      catalog.map((entry) => ({ ...entry, requirements: { paseo: `>=${appPackage.version}` } })),
+      catalog.map((entry) =>
+        catalogFixture({ ...entry, requirements: { paseo: `>=${appPackage.version}` } }),
+      ),
       { client: daemonClient, ...options, audio },
     );
   },
@@ -398,6 +402,24 @@ describe("PluginRegistry", () => {
   });
 
   it("preserves exact first-match semantics for duplicate plugin IDs", () => {
+    const trustedRegistry = new PluginRegistry({
+      localeSource: { getLocale: () => "en", subscribe: () => () => undefined },
+      version: appPackage.version,
+      createRuntime: createPluginClientRuntime,
+      admitCode: null,
+    });
+    const installCatalog = (entries: { id: string; clientBundle: string }[]) =>
+      trustedRegistry.installCatalog(
+        "host-a",
+        entries.map((entry) =>
+          catalogFixture({ ...entry, requirements: { paseo: `>=${appPackage.version}` } }),
+        ),
+        {
+          client: daemonClient,
+          audio,
+        },
+      );
+
     function trackedBundle(label: string): string {
       return `(function() {
         return { default: function(plugin) {
@@ -415,51 +437,52 @@ describe("PluginRegistry", () => {
     const bundleC = trackedBundle("dup-c");
 
     // Duplicate IDs with different bundles: both preserved on reconnect.
-    pluginRegistry.installCatalog("host-a", [
+    installCatalog([
       { id: "dup", clientBundle: bundleA },
       { id: "dup", clientBundle: bundleB },
     ]);
-    const initial = pluginRegistry.getSnapshot();
+    const initial = trustedRegistry.getSnapshot();
     expect(initial).toHaveLength(2);
     const [firstA, firstB] = initial;
 
-    pluginRegistry.installCatalog("host-a", [
+    installCatalog([
       { id: "dup", clientBundle: bundleA },
       { id: "dup", clientBundle: bundleB },
     ]);
-    const afterReconnect = pluginRegistry.getSnapshot();
+    const afterReconnect = trustedRegistry.getSnapshot();
     expect(afterReconnect[0]?.queryClient).toBe(firstA?.queryClient);
     expect(afterReconnect[1]?.queryClient).toBe(firstB?.queryClient);
     expect(Reflect.get(globalThis, "__disposalOrder")).toBeUndefined();
 
     // Replace only the first bundle while keeping the second bundle: only dup-a is disposed.
-    pluginRegistry.installCatalog("host-a", [
+    installCatalog([
       { id: "dup", clientBundle: bundleC },
       { id: "dup", clientBundle: bundleB },
     ]);
-    const afterPartial = pluginRegistry.getSnapshot();
+    const afterPartial = trustedRegistry.getSnapshot();
     expect(Reflect.get(globalThis, "__disposalOrder")).toEqual(["dup-a"]);
     expect(afterPartial[0]?.clientBundle).toBe(bundleC);
     expect(afterPartial[1]?.queryClient).toBe(firstB?.queryClient);
 
     // Duplicate IDs with identical bundles: matches first previous entry (.find semantics).
     Reflect.deleteProperty(globalThis, "__disposalOrder");
-    pluginRegistry.installCatalog("host-a", [
+    installCatalog([
       { id: "same", clientBundle: bundleA },
       { id: "same", clientBundle: bundleA },
     ]);
-    const [sameFirst, sameSecond] = pluginRegistry.getSnapshot();
+    const [sameFirst, sameSecond] = trustedRegistry.getSnapshot();
     expect(sameFirst?.queryClient).not.toBe(sameSecond?.queryClient);
 
-    pluginRegistry.installCatalog("host-a", [
+    installCatalog([
       { id: "same", clientBundle: bundleA },
       { id: "same", clientBundle: bundleA },
     ]);
-    const afterSameReconnect = pluginRegistry.getSnapshot();
+    const afterSameReconnect = trustedRegistry.getSnapshot();
     expect(afterSameReconnect[0]?.queryClient).toBe(sameFirst?.queryClient);
     expect(afterSameReconnect[1]?.queryClient).toBe(sameFirst?.queryClient);
     expect(sameFirst?.lifetime.signal.aborted).toBe(false);
     expect(sameSecond?.lifetime.signal.aborted).toBe(true);
+    trustedRegistry.removeHost("host-a");
   });
 
   it("matches baseline behavior for requirements changes, disallowed entries, and stale evaluation errors", () => {
@@ -478,7 +501,7 @@ describe("PluginRegistry", () => {
         { id: "blocked-plugin", clientBundle: bundleV1, requirements: validReq },
         { id: "bad-plugin", clientBundle: "throw new Error('boom')", requirements: validReq },
         { id: "empty-plugin", clientBundle: "", requirements: validReq },
-      ],
+      ].map(catalogFixture),
       { client: daemonClient, audio },
     );
 
@@ -491,7 +514,7 @@ describe("PluginRegistry", () => {
     // and removing bad-plugin clears its stale evaluation error.
     registry.installCatalog(
       "host-a",
-      [{ id: "req-plugin", clientBundle: bundleV1, requirements: altValidReq }],
+      [catalogFixture({ id: "req-plugin", clientBundle: bundleV1, requirements: altValidReq })],
       { client: daemonClient, audio },
     );
 
