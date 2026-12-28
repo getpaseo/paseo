@@ -385,6 +385,7 @@ export function useRemoveProject(input: {
   const { t } = useTranslation();
   const toast = useToast();
   const [isRemoving, setIsRemoving] = useState(false);
+  const [isRemovalInProgress, setIsRemovalInProgress] = useState(false);
   const isRemovingRef = useRef(false);
   const mountedRef = useRef(true);
   const activeTargetKeyRef = useRef(targetKey);
@@ -407,6 +408,7 @@ export function useRemoveProject(input: {
 
     const startedKey = activeTargetKeyRef.current;
     isRemovingRef.current = true;
+    setIsRemovalInProgress(true);
     const isActive = () => mountedRef.current && activeTargetKeyRef.current === startedKey;
     const setRemoving = (removing: boolean) => {
       if (mountedRef.current) setIsRemoving(removing);
@@ -434,9 +436,16 @@ export function useRemoveProject(input: {
       } finally {
         isRemovingRef.current = false;
         setRemoving(false);
+        if (mountedRef.current) setIsRemovalInProgress(false);
       }
     })();
   }, [displayName, hosts, onRemoved, t, toast]);
 
-  return { isRemoving, removeProject };
+  return {
+    /** The hosts are being checked or are removing the project; false while asking to confirm. */
+    isRemoving,
+    /** From the press until the outcome, the confirmation included. */
+    isRemovalInProgress,
+    removeProject,
+  };
 }

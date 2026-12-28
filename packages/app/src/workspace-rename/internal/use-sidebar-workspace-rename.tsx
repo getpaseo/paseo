@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useState } from "react";
 import { useToast } from "@/contexts/toast-context";
+import { useMountedOnceNeeded } from "@/hooks/use-mounted-once-needed";
 import { InlineTitleField } from "./inline-title-field";
 import { WorkspaceRenameModal } from "./modal";
 import { resolveWorkspaceRenameSurface } from "./rename-surface";
@@ -39,8 +40,10 @@ export interface SidebarWorkspaceRename {
   begin: () => void;
   /** Rendered in place of the row's title while renaming in place; null otherwise. */
   titleEditor: ReactNode | null;
-  /** Always render this; it is the modal for layouts that rename there. */
+  /** Always render this; it is the modal for layouts that rename there, once one has begun. */
   modal: ReactNode;
+  /** A rename is under way, and is lost if the caller unmounts. */
+  isRenaming: boolean;
 }
 
 export function useSidebarWorkspaceRename(
@@ -119,14 +122,15 @@ export function useSidebarWorkspaceRename(
       />
     ) : null;
 
-  const modal = (
+  const modalMounted = useMountedOnceNeeded(session.kind === "modal");
+  const modal = modalMounted ? (
     <WorkspaceRenameModal
       visible={session.kind === "modal"}
       workspace={workspace}
       onClose={close}
       testID={`sidebar-workspace-rename-modal-${workspace.workspaceKey}`}
     />
-  );
+  ) : null;
 
-  return { begin, titleEditor, modal };
+  return { begin, titleEditor, modal, isRenaming: session.kind !== "closed" };
 }
