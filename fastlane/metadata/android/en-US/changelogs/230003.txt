@@ -1,0 +1,3 @@
+- Access control and shared hosts: Protect a host with per-device Ed25519 keys, invite links, owner and collaborator accounts, account avatars, and per-account prompt attribution, while keeping optional host passwords separate from access control. Phones registered before 0.23.0 on shared or protected hosts must open Paseo and reconnect once after upgrading the daemon to resume push notifications; solo open hosts are unaffected.
+
+Full notes: https://paseo.sh/changelog
