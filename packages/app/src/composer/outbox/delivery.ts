@@ -1,5 +1,6 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { ComposerSendClient } from "@/composer/actions";
@@ -81,11 +82,9 @@ function definitelyUnsent(error: unknown): boolean {
 }
 
 async function readyToDeliver(item: OutboxItem, client: OutboxDeliveryClient): Promise<boolean> {
-  if (
-    client.getLastServerInfoMessage?.()?.features?.agentMessageQueue &&
-    item.sendBehavior === "queue"
-  )
-    return client.isConnected;
+  await getHostRuntimeStore().whenAgentArchiveSettled(item.serverId, item.agentId);
+  if (!client.isConnected) return false;
+  if (item.queuedOnHost) return supportsHostQueue(client);
   if (item.sendBehavior && item.sendBehavior !== "queue") return client.isConnected;
   const current = await client.fetchAgent(item.agentId);
   return (
@@ -188,8 +187,7 @@ async function prepareDelivery(item: OutboxItem, input: DeliveryInput) {
         throw new Error("Update the host to send large saved images.");
     }
   }
-  const queuedOnHost =
-    item.queuedOnHost ?? (item.sendBehavior === "queue" && supportsHostQueue(client));
+  const queuedOnHost = item.queuedOnHost;
   const prepared = { ...item, wireImages: images, wireAttachments: attachments, queuedOnHost };
   await updateOutboxItem(item.id, (current) => ({
     ...current,
@@ -207,6 +205,13 @@ export function deliverOutboxItem(input: DeliveryInput) {
     return deliverLocked(input);
   });
 }
+function pinDeliveryMode(item: OutboxItem, client: OutboxDeliveryClient) {
+  // A retry has to use the same mode as its original wire request, even after a host upgrade.
+  const queuedOnHost =
+    item.queuedOnHost ?? (item.sendBehavior === "queue" && supportsHostQueue(client));
+  return { ...item, queuedOnHost };
+}
+
 function canStartDelivery(id: string, agentKey: string, client: OutboxDeliveryClient) {
   return !inFlight.has(id) && !activeAgents.has(agentKey) && client.isConnected;
 }
@@ -235,6 +240,7 @@ async function deliverLocked(input: DeliveryInput): Promise<boolean> {
   let invoked = false;
   let submission: ReturnType<typeof createMessageSubmissionWriter> | undefined;
   try {
+    item = pinDeliveryMode(item, client);
     if (!(await readyToDeliver(item, client))) {
       await updateOutboxItem(item.id, (current) => ({
         ...current,

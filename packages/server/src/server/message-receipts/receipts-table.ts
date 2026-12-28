@@ -85,6 +85,12 @@ export class MessageReceiptsTable {
     );
   }
 
+  clearFailure(key: string): void {
+    this.database.write((sql) => {
+      sql.run("DELETE FROM message_receipts_failures WHERE receipt_key = ?", key);
+    });
+  }
+
   fail(key: string, fingerprint: string, outcome: "not_submitted" | "rejected"): void {
     this.database.write((sql) => {
       sql.run(

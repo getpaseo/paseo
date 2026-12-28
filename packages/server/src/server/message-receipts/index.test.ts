@@ -303,3 +303,46 @@ test("status rechecks the identity of any receipt stored during a queue lookup",
     }),
   ).rejects.toThrow("agent_request_key_conflict");
 });
+
+test("queue pre-admission refusal is retryable after restart and never masks an ambiguous retry", async () => {
+  const directory = await createTempDir("refused-queue-");
+  const first = startDaemon(directory);
+  const input = {
+    agentId: "agent",
+    messageId: "refused",
+    request: { prompt: "later", activeTurnBehavior: "queue" },
+    queuedFingerprint: async () => undefined,
+  };
+  await expect(
+    first.requests.accept({
+      ...input,
+      admit: async () => {
+        throw new MessageDeliveryError({ outcome: "not_submitted", message: "Denied by policy" });
+      },
+    }),
+  ).rejects.toThrow("Denied by policy");
+  first.shutDown();
+  const second = startDaemon(directory);
+  expect(await second.requests.getStatus(input)).toMatchObject({
+    status: "rejected",
+    failure: { outcome: "not_submitted" },
+  });
+  await expect(
+    second.requests.accept({ ...input, request: { prompt: "different" }, admit: async () => {} }),
+  ).rejects.toThrow("agent_request_key_conflict");
+  await expect(
+    second.requests.accept({
+      ...input,
+      admit: async () => {
+        throw new Error("lost acknowledgement");
+      },
+    }),
+  ).rejects.toThrow("lost acknowledgement");
+  expect(await second.requests.getStatus(input)).toEqual({ status: "unknown" });
+  expect(
+    await second.requests.getStatus({
+      ...input,
+      queuedFingerprint: async () => fingerprintRequest(input.request),
+    }),
+  ).toEqual({ status: "accepted", deliveryStatus: "queued" });
+});

@@ -101,7 +101,18 @@ export class MessageReceipts {
   accept(input: AcceptMessageInput): Promise<void> {
     const key = receiptKey(input);
     return this.exclusive(key, async () => {
-      if (!this.isDelivered(key, digest(input.request))) await input.admit();
+      const fingerprint = digest(input.request);
+      if (this.isDelivered(key, fingerprint)) return;
+      // An earlier rejection cannot classify a new attempt that loses its reply.
+      if (this.table.failure(key)) this.table.clearFailure(key);
+      try {
+        await input.admit();
+      } catch (error) {
+        if (error instanceof MessageDeliveryError && error.deliveryOutcome === "not_submitted") {
+          this.table.fail(key, fingerprint, "not_submitted");
+        }
+        throw error;
+      }
     });
   }
 

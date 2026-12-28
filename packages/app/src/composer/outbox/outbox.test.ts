@@ -486,3 +486,52 @@ it("preserves the original wire image payload for read-only reconciliation after
   expect(client.sendAgentMessage).toHaveBeenCalledTimes(1);
   expect(restored.useOutboxStore.getState().items).toEqual([]);
 });
+
+it("keeps the idle check for a queue request pinned to direct delivery before a host upgrade", async () => {
+  const { store, item } = await saveMessage("queue-before-upgrade");
+  await store.updateOutboxItem(item.id, (current) => ({
+    ...current,
+    sendBehavior: "queue",
+    activeTurnBehavior: "interrupt",
+    queuedOnHost: false,
+    wireImages: [],
+    wireAttachments: [],
+  }));
+  const client = {
+    ...idleClient(),
+    getLastServerInfoMessage: () => ({ features: { agentMessageQueue: true } }),
+    fetchAgent: vi.fn(async () => ({ agent: { status: "running" as const } })),
+  };
+  await (await import("./delivery")).drainPendingOutbox({ serverId: item.serverId, client });
+  expect(client.fetchAgent).toHaveBeenCalledWith(item.agentId);
+  expect(client.sendAgentMessage).not.toHaveBeenCalled();
+  expect(store.useOutboxStore.getState().items[0]?.status).toBe("pending");
+});
+it("waits for archive reconciliation before a background outbox drain sends", async () => {
+  const { store, item } = await saveMessage("archive-pending");
+  const { getHostRuntimeStore } = await import("@/runtime/host-runtime");
+  const barrier = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const settle = vi
+    .spyOn(getHostRuntimeStore(), "whenAgentArchiveSettled")
+    .mockImplementationOnce(() => {
+      waiting.resolve();
+      return barrier.promise;
+    });
+  const client = idleClient();
+  const drain = (await import("./delivery")).drainPendingOutbox({
+    serverId: item.serverId,
+    client,
+  });
+  try {
+    await waiting.promise;
+    expect(settle).toHaveBeenCalledWith(item.serverId, item.agentId);
+    expect(client.sendAgentMessage).not.toHaveBeenCalled();
+  } finally {
+    barrier.resolve();
+    await drain;
+    settle.mockRestore();
+  }
+  expect(client.sendAgentMessage).toHaveBeenCalledOnce();
+  expect(store.useOutboxStore.getState().items).toEqual([]);
+});

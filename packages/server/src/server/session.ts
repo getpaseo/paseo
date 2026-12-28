@@ -11525,14 +11525,20 @@ export class Session {
     providerSwitch?: QueuedProviderSwitch;
   }): Promise<AgentMessageReceipt> {
     const { agentId, messageId, text, identity, sender, activeTurnBehavior } = input;
-    await this.enforceAgentMessagePolicy({
-      agentId,
-      text,
-      source: sender ? "agent" : "queue",
-      activeTurnBehavior,
-      messageId,
-      caller: identity?.caller,
-    });
+    try {
+      await this.enforceAgentMessagePolicy({
+        agentId,
+        text,
+        source: sender ? "agent" : "queue",
+        activeTurnBehavior,
+        messageId,
+        caller: identity?.caller,
+      });
+      if (!sender) await this.prepareAgentMessage(agentId, text, identity?.caller);
+    } catch (cause) {
+      // Once enqueue has begun the queue may own the message even if its reply is lost.
+      throw new MessageDeliveryError({ outcome: "not_submitted", cause });
+    }
     let source: AgentPromptSource | undefined;
     if (sender) {
       source = {
@@ -11543,8 +11549,6 @@ export class Session {
           ? undefined
           : await resolveLocalSenderTitle(sender.agentId, this.agentManager, this.agentStorage),
       };
-    } else {
-      await this.prepareAgentMessage(agentId, text, identity?.caller);
     }
     const author = toQueuedSenderFromIdentity(identity);
     const receipt = await this.agentMessages.enqueue({
