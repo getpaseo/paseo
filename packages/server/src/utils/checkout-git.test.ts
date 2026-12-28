@@ -1,3 +1,4 @@
+import { runGitCommand } from "./run-git-command.js";
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { execFileSync, execSync, spawnSync } from "child_process";
 import {
@@ -1481,12 +1482,12 @@ const x = 1;
     expect(pulledHead.toString().trim()).toBe(remoteHead);
   });
 
+  function headOf(cwd: string, ref = "HEAD"): string {
+    return execFileSync("git", ["rev-parse", ref], { cwd }).toString().trim();
+  }
+
   // A checkout does not need a remote named origin. Pull and Push follow the branch's upstream.
   describe("a checkout whose only remote is not origin", () => {
-    function headOf(cwd: string, ref = "HEAD"): string {
-      return execFileSync("git", ["rev-parse", ref], { cwd }).toString().trim();
-    }
-
     function branchesOf(gitDir: string): string {
       return execFileSync("git", ["--git-dir", gitDir, "branch", "--list"]).toString().trim();
     }
@@ -3083,11 +3084,7 @@ const x = 1;
 
   it("does not offer or push a detached rebase HEAD to the branch upstream", async () => {
     const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
-    const remoteHead = () =>
-      execFileSync("git", ["rev-parse", "refs/heads/main"], {
-        cwd: remoteDir,
-        encoding: "utf8",
-      }).trim();
+    const remoteHead = () => headOf(remoteDir, "refs/heads/main");
     const original = remoteHead();
     checkoutNewBranch(repoDir, "topic");
     commitFile(repoDir, "file.txt", "topic\n", "topic");
@@ -3105,11 +3102,18 @@ const x = 1;
       expected,
     );
 
+    const fallbackStatus = () =>
+      getCheckoutStatus(repoDir, {
+        runGitCommand: async (args, options) => {
+          if (args.includes("--porcelain=v2")) throw new Error("Status unavailable");
+          return runGitCommand(args, options);
+        },
+      });
+    expect(await fallbackStatus()).toMatchObject(expected);
     execFileSync("git", ["rebase", "--abort"], { cwd: repoDir });
+    expect(await fallbackStatus()).toMatchObject({ pushRemote: "origin" });
     await pushCurrentBranch(repoDir);
-    expect(remoteHead()).toBe(
-      execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim(),
-    );
+    expect(remoteHead()).toBe(headOf(repoDir));
   });
 
   it("pushes the current branch to origin", async () => {
