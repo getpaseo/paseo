@@ -474,6 +474,65 @@ describe("sync", () => {
   });
 });
 
+describe("a branch switch or reset by something else", () => {
+  // `private` is one commit ahead of `feature`, which is level with origin/feature.
+  function addPrivateBranch(cwd: string): void {
+    git(cwd, "switch", "-qc", "private");
+    commit(cwd, "private.txt", "private\n");
+    git(cwd, "switch", "-q", "feature");
+  }
+
+  it.each(["fetch", "status"])(
+    "sync keeps to its branch after a switch during %s",
+    async (step) => {
+      const { mine, remote } = clones;
+      addPrivateBranch(mine);
+      const feature = git(remote, "rev-parse", "feature");
+      const context = runAfterGit(step, () => git(mine, "switch", "-q", "private"));
+
+      await syncCurrentBranch(mine, {}, context).catch(() => {});
+
+      expect(git(remote, "rev-parse", "feature")).toBe(feature);
+      expect(git(remote, "branch", "--list", "private")).toBe("");
+    },
+  );
+
+  it("sync explains that it stopped because of the switch", async () => {
+    const { mine } = clones;
+    addPrivateBranch(mine);
+    const context = runAfterGit("fetch", () => git(mine, "switch", "-q", "private"));
+
+    expect((await failureOf(syncCurrentBranch(mine, {}, context))).message).toBe(
+      "Sync stopped: the checkout switched to 'private' in the meantime.",
+    );
+  });
+
+  it("force push sends the branch it checked", async () => {
+    const { mine, remote } = clones;
+    addPrivateBranch(mine);
+    const feature = git(mine, "rev-parse", "feature");
+    const context = runAfterGit("reflog", () => git(mine, "switch", "-q", "private"));
+
+    await pushCurrentBranch(mine, { forceWithLease: true }, context);
+
+    expect(git(remote, "rev-parse", "feature")).toBe(feature);
+  });
+
+  it("records what sync pushed, not what HEAD became", async () => {
+    const { mine, remote } = clones;
+    git(mine, "config", "remote.pr-push.url", remote);
+    git(mine, "config", "remote.pr-push.push", "HEAD:refs/heads/feature");
+    git(mine, "config", "branch.feature.pushRemote", "pr-push");
+    const pushed = commit(mine, "mine.txt", "mine\n");
+    const context = runAfterGit("push", () => git(mine, "reset", "-q", "--hard", "HEAD~1"));
+
+    await syncCurrentBranch(mine, {}, context);
+
+    expect(git(remote, "rev-parse", "feature")).toBe(pushed);
+    expect(git(mine, "rev-parse", "origin/feature")).toBe(pushed);
+  });
+});
+
 describe("an operation that outlasts the client", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["performance"] });
