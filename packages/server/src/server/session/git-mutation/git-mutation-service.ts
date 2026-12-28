@@ -7,6 +7,7 @@ import {
   type GitMutationRefreshReason,
 } from "../../../utils/checkout-git.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
+import { runGitRepositoryOperation } from "../../../utils/git-repository-queue.js";
 import {
   resolveManagedWorkspaceScopeAsync,
   withManagedGitDiscoveryCeiling,
@@ -145,10 +146,12 @@ export function createGitMutationService(deps: {
       // remote-tracking ref or branch.autoSetupMerge asks for inheritance, and every later
       // push then reads that upstream and lands the work on the default branch. The worktree
       // path makes the same promise with `git worktree add -b <branch> --no-track <base>`.
-      await runGit(["checkout", "-b", newBranchName, "--no-track", baseBranch], {
-        cwd,
-        timeout: 120_000,
-      });
+      await runGitRepositoryOperation(cwd, () =>
+        runGit(["checkout", "-b", newBranchName, "--no-track", baseBranch], {
+          cwd,
+          timeout: 120_000,
+        }),
+      );
       await notifyGitMutation(cwd, "create-branch");
     },
 

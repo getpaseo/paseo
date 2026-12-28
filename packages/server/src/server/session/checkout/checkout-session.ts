@@ -59,6 +59,7 @@ import {
   withManagedGitDiscoveryCeiling,
 } from "../../../utils/managed-workspace.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
+import { runGitRepositoryOperation } from "../../../utils/git-repository-queue.js";
 import { expandTilde } from "../../../utils/path.js";
 import { listGitWorktrees } from "../../../utils/worktree.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
@@ -770,10 +771,12 @@ export class CheckoutSession {
       const message = branchLabel
         ? `${CheckoutSession.PASEO_STASH_PREFIX} ${branchLabel}`
         : `${CheckoutSession.PASEO_STASH_PREFIX} unnamed`;
-      await this.runGitWithCeiling(["stash", "push", "--include-untracked", "-m", message], {
-        cwd,
-        timeout: 120_000,
-      });
+      await runGitRepositoryOperation(cwd, () =>
+        this.runGitWithCeiling(["stash", "push", "--include-untracked", "-m", message], {
+          cwd,
+          timeout: 120_000,
+        }),
+      );
       await this.gitMutation.notifyGitMutation(cwd, "stash-push");
       await this.scheduleDiffRefresh(cwd);
       this.host.emit({
@@ -794,10 +797,12 @@ export class CheckoutSession {
     const { cwd, stashIndex, requestId } = msg;
     try {
       await this.ensureCheckoutGitRepository(cwd);
-      await this.runGitWithCeiling(["stash", "pop", `stash@{${stashIndex}}`], {
-        cwd,
-        timeout: 120_000,
-      });
+      await runGitRepositoryOperation(cwd, () =>
+        this.runGitWithCeiling(["stash", "pop", `stash@{${stashIndex}}`], {
+          cwd,
+          timeout: 120_000,
+        }),
+      );
       await this.gitMutation.notifyGitMutation(cwd, "stash-pop");
       await this.scheduleDiffRefresh(cwd);
       this.host.emit({
