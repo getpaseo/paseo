@@ -141,6 +141,12 @@ function isAttentionRefreshCandidate(
   return candidate.status !== undefined && ATTENTION_REFRESH_BUCKETS.has(candidate.status);
 }
 
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 function compareRecencyDescending(
   left: ActiveWorkspaceCandidate,
   right: ActiveWorkspaceCandidate,
@@ -150,7 +156,7 @@ function compareRecencyDescending(
   if (leftActivity !== rightActivity) {
     return rightActivity - leftActivity;
   }
-  return left.id.localeCompare(right.id);
+  return compareCodeUnits(left.id, right.id);
 }
 
 function compareLiveWatchOrder(
@@ -161,7 +167,7 @@ function compareLiveWatchOrder(
   if (priorityOrder !== 0) {
     return priorityOrder;
   }
-  return left.id.localeCompare(right.id);
+  return compareCodeUnits(left.id, right.id);
 }
 
 /**

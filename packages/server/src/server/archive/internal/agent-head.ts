@@ -15,8 +15,14 @@ export interface AgentHeadSource {
 
 type ArchivedAgentRecord = StoredAgentRecord & { archivedAt: string };
 
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 function latestArchiveFirst(left: ArchivedAgentRecord, right: ArchivedAgentRecord): number {
-  return right.archivedAt.localeCompare(left.archivedAt) || left.id.localeCompare(right.id);
+  return compareCodeUnits(right.archivedAt, left.archivedAt) || compareCodeUnits(left.id, right.id);
 }
 
 /**
