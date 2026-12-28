@@ -2,6 +2,7 @@ import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
   AgentTurnChangedError,
+  AgentTurnStartTimeoutError,
   isCommand,
   takeOverOnceAccepted,
   type PromptDispatchDisposition,
@@ -1037,6 +1038,34 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
 
+  // The deadline releases the recipient lane, but the provider still owns this batch.
+  // Keep it dispatching so reopening the queue cannot submit it a second time.
+  async function trackLateStart(
+    error: AgentTurnStartTimeoutError,
+    recipientId: string,
+    messages: Admitted[],
+    completion: CompletionContext,
+  ): Promise<void> {
+    const inbox = inboxes.get(recipientId);
+    if (closed || !inbox) return;
+    hold(recipientId, inbox);
+    report(error, recipientId, idsOf(messages));
+    let started = false;
+    try {
+      await error.started;
+      started = true;
+    } catch {
+      // A refused start follows the existing held queue policy.
+    }
+    if (closed) return;
+    run(recipientId, async () => {
+      if (closed || inboxes.get(recipientId) !== inbox) return;
+      const remaining = messages.filter((message) => !isWithdrawn(message));
+      if (started) await complete(recipientId, remaining, "turn_started", completion);
+      else await handBack(recipientId, remaining);
+    });
+  }
+
   /** Return `"retry"` to loop with remaining messages, or `"done"` once handled. */
   async function handleDispatchError(input: {
     error: unknown;
@@ -1116,19 +1145,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         continue;
       }
       const request = requestFor(recipientId, dispatching, stopped, options);
+      const completion = {
+        activeTurnBehavior: request.activeTurnBehavior,
+        interruptedRunningTurn: isRunning(recipientId),
+      };
       try {
-        const runningAtDispatch = isRunning(recipientId);
         for (const message of messages) {
           message.beforeDispatch?.();
         }
         const disposition = await dependencies.dispatch(request);
-        await complete(recipientId, messages, disposition, {
-          activeTurnBehavior: request.activeTurnBehavior,
-          interruptedRunningTurn: runningAtDispatch,
-        });
+        await complete(recipientId, messages, disposition, completion);
         options.onDispatched?.(idsOf(messages));
         return;
       } catch (error) {
+        if (error instanceof AgentTurnStartTimeoutError) {
+          void trackLateStart(error, recipientId, messages, completion);
+          return;
+        }
         const outcome = await handleDispatchError({
           error,
           recipientId,

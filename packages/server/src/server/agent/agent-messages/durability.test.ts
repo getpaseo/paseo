@@ -1,7 +1,7 @@
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
@@ -9,7 +9,7 @@ import {
   waitForDispatchOrEnqueueFailure,
 } from "../../test-utils/agent-messages.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
-import { AgentTurnStartRejectedError } from "../agent-prompt.js";
+import { AgentTurnStartRejectedError, waitForQueuedRunStart } from "../agent-prompt.js";
 import type { AgentPromptInput, AgentTimelineItem } from "../agent-sdk-types.js";
 import { AgentTimeline, createStoredAgentTimeline, type DeliveryKeys } from "../timeline/index.js";
 import { openTestTimelineDatabase, switchProvider } from "../timeline/testing.js";
@@ -53,6 +53,7 @@ interface DaemonOptions {
   running?: boolean;
   /** The provider takes the prompt and the daemon dies before hearing back. */
   neverAnswers?: boolean;
+  firstStart?: Promise<void>;
   refuseStart?: () => boolean;
   failClearRecipient?: () => boolean;
   /** The histories the restarted daemon reads. */
@@ -185,6 +186,12 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
         authors: request.authorsByMessageId,
       });
       dispatchTracker.record(request.messageIds);
+      if (sent.length === 1 && options.firstStart)
+        await waitForQueuedRunStart(
+          { getAgent: () => null },
+          request.recipientId,
+          options.firstStart,
+        );
       if (options.neverAnswers) await new Promise<never>(() => {});
       running = true;
       return "turn_started";
@@ -630,6 +637,48 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   expect(await second.saved("deleted")).toEqual([]);
   expect(await second.saved("archived")).toMatchObject([{ id: "reopens" }]);
   await second.delivery.close();
+});
+
+async function timeOutFirstStart() {
+  const start = Promise.withResolvers<void>();
+  const daemon = openDaemon(await createHome(), { firstStart: start.promise });
+  vi.useFakeTimers();
+  const queued = queue(daemon.delivery, "once", { activeTurnBehavior: "steer" });
+  try {
+    await daemon.waitForSent("once");
+    await vi.advanceTimersByTimeAsync(120_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await daemon.settle();
+  expect(daemon.errors).toMatchObject([{ name: "AbortError" }]);
+  expect(await daemon.saved("parent")).toMatchObject([{ id: "once", state: "dispatching" }]);
+  return { start, daemon, queued };
+}
+
+test("a late refusal returns the batch to the held queue", async () => {
+  const { start, daemon } = await timeOutFirstStart();
+  start.reject(new AgentTurnStartRejectedError("refused"));
+  await daemon.settle();
+  expect(await daemon.saved("parent")).toEqual([{ id: "once", state: "queued", held: true }]);
+  await daemon.delivery.close();
+});
+
+test("a start acknowledged after the queue deadline is not replayed by the next prompt", async () => {
+  const { start, daemon, queued } = await timeOutFirstStart();
+  start.resolve();
+  await daemon.settle();
+  await daemon.endTurn();
+  await daemon.delivery.sendDirect(
+    { recipientId: "parent", prompt: "continue", messageId: "next" },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  await daemon.settle();
+  await daemon.endTurn();
+  expect(daemon.ids()).toEqual([["once"]]);
+  expect(await daemon.saved("parent")).toEqual([]);
+  await expect((await queued).dispatched).resolves.toBe("turn_started");
+  await daemon.delivery.close();
 });
 
 test("a provider that refuses to start the turn leaves the queue held, not retried", async () => {
