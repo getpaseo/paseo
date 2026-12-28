@@ -32,7 +32,7 @@ export function copyOf(plugin: PluginListItem, overrides: Partial<PluginCopy> = 
   return { plugin, blocked: false, ...overrides };
 }
 
-/** A connected host that can install anything, unless told otherwise. */
+/** A connected host this account owns and that can install anything, unless told otherwise. */
 export function pluginHost(
   serverId: string,
   copies: PluginCopy[] = [],
@@ -42,6 +42,7 @@ export function pluginHost(
     serverId,
     label: serverId,
     state: "ready",
+    canManage: true,
     installs: { listings: true, sources: true },
     copies,
     ...overrides,

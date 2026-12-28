@@ -8,10 +8,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { decodeProviderSnapshotUpdates, readDecodedProvidersSnapshot } from "./provider-snapshots";
 
 type SubscriptionSnapshot<T> = T & { subscriptionId: string };
-type TimelineSubscription = ReturnType<DaemonClient["subscribeAgentTimeline"]>;
 type AgentQueueStore = ReturnType<DaemonClient["agentQueue"]>;
 type AgentQueueSnapshot = ReturnType<AgentQueueStore["getSnapshot"]>;
-type AgentTimelineHandler = Parameters<DaemonClient["subscribeAgentTimeline"]>[1];
 
 export interface ServerChannelSource {
   getHosts(): readonly { serverId: string }[];
@@ -162,6 +160,10 @@ export function observeOnServerChannel<T>(
     rejectReadyFn = reject;
   });
   void ready.catch(() => {});
+  let settleClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    settleClosed = resolve;
+  });
 
   const resolveReady = (snapshot: SubscriptionSnapshot<T>) => {
     if (readySettled) return;
@@ -298,6 +300,7 @@ export function observeOnServerChannel<T>(
     prevUnsub?.();
     prevController?.abort();
     teardown = prevSub ? prevSub.release() : Promise.resolve();
+    void teardown.then(settleClosed, settleClosed);
     return teardown;
   };
 
@@ -314,6 +317,7 @@ export function observeOnServerChannel<T>(
       return activeSub?.subscriptionId ?? null;
     },
     ready,
+    closed,
     subscribe(observer) {
       if (disposed) throw new Error("Subscription released");
       observers.add(observer);
@@ -351,77 +355,6 @@ function linkSignals(
       child.removeEventListener("abort", abort);
     },
   };
-}
-
-/**
- * Re-attaching timeline subscription layered directly on `observeOnServerChannel` so
- * replacing `C1` with `C2` emits `agent.timeline.subscription_restored` before updates.
- */
-function subscribeAgentTimelineOnServerChannel(
-  channel: Pick<ServerChannel, "getClient" | "subscribe">,
-  agentId: string,
-  handler: AgentTimelineHandler,
-  signal: AbortSignal,
-): TimelineSubscription {
-  const observation = observeOnServerChannel(
-    channel,
-    (client, attachmentSignal) => client.observeTimeline([agentId], { signal: attachmentSignal }),
-    { signal },
-  );
-  let established = false;
-  let released = false;
-  const notify = (message: Parameters<AgentTimelineHandler>[0]) => {
-    if (released) return;
-    handler(message);
-  };
-  const release = () => {
-    released = true;
-    return observation.release();
-  };
-  const stop = () => {
-    void subscription.release().catch(() => {});
-  };
-  const fail = (reason: unknown) => {
-    notify({
-      type: "agent.timeline.error",
-      payload: { agentId, error: reason instanceof Error ? reason.message : String(reason) },
-    });
-    stop();
-  };
-  if (!signal.aborted) {
-    observation.subscribe({
-      snapshot: ({ subscriptionId }) => {
-        if (!established) {
-          established = true;
-          return;
-        }
-        notify({
-          type: "agent.timeline.subscription_restored",
-          payload: { agentId, subscriptionId },
-        });
-      },
-      update: (message) => {
-        if (
-          message.type === "agent_stream" ||
-          message.type === "agent.timeline.replacement" ||
-          message.type === "agent.timeline.rewind"
-        ) {
-          notify(message);
-        }
-      },
-      error: fail,
-    });
-  }
-  const subscription: TimelineSubscription = Object.assign(stop, {
-    ready: observation.ready.then(() => undefined),
-    release,
-    subscriptionId: null,
-  });
-  Object.defineProperty(subscription, "subscriptionId", {
-    get: () => observation.subscriptionId,
-  });
-  void subscription.ready.catch(fail);
-  return subscription;
 }
 
 const LOADING_QUEUE_SNAPSHOT: AgentQueueSnapshot = {
@@ -527,11 +460,7 @@ export function createServerPaseoApi(input: {
     if (requireOnline) resolveClient();
     const linked = linkSignals(lifetime.signal, callerSignal);
     const sub = observeOnServerChannel(channel, open, { signal: linked.signal });
-    const release = sub.release;
-    sub.release = () => {
-      linked.cleanup();
-      return release();
-    };
+    void sub.closed.then(linked.cleanup);
     return sub;
   };
 
@@ -584,6 +513,40 @@ export function createServerPaseoApi(input: {
             options?.signal,
           );
       }
+      if (key === "observeWorkspaceLabels") {
+        return (options?: Parameters<DaemonClient["observeWorkspaceLabels"]>[0]) =>
+          observeBound(
+            (client, attachmentSignal) =>
+              client.observeWorkspaceLabels({ ...options, signal: attachmentSignal }),
+            options?.signal,
+          );
+      }
+      if (key === "observeTimeline") {
+        return (
+          agentIds: Parameters<DaemonClient["observeTimeline"]>[0],
+          options?: Parameters<DaemonClient["observeTimeline"]>[1],
+        ) =>
+          observeBound(
+            (client, attachmentSignal) =>
+              client.observeTimeline(agentIds, { ...options, signal: attachmentSignal }),
+            options?.signal,
+          );
+      }
+      if (key === "observeTerminal") {
+        return (
+          terminalId: Parameters<DaemonClient["observeTerminal"]>[0],
+          receive: Parameters<DaemonClient["observeTerminal"]>[1],
+          options?: Parameters<DaemonClient["observeTerminal"]>[2],
+        ) =>
+          observeBound(
+            (client, attachmentSignal) =>
+              client.observeTerminal(terminalId, receive, {
+                ...options,
+                signal: attachmentSignal,
+              }),
+            options?.signal,
+          );
+      }
       if (key === "observeHosts") {
         return () => observeBound((client) => client.observeHosts());
       }
@@ -597,15 +560,6 @@ export function createServerPaseoApi(input: {
               client.observeAgentBackgroundWork({ ...options, signal: attachmentSignal }),
             options?.signal,
           );
-      }
-      if (key === "subscribeAgentTimeline") {
-        return (agentId: string, handler: AgentTimelineHandler) => {
-          if (lifetime.signal.aborted) {
-            throw new Error(`Paseo client is released: ${channel.serverId}`);
-          }
-          if (requireOnline) resolveClient();
-          return subscribeAgentTimelineOnServerChannel(channel, agentId, handler, lifetime.signal);
-        };
       }
       if (key === "agentQueue") {
         return (agentId: string) => {

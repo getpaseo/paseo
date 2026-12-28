@@ -61,11 +61,11 @@ export function useDefaultDocumentTitle(enabled: boolean): void {
 /** A path still resolving when the user moves on must not open afterwards. */
 export function useCancelPathOpenOnNavigation(
   opener: { cancel: () => void },
-  input: { isFocused: boolean; activeTabId: string | null },
+  input: { isFocused: boolean; activeTabId: string | null; workspaceKey: string },
 ): void {
-  const { isFocused, activeTabId } = input;
+  const { isFocused, activeTabId, workspaceKey } = input;
   useEffect(() => {
     if (!isFocused) opener.cancel();
     return () => opener.cancel();
-  }, [opener, isFocused, activeTabId]);
+  }, [opener, isFocused, activeTabId, workspaceKey]);
 }

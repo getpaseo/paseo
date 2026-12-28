@@ -8,7 +8,7 @@ import { searchPluginAttachments } from "@getpaseo/plugin/client/host";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { AttachmentMenuItem } from "@/composer/input/input";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -85,7 +85,7 @@ export function usePluginAttachmentPicker(
   const active = sources.find((candidate) => candidate.key === activeKey) ?? null;
   const trimmedQuery = query.trim();
   const connected = useHostRuntimeIsConnected(input.serverId);
-  const search = useFetchQuery(
+  const search = useLocalQuery(
     {
       queryKey: [
         "plugin-attachment-search",

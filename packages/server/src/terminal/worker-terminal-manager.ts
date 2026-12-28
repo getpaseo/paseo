@@ -1,4 +1,6 @@
 import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
+import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -175,6 +177,9 @@ export function createWorkerTerminalManager(
   const replaySinks = new Map<string, TerminalReplaySink>();
   const pendingRequests = new Map<string, PendingRequest>();
   const inFlight = new Set<Promise<void>>();
+  // Timing out does not cancel a request. These run once the worker has answered it or no
+  // longer can.
+  const onFinishedByRequestId = new Map<string, () => void>();
   const recordsById = new Map<string, WorkerTerminalRecord>();
   const terminalIdsByCwd = new Map<string, Set<string>>();
   const terminalActivityTokenById = new Map<string, string>();
@@ -583,6 +588,18 @@ export function createWorkerTerminalManager(
     }
   }
 
+  function finishRequest(requestId: string): void {
+    const onFinished = onFinishedByRequestId.get(requestId);
+    onFinishedByRequestId.delete(requestId);
+    onFinished?.();
+  }
+
+  function finishAllRequests(): void {
+    for (const requestId of Array.from(onFinishedByRequestId.keys())) {
+      finishRequest(requestId);
+    }
+  }
+
   function rejectPendingRequests(error: Error): void {
     for (const [requestId, pending] of pendingRequests) {
       clearTimeout(pending.timeout);
@@ -610,6 +627,7 @@ export function createWorkerTerminalManager(
         return;
       }
       if (isResponse(message)) {
+        finishRequest(message.requestId);
         const pending = pendingRequests.get(message.requestId);
         if (!pending) {
           return;
@@ -635,6 +653,7 @@ export function createWorkerTerminalManager(
         reconnecting = (async () => {
           const recovered = await reconnect();
           if (!recovered) {
+            finishAllRequests();
             for (const terminalId of Array.from(recordsById.keys())) {
               handleTerminalExitEvent({
                 type: "terminalExit",
@@ -666,6 +685,8 @@ export function createWorkerTerminalManager(
           reconnecting = null;
         });
         void reconnecting.catch(() => {});
+      } else {
+        finishAllRequests();
       }
     });
   }
@@ -673,16 +694,25 @@ export function createWorkerTerminalManager(
 
   function sendRequest(
     input: TerminalWorkerRequestInput,
-    sink?: TerminalReplaySink,
+    handlers: { sink?: TerminalReplaySink; onFinished?: () => void } = {},
   ): Promise<unknown> {
+    const { sink, onFinished } = handlers;
     if (reconnecting && workerDisconnected)
-      return reconnecting.then(() => sendRequest(input, sink));
+      return reconnecting.then(
+        () => sendRequest(input, handlers),
+        (error) => {
+          onFinished?.();
+          throw error;
+        },
+      );
     if (workerDisconnected || !worker.connected) {
+      onFinished?.();
       return Promise.reject(new Error("Terminal worker is not running"));
     }
     const connection = worker;
     const requestId = randomUUID();
     if (sink) replaySinks.set(requestId, sink);
+    if (onFinished) onFinishedByRequestId.set(requestId, onFinished);
     const message = { ...input, requestId } as TerminalWorkerRequest;
     const request = new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -696,6 +726,7 @@ export function createWorkerTerminalManager(
         }
         clearTimeout(timeout);
         pendingRequests.delete(requestId);
+        finishRequest(requestId);
         reject(error);
       });
     });
@@ -836,15 +867,24 @@ export function createWorkerTerminalManager(
     async createTerminal(
       options: WorkerCreateTerminalOptions & { workspaceId: string },
     ): Promise<TerminalSession> {
-      const terminalId = options.id ?? randomUUID();
+      const terminalId = options.id ?? createTerminalId();
+      // Refused here, not only in the worker: a worker that outlived an older daemon overwrites.
+      if (recordsById.has(terminalId) || pendingCreationsById.has(terminalId)) {
+        throw new TerminalIdInUseError();
+      }
+      const environment = resolveCreateEnvironment();
       const activityToken = createActivityToken();
       const terminalActivityUrl = managerOptions.getTerminalActivityUrl?.() ?? null;
       terminalActivityTokenById.set(terminalId, activityToken);
       const creation = { session: null as TerminalSession | null };
       pendingCreationsById.set(terminalId, creation);
-      try {
-        const environment = resolveCreateEnvironment();
-        await sendRequest({
+      // Not released on a timeout: the terminal can still start, under this id and token.
+      const release = () => {
+        pendingCreationsById.delete(terminalId);
+        if (!creation.session) terminalActivityTokenById.delete(terminalId);
+      };
+      await sendRequest(
+        {
           type: "createTerminal",
           options: {
             ...options,
@@ -854,17 +894,13 @@ export function createWorkerTerminalManager(
             baseEnv: environment.baseEnv,
             paseoCliPath: environment.paseoCliPath,
           },
-        });
-        if (!creation.session) {
-          throw new Error("Terminal worker completed creation without a terminalCreated event");
-        }
-        return creation.session;
-      } catch (error) {
-        terminalActivityTokenById.delete(terminalId);
-        throw error;
-      } finally {
-        pendingCreationsById.delete(terminalId);
+        },
+        { onFinished: release },
+      );
+      if (!creation.session) {
+        throw new Error("Terminal worker completed creation without a terminalCreated event");
       }
+      return creation.session;
     },
 
     registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void {
@@ -893,7 +929,7 @@ export function createWorkerTerminalManager(
     async replayTerminal(id, options, sink): Promise<TerminalReplayMetadata | null> {
       const metadata = (await sendRequest(
         { type: "replayTerminal", terminalId: id, options },
-        sink,
+        { sink },
       )) as TerminalReplayMetadata | null;
       return metadata;
     },
