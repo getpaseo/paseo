@@ -2301,13 +2301,23 @@ describe("AccessService", () => {
     const { credentialId } = signIn.admission;
     // The connection outlives its sign-in: nothing closes it when the expiry passes.
     setExpiry(database, credentialId!, EARLIER);
+    database.write((sql) =>
+      sql.run(
+        "UPDATE device_credentials SET last_used_at = ? WHERE id = ?",
+        EARLIER,
+        credentialId!,
+      ),
+    );
 
     service.setPolicy(
       { ...LOCAL_OWNER, transport: "direct", provenDevice: device, credentialId },
       { mode: "protected" },
     );
 
-    expect(storedCredential(database, device.publicKeyB64)?.expires_at).toBe(EARLIER);
+    expect(storedCredential(database, device.publicKeyB64)).toEqual({
+      expires_at: EARLIER,
+      last_used_at: EARLIER,
+    });
   });
 
   test("an expired sign-in does not hold its key against another account", async () => {

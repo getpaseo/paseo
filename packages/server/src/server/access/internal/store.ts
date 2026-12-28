@@ -1171,7 +1171,11 @@ export class AccessStore {
       // An expired sign-in keeps its row: signing the device out has to reach the connections
       // it already opened under this id.
       if (existing.revoked_at === null && existing.account_id === input.accountId) {
-        const keepsExpiry = input.expiry === "keep" || (input.expiry === "keep_live" && isLive);
+        // Staying expired means the row records no new use either.
+        if (!isLive && input.expiry === "keep") {
+          return { credential: toCredentialSummary(existing), created: false, replaced: null };
+        }
+        const keepsExpiry = isLive && input.expiry !== "clear";
         sql.run(
           "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = ? WHERE id = ?",
           input.label,
@@ -1188,7 +1192,7 @@ export class AccessStore {
             lastUsedAt: input.nowIso,
           },
           // Renewing an expired sign-in stores one that works where none did.
-          created: !isLive && !keepsExpiry,
+          created: !isLive,
           replaced: null,
         };
       }
