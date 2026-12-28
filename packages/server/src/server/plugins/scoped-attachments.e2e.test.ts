@@ -26,16 +26,14 @@ let owner: DaemonClient;
 let writer: DaemonClient;
 /** Scoped to the same directory, without `workspace.write`. */
 let reader: DaemonClient;
-let agentId: string;
+let scopedDir: string;
 let uploadsDir: string;
 let generatedDir: string;
 let outsideSecret: string;
-let uploadedImage: string;
-let generatedImage: string;
 
 beforeEach(async () => {
   const root = await createTempDir("paseo-scoped-attachments-");
-  const scopedDir = path.join(root, "scoped");
+  scopedDir = path.join(root, "scoped");
   await mkdir(scopedDir);
   outsideSecret = path.join(root, "secret.png");
   await writeFile(outsideSecret, "outside secret");
@@ -82,7 +80,17 @@ export default function contribute(server: PluginServerContext) {
     pluginAuth: { payload: { token: "reader" } },
   });
   await Promise.all([owner.connect(), writer.connect(), reader.connect()]);
+  uploadsDir = path.join(daemon.paseoHome, "uploads");
+  generatedDir = path.join(daemon.paseoHome, "paseo-attachments");
+}, 60_000);
 
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all([writer?.close(), reader?.close(), owner?.close()]);
+  await daemon?.close();
+});
+
+async function createScopedAgent(): Promise<string> {
   const { project } = await owner.addProject(scopedDir);
   const { workspace } = await owner.createWorkspace({
     source: { kind: "directory", path: scopedDir, projectId: project.projectId },
@@ -92,28 +100,24 @@ export default function contribute(server: PluginServerContext) {
     provider: "claude",
     cwd: scopedDir,
   });
-  agentId = agent.id;
+  return agent.id;
+}
 
-  uploadsDir = path.join(daemon.paseoHome, "uploads");
-  generatedDir = path.join(daemon.paseoHome, "paseo-attachments");
+/** One image the owner uploaded and one an agent produced. */
+async function saveAttachments(): Promise<{ uploadedImage: string; generatedImage: string }> {
   const uploaded = await owner.uploadFile({
     fileName: "photo.png",
     mimeType: "image/png",
     bytes: PNG,
   });
-  uploadedImage = uploaded.file!.path;
   vi.stubEnv("PASEO_HOME", daemon.paseoHome);
-  generatedImage = (
-    await materializeProviderImage({ data: PNG.toString("base64"), mimeType: "image/png" })
-  ).path;
-  expect(path.dirname(generatedImage)).toBe(generatedDir);
-}, 60_000);
-
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await Promise.all([writer?.close(), reader?.close(), owner?.close()]);
-  await daemon?.close();
-});
+  const generated = await materializeProviderImage({
+    data: PNG.toString("base64"),
+    mimeType: "image/png",
+  });
+  expect(path.dirname(generated.path)).toBe(generatedDir);
+  return { uploadedImage: uploaded.file!.path, generatedImage: generated.path };
+}
 
 async function expectAccessDenied(promise: Promise<unknown>, label: string): Promise<void> {
   const error = await promise.then(
@@ -137,6 +141,7 @@ async function download(client: DaemonClient, cwd: string, file: string): Promis
 }
 
 test("a scoped session with workspace.write uploads a file and sends it to its agent", async () => {
+  const agentId = await createScopedAgent();
   const { file, error } = await writer.uploadFile({
     fileName: "photo.png",
     mimeType: "image/png",
@@ -150,7 +155,11 @@ test("a scoped session with workspace.write uploads a file and sends it to its a
     attachments: [{ ...file!, role: "image" }],
   });
   const timeline = await writer.fetchAgentTimeline(agentId, { direction: "tail" });
-  expect(JSON.stringify(timeline.entries)).toContain(file!.id);
+  const sent = timeline.entries.map(({ item }) => item).find(({ type }) => type === "user_message");
+  expect(sent).toMatchObject({
+    text: "look at this",
+    images: [{ id: file!.id, path: file!.path, mimeType: "image/png" }],
+  });
 }, 20_000);
 
 test("a scoped session without workspace.write cannot upload", async () => {
@@ -161,6 +170,7 @@ test("a scoped session without workspace.write cannot upload", async () => {
 });
 
 test("scoped sessions preview and download exact attachment files", async () => {
+  const { uploadedImage, generatedImage } = await saveAttachments();
   for (const client of [writer, reader]) {
     for (const file of [uploadedImage, generatedImage]) {
       const targets = [
@@ -180,6 +190,7 @@ test("scoped sessions preview and download exact attachment files", async () => 
 }, 20_000);
 
 test("scoped sessions cannot list the attachment directories", async () => {
+  const { uploadedImage } = await saveAttachments();
   const directories = [uploadsDir, path.dirname(uploadedImage), generatedDir];
   for (const directory of directories) {
     await expectAccessDenied(writer.listDirectory(directory, "."), `list ${directory}`);
@@ -191,6 +202,7 @@ test("scoped sessions cannot list the attachment directories", async () => {
 });
 
 test("scoped sessions cannot change attachments", async () => {
+  const { uploadedImage, generatedImage } = await saveAttachments();
   for (const file of [uploadedImage, generatedImage]) {
     const target = { cwd: filesystemRoot(file), path: file };
     await expectAccessDenied(
@@ -217,6 +229,7 @@ test("scoped sessions cannot change attachments", async () => {
 });
 
 test("scoped sessions cannot reach other files through the attachment directories", async () => {
+  const { uploadedImage } = await saveAttachments();
   const uploadDir = path.dirname(uploadedImage);
   const nested = path.join(uploadDir, "nested", "deep.png");
   await mkdir(path.dirname(nested));
