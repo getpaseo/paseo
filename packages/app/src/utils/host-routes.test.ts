@@ -18,6 +18,7 @@ import {
   normalizeSettingsSectionSlug,
   normalizeProjectSettingsRouteId,
   buildProviderSettingsRoute,
+  buildAgentProfileSettingsRoute,
   parseHostAgentRouteFromPathname,
   parseHostWorkspaceOpenIntentFromPathname,
   parseHostWorkspaceRouteFromPathname,
@@ -208,6 +209,23 @@ describe("provider settings routes", () => {
   });
 });
 
+describe("agent profile settings routes", () => {
+  it("encodes a migrated profile id so that one decode returns it", () => {
+    expect(
+      buildAgentProfileSettingsRoute("host a", "legacy_favorite:pi:anthropic%2Fopus-5.5"),
+    ).toBe("/settings/hosts/host%20a/agent-profiles/legacy_favorite%3Api%3Aanthropic%252Fopus-5.5");
+  });
+
+  it("addresses the profile that has not been saved yet", () => {
+    expect(buildAgentProfileSettingsRoute("host a", null)).toBe(
+      "/settings/hosts/host%20a/new-agent-profile",
+    );
+    expect(buildAgentProfileSettingsRoute("host a", "new")).toBe(
+      "/settings/hosts/host%20a/agent-profiles/new",
+    );
+  });
+});
+
 describe("global routes", () => {
   it("buildNewWorkspaceRoute returns the all-host New Workspace route", () => {
     expect(buildNewWorkspaceRoute()).toBe("/new");
@@ -236,6 +254,12 @@ describe("global routes", () => {
         draftId: "draft-1",
       }),
     ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&draftId=draft-1");
+  });
+
+  it("buildNewWorkspaceRoute carries what to launch", () => {
+    expect(buildNewWorkspaceRoute({ serverId: "local", launch: "terminal:claude code" })).toBe(
+      "/new?serverId=local&launch=terminal%3Aclaude+code",
+    );
   });
 
   it("buildNewWorkspaceRoute starts with no project", () => {

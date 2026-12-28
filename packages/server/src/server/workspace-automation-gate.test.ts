@@ -14,7 +14,8 @@ import {
   clearWorkspaceAutomationBlock,
   formatWorkspaceAutomationBlockedMessage,
 } from "./workspace-automation-gate.js";
-import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
+import { createTestWorkspaceRegistry } from "./test-utils/workspace-registry.js";
+import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
 
 const cleanupPaths: string[] = [];
 
@@ -90,59 +91,45 @@ describe("workspace automation gate", () => {
       headRepository: "contributor/paseo",
     };
     await writePaseoWorktreeMetadata(worktreeDir, { baseRefName: "main", untrustedSource: source });
-    const records = new Map<string, PersistedWorkspaceRecord>([
-      [
-        "ws-1",
-        {
-          workspaceId: "ws-1",
-          projectId: "proj-1",
-          cwd: worktreeDir,
-          kind: "worktree",
-          worktreeRoot: worktreeDir,
-          isPaseoOwnedWorktree: true,
-          mainRepoRoot: repoDir,
-          untrustedSource: source,
-          createdAt: "2026-11-24T00:00:00.000Z",
-          updatedAt: "2026-11-24T00:00:00.000Z",
-        },
-      ],
-    ]);
-    const registry = {
-      listAll: async () => Array.from(records.values()),
-      update: async (
-        id: string,
-        updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
-      ) => {
-        const current = records.get(id);
-        if (!current) return null;
-        const next = updater(current);
-        records.set(id, next);
-        return next;
-      },
-    };
-    return { worktreeDir, source, records, registry };
+    const registry = createTestWorkspaceRegistry({ paseoHome: tempDir });
+    await registry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-1",
+        projectId: "proj-1",
+        cwd: worktreeDir,
+        kind: "worktree",
+        displayName: "wt",
+        worktreeRoot: worktreeDir,
+        isPaseoOwnedWorktree: true,
+        mainRepoRoot: repoDir,
+        untrustedSource: source,
+        createdAt: "2026-11-24T00:00:00.000Z",
+        updatedAt: "2026-11-24T00:00:00.000Z",
+      }),
+    );
+    return { worktreeDir, source, registry };
   }
 
   it("clears untrustedSource from both workspace records and worktree metadata", async () => {
-    const { worktreeDir, records, registry } = await createUntrustedWorktreeFixture(42);
+    const { worktreeDir, registry } = await createUntrustedWorktreeFixture(42);
 
     const cleared = await clearWorkspaceAutomationBlock(registry, "ws-1");
 
     expect(cleared).toBe(true);
-    expect(records.get("ws-1")?.untrustedSource).toBeUndefined();
+    expect((await registry.get("ws-1"))?.untrustedSource).toBeUndefined();
     expect((await readPaseoWorktreeMetadata(worktreeDir))?.untrustedSource).toBeUndefined();
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails without clearing workspace records when worktree metadata cannot be written",
     async () => {
-      const { worktreeDir, source, records, registry } = await createUntrustedWorktreeFixture(43);
+      const { worktreeDir, source, registry } = await createUntrustedWorktreeFixture(43);
       const metadataDir = path.dirname(await getPaseoWorktreeMetadataPath(worktreeDir));
 
       chmodSync(metadataDir, 0o555);
       try {
         await expect(clearWorkspaceAutomationBlock(registry, "ws-1")).rejects.toThrow();
-        expect(records.get("ws-1")?.untrustedSource).toEqual(source);
+        expect((await registry.get("ws-1"))?.untrustedSource).toEqual(source);
         expect((await readPaseoWorktreeMetadata(worktreeDir))?.untrustedSource).toEqual(source);
       } finally {
         chmodSync(metadataDir, 0o755);
@@ -150,7 +137,7 @@ describe("workspace automation gate", () => {
 
       const retried = await clearWorkspaceAutomationBlock(registry, "ws-1");
       expect(retried).toBe(true);
-      expect(records.get("ws-1")?.untrustedSource).toBeUndefined();
+      expect((await registry.get("ws-1"))?.untrustedSource).toBeUndefined();
       expect((await readPaseoWorktreeMetadata(worktreeDir))?.untrustedSource).toBeUndefined();
     },
   );

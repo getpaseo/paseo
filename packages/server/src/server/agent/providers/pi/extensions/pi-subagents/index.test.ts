@@ -11,7 +11,8 @@ import {
   type PiTrackedToolCall,
 } from "../../tool-call-mapper.js";
 import { mapPiChildSession } from "../child-session.js";
-import { readSubagentFixture, verifySubagentFixture } from "../subagent-fixture-test.js";
+import { readPiCapture } from "../../test-utils/capture-playback.js";
+import { verifySubagentFixture } from "../subagent-fixture-test.js";
 import pino from "pino";
 import { PiRpcAgentClient } from "../../agent.js";
 import { FakePi } from "../../test-utils/fake-pi.js";
@@ -70,6 +71,172 @@ function hasCompletedChild(events: AgentStreamEvent[]) {
 }
 
 describe("pi-subagents adapter", () => {
+  const workflowCall = {
+    callId: "review",
+    toolName: "subagent",
+    args: { workflow: "review.js", async: false },
+  };
+
+  test("omitting async leaves the background workflow to its existing handler", () => {
+    const host = createPiExtensionHost();
+    const call = { ...workflowCall, args: { workflowScript: "return await runs.all([])" } };
+    try {
+      expect(
+        host.mapToolCall({ ...call, status: "running", result: null })?.subagents,
+      ).toBeUndefined();
+      expect(
+        host.mapToolCall({
+          ...call,
+          status: "completed",
+          result: { details: { mode: "workflow", asyncId: "bg", results: [] } },
+        })?.subagents,
+      ).toBeUndefined();
+    } finally {
+      host.close();
+    }
+  });
+
+  test.each([
+    [{ interrupted: true, exitCode: 0 }, "canceled"],
+    [{ detached: true, exitCode: -2 }, "running"],
+  ] as const)("uses workflow child state before exit code for %o", (result, status) => {
+    const host = createPiExtensionHost();
+    try {
+      const output = host.mapToolCall({
+        ...workflowCall,
+        status: "failed",
+        result: { details: { mode: "workflow", results: [{ agent: "reviewer", ...result }] } },
+      });
+      expect(output?.subagents).toEqual([expect.objectContaining({ id: "review", status })]);
+    } finally {
+      host.close();
+    }
+  });
+
+  test("settles an empty foreground workflow", () => {
+    const host = createPiExtensionHost();
+    try {
+      const launch = host.mapToolCall({ ...workflowCall, status: "running", result: null });
+      const end = host.mapToolCall({
+        ...workflowCall,
+        status: "completed",
+        result: { details: { mode: "workflow", results: [] } },
+      });
+      expect(launch?.subagents).toEqual([
+        expect.objectContaining({ id: "review", status: "running" }),
+      ]);
+      expect(end?.subagents).toEqual([
+        expect.objectContaining({ id: "review", status: "completed" }),
+      ]);
+    } finally {
+      host.close();
+    }
+  });
+
+  test("a later script error does not fail a successful reviewer", () => {
+    const host = createPiExtensionHost();
+    try {
+      const end = host.mapToolCall({
+        ...workflowCall,
+        status: "failed",
+        result: { details: { mode: "workflow", results: [{ agent: "reviewer", exitCode: 0 }] } },
+      });
+      expect(end?.subagents).toEqual([
+        expect.objectContaining({ id: "review", status: "completed" }),
+      ]);
+    } finally {
+      host.close();
+    }
+  });
+
+  test("keeps each workflow answer with its reviewer when child indices restart at zero", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-pi-reviewers-"));
+    const host = createPiExtensionHost();
+    try {
+      const keys = ["alpha", "beta", "gamma"];
+      const results = await Promise.all(
+        keys.map(async (workflowKey) => {
+          const sessionFile = join(dir, workflowKey + ".jsonl");
+          await writeFile(
+            sessionFile,
+            JSON.stringify({
+              type: "message",
+              message: { role: "assistant", content: [{ type: "text", text: workflowKey }] },
+            }) + "\n",
+          );
+          return { agent: "reviewer", workflowKey, index: 0, exitCode: 0, sessionFile };
+        }),
+      );
+      host.mapToolCall({ ...workflowCall, status: "running", result: null });
+      const output = host.mapToolCall({
+        ...workflowCall,
+        status: "completed",
+        result: { details: { mode: "workflow", results } },
+      });
+      const events = await output!.hydration;
+      const ids = ["review", "review:1", "review:2"];
+      expect(output?.subagents).toEqual(
+        ids.map((id) => expect.objectContaining({ id, status: "completed" })),
+      );
+      expect(ids.map((id) => childAssistantTexts(events, id))).toEqual(keys.map((key) => [key]));
+    } finally {
+      host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("maps a reported workflowScript run to its reviewer row and saved timeline", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-pi-workflow-script-"));
+    const host = createPiExtensionHost();
+    try {
+      const sessionFile = join(dir, "child.jsonl");
+      await writeFile(
+        sessionFile,
+        JSON.stringify({
+          type: "message",
+          message: { role: "assistant", content: [{ type: "text", text: "README summary" }] },
+        }) + "\n",
+      );
+      const args = {
+        workflowScript:
+          "return await runs.run('review', { agent: 'reviewer', task: 'Read README.md' });",
+        async: false,
+      };
+      expect(
+        host.mapToolCall({
+          callId: "reported-workflow",
+          toolName: "subagent",
+          args,
+          status: "running",
+          result: null,
+        })?.subagents,
+      ).toEqual([
+        expect.objectContaining({ id: "reported-workflow", title: "workflow", status: "running" }),
+      ]);
+      const output = host.mapToolCall({
+        callId: "reported-workflow",
+        toolName: "subagent",
+        args,
+        status: "completed",
+        result: {
+          details: {
+            mode: "workflow",
+            runId: "reported-run",
+            results: [{ index: 0, agent: "reviewer", exitCode: 0, sessionFile }],
+          },
+        },
+      });
+      expect(output?.subagents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "upsert", title: "reviewer", status: "completed" }),
+        ]),
+      );
+      expect(hasChildTimeline(await output!.hydration)).toBe(true);
+    } finally {
+      host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   test("registers a successful resume as a new async attempt without spawn arguments", () => {
     const host = createPiExtensionHost();
     const resumed = host.mapToolCall({
@@ -404,7 +571,7 @@ describe("pi-subagents adapter", () => {
   });
 
   test("maps the captured foreground run and child Pi timeline live and on replay", async () => {
-    const raw = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url));
+    const raw = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url));
     const result = raw.events.find(
       (event) =>
         event.type === "tool_execution_end" &&
@@ -419,7 +586,7 @@ describe("pi-subagents adapter", () => {
       throw new Error("Missing captured child session");
     const original = (result.result as { details: { results: Array<{ sessionFile: string }> } })
       .details.results[0].sessionFile;
-    const fixture = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url), {
+    const fixture = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url), {
       from: original,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });
@@ -433,7 +600,7 @@ describe("pi-subagents adapter", () => {
   });
 
   test("settles captured async runs from the completion notice live and on replay", async () => {
-    const fixture = readSubagentFixture(new URL("./fixtures/background.json", import.meta.url));
+    const fixture = readPiCapture(new URL("./fixtures/background.json", import.meta.url));
     const events = await verifySubagentFixture(fixture);
     expect(events.findLast((event) => event.event.type === "upsert")?.event).toEqual(
       expect.objectContaining({ status: "completed" }),
@@ -441,7 +608,7 @@ describe("pi-subagents adapter", () => {
   });
 
   test("maps bg_wait completion to the original async child", async () => {
-    const raw = readSubagentFixture(new URL("./fixtures/wait.json", import.meta.url));
+    const raw = readPiCapture(new URL("./fixtures/wait.json", import.meta.url));
     const wait = raw.events.find(
       (event) => event.type === "tool_execution_end" && event.toolName === "bg_wait",
     );
@@ -452,7 +619,7 @@ describe("pi-subagents adapter", () => {
         details: { completions: Array<{ results: Array<{ sessionFile: string }> }> };
       }
     ).details.completions[0].results[0].sessionFile;
-    const fixture = readSubagentFixture(new URL("./fixtures/wait.json", import.meta.url), {
+    const fixture = readPiCapture(new URL("./fixtures/wait.json", import.meta.url), {
       from: original,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });
@@ -476,14 +643,14 @@ describe("pi-subagents adapter", () => {
   });
 
   test("does not emit child timeline after session close", async () => {
-    const raw = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url));
+    const raw = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url));
     const completion = raw.events.find(
       (event) => event.type === "tool_execution_end" && event.toolName === "subagent",
     );
     if (!completion || completion.type !== "tool_execution_end") throw new Error("No completion");
     const original = (completion.result as { details: { results: Array<{ sessionFile: string }> } })
       .details.results[0].sessionFile;
-    const fixture = readSubagentFixture(new URL("./fixtures/foreground.json", import.meta.url), {
+    const fixture = readPiCapture(new URL("./fixtures/foreground.json", import.meta.url), {
       from: original,
       to: fileURLToPath(new URL("./fixtures/child-session.jsonl", import.meta.url)),
     });

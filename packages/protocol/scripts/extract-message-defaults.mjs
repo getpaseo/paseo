@@ -147,7 +147,7 @@ const WRAPPER_DEF_TYPES = new Set(["optional", "nullable", "readonly"]);
 // Existing legacy `.catch()` and `.transform()` schemas whose behavior is not read by lean CLI
 // commands today (or already covered by a parent entry in `legacySchemaTransformDefaults`).
 // Any NEW `.catch()` or `.transform()` in protocol message schemas fails `generate:validators`
-// so lean clients never silently drift from strict Zod parsing (see docs/protocol-validation.md).
+// so lean clients never silently drift from strict Zod parsing (see docs/protocol-compatibility.md).
 const KNOWN_LEGACY_NON_PURE_ANCHORS = new Set([
   "out:workspace_update.payload|0.workspace.statusEnteredAt",
   "out:workspace_update.payload|0.workspace.githubRuntime.pullRequest.mergeable",
@@ -190,7 +190,7 @@ function assertNonPureSchemaAllowed(schema, defType, ctx) {
   }
   throw new Error(
     `Unlisted protocol .${defType === "pipe" ? "transform()/.preprocess()" : `${defType}()`} schema at ${ctx.path}. ` +
-      "Avoid non-pure wire schemas (see docs/protocol-validation.md) or register its lean rule in ws-outbound-envelope.ts.",
+      "Avoid non-pure wire schemas (see docs/protocol-compatibility.md) or register its lean rule in ws-outbound-envelope.ts.",
   );
 }
 

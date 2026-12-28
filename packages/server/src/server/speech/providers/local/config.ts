@@ -35,6 +35,8 @@ export interface ResolvedLocalSpeechConfig {
 
 export type { LocalSpeechModelId, LocalSttModelId, LocalTtsModelId };
 
+export const LOCAL_STT_AUTO_COMMIT_SECONDS = 15;
+
 const DEFAULT_LOCAL_MODELS_SUBDIR = path.join("models", "local-speech");
 const DEFAULT_STT_LANGUAGE = "en";
 

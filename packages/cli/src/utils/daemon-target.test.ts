@@ -6,6 +6,7 @@ import {
   defaultConnectTimeout,
   resolveClientPaseoHome,
   buildDaemonConnectionCommandError,
+  shouldAttachCliDeviceKeyStore,
 } from "./client.js";
 test("explicit selectors win over both environment selectors", () => {
   const env = { PASEO_HOME: "/tmp/a", PASEO_HOST: "unused:12345" };
@@ -53,6 +54,19 @@ test("endpoint descriptions redact pairing material and credentials", () => {
   expect(
     describeDaemonTarget({ kind: "endpoint", host: "https://app.paseo.sh/#offer=private" }),
   ).not.toContain("private");
+  const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  expect(
+    describeDaemonTarget({
+      kind: "endpoint",
+      host: `relay://relay.paseo.sh:443/srv_example?key=pk&route=${routeId}&ssl=true`,
+    }),
+  ).toBe("relay://relay.paseo.sh:443/srv_example");
+  expect(
+    describeDaemonTarget({
+      kind: "endpoint",
+      host: `wss://relay.paseo.sh/ws?serverId=${routeId}&role=client&v=2`,
+    }),
+  ).not.toContain(routeId);
 });
 
 test("a pairing offer without a URL prefix still redacts its key", () => {
@@ -88,6 +102,14 @@ test("TLS guidance keeps port 80 from the bare endpoint", () => {
   expect(result.details).toContain("wss://example.test:80/ws");
 });
 
+test("a refused connection points at the endpoint and credentials", () => {
+  const result = buildDaemonConnectionCommandError({
+    target: { kind: "endpoint", host: "example.test:12345" },
+    error: new Error("connect ECONNREFUSED"),
+  });
+  expect(result.details).toContain("Check the selected endpoint and credentials");
+});
+
 test("explicit network targets use the supplied password", () => {
   expect(resolveDaemonPassword("tcp://localhost:6767?password=explicit")).toBe("explicit");
 });
@@ -120,4 +142,20 @@ test("validated URI command hints preserve their transport address without crede
       host: "tcp://localhost:6767?daemonPort=example-secret&ssl=example-secret",
     }),
   ).not.toContain("example-secret");
+});
+
+test("omits CLI deviceKeyStore on owner IPC and password-only commands, keeping it for invites and key auth", () => {
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: true })).toBe(false);
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: false, password: "secret" })).toBe(
+    false,
+  );
+  expect(
+    shouldAttachCliDeviceKeyStore({
+      hasOwnerEndpoint: false,
+      password: "secret",
+      invite: "inv_123",
+    }),
+  ).toBe(true);
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: false, invite: "inv_123" })).toBe(true);
+  expect(shouldAttachCliDeviceKeyStore({ hasOwnerEndpoint: false })).toBe(true);
 });

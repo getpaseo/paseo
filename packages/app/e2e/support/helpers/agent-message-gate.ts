@@ -66,6 +66,8 @@ export async function gateNextAgentMessage(page: Page) {
     server.onMessage((message) => ws.send(message));
   });
 
+  let nextIndex = 0;
+
   const waitForRequest = async (count = 1): Promise<SendAgentMessageRequest> => {
     while (requests.length < count) {
       await new Promise<void>((resolve) => requestWaiters.add(resolve));
@@ -73,16 +75,27 @@ export async function gateNextAgentMessage(page: Page) {
     return requests[count - 1];
   };
 
+  const accept = (index = 0) => {
+    const heldMessage = heldMessages[index];
+    if (!serverSocket || !heldMessage) {
+      throw new Error("No held send-agent-message request to accept");
+    }
+    serverSocket.send(heldMessage);
+    heldMessages[index] = null;
+  };
+
   return {
     waitForRequest,
     requestCount: () => requests.length,
-    accept(index = 0) {
-      const heldMessage = heldMessages[index];
-      if (!serverSocket || !heldMessage) {
-        throw new Error("No held send-agent-message request to accept");
-      }
-      serverSocket.send(heldMessage);
-      heldMessages[index] = null;
+    accept,
+    async waitForNext() {
+      const index = nextIndex;
+      nextIndex += 1;
+      const request = await waitForRequest(index + 1);
+      return {
+        request,
+        accept: () => accept(index),
+      };
     },
     async disconnect(): Promise<void> {
       if (!browserSocket) throw new Error("No browser daemon socket to disconnect");

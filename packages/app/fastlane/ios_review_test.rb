@@ -159,6 +159,9 @@ class IosReviewTest < Minitest::Test
         next unless queue && !queue.empty?
 
         next_states = queue.shift
+        if next_states.key?(:processing_state)
+          build.processing_state = next_states[:processing_state]
+        end
         if next_states.key?(:external_build_state)
           build.build_beta_detail = FakeBuildBetaDetail.new(external_build_state: next_states[:external_build_state])
         end
@@ -876,6 +879,303 @@ class IosReviewTest < Minitest::Test
     assert_equal false, pending[:should_build]
   end
 
+  def test_check_nightly_review_resumes_existing_processing_or_valid_target_build_without_rebuilding
+    processing_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "PROCESSING", external_build_state: "PROCESSING"),
+        make_build("0.999.0", "2026121601", external_build_state: "IN_BETA_TESTING", beta_review_state: "APPROVED"),
+      ],
+    )
+    processing = IosReview.check_nightly_review(
+      client: processing_client,
+      app: @app,
+      ui: @ui,
+      target_build_number: "2026121702",
+    )
+    assert_equal "ready_to_distribute", processing[:status]
+    assert_equal "0.999.0", processing[:app_version]
+    assert_equal "2026121702", processing[:build_number]
+    assert_equal "PROCESSING", processing[:processing_state]
+    assert_equal false, processing[:should_build]
+    assert_equal false, processing[:review_in_flight]
+    assert_equal %w[2026121601], processing[:approved_builds]
+
+    valid_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "VALID", external_build_state: "READY_FOR_BETA_SUBMISSION"),
+        make_build("0.999.0", "2026121601", external_build_state: "IN_BETA_TESTING", beta_review_state: "APPROVED"),
+      ],
+    )
+    valid = IosReview.check_nightly_review(
+      client: valid_client,
+      app: @app,
+      ui: @ui,
+      target_build_number: "2026121702",
+    )
+    assert_equal "ready_to_distribute", valid[:status]
+    assert_equal "2026121702", valid[:build_number]
+    assert_equal "VALID", valid[:processing_state]
+    assert_equal false, valid[:should_build]
+    assert_equal false, valid[:review_in_flight]
+
+    blocked_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "VALID", external_build_state: "READY_FOR_BETA_SUBMISSION"),
+        make_build("0.999.0", "2026121701", external_build_state: "WAITING_FOR_BETA_REVIEW", beta_review_state: "WAITING_FOR_REVIEW"),
+      ],
+    )
+    blocked = IosReview.check_nightly_review(
+      client: blocked_client,
+      app: @app,
+      ui: @ui,
+      target_build_number: "2026121702",
+      replace_pending_review: false,
+    )
+    assert_equal "skipped_pending_review", blocked[:status]
+    assert_equal false, blocked[:should_build]
+    assert_equal true, blocked[:review_in_flight]
+
+    replace_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "VALID", external_build_state: "READY_FOR_BETA_SUBMISSION"),
+        make_build("0.999.0", "2026121701", external_build_state: "WAITING_FOR_BETA_REVIEW", beta_review_state: "WAITING_FOR_REVIEW"),
+      ],
+    )
+    replaced = IosReview.check_nightly_review(
+      client: replace_client,
+      app: @app,
+      ui: @ui,
+      target_build_number: "2026121702",
+      replace_pending_review: true,
+    )
+    assert_equal "ready_to_distribute", replaced[:status]
+    assert_equal false, replaced[:should_build]
+    assert_equal %w[2026121701], replace_client.expired_build_numbers
+  end
+
+  def test_check_nightly_review_fails_fast_when_target_build_failed_processing
+    %w[INVALID FAILED].each do |state|
+      client = FakeClient.new(
+        builds: [
+          make_build("0.999.0", "2026121702", processing_state: state),
+        ],
+      )
+      error = assert_raises(FakeUserError) do
+        IosReview.check_nightly_review(
+          client: client,
+          app: @app,
+          ui: @ui,
+          target_build_number: "2026121702",
+        )
+      end
+      assert_match(/ITMS-90189|#{state}/i, error.message)
+    end
+  end
+
+  def test_distribute_existing_nightly_build_waits_for_processing_then_distributes_to_paseo_beta
+    assert_equal 3600, IosReview::DEFAULT_NIGHTLY_PROCESSING_TIMEOUT_SECONDS
+
+    client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "PROCESSING", external_build_state: "PROCESSING"),
+      ],
+      nightly_build_poll_states: {
+        "2026121702" => [
+          { processing_state: "PROCESSING", external_build_state: "PROCESSING" },
+          { processing_state: "VALID", external_build_state: "PROCESSING" },
+          { processing_state: "VALID", external_build_state: "READY_FOR_BETA_SUBMISSION" },
+        ],
+      },
+    )
+    pilot_calls = []
+
+    result = IosReview.distribute_existing_nightly_build(
+      client: client,
+      app: @app,
+      ui: @ui,
+      build_number: "2026121702",
+      changelog: "Nightly 0.21.7-nightly.20261217.2 (abcdef1)\n\nSince Stable (0.21.6):\n- Fix iOS (#123)",
+      pilot_runner: ->(args) { pilot_calls << args },
+      timeout_seconds: 3600,
+      poll_interval: 30,
+      sleep_fn: @sleep_fn,
+      clock: @clock,
+    )
+
+    assert_equal :distributed, result[:status]
+    assert_equal "0.999.0", result[:app_version]
+    assert_equal "2026121702", result[:build_number]
+    assert_equal 1, pilot_calls.length
+    assert_equal "0.999.0", pilot_calls.first[:app_version]
+    assert_equal "2026121702", pilot_calls.first[:build_number]
+    assert_equal ["Paseo Beta"], pilot_calls.first[:groups]
+    assert_equal "Nightly 0.21.7-nightly.20261217.2 (abcdef1)\n\nSince Stable (0.21.6):\n- Fix iOS (#123)", pilot_calls.first[:changelog]
+    assert_operator pilot_calls.first[:wait_processing_timeout_duration], :>=, 60
+    assert_equal 1_060, @clock.now
+  end
+
+  def test_distribute_existing_nightly_build_distributes_already_valid_build_immediately
+    client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "VALID", external_build_state: "READY_FOR_BETA_SUBMISSION"),
+      ],
+    )
+    pilot_calls = []
+
+    result = IosReview.distribute_existing_nightly_build(
+      client: client,
+      app: @app,
+      ui: @ui,
+      build_number: "2026121702",
+      changelog: "Nightly notes",
+      pilot_runner: ->(args) { pilot_calls << args },
+      sleep_fn: @sleep_fn,
+      clock: @clock,
+    )
+
+    assert_equal :distributed, result[:status]
+    assert_equal 1_000, @clock.now
+    assert_equal 1, pilot_calls.length
+    assert_equal "0.999.0", pilot_calls.first[:app_version]
+    assert_equal "2026121702", pilot_calls.first[:build_number]
+    assert_equal ["Paseo Beta"], pilot_calls.first[:groups]
+    assert_equal "Nightly notes", pilot_calls.first[:changelog]
+  end
+
+  def test_distribute_existing_nightly_build_skips_pilot_when_already_available_or_pending_review
+    available_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "VALID", external_build_state: "IN_BETA_TESTING", beta_review_state: "APPROVED"),
+      ],
+    )
+    pilot_calls = []
+    available = IosReview.distribute_existing_nightly_build(
+      client: available_client,
+      app: @app,
+      ui: @ui,
+      build_number: "2026121702",
+      changelog: "Nightly notes",
+      pilot_runner: ->(args) { pilot_calls << args },
+      sleep_fn: @sleep_fn,
+      clock: @clock,
+    )
+    assert_equal :already_available, available[:status]
+    assert_empty pilot_calls
+
+    pending_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "VALID", external_build_state: "WAITING_FOR_BETA_REVIEW", beta_review_state: "WAITING_FOR_REVIEW"),
+      ],
+    )
+    pending = IosReview.distribute_existing_nightly_build(
+      client: pending_client,
+      app: @app,
+      ui: @ui,
+      build_number: "2026121702",
+      changelog: "Nightly notes",
+      pilot_runner: ->(args) { pilot_calls << args },
+      sleep_fn: @sleep_fn,
+      clock: @clock,
+    )
+    assert_equal :already_pending_review, pending[:status]
+    assert_empty pilot_calls
+  end
+
+  def test_distribute_existing_nightly_build_errors_on_terminal_timeout_or_concurrent_review
+    pilot_calls = []
+
+    invalid_client = FakeClient.new(
+      builds: [make_build("0.999.0", "2026121702", processing_state: "INVALID")],
+    )
+    invalid_err = assert_raises(FakeUserError) do
+      IosReview.distribute_existing_nightly_build(
+        client: invalid_client,
+        app: @app,
+        ui: @ui,
+        build_number: "2026121702",
+        changelog: "Notes",
+        pilot_runner: ->(args) { pilot_calls << args },
+        sleep_fn: @sleep_fn,
+        clock: @clock,
+      )
+    end
+    assert_match(/failed App Store Connect processing/i, invalid_err.message)
+
+    rejected_client = FakeClient.new(
+      builds: [make_build("0.999.0", "2026121702", external_build_state: "BETA_REJECTED", beta_review_state: "REJECTED")],
+    )
+    rejected_err = assert_raises(FakeUserError) do
+      IosReview.distribute_existing_nightly_build(
+        client: rejected_client,
+        app: @app,
+        ui: @ui,
+        build_number: "2026121702",
+        changelog: "Notes",
+        pilot_runner: ->(args) { pilot_calls << args },
+        sleep_fn: @sleep_fn,
+        clock: @clock,
+      )
+    end
+    assert_match(/rejected/i, rejected_err.message)
+
+    expired_client = FakeClient.new(
+      builds: [make_build("0.999.0", "2026121702", expired: true, external_build_state: "EXPIRED")],
+    )
+    expired_err = assert_raises(FakeUserError) do
+      IosReview.distribute_existing_nightly_build(
+        client: expired_client,
+        app: @app,
+        ui: @ui,
+        build_number: "2026121702",
+        changelog: "Notes",
+        pilot_runner: ->(args) { pilot_calls << args },
+        sleep_fn: @sleep_fn,
+        clock: @clock,
+      )
+    end
+    assert_match(/expired/i, expired_err.message)
+
+    timeout_client = FakeClient.new(
+      builds: [make_build("0.999.0", "2026121702", processing_state: "PROCESSING", external_build_state: "PROCESSING")],
+    )
+    timeout_err = assert_raises(FakeUserError) do
+      IosReview.distribute_existing_nightly_build(
+        client: timeout_client,
+        app: @app,
+        ui: @ui,
+        build_number: "2026121702",
+        changelog: "Notes",
+        pilot_runner: ->(args) { pilot_calls << args },
+        timeout_seconds: 60,
+        poll_interval: 30,
+        sleep_fn: @sleep_fn,
+        clock: @clock,
+      )
+    end
+    assert_match(/Timed out waiting/i, timeout_err.message)
+
+    concurrent_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121702", processing_state: "VALID", external_build_state: "READY_FOR_BETA_SUBMISSION"),
+        make_build("0.999.0", "2026121701", external_build_state: "WAITING_FOR_BETA_REVIEW", beta_review_state: "WAITING_FOR_REVIEW"),
+      ],
+    )
+    concurrent_err = assert_raises(FakeUserError) do
+      IosReview.distribute_existing_nightly_build(
+        client: concurrent_client,
+        app: @app,
+        ui: @ui,
+        build_number: "2026121702",
+        changelog: "Notes",
+        pilot_runner: ->(args) { pilot_calls << args },
+        sleep_fn: @sleep_fn,
+        clock: @clock,
+      )
+    end
+    assert_match(/another Nightly iOS build.*in Beta App Review/i, concurrent_err.message)
+    assert_empty pilot_calls
+  end
+
   def test_check_nightly_review_fails_fast_when_target_build_is_rejected_or_expired
     rejected_client = FakeClient.new(
       builds: [
@@ -916,6 +1216,13 @@ class IosReviewTest < Minitest::Test
 
     ready_submission = make_build("0.999.0", "2026121502", external_build_state: "READY_FOR_BETA_SUBMISSION")
     assert_equal :processing, IosReview.classify_nightly_beta_build(ready_submission)[:state]
+
+    %w[INVALID FAILED].each do |state|
+      failed = make_build("0.999.0", "2026121503", processing_state: state)
+      classified = IosReview.classify_nightly_beta_build(failed)
+      assert_equal :invalid_processing, classified[:state]
+      assert_equal state, classified[:processing_state]
+    end
   end
 
   class FakeConnectApiResponse
@@ -1047,5 +1354,20 @@ class IosReviewTest < Minitest::Test
       )
     end
     assert_match(/not found/i, missing_error.message)
+
+    invalid_client = FakeClient.new(
+      builds: [make_build("0.999.0", "2026121501", processing_state: "FAILED")],
+    )
+    invalid_error = assert_raises(FakeUserError) do
+      IosReview.verify_nightly_beta_state(
+        client: invalid_client,
+        app: @app,
+        ui: @ui,
+        build_number: "2026121501",
+        sleep_fn: @sleep_fn,
+        clock: @clock,
+      )
+    end
+    assert_match(/failed App Store Connect processing/i, invalid_error.message)
   end
 end

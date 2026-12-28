@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
 import { acquirePidLock, getPidLockInfo, isLocked, type PidLockInfo } from "./pid-lock.js";
+import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
 // A process cannot have started before the machine booted, so a lock stamped
 // before this boot names a PID that some unrelated process now holds.
@@ -93,6 +94,66 @@ describe("daemon instance identity across a reboot", () => {
     expect(exited).toBe(false);
     await expect(readFile(join(paseoHome, "paseo.pid"), "utf-8")).rejects.toThrow(/ENOENT/);
   });
+});
+
+// COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+describe("stopping a worker whose supervisor does not publish ownerEndpoint", () => {
+  let paseoHome: string;
+  let supervisor: ChildProcess | undefined;
+
+  beforeEach(async () => {
+    paseoHome = await mkdtemp(join(tmpdir(), "paseo-daemon-instance-"));
+  });
+
+  afterEach(async () => {
+    supervisor?.kill("SIGKILL");
+    supervisor = undefined;
+    await rm(paseoHome, { recursive: true, force: true });
+  });
+
+  test("asks for shutdown over the owner endpoint the worker published", async () => {
+    supervisor = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120_000)"], {
+      stdio: "ignore",
+    });
+    const supervisorPid = supervisor.pid!;
+    await writeLock(paseoHome, { ...lockFor(supervisorPid, new Date()), serverId: "srv_a" });
+    const ownerEndpoint = "/run/user/1000/paseo/owner-0123456789abcdef.sock";
+    await publishWorkerOwnerEndpoint(paseoHome, {
+      ownerEndpoint,
+      serverId: "srv_a",
+      supervisorPid,
+    });
+
+    let requested: string | undefined;
+    await stopDaemonInstance(paseoHome, {
+      keepTerminals: true,
+      requestShutdown: async (instance) => {
+        requested = instance.ownerEndpoint ?? instance.listen;
+        supervisor?.kill("SIGKILL");
+      },
+    });
+
+    expect(requested).toBe(ownerEndpoint);
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "an unreadable worker record does not block a signal stop",
+    async () => {
+      supervisor = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120_000)"], {
+        stdio: "ignore",
+      });
+      const supervisorPid = supervisor.pid!;
+      await writeLock(paseoHome, { ...lockFor(supervisorPid, new Date()), serverId: "srv_a" });
+      const recordPath = join(paseoHome, "worker-owner-endpoint.json");
+      await writeFile(recordPath, "{}");
+      chmodSync(recordPath, 0o000);
+
+      await expect(stopDaemonInstance(paseoHome, { force: true })).resolves.toMatchObject({
+        action: "stopped",
+        pid: supervisorPid,
+      });
+    },
+  );
 });
 
 // Linux keeps a boot's id while a VM is paused for a host sleep, though the VM's wall clock

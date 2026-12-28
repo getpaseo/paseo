@@ -100,3 +100,73 @@ test("only targets whose bytes never leave this machine are local", () => {
     ),
   ).toBe(false);
 });
+
+function requireSocketTarget(target: ReturnType<typeof parseHostTarget>) {
+  if (target.kind !== "socket") {
+    throw new Error(`Expected socket target, got ${target.kind}`);
+  }
+  return target;
+}
+
+test("v3 offers and relay://?route= URIs dial routeId while keeping HostTarget.description free of routeId", () => {
+  const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  const v3Offer = {
+    v: 3,
+    serverId: "srv_host",
+    daemonPublicKeyB64: "pk_test",
+    relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+    minimumSecurityMode: "protected",
+  };
+  const offerUrl = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(v3Offer)).toString("base64url")}`;
+  const offerTarget = requireSocketTarget(parseHostTarget(offerUrl));
+  expect(offerTarget).toMatchObject({
+    kind: "socket",
+    offer: v3Offer,
+    description: "relay://relay.paseo.sh:443/srv_host",
+  });
+  expect(new URL(offerTarget.url).searchParams.get("serverId")).toBe(routeId);
+  expect(offerTarget.description).not.toContain(routeId);
+
+  const relayUri = `relay://relay.paseo.sh:443/srv_host?key=pk_test&route=${routeId}&ssl=true&security=protected`;
+  const uriTarget = requireSocketTarget(parseHostTarget(relayUri));
+  expect(uriTarget).toMatchObject({
+    kind: "socket",
+    offer: v3Offer,
+    description: "relay://relay.paseo.sh:443/srv_host",
+  });
+  expect(new URL(uriTarget.url).searchParams.get("serverId")).toBe(routeId);
+  expect(uriTarget.description).not.toContain(routeId);
+});
+
+test("keeps HostTarget.description completely free of invite on tcp://, relay://, and #offer=", () => {
+  const invite = "inv_secret_abc";
+  const tcpTarget = requireSocketTarget(
+    parseHostTarget(`tcp://example.com:6767?ssl=true&invite=${invite}`),
+  );
+  expect(tcpTarget.invite).toBe(invite);
+  expect(tcpTarget.description).toBe("tcp://example.com:6767");
+  expect(tcpTarget.description).not.toContain(invite);
+
+  const relayUri = `relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true&invite=${invite}`;
+  const relayTarget = requireSocketTarget(parseHostTarget(relayUri));
+  expect(relayTarget.invite).toBe(invite);
+  expect(relayTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
+  expect(relayTarget.description).not.toContain(invite);
+
+  const offer = {
+    v: 3,
+    serverId: "srv_host",
+    daemonPublicKeyB64: "pk_test",
+    relay: {
+      endpoint: "relay.paseo.sh:443",
+      useTls: true,
+      routeId: "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
+    },
+    invite,
+  };
+  const offerUrl = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`;
+  const offerTarget = requireSocketTarget(parseHostTarget(offerUrl));
+  expect(offerTarget.invite).toBe(invite);
+  expect(offerTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
+  expect(offerTarget.description).not.toContain(invite);
+});

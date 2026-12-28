@@ -123,8 +123,21 @@ describe("desktop-updates helpers", () => {
   it("leaves a Nightly's Apple Silicon download to the download page", async () => {
     const { buildMacAppleSiliconDownloadUrl } = await loadModuleForPlatform("web");
 
-    // Nightlies have no version tag; the download page links the newest one.
+    // Older Nightly releases are pruned, so send Nightlies to the download page.
     expect(buildMacAppleSiliconDownloadUrl("0.21.4-nightly.20261214.1")).toBeNull();
+  });
+
+  it("links Nightly changes to the installed Nightly tag and falls back to releases while on Stable", async () => {
+    const { buildNightlyChangesUrl } = await loadModuleForPlatform("web");
+
+    expect(buildNightlyChangesUrl("0.21.8-nightly.20261218.1")).toBe(
+      "https://github.com/getpaseo/paseo/releases/tag/v0.21.8-nightly.20261218.1",
+    );
+    expect(buildNightlyChangesUrl("v0.21.8-nightly.20261218.1")).toBe(
+      "https://github.com/getpaseo/paseo/releases/tag/v0.21.8-nightly.20261218.1",
+    );
+    expect(buildNightlyChangesUrl("0.21.7")).toBe("https://github.com/getpaseo/paseo/releases");
+    expect(buildNightlyChangesUrl(null)).toBe("https://github.com/getpaseo/paseo/releases");
   });
 
   it("tells a Stable user still running a Nightly that it stays until Stable catches up", async () => {

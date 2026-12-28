@@ -1,4 +1,4 @@
-import type { ClaimedShortcut, HardwareKeyboardEvent } from "./hardware";
+import type { ClaimedShortcut, HardwareKeyboardEvent, ShortcutClaimPolicy } from "./hardware";
 
 /**
  * The `nativeEvent` of a GPUI `onKeyDown`/`onKeyUp`: web key names, the
@@ -15,8 +15,10 @@ export interface GpuiKeyEvent {
 }
 
 // GPUI sends a key to the focused view and it bubbles through React to the
-// app's `KeyboardRoot`, which forwards every press here. Nothing native sits in
-// between, so there are no overlay keys or claimed shortcuts to hand over.
+// app's `KeyboardRoot`, which forwards every press here. An interactive native
+// component is the exception: a press it claims never reaches React, so it needs
+// the app's shortcuts up front to leave them unclaimed. Overlay keys are not
+// handed over.
 const handlers = new Set<(event: HardwareKeyboardEvent) => void>();
 
 export function forwardGpuiKeyEvent(event: GpuiKeyEvent, phase: "down" | "up"): void {
@@ -43,9 +45,28 @@ export function subscribeHardwareKeyboard(
   };
 }
 export function setHardwareKeyboardOverlayKeys(_keys: readonly string[]): void {}
-// @react-native-gpui/core@paseo-4 moves Tab focus natively in node_view.rs without a claim API;
-// suppressing Tab focus changes for claimed shortcuts requires a runtime update.
-export function setHardwareKeyboardClaimedShortcuts(_shortcuts: readonly ClaimedShortcut[]): void {}
+
+export const hardwareKeyboardClaimPolicy: ShortcutClaimPolicy = "every-shortcut";
+
+let claimedShortcuts: readonly ClaimedShortcut[] = [];
+const claimListeners = new Set<(shortcuts: readonly ClaimedShortcut[]) => void>();
+
+// The runtime moves Tab focus itself, claimed or not.
+export function setHardwareKeyboardClaimedShortcuts(shortcuts: readonly ClaimedShortcut[]): void {
+  claimedShortcuts = shortcuts;
+  for (const listener of claimListeners) listener(shortcuts);
+}
+
+/** Calls `listener` with the current shortcuts, then on every change. */
+export function subscribeHardwareKeyboardClaimedShortcuts(
+  listener: (shortcuts: readonly ClaimedShortcut[]) => void,
+): () => void {
+  claimListeners.add(listener);
+  listener(claimedShortcuts);
+  return () => {
+    claimListeners.delete(listener);
+  };
+}
 
 /** A desktop window always has a keyboard. */
 export function getHardwareKeyboardPresent(): boolean {
