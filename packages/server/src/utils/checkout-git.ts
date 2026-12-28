@@ -5543,7 +5543,7 @@ export function pullCurrentBranch(
 
 async function pullCurrentBranchUnqueued(
   cwd: string,
-  options: PullOptions,
+  options: PullOptions & { expectedBranch?: string },
   deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
@@ -5557,6 +5557,11 @@ async function pullCurrentBranchUnqueued(
   const currentBranch = await getCurrentBranch(cwd, context, gitDir);
   if (!currentBranch || currentBranch === "HEAD") {
     throw new Error("Unable to determine current branch for pull");
+  }
+  if (options.expectedBranch !== undefined) {
+    // Git pulls into whatever is checked out and cannot be told which branch that has to be.
+    const storedBranchName = await readStoredBranchName(cwd, currentBranch, context);
+    assertStillOnBranch(storedBranchName, options.expectedBranch);
   }
   // Git decides whether there is something to pull from. It does not need origin, and it can
   // pull some branches that have no upstream, as in a single-branch clone.
@@ -5956,7 +5961,7 @@ async function syncCurrentBranchUnqueued(
   const outputs = [fetched.output];
   const behind = countCommits(before.upstream, "behind");
   if (behind !== 0) {
-    const pulled = await pullForSync(cwd, before.upstream, deadline, context);
+    const pulled = await pullForSync(cwd, before, deadline, context);
     outputs.push(pulled.output);
   }
   const after = behind === 0 ? before : await readSyncState(cwd, branchName, context);
@@ -5994,6 +5999,14 @@ async function readBranchRemotes(
 }
 
 // Sync is for the branch that was checked out when it started, so it stops when that changes.
+function assertStillOnBranch(storedBranchName: string, startedOn: string | null): void {
+  if (storedBranchName !== startedOn) {
+    throw new Error(
+      `Sync stopped: the checkout switched to '${storedBranchName}' in the meantime.`,
+    );
+  }
+}
+
 async function readSyncState(
   cwd: string,
   branchName: string | null,
@@ -6011,11 +6024,7 @@ async function readSyncState(
     }
     throw new Error("Check out a branch with at least one commit before syncing.");
   }
-  if (storedBranchName !== branchName) {
-    throw new Error(
-      `Sync stopped: the checkout switched to '${storedBranchName}' in the meantime.`,
-    );
-  }
+  assertStillOnBranch(storedBranchName, branchName);
   const [tracking, pushTarget] = await Promise.all([
     readBranchTracking(cwd, storedBranchName, context),
     resolvePushTarget({ cwd, storedBranchName, context }),
@@ -6113,7 +6122,7 @@ function countCommits(upstream: UpstreamStatus, side: "ahead" | "behind"): numbe
 
 async function pullForSync(
   cwd: string,
-  upstream: UpstreamStatus,
+  { storedBranchName, upstream }: SyncState,
   deadline: UserOperationDeadline,
   context?: CheckoutContext,
 ): Promise<GitOperationResult> {
@@ -6124,7 +6133,12 @@ async function pullForSync(
     throw new CheckoutConflictError(message, { cause: conflicts });
   }
   try {
-    return await pullCurrentBranchUnqueued(cwd, {}, deadline, context);
+    return await pullCurrentBranchUnqueued(
+      cwd,
+      { expectedBranch: storedBranchName },
+      deadline,
+      context,
+    );
   } catch (error) {
     // Older Git cannot predict conflicts, and a rebase can hit some that a merge would not.
     if (error instanceof CheckoutConflictError) {

@@ -507,6 +507,25 @@ describe("a branch switch or reset by something else", () => {
     );
   });
 
+  it("sync does not pull into the branch switched to", async () => {
+    const { mine, theirs } = clones;
+    addPrivateBranch(mine);
+    git(mine, "push", "-qu", "origin", "private");
+    git(theirs, "fetch", "-q");
+    commitAndPush(theirs, "theirs.txt", "theirs\n");
+    git(theirs, "switch", "-q", "private");
+    commitAndPush(theirs, "theirs-private.txt", "theirs\n");
+    const tips = git(mine, "rev-parse", "feature", "private");
+    const context = runAfterGit("merge-tree", () => git(mine, "switch", "-q", "private"));
+
+    const failure = await failureOf(syncCurrentBranch(mine, {}, context));
+
+    expect(git(mine, "rev-parse", "feature", "private")).toBe(tips);
+    expect(failure.message).toBe(
+      "Sync stopped: the checkout switched to 'private' in the meantime.",
+    );
+  });
+
   it("force push sends the branch it checked", async () => {
     const { mine, remote } = clones;
     addPrivateBranch(mine);
