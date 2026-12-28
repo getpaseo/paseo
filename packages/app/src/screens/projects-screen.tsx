@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { ProjectLinksEntry } from "@/components/project-links-entry";
 import { SettingsCard, SettingsItemRow } from "@/components/settings";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useProjects, type ProjectHostError } from "@/hooks/use-projects";
@@ -28,7 +29,8 @@ export default function ProjectsScreen({
   onOpenProject,
 }: ProjectsScreenProps) {
   const { t } = useTranslation();
-  const { projects, hostErrors, isLoading } = useProjects();
+  const { projects, hostErrors, isLoading, projectLinkPlacements, projectLinkSuggestions } =
+    useProjects();
   const hostProjects = useMemo<HostProject[]>(
     () =>
       projects.flatMap((project) =>
@@ -54,37 +56,37 @@ export default function ProjectsScreen({
     projects: iconTargets,
   });
 
-  if (isLoading && hostProjects.length === 0) {
-    return (
-      <View style={styles.centered} testID="projects-list">
-        <LoadingSpinner size="large" color={styles.spinnerColor.color} />
-      </View>
-    );
-  }
-
-  if (hostProjects.length === 0) {
-    return (
-      <View style={styles.centered} testID="projects-list">
-        <Text style={styles.emptyText}>{t("sidebar.project.empty.title")}</Text>
-      </View>
-    );
-  }
-
   return (
-    <View testID="projects-list">
+    <View style={styles.list} testID="projects-list">
       {scopedErrors.length > 0 ? <HostErrorsBanner errors={scopedErrors} /> : null}
-      <SettingsCard>
-        {hostProjects.map(({ project, host }) => (
-          <ProjectRow
-            key={host.projectId}
-            project={project}
-            host={host}
-            iconDataUri={iconDataByProjectViewKey.get(project.viewKey) ?? null}
-            selected={host.projectId === selectedProjectId}
-            onOpenProject={onOpenProject}
-          />
-        ))}
-      </SettingsCard>
+      <ProjectLinksEntry
+        key={serverId}
+        serverId={serverId}
+        placements={projectLinkPlacements}
+        suggestions={projectLinkSuggestions}
+      />
+      {hostProjects.length > 0 ? (
+        <SettingsCard>
+          {hostProjects.map(({ project, host }) => (
+            <ProjectRow
+              key={host.projectId}
+              project={project}
+              selected={host.projectId === selectedProjectId}
+              onOpenProject={onOpenProject}
+              host={host}
+              iconDataUri={iconDataByProjectViewKey.get(project.viewKey) ?? null}
+            />
+          ))}
+        </SettingsCard>
+      ) : (
+        <View style={styles.centered}>
+          {isLoading ? (
+            <LoadingSpinner size="large" color={styles.spinnerColor.color} />
+          ) : (
+            <Text style={styles.emptyText}>{t("sidebar.project.empty.title")}</Text>
+          )}
+        </View>
+      )}
     </View>
   );
 }
@@ -168,6 +170,9 @@ function ProjectRowIcon({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  list: {
+    gap: theme.spacing[3],
+  },
   centered: {
     flex: 1,
     alignItems: "center",
@@ -183,7 +188,6 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[3],
-    marginBottom: theme.spacing[3],
     gap: theme.spacing[1],
   },
   errorsBannerText: {

@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useAllDirectoryDemand } from "@/hooks/use-directory-demand";
 import { View } from "react-native";
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -45,7 +46,8 @@ import {
 } from "@/components/ui/menu";
 import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
-import { useHosts } from "@/runtime/host-runtime";
+import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
+import { useHydratedWorkspaceServerIds } from "@/stores/session-store-hooks";
 import { useSidebarDisplayModel } from "@/components/sidebar/workspaces/model";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
@@ -320,6 +322,7 @@ export function SidebarDisplayPreferencesMenu({
             projects={allProjects}
             resolvedProjectFilters={resolvedProjectFilters}
             preferences={preferences}
+            hosts={hosts}
           />
         ),
       });
@@ -820,12 +823,26 @@ function ProjectFilterPage({
   projects,
   resolvedProjectFilters,
   preferences,
+  hosts,
 }: {
   projects: readonly SidebarProjectEntry[];
   resolvedProjectFilters: readonly string[];
   preferences: Preferences;
+  hosts: ReturnType<typeof useHosts>;
 }): ReactElement {
   const { t } = useTranslation();
+  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const hiddenServerIds = useMemo(
+    () => serverIds.filter((serverId) => !preferences.hostFilters.includes(serverId)),
+    [serverIds, preferences.hostFilters],
+  );
+  useAllDirectoryDemand({
+    serverIds: hiddenServerIds,
+    enabled: preferences.hostFilters.length > 0,
+  });
+  const registryLoaded = useHostRegistryLoaded();
+  const hydratedServerIds = useHydratedWorkspaceServerIds(serverIds);
+  const waitingForProjects = !registryLoaded || hydratedServerIds.length !== serverIds.length;
   const iconTargets = useMemo(() => resolveSidebarProjectIconTargets(projects), [projects]);
   // Shares TanStack's cache with the sidebar's own call, so this subscribes rather than refetches.
   const iconByProjectViewKey = useProjectIcons({ projects: iconTargets });
@@ -840,13 +857,18 @@ function ProjectFilterPage({
       >
         {t("sidebar.display.projectFilter.all")}
       </MenuItem>
+      {waitingForProjects ? (
+        <MenuItem disabled testID="sidebar-project-filter-loading">
+          {t("common.loading")}
+        </MenuItem>
+      ) : null}
       {projects.map((project) => (
         <ProjectFilterItem
           key={project.viewKey}
-          viewKey={project.viewKey}
-          label={project.projectName}
+          project={project}
           iconDataUri={iconByProjectViewKey.get(project.viewKey) ?? null}
           selected={resolvedProjectFilters.includes(project.viewKey)}
+          disabled={waitingForProjects}
           onToggle={preferences.toggleProjectFilter}
         />
       ))}
@@ -855,19 +877,20 @@ function ProjectFilterPage({
 }
 
 function ProjectFilterItem({
-  viewKey,
-  label,
+  project,
   iconDataUri,
   selected,
+  disabled,
   onToggle,
 }: {
-  viewKey: string;
-  label: string;
+  project: SidebarProjectEntry;
   iconDataUri: string | null;
   selected: boolean;
-  onToggle: (viewKey: string) => void;
+  disabled: boolean;
+  onToggle: Preferences["toggleProjectFilter"];
 }): ReactElement {
-  const handleSelect = useCallback(() => onToggle(viewKey), [viewKey, onToggle]);
+  const { viewKey, projectName: label } = project;
+  const handleSelect = useCallback(() => onToggle(project), [project, onToggle]);
   const leading = useMemo(
     () => (
       <ProjectIconView
@@ -884,6 +907,7 @@ function ProjectFilterItem({
   return (
     <MenuItem
       selected={selected}
+      disabled={disabled}
       leading={leading}
       closeOnSelect={false}
       onSelect={handleSelect}

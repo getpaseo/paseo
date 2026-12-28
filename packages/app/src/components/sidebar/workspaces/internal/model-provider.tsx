@@ -17,10 +17,8 @@ import {
   filterWorkspacesByLabels,
   resolveActiveLabelFilter,
 } from "@/components/sidebar/sidebar-labels";
-import {
-  filterWorkspacesByProjects,
-  resolveActiveProjectFilters,
-} from "@/components/sidebar/sidebar-project-filter";
+import { filterWorkspacesByProjects } from "@/components/sidebar/sidebar-project-filter";
+import { resolveActiveProjectFilters } from "@/projects/sidebar-project-filter";
 import {
   useSidebarSelectedWorkspace,
   useSidebarWorkspaceHighlightEnabled,
@@ -461,11 +459,7 @@ function useSidebarFilteredData(options: {
 
   const hasActiveHostFilter = hostFilters.length > 0;
   const resolvedProjectFilters = useMemo(
-    () =>
-      resolveActiveProjectFilters(
-        projectFilters,
-        new Set(list.projects.map((project) => project.viewKey)),
-      ),
+    () => resolveActiveProjectFilters(projectFilters, list.projects),
     [projectFilters, list.projects],
   );
   const hasActiveProjectFilter = resolvedProjectFilters.length > 0;

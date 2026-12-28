@@ -142,6 +142,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
     ),
 }));
 
+vi.mock("@/components/project-links-entry", () => ({ ProjectLinksEntry: () => null }));
 vi.mock("@/hooks/use-projects", () => ({
   useProjects: () => projectsState.current,
 }));

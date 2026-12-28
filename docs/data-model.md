@@ -53,6 +53,15 @@ IndexedDB (web/Electron) and `expo-sqlite` (native) store typed `(serverId, kind
 - **Atomicity:** Directory changes and their checkpoint commit together. Invalid directory rows repair together with their checkpoint so a launch cannot accept a partial baseline.
 - **Accounts row:** Holds host account metadata for prompt authors across disconnects; permissions, devices, and invites are never saved.
 
+The app can also keep **device-local project links** in its own storage. A link is a presentation
+override over two or more host-local `(serverId, projectId)` entries, admitted only when the latest
+workspace projection proves the same normalized Git remote and selected subdirectory. It never
+writes a daemon record or changes `projectId`, `projectKey`, workspace membership, settings, or
+files. Git facts must belong to the selected checkout because a linked worktree can override
+`origin` independently of the main checkout. A missing or changed cached Git fact disables the
+link's grouping instead of falling back to automatic grouping. Users can review or remove it.
+Windows that share the same app storage see each other's changes. Links stay on that device.
+
 ### Saved hosts
 
 `@paseo:daemon-registry` is shared across all builds on a device (including downgrades) and holds passwords. Never remove this key. Read entries individually, skip unreadable ones, and write them back on every save.

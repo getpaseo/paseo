@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { createProjectViewKey } from "@/projects/workspace-structure";
+import { buildWorkspaceStructure, createProjectViewKey } from "@/projects/workspace-structure";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import { buildProjects, getProjectSummaryForHostProject } from "./projects";
 
@@ -42,6 +42,47 @@ function workspace(id: string, projectId: string, root: string): WorkspaceDescri
 }
 
 describe("buildProjects", () => {
+  test("uses the same verified cross-host link as the sidebar on hydrated hosts", () => {
+    const members = ["a", "b"].map((serverId) => ({ serverId, projectId: `prj-${serverId}` }));
+    const hosts = members.map(({ serverId, projectId }) => {
+      const root = `/${serverId}/app`;
+      const projectKey = `host:${serverId}`;
+      const checkout = workspace(`ws-${serverId}`, projectId, root);
+      checkout.gitRuntime = { remoteUrl: "https://github.com/acme/app.git" };
+      checkout.project = {
+        projectKey,
+        projectName: "acme/app",
+        checkout: {
+          cwd: root,
+          isGit: true,
+          currentBranch: "main",
+          remoteUrl: null,
+          worktreeRoot: root,
+          isPaseoOwnedWorktree: false,
+          mainRepoRoot: null,
+        },
+      };
+      return {
+        serverId,
+        serverName: serverId,
+        isOnline: true,
+        projects: [descriptor(projectId, projectKey, root)],
+        workspaces: [checkout],
+      };
+    });
+    const links = {
+      localProjectLinks: [
+        { id: "saved", members, identity: { repository: "github.com/acme/app", subdirectory: "" } },
+      ],
+      hydratedProjectLinkServerIds: ["a", "b"],
+    };
+    const sidebar = buildWorkspaceStructure({ sessions: hosts, ...links });
+    expect(sidebar.projects).toHaveLength(1);
+    expect(buildProjects({ hosts, ...links }).projects).toMatchObject([
+      { viewKey: sidebar.projects[0]?.viewKey, hosts: members, totalWorkspaceCount: 2 },
+    ]);
+  });
+
   test("keeps workspaces in input order per host when project IDs repeat across hosts", () => {
     const { projects } = buildProjects({
       hosts: ["a", "b"].map((serverId) => ({

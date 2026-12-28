@@ -3,8 +3,8 @@ import {
   buildWorkspaceStructure,
   type WorkspaceSort,
   type WorkspaceStructure,
-  type WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
+import type { LocalProjectLink } from "@/projects/local-project-links";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "../session-store";
 
@@ -142,12 +142,16 @@ export function selectWorkspaceDirectoryServerIds(
   state: SessionsSnapshot,
   serverIds: readonly string[],
 ): string[] {
-  return serverIds.filter((serverId) => {
-    const session = state.sessions[serverId];
-    return (
-      session?.hasHydratedWorkspaces === true || session?.hasWorkspaceDirectorySnapshot === true
-    );
-  });
+  return serverIds.filter((serverId) => isWorkspaceDirectoryReady(state.sessions[serverId]));
+}
+
+export function isWorkspaceDirectoryReady(
+  session?: Pick<
+    SessionsSnapshot["sessions"][string],
+    "hasHydratedWorkspaces" | "hasWorkspaceDirectorySnapshot"
+  >,
+): boolean {
+  return session?.hasHydratedWorkspaces === true || session?.hasWorkspaceDirectorySnapshot === true;
 }
 
 export function selectSettledCachedDirectoryServerIds(
@@ -168,7 +172,12 @@ export function selectWorkspaceStructure(
   state: SessionsSnapshot,
   serverIds: readonly string[],
   workspaceSort?: WorkspaceSort,
+  localProjectLinks: Iterable<LocalProjectLink> = [],
 ): WorkspaceStructure {
+  const hydratedProjectLinkServerIds = new Set(selectWorkspaceDirectoryServerIds(state, serverIds));
+  const unhydratedProjectLinkServerIds = serverIds.filter(
+    (serverId) => !hydratedProjectLinkServerIds.has(serverId),
+  );
   const sessions: Array<{
     serverId: string;
     workspaces: Iterable<WorkspaceDescriptor>;
@@ -194,14 +203,22 @@ export function selectWorkspaceStructure(
     return EMPTY_WORKSPACE_STRUCTURE;
   }
 
-  return buildWorkspaceStructure({ sessions, workspaceSort });
+  return buildWorkspaceStructure({
+    sessions,
+    workspaceSort,
+    localProjectLinks,
+    hydratedProjectLinkServerIds,
+    unhydratedProjectLinkServerIds,
+  });
 }
 
 export function createWorkspaceStructureSelector(
   serverIds: readonly string[],
   workspaceSort?: WorkspaceSort,
+  localProjectLinks: readonly LocalProjectLink[] = [],
 ): (state: SessionsSnapshot) => WorkspaceStructure {
   let previousInputs: Array<{
+    directoryReady: boolean;
     workspaces: Map<string, WorkspaceDescriptor> | undefined;
     projects: Map<string, ProjectDescriptor> | undefined;
   }> | null = null;
@@ -209,6 +226,8 @@ export function createWorkspaceStructureSelector(
 
   return (state) => {
     const inputs = serverIds.map((serverId) => ({
+      directoryReady:
+        localProjectLinks.length > 0 && isWorkspaceDirectoryReady(state.sessions[serverId]),
       workspaces: state.sessions[serverId]?.workspaces,
       projects: state.sessions[serverId]?.projects,
     }));
@@ -217,6 +236,7 @@ export function createWorkspaceStructureSelector(
       priorInputs !== null &&
       inputs.every(
         (input, index) =>
+          input.directoryReady === priorInputs[index]?.directoryReady &&
           input.workspaces === priorInputs[index]?.workspaces &&
           input.projects === priorInputs[index]?.projects,
       );
@@ -225,7 +245,7 @@ export function createWorkspaceStructureSelector(
     }
 
     previousInputs = inputs;
-    const next = selectWorkspaceStructure(state, serverIds, workspaceSort);
+    const next = selectWorkspaceStructure(state, serverIds, workspaceSort, localProjectLinks);
     const previousByKey = new Map(
       previousStructure?.projects.map((project) => [project.viewKey, project]),
     );

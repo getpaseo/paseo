@@ -7,6 +7,7 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleX from "lucide-react-native/icons/circle-x";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import Link2 from "lucide-react-native/icons/link-2";
 import Settings from "lucide-react-native/icons/settings";
 import Trash2 from "lucide-react-native/icons/trash";
 import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
@@ -23,6 +24,10 @@ import {
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
+import {
+  useOpenSidebarProjectLinks,
+  useSidebarProjectLinks,
+} from "@/components/sidebar/sidebar-project-links";
 import {
   getSidebarBackdropStyle,
   useSidebarSurface,
@@ -66,6 +71,7 @@ import { useSidebarDragPressGuard } from "./sidebar-drag-sequence";
 import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
 
 const ThemedExternalLink = withUnistyles(ExternalLink);
+const ThemedLink2 = withUnistyles(Link2);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
@@ -100,6 +106,7 @@ const waitingGroupIconProps = densityIconProps("sm", (theme) => ({
 
 const trash2LeadingIcon = <ThemedTrash2 size={14} uniProps={foregroundMutedColorMapping} />;
 const settingsLeadingIcon = <ThemedSettings size={14} uniProps={foregroundMutedColorMapping} />;
+const projectLinksLeadingIcon = <ThemedLink2 size={14} uniProps={foregroundMutedColorMapping} />;
 const openInNewWindowLeadingIcon = (
   <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />
 );
@@ -621,6 +628,13 @@ function ProjectMenuItems({
   const projectViewKey = menu.viewKey;
   const projectPath = resolveProjectLocalPath(menu, localDaemonServerId);
   const settingsTarget = menu.hosts[0] ?? null;
+  const projectHosts = menu.hosts;
+  const openProjectLinks = useOpenSidebarProjectLinks();
+  const { suggestions, links } = useSidebarProjectLinks(projectHosts);
+  const hasMatch = suggestions.length > 0;
+  const handleOpenProjectLinks = useCallback(() => {
+    openProjectLinks?.(projectHosts);
+  }, [openProjectLinks, projectHosts]);
   const handleOpenProjectSettings = useCallback(() => {
     if (!settingsTarget) return;
     router.navigate(buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId));
@@ -646,6 +660,19 @@ function ProjectMenuItems({
           onSelect={handleOpenProjectSettings}
         >
           {t("sidebar.project.actions.openSettings")}
+        </ContextMenuItem>
+      ) : null}
+      {hasMatch || links.length > 0 ? (
+        <ContextMenuItem
+          testID={`sidebar-project-menu-project-links-${projectViewKey}`}
+          leading={projectLinksLeadingIcon}
+          onSelect={handleOpenProjectLinks}
+        >
+          {t(
+            hasMatch
+              ? "settings.projectLinks.entry.linkAction"
+              : "settings.projectLinks.entry.manageAction",
+          )}
         </ContextMenuItem>
       ) : null}
       {canOpenInNewWindow ? (

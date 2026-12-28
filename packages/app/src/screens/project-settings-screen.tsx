@@ -1,3 +1,4 @@
+import { ProjectLinksEntry } from "@/components/project-links-entry";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -126,7 +127,7 @@ export default function ProjectSettingsScreen({
   projectId,
   onBackToProjects,
 }: ProjectSettingsScreenProps) {
-  const { projects } = useProjects();
+  const { projects, projectLinkPlacements, projectLinkSuggestions } = useProjects();
   const project = useMemo(
     () => getProjectSummaryForHostProject(projects, serverId, projectId),
     [projectId, projects, serverId],
@@ -200,21 +201,32 @@ export default function ProjectSettingsScreen({
     })();
   }, [liveTarget, removeProject]);
 
-  if (!shownTarget) {
-    return <NoProject onBackToProjects={onBackToProjects} />;
-  }
-
   return (
-    <ProjectSettingsBody
-      key={shownTarget.key}
-      project={shownTarget.project}
-      selectedHost={shownTarget.selectedHost}
-      client={shownTarget.client}
-      isHostGone={isHostGone}
-      isRemoving={isRemoving || Boolean(heldTarget?.done)}
-      onRemoveProject={handlePressRemove}
-      onBackToProjects={onBackToProjects}
-    />
+    <ProjectLinksEntry
+      key={JSON.stringify([serverId, projectId])}
+      serverId={serverId}
+      projectId={projectId}
+      placements={projectLinkPlacements}
+      suggestions={projectLinkSuggestions}
+    >
+      {(entry) =>
+        shownTarget ? (
+          <ProjectSettingsBody
+            key={shownTarget.key}
+            project={shownTarget.project}
+            selectedHost={shownTarget.selectedHost}
+            client={shownTarget.client}
+            isHostGone={isHostGone}
+            isRemoving={isRemoving || Boolean(heldTarget?.done)}
+            onRemoveProject={handlePressRemove}
+            onBackToProjects={onBackToProjects}
+            projectLinksEntry={entry}
+          />
+        ) : (
+          <NoProject onBackToProjects={onBackToProjects} />
+        )
+      }
+    </ProjectLinksEntry>
   );
 }
 
@@ -264,6 +276,7 @@ function useProjectsParent(onPress: () => void): PageTitleParent {
 }
 
 interface ProjectSettingsBodyProps {
+  projectLinksEntry: React.ReactNode;
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
   client: DaemonClient | null;
@@ -274,6 +287,7 @@ interface ProjectSettingsBodyProps {
 }
 
 function ProjectSettingsBody({
+  projectLinksEntry,
   project,
   selectedHost,
   client,
@@ -425,6 +439,12 @@ function ProjectSettingsBody({
         testID="project-settings-offline-alert"
       />
 
+      <SettingsGroup
+        title={t("settings.projectLinks.entry.sectionTitle")}
+        testID="project-links-group"
+      >
+        {projectLinksEntry}
+      </SettingsGroup>
       {renderContent({
         readQuery,
         loadedConfig,

@@ -8,6 +8,7 @@ import {
   AgentRuntimeInfoSchema,
   AgentStatusSchema,
   ForgeWebSchema,
+  ProjectPlacementPayloadSchema,
   ProviderOptionsSchema,
   ToolCallTimelineItemPayloadSchema,
   UserMessageAuthorSchema,
@@ -418,6 +419,9 @@ const StoredWorkspaceSchema = z.strictObject({
   githubRuntime: WorkspaceGitHubRuntimePayloadSchema,
   forge: z.string().optional(),
   forgeWeb: ForgeWebSchema.optional(),
+  // Legacy rows can still paint while the expired checkpoint forces a refresh of checkout facts.
+  // The daemon may also omit project placement from a current workspace descriptor.
+  project: ProjectPlacementPayloadSchema.optional(),
 });
 
 const StoredProjectSchema = z.strictObject({
@@ -505,7 +509,8 @@ const DirectoryCheckpointSchema = z.strictObject({
 // written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
 // daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
 // once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 5;
+// Version 5 lacked checkout facts used to verify saved project links.
+const DIRECTORY_CHECKPOINT_VERSION = 6;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -963,6 +968,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     githubRuntime: workspace.githubRuntime,
     forge: workspace.forge,
     forgeWeb: workspace.forgeWeb,
+    project: workspace.project,
   };
 }
 

@@ -9,6 +9,7 @@ import {
   type WorkspaceStructureHostPlacement,
 } from "@/projects/workspace-structure";
 import { readPullRequestNumber } from "@/git/pr-hint";
+import type { LocalProjectLink } from "@/projects/local-project-links";
 
 export interface WorkspaceSummary {
   id: string;
@@ -62,6 +63,9 @@ export interface ProjectHost {
 
 export interface BuildProjectsInput {
   hosts: ProjectHost[];
+  localProjectLinks?: Iterable<LocalProjectLink>;
+  hydratedProjectLinkServerIds?: Iterable<string>;
+  unhydratedProjectLinkServerIds?: Iterable<string>;
 }
 
 /** A workspace that belongs to no project, on the host that runs it. */
@@ -128,14 +132,18 @@ interface ProjectGroup {
   hostsByServerId: Map<string, HostGroup>;
 }
 
-function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
+function buildHostProjectEntries(input: {
+  hosts: ProjectHost[];
+  localProjectLinks?: Iterable<LocalProjectLink>;
+  hydratedProjectLinkServerIds?: Iterable<string>;
+  unhydratedProjectLinkServerIds?: Iterable<string>;
+}): HostProjectListItem[] {
   return buildWorkspaceStructure({
-    sessions: hosts.map((host) => ({
-      serverId: host.serverId,
-      projects: host.projects,
-      // Workspace membership is attached below in descriptor order.
-      workspaces: [],
-    })),
+    // Saved links need checkout facts before addHostProjects attaches membership in descriptor order.
+    sessions: input.hosts,
+    localProjectLinks: input.localProjectLinks,
+    hydratedProjectLinkServerIds: input.hydratedProjectLinkServerIds,
+    unhydratedProjectLinkServerIds: input.unhydratedProjectLinkServerIds,
   }).projects;
 }
 
@@ -270,7 +278,7 @@ function addHostProjects(
 export function buildProjects(input: BuildProjectsInput): BuildProjectsResult {
   const groups = new Map<string, ProjectGroup>();
   const placementsByHost = new Map<string, HostProjectPlacement[]>();
-  for (const project of buildHostProjectEntries(input.hosts)) {
+  for (const project of buildHostProjectEntries(input)) {
     for (const placement of project.hosts) {
       let placements = placementsByHost.get(placement.serverId);
       if (!placements) {

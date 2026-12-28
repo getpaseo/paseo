@@ -1,6 +1,7 @@
 import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import {
+  useHydratedWorkspaceServerIds,
   useSettledCachedDirectoryServerIds,
   useWorkspaceDirectoryServerIds,
   useWorkspaceStructure,
@@ -40,6 +41,7 @@ export {
 } from "./sidebar-workspaces-view-model";
 
 const EMPTY_ORDER: string[] = [];
+const EMPTY_SERVER_IDS: string[] = [];
 const EMPTY_PROJECTS: SidebarProjectEntry[] = [];
 const EMPTY_WORKSPACES: SidebarWorkspacePlacement[] = [];
 const EMPTY_PROJECT_NAMES = new Map<string, string>();
@@ -110,6 +112,24 @@ export function useSidebarWorkspacesList(options?: {
 
   const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
   const settledCacheServerIds = useSettledCachedDirectoryServerIds(serverIds);
+
+  const projectFilters = useSidebarViewStore((state) => state.projectFilters);
+  const upgradeProjectFilters = useSidebarViewStore((state) => state.upgradeProjectFilters);
+  const legacyFilterServerIds =
+    isActive && hostRegistryLoaded && projectFilters.some((filter) => typeof filter === "string")
+      ? allServerIds
+      : EMPTY_SERVER_IDS;
+  const hydratedLegacyFilterServerIds = useHydratedWorkspaceServerIds(legacyFilterServerIds);
+  // A restored cache can lack a complete project list. Keep legacy keys until every registered
+  // host has synced its directory and all placements of a shared key can be resolved.
+  const upgradeServerIds =
+    hydratedLegacyFilterServerIds.length === legacyFilterServerIds.length
+      ? legacyFilterServerIds
+      : EMPTY_SERVER_IDS;
+  const { projects: upgradeProjects } = useWorkspaceStructure(upgradeServerIds);
+  useEffect(() => {
+    if (upgradeProjects.length > 0) upgradeProjectFilters(upgradeProjects);
+  }, [projectFilters, upgradeProjects, upgradeProjectFilters]);
 
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
