@@ -9,7 +9,7 @@ import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import { AgentManager } from "./agent-manager.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { startAgentRun } from "./agent-prompt.js";
-import { startProviderSwitchTurn } from "./provider-switch-turn.js";
+import { switchProviderAndSend } from "./provider-switch-turn.js";
 import type {
   AgentCapabilityFlags,
   AgentClient,
@@ -502,31 +502,31 @@ test("2034 refresh timeout: metadata settles while a message waits for close", a
 test("2034 refresh timeout: an empty switch segment retries after close settles", async () => {
   const h = await harness("defer", "claude");
   try {
-    const switched = await h.manager.switchAgentProvider(h.agentId, {
-      toProvider: "codex",
-      prompt: "first prompt",
-      messageId: randomUUID(),
-    });
-    expect(switched.agent.session).toBe(h.first());
+    // Switching is its own operation: the marker commits an empty segment and no prompt runs yet.
+    const switched = await h.manager.switchAgentProvider(h.agentId, { toProvider: "codex" });
+    expect(switched.session).toBe(h.first());
     await expect(h.manager.reloadAgentSession(h.agentId)).rejects.toThrow(
       "Timed out closing previous session during refresh",
     );
     h.first().releaseClose();
+    // The first prompt of the empty segment asks for a switch to the provider it is already on.
     const retry = await within(
-      startProviderSwitchTurn({
+      switchProviderAndSend({
         agentManager: h.manager,
+        agentStorage: h.storage,
         agentId: h.agentId,
         logger,
         providerSwitch: { provider: "codex" },
         prompt: "first prompt after refresh",
         messageId: randomUUID(),
+        idleOnly: true,
       }),
       "committed switch retry blocked behind its own lifecycle mutation",
     );
     if (retry.disposition !== "turn_started") throw new Error("expected a foreground turn");
     await retry.started;
     expect(h.client.resumeSessionCalls).toBe(1);
-    expect(retry.agent.session).toBe(h.client.opened[1]);
+    expect(h.manager.getAgent(h.agentId)?.session).toBe(h.client.opened[1]);
     await vi.waitFor(() => expect(h.manager.getAgent(h.agentId)?.lifecycle).toBe("idle"));
   } finally {
     h.client.opened[0]?.releaseClose();
