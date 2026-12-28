@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -56,8 +55,7 @@ function AgentUsageCards({
   refreshable: boolean;
 }) {
   const { display } = useUsageDisplay(reports);
-  const arranged = useMemo(() => display.arrange(reports), [display, reports]);
-  return arranged.map((entry) => (
+  return reports.map((entry) => (
     <UsageCard
       key={entry.id}
       serverId={serverId}
