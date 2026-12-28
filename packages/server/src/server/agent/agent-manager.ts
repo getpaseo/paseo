@@ -629,6 +629,8 @@ interface ProviderHistory {
   subagents: ProviderSubagentStreamEvent[];
   sessionMetrics?: AgentMetric[];
   completedReplyId?: string;
+  previousReply?: { item: TimelineEntry["item"]; completed: boolean };
+  continuationTurnId?: string;
 }
 
 /** What Reload agent found in the provider's history; see `reconcileProviderHistory`. */
@@ -1326,6 +1328,21 @@ function toTimelineEntry(event: Extract<AgentStreamEvent, { type: "timeline" }>)
     provider: event.provider,
     ...(event.timestamp ? { timestamp: event.timestamp } : {}),
   };
+}
+
+function recordReplyOutcome(
+  history: ProviderHistory,
+  event: TurnTerminalEvent,
+  previous: ProviderHistory["previousReply"],
+) {
+  const last = history.entries.at(-1)?.item;
+  if (event.provider !== "codex" || last?.type !== "assistant_message") return undefined;
+  if (history.continuationTurnId && history.continuationTurnId !== event.turnId) return undefined;
+  history.previousReply = previous?.item === history.entries.at(-3)?.item ? previous : undefined;
+  const completed = event.type === "turn_completed";
+  if (completed) history.completedReplyId = last.messageId;
+  else history.continuationTurnId = undefined;
+  return { item: last, completed };
 }
 
 /** The live event that publishes a row committed from provider history. */
@@ -4153,14 +4170,18 @@ export class AgentManager {
   reconcileProviderHistory(agentId: string): Promise<ProviderHistoryReconcile> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
-      const history = await this.readProviderHistory(agent.session.streamHistory());
+      const session = agent.session;
+      const history = await this.readProviderHistory(session.streamHistory());
+      const canRecoverReply = () =>
+        agent.provider === "codex" &&
+        agent.session === session &&
+        !isStartingOrRunning(agent.lifecycle) &&
+        !this.hasInFlightRun(agentId);
       const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
-        completedReplyId:
-          agent.provider === "codex" &&
-          !isStartingOrRunning(agent.lifecycle) &&
-          !this.hasInFlightRun(agentId)
-            ? history.completedReplyId
-            : undefined,
+        completedReplyId: canRecoverReply() ? history.completedReplyId : undefined,
+        previousReply: history.previousReply,
+        checkContinuation: !!history.continuationTurnId,
+        canRecoverReply,
         publish: (commits) => {
           for (const commit of commits) {
             this.publishTimelineEvent(agentId, historyEvent(agent.provider, commit), commit);
@@ -8137,12 +8158,17 @@ export class AgentManager {
     const history: ProviderHistory = { entries: [], subagents: [] };
     // Finds the footer row a replayed turn's stats belong on, by the same rule live turns use.
     const projection = new TimelineProjection();
+    let confirmed: ProviderHistory["previousReply"];
     for await (const rawEvent of stream) {
       const event = limitAgentStreamEventContent(rawEvent);
       history.completedReplyId = undefined;
       if (event.type === "provider_subagent") {
         history.subagents.push(event);
       } else if (event.type === "timeline") {
+        history.continuationTurnId =
+          event.provider === "codex" && event.item.type === "assistant_message"
+            ? event.turnId
+            : undefined;
         for (const item of projectAgentMessages(event.item)) {
           history.entries.push(toTimelineEntry({ ...event, item }));
           projection.append({
@@ -8151,11 +8177,9 @@ export class AgentManager {
             item,
           });
         }
-      } else if (event.type === "turn_completed") {
-        const last = history.entries.at(-1)?.item;
-        if (event.provider === "codex" && last?.type === "assistant_message") {
-          history.completedReplyId = last.messageId;
-        }
+      } else if (isTurnTerminalEvent(event)) {
+        confirmed = recordReplyOutcome(history, event, confirmed);
+        if (event.type !== "turn_completed") continue;
         const metrics = sanitizeAgentMetrics(event.metrics);
         if (metrics.length > 0) {
           const footer = projection.stampTurnMetrics(metrics);
@@ -8169,6 +8193,9 @@ export class AgentManager {
       } else if (event.type === "session_metrics_updated") {
         history.sessionMetrics = sanitizeAgentMetrics(event.metrics);
       }
+    }
+    if (history.entries.at(-1)?.item.type === "user_message") {
+      history.previousReply = confirmed;
     }
     return history;
   }

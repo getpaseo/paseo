@@ -1550,6 +1550,91 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
   };
   const completed = { completedReplyId: "answer-b" };
 
+  const codexContinuation = [
+    prompt("b"),
+    codexReply,
+    { ...prompt("c"), provider: "codex" },
+    { provider: "codex", item: { type: "assistant_message", text: "C", messageId: "answer-c" } },
+  ] satisfies TimelineEntry[];
+
+  it("commits a verified missing answer with the next turn once, including after failure", async () => {
+    const { backend, timeline } = await owned([prompt("b"), notice]);
+    const published: TimelineCommit[][] = [];
+    const reload = () =>
+      timeline.reconcileProviderHistory(scope, codexContinuation, {
+        completedReplyId: "answer-c",
+        previousReply: { item: codexReply.item, completed: true },
+        publish: (commits) => published.push(commits),
+      });
+    backend.failNextAppend = true;
+    await expect(reload()).rejects.toThrow("disk full");
+    expect(published).toEqual([]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b", "notification"]);
+    expect(await Promise.all([reload(), reload()])).toMatchObject([
+      { kind: "appended" },
+      { kind: "unchanged" },
+    ]);
+    expect(published.map(committedTexts)).toEqual([["B", "c", "C"]]);
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "b",
+      "notification",
+      "B",
+      "c",
+      "C",
+    ]);
+  });
+
+  it("keeps a pending next prompt retryable only while the previous reply is missing", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    const pending = codexContinuation.slice(0, 3);
+    const missingId = {
+      provider: "codex",
+      item: { type: "assistant_message", text: "C" },
+    } satisfies TimelineEntry;
+    for (const rows of [pending, [...pending, missingId]]) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, rows, {
+          checkContinuation: rows.length === 4,
+        }),
+      ).toMatchObject({ kind: "diverged" });
+    }
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+    expect(
+      await timeline.reconcileProviderHistory(scope, codexContinuation, {
+        completedReplyId: "answer-c",
+        previousReply: { item: codexReply.item, completed: true },
+      }),
+    ).toMatchObject({ kind: "appended" });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b", "B", "c", "C"]);
+    const other = await owned([prompt("b"), codexReply]);
+    expect(await other.timeline.reconcileProviderHistory(scope, pending)).toMatchObject({
+      kind: "appended",
+    });
+  });
+
+  it("does not use the newer turn's completion to certify the previous reply", async () => {
+    const { timeline } = await owned([prompt("b")]);
+    for (const previousReply of [undefined, { ...codexReply.item }]) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, codexContinuation, {
+          completedReplyId: "answer-c",
+          previousReply: previousReply && { item: previousReply, completed: true },
+        }),
+      ).toMatchObject({ kind: "diverged" });
+    }
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual(["b"]);
+    await timeline.append(scope, [reply("existing B")]);
+    expect(await timeline.reconcileProviderHistory(scope, codexContinuation)).toMatchObject({
+      kind: "appended",
+    });
+    expect(texts(await readAllTimelineRows(timeline, scope))).toEqual([
+      "b",
+      "existing B",
+      "c",
+      "C",
+    ]);
+  });
+
   it("recovers only the missing final reply once across concurrent reloads", async () => {
     const { backend, timeline } = await owned([prompt("a"), reply("A"), submitted("b"), notice]);
     await timeline.attachProviderMessageId(scope, "b", "provider-b");

@@ -44,6 +44,7 @@ import {
   type SteerResult,
   type AgentSlashCommand,
   type AgentStreamEvent,
+  type TurnTerminalEvent,
   type AgentTimelineItem,
   type ToolCallTimelineItem,
   type AgentUsage,
@@ -610,7 +611,8 @@ interface PersistedTimelineEntry {
   item: AgentTimelineItem;
   timestamp?: string;
   providerTurnId?: string;
-  completedTurnId?: string;
+  adjacentReplyTurnId?: string;
+  historyOutcome?: TurnTerminalEvent;
 }
 
 interface CodexThreadHistory {
@@ -2515,11 +2517,11 @@ async function loadCodexThreadHistoryTimeline(params: {
   return { timeline, subAgentRoutes, status };
 }
 
-async function completedReplyTurnId(
+function replyTurnId(
   row: CodexHistoryRow,
   timelineItem: AgentTimelineItem,
   previous: PersistedTimelineEntry | undefined,
-): Promise<string | undefined> {
+): string | undefined {
   const item = toObjectRecord(row.item);
   if (
     item &&
@@ -2527,12 +2529,74 @@ async function completedReplyTurnId(
     (item.phase == null || item.phase === "final_answer") &&
     timelineItem.type === "assistant_message" &&
     previous?.item.type === "user_message" &&
-    previous.providerTurnId === row.turnId &&
-    (await row.verifyLatestTurn?.())
+    previous.providerTurnId === row.turnId
   ) {
     return row.turnId;
   }
   return undefined;
+}
+
+// Replay outcomes are consumed by streamHistory only, never sent to live subscribers.
+function historyOutcome(
+  turnId: string,
+  status?: CodexHistoryStatus | null,
+): TurnTerminalEvent | undefined {
+  const fields = { provider: CODEX_PROVIDER, turnId };
+  if (status === "completed") return { ...fields, type: "turn_completed" };
+  if (status === "failed") return { ...fields, type: "turn_failed", error: "Codex turn failed" };
+  if (status === "canceled")
+    return { ...fields, type: "turn_canceled", reason: "Codex turn interrupted" };
+  return undefined;
+}
+
+function createReplyVerifier(timeline: PersistedTimelineEntry[]) {
+  let previous: { index: number; row: number; id: string } | undefined;
+  return (row: CodexHistoryRow, item: AgentTimelineItem, rowIndex: number) => {
+    // A prompt alone may be all that survives an interrupted next turn.
+    // Never move past the previous answer until both outcomes are known.
+    if (
+      item.type === "user_message" &&
+      row.verifyLatestTurn &&
+      row.turnId &&
+      previous &&
+      previous.index === timeline.length - 1 &&
+      previous.row === rowIndex - 1 &&
+      previous.id !== row.turnId
+    ) {
+      const prior = previous;
+      return row.verifyLatestTurn(prior.id).then((verified) => {
+        if (verified?.latest && verified.latest !== "running" && verified.previous) {
+          timeline[prior.index].historyOutcome = historyOutcome(prior.id, verified.previous);
+        }
+        return undefined;
+      });
+    }
+    const id = replyTurnId(row, item, timeline.at(-1));
+    if (!id) return undefined;
+    if (!row.verifyLatestTurn) {
+      // Only the status probe can certify this candidate, regardless of item timestamps.
+      previous = { index: timeline.length, row: rowIndex, id };
+      return undefined;
+    }
+
+    // Verify the two adjacent answers together, even across an item page boundary.
+    const prior =
+      previous &&
+      previous.index === timeline.length - 2 &&
+      previous.row === rowIndex - 2 &&
+      previous.id !== id
+        ? previous
+        : undefined;
+    return row.verifyLatestTurn(prior?.id).then((verified) => {
+      if (prior && verified?.latest === "completed" && verified.previous)
+        timeline[prior.index].historyOutcome = historyOutcome(prior.id, verified.previous);
+      if (!prior && verified?.latest !== "completed") return undefined;
+      return {
+        ...(prior ? { adjacentReplyTurnId: id } : {}),
+        historyOutcome: historyOutcome(id, verified?.latest),
+      };
+    });
+  };
 }
 
 async function projectCodexThreadHistory(
@@ -2543,7 +2607,10 @@ async function projectCodexThreadHistory(
   },
 ): Promise<void> {
   const { timeline, subAgentsByThreadId } = projection;
+  const verifyReply = createReplyVerifier(timeline);
+  let rowIndex = 0;
   for await (const row of params.rows) {
+    rowIndex++;
     const { item } = row;
     if (updateHistoricalCollabAgentCalls(timeline, subAgentsByThreadId, item)) {
       continue;
@@ -2577,9 +2644,10 @@ async function projectCodexThreadHistory(
         historicalSubAgentActivity && timelineItem.type === "tool_call"
           ? settleHistoricalSubAgentActivity(timelineItem, historicalSubAgentActivity.kind)
           : timelineItem;
-      const completedTurnId = row.verifyLatestTurn
-        ? await completedReplyTurnId(row, timelineItem, timeline.at(-1))
-        : undefined;
+      const verification =
+        timelineItem.type === "assistant_message" || timelineItem.type === "user_message"
+          ? verifyReply(row, timelineItem, rowIndex)
+          : undefined;
       timeline.push({
         // Cap each item as it is projected so a large history is never held uncapped.
         item: limitAgentTimelineItemContent(settledTimelineItem),
@@ -2587,7 +2655,7 @@ async function projectCodexThreadHistory(
         ...(timelineItem.type === "user_message" && row.turnId !== undefined
           ? { providerTurnId: row.turnId }
           : {}),
-        ...(completedTurnId ? { completedTurnId } : {}),
+        ...(verification && (await verification)),
       });
       for (const childThreadId of readCodexSpawnedSubAgentThreadIds(item)) {
         subAgentsByThreadId.set(childThreadId, {
@@ -5566,10 +5634,9 @@ export class CodexAppServerAgentSession implements AgentSession {
         provider: CODEX_PROVIDER,
         item: entry.item,
         timestamp: entry.timestamp,
+        ...(entry.adjacentReplyTurnId ? { turnId: entry.adjacentReplyTurnId } : {}),
       };
-      if (entry.completedTurnId) {
-        yield { type: "turn_completed", provider: CODEX_PROVIDER, turnId: entry.completedTurnId };
-      }
+      if (entry.historyOutcome) yield entry.historyOutcome;
     }
   }
 

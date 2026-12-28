@@ -6,7 +6,13 @@ import { toTimelinePrompt, type PromptTimelineRow, type TimelineEntry } from "./
 
 export type ProviderHistoryPlan =
   | { kind: "unchanged" }
-  | { kind: "check_reply"; promptSeq: number; reply: TimelineEntry; messageId: string }
+  | {
+      kind: "check_reply";
+      promptSeq: number;
+      reply: TimelineEntry;
+      messageId: string;
+      continuation?: TimelineEntry[];
+    }
   | { kind: "append"; entries: TimelineEntry[] }
   | { kind: "diverged"; reason: string };
 
@@ -73,7 +79,23 @@ export function planProviderHistory(input: {
   if (owned.trailingUndeliveredPrompt) {
     return { kind: "diverged", reason: "A prompt the provider did not receive is last" };
   }
-  return { kind: "append", entries: input.provider.slice(next.start) };
+  const continuation = input.provider.slice(next.start);
+  // A separate client may already have completed one more turn. Check the local
+  // tail before appending it, while the missing answer is still append-only.
+  if (
+    next === provider.at(-1) &&
+    continuation[0].provider === "codex" &&
+    (continuation.length === 1 ||
+      (continuation.length === 2 &&
+        continuation[1].provider === "codex" &&
+        continuation[1].item.type === "assistant_message"))
+  ) {
+    const prior = planFinalReply(segmentRows.at(-1), provider, input.provider, next);
+    if (prior.kind === "check_reply" && !owned.prompts.some((prompt) => prompt.id === next.id)) {
+      return { ...prior, continuation };
+    }
+  }
+  return { kind: "append", entries: continuation };
 }
 
 // Only a single, unambiguous reply to the final prompt can be restored append-only.
@@ -81,15 +103,17 @@ function planFinalReply(
   row: PromptTimelineRow | undefined,
   prompts: readonly ProviderPrompt[],
   entries: readonly TimelineEntry[],
+  next?: ProviderPrompt,
 ): ProviderHistoryPlan {
-  const last = prompts.at(-1);
-  const reply = entries.at(-1);
+  const end = next?.start ?? entries.length;
+  const last = prompts.at(next ? -2 : -1);
+  const reply = entries[end - 1];
   if (
     row &&
     !row.rejected &&
     (row.provider === undefined || row.provider === "codex") &&
     last &&
-    last.start === entries.length - 2 &&
+    last.start === end - 2 &&
     (entries[last.start].provider === undefined || entries[last.start].provider === "codex") &&
     reply?.provider === "codex" &&
     reply.item.type === "assistant_message" &&

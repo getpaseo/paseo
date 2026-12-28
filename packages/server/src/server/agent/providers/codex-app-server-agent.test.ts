@@ -560,6 +560,7 @@ describe("Codex executable discovery", () => {
 });
 
 import { CodexAppServerClient } from "./codex/app-server-transport.js";
+import { readCodexThreadHistory } from "./codex/thread-history.js";
 import {
   createCodexAppServerChildProcess,
   createFakeCodexAppServer,
@@ -1956,7 +1957,11 @@ function codexAgentItem(text: string) {
 
 // An AgentManager over a real Codex provider whose every spawn gets a fresh fake
 // app-server serving `threads` from thread/read.
-function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry?: AgentStorage) {
+function createReopenableCodexAgent(
+  threads: Record<string, unknown[]>,
+  registry?: AgentStorage,
+  history?: ReturnType<typeof fakeCodexThreadHistory>,
+) {
   const appServers: FakeCodexAppServer[] = [];
   const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
     appServerProcess: createFakeCodexAppServerProcess(() => {
@@ -1965,6 +1970,7 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
           const { threadId } = params as { threadId: string };
           return { thread: { id: threadId, turns: threads[threadId] ?? [] } };
         },
+        ...history,
       });
       appServers.push(appServer);
       return appServer.child;
@@ -4524,6 +4530,229 @@ describe("Codex app-server provider", () => {
       ]);
       expect(historyMethods(1)).toEqual(["thread/loaded/list", "thread/resume"]);
       expect(await readAllAgentTimelineItems(codex.manager, codex.agentId)).toEqual(projected);
+    } finally {
+      await codex.close();
+    }
+  });
+
+  test.each([
+    ["active", false],
+    ["unfinished item", false],
+    ["unfinished previous reply", false],
+    ["unfinished previous reply", true],
+    ["wrong metadata thread", false],
+    ["wrong page thread", false],
+    ["active", true],
+    ["unfinished item", true],
+    ["wrong final page thread", true],
+  ] as const)(
+    "keeps a missing reply retryable when unverified (%s, empty last page: %s)",
+    async (scenario, emptyLastPage) => {
+      let state: "initial" | "pending" | "settled" = "initial";
+      const codex = createReopenableCodexAgent({}, undefined, {
+        "thread/read": () => ({
+          thread: {
+            id:
+              state === "pending" && scenario === "wrong metadata thread"
+                ? "other"
+                : "saved-thread",
+            historyMode: "paginated",
+            status: { type: state === "pending" && scenario === "active" ? "active" : "idle" },
+          },
+        }),
+        "thread/items/list": (params) => {
+          const { cursor } = params as { cursor?: string };
+          const b = { turnId: "b", completedAtMs: 1000 };
+          const c = { turnId: "c", completedAtMs: 2000 };
+          const prompt = { ...b, item: codexUserItem("b", "B?") };
+          if (state === "initial") return { data: [prompt] };
+          if (!cursor) {
+            return {
+              threadId:
+                state === "pending" && scenario === "wrong page thread" ? "other" : "saved-thread",
+              data: [
+                prompt,
+                {
+                  ...b,
+                  item: codexAgentItem("B."),
+                  completedAtMs:
+                    state === "pending" && scenario === "unfinished previous reply" ? null : 1000,
+                },
+              ],
+              nextCursor: "c",
+            };
+          }
+          if (cursor === "end") {
+            return {
+              threadId:
+                state === "pending" && scenario === "wrong final page thread"
+                  ? "other"
+                  : "saved-thread",
+              data: [],
+            };
+          }
+          return {
+            nextCursor: emptyLastPage ? "end" : null,
+            data: [
+              { ...c, item: codexUserItem("c", "C?") },
+              {
+                ...c,
+                item: codexAgentItem("C."),
+                completedAtMs: state === "pending" && scenario === "unfinished item" ? null : 2000,
+              },
+            ],
+          };
+        },
+        "thread/turns/list": () => ({
+          data: ["c", "b"].map((id) => ({ id, status: "completed" })),
+        }),
+      });
+      const { manager, agentId } = codex;
+      try {
+        const initial = await codex.loadCloseAndReopen();
+        state = "pending";
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+        const methods = () =>
+          codex
+            .latestAppServer()
+            .requests()
+            .map((request) => request.method);
+        expect(methods()).not.toContain("turn/start");
+        expect(methods()).not.toContain("thread/turns/list");
+        state = "settled";
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "appended" });
+        expect(methods().filter((method) => method === "thread/turns/list")).toHaveLength(1);
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+          kind: "unchanged",
+        });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject([
+          { text: "B?" },
+          { text: "B." },
+          { text: "C?" },
+          { text: "C." },
+        ]);
+      } finally {
+        await codex.close();
+      }
+    },
+  );
+
+  test.each(["read failed", "repeated history cursor"])(
+    "preserves the last item before propagating a pagination error (%s)",
+    async (failure) => {
+      const item = codexAgentItem("B.");
+      const history = await readCodexThreadHistory(
+        {
+          request: async (method, params) => {
+            if (method === "thread/read") return { thread: { historyMode: "paginated" } };
+            if (!(params as { cursor?: string }).cursor) {
+              return { data: [{ item, turnId: "b", completedAtMs: 1000 }], nextCursor: "next" };
+            }
+            if (failure === "read failed") throw new Error(failure);
+            return { data: [], nextCursor: "next" };
+          },
+        },
+        "saved-thread",
+        { verifyReply: true },
+      );
+      const seen: unknown[] = [];
+      const consume = async () => {
+        for await (const row of history.rows) seen.push([row.item, row.verifyLatestTurn]);
+      };
+      await expect(consume()).rejects.toThrow(failure);
+      expect(seen).toEqual([[item, undefined]]);
+    },
+  );
+
+  test.each(["completed", "interrupted", "failed"])(
+    "retries a prompt-only next turn after it is %s",
+    async (status) => {
+      let state: "initial" | "partial" | "pending" | "settled" = "initial";
+      const codex = createReopenableCodexAgent({}, undefined, {
+        "thread/read": () => ({
+          thread: { id: "saved-thread", historyMode: "paginated", status: { type: "idle" } },
+        }),
+        "thread/items/list": (params) => {
+          const b = { turnId: "b", completedAtMs: 1000 };
+          const c = { turnId: "c", completedAtMs: 2000 };
+          if (state === "partial") {
+            if ((params as { cursor?: string }).cursor)
+              return { data: [{ ...c, item: codexUserItem("c", "C?") }] };
+            return {
+              data: [
+                { ...b, item: codexUserItem("b", "B?") },
+                { ...b, completedAtMs: null, item: codexAgentItem("partial B") },
+              ],
+              nextCursor: "c",
+            };
+          }
+          return {
+            data: [
+              { ...b, item: codexUserItem("b", "B?") },
+              ...(state === "initial"
+                ? []
+                : [
+                    { ...b, item: codexAgentItem("B.") },
+                    { ...c, item: codexUserItem("c", "C?") },
+                    ...(state === "settled" && status === "completed"
+                      ? [{ ...c, item: codexAgentItem("C.") }]
+                      : []),
+                  ]),
+            ],
+          };
+        },
+        "thread/turns/list": () => ({
+          data: [
+            { id: "c", status: state === "pending" ? "inProgress" : status },
+            { id: "b", status: "completed" },
+          ],
+        }),
+      });
+      const { manager, agentId } = codex;
+      try {
+        const initial = await codex.loadCloseAndReopen();
+        state = "partial";
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+        state = "pending";
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "diverged" });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toEqual(initial);
+        state = "settled";
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "appended" });
+        expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({
+          kind: "unchanged",
+        });
+        expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject([
+          { text: "B?" },
+          { text: "B." },
+          { text: "C?" },
+          ...(status === "completed" ? [{ text: "C." }] : []),
+        ]);
+      } finally {
+        await codex.close();
+      }
+    },
+  );
+
+  test("appends an unfinished paginated turn when the earlier answer is already present", async () => {
+    const turns = [{ id: "b", items: [codexUserItem("b", "B?"), codexAgentItem("B.")] }];
+    const codex = createReopenableCodexAgent(
+      {},
+      undefined,
+      fakeCodexThreadHistory({ "saved-thread": { historyMode: "paginated", turns } }),
+    );
+    const { manager, agentId } = codex;
+    try {
+      await codex.loadCloseAndReopen();
+      turns.push({ id: "c", items: [codexUserItem("c", "C?"), codexAgentItem("C.")] });
+      expect(await manager.reconcileProviderHistory(agentId)).toMatchObject({ kind: "appended" });
+      expect(await readAllAgentTimelineItems(manager, agentId)).toMatchObject([
+        { text: "B?" },
+        { text: "B." },
+        { text: "C?" },
+        { text: "C." },
+      ]);
     } finally {
       await codex.close();
     }
@@ -8307,6 +8536,106 @@ process.stdin.on("data", (chunk) => {
       completed ? [{ type: "turn_completed", provider: "codex", turnId: "turn-b" }] : [],
     );
   });
+
+  test.each([
+    ["legacy", "completed", "b", true],
+    ["legacy", "interrupted", "b", false],
+    ["legacy", "failed", "b", false],
+    ["paginated", "completed", "b", true],
+    ["paginated", "interrupted", "b", false],
+    ["paginated", "failed", "b", false],
+    ["paginated", "failed", "different", false],
+    ["paginated", "inProgress", "b", false],
+    ["paginated", "completed", "different", false],
+  ] as const)(
+    "checks both %s turns independently (%s, %s)",
+    async (mode, status, previousId, both) => {
+      const session = createSession();
+      const turns = ["b", "c"].map((id) => ({
+        id,
+        status: id === "b" ? status : "completed",
+        // Legacy completed turns can omit completedAt.
+        completedAt: mode === "legacy" && id === "b" ? undefined : 1000,
+        items: [codexUserItem(id, id), codexAgentItem(id.toUpperCase())],
+      }));
+      const probes: unknown[] = [];
+      session.client = {
+        request: async (method: string, params: unknown) => {
+          if (method === "thread/read") return { thread: { historyMode: mode, turns } };
+          if (method === "thread/turns/list") {
+            probes.push(params);
+            return {
+              data: [
+                { id: "c", status: "completed" },
+                { id: previousId, status },
+              ],
+            };
+          }
+          if (method !== "thread/items/list") throw new Error(method);
+          const first = !(params as { cursor?: string }).cursor;
+          const turn = turns[first ? 0 : 1];
+          return {
+            data: turn.items.map((item) => ({ turnId: turn.id, item, completedAtMs: 1000 })),
+            nextCursor: first ? "second" : null,
+          };
+        },
+      };
+      const history = await Array.fromAsync(session.streamHistory());
+      expect(
+        history.flatMap((event) => (event.type === "turn_completed" ? [event.turnId] : [])),
+      ).toEqual(both ? ["b", "c"] : ["c"]);
+      const terminal = history.filter(
+        (event) => event.type === "turn_failed" || event.type === "turn_canceled",
+      );
+      if (previousId === "b" && (status === "failed" || status === "interrupted")) {
+        expect(terminal).toMatchObject([
+          { type: status === "failed" ? "turn_failed" : "turn_canceled", turnId: "b" },
+        ]);
+      } else expect(terminal).toEqual([]);
+      expect(probes).toEqual(
+        mode === "legacy" ? [] : [expect.objectContaining({ limit: 2, sortDirection: "desc" })],
+      );
+    },
+  );
+
+  test.each(["failed", "interrupted", "commentary", "wrong-thread"])(
+    "checks adjacent legacy replies without fabricating completion for %s",
+    async (scenario) => {
+      const session = createSession();
+      const turns = ["b", "c"].map((id) => ({
+        id,
+        status:
+          id === "c" && (scenario === "failed" || scenario === "interrupted")
+            ? scenario
+            : "completed",
+        items: [
+          codexUserItem(id, id),
+          {
+            ...codexAgentItem(id),
+            phase: scenario === "commentary" && id === "c" ? "commentary" : "final_answer",
+          },
+        ],
+      }));
+      session.client = {
+        request: async () => ({
+          thread: { id: scenario === "wrong-thread" ? "other" : "test-thread", turns },
+        }),
+      };
+      const history = await Array.fromAsync(session.streamHistory());
+      const answers = history.filter(
+        (event) => event.type === "timeline" && event.item.type === "assistant_message",
+      );
+      expect(answers).toHaveLength(2);
+      if (scenario === "commentary") expect(answers.at(-1)).not.toHaveProperty("turnId");
+      else expect(answers.at(-1)).toMatchObject({ turnId: "c" });
+      const outcomes = history.filter((event) => event.type !== "timeline");
+      if (scenario === "failed" || scenario === "interrupted") {
+        expect(outcomes).toMatchObject([
+          { type: scenario === "failed" ? "turn_failed" : "turn_canceled", turnId: "c" },
+        ]);
+      } else expect(outcomes).toEqual([]);
+    },
+  );
 
   test("an empty completed turn cannot certify an earlier interrupted reply", async () => {
     const session = createSession();
