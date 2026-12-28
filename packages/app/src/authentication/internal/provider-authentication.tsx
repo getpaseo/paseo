@@ -6,7 +6,13 @@ import Copy from "lucide-react-native/icons/copy";
 import { openRecoveryStore } from "./recovery";
 import { openAuthenticationUrl, copyAuthenticationValue } from "./actions";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AuthAttempt, AuthStep, AuthSource } from "@getpaseo/protocol/authentication";
+import {
+  parseAuthActions,
+  parseAuthAttemptState,
+  type AuthAction,
+  type AuthAttempt,
+  type AuthSource,
+} from "@getpaseo/protocol/authentication";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
@@ -260,7 +266,7 @@ function SourceControls({
     </>
   );
 }
-function actionValue(action: AuthStep["actions"][number]): string {
+function actionValue(action: AuthAction): string {
   switch (action.type) {
     case "open_url":
       return action.url;
@@ -273,7 +279,7 @@ function actionValue(action: AuthStep["actions"][number]): string {
   }
 }
 
-function actionKey(action: AuthStep["actions"][number], index: number): string {
+function actionKey(action: AuthAction, index: number): string {
   switch (action.type) {
     case "open_url":
       return `open_url:${action.url}:${index}`;
@@ -286,12 +292,7 @@ function actionKey(action: AuthStep["actions"][number], index: number): string {
   }
 }
 
-function StepAction({
-  model,
-  action,
-  disabled,
-  size,
-}: ViewProps & { action: AuthStep["actions"][number] }) {
+function StepAction({ model, action, disabled, size }: ViewProps & { action: AuthAction }) {
   const value = actionValue(action);
   const open = useCallback(() => {
     void model.openUrl(value);
@@ -352,6 +353,31 @@ function StepAction({
       return null;
   }
 }
+function Step({
+  model,
+  step,
+  hasPrompt,
+  size,
+  disabled,
+}: ViewProps & { step: NonNullable<AuthAttempt["step"]>; hasPrompt: boolean }) {
+  const actions = parseAuthActions(step.actions);
+  const needsUpdate = !actions.length && step.actions.length > 0 && !hasPrompt;
+  return (
+    <>
+      <Text style={styles.text}>{step.message}</Text>
+      {needsUpdate ? <Text style={styles.muted}>Update Paseo to continue this sign-in</Text> : null}
+      {actions.map((action, index) => (
+        <StepAction
+          key={actionKey(action, index)}
+          model={model}
+          action={action}
+          size={size}
+          disabled={disabled}
+        />
+      ))}
+    </>
+  );
+}
 function AttemptView({
   model,
   state,
@@ -363,22 +389,17 @@ function AttemptView({
   return (
     <View style={styles.content}>
       <Text style={styles.text} accessibilityLiveRegion="polite">
-        {attemptLabels[attempt.state]}
+        {attemptLabels[parseAuthAttemptState(attempt.state)]}
       </Text>
       {attempt.error ? <Alert variant="error" description={attempt.error} /> : null}
       {active && attempt.step ? (
-        <>
-          <Text style={styles.text}>{attempt.step.message}</Text>
-          {attempt.step.actions.map((action, index) => (
-            <StepAction
-              key={actionKey(action, index)}
-              model={model}
-              action={action}
-              size={size}
-              disabled={disabled}
-            />
-          ))}
-        </>
+        <Step
+          model={model}
+          step={attempt.step}
+          hasPrompt={!!attempt.prompt}
+          size={size}
+          disabled={disabled}
+        />
       ) : null}
       {active && attempt.prompt ? (
         <Answer

@@ -5,6 +5,9 @@ import {
   WSInboundMessageSchema,
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
+import { parseHelloRejectedAction } from "../../src/access.js";
+import { parseAuthActions, parseAuthAttemptState } from "../../src/authentication.js";
+import { WSOutboundEnvelopeSchema } from "../../src/validation/ws-outbound-envelope.js";
 import { PaseoConfigRawSchema } from "../../src/paseo-config-schema.js";
 import { findStrictObjectPaths } from "../../src/validation/wire-schema-audit.js";
 import { safeParseSkippingUnknownVariants } from "../../src/validation/unknown-variants.js";
@@ -405,6 +408,83 @@ describe("evolvable hello.rejected refusals", () => {
   });
 });
 
+describe("future hello.rejected action", () => {
+  it("keeps the refusal and ignores an action this reader does not know", () => {
+    const frame = {
+      type: "hello.rejected",
+      reason: "auth_required",
+      accepts: ["password"],
+      message: "Sign in to continue.",
+      action: { type: "future_action", foo: 1 },
+    };
+
+    for (const schema of [
+      WSHelloRejectedMessageSchema,
+      WSOutboundEnvelopeSchema,
+      WSOutboundMessageSchema,
+    ]) {
+      expect(schema.safeParse(frame).data).toMatchObject(frame);
+    }
+    expect(validateWSOutboundMessage(frame)).toMatchObject({ success: true, data: frame });
+    expect(parseHelloRejectedAction(frame.action)).toBeUndefined();
+  });
+});
+
+describe("future authentication attempt variants", () => {
+  const openUrl = { type: "open_url", url: "https://example.com/login", label: "Sign in" };
+  const showCode = { type: "show_code", code: "ABCD", instruction: "Enter this code" };
+  const copyCommand = { type: "copy_command", command: "login", label: "Run this" };
+  const future = { type: "future_action", foo: 1 };
+
+  function attemptUpdate(overrides: Record<string, unknown>) {
+    return session({
+      type: "authentication.attempt.update",
+      payload: {
+        subscriptionId: "subscription-1",
+        attempt: {
+          id: "attempt-1",
+          sourceId: "source-1",
+          methodId: "browser",
+          state: "waiting",
+          deadline: "2099-01-01T00:00:00.000Z",
+          ...overrides,
+        },
+      },
+    });
+  }
+
+  function receivedAttempt(frame: unknown) {
+    const zod = WSOutboundMessageSchema.safeParse(frame);
+    const generated = validateWSOutboundMessage(frame);
+    expect(zod.data).toEqual(frame);
+    expect(generated).toMatchObject({ success: true, data: frame, skipped: [] });
+    if (!generated.success || generated.data.type !== "session") throw new Error("rejected");
+    const message = generated.data.message;
+    if (message.type !== "authentication.attempt.update") throw new Error(message.type);
+    return message.payload.attempt;
+  }
+
+  it.each([
+    ["mixed known and unknown", [openUrl, future, showCode, copyCommand], 3],
+    ["only unknown", [future, "text", null], 0],
+    ["known with invalid fields", [{ ...openUrl, url: "vscode://login" }, showCode], 1],
+    ["more than a plugin may publish", [...Array(8).fill(showCode), future], 8],
+  ])("keeps the recognized actions of a step: %s", (_name, actions, recognized) => {
+    const attempt = receivedAttempt(attemptUpdate({ step: { message: "Approve", actions } }));
+
+    const parsed = parseAuthActions(attempt.step?.actions ?? []);
+    expect(parsed).toHaveLength(recognized);
+    for (const action of parsed) expect([openUrl, showCode, copyCommand]).toContainEqual(action);
+  });
+
+  it("reads a state this reader does not know as waiting", () => {
+    const attempt = receivedAttempt(attemptUpdate({ state: "awaiting_approval" }));
+
+    expect(parseAuthAttemptState(attempt.state)).toBe("waiting");
+    expect(parseAuthAttemptState("expired")).toBe("expired");
+  });
+});
+
 describe("AgentMode isUnattended wire field", () => {
   function listModesResponse(modes: unknown[]) {
     return session({
@@ -522,41 +602,6 @@ describe("authentication protocol evolvability (Phase 1B)", () => {
     expect(validateWSOutboundMessage(sourcesEnvelope).success).toBe(true);
     expect(WSOutboundMessageSchema.safeParse(snapshotEnvelope).success).toBe(true);
     expect(validateWSOutboundMessage(snapshotEnvelope).success).toBe(true);
-  });
-
-  it("accepts copy_command and skips unknown future AuthAction variants without dropping the attempt", () => {
-    const attemptEnvelope = session({
-      type: "authentication.attempt.update",
-      payload: {
-        subscriptionId: "sub-1",
-        attempt: {
-          id: "att-1",
-          sourceId: "login-only",
-          methodId: "browser",
-          state: "waiting",
-          deadline: "2026-12-15T12:00:00.000Z",
-          step: {
-            message: "Follow steps",
-            actions: [
-              { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
-              { type: "future_action", payload: 42 },
-            ],
-          },
-        },
-      },
-    });
-
-    const parsed = validateWSOutboundMessage(attemptEnvelope);
-    expect(parsed.success).toBe(true);
-    if (
-      parsed.success &&
-      parsed.data.type === "session" &&
-      parsed.data.message.type === "authentication.attempt.update"
-    ) {
-      expect(parsed.data.message.payload.attempt.step?.actions).toEqual([
-        { type: "copy_command", command: "paseo auth login foo", label: "Run command" },
-      ]);
-    }
   });
 
   it("accepts optional isLocalClient on authentication.start.request", () => {

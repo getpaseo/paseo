@@ -100,7 +100,6 @@ import {
   AccessSessionSetScopeResponseSchema,
   AccessStatusGetRequestSchema,
   AccessStatusGetResponseSchema,
-  HelloRejectedActionSchema,
   type HelloRejectedAction,
 } from "./access.js";
 export * from "./access.js";
@@ -9937,7 +9936,8 @@ export const WSHelloRejectedMessageSchema = z.object({
   reason: z.string().min(1),
   accepts: z.array(z.string().min(1)).optional(),
   message: z.string().optional(),
-  action: HelloRejectedActionSchema.optional(),
+  // Open to future action types; read it with `parseHelloRejectedAction`.
+  action: z.unknown().optional(),
 });
 export type WSHelloRejectedMessage = z.infer<typeof WSHelloRejectedMessageSchema>;
 export type { HelloRejectedAction };

@@ -1,5 +1,6 @@
 import { isCancel, password, text } from "@clack/prompts";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { parseAuthActions } from "@getpaseo/protocol/authentication";
 import type { AuthAttempt } from "@getpaseo/protocol/messages";
 import { SystemBrowser, type BrowserOpener } from "../../../utils/browser.js";
 
@@ -35,7 +36,10 @@ export function describeAttempt(attempt: AuthAttempt): string {
   if (attempt.step) {
     lines.push(attempt.step.message);
     if (attempt.step.expiresAt) lines.push(`Step deadline: ${attempt.step.expiresAt}`);
-    for (const action of attempt.step.actions) {
+    const actions = parseAuthActions(attempt.step.actions);
+    if (!actions.length && attempt.step.actions.length && !attempt.prompt && !terminal(attempt))
+      lines.push("Update the CLI to continue this sign-in");
+    for (const action of actions) {
       switch (action.type) {
         case "open_url":
           lines.push(`${action.label}: ${action.url}`);
@@ -67,7 +71,7 @@ function completedReceipt(attempt: AuthAttempt): AttemptReceipt {
 }
 
 function nextBrowserUrl(attempt: AuthAttempt, opened: Set<string>): string | undefined {
-  const action = attempt.step?.actions.find(
+  const action = parseAuthActions(attempt.step?.actions ?? []).find(
     (candidate) => candidate.type === "open_url" && !opened.has(candidate.url),
   );
   return action?.type === "open_url" ? action.url : undefined;
