@@ -14,6 +14,8 @@ function loadMarkdownParser(): MarkdownIt {
   return markdown;
 }
 
+const NON_PLAIN_TEXT = /[^a-zA-Z0-9 ]/;
+
 export const TIMELINE_SEARCH_PAGE_SIZE = 200;
 
 export interface TimelineSearchLocation {
@@ -68,9 +70,13 @@ export function matchTimelineSearchRow(
 ): TimelineSearchLocation | null {
   const item = entry.item;
   if (item.type !== "user_message" && item.type !== "assistant_message") return null;
-  const raw = item.text.replace(/\r/g, "");
-  const blocks = item.type === "assistant_message" ? searchableBlocks(raw) : [raw];
-  const count = blocks.reduce((sum, block) => sum + countMatches(block, pattern), 0);
+  const raw = item.text.includes("\r") ? item.text.replace(/\r/g, "") : item.text;
+  let count = 0;
+  if (item.type === "assistant_message" && NON_PLAIN_TEXT.test(raw)) {
+    for (const block of searchableBlocks(raw)) count += countMatches(block, pattern);
+  } else {
+    count = countMatches(raw, pattern);
+  }
   if (!count) return null;
   return {
     seq: entry.seqEnd,

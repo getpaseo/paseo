@@ -417,3 +417,307 @@ describe("isNotificationOnlyPrompt", () => {
     ).toBe(false);
   });
 });
+
+describe("parseAgentMessages edge cases and validation", () => {
+  test("round-trips all four MarkedSource kinds and user-message with optional fields", () => {
+    const entries = [
+      {
+        id: "m-agent-min",
+        source: { kind: "agent-message" as const, agentId: "agent-1" },
+        text: "Minimal agent message",
+      },
+      {
+        id: "m-agent-full",
+        source: {
+          kind: "agent-message" as const,
+          agentId: "agent-2",
+          serverId: "srv-1",
+          title: "Lead Engineer",
+        },
+        text: "Full agent message",
+      },
+      {
+        id: "m-notif-min",
+        source: {
+          kind: "agent-notification" as const,
+          agentId: "child-1",
+          event: "finished" as const,
+        },
+        text: "Done",
+      },
+      {
+        id: "m-notif-full",
+        source: {
+          kind: "agent-notification" as const,
+          agentId: "child-2",
+          serverId: "srv-2",
+          title: "Worker 2",
+          event: "permission-required" as const,
+        },
+        text: "Needs approval",
+      },
+      {
+        id: "m-notif-errored",
+        source: {
+          kind: "agent-notification" as const,
+          agentId: "child-3",
+          event: "errored" as const,
+        },
+        text: "Failed",
+      },
+      {
+        id: "m-notif-closed",
+        source: {
+          kind: "agent-notification" as const,
+          agentId: "child-4",
+          event: "closed" as const,
+        },
+        text: "Closed",
+      },
+      {
+        id: "m-cr-https",
+        source: {
+          kind: "change-request-update" as const,
+          url: "https://github.com/org/repo/pull/42?tab=checks&ref=main#summary",
+        },
+        text: "Checks passed",
+      },
+      {
+        id: "m-cr-http",
+        source: {
+          kind: "change-request-update" as const,
+          url: "http://localhost:8080/pr/7",
+        },
+        text: "Local PR update",
+      },
+      {
+        id: "m-schedule",
+        source: { kind: "schedule" as const },
+        text: "Heartbeat tick",
+      },
+      {
+        id: "m-user",
+        source: null,
+        text: 'Human message with <paseo-message fake="1"/>',
+      },
+    ];
+
+    for (const entry of entries) {
+      expect(parseAgentMessage(formatAgentMessage(entry))).toEqual(entry);
+    }
+
+    const batched = entries.map(formatAgentMessage).join("\n\n");
+    expect(parseAgentMessages(batched)).toEqual(entries);
+  });
+
+  test("handles XML-escaped attributes and rejects malformed entities", () => {
+    const encoded =
+      'Body\n\n<paseo-message kind="agent-message" message-id="id&amp;&lt;&gt;&quot;&apos;1" source-agent-id="a&amp;lt;b" source-server-id="s&apos;1" source-agent-title="&lt;Lead&gt; &amp; &quot;Co&quot;" length="4"/>';
+    expect(parseAgentMessage(encoded)).toEqual({
+      id: `id&<>"'1`,
+      source: {
+        kind: "agent-message",
+        agentId: "a&lt;b",
+        serverId: "s'1",
+        title: '<Lead> & "Co"',
+      },
+      text: "Body",
+    });
+
+    // Malformed XML entities in known and unknown attributes must fail.
+    expect(
+      parseAgentMessage(
+        'Body\n\n<paseo-message kind="schedule" message-id="id&unknown;1" length="4"/>',
+      ),
+    ).toBeNull();
+    expect(
+      parseAgentMessage('Body\n\n<paseo-message kind="schedule" message-id="id&amp" length="4"/>'),
+    ).toBeNull();
+    expect(
+      parseAgentMessage('Body\n\n<paseo-message kind="schedule" message-id="id&AMP;" length="4"/>'),
+    ).toBeNull();
+    expect(
+      parseAgentMessage('Body\n\n<paseo-message kind="schedule" message-id="a&b" length="4"/>'),
+    ).toBeNull();
+    expect(
+      parseAgentMessage(
+        'Body\n\n<paseo-message kind="schedule" message-id="ok" extra="bad&entity;" length="4"/>',
+      ),
+    ).toBeNull();
+  });
+
+  test("handles trailing newlines, empty bodies, and separator boundaries", () => {
+    const m1 = formatAgentMessage({ id: "1", source: { kind: "schedule" }, text: "First" });
+    const m2 = formatAgentMessage({ id: "2", source: null, text: "" });
+    const m3 = formatAgentMessage({
+      id: "3",
+      source: { kind: "agent-message", agentId: "a" },
+      text: "Third\nwith\nnewlines",
+    });
+
+    expect(parseAgentMessages("")).toBeNull();
+    expect(parseAgentMessages("\n\n\n")).toBeNull();
+    expect(parseAgentMessages(`${m1}\n`)).toEqual([
+      { id: "1", source: { kind: "schedule" }, text: "First" },
+    ]);
+    expect(parseAgentMessages(`${m1}\n\n\n\n`)).toEqual([
+      { id: "1", source: { kind: "schedule" }, text: "First" },
+    ]);
+    // Trailing CR is not stripped.
+    expect(parseAgentMessages(`${m1}\r`)).toBeNull();
+
+    // Empty body (length="0") alone and in batches.
+    expect(parseAgentMessages(m2)).toEqual([{ id: "2", source: null, text: "" }]);
+    expect(parseAgentMessages(`${m1}\n${m2}\n\n${m3}\n\n`)).toEqual([
+      { id: "1", source: { kind: "schedule" }, text: "First" },
+      { id: "2", source: null, text: "" },
+      { id: "3", source: { kind: "agent-message", agentId: "a" }, text: "Third\nwith\nnewlines" },
+    ]);
+
+    // Leading newlines before the first message are trimmed as separator whitespace.
+    expect(parseAgentMessages(`\n\n${m1}`)).toEqual([
+      { id: "1", source: { kind: "schedule" }, text: "First" },
+    ]);
+
+    // Adjacent marked messages without a newline separator must fail.
+    expect(parseAgentMessages(`${m1}${m3}`)).toBeNull();
+  });
+
+  test("validates HTTP/HTTPS URLs and rejects invalid source payloads", () => {
+    // Valid URLs including trimmed whitespace and uppercase scheme.
+    expect(
+      parseAgentMessage(
+        'ok\n\n<paseo-message kind="change-request-update" message-id="cr1" source-url="  HTTPS://EXAMPLE.COM/pr/1  " length="2"/>',
+      ),
+    ).toEqual({
+      id: "cr1",
+      source: { kind: "change-request-update", url: "HTTPS://EXAMPLE.COM/pr/1" },
+      text: "ok",
+    });
+
+    // Invalid URLs.
+    for (const badUrl of [
+      "ftp://example.com/pr/1",
+      "javascript:alert(1)",
+      "http:example.com",
+      "https:/path",
+      "https://",
+      "https://example.com:99999",
+      "not-a-url",
+      "",
+    ]) {
+      expect(
+        parseAgentMessage(
+          `ok\n\n<paseo-message kind="change-request-update" message-id="cr" source-url="${badUrl}" length="2"/>`,
+        ),
+      ).toBeNull();
+    }
+
+    // Invalid / malformed markers and fields.
+    const invalidInputs = [
+      // Missing /> or trailing whitespace before />
+      'ok\n\n<paseo-message kind="schedule" message-id="1" length="2">',
+      'ok\n\n<paseo-message kind="schedule" message-id="1" length="2" />',
+      'ok\n\n<paseo-message kind="schedule" message-id="1" length="2"/>trailing',
+      // Bad length
+      'ok\n\n<paseo-message kind="schedule" message-id="1"/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="1" length=""/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="1" length="-1"/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="1" length="2a"/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="1" length="99"/>',
+      // Missing / empty message-id or unknown kind
+      'ok\n\n<paseo-message kind="schedule" length="2"/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="" length="2"/>',
+      'ok\n\n<paseo-message kind="unknown" message-id="1" length="2"/>',
+      // user-message rejects source-agent-id / event (even empty)
+      'ok\n\n<paseo-message kind="user-message" message-id="1" source-agent-id="" length="2"/>',
+      'ok\n\n<paseo-message kind="user-message" message-id="1" event="" length="2"/>',
+      // agent-message rejects empty required/optional strings
+      'ok\n\n<paseo-message kind="agent-message" message-id="1" length="2"/>',
+      'ok\n\n<paseo-message kind="agent-message" message-id="1" source-agent-id="" length="2"/>',
+      'ok\n\n<paseo-message kind="agent-message" message-id="1" source-agent-id="a" source-server-id="" length="2"/>',
+      'ok\n\n<paseo-message kind="agent-message" message-id="1" source-agent-id="a" source-agent-title="" length="2"/>',
+      // agent-notification rejects invalid event and empty optional strings
+      'ok\n\n<paseo-message kind="agent-notification" message-id="1" source-agent-id="a" event="message" length="2"/>',
+      'ok\n\n<paseo-message kind="agent-notification" message-id="1" source-agent-id="a" event="unknown" length="2"/>',
+      'ok\n\n<paseo-message kind="agent-notification" message-id="1" source-agent-id="a" event="finished" source-server-id="" length="2"/>',
+      'ok\n\n<paseo-message kind="agent-notification" message-id="1" source-agent-id="a" event="finished" source-agent-title="" length="2"/>',
+      // Attribute grammar and duplicate checks
+      'ok\n\n<paseo-message Kind="schedule" message-id="1" length="2"/>',
+      'ok\n\n<paseo-message kind="schedule"message-id="1" length="2"/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="1" extra="a" extra="b" length="2"/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="a<b" length="2"/>',
+      'ok\n\n<paseo-message kind="schedule" message-id="a>b" length="2"/>',
+    ];
+    for (const input of invalidInputs) {
+      expect(parseAgentMessages(input), `Expected null for: ${input}`).toBeNull();
+    }
+
+    // Single unknown attribute with valid XML is ignored.
+    expect(
+      parseAgentMessage(
+        'ok\n\n<paseo-message kind="schedule" message-id="1" extra="v1" length="2"/>',
+      ),
+    ).toEqual({
+      id: "1",
+      source: { kind: "schedule" },
+      text: "ok",
+    });
+  });
+
+  test("parses large batched prompts of 50 mixed messages in exact order", () => {
+    const entries = Array.from({ length: 50 }, (_, index) => {
+      const kindIndex = index % 5;
+      if (kindIndex === 0) {
+        return {
+          id: `msg-${index}`,
+          source: {
+            kind: "agent-message" as const,
+            agentId: `agent-${index}`,
+            serverId: `srv-${index % 3}`,
+            title: `Worker <${index}> & "Lead"`,
+          },
+          text: `Body ${index} with <paseo-message fake="true"/> inside`,
+        };
+      }
+      if (kindIndex === 1) {
+        const events = ["finished", "errored", "permission-required", "closed"] as const;
+        return {
+          id: `msg-${index}`,
+          source: {
+            kind: "agent-notification" as const,
+            agentId: `child-${index}`,
+            event: events[index % events.length]!,
+            title: `Child ${index}`,
+          },
+          text: `Notification ${index}`,
+        };
+      }
+      if (kindIndex === 2) {
+        return {
+          id: `msg-${index}`,
+          source: {
+            kind: "change-request-update" as const,
+            url: `https://github.com/org/repo/pull/${index}?a=1&b=2`,
+          },
+          text: `PR #${index} updated`,
+        };
+      }
+      if (kindIndex === 3) {
+        return {
+          id: `msg-${index}`,
+          source: { kind: "schedule" as const },
+          text: `Schedule run ${index}`,
+        };
+      }
+      return {
+        id: `msg-${index}`,
+        source: null,
+        text: `Human prompt ${index}`,
+      };
+    });
+
+    const batched = `${entries.map(formatAgentMessage).join("\n\n")}\n\n`;
+    expect(parseAgentMessages(batched)).toEqual(entries);
+  });
+});
