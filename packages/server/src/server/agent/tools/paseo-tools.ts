@@ -1,4 +1,7 @@
-import { HostInstructionOutboxStatusSchema } from "../../host-instructions/outbox.js";
+import {
+  HostInstructionOutboxStatusSchema,
+  HostReplyBehaviorSchema,
+} from "../../host-instructions/outbox.js";
 import type { HostInstructionsRuntime } from "../../host-instructions/runtime.js";
 import {
   HostInstructionTargetsSchema,
@@ -1718,13 +1721,17 @@ function createToolCatalog(
             .describe(
               "Workspace of the target from list_instruction_targets. Supply it to queue when the receiving host is offline.",
             ),
+          replyBehavior: HostReplyBehaviorSchema.optional().describe(
+            'How to deliver the explicit reply to your conversation. Default "steer" joins the current turn when supported. "queue" waits for turn end. Neither interrupts.',
+          ),
           prompt: z.string().min(1).max(32768),
         },
       },
-      async ({ serverId, agentId, prompt, workspaceId }) => ({
+      async ({ serverId, agentId, prompt, workspaceId, replyBehavior }) => ({
         content: [],
         structuredContent: ensureValidJson(
           await instructions.submit({
+            replyBehavior,
             destinationId: serverId,
             agentId,
             prompt,
@@ -1768,7 +1775,7 @@ function createToolCatalog(
         {
           title: "Reply to host instruction",
           description:
-            "Send an explicit text reply from this conversation to the source of its running host instruction.",
+            "Send the one allowed text reply to the source of this running host instruction. Save it for the final result or a blocker requiring the sender’s help.",
           outputSchema: { id: z.uuid() },
           inputSchema: {
             id: z.uuid(),

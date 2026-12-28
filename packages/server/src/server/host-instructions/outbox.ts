@@ -23,10 +23,20 @@ export const HostInstructionOutboxStatusSchema = HostInstructionReceiptSchema.ex
   cancellationPending: z.boolean(),
 });
 
+export const HostReplyBehaviorSchema = z.enum(["steer", "queue"]);
+export type HostReplyBehavior = z.infer<typeof HostReplyBehaviorSchema>;
+
 const Outgoing = z.object({
   registrationId: z.string().min(1).max(256),
   instruction: HostInstructionSchema,
-  origin: z.object({ agentId: z.string().min(1), destinationId: z.string().min(1) }).optional(),
+  origin: z
+    .object({
+      agentId: z.string().min(1),
+      destinationId: z.string().min(1),
+      replyBehavior: HostReplyBehaviorSchema.optional(),
+    })
+    .optional(),
+  replyHeld: z.boolean().optional(),
   replyQueued: z.boolean().optional(),
   attempted: z.boolean(),
   cancellationPending: z.boolean(),
@@ -149,22 +159,42 @@ export class HostInstructionOutbox {
     return this.status(id, callerAgentId);
   }
 
+  // A reply may arrive long after Stop, before the local message queue has a row to hold.
+  async setReplyHold(agentId: string, held: boolean): Promise<void> {
+    const affected = (entry: OutgoingInstruction) =>
+      entry.origin?.agentId === agentId && !entry.replyQueued && Boolean(entry.replyHeld) !== held;
+    if (!this.requests.some(affected)) return;
+    await this.commit(
+      this.requests.map((entry) => (affected(entry) ? { ...entry, replyHeld: held } : entry)),
+    );
+  }
+
+  isReplyHeld(id: string): boolean {
+    return this.findRequest(id)?.replyHeld === true;
+  }
+
+  settled(): Promise<void> {
+    return this.writer.settled();
+  }
+
   // Keep terminal receipts active until the local queue owns the reply.
   async deliverReplies(
     enqueue: (reply: {
       agentId: string;
       destinationId: string;
+      replyBehavior?: HostReplyBehavior;
       id: string;
       text: string;
-    }) => Promise<void>,
+    }) => Promise<void | false>,
   ) {
     const pending = await this.writer.readSettled(() => this.requests.filter(pendingReply));
     const failures: unknown[] = [];
     for (const request of pending) {
       const { origin, receipt } = request;
-      if (!origin || !receipt?.reply) continue;
+      if (!origin || !receipt?.reply || this.isReplyHeld(receipt.id)) continue;
       try {
-        await enqueue({ ...origin, id: receipt.id, text: receipt.reply });
+        const accepted = await enqueue({ ...origin, id: receipt.id, text: receipt.reply });
+        if (accepted === false) continue;
       } catch (error) {
         failures.push(error);
         continue;

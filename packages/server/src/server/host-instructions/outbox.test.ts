@@ -54,7 +54,11 @@ describe("host instruction outbox", () => {
   afterEach(() => removeTempDirSync(home));
 
   it("keeps reply routing local and retries a failed handoff across restarts", async () => {
-    const origin = { agentId: "sender", destinationId: "receiver" };
+    const origin = {
+      agentId: "sender",
+      destinationId: "receiver",
+      replyBehavior: "queue" as const,
+    };
     const { id } = await outbox.submit(registration, request, origin);
     const submit = vi
       .spyOn(transport, "submit")
@@ -75,6 +79,29 @@ describe("host instruction outbox", () => {
     outbox = await HostInstructionOutbox.open(path.join(home, "source"), transport, now);
     await outbox.deliverReplies(enqueue);
     expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds a late reply across Stop and restart until its sender admits a prompt", async () => {
+    const origin = {
+      agentId: "sender",
+      destinationId: "receiver",
+      replyBehavior: "steer" as const,
+    };
+    const { id } = await outbox.submit(registration, request, origin);
+    await outbox.setReplyHold(origin.agentId, true);
+    vi.spyOn(transport, "submit").mockResolvedValue({ id, state: "completed", reply: "Done" });
+    await outbox.flush(registration);
+    outbox = await HostInstructionOutbox.open(path.join(home, "source"), transport, now);
+    const enqueue = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(undefined);
+    await outbox.setReplyHold("other", false);
+    await outbox.deliverReplies(enqueue);
+    expect(enqueue).not.toHaveBeenCalled();
+    await outbox.setReplyHold(origin.agentId, false);
+    await outbox.deliverReplies(enqueue);
+    await outbox.deliverReplies(enqueue);
+    await outbox.deliverReplies(enqueue);
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue).toHaveBeenLastCalledWith({ ...origin, id, text: "Done" });
   });
 
   it("retries after waking and restart with the original ID after a lost acknowledgment", async () => {

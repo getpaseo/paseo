@@ -1364,18 +1364,26 @@ async function waitForCapturedLog(
     },
   );
 
-  test(
-    "connected hosts return an explicit reply to the initiating agent without a reverse grant",
-    { timeout: 60000 },
-    async () => {
+  test.each(["idle", "steer", "queue", "unsupported"])(
+    "connected hosts return an explicit reply to the initiating agent without a reverse grant (%s)",
+    async (scenario) => {
       const cleanup: (() => Promise<unknown>)[] = [];
       const received = vi.fn();
+      const steer = vi.fn(async (_prompt: unknown) => ({ status: "accepted" as const }));
+      const interrupt = vi.fn();
+      const resume = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
       const answering = Promise.withResolvers<void>();
       try {
         await startRelay({ useLocalRelay: true });
         const source = await createTestPaseoDaemon({
-          agentClients: createTestAgentClients({ supportsMcpServers: true, onStartTurn: received }),
+          agentClients: createTestAgentClients({
+            supportsMcpServers: true,
+            onStartTurn: received,
+            onInterrupt: interrupt,
+            steerActiveTurn: scenario === "unsupported" ? undefined : steer,
+            beforeTurnComplete: () => resume.promise,
+          }),
         });
         cleanup.push(() => source.close());
         const destination = await createTestPaseoDaemon({
@@ -1435,6 +1443,12 @@ async function waitForCapturedLog(
           offer: registration.offer,
           token: registration.token,
         });
+        if (scenario !== "idle") {
+          await sender.client.sendAgentMessage(sender.agentId, "Keep working");
+          await expect.poll(() => received.mock.calls.length, { timeout: 10000 }).toBe(1);
+        } else {
+          resume.resolve();
+        }
         const submitted = await sender.mcp.callTool({
           name: "send_host_instruction",
           arguments: {
@@ -1442,6 +1456,7 @@ async function waitForCapturedLog(
             agentId: recipient.agentId,
             workspaceId: recipient.workspaceId,
             prompt: "Check the build",
+            ...(scenario === "queue" && { replyBehavior: "queue" }),
           },
         });
         expect(submitted.isError).not.toBe(true);
@@ -1453,8 +1468,25 @@ async function waitForCapturedLog(
         });
         expect(response.isError).not.toBe(true);
         finish.resolve();
-        await expect.poll(() => received.mock.calls.length, { timeout: 20000 }).toBe(1);
-        expect(parseAgentMessage(received.mock.calls[0]![0])).toMatchObject({
+        if (scenario === "steer") {
+          await expect.poll(() => steer.mock.calls.length, { timeout: 20000 }).toBe(1);
+          expect(received).toHaveBeenCalledTimes(1);
+        } else if (scenario !== "idle") {
+          await expect
+            .poll(async () => (await sender.client.listAgentQueue(sender.agentId)).items.length, {
+              timeout: 20000,
+            })
+            .toBe(1);
+          expect(steer).not.toHaveBeenCalled();
+          expect(received).toHaveBeenCalledTimes(1);
+        }
+        expect(interrupt).not.toHaveBeenCalled();
+        resume.resolve();
+        const expectedTurns = scenario === "queue" || scenario === "unsupported" ? 2 : 1;
+        await expect.poll(() => received.mock.calls.length, { timeout: 20000 }).toBe(expectedTurns);
+        const reply =
+          scenario === "steer" ? steer.mock.calls[0]![0] : received.mock.calls.at(-1)![0];
+        expect(parseAgentMessage(reply)).toMatchObject({
           source: { kind: "host-instruction", serverId },
           text: expect.stringContaining("Build passed"),
         });
@@ -1462,11 +1494,13 @@ async function waitForCapturedLog(
           .poll(() => source.daemon.agentManager.getAgent(sender.agentId)?.lastTurnOutcome)
           .toBe("completed");
       } finally {
+        resume.resolve();
         finish.resolve();
         for (const close of cleanup.toReversed()) await close();
         await stopRelay();
       }
     },
+    60000,
   );
 
   test(

@@ -35,7 +35,11 @@ import {
   summaryWindow,
 } from "./activity-summary.js";
 import { HostInstructionInbox, HostInstructionSchema, type InboxRequest } from "./inbox.js";
-import { HostInstructionOutbox, HostInstructionReceiptSchema } from "./outbox.js";
+import {
+  HostInstructionOutbox,
+  HostInstructionReceiptSchema,
+  type HostReplyBehavior,
+} from "./outbox.js";
 import { HostInstructionConversationTarget as ConversationTarget } from "./tool-output-schemas.js";
 import {
   InstructionFileWriter,
@@ -179,7 +183,10 @@ export class HostInstructionsRuntime {
   }
 
   private setStopHold(agentId: string, held: boolean, unadmitted?: ActiveInstruction): void {
-    void this.inbox.setStopHold(agentId, held, unadmitted).catch(() => {
+    void Promise.all([
+      this.inbox.setStopHold(agentId, held, unadmitted),
+      this.outbox.setReplyHold(agentId, held),
+    ]).catch(() => {
       this.options.logger.warn({ agentId, held }, "host_instruction_stop_hold_failed");
     });
   }
@@ -552,6 +559,7 @@ export class HostInstructionsRuntime {
   }
 
   async submit({
+    replyBehavior = "steer",
     callerAgentId,
     destinationId,
     agentId,
@@ -559,6 +567,7 @@ export class HostInstructionsRuntime {
     workspaceId,
   }: {
     callerAgentId?: string | null;
+    replyBehavior?: HostReplyBehavior;
     destinationId: string;
     agentId: string;
     prompt: string;
@@ -602,7 +611,7 @@ export class HostInstructionsRuntime {
         target: { kind: "conversation", workspaceId: targetWorkspace, agentId },
         prompt,
       },
-      callerAgentId ? { agentId: callerAgentId, destinationId } : undefined,
+      callerAgentId ? { agentId: callerAgentId, destinationId, replyBehavior } : undefined,
     );
   }
 
@@ -636,6 +645,7 @@ export class HostInstructionsRuntime {
     const results = await Promise.allSettled([
       this.relay?.stop(),
       this.inbox.flush(),
+      this.outbox.settled(),
       this.summaryGrants.flush(),
       ...unadmitted.map(async ({ claim, sourceId, id }) => {
         if ((await claim)?.state === "dispatching") await this.inbox.markBusy(sourceId, id);
@@ -898,17 +908,28 @@ export class HostInstructionsRuntime {
     );
     try {
       await this.outbox
-        .deliverReplies(async ({ agentId, destinationId, id, text }) => {
+        .deliverReplies(async ({ agentId, destinationId, id, text, replyBehavior }) => {
           if (this.stopped) throw new AgentManagerShuttingDownError();
           if (!(await this.resolveConversation(agentId))) return;
           const messageId = `host-reply-${id}`;
           const request = { destinationId, id, text };
+          let deferred = false;
           await receipts.accept({
             agentId,
             messageId,
             request,
             admit: async () => {
+              if (
+                this.stopped ||
+                this.outbox.isReplyHeld(id) ||
+                this.options.agentManager.getAgent(agentId)?.pendingPermissions.size
+              ) {
+                deferred = true;
+                return;
+              }
               await agentMessages.enqueue({
+                // Older outbox entries retain their original queue behavior.
+                activeTurnBehavior: replyBehavior ?? "queue",
                 recipientId: agentId,
                 messageId,
                 fingerprint: fingerprintRequest(request),
@@ -918,6 +939,7 @@ export class HostInstructionsRuntime {
               });
             },
           });
+          if (deferred) return false as const;
         })
         .catch(() => this.options.logger.warn("host_instruction_reply_queue_failed"));
       const relayEnabled = this.options.relay().enabled;
