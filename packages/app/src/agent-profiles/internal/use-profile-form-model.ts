@@ -18,7 +18,7 @@ import {
 import { useAgentProfileFormCatalog, useAgentProfileFormControls } from "./use-profile-form-inputs";
 
 /**
- * One model per mount. The sheet or drawer host keys its session on mode + profile id,
+ * One model per mount. The sheet and the profile page key their session on mode + profile id,
  * so create and edit never share an instance and reopening always starts from the record.
  */
 export function useAgentProfileFormModel(
@@ -54,10 +54,7 @@ export interface AgentProfileFormSession {
   remove: () => Promise<boolean>;
 }
 
-/**
- * Shared form session used by both the desktop inspector drawer and the modal sheet.
- * Lifting this above drawer/modal framing lets responsive switches preserve unsaved edits.
- */
+/** The form session shared by the profile page and the model picker's sheet. */
 export function useAgentProfileFormSession({
   serverId,
   mode,

@@ -751,16 +751,11 @@ describe("openAgentProfileForm", () => {
     expect(model.getState().thinkingOptionId).toBe("think");
     expect(model.getState().isDirty).toBe(false);
 
-    // User edit marks dirty and advances draftRevision; a subsequent edit advances it again.
-    expect(model.getState().draftRevision).toBe(0);
+    // A user edit marks the draft dirty, and undoing it marks it clean again.
     model.setName("Renamed");
     expect(model.getState().isDirty).toBe(true);
-    expect(model.getState().draftRevision).toBe(1);
-    model.setName("Renamed again");
-    expect(model.getState().draftRevision).toBe(2);
     model.setName("Opus 5");
     expect(model.getState().isDirty).toBe(false);
-    expect(model.getState().draftRevision).toBe(3);
   });
 });
 

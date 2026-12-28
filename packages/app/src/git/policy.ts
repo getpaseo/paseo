@@ -8,14 +8,21 @@ import type {
   PullRequestMergeable,
 } from "@getpaseo/protocol/messages";
 
+import type { GitCommandId } from "./commands";
 import type { MergeCapability } from "./merge-capability";
 
 export type GitActionId =
-  | "commit"
+  | "fetch"
   | "pull"
+  | "pull-rebase"
   | "push"
-  | "pull-and-push"
-  | "pr"
+  | "force-push"
+  | "sync"
+  | "commit"
+  | "commit-and-push"
+  | "commit-push-and-create-pr"
+  | "create-pr"
+  | "view-pr"
   | "merge-pr-squash"
   | "merge-pr-merge"
   | "merge-pr-rebase"
@@ -24,16 +31,23 @@ export type GitActionId =
   | "enable-pr-auto-merge-rebase"
   | "disable-pr-auto-merge"
   | "merge-branch"
-  | "merge-from-base"
-  | "archive-workspace";
+  | "merge-from-base";
 
 export interface GitAction {
   id: GitActionId;
+  /**
+   * The registry action that runs this. Absent for a choice only the menu offers, such as a
+   * second merge method.
+   */
+  commandId?: GitCommandId;
   label: string;
+  /** A shorter label for the primary button. The menu shows `label`. */
+  buttonLabel?: string;
   pendingLabel: string;
   successLabel: string;
   disabled: boolean;
   status: ActionStatus;
+  /** Why the action cannot run now. It stays listed, and running it shows this instead. */
   unavailableMessage?: string;
   icon?: ReactElement;
   /** When true, a menu separator should be rendered before this item. */
@@ -47,7 +61,7 @@ export interface GitActions {
   menu: GitAction[];
 }
 
-interface GitActionRuntimeState {
+export interface GitActionRuntimeState {
   disabled: boolean;
   status: ActionStatus;
   icon?: ReactElement;
@@ -168,6 +182,8 @@ export interface BuildGitActionsInput extends SyncRemotes {
   forgeBrandLabel: string;
   /** Short change-request noun label (e.g. "PR", "MR") for forge-neutral unavailable copy. */
   forgeChangeRequestNoun: string;
+  /** Picks the forge's wording in labels, such as "MR" for GitLab's merge requests. */
+  changeRequestContext: "mr" | undefined;
   githubAutoMergeActionsEnabled: boolean;
   hasPullRequest: boolean;
   pullRequestUrl: string | null;
@@ -187,22 +203,13 @@ export interface BuildGitActionsInput extends SyncRemotes {
   behindBaseCount: number;
   aheadOfOrigin: number | null;
   behindOfOrigin: number | null;
-  shouldPromoteArchive: boolean;
+  hasConflicts: boolean;
+  /** The host can run Fetch, Sync, Pull (Rebase) and Force Push. */
+  supportsRemoteOps: boolean;
   shipDefault: "merge" | "pr";
   runtime: Record<GitActionId, GitActionRuntimeState>;
 }
 
-type PullRequestActionId = Extract<
-  GitActionId,
-  | "pr"
-  | "merge-pr-squash"
-  | "merge-pr-merge"
-  | "merge-pr-rebase"
-  | "enable-pr-auto-merge-squash"
-  | "enable-pr-auto-merge-merge"
-  | "enable-pr-auto-merge-rebase"
-  | "disable-pr-auto-merge"
->;
 type PullRequestDirectMergeActionId = Extract<
   GitActionId,
   "merge-pr-squash" | "merge-pr-merge" | "merge-pr-rebase"
@@ -211,88 +218,25 @@ type PullRequestAutoMergeEnableActionId = Extract<
   GitActionId,
   "enable-pr-auto-merge-squash" | "enable-pr-auto-merge-merge" | "enable-pr-auto-merge-rebase"
 >;
-type PullRequestActionRole = "status" | "direct" | "auto";
 
-interface PullRequestActionModel {
-  readonly id: PullRequestActionId;
-  readonly role: PullRequestActionRole;
-  readonly build: (input: BuildGitActionsInput) => GitAction;
-}
-
-interface PullRequestDirectMergeActionModel {
-  readonly id: PullRequestDirectMergeActionId;
-  readonly role: "direct";
+interface PullRequestMergeMethodModel<Id extends GitActionId> {
+  readonly id: Id;
   readonly method: CheckoutPrMergeMethod;
-  readonly startsGroup: boolean;
 }
 
-interface PullRequestAutoMergeEnableActionModel {
-  readonly id: PullRequestAutoMergeEnableActionId;
-  readonly role: "auto";
-  readonly method: CheckoutPrMergeMethod;
-  readonly startsGroup: boolean;
-}
+const DIRECT_MERGE_MODELS: readonly PullRequestMergeMethodModel<PullRequestDirectMergeActionId>[] =
+  [
+    { id: "merge-pr-squash", method: "squash" },
+    { id: "merge-pr-merge", method: "merge" },
+    { id: "merge-pr-rebase", method: "rebase" },
+  ];
 
-const PULL_REQUEST_DIRECT_MERGE_ACTION_MODELS = [
-  {
-    id: "merge-pr-squash",
-    role: "direct",
-    method: "squash",
-    startsGroup: true,
-  },
-  {
-    id: "merge-pr-merge",
-    role: "direct",
-    method: "merge",
-    startsGroup: false,
-  },
-  {
-    id: "merge-pr-rebase",
-    role: "direct",
-    method: "rebase",
-    startsGroup: false,
-  },
-] as const satisfies readonly PullRequestDirectMergeActionModel[];
-
-const PULL_REQUEST_AUTO_MERGE_ENABLE_ACTION_MODELS = [
-  {
-    id: "enable-pr-auto-merge-squash",
-    role: "auto",
-    method: "squash",
-    startsGroup: true,
-  },
-  {
-    id: "enable-pr-auto-merge-merge",
-    role: "auto",
-    method: "merge",
-    startsGroup: false,
-  },
-  {
-    id: "enable-pr-auto-merge-rebase",
-    role: "auto",
-    method: "rebase",
-    startsGroup: false,
-  },
-] as const satisfies readonly PullRequestAutoMergeEnableActionModel[];
-
-const PULL_REQUEST_ACTION_MODELS: readonly PullRequestActionModel[] = [
-  { id: "pr", role: "status", build: buildPrAction },
-  ...PULL_REQUEST_DIRECT_MERGE_ACTION_MODELS.map((model) => ({
-    ...model,
-    build: (input: BuildGitActionsInput) => buildDirectPullRequestMergeAction(input, model),
-  })),
-  ...PULL_REQUEST_AUTO_MERGE_ENABLE_ACTION_MODELS.map((model) => ({
-    ...model,
-    build: (input: BuildGitActionsInput) => buildEnablePullRequestAutoMergeAction(input, model),
-  })),
-  {
-    id: "disable-pr-auto-merge",
-    role: "auto",
-    build: buildDisablePullRequestAutoMergeAction,
-  },
-];
-
-const REMOTE_ACTION_IDS: GitActionId[] = ["pull", "push", "pull-and-push"];
+const AUTO_MERGE_ENABLE_MODELS: readonly PullRequestMergeMethodModel<PullRequestAutoMergeEnableActionId>[] =
+  [
+    { id: "enable-pr-auto-merge-squash", method: "squash" },
+    { id: "enable-pr-auto-merge-merge", method: "merge" },
+    { id: "enable-pr-auto-merge-rebase", method: "rebase" },
+  ];
 
 export function narrowPullRequestState(state: string | null | undefined): "open" | "closed" | null {
   if (state === "open") return "open";
@@ -305,129 +249,21 @@ export function buildGitActions(input: BuildGitActionsInput): GitActions {
     return { primary: null, secondary: [], menu: [] };
   }
 
-  const allActions = new Map<GitActionId, GitAction>();
+  const secondary = getActionGroups(input)
+    .filter((group) => group.length > 0)
+    .flatMap((group, groupIndex) =>
+      group.map((id, index) => buildAction(input, id, groupIndex > 0 && index === 0)),
+    );
+  const primaryId = getPrimaryActionId(input);
+  const primary = secondary.find((action) => action.id === primaryId) ?? null;
 
-  allActions.set("commit", {
-    id: "commit",
-    label: i18n.t("workspace.git.actions.commit.label"),
-    pendingLabel: i18n.t("workspace.git.actions.commit.pending"),
-    successLabel: i18n.t("workspace.git.actions.commit.success"),
-    disabled: input.runtime.commit.disabled,
-    status: input.runtime.commit.status,
-    icon: input.runtime.commit.icon,
-    startsGroup: false,
-    handler: input.runtime.commit.handler,
-  });
-
-  allActions.set("pull", {
-    id: "pull",
-    label: i18n.t("workspace.git.actions.pull.label"),
-    pendingLabel: i18n.t("workspace.git.actions.pull.pending"),
-    successLabel: i18n.t("workspace.git.actions.pull.success"),
-    disabled: input.runtime.pull.disabled,
-    status: input.runtime.pull.status,
-    unavailableMessage: input.runtime.pull.disabled ? undefined : getPullUnavailableMessage(input),
-    icon: input.runtime.pull.icon,
-    startsGroup: false,
-    handler: input.runtime.pull.handler,
-  });
-
-  allActions.set("push", {
-    id: "push",
-    label: i18n.t("workspace.git.actions.push.label"),
-    pendingLabel: i18n.t("workspace.git.actions.push.pending"),
-    successLabel: i18n.t("workspace.git.actions.push.success"),
-    disabled: input.runtime.push.disabled,
-    status: input.runtime.push.status,
-    unavailableMessage: input.runtime.push.disabled ? undefined : getPushUnavailableMessage(input),
-    icon: input.runtime.push.icon,
-    startsGroup: false,
-    handler: input.runtime.push.handler,
-  });
-
-  allActions.set("pull-and-push", {
-    id: "pull-and-push",
-    label: i18n.t("workspace.git.actions.pullAndPush.label"),
-    pendingLabel: i18n.t("workspace.git.actions.pullAndPush.pending"),
-    successLabel: i18n.t("workspace.git.actions.pullAndPush.success"),
-    disabled: input.runtime["pull-and-push"].disabled,
-    status: input.runtime["pull-and-push"].status,
-    unavailableMessage: input.runtime["pull-and-push"].disabled
-      ? undefined
-      : getPullAndPushUnavailableMessage(input),
-    icon: input.runtime["pull-and-push"].icon,
-    startsGroup: false,
-    handler: input.runtime["pull-and-push"].handler,
-  });
-
-  for (const model of PULL_REQUEST_ACTION_MODELS) {
-    allActions.set(model.id, model.build(input));
-  }
-
-  allActions.set("merge-branch", {
-    id: "merge-branch",
-    label: i18n.t("workspace.git.actions.mergeBranch.label"),
-    pendingLabel: i18n.t("workspace.git.actions.mergeBranch.pending"),
-    successLabel: i18n.t("workspace.git.actions.mergeBranch.success"),
-    disabled: input.runtime["merge-branch"].disabled,
-    status: input.runtime["merge-branch"].status,
-    unavailableMessage: input.runtime["merge-branch"].disabled
-      ? undefined
-      : getMergeBranchUnavailableMessage(input),
-    icon: input.runtime["merge-branch"].icon,
-    startsGroup: false,
-    handler: input.runtime["merge-branch"].handler,
-  });
-
-  allActions.set("merge-from-base", {
-    id: "merge-from-base",
-    label: i18n.t("workspace.git.actions.mergeFromBase.label", { baseRef: input.baseRefLabel }),
-    pendingLabel: i18n.t("workspace.git.actions.mergeFromBase.pending"),
-    successLabel: i18n.t("workspace.git.actions.mergeFromBase.success"),
-    disabled: input.runtime["merge-from-base"].disabled,
-    status: input.runtime["merge-from-base"].status,
-    unavailableMessage: input.runtime["merge-from-base"].disabled
-      ? undefined
-      : getMergeFromBaseUnavailableMessage(input),
-    icon: input.runtime["merge-from-base"].icon,
-    startsGroup: true,
-    handler: input.runtime["merge-from-base"].handler,
-  });
-
-  allActions.set("archive-workspace", {
-    id: "archive-workspace",
-    label: i18n.t("workspace.git.actions.archive.label"),
-    pendingLabel: i18n.t("workspace.git.actions.archive.pending"),
-    successLabel: i18n.t("workspace.git.actions.archive.success"),
-    disabled: input.runtime["archive-workspace"].disabled,
-    status: input.runtime["archive-workspace"].status,
-    icon: input.runtime["archive-workspace"].icon,
-    startsGroup: true,
-    handler: input.runtime["archive-workspace"].handler,
-  });
-
-  const primaryActionId = getPrimaryActionId(input);
-  const primary = primaryActionId ? (allActions.get(primaryActionId) ?? null) : null;
-
-  const secondaryIds = [...REMOTE_ACTION_IDS];
-  if (!input.isOnBaseBranch) {
-    secondaryIds.push(...getFeatureActionIds(input));
-  }
-  secondaryIds.push("archive-workspace");
-
-  return {
-    primary,
-    secondary: secondaryIds
-      .filter((id) => id !== "archive-workspace" || primaryActionId !== "archive-workspace")
-      .map((id) => allActions.get(id)!),
-    menu: [],
-  };
+  return { primary, secondary, menu: [] };
 }
 
 /**
  * The actions a flattened list shows after the primary. `secondary` keeps the actions the policy
- * can promote to `primary`, and the translator rebuilds those objects, so a flattening consumer
- * has to drop the promoted one by id or it renders it twice.
+ * can promote to `primary`, so a flattening consumer has to drop the promoted one by id or it
+ * renders it twice.
  */
 export function actionsWithoutPrimary(gitActions: GitActions): GitAction[] {
   const primaryActionId = gitActions.primary?.id;
@@ -436,11 +272,50 @@ export function actionsWithoutPrimary(gitActions: GitActions): GitAction[] {
   );
 }
 
-function getPrimaryActionId(input: BuildGitActionsInput): GitActionId | null {
-  if (input.shouldPromoteArchive) {
-    return "archive-workspace";
+function getActionGroups(input: BuildGitActionsInput): GitActionId[][] {
+  const remoteOps = input.supportsRemoteOps;
+  const feature = !input.isOnBaseBranch;
+  const sync: GitActionId[] = [
+    ...(remoteOps ? (["fetch"] as const) : []),
+    "pull",
+    ...(remoteOps ? (["pull-rebase"] as const) : []),
+    "push",
+    ...(remoteOps ? (["force-push", "sync"] as const) : []),
+  ];
+  const commit: GitActionId[] = [
+    "commit",
+    "commit-and-push",
+    ...(feature ? (["commit-push-and-create-pr"] as const) : []),
+  ];
+  if (!feature) {
+    return [sync, commit];
   }
-  if (input.hasUncommittedChanges) {
+  const branch: GitActionId[] = [
+    ...(input.canMergeLocally ? (["merge-branch"] as const) : []),
+    "merge-from-base",
+  ];
+  return [sync, commit, getPullRequestActionIds(input), branch];
+}
+
+function getPullRequestActionIds(input: BuildGitActionsInput): GitActionId[] {
+  const ids: GitActionId[] = [hasPullRequestLink(input) ? "view-pr" : "create-pr"];
+  if (canMergePr(input)) {
+    ids.push(...getAllowedModels(input, DIRECT_MERGE_MODELS).map((model) => model.id));
+  }
+  if (canEnablePrAutoMerge(input)) {
+    ids.push(...getAllowedModels(input, AUTO_MERGE_ENABLE_MODELS).map((model) => model.id));
+  }
+  if (input.githubAutoMergeActionsEnabled && input.mergeCapability?.autoMergeEnabled === true) {
+    ids.push("disable-pr-auto-merge");
+  }
+  return ids;
+}
+
+function getPrimaryActionId(input: BuildGitActionsInput): GitActionId | null {
+  // Fetch is the floor, so a clean checkout in sync still has a button.
+  const floor = input.supportsRemoteOps ? "fetch" : null;
+  // Conflicts keep Commit in place, unavailable, until they are resolved.
+  if (input.hasConflicts || input.hasUncommittedChanges) {
     return "commit";
   }
   if (canPull(input)) {
@@ -449,188 +324,232 @@ function getPrimaryActionId(input: BuildGitActionsInput): GitActionId | null {
   if (canPush(input)) {
     return "push";
   }
-  if (canMergePr(input)) {
-    return getDefaultDirectPullRequestMergeActionId(input);
+  // An open pull request is the branch's way to ship: merge it once it is ready, and until then
+  // promote nothing else.
+  if (hasOpenPullRequest(input)) {
+    return canMergePr(input) ? (getPreferredDirectMergeActionId(input) ?? floor) : floor;
   }
-  if (canEnablePrAutoMerge(input)) {
-    return getDefaultEnablePullRequestAutoMergeActionId(input);
-  }
-  if (hasEnabledPrAutoMerge(input)) {
-    return "pr";
-  }
-  if (input.shipDefault === "pr" && canUsePullRequestActionAsShipDefault(input)) {
-    return "pr";
+  if (input.shipDefault === "pr" && canCreatePr(input)) {
+    return "create-pr";
   }
   if (!input.isOnBaseBranch && input.canMergeLocally && input.aheadCount > 0) {
     return "merge-branch";
   }
-  if (!input.isOnBaseBranch && canMergeFromBase(input)) {
+  if (canMergeFromBase(input)) {
     return "merge-from-base";
   }
-  if (input.githubFeaturesEnabled && input.hasPullRequest && input.pullRequestUrl) {
-    return "pr";
-  }
-
-  // Only Paseo-owned worktrees get Archive as a fallback primary action.
-  // Regular Git checkouts should not show the destructive archive CTA by default.
-  if (input.isPaseoOwnedWorktree) {
-    return "archive-workspace";
-  }
-
-  return null;
+  return floor;
 }
 
-function getPullRequestActionIds(filter: {
-  roles: readonly PullRequestActionRole[];
-  input: BuildGitActionsInput;
-}): PullRequestActionId[] {
-  return PULL_REQUEST_ACTION_MODELS.filter((model) => filter.roles.includes(model.role))
-    .filter((model) => shouldShowPullRequestAction(filter.input, model.id))
-    .map((model) => model.id);
+interface ActionPresentation {
+  commandId?: GitCommandId;
+  label: string;
+  buttonLabel?: string;
+  pendingLabel: string;
+  successLabel: string;
+  unavailableMessage?: string;
+  disabled?: boolean;
 }
 
-function getFeatureActionIds(input: BuildGitActionsInput): GitActionId[] {
-  return [
-    "merge-from-base",
-    ...(input.canMergeLocally ? (["merge-branch"] as const) : []),
-    ...getPullRequestActionIds({ roles: ["status", "direct", "auto"], input }),
-  ];
-}
-
-function getDefaultDirectPullRequestMergeActionId(
+function buildAction(
   input: BuildGitActionsInput,
-): PullRequestDirectMergeActionId {
-  return (
-    getPreferredDirectPullRequestMergeActionModel(input)?.id ??
-    PULL_REQUEST_DIRECT_MERGE_ACTION_MODELS[0].id
-  );
-}
-
-function getDefaultEnablePullRequestAutoMergeActionId(
-  input: BuildGitActionsInput,
-): PullRequestAutoMergeEnableActionId {
-  return (
-    getPreferredEnablePullRequestAutoMergeActionModel(input)?.id ??
-    PULL_REQUEST_AUTO_MERGE_ENABLE_ACTION_MODELS[0].id
-  );
-}
-
-function buildPrAction(input: BuildGitActionsInput): GitAction {
-  if (input.hasPullRequest && input.pullRequestUrl) {
-    return {
-      id: "pr",
-      label: i18n.t("workspace.git.actions.viewPr"),
-      pendingLabel: i18n.t("workspace.git.actions.viewPr"),
-      successLabel: i18n.t("workspace.git.actions.viewPr"),
-      disabled: input.runtime.pr.disabled,
-      status: input.runtime.pr.status,
-      unavailableMessage:
-        input.runtime.pr.disabled || input.githubFeaturesEnabled
-          ? undefined
-          : i18n.t("workspace.git.actions.unavailable.viewPrNoForge", {
-              brand: input.forgeBrandLabel,
-              noun: input.forgeChangeRequestNoun,
-            }),
-      icon: input.runtime.pr.icon,
-      startsGroup: false,
-      handler: input.runtime.pr.handler,
-    };
-  }
-
-  return {
-    id: "pr",
-    label: i18n.t("workspace.git.actions.createPr.label"),
-    pendingLabel: i18n.t("workspace.git.actions.createPr.pending"),
-    successLabel: i18n.t("workspace.git.actions.createPr.success"),
-    disabled: input.runtime.pr.disabled,
-    status: input.runtime.pr.status,
-    unavailableMessage: input.runtime.pr.disabled
-      ? undefined
-      : getCreatePrUnavailableMessage(input),
-    icon: input.runtime.pr.icon,
-    startsGroup: false,
-    handler: input.runtime.pr.handler,
-  };
-}
-
-function buildDirectPullRequestMergeAction(
-  input: BuildGitActionsInput,
-  model: PullRequestDirectMergeActionModel,
+  id: GitActionId,
+  startsGroup: boolean,
 ): GitAction {
-  const runtime = input.runtime[model.id];
-  const unavailableMessage = getMergePrUnavailableMessage(input);
+  const runtime = input.runtime[id];
+  const { unavailableMessage, disabled, ...presentation } = presentAction(input, id);
   return {
-    id: model.id,
-    label: getDirectPullRequestMergeActionLabel(model.id),
-    pendingLabel: i18n.t("workspace.git.actions.mergePr.pending"),
-    successLabel: i18n.t("workspace.git.actions.mergePr.success"),
-    disabled: runtime.disabled || shouldDisableMergePrAction(input),
+    ...presentation,
+    id,
+    disabled: runtime.disabled || disabled === true,
     status: runtime.status,
     unavailableMessage: runtime.disabled ? undefined : unavailableMessage,
     icon: runtime.icon,
-    startsGroup: model.startsGroup,
+    startsGroup,
     handler: runtime.handler,
   };
 }
 
-function buildEnablePullRequestAutoMergeAction(
+/** The label, pending label and success label stored under one translation key. */
+function labelsFor(
   input: BuildGitActionsInput,
-  model: PullRequestAutoMergeEnableActionModel,
-): GitAction {
-  const runtime = input.runtime[model.id];
+  key: string,
+): Pick<ActionPresentation, "label" | "pendingLabel" | "successLabel"> {
+  const options = { context: input.changeRequestContext };
   return {
-    id: model.id,
-    label: getEnablePullRequestAutoMergeActionLabel(model.id),
+    label: i18n.t(`workspace.git.actions.${key}.label`, options),
+    pendingLabel: i18n.t(`workspace.git.actions.${key}.pending`, options),
+    successLabel: i18n.t(`workspace.git.actions.${key}.success`, options),
+  };
+}
+
+function presentAction(input: BuildGitActionsInput, id: GitActionId): ActionPresentation {
+  switch (id) {
+    case "fetch":
+      return { commandId: "paseo.git.fetch", ...labelsFor(input, "fetch") };
+    case "pull":
+      return {
+        commandId: "paseo.git.pull",
+        ...labelsFor(input, "pull"),
+        unavailableMessage: getPullUnavailableMessage(input),
+      };
+    case "pull-rebase":
+      return {
+        commandId: "paseo.git.pull.rebase",
+        ...labelsFor(input, "pullRebase"),
+        unavailableMessage: getPullUnavailableMessage(input),
+      };
+    case "push":
+      return {
+        commandId: "paseo.git.push",
+        ...labelsFor(input, getPushLabelKey(input)),
+        unavailableMessage: getPushUnavailableMessage(input),
+      };
+    case "force-push":
+      return {
+        commandId: "paseo.git.push.force",
+        ...labelsFor(input, "forcePush"),
+        unavailableMessage: getForcePushUnavailableMessage(input),
+      };
+    case "sync":
+      return {
+        commandId: "paseo.git.sync",
+        ...labelsFor(input, "sync"),
+        unavailableMessage: getSyncUnavailableMessage(input),
+      };
+    case "commit":
+      return {
+        commandId: "paseo.git.commit",
+        ...labelsFor(input, "commit"),
+        unavailableMessage: getCommitUnavailableMessage(input),
+      };
+    case "commit-and-push":
+      return {
+        commandId: "paseo.git.commit.push",
+        ...labelsFor(input, "commitAndPush"),
+        unavailableMessage:
+          getCommitUnavailableMessage(input) ?? getPushAfterCommitUnavailableMessage(input),
+      };
+    case "commit-push-and-create-pr":
+      return {
+        commandId: "paseo.git.commit.pr",
+        ...labelsFor(input, "commitPushAndCreatePr"),
+        unavailableMessage: getCommitPushAndCreatePrUnavailableMessage(input),
+      };
+    case "create-pr":
+      return {
+        commandId: "paseo.git.pr.create",
+        ...labelsFor(input, "createPr"),
+        unavailableMessage: getCreatePrUnavailableMessage(input),
+      };
+    case "view-pr":
+      return presentViewPr(input);
+    case "disable-pr-auto-merge":
+      return presentDisableAutoMerge(input);
+    case "merge-branch":
+      return {
+        commandId: "paseo.git.branch.merge",
+        ...labelsFor(input, "mergeBranch"),
+        unavailableMessage: getMergeBranchUnavailableMessage(input),
+      };
+    case "merge-from-base":
+      return {
+        commandId: "paseo.git.branch.update",
+        ...labelsFor(input, "mergeFromBase"),
+        label: i18n.t("workspace.git.actions.mergeFromBase.label", { baseRef: input.baseRefLabel }),
+        unavailableMessage: getMergeFromBaseUnavailableMessage(input),
+      };
+    default:
+      return presentMergeMethodAction(input, id);
+  }
+}
+
+/** The choices that pick how a pull request is merged, now or once its checks pass. */
+function presentMergeMethodAction(
+  input: BuildGitActionsInput,
+  id: PullRequestDirectMergeActionId | PullRequestAutoMergeEnableActionId,
+): ActionPresentation {
+  switch (id) {
+    case "merge-pr-squash":
+      return presentDirectMerge(input, id, "squash");
+    case "merge-pr-merge":
+      return presentDirectMerge(input, id, "merge");
+    case "merge-pr-rebase":
+      return presentDirectMerge(input, id, "rebase");
+    case "enable-pr-auto-merge-squash":
+      return presentEnableAutoMerge("enableSquash");
+    case "enable-pr-auto-merge-merge":
+      return presentEnableAutoMerge("enableMerge");
+    case "enable-pr-auto-merge-rebase":
+      return presentEnableAutoMerge("enableRebase");
+  }
+}
+
+function presentViewPr(input: BuildGitActionsInput): ActionPresentation {
+  const label = i18n.t("workspace.git.actions.viewPr", { context: input.changeRequestContext });
+  return {
+    commandId: "paseo.git.pr.view",
+    label,
+    pendingLabel: label,
+    successLabel: label,
+    unavailableMessage: input.githubFeaturesEnabled
+      ? undefined
+      : i18n.t("workspace.git.actions.unavailable.viewPrNoForge", {
+          brand: input.forgeBrandLabel,
+          noun: input.forgeChangeRequestNoun,
+        }),
+  };
+}
+
+function presentDirectMerge(
+  input: BuildGitActionsInput,
+  id: PullRequestDirectMergeActionId,
+  method: CheckoutPrMergeMethod,
+): ActionPresentation {
+  const options = { context: input.changeRequestContext };
+  return {
+    commandId: id === getPreferredDirectMergeActionId(input) ? "paseo.git.pr.merge" : undefined,
+    label: i18n.t(`workspace.git.actions.mergePr.${method}`, options),
+    buttonLabel: i18n.t("workspace.git.actions.mergePr.label", options),
+    pendingLabel: i18n.t("workspace.git.actions.mergePr.pending", options),
+    successLabel: i18n.t("workspace.git.actions.mergePr.success", options),
+  };
+}
+
+function presentEnableAutoMerge(
+  key: "enableSquash" | "enableMerge" | "enableRebase",
+): ActionPresentation {
+  return {
+    label: i18n.t(`workspace.git.actions.autoMerge.${key}`),
     pendingLabel: i18n.t("workspace.git.actions.autoMerge.enabling"),
     successLabel: i18n.t("workspace.git.actions.autoMerge.enabled"),
-    disabled: runtime.disabled,
-    status: runtime.status,
-    icon: runtime.icon,
-    startsGroup: model.startsGroup,
-    handler: runtime.handler,
   };
 }
 
-function buildDisablePullRequestAutoMergeAction(input: BuildGitActionsInput): GitAction {
-  const runtime = input.runtime["disable-pr-auto-merge"];
-  const unavailableMessage =
-    input.mergeCapability?.canDisableAutoMerge === true
-      ? undefined
-      : i18n.t("workspace.git.actions.unavailable.autoMergeCannotDisable");
+function presentDisableAutoMerge(input: BuildGitActionsInput): ActionPresentation {
+  const canDisable = input.mergeCapability?.canDisableAutoMerge === true;
   return {
-    id: "disable-pr-auto-merge",
     label: i18n.t("workspace.git.actions.autoMerge.enabled"),
     pendingLabel: i18n.t("workspace.git.actions.autoMerge.disabling"),
     successLabel: i18n.t("workspace.git.actions.autoMerge.disabled"),
-    disabled: runtime.disabled || input.mergeCapability?.canDisableAutoMerge !== true,
-    status: runtime.status,
-    unavailableMessage: runtime.disabled ? undefined : unavailableMessage,
-    icon: runtime.icon,
-    startsGroup: true,
-    handler: runtime.handler,
+    disabled: !canDisable,
+    unavailableMessage: canDisable
+      ? undefined
+      : i18n.t("workspace.git.actions.unavailable.autoMergeCannotDisable"),
   };
 }
 
-function getDirectPullRequestMergeActionLabel(id: PullRequestDirectMergeActionId): string {
-  switch (id) {
-    case "merge-pr-squash":
-      return i18n.t("workspace.git.actions.mergePr.squash");
-    case "merge-pr-merge":
-      return i18n.t("workspace.git.actions.mergePr.merge");
-    case "merge-pr-rebase":
-      return i18n.t("workspace.git.actions.mergePr.rebase");
-  }
+function hasUnpublishedBranch(input: Pick<BuildGitActionsInput, "upstream">): boolean {
+  return input.upstream === "none" || input.upstream === "gone";
 }
 
-function getEnablePullRequestAutoMergeActionLabel(id: PullRequestAutoMergeEnableActionId): string {
-  switch (id) {
-    case "enable-pr-auto-merge-squash":
-      return i18n.t("workspace.git.actions.autoMerge.enableSquash");
-    case "enable-pr-auto-merge-merge":
-      return i18n.t("workspace.git.actions.autoMerge.enableMerge");
-    case "enable-pr-auto-merge-rebase":
-      return i18n.t("workspace.git.actions.autoMerge.enableRebase");
+export function getPushLabelKey(
+  input: Pick<BuildGitActionsInput, "hasPushRemote" | "upstream">,
+): "push" | "publish" | "republish" {
+  if (!input.hasPushRemote || !hasUnpublishedBranch(input)) {
+    return "push";
   }
+  return input.upstream === "gone" ? "republish" : "publish";
 }
 
 function canPull(input: BuildGitActionsInput): boolean {
@@ -646,14 +565,12 @@ function hasPushableCommits(input: BuildGitActionsInput): boolean {
     case "tracked":
       return (input.aheadOfOrigin ?? 0) > 0;
     case "none":
-      // A first push, which sets the upstream. The commits to send are the ones ahead of the base.
-      return input.aheadCount > 0;
     case "gone":
+      // Publishing creates the remote branch, so it has something to do without new commits.
+      return true;
     case "unknown":
-      // The branch has an upstream that is deleted or unreadable, so nothing counts the commits
-      // left to send. Paseo worktrees publish whenever the branch is ahead of its base, for
-      // example after a merged PR. Regular checkouts do not: Push would re-create a branch that
-      // was deleted.
+      // The upstream is unreadable, so nothing counts the commits left to send. Paseo worktrees
+      // push whenever the branch is ahead of its base.
       return input.isPaseoOwnedWorktree && input.aheadCount > 0;
   }
 }
@@ -667,24 +584,29 @@ function canMergeFromBase(input: BuildGitActionsInput): boolean {
   );
 }
 
-function canUsePullRequestActionAsShipDefault(input: BuildGitActionsInput): boolean {
-  if (input.isOnBaseBranch || !input.githubFeaturesEnabled) {
-    return false;
-  }
-  if (input.hasPullRequest) {
-    return input.pullRequestUrl !== null;
-  }
-  return input.aheadCount > 0;
+function hasPullRequestLink(input: BuildGitActionsInput): boolean {
+  return input.hasPullRequest && input.pullRequestUrl !== null;
+}
+
+function hasOpenPullRequest(input: BuildGitActionsInput): boolean {
+  return input.hasPullRequest && input.pullRequestState === "open" && !input.pullRequestIsMerged;
+}
+
+function canCreatePr(input: BuildGitActionsInput): boolean {
+  return (
+    !input.isOnBaseBranch &&
+    input.githubFeaturesEnabled &&
+    !input.hasPullRequest &&
+    input.aheadCount > 0
+  );
 }
 
 function canMergePr(input: BuildGitActionsInput): boolean {
   const capability = input.mergeCapability;
   const canMergeFromPullRequestStatus =
     input.githubFeaturesEnabled &&
-    input.hasPullRequest &&
-    input.pullRequestState === "open" &&
+    hasOpenPullRequest(input) &&
     !input.pullRequestIsDraft &&
-    !input.pullRequestIsMerged &&
     input.pullRequestMergeable !== "CONFLICTING" &&
     input.aheadCount > 0 &&
     !input.hasUncommittedChanges;
@@ -706,7 +628,7 @@ function canMergePr(input: BuildGitActionsInput): boolean {
     capability.directMergeReady &&
     !capability.autoMergeEnabled &&
     !capability.mergeBlockedByQueue &&
-    getAllowedDirectPullRequestMergeActionModels(input).length > 0
+    getAllowedModels(input, DIRECT_MERGE_MODELS).length > 0
   );
 }
 
@@ -715,26 +637,34 @@ function canEnablePrAutoMerge(input: BuildGitActionsInput): boolean {
   return (
     input.githubFeaturesEnabled &&
     input.githubAutoMergeActionsEnabled &&
-    input.hasPullRequest &&
-    input.pullRequestState === "open" &&
+    hasOpenPullRequest(input) &&
     !input.pullRequestIsDraft &&
-    !input.pullRequestIsMerged &&
     input.pullRequestMergeable !== "CONFLICTING" &&
     capability !== null &&
     !capability.autoMergeEnabled &&
     capability.canEnableAutoMerge &&
-    !capability.mergeBlockedByQueue &&
-    getAllowedAutoMergeEnableActionModels(input).length > 0
+    !capability.mergeBlockedByQueue
   );
 }
 
-function hasEnabledPrAutoMerge(input: BuildGitActionsInput): boolean {
-  return (
-    input.githubFeaturesEnabled &&
-    input.hasPullRequest &&
-    input.pullRequestUrl !== null &&
-    input.mergeCapability?.autoMergeEnabled === true
-  );
+function getAllowedModels<Id extends GitActionId>(
+  input: BuildGitActionsInput,
+  models: readonly PullRequestMergeMethodModel<Id>[],
+): readonly PullRequestMergeMethodModel<Id>[] {
+  const capability = input.mergeCapability;
+  if (capability === null) {
+    return models;
+  }
+  return models.filter((model) => capability.allowedMethods.includes(model.method));
+}
+
+function getPreferredDirectMergeActionId(
+  input: BuildGitActionsInput,
+): PullRequestDirectMergeActionId | null {
+  const allowed = getAllowedModels(input, DIRECT_MERGE_MODELS);
+  const preferred = input.mergeCapability?.preferredMethod ?? null;
+  const model = allowed.find((candidate) => candidate.method === preferred) ?? allowed[0];
+  return model?.id ?? null;
 }
 
 function getPullUnavailableMessage(input: BuildGitActionsInput): string | undefined {
@@ -760,35 +690,84 @@ function getPushUnavailableMessage(input: BuildGitActionsInput): string | undefi
   if ((input.behindOfOrigin ?? 0) > 0) {
     return i18n.t("workspace.git.actions.unavailable.pushBehind");
   }
-  if (hasPushableCommits(input)) {
-    return undefined;
-  }
-  if (input.upstream === "gone") {
-    return i18n.t("workspace.git.actions.unavailable.pushUpstreamGone");
-  }
-  return i18n.t("workspace.git.actions.unavailable.pushNothing");
-}
-
-function getPullAndPushUnavailableMessage(input: BuildGitActionsInput): string | undefined {
-  if (!input.hasPullRemote || !input.hasPushRemote) {
-    return i18n.t("workspace.git.actions.unavailable.pullAndPushNoRemote");
-  }
-  if (input.hasUncommittedChanges) {
-    return i18n.t("workspace.git.actions.unavailable.pullAndPushDirty");
-  }
-  if (input.behindOfOrigin === null) {
-    return i18n.t("workspace.git.actions.unavailable.pullAndPushNoIncoming");
-  }
-  if (input.behindOfOrigin === 0 && input.aheadOfOrigin === 0) {
-    return i18n.t("workspace.git.actions.unavailable.pullAndPushInSync");
-  }
-  if (input.behindOfOrigin === 0) {
-    return i18n.t("workspace.git.actions.unavailable.pullAndPushNoIncoming");
-  }
-  if ((input.aheadOfOrigin ?? 0) === 0) {
-    return i18n.t("workspace.git.actions.unavailable.pullAndPushNothingToPush");
+  if (!hasPushableCommits(input)) {
+    return i18n.t("workspace.git.actions.unavailable.pushNothing");
   }
   return undefined;
+}
+
+/** A force push is for replacing what the upstream has, so being behind does not stop it. */
+function getForcePushUnavailableMessage(input: BuildGitActionsInput): string | undefined {
+  if (!input.hasPushRemote) {
+    return i18n.t("workspace.git.actions.unavailable.pushNoRemote");
+  }
+  if (hasUnpublishedBranch(input)) {
+    return i18n.t("workspace.git.actions.unavailable.forcePushUnpublished");
+  }
+  if (input.aheadOfOrigin === 0) {
+    return i18n.t("workspace.git.actions.unavailable.pushNothing");
+  }
+  return undefined;
+}
+
+function getSyncUnavailableMessage(input: BuildGitActionsInput): string | undefined {
+  if (input.hasConflicts) {
+    return i18n.t("workspace.git.actions.unavailable.syncConflicts");
+  }
+  if (!input.hasPullRemote || !input.hasPushRemote) {
+    return i18n.t("workspace.git.actions.unavailable.syncNoRemote");
+  }
+  if (input.hasUncommittedChanges) {
+    return i18n.t("workspace.git.actions.unavailable.syncDirty");
+  }
+  if (hasUnpublishedBranch(input)) {
+    return i18n.t("workspace.git.actions.unavailable.syncUnpublished");
+  }
+  if (input.behindOfOrigin === 0 && input.aheadOfOrigin === 0) {
+    return i18n.t("workspace.git.actions.unavailable.syncInSync");
+  }
+  return undefined;
+}
+
+function getCommitUnavailableMessage(input: BuildGitActionsInput): string | undefined {
+  if (input.hasConflicts) {
+    return i18n.t("workspace.git.actions.unavailable.commitConflicts");
+  }
+  if (!input.hasUncommittedChanges) {
+    return i18n.t("workspace.git.actions.unavailable.commitNothing");
+  }
+  return undefined;
+}
+
+/** Whether the push that follows a commit can land. */
+function getPushAfterCommitUnavailableMessage(input: BuildGitActionsInput): string | undefined {
+  if (!input.hasPushRemote) {
+    return i18n.t("workspace.git.actions.unavailable.pushNoRemote");
+  }
+  if ((input.behindOfOrigin ?? 0) > 0) {
+    return i18n.t("workspace.git.actions.unavailable.pushBehind");
+  }
+  return undefined;
+}
+
+function getCommitPushAndCreatePrUnavailableMessage(
+  input: BuildGitActionsInput,
+): string | undefined {
+  if (input.hasConflicts) {
+    return i18n.t("workspace.git.actions.unavailable.commitConflicts");
+  }
+  if (!input.githubFeaturesEnabled) {
+    return i18n.t("workspace.git.actions.unavailable.createPrNoForge", {
+      brand: input.forgeBrandLabel,
+      noun: input.forgeChangeRequestNoun,
+    });
+  }
+  if (input.hasPullRequest) {
+    return i18n.t("workspace.git.actions.unavailable.createPrExists", {
+      noun: input.forgeChangeRequestNoun,
+    });
+  }
+  return getCommitUnavailableMessage(input) ?? getPushAfterCommitUnavailableMessage(input);
 }
 
 function getCreatePrUnavailableMessage(input: BuildGitActionsInput): string | undefined {
@@ -830,131 +809,4 @@ function getMergeFromBaseUnavailableMessage(input: BuildGitActionsInput): string
     });
   }
   return undefined;
-}
-
-function getMergePrUnavailableMessage(input: BuildGitActionsInput): string | undefined {
-  if (!input.githubFeaturesEnabled) {
-    return i18n.t("workspace.git.actions.unavailable.mergePrNoForge", {
-      brand: input.forgeBrandLabel,
-      noun: input.forgeChangeRequestNoun,
-    });
-  }
-  if (!input.hasPullRequest) {
-    return i18n.t("workspace.git.actions.unavailable.mergePrMissing");
-  }
-  if (input.pullRequestIsDraft) {
-    return i18n.t("workspace.git.actions.unavailable.mergePrDraft");
-  }
-  if (input.pullRequestIsMerged) {
-    return i18n.t("workspace.git.actions.unavailable.mergePrMerged");
-  }
-  if (input.pullRequestState === "closed") {
-    return i18n.t("workspace.git.actions.unavailable.mergePrClosed");
-  }
-  if (input.pullRequestMergeable === "CONFLICTING") {
-    return i18n.t("workspace.git.actions.unavailable.mergePrConflicts");
-  }
-  if (input.mergeCapability === null) {
-    return undefined;
-  }
-  if (input.mergeCapability.mergeBlockedByQueue) {
-    return i18n.t("workspace.git.actions.unavailable.mergePrQueue");
-  }
-  if (!input.mergeCapability.directMergeReady) {
-    return i18n.t("workspace.git.actions.unavailable.mergePrNotReady", {
-      brand: input.forgeBrandLabel,
-      noun: input.forgeChangeRequestNoun,
-    });
-  }
-  return undefined;
-}
-
-function shouldDisableMergePrAction(input: BuildGitActionsInput): boolean {
-  return !canMergePr(input);
-}
-
-function shouldShowPullRequestAction(
-  input: BuildGitActionsInput,
-  id: PullRequestActionId,
-): boolean {
-  if (id === "pr") {
-    return true;
-  }
-  if (id === "disable-pr-auto-merge") {
-    return input.githubAutoMergeActionsEnabled && input.mergeCapability?.autoMergeEnabled === true;
-  }
-  if (isDirectPullRequestMergeActionId(id)) {
-    return canMergePr(input) && getAllowedDirectPullRequestMergeActionIds(input).includes(id);
-  }
-  if (isEnablePullRequestAutoMergeActionId(id)) {
-    return canEnablePrAutoMerge(input) && getAllowedAutoMergeEnableActionIds(input).includes(id);
-  }
-  return false;
-}
-
-function isDirectPullRequestMergeActionId(
-  id: PullRequestActionId,
-): id is PullRequestDirectMergeActionId {
-  return PULL_REQUEST_DIRECT_MERGE_ACTION_MODELS.some((model) => model.id === id);
-}
-
-function isEnablePullRequestAutoMergeActionId(
-  id: PullRequestActionId,
-): id is PullRequestAutoMergeEnableActionId {
-  return PULL_REQUEST_AUTO_MERGE_ENABLE_ACTION_MODELS.some((model) => model.id === id);
-}
-
-function getAllowedDirectPullRequestMergeActionIds(
-  input: BuildGitActionsInput,
-): PullRequestDirectMergeActionId[] {
-  return getAllowedDirectPullRequestMergeActionModels(input).map((model) => model.id);
-}
-
-function getAllowedAutoMergeEnableActionIds(
-  input: BuildGitActionsInput,
-): PullRequestAutoMergeEnableActionId[] {
-  return getAllowedAutoMergeEnableActionModels(input).map((model) => model.id);
-}
-
-function getAllowedDirectPullRequestMergeActionModels(
-  input: BuildGitActionsInput,
-): readonly PullRequestDirectMergeActionModel[] {
-  return PULL_REQUEST_DIRECT_MERGE_ACTION_MODELS.filter((model) =>
-    isPullRequestMergeMethodAllowed(input, model.method),
-  );
-}
-
-function getAllowedAutoMergeEnableActionModels(
-  input: BuildGitActionsInput,
-): readonly PullRequestAutoMergeEnableActionModel[] {
-  return PULL_REQUEST_AUTO_MERGE_ENABLE_ACTION_MODELS.filter((model) =>
-    isPullRequestMergeMethodAllowed(input, model.method),
-  );
-}
-
-function getPreferredDirectPullRequestMergeActionModel(
-  input: BuildGitActionsInput,
-): PullRequestDirectMergeActionModel | null {
-  const allowed = getAllowedDirectPullRequestMergeActionModels(input);
-  const preferred = input.mergeCapability?.preferredMethod ?? null;
-  return allowed.find((model) => model.method === preferred) ?? allowed[0] ?? null;
-}
-
-function getPreferredEnablePullRequestAutoMergeActionModel(
-  input: BuildGitActionsInput,
-): PullRequestAutoMergeEnableActionModel | null {
-  const allowed = getAllowedAutoMergeEnableActionModels(input);
-  const preferred = input.mergeCapability?.preferredMethod ?? null;
-  return allowed.find((model) => model.method === preferred) ?? allowed[0] ?? null;
-}
-
-function isPullRequestMergeMethodAllowed(
-  input: BuildGitActionsInput,
-  method: CheckoutPrMergeMethod,
-): boolean {
-  const capability = input.mergeCapability;
-  if (capability === null) {
-    return true;
-  }
-  return capability.allowedMethods.includes(method);
 }

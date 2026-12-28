@@ -1,6 +1,6 @@
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
+import { SettingsIconButton } from "@/components/settings";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 
 /** Asking the provider again for its status, version and models. */
@@ -26,12 +26,11 @@ export function ProviderRefreshButton({ refresh }: { refresh: ProviderRefresh })
     ? t("settings.providers.diagnostic.refreshing")
     : t("settings.providers.diagnostic.refresh");
   return (
-    <Button
-      variant="ghost"
-      leftIcon={RotateCw}
+    <SettingsIconButton
+      icon={RotateCw}
+      label={label}
       onPress={refresh.run}
-      loading={refresh.busy}
-      accessibilityLabel={label}
+      busy={refresh.busy}
       testID="provider-refresh"
     />
   );

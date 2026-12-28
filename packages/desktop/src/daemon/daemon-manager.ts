@@ -340,17 +340,18 @@ async function launchDaemon(
   const home = runtime.home();
   const invocation = runtime.createInvocation();
   try {
-    await runtime.startInstance({
+    const { instance, spawned } = await runtime.startInstance({
       home,
       timeoutMs: 30_000,
       ...invocation,
       env: { ...invocation.env, PASEO_CLI: runtime.getBundledCliShimPath() },
       mode: "managed",
       desktopManaged: true,
-      onAcquired: (instance) => {
-        ownedLaunches.set(runtime, { home, instance });
+      onAcquired: (acquired) => {
+        ownedLaunches.set(runtime, { home, instance: acquired });
       },
     });
+    if (spawned) return statusOfSpawnedDaemon(home, instance);
   } catch (error) {
     const { DaemonInstanceError } = await loadDaemonControl();
     if (!(error instanceof DaemonInstanceError && error.code === "DAEMON_NOT_READY")) throw error;
@@ -468,6 +469,24 @@ async function stopSelectedDesktopDaemon(
     isSameDaemonInstance(selection.instance, launch.instance)
   )
     ownedLaunches.delete(runtime);
+}
+
+/** For a daemon just spawned from this app's bundle, paseo.pid and the app version say it all. */
+function statusOfSpawnedDaemon(home: string, instance: DaemonInstance): DesktopDaemonStatus {
+  return {
+    serverId: instance.serverId ?? "",
+    status: "running",
+    listen: instance.listen,
+    ownerEndpoint: instance.ownerEndpoint,
+    hostname: instance.hostname,
+    pid: instance.pid,
+    home,
+    version: resolveDesktopAppVersion(),
+    desktopManaged: true,
+    ownedByDesktop: true,
+    startedAt: instance.startedAt,
+    error: null,
+  };
 }
 
 export async function stopDesktopDaemon(

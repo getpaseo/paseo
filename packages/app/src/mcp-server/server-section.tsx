@@ -23,8 +23,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { TunnelProviderMenuItems, type TunnelProvidersLoad } from "@/tunnels/provider-picker";
+import { useMcpServer } from "./host";
 import type { McpServerConfigPatch, McpServerModel } from "./model";
 import { useCopy } from "./parts";
 import { customMcpUrl, hostMcpUrls, mcpUrlKind, tunnelView, type TunnelView } from "./presentation";
@@ -48,6 +49,7 @@ export function ServerSection({
   status: McpServerStatus;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const configure = useMutation({
     mutationFn: (patch: McpServerConfigPatch) => model.configure(patch),
   });
@@ -78,7 +80,8 @@ export function ServerSection({
           hint={t("mcpServer.server.enableHint")}
           labelAccessory={statusBadge}
           value={enabled}
-          onValueChange={configure.isPending ? undefined : setEnabled}
+          onValueChange={offline || configure.isPending ? undefined : setEnabled}
+          disabled={offline || configure.isPending}
           error={
             configure.error
               ? t("mcpServer.server.saveFailed", { message: configure.error.message })
@@ -145,10 +148,11 @@ function HostUrlRow({ status, url }: { status: McpServerStatus; url: string }) {
   );
 }
 
-function useTunnelProviders(serverId: string, model: McpServerModel) {
-  const providers = useFetchQuery({
+function useTunnelProviders(serverId: string) {
+  const providers = useHostQuery({
+    serverId,
     queryKey: ["mcp-server-tunnel-providers", serverId],
-    queryFn: () => model.listTunnelProviders(),
+    read: async (hostClient) => (await hostClient.listTunnelProviders()).providers,
     staleTimeMs: 30_000,
     dataShape: "list",
   });
@@ -228,13 +232,22 @@ function TunnelRow({
   status: McpServerStatus;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const copy = useCopy();
-  const providers = useTunnelProviders(serverId, model);
+  const providers = useTunnelProviders(serverId);
   const choose = useMutation({
     mutationFn: (tunnelProviderId: string | null) => model.configure({ tunnelProviderId }),
   });
   const { mutate } = choose;
-  const stop = useCallback(() => mutate(null), [mutate]);
+  const selectProvider = useCallback(
+    (tunnelProviderId: string) => {
+      if (!offline) mutate(tunnelProviderId);
+    },
+    [mutate, offline],
+  );
+  const stop = useCallback(() => {
+    if (!offline) mutate(null);
+  }, [mutate, offline]);
 
   const saved = tunnelView(status);
   // From the moment a provider is chosen or retried, the row shows the tunnel connecting.
@@ -271,9 +284,9 @@ function TunnelRow({
       testID="mcp-server-tunnel"
     >
       {view.kind === "none" ? (
-        <DropdownMenu>
+        <DropdownMenu key={offline ? "offline" : "online"}>
           <DropdownTrigger
-            disabled={view.requiresAuth}
+            disabled={offline || view.requiresAuth}
             accessibilityRole="button"
             accessibilityLabel={t("mcpServer.urls.tunnelAdd")}
             testID="mcp-server-tunnel-add"
@@ -283,8 +296,9 @@ function TunnelRow({
           <DropdownMenuContent side="bottom" align="end" width={280}>
             <TunnelProviderMenuItems
               load={providers.load}
+              disabled={offline || choose.isPending}
               onRetry={providers.retry}
-              onSelect={mutate}
+              onSelect={selectProvider}
               testID="mcp-server-tunnel"
             />
           </DropdownMenuContent>
@@ -300,18 +314,19 @@ function TunnelRow({
             <Button
               variant="outline"
               onPress={retry}
-              disabled={choose.isPending}
+              disabled={offline || choose.isPending}
               testID="mcp-server-tunnel-retry"
             >
               {t("common.actions.retry")}
             </Button>
           ) : null}
           <SettingsRowMenu
+            key={offline ? "offline" : "online"}
             label={t("mcpServer.urls.tunnelActions")}
-            disabled={choose.isPending}
+            disabled={offline || choose.isPending}
             testID="mcp-server-tunnel-menu"
           >
-            <DropdownMenuItem onSelect={stop} testID="mcp-server-tunnel-stop">
+            <DropdownMenuItem disabled={offline} onSelect={stop} testID="mcp-server-tunnel-stop">
               {t("mcpServer.urls.tunnelStop")}
             </DropdownMenuItem>
           </SettingsRowMenu>
@@ -332,6 +347,7 @@ function CustomUrlRow({
   onEdit(): void;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const copy = useCopy();
   const remove = useMutation({
     mutationFn: () => model.configure({ publicUrl: null }),
@@ -349,6 +365,7 @@ function CustomUrlRow({
       <SettingsAddRow
         label={t("mcpServer.urls.customUrlAdd")}
         onPress={onEdit}
+        disabled={offline}
         testID="mcp-server-public-url-add"
       />
     );
@@ -371,14 +388,23 @@ function CustomUrlRow({
           </Button>
         ) : null}
         <SettingsRowMenu
+          key={offline ? "offline" : "online"}
           label={t("mcpServer.urls.customUrlActions")}
-          disabled={remove.isPending}
+          disabled={offline || remove.isPending}
           testID="mcp-server-public-url-menu"
         >
-          <DropdownMenuItem onSelect={onEdit} testID="mcp-server-public-url-edit">
+          <DropdownMenuItem
+            disabled={offline}
+            onSelect={onEdit}
+            testID="mcp-server-public-url-edit"
+          >
             {t("mcpServer.urls.customUrlEdit")}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={removeUrl} testID="mcp-server-public-url-remove">
+          <DropdownMenuItem
+            disabled={offline}
+            onSelect={removeUrl}
+            testID="mcp-server-public-url-remove"
+          >
             {t("mcpServer.urls.customUrlRemove")}
           </DropdownMenuItem>
         </SettingsRowMenu>
@@ -448,6 +474,7 @@ function CustomUrlForm({
   onDone(): void;
 }) {
   const { t } = useTranslation();
+  const offline = useMcpServer(model).host !== "online";
   const [url, setUrl] = useState(status.publicUrl ?? "");
   const save = useMutation({
     mutationFn: (publicUrl: string | null) => model.configure({ publicUrl }),
@@ -457,6 +484,14 @@ function CustomUrlForm({
   const submit = useCallback(() => mutate(url.trim() || null), [mutate, url]);
   return (
     <View style={styles.stack}>
+      {offline ? (
+        <InlineAlert
+          size="sm"
+          variant="warning"
+          title={t("mcpServer.unavailable")}
+          testID="mcp-server-public-url-offline"
+        />
+      ) : null}
       <Field label={t("mcpServer.urls.customUrl")} hint={t("mcpServer.urls.customUrlHint")}>
         <FormTextInput
           initialValue={status.publicUrl ?? ""}
@@ -480,7 +515,7 @@ function CustomUrlForm({
         variant="default"
         onPress={submit}
         loading={save.isPending}
-        disabled={save.isPending}
+        disabled={offline || save.isPending}
         testID="mcp-server-public-url-save"
       >
         {t("common.actions.save")}

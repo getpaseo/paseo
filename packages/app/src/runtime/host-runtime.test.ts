@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppStateStatus } from "react-native";
 import {
   bindHostRuntimeAppState,
@@ -31,7 +31,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
-import { upsertDesktopDaemonConnection } from "./daemon-start-service";
+import { DaemonStartService, upsertDesktopDaemonConnection } from "./daemon-start-service";
 import {
   buildRoutedProbeClientConfig,
   buildRuntimeClientConfig,
@@ -44,6 +44,10 @@ import {
 import type { DaemonProbeResult } from "@/utils/test-daemon-connection";
 import { createAppDeviceKeyStore } from "@/devices/device-key-store";
 import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
+import { answerTimelineRead, createTestTimelineProjection } from "@/test/timeline-page";
+import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
+import type { TimelineResponsePayload } from "@/timeline/viewed-timeline-sync";
 import { replicaPayloadBytes } from "./replica-cache/payload-bytes";
 import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cache/row-store";
 
@@ -75,6 +79,8 @@ class FakeDaemonClient {
   > = [];
   public sentAgentMessages: Array<Parameters<DaemonClient["sendAgentMessage"]>> = [];
   public sendAgentMessageFailures: Error[] = [];
+  public fetchAgentTimeline: DaemonClient["fetchAgentTimeline"] = () =>
+    Promise.reject(new Error("No timeline was expected to be read"));
   private agentUpdateListeners = new Set<
     (message: Extract<SessionOutboundMessage, { type: "agent_update" }>) => void
   >();
@@ -602,6 +608,36 @@ function nextHostConfirmationChange(store: HostRuntimeStore): Promise<void> {
       resolve();
     });
   });
+}
+
+/** Relay dials that never settle, as while the daemon behind the relay is down. */
+function withUnansweredRelay(onDial: () => void) {
+  return (base: HostRuntimeControllerDeps): HostRuntimeControllerDeps => ({
+    ...base,
+    connectToDaemon: (input) => {
+      if (input.connection.type !== "relay") return base.connectToDaemon(input);
+      onDial();
+      return new Promise(() => {});
+    },
+  });
+}
+
+/** What the desktop start command returns for a managed daemon that is up. */
+function runningDaemonStatus(input: { serverId: string; ownerEndpoint: string }) {
+  return {
+    status: "running" as const,
+    home: "/home",
+    desktopManaged: true,
+    ownedByDesktop: true,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    pid: 1234,
+    listen: "127.0.0.1:6767",
+    ownerEndpoint: input.ownerEndpoint,
+    serverId: input.serverId,
+    hostname: "desktop",
+    version: "1.0.0",
+    error: null,
+  };
 }
 
 /** A dial that hangs until its attempt aborts, as a host that never answers does. */
@@ -2467,20 +2503,10 @@ describe("HostRuntimeController", () => {
           if (snap) observedStatuses.push(snap.connectionStatus);
         });
 
-        const result = await upsertDesktopDaemonConnection(store, {
-          status: "running",
-          home: "/home",
-          desktopManaged: true,
-          ownedByDesktop: true,
-          startedAt: "2026-01-01T00:00:00.000Z",
-          pid: 1234,
-          listen: "127.0.0.1:6767",
-          ownerEndpoint,
-          serverId: initialHost.serverId,
-          hostname: "desktop",
-          version: "1.0.0",
-          error: null,
-        });
+        const result = await upsertDesktopDaemonConnection(
+          store,
+          runningDaemonStatus({ serverId: initialHost.serverId, ownerEndpoint }),
+        );
         expect(result).toEqual({ ok: true });
         await vi.advanceTimersByTimeAsync(0);
 
@@ -2502,6 +2528,112 @@ describe("HostRuntimeController", () => {
       }
     },
   );
+
+  describe("when the managed daemon reports ready for a saved host", () => {
+    const ownerEndpoint = "/run/user/1000/paseo/owner-managed.sock";
+    const ownerSocket: HostConnection = {
+      id: `socket:${ownerEndpoint}`,
+      type: "directSocket",
+      path: ownerEndpoint,
+    };
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+
+    async function launchSavedHost(
+      connections: HostConnection[],
+      latencies: Record<string, number | Error>,
+      deps: (base: HostRuntimeControllerDeps) => HostRuntimeControllerDeps = (base) => base,
+    ) {
+      const host = makeHost({
+        serverId: "srv_managed",
+        connections,
+        preferredConnectionId: ownerSocket.id,
+      });
+      const clients: FakeDaemonClient[] = [];
+      const base = makeDeps(latencies, clients);
+      const store = new HostRuntimeStore({
+        storage: createMemoryHostRuntimeStorage({
+          "@paseo:daemon-registry": JSON.stringify([host]),
+          "@paseo:e2e": "1",
+        }),
+        deps: deps(base),
+      });
+      onTestFinished(() => store.syncHosts([]));
+      await store.boot();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const daemonStart = new DaemonStartService({
+        store,
+        startDesktopDaemon: async () =>
+          runningDaemonStatus({ serverId: host.serverId, ownerEndpoint }),
+      });
+      return {
+        clients,
+        snapshot: () => store.getSnapshot(host.serverId),
+        async daemonReportsReady() {
+          expect(await daemonStart.start()).toEqual({ ok: true });
+          await vi.advanceTimersByTimeAsync(0);
+        },
+      };
+    }
+
+    beforeEach(useHostRuntimeClock);
+
+    it("connects without waiting for the retry timer", async () => {
+      const latencies: Record<string, number | Error> = { [ownerSocket.id]: new Error("ENOENT") };
+      const app = await launchSavedHost([ownerSocket], latencies);
+      expect(app.snapshot()?.connectionStatus).not.toBe("online");
+
+      latencies[ownerSocket.id] = 1;
+      await app.daemonReportsReady();
+
+      expect(app.snapshot()?.activeConnectionId).toBe(ownerSocket.id);
+      expect(app.snapshot()?.connectionStatus).toBe("online");
+    });
+
+    it("does not wait for another route that is still being probed from launch", async () => {
+      const relay: HostConnection = {
+        id: "relay:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        daemonPublicKeyB64: "pk_test",
+      };
+      const latencies: Record<string, number | Error> = { [ownerSocket.id]: new Error("ENOENT") };
+      let relayDials = 0;
+      const countDial = () => {
+        relayDials += 1;
+      };
+      const app = await launchSavedHost(
+        [ownerSocket, relay],
+        latencies,
+        withUnansweredRelay(countDial),
+      );
+      expect(relayDials).toBe(1);
+
+      latencies[ownerSocket.id] = 1;
+      await app.daemonReportsReady();
+
+      expect(app.snapshot()?.activeConnectionId).toBe(ownerSocket.id);
+      expect(app.snapshot()?.connectionStatus).toBe("online");
+    });
+
+    it("probes nothing for a host that already connected to a running daemon", async () => {
+      const app = await launchSavedHost([ownerSocket, loopbackTcp], {
+        [ownerSocket.id]: 1,
+        [loopbackTcp.id]: 3,
+      });
+      expect(app.snapshot()?.connectionStatus).toBe("online");
+      const dialedAtLaunch = app.clients.length;
+
+      await app.daemonReportsReady();
+
+      expect(app.clients).toHaveLength(dialedAtLaunch);
+      expect(app.snapshot()?.activeConnectionId).toBe(ownerSocket.id);
+    });
+  });
 
   it("switches to an already-saved local IPC route when preferredConnectionId updates to it", async () => {
     useHostRuntimeClock();
@@ -6565,6 +6697,81 @@ describe("HostRuntimeStore", () => {
   });
 });
 
+describe("HostRuntimeStore reloading a chat", () => {
+  it("shows the host's rows, not the answer to a read sent before the reload", async () => {
+    const host = makeHost();
+    const agentId = "agent-reloaded";
+    const client = new FakeDaemonClient();
+    const reads: ReturnType<typeof createDeferred<TimelineResponsePayload>>[] = [];
+    client.fetchAgentTimeline = () => {
+      const read = createDeferred<TimelineResponsePayload>();
+      reads.push(read);
+      return read.promise;
+    };
+    const page = (text: string): TimelineResponsePayload => {
+      const history = createTestTimelineProjection("claude");
+      const item = { type: "assistant_message" as const, text, messageId: "reply" };
+      history.append({ seq: 1, item, turnId: "turn", timestamp: "2026-12-27T10:00:00.000Z" });
+      const request = planTimelineTailFetch();
+      return answerTimelineRead({
+        history,
+        head: 1,
+        request,
+        limit: request.limit,
+        epoch: "epoch-1",
+        agentId,
+        agent: null,
+      });
+    };
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => client as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          client.setConnectionState({ status: "connected" });
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    onTestFinished(() => {
+      store.syncHosts([]);
+      useSessionStore.getState().clearSession(host.serverId);
+    });
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const owner = store.createViewedTimelineOwner(host.serverId, {
+      afterPaint: createManualAfterPaintScheduler(),
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: new Promise(() => undefined), release: async () => undefined }),
+      fetchPage: () => new Promise(() => undefined),
+      fetchLatestTail: async () => undefined,
+      reportError: () => undefined,
+    });
+    onTestFinished(() => owner.dispose());
+    useSessionStore.getState().setViewedTimelineSync(host.serverId, owner);
+    owner.replaceVisibleAgentIds("test", [agentId]);
+    const shownText = () => {
+      const session = useSessionStore.getState().sessions[host.serverId];
+      return session?.agentStreamTail.get(agentId)?.map((item) => "text" in item && item.text);
+    };
+
+    const earlier = store.fetchAgentTimeline(host.serverId, agentId, planTimelineTailFetch());
+    const reload = store.replaceAgentTimeline(host.serverId, agentId);
+    expect(reads).toHaveLength(2);
+    reads[0].resolve(page("damaged"));
+    await earlier;
+    expect(shownText()).toEqual(["damaged"]);
+    reads[1].resolve(page("repaired"));
+    await reload;
+    expect(shownText()).toEqual(["repaired"]);
+  });
+});
+
 describe("readInitialDaemonConnectionHint", () => {
   it("returns null when no hint is present", () => {
     expect(readInitialDaemonConnectionHint({ isWebRuntime: true })).toBeNull();
@@ -7325,14 +7532,14 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
   /** A connect link that carries its password, opened from outside the app. */
   async function openPasswordLink(connect: (client: FakeDaemonClient) => void) {
-    const probes: Array<{ password: string | undefined; enrollNewKey: boolean | undefined }> = [];
+    const probes: Array<{ password: string | undefined; invite: string | undefined }> = [];
     const storage = createMemoryHostRuntimeStorage();
     const store = new HostRuntimeStore({
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host, enrollNewKey }) => {
-          probes.push({ password: host.password, enrollNewKey });
+        connectToDaemon: async ({ host, invite }) => {
+          probes.push({ password: host.password, invite });
           const client = makeConnectedProbeClient(0);
           connect(client);
           return {
@@ -7358,7 +7565,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     await expect(opened).resolves.toMatchObject({ status: "connected", serverId: "srv_link_pw" });
 
-    expect(probes).toContainEqual({ password: "link-secret", enrollNewKey: true });
+    expect(probes).toContainEqual({ password: "link-secret", invite: undefined });
     expect(store.getHosts().map((host) => host.password)).toEqual(["link-secret"]);
     store.syncHosts([]);
   });

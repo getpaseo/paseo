@@ -1,10 +1,10 @@
 import { createRequire } from "node:module";
-import { QueryClient, CancelledError, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, CancelledError, QueryObserver, onlineManager } from "@tanstack/react-query";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { applyProvidersSnapshotUpdate } from "./push-router";
-import { replicaQueryOptions } from "@/data/query";
+import { withFreshness } from "@/data/query";
 import { createProviderSnapshotCache } from "./provider-snapshot-cache";
 import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { describe, expect, it } from "vitest";
@@ -17,6 +17,7 @@ import {
   providersSnapshotQueryRoot,
   providersSnapshotRequestOptions,
   refreshAndApplyProvidersSnapshot,
+  replaceProvidersSnapshotFetch,
 } from "@/data/providers-snapshot";
 
 describe("providers snapshot query scope", () => {
@@ -355,9 +356,12 @@ describe("asking a provider again", () => {
 
     const observer = new QueryObserver(
       queryClient,
-      replicaQueryOptions(
-        providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
-      ),
+      withFreshness({
+        ...providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
+        dataShape: "value",
+        staleTimeMs: "untilInvalidated",
+        gcTime: Infinity,
+      }),
     );
     const loading = nextDownload();
     const unsubscribe = observer.subscribe(() => {});
@@ -480,6 +484,38 @@ describe("asking a provider again", () => {
       host.dispose();
     }
   });
+});
+
+// The host may be on this machine or the local network while the browser reports offline.
+it("reads the host's list while the browser reports offline", async () => {
+  const serverId = "offline-host";
+  const cache = createProviderSnapshotCache(createStorage());
+  const queryClient = new QueryClient();
+  let asked = 0;
+  // Named by hash alone at first, so the body is a second read.
+  const client = {
+    async getProvidersSnapshot() {
+      const { compactSnapshot, ...named } = snapshot;
+      asked += 1;
+      return asked === 1 ? named : { ...named, compactSnapshot };
+    },
+  };
+  onlineManager.setOnline(false);
+  try {
+    const read = await replaceProvidersSnapshotFetch({
+      client,
+      queryClient,
+      serverId,
+      cwd: snapshot.cwd,
+      cache,
+    });
+    expect(read.compactSnapshot).toEqual(snapshot.compactSnapshot);
+    expect(asked).toBe(2);
+  } finally {
+    onlineManager.setOnline(true);
+    queryClient.clear();
+    replaceProviderSnapshotIcons(serverId, []);
+  }
 });
 
 describe("provider snapshot publication identity", () => {

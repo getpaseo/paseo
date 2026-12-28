@@ -2,7 +2,6 @@ import { useCallback, useMemo, type ComponentType } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
 import {
   SheetBottomInset,
@@ -175,7 +174,7 @@ function SheetFileMenu({ path, onClose }: { path: string; onClose: () => void })
   return (
     <DropdownMenu compactMode="sheet">
       <SheetHeaderMenuButton
-        icon={Ellipsis}
+        icon="more"
         label={t("workspace.fileActions.moreActions")}
         testID="sheet-file-menu-trigger"
       />

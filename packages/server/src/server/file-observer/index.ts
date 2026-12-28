@@ -29,6 +29,8 @@ export interface FileObserverOptions {
 export type FileObserverCallback = (error: Error | null, events: FileChange[]) => void;
 
 export interface FileObserverSubscription {
+  // Both are barriers. Once `updateIgnore` resolves, nothing below a newly excluded path is
+  // delivered. Once `unsubscribe` resolves, no scan, queued event, handle or callback remains.
   updateIgnore(paths: string[]): Promise<void>;
   unsubscribe(): Promise<void>;
 }

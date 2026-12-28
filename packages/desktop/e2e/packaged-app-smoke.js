@@ -1070,6 +1070,34 @@ async function smokeCliShim({ appPath, env }) {
   assertCleanDaemonStatusOutput(`${result.stdout}\n${result.stderr}`);
 }
 
+function smokeDesktopCliPassthrough({ appPath, env }) {
+  // xvfb-run can merge stderr into stdout. Keep the launcher's diagnostics separate.
+  const launch = getLaunchCommand("sh", [
+    "-c",
+    'exec "$@" 2>&3',
+    "sh",
+    getExecutablePath(appPath),
+    "plugin",
+    "ls",
+    "--json",
+  ]);
+  const result = spawnSync(launch.command, launch.args, {
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
+    timeout: DAEMON_STATUS_CALL_TIMEOUT_MS,
+  });
+  if (result.error) throw result.error;
+  assert.equal(
+    result.status,
+    0,
+    `Desktop CLI passthrough failed: ${result.stderr}${result.output[3]}`,
+  );
+  const plugins = JSON.parse(result.stdout);
+  assert.ok(Array.isArray(plugins), "Desktop CLI passthrough must emit a JSON plugin list");
+  console.log("Packaged desktop smoke: direct CLI passthrough emitted a clean JSON plugin list");
+}
+
 async function smokeColdCliDaemonStart({ appPath }) {
   const home = createTempDir("paseo-smoke-cli-daemon-home-");
   const pidPath = path.join(home, "paseo.pid");
@@ -1405,6 +1433,9 @@ async function smokePackagedDesktopApp({
     await assertBuiltinPluginsStarted(listen);
     console.log("Packaged desktop smoke: every built-in plugin started");
     await smokeCliShim({ appPath, env });
+    if (process.platform === "linux") {
+      smokeDesktopCliPassthrough({ appPath, env });
+    }
     await smokeCliTerminal({ appPath, env });
     if (expectedSandbox !== undefined) {
       await assertSandboxState({ browser, page, expectedSandbox, stdout, stderr });
@@ -1444,6 +1475,7 @@ async function smokePackagedDesktopApp({
 
 module.exports = {
   assertDarwinSigningAndLibraryValidation,
+  smokeDesktopCliPassthrough,
   smokePackagedDesktopApp,
 };
 

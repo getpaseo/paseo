@@ -28,6 +28,7 @@ import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-ap
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { userScrollsTimelineToHistoryStart } from "../support/helpers/timeline-pagination";
 import { rewindConversationAt } from "../support/helpers/rewind-flow";
+import { refuseNextReload, reloadAgentFromTabMenu } from "../support/helpers/workspace-tabs";
 
 const DIRECT_PROVIDER = {
   id: "direct-example",
@@ -568,6 +569,32 @@ test.describe.serial("Provider switching in chat", () => {
       await expect(composerError(page)).toHaveCount(0);
     } finally {
       gate.restore();
+      await workspace.cleanup();
+    }
+  });
+
+  test("cancelling a staged switch keeps what Reload agent said", async ({ page }) => {
+    const refusal = "Provider needs an API key before it can start";
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const workspace = await seedMockAgentWorkspace({
+      repoPrefix: "provider-switch-reload-error-",
+      title: "Provider switch reload error",
+    });
+    const gate = await installDaemonWebSocketGate(page);
+
+    try {
+      await openAgentRoute(page, workspace);
+      await approveClientPluginsInUi(page, [DIRECT_PROVIDER.pluginId]);
+      await expectComposerVisible(page);
+      refuseNextReload(gate, refusal);
+      await reloadAgentFromTabMenu(page, workspace.agentId);
+      await expect(composerError(page)).toContainText(refusal);
+
+      await stageDirectProviderDesktop(page);
+      await page.getByTestId("cancel-staged-provider-switch").click();
+      await expect(page.getByTestId("staged-provider-switch-banner")).toHaveCount(0);
+      await expect(composerError(page)).toContainText(refusal);
+    } finally {
       await workspace.cleanup();
     }
   });

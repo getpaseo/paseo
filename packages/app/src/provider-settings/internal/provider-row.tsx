@@ -8,14 +8,15 @@ import {
 } from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
 import { describeBlocker } from "./blocker";
-import { rowHasSwitch, type RowSummary } from "./row-summary";
+import type { RowSummary } from "./row-summary";
 
 export interface ProviderRowProps {
   provider: string;
   label: string;
   icon: ReactNode;
   summary: RowSummary;
-  enabled: boolean;
+  /** Null when the provider cannot be turned on or off. */
+  enabled: boolean | null;
   /** The Enabled switch cannot be used: it is being saved, or the provider removed. */
   busy: boolean;
   /** A Check again asked for from this row is running. */
@@ -24,6 +25,8 @@ export interface ProviderRowProps {
   menu: SettingsRowHeaderMenu | undefined;
   /** This provider's page is open beside the list. */
   selected?: boolean;
+  /** Set when the row can be dragged to another place in the list. */
+  reorder?: { dragging: boolean };
   onOpen: (provider: string) => void;
   onToggle: (enabled: boolean) => void;
 }
@@ -42,6 +45,7 @@ export function ProviderRow({
   checking,
   menu,
   selected = false,
+  reorder,
   onOpen,
   onToggle,
 }: ProviderRowProps) {
@@ -50,18 +54,25 @@ export function ProviderRow({
   const hint: ReturnType<typeof describeRowSummary> = checking
     ? { text: t("settings.providers.installation.checking"), mark: "busy" }
     : describeRowSummary(summary, t);
-  const hasSwitch = rowHasSwitch(summary);
   // A row with nothing to switch keeps the switch's place, so its menu lines up with the others.
   const toggle = useMemo(
     () => (
       <Switch
-        value={hasSwitch ? enabled : null}
+        value={enabled}
         onValueChange={onToggle}
         disabled={busy}
         accessibilityLabel={t("settings.providers.enableProvider", { name: label })}
       />
     ),
-    [busy, enabled, hasSwitch, label, onToggle, t],
+    [busy, enabled, label, onToggle, t],
+  );
+  const handle = useMemo(
+    () =>
+      reorder && {
+        label: t("settings.providers.reorderProvider", { name: label }),
+        dragging: reorder.dragging,
+      },
+    [label, reorder, t],
   );
   return (
     <SettingsItemRow
@@ -71,6 +82,7 @@ export function ProviderRow({
       hintStatus={hint.mark}
       control={toggle}
       menu={menu}
+      handle={handle}
       accessibilityLabel={t("settings.providers.providerDetails", { name: label })}
       onPress={handleOpen}
       selected={selected}

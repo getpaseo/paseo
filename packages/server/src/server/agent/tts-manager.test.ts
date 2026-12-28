@@ -13,6 +13,8 @@ function isAudioOutputMessage(message: SessionOutboundMessage): message is Audio
 }
 
 class FakeTts implements TextToSpeechProvider {
+  public readonly id = "fake";
+
   async synthesizeSpeech(): Promise<{ stream: Readable; format: string }> {
     return {
       stream: Readable.from([Buffer.from("a"), Buffer.from("b")]),
@@ -55,6 +57,7 @@ describe("TTSManager", () => {
   it("splits long text into safe synthesis segments", async () => {
     const calls: string[] = [];
     const tts: TextToSpeechProvider = {
+      id: "fake",
       async synthesizeSpeech(text: string): Promise<{ stream: Readable; format: string }> {
         calls.push(text);
         return {
@@ -91,6 +94,7 @@ describe("TTSManager", () => {
     const started: string[] = [];
     const gateResolvers = new Map<string, () => void>();
     const tts: TextToSpeechProvider = {
+      id: "fake",
       async synthesizeSpeech(text: string): Promise<{ stream: Readable; format: string }> {
         started.push(text);
         await new Promise<void>((resolve) => {
@@ -174,6 +178,7 @@ describe("TTSManager", () => {
 
     try {
       const tts: TextToSpeechProvider = {
+        id: "fake",
         async synthesizeSpeech(): Promise<{ stream: Readable; format: string }> {
           const stream = Readable.from(
             (async function* () {
