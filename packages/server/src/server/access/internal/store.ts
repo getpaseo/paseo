@@ -45,6 +45,7 @@ interface CredentialRow {
   created_at: string;
   last_used_at: string;
   revoked_at: string | null;
+  expires_at: string | null;
 }
 
 interface InvitationRow {
@@ -66,6 +67,9 @@ export const UNSTORED_POLICY = { mode: "open", relayRequiresAuth: false } as con
 const SELECT_ACCOUNTS =
   "SELECT id, service, label, avatar_revision, permissions_json, metadata_json, created_at, revoked_at FROM accounts";
 
+const SELECT_CREDENTIALS =
+  "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at, expires_at FROM device_credentials";
+
 /** The editable fields of an account, as the protocol defines them. */
 export type AccountPatch = Omit<AccessAccountUpdateRequest, "type" | "requestId" | "accountId">;
 
@@ -81,7 +85,10 @@ export interface ResolvedDeviceCredential {
   account: ResolvedAccountRecord;
 }
 
-/** A working credential that another account's enrollment took the key from. */
+/**
+ * A sign-in, not signed out, that another account's enrollment took the key from. Its connections
+ * may still be open, expired or not.
+ */
 interface ReplacedCredential {
   credentialId: string;
   accountId: string;
@@ -221,6 +228,28 @@ function toCredentialSummary(row: CredentialRow): AccessCredentialSummary {
   };
 }
 
+/** A time that cannot be read counts as passed, so access fails closed. */
+function hasExpired(expiresAt: string, nowMs: number): boolean {
+  const expiresAtMs = Date.parse(expiresAt);
+  return Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs;
+}
+
+/** Whether a credential still signs its device in: neither signed out nor expired. */
+function isLiveCredential(
+  row: Pick<CredentialRow, "revoked_at" | "expires_at">,
+  nowMs: number,
+): boolean {
+  if (row.revoked_at !== null) return false;
+  return row.expires_at === null || !hasExpired(row.expires_at, nowMs);
+}
+
+function toLiveCredentialSummaries(
+  rows: readonly CredentialRow[],
+  nowMs: number,
+): AccessCredentialSummary[] {
+  return rows.filter((row) => isLiveCredential(row, nowMs)).map(toCredentialSummary);
+}
+
 function toInvitationSummary(row: InvitationRow): AccessInvitationSummary {
   return {
     id: row.id,
@@ -299,8 +328,7 @@ function checkInvitationEligibility<Row extends { consumed_at: string | null; ex
     return { ok: false, reason: "invalid_invite", message: "Invite is invalid" };
   }
   if (row.consumed_at !== null) return SPENT_INVITE;
-  const expiresAtMs = Date.parse(row.expires_at);
-  if (Number.isNaN(expiresAtMs) || expiresAtMs <= nowMs) {
+  if (hasExpired(row.expires_at, nowMs)) {
     return { ok: false, reason: "invite_expired", message: "Invite has expired" };
   }
   return { ok: true, row };
@@ -469,21 +497,21 @@ export class AccessStore {
     accounts: AccessAccountEntry[];
     invitations?: AccessInvitationSummary[];
   } {
-    const nowIso = this.now().toISOString();
+    const now = this.now();
+    const nowIso = now.toISOString();
     return this.database.read((sql) => {
       const accountRows = sql.all<AccountRow>(
         `${SELECT_ACCOUNTS} WHERE revoked_at IS NULL ORDER BY CASE WHEN id = 'owner' THEN 0 ELSE 1 END, created_at ASC`,
       );
 
       const credentialRows = sql.all<CredentialRow>(
-        "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-          "FROM device_credentials WHERE revoked_at IS NULL ORDER BY created_at ASC",
+        `${SELECT_CREDENTIALS} WHERE revoked_at IS NULL ORDER BY created_at ASC`,
       );
       const credentialsByAccount = new Map<string, AccessCredentialSummary[]>();
-      for (const row of credentialRows) {
-        const list = credentialsByAccount.get(row.account_id) ?? [];
-        list.push(toCredentialSummary(row));
-        credentialsByAccount.set(row.account_id, list);
+      for (const credential of toLiveCredentialSummaries(credentialRows, now.getTime())) {
+        const list = credentialsByAccount.get(credential.accountId) ?? [];
+        list.push(credential);
+        credentialsByAccount.set(credential.accountId, list);
       }
 
       if (!options.includeSensitive) {
@@ -585,13 +613,11 @@ export class AccessStore {
       existing.id,
     );
 
-    const credentials = sql
-      .all<CredentialRow>(
-        "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-          "FROM device_credentials WHERE account_id = ? AND revoked_at IS NULL ORDER BY created_at ASC",
-        existing.id,
-      )
-      .map(toCredentialSummary);
+    const credentialRows = sql.all<CredentialRow>(
+      `${SELECT_CREDENTIALS} WHERE account_id = ? AND revoked_at IS NULL ORDER BY created_at ASC`,
+      existing.id,
+    );
+    const credentials = toLiveCredentialSummaries(credentialRows, this.now().getTime());
 
     return {
       account: toManagerEntry(
@@ -906,18 +932,18 @@ export class AccessStore {
   }
 
   /**
-   * The saved sign-in a device key holds. A removed one, signed out or gone with its account, is
-   * none: the device gets the answer a device without one gets.
+   * The saved sign-in a device key holds. A removed one, signed out, expired or gone with its
+   * account, is none: the device gets the answer a device without one gets.
    */
   resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
-    const nowIso = this.now().toISOString();
+    const now = this.now();
+    const nowIso = now.toISOString();
     return this.database.write((sql) => {
       const credRow = sql.get<CredentialRow>(
-        "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-          "FROM device_credentials WHERE public_key_b64 = ?",
+        `${SELECT_CREDENTIALS} WHERE public_key_b64 = ?`,
         publicKeyB64,
       );
-      if (!credRow || credRow.revoked_at !== null) return null;
+      if (!credRow || !isLiveCredential(credRow, now.getTime())) return null;
       const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
       if (!accountRow || accountRow.revoked_at !== null) return null;
       sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
@@ -967,12 +993,9 @@ export class AccessStore {
 
   isCredentialActive(credentialId: string): boolean {
     const row = this.database.read((sql) =>
-      sql.get<{ revoked_at: string | null }>(
-        "SELECT revoked_at FROM device_credentials WHERE id = ?",
-        credentialId,
-      ),
+      sql.get<CredentialRow>(`${SELECT_CREDENTIALS} WHERE id = ?`, credentialId),
     );
-    return row !== undefined && row.revoked_at === null;
+    return row !== undefined && isLiveCredential(row, this.now().getTime());
   }
 
   peekInvitationByToken(token: string): {
@@ -1130,16 +1153,16 @@ export class AccessStore {
     },
   ): UpsertedCredential {
     const existing = sql.get<CredentialRow>(
-      "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
-        "FROM device_credentials WHERE public_key_b64 = ?",
+      `${SELECT_CREDENTIALS} WHERE public_key_b64 = ?`,
       input.publicKeyB64,
     );
 
     let replaced: ReplacedCredential | null = null;
     if (existing) {
-      if (existing.revoked_at === null && existing.account_id === input.accountId) {
+      const isLive = isLiveCredential(existing, Date.parse(input.nowIso));
+      if (isLive && existing.account_id === input.accountId) {
         sql.run(
-          "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ? WHERE id = ?",
+          "UPDATE device_credentials SET label = ?, client_type = ?, last_used_at = ?, expires_at = NULL WHERE id = ?",
           input.label,
           input.clientType,
           input.nowIso,
@@ -1156,18 +1179,14 @@ export class AccessStore {
           replaced: null,
         };
       }
-      if (
-        existing.revoked_at === null &&
-        existing.account_id !== input.accountId &&
-        !input.allowReassignAccount
-      ) {
+      if (isLive && !input.allowReassignAccount) {
         throw new AccessError(
           "device_key_conflict",
           "This device is already signed in to another account",
         );
       }
-      // Replace revoked or reassigned credential row cleanly under UNIQUE(public_key_b64).
-      if (existing.revoked_at === null) {
+      // Replace a revoked, expired or reassigned row cleanly under UNIQUE(public_key_b64).
+      if (existing.revoked_at === null && existing.account_id !== input.accountId) {
         replaced = { credentialId: existing.id, accountId: existing.account_id };
       }
       sql.run("DELETE FROM device_credentials WHERE id = ?", existing.id);
