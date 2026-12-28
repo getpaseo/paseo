@@ -235,10 +235,11 @@ async function runCheckoutAction({
 }
 
 async function readCurrentBranch(serverId: string, cwd: string): Promise<string | null> {
-  // A request ID of its own keeps the client from answering with a read it started earlier.
-  const status = await resolveClient(serverId).getCheckoutStatus(cwd, {
-    requestId: generateMessageId(),
-  });
+  const client = resolveClient(serverId);
+  // The host answers status from its last read, which can predate a switch made in a terminal.
+  throwOnGitError(await client.checkoutRefresh(cwd));
+  // A request ID of its own keeps the client from answering with a status it asked for earlier.
+  const status = await client.getCheckoutStatus(cwd, { requestId: generateMessageId() });
   throwOnGitError(status);
   return status.currentBranch;
 }
