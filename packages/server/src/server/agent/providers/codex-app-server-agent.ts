@@ -193,7 +193,8 @@ function isArchivedCodexThreadResumeError(error: unknown, threadId: string): boo
 
 function isCodexAlreadyUnarchivedError(error: unknown, threadId: string): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return message.includes(`no archived rollout found for thread id ${threadId}`);
+  const expected = `no archived rollout found for thread id ${threadId}`;
+  return message === expected || message === `failed to unarchive thread: ${expected}`;
 }
 
 const TURN_START_TIMEOUT_MS = 90 * 1000;
@@ -1186,17 +1187,22 @@ const CodexModelListResponseSchema = z.object({
 async function readCodexThreadWindow(
   client: Pick<CodexAppServerClientLike, "request">,
   logger: Logger,
-  window: { limit: number; cwd?: string; modelProviders?: string[] },
+  window: { limit: number; cwd?: string; modelProviders?: string[]; activeThreadId?: string },
 ): Promise<Array<Record<string, unknown>>> {
   // A thread updated while the scan is paging moves under `updated_at` order
   // and can come back on a later page, so identify each one and keep it once.
   // A row Codex sends without an id stands for itself.
   const threads = new Map<unknown, Record<string, unknown>>();
+  const { activeThreadId } = window;
+  const isThread = (row: unknown): row is Record<string, unknown> =>
+    isRecord(row) && (!activeThreadId || typeof row.id === "string");
+  const cursors = new Set<string>();
   let cursor: string | undefined;
   while (threads.size < window.limit) {
     const response = toObjectRecord(
       await client.request("thread/list", {
-        limit: window.limit - threads.size,
+        limit: activeThreadId ? 100 : window.limit - threads.size,
+        ...(activeThreadId ? { archived: false, includedThreadIds: [activeThreadId] } : {}),
         // Rank the window by last use. Codex pages by creation time by default,
         // which drops an old conversation that is still being worked in.
         // Older Codex builds ignore the unknown key and keep that order.
@@ -1206,7 +1212,7 @@ async function readCodexThreadWindow(
         ...(cursor ? { cursor } : {}),
       }),
     );
-    const page = Array.isArray(response?.data) ? response.data.filter(isRecord) : [];
+    const page = Array.isArray(response?.data) ? response.data.filter(isThread) : [];
     const sizeBeforePage = threads.size;
     for (const thread of page) {
       const identity = typeof thread.id === "string" ? thread.id : thread;
@@ -1214,6 +1220,12 @@ async function readCodexThreadWindow(
     }
     const nextCursor = typeof response?.nextCursor === "string" ? response.nextCursor : undefined;
     if (!nextCursor) break;
+    if (activeThreadId) {
+      // If Codex ignores includedThreadIds, scan at most five pages for the exact ID.
+      if (threads.has(activeThreadId) || cursors.has(nextCursor)) break;
+      cursors.add(nextCursor);
+      if (cursors.size >= 5) break;
+    }
     if (threads.size === sizeBeforePage) {
       // Every page that continues the scan brings a thread the scan has not
       // seen, so the loop is bounded by the window. A page that brings none
@@ -9534,11 +9546,13 @@ export class CodexAppServerAgentClient implements AgentClient {
         await client.request("thread/unarchive", { threadId });
       } catch (error) {
         if (!isCodexAlreadyUnarchivedError(error, threadId)) throw error;
-        try {
-          await client.request("thread/read", { threadId });
-        } catch {
-          throw error;
-        }
+        // thread/read can return stale metadata even when the archived rollout is missing.
+        const active = await readCodexThreadWindow(client, this.logger, {
+          activeThreadId: threadId,
+          modelProviders: [],
+          limit: 500,
+        }).catch(() => []);
+        if (!active.some((thread) => thread.id === threadId)) throw error;
       }
     } finally {
       await client.dispose();
