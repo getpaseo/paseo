@@ -1024,3 +1024,24 @@ test("archive during store.enqueue continuation gap still captures already-commi
   expect(await restarted.saved("gap-target")).toEqual([]);
   await restarted.delivery.close();
 });
+
+test("a cleared start timing out cannot hold new messages for the same recipient", async () => {
+  const start = Promise.withResolvers<void>();
+  const daemon = openDaemon(await createHome(), { firstStart: start.promise });
+  vi.useFakeTimers();
+  try {
+    const old = queue(daemon.delivery, "old", { activeTurnBehavior: "steer" });
+    await waitForDispatchOrEnqueueFailure(daemon.waitForSent("old"), [old]);
+    await daemon.delivery.clearRecipient("parent", "archived");
+    void queue(daemon.delivery, "fresh", { activeTurnBehavior: "steer" });
+    await vi.advanceTimersByTimeAsync(120_000);
+  } finally {
+    vi.useRealTimers();
+  }
+  await daemon.settle();
+  start.resolve();
+  await daemon.settle();
+  expect(daemon.ids()).toEqual([["old"], ["fresh"]]);
+  expect(await daemon.saved("parent")).toEqual([]);
+  await daemon.delivery.close();
+});

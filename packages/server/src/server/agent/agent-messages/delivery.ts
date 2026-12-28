@@ -1047,7 +1047,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     completion: CompletionContext,
   ): Promise<void> {
     const inbox = inboxes.get(recipientId);
-    if (closed || !inbox) return;
+    if (closed || !inbox || messages.every(isWithdrawn)) return;
     hold(recipientId, inbox);
     report(error, recipientId, idsOf(messages));
     let started = false;
