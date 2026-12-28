@@ -1,16 +1,3 @@
-/** Returns `create()`'s result, calling it on the first request only. */
-export function once<T>(create: () => T): () => T {
-  let made = false;
-  let value: T;
-  return () => {
-    if (!made) {
-      value = create();
-      made = true;
-    }
-    return value;
-  };
-}
-
 export interface LanguageTable<T> {
   /** Extensions without the dot, lowercase. */
   byExtension: Record<string, () => T>;
@@ -30,8 +17,7 @@ export interface LanguageRegistry<T> {
 
 /**
  * Maps file names to languages. Each entry is a thunk, so a language costs nothing until a file of
- * that language is looked up. Thunks shared by several entries should be wrapped in `once` so they
- * yield one instance.
+ * that language is looked up.
  */
 export function createLanguageRegistry<T>(table: LanguageTable<T>): LanguageRegistry<T> {
   const byExtension = new Map(Object.entries(table.byExtension));

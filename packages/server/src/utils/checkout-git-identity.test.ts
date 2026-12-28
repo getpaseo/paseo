@@ -1,14 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   getCheckoutIdentity,
   getCheckoutStatus,
   resolveWorktreeRelativeCwd,
 } from "./checkout-git.js";
+import { createGitFixture } from "../test-utils/git-fixture.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { CheckoutReadSession } from "./checkout-read-session.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
 import { createWorktree } from "./worktree.js";
@@ -25,27 +26,20 @@ describe("getCheckoutIdentity", () => {
   let linkedDir: string;
   let plainDir: string;
 
-  beforeEach(() => {
-    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "checkout-identity-")));
+  beforeEach(async () => {
+    const repo = await createGitFixture();
+    repoDir = repo.dir;
+    tempDir = createTempDirSync("checkout-git-identity-");
     paseoHome = join(tempDir, "paseo-home");
-    repoDir = join(tempDir, "repo");
     linkedDir = join(tempDir, "linked");
     plainDir = join(tempDir, "plain");
     mkdirSync(paseoHome);
-    mkdirSync(repoDir);
     mkdirSync(plainDir);
-    git(repoDir, "init", "-b", "main");
-    git(repoDir, "config", "user.email", "test@test.com");
-    git(repoDir, "config", "user.name", "Test");
     writeFileSync(join(repoDir, "tracked.txt"), "tracked\n");
-    git(repoDir, "add", ".");
-    git(repoDir, "commit", "-m", "initial");
-    git(repoDir, "remote", "add", "origin", "https://github.com/acme/widgets.git");
-    git(repoDir, "worktree", "add", "-b", "feature", linkedDir);
-  });
-
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
+    await repo.git(["add", "."]);
+    await repo.git(["commit", "-m", "initial"]);
+    await repo.git(["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    await repo.git(["worktree", "add", "-b", "feature", linkedDir]);
   });
 
   it("reports the same identity as the full status for a checkout, linked and Paseo worktrees and a plain folder", async () => {
@@ -60,6 +54,7 @@ describe("getCheckoutIdentity", () => {
       const identity = await getCheckoutIdentity(cwd, { paseoHome });
       if (!status.isGit) throw new Error(`${cwd} should be a git checkout`);
       expect(identity).toEqual({
+        gitCommonDir: expect.any(String),
         isGit: true,
         repoRoot: status.repoRoot,
         mainRepoRoot: status.mainRepoRoot,
@@ -79,6 +74,43 @@ describe("getCheckoutIdentity", () => {
       mainRepoRoot,
     });
     expect(await getCheckoutIdentity(plainDir, { paseoHome })).toEqual({ isGit: false });
+  });
+
+  it("does not treat a checkout whose Git metadata lives elsewhere as a linked worktree", async () => {
+    const separateDir = join(tempDir, "separate");
+    const separateGitDir = join(tempDir, "separate-gitdir");
+    git(tempDir, "init", "-b", "main", `--separate-git-dir=${separateGitDir}`, separateDir);
+    git(separateDir, "config", "user.email", "test@test.com");
+    git(separateDir, "config", "user.name", "Test");
+    writeFileSync(join(separateDir, "tracked.txt"), "tracked\n");
+    git(separateDir, "add", ".");
+    git(separateDir, "commit", "-m", "initial");
+
+    const plain = await getCheckoutIdentity(repoDir, { paseoHome });
+    const separate = await getCheckoutIdentity(separateDir, { paseoHome });
+    const separateStatus = await getCheckoutStatus(separateDir, { paseoHome });
+
+    expect(plain).toMatchObject({ isGit: true, mainRepoRoot: null });
+    expect(separate).toMatchObject({ isGit: true, mainRepoRoot: null });
+    expect(separateStatus).toMatchObject({ isGit: true, mainRepoRoot: null });
+  });
+
+  it("does not treat a separate Git directory named .git as a linked worktree", async () => {
+    const codeDir = join(tempDir, "code", "project");
+    const metaGitDir = join(tempDir, "metadata", "project", ".git");
+    mkdirSync(join(tempDir, "code"), { recursive: true });
+    mkdirSync(join(tempDir, "metadata", "project"), { recursive: true });
+    git(tempDir, "init", "-b", "main", `--separate-git-dir=${metaGitDir}`, codeDir);
+    git(codeDir, "config", "user.email", "test@test.com");
+    git(codeDir, "config", "user.name", "Test");
+    writeFileSync(join(codeDir, "tracked.txt"), "tracked\n");
+    git(codeDir, "add", ".");
+    git(codeDir, "commit", "-m", "initial");
+
+    expect(await getCheckoutIdentity(codeDir, { paseoHome })).toMatchObject({
+      isGit: true,
+      mainRepoRoot: null,
+    });
   });
 
   it("reads Git worktree registration once for all marked worktrees in a batch", async () => {

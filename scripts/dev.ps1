@@ -5,7 +5,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $env:PATH = "$ScriptDir\..\node_modules\.bin;$env:PATH"
 
 # Derive PASEO_HOME: stable name for worktrees, temporary dir otherwise
-if (-not $env:PASEO_HOME) {
+if (-not "$env:PASEO_HOME".Trim()) {
     $GitDir = git rev-parse --git-dir 2>$null
     $GitCommonDir = git rev-parse --git-common-dir 2>$null
 

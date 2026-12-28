@@ -1,7 +1,10 @@
 const versionPattern = /^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
 // Matches NIGHTLY_VERSION_SOURCE in scripts/release-version-utils.mjs.
-const nightlyVersionPattern = /^\d+\.\d+\.\d+-nightly\.\d{8}\.[1-9]\d*$/;
+const nightlyVersionPattern = /^(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.([1-9]\d*)$/;
 const stableIosBuildSlot = 999;
+const NIGHTLY_IOS_RESERVED_MINOR = 999;
+const NIGHTLY_IOS_APP_VERSION = "0.999.0";
+const MAX_NIGHTLY_DAILY_BUILD = 99;
 const FDROID_ABI_VERSION_CODE_SUFFIXES = {
   "armeabi-v7a": 1,
   "arm64-v8a": 2,
@@ -21,6 +24,9 @@ function getNativeReleaseVersion(version) {
   const patch = Number(patchText);
   const betaNumber = betaText === undefined ? null : Number(betaText);
 
+  if (minor === NIGHTLY_IOS_RESERVED_MINOR) {
+    throw new Error(`Minor version 999 is reserved for iOS Nightly builds: ${version}`);
+  }
   if (minor > 999 || patch > 999) {
     throw new Error(`Cannot derive collision-free native version from: ${version}`);
   }
@@ -51,11 +57,72 @@ function getNativeReleaseVersion(version) {
 }
 
 /**
- * The version the Expo config declares. Stable and Beta carry their native build numbers.
- * A Nightly ships only as desktop and npm builds, which read this config to export the web
- * app, so it keeps its own version and takes no native build number from Stable or Beta.
+ * Deterministic Nightly native build number YYYYMMDDNN derived from
+ * X.Y.Z-nightly.YYYYMMDD.N (1 <= N <= 99). Shared by iOS CFBundleVersion
+ * and Android versionCode so same-day builds stay monotonic and unique.
  */
-function getAppConfigVersion(version) {
+function getNightlyNativeBuildNumber(version) {
+  const match = nightlyVersionPattern.exec(typeof version === "string" ? version.trim() : "");
+  if (!match) {
+    throw new Error(
+      `Cannot derive Nightly native build number from unsupported version: ${version}`,
+    );
+  }
+
+  const [, , , , dateText, buildText] = match;
+  const dailyBuild = Number(buildText);
+  if (!Number.isInteger(dailyBuild) || dailyBuild < 1 || dailyBuild > MAX_NIGHTLY_DAILY_BUILD) {
+    throw new Error(
+      `Nightly daily build number must be between 1 and ${MAX_NIGHTLY_DAILY_BUILD}: ${version}`,
+    );
+  }
+
+  const buildNumber = Number(dateText) * 100 + dailyBuild;
+  if (!Number.isSafeInteger(buildNumber) || buildNumber <= 0 || buildNumber > 2_100_000_000) {
+    throw new Error(`Derived Nightly native build number is out of range: ${buildNumber}`);
+  }
+  return buildNumber;
+}
+
+/**
+ * The version the Expo config declares.
+ * - Stable and Beta carry their native build numbers.
+ * - Web/Desktop Nightly exports keep the full Nightly version and omit native build numbers.
+ * - Mobile Nightlies (`iosNightly` / `androidNightly`) derive YYYYMMDDNN for their target platform;
+ *   iOS pins marketing version `0.999.0` while Android uses the Nightly version directly.
+ */
+function getAppConfigVersion(version, { iosNightly = false, androidNightly = false } = {}) {
+  if (iosNightly && androidNightly) {
+    throw new Error("PASEO_IOS_NIGHTLY and PASEO_ANDROID_NIGHTLY are mutually exclusive.");
+  }
+
+  if (iosNightly) {
+    const buildNumber = getNightlyNativeBuildNumber(version);
+    return {
+      version: NIGHTLY_IOS_APP_VERSION,
+      native: {
+        appVersion: NIGHTLY_IOS_APP_VERSION,
+        androidVersionCode: null,
+        iosBuildNumber: String(buildNumber),
+      },
+      nightlyVersion: version.trim(),
+    };
+  }
+
+  if (androidNightly) {
+    const buildNumber = getNightlyNativeBuildNumber(version);
+    const trimmed = version.trim();
+    return {
+      version: trimmed,
+      native: {
+        appVersion: trimmed,
+        androidVersionCode: buildNumber,
+        iosBuildNumber: null,
+      },
+      nightlyVersion: trimmed,
+    };
+  }
+
   if (nightlyVersionPattern.test(version)) {
     return { version, native: null };
   }
@@ -73,7 +140,9 @@ function getFdroidVersionCodes(version) {
 
 module.exports = {
   FDROID_ABI_VERSION_CODE_SUFFIXES,
+  NIGHTLY_IOS_APP_VERSION,
   getAppConfigVersion,
   getFdroidVersionCodes,
   getNativeReleaseVersion,
+  getNightlyNativeBuildNumber,
 };

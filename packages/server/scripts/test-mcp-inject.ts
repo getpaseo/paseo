@@ -63,11 +63,7 @@ async function verifyInjectedMcpForProvider(
       throw new Error(`Agent did not finish successfully (status=${finished.status})`);
     }
 
-    const timeline = await client.fetchAgentTimeline(agentId, {
-      direction: "tail",
-      limit: 0,
-      projection: "canonical",
-    });
+    const timeline = await client.fetchAllAgentTimeline(agentId);
     const assistantText = collectAssistantText(timeline.entries);
     const toolCalls = timeline.entries
       .filter(

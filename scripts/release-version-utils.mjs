@@ -1,8 +1,3 @@
-// Semver-shaped with a custom prerelease channel and no `v`, so neither the
-// v* tag filters nor the Beta updater shipped before Nightly treat it as a
-// release: electron-updater skips prerelease channels other than alpha/beta.
-export const NIGHTLY_RELEASE_TAG = "0.0.0-nightly";
-
 const versionPattern =
   /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(?<prerelease>[0-9A-Za-z.-]+))?$/;
 const sourceTagPattern =
@@ -125,8 +120,9 @@ function formatUtcDate(date) {
 
 /**
  * The Nightly built on `date` (UTC) after the stable release `stableVersion`:
- * the next stable patch, the build date, and a build number that counts the
- * Nightlies already published for that patch on that date.
+ * the next stable patch, the build date, and a daily build number unique across
+ * all Nightlies published on that UTC date (so a mid-day Stable bump cannot reset
+ * N and collide on mobile build numbers YYYYMMDDNN).
  */
 export function computeNightlyVersion({ stableVersion, date, publishedVersions }) {
   const stable = parseReleaseVersion(stableVersion);
@@ -142,12 +138,7 @@ export function computeNightlyVersion({ stableVersion, date, publishedVersions }
   const nightlyDate = formatUtcDate(date);
   const buildsThatDay = publishedVersions
     .map(parseReleaseVersion)
-    .filter(
-      (published) =>
-        published.isNightly &&
-        published.baseVersion === baseVersion &&
-        published.nightlyDate === nightlyDate,
-    )
+    .filter((published) => published.isNightly && published.nightlyDate === nightlyDate)
     .map((published) => published.nightlyBuild);
 
   const build = Math.max(0, ...buildsThatDay) + 1;
@@ -176,9 +167,9 @@ export function getReleaseInfoFromSourceTag(sourceTag) {
   const releaseTag = normalizeReleaseTag(sourceTag);
   const parsed = parseReleaseVersion(releaseTag.slice(1));
   if (parsed.isNightly) {
-    // Nightlies publish from the Nightly workflow without a version tag. A tag
-    // would start the stable release workflows that listen for v* tags.
-    throw new Error(`Nightly version ${parsed.version} is never released from a tag.`);
+    // Nightlies publish from nightly.yml via --nightly-version; tag-triggered
+    // release workflows exclude v*-nightly.*.
+    throw new Error(`Nightly version ${parsed.version} is never released from a tag push.`);
   }
   return {
     sourceTag,
@@ -195,19 +186,40 @@ export function getReleaseInfoFromSourceTag(sourceTag) {
   };
 }
 
+export function nightlyReleaseTag(version) {
+  const parsed = parseReleaseVersion(String(version).trim().replace(/^v/, ""));
+  if (!parsed.isNightly) {
+    throw new Error(`${version} is not a Nightly version.`);
+  }
+  return `v${parsed.version}`;
+}
+
+export function isNightlyReleaseTag(tag) {
+  const trimmed = String(tag ?? "").trim();
+  if (!trimmed.startsWith("v")) {
+    return false;
+  }
+  try {
+    return parseReleaseVersion(trimmed.slice(1)).isNightly;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Release metadata for a desktop build of a Nightly, in the exact shape
- * `getReleaseInfoFromSourceTag` gives a tagged release. The build reads the
- * `nightly` update channel and its files belong to the rolling release.
+ * Release metadata for a desktop or Android build of a Nightly, in the exact
+ * shape `getReleaseInfoFromSourceTag` gives a tagged release. Each Nightly
+ * publishes to its own `v<version>` GitHub prerelease on the `nightly` channel.
  */
 export function getNightlyBuildInfo(version) {
   const parsed = parseReleaseVersion(version);
   if (!parsed.isNightly) {
     throw new Error(`${version} is not a Nightly version.`);
   }
+  const tag = `v${parsed.version}`;
   return {
-    sourceTag: NIGHTLY_RELEASE_TAG,
-    releaseTag: NIGHTLY_RELEASE_TAG,
+    sourceTag: tag,
+    releaseTag: tag,
     version: parsed.version,
     baseVersion: parsed.baseVersion,
     prerelease: parsed.prerelease,

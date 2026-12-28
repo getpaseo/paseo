@@ -1,22 +1,27 @@
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
-import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, writeFile } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 
 import pino from "pino";
 import {
   createPaseoDaemon,
   type PaseoDaemonConfig,
+  type PaseoDaemonDependencies,
   type PaseoOpenAIConfig,
   type PaseoSpeechConfig,
 } from "../bootstrap.js";
+import { loadConfig } from "../config.js";
 import type { AgentClient, AgentProvider } from "../agent/agent-sdk-types.js";
 import { createTestAgentClients } from "./fake-agent-client.js";
-import type { PushNotifications, PushNotificationSender } from "../push/index.js";
+import type { PushNotifications } from "../push/index.js";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { TailscaleNetwork } from "../listeners.js";
 
 interface TestPaseoDaemonOptions {
+  authenticationOptions?: NonNullable<
+    Parameters<typeof createPaseoDaemon>[2]
+  >["authenticationOptions"];
   daemonVersion?: string;
   desktopManaged?: boolean;
   downloadTokenTtlMs?: number;
@@ -33,6 +38,8 @@ interface TestPaseoDaemonOptions {
   relayEndpoint?: string;
   relayUseTls?: boolean;
   relayPublicUseTls?: boolean;
+  /** Launch environment for the relay settings. It overrides them and locks them, as at a real start. */
+  relayEnv?: NodeJS.ProcessEnv;
   relayRequireProtectedSecurity?: boolean;
   daemonStatusRpcCapability?: boolean;
   relayConfigCapability?: boolean;
@@ -50,7 +57,6 @@ interface TestPaseoDaemonOptions {
   voiceLlmModel?: string | null;
   dictationFinalTimeoutMs?: number;
   auth?: PaseoDaemonConfig["auth"];
-  pushNotificationSender?: PushNotificationSender;
   pushNotifications?: PushNotifications;
   webUi?: PaseoDaemonConfig["webUi"];
   trustedProxies?: PaseoDaemonConfig["trustedProxies"];
@@ -64,12 +70,14 @@ interface TestPaseoDaemonOptions {
   lazyTerminalWorker?: boolean;
   plugins?: PaseoDaemonConfig["plugins"];
   onLifecycleIntent?: PaseoDaemonConfig["onLifecycleIntent"];
+  startOwnerListener?: PaseoDaemonDependencies["startOwnerListener"];
 }
 
 export interface TestPaseoDaemon {
   config: PaseoDaemonConfig;
   daemon: Awaited<ReturnType<typeof createPaseoDaemon>>;
   port: number;
+  ownerEndpoint: string | undefined;
   paseoHome: string;
   workDir: string;
   close: () => Promise<void>;
@@ -104,6 +112,10 @@ async function startDaemonWithTimeout(
   });
 }
 
+/**
+ * Start an isolated in-process daemon for tests only. Executable daemon
+ * processes must boot through `scripts/supervisor-entrypoint.ts`.
+ */
 export async function createTestPaseoDaemon(
   options: TestPaseoDaemonOptions = {},
 ): Promise<TestPaseoDaemon> {
@@ -116,8 +128,10 @@ export async function createTestPaseoDaemon(
     const logger = options.logger ?? pino({ level: "silent" });
     const daemon = await createPaseoDaemon(config, logger, {
       getTailscaleNetwork: options.getTailscaleNetwork,
+      authenticationOptions: options.authenticationOptions,
       builtinPlugins: options.builtinPlugins ?? new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
+      startOwnerListener: options.startOwnerListener,
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,
@@ -143,6 +157,7 @@ export async function createTestPaseoDaemon(
         config,
         daemon,
         port: listenTarget.port,
+        ownerEndpoint: daemon.getOwnerEndpoint(),
         paseoHome,
         workDir,
         close,
@@ -174,29 +189,65 @@ interface PreparedTestDaemonConfig {
 }
 
 async function removeDirs(dirs: string[]): Promise<void> {
-  await Promise.all(
-    dirs.map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })),
-  );
+  await Promise.all(dirs.map((dir) => removeTempDir(dir)));
 }
 
-async function createTempDir(prefix: string, createdDirs: string[]): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+async function createTrackedTempDir(prefix: string, createdDirs: string[]): Promise<string> {
+  const dir = await createTempDir(prefix, { cleanup: "manual" });
   createdDirs.push(dir);
   return dir;
+}
+
+/** The relay settings a test passes are saved ones, so a later relay change builds on them. */
+async function saveRelayOptions(paseoHome: string, options: TestPaseoDaemonOptions): Promise<void> {
+  if (options.relayEndpoint === undefined) return;
+  const configPath = path.join(paseoHome, "config.json");
+  const alreadySaved = await access(configPath).then(
+    () => true,
+    () => false,
+  );
+  if (alreadySaved) return;
+  const relay = {
+    enabled: options.relayEnabled ?? false,
+    endpoint: options.relayEndpoint,
+    useTls: options.relayUseTls,
+    publicUseTls: options.relayPublicUseTls,
+    requireProtectedSecurity: options.relayRequireProtectedSecurity,
+  };
+  await writeFile(configPath, JSON.stringify({ version: 1, daemon: { relay } }));
+}
+
+function resolveRelayLaunch(
+  paseoHome: string,
+  listen: string,
+  env: NodeJS.ProcessEnv,
+): Partial<PaseoDaemonConfig> {
+  const launched = loadConfig(paseoHome, { env: { ...env, PASEO_LISTEN: listen } });
+  return {
+    relayEnabled: launched.relayEnabled,
+    relayEndpoint: launched.relayEndpoint,
+    relayPublicEndpoint: launched.relayPublicEndpoint,
+    relayUseTls: launched.relayUseTls,
+    relayPublicUseTls: launched.relayPublicUseTls,
+    configReload: launched.configReload,
+  };
 }
 
 async function prepareTestDaemonConfig(
   options: TestPaseoDaemonOptions,
 ): Promise<PreparedTestDaemonConfig> {
   const createdDirs: string[] = [];
-  const paseoHomeRoot = options.paseoHomeRoot ?? (await createTempDir("paseo-home-", createdDirs));
+  const paseoHomeRoot =
+    options.paseoHomeRoot ?? (await createTrackedTempDir("paseo-home-", createdDirs));
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
   await mkdir(paseoHome, { recursive: true });
-  const workDir = options.workDir ?? (await createTempDir("paseo-work-", createdDirs));
+  await saveRelayOptions(paseoHome, options);
+  const workDir = options.workDir ?? (await createTrackedTempDir("paseo-work-", createdDirs));
   const listenHost = options.listen ?? "127.0.0.1";
   const listenPort = options.listenPort ?? 0;
+  const listen = `${listenHost}:${listenPort}`;
   const config: PaseoDaemonConfig = {
-    listen: `${listenHost}:${listenPort}`,
+    listen,
     paseoHome,
     daemonVersion: options.daemonVersion,
     desktopManaged: options.desktopManaged,
@@ -216,7 +267,6 @@ async function prepareTestDaemonConfig(
     relayRequireProtectedSecurity: options.relayRequireProtectedSecurity,
     appBaseUrl: "https://app.paseo.sh",
     auth: options.auth,
-    pushNotificationSender: options.pushNotificationSender,
     pushNotifications: options.pushNotifications,
     webUi: options.webUi,
     trustedProxies: options.trustedProxies,
@@ -243,6 +293,7 @@ async function prepareTestDaemonConfig(
     plugins: options.plugins,
     pluginRegistryUrl: options.pluginRegistryUrl,
     onLifecycleIntent: options.onLifecycleIntent,
+    ...(options.relayEnv ? resolveRelayLaunch(paseoHome, listen, options.relayEnv) : {}),
   };
   return { config, paseoHomeRoot, paseoHome, workDir, createdDirs };
 }

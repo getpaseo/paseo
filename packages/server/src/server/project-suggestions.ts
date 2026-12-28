@@ -1,13 +1,13 @@
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, parse, resolve } from "node:path";
+import { basename, join, parse, resolve } from "node:path";
 import pLimit from "p-limit";
 import type { ProjectSuggestion, ProjectSuggestionsRequest } from "@getpaseo/protocol/messages";
 import type { AgentManager, ManagedImportableProviderSession } from "./agent/agent-manager.js";
 import { isMetadataGenerationSession } from "./agent/import-sessions.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProjectRegistry } from "./workspace-registry.js";
-import { normalizePathForIdentity } from "../utils/path.js";
+import { isPathInsideRoot, normalizePathForIdentity } from "../utils/path.js";
 
 const DEFAULT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_LIMIT = 20;
@@ -30,6 +30,8 @@ export interface ListProjectSuggestionsInput {
   agentManager: Pick<AgentManager, "listImportableSessions">;
   projectRegistry: Pick<ProjectRegistry, "list">;
   workspaceGitService: Pick<WorkspaceGitService, "getCheckout">;
+  /** Where Paseo creates worktrees. A folder there that is no longer a checkout is left out. */
+  paseoWorktreesRoot?: string;
   now?: Date;
 }
 
@@ -60,6 +62,7 @@ export async function listProjectSuggestions(
   const rootByCwd = await resolveProjectRoots(
     new Set(sessions.map((session) => resolve(session.cwd))),
     input.workspaceGitService,
+    input.paseoWorktreesRoot ?? null,
   );
   const excludedRoots = await collectExcludedRoots(input.projectRegistry);
   const groups = new Map<string, SuggestionGroup>();
@@ -100,11 +103,15 @@ function parseSince(since: string | undefined, now: Date): number {
 async function resolveProjectRoots(
   cwds: Set<string>,
   workspaceGitService: Pick<WorkspaceGitService, "getCheckout">,
+  paseoWorktreesRoot: string | null,
 ): Promise<Map<string, string | null>> {
   const limit = pLimit(CHECKOUT_READ_CONCURRENCY);
   const entries = await Promise.all(
     Array.from(cwds, (cwd) =>
-      limit(async () => [cwd, await resolveProjectRoot(cwd, workspaceGitService)] as const),
+      limit(
+        async () =>
+          [cwd, await resolveProjectRoot(cwd, workspaceGitService, paseoWorktreesRoot)] as const,
+      ),
     ),
   );
   return new Map(entries);
@@ -113,17 +120,50 @@ async function resolveProjectRoots(
 async function resolveProjectRoot(
   cwd: string,
   workspaceGitService: Pick<WorkspaceGitService, "getCheckout">,
+  paseoWorktreesRoot: string | null,
 ): Promise<string | null> {
   if (!(await isDirectory(cwd))) {
     return null;
   }
   const checkout = await workspaceGitService.getCheckout(cwd);
+  if (!checkout.mainRepoRoot && !checkout.worktreeRoot) {
+    return resolveLeftoverWorktree(cwd, paseoWorktreesRoot);
+  }
   // Git reports Windows roots with forward slashes; resolve to the form project.add keys by.
   const rootPath = resolve(checkout.mainRepoRoot ?? checkout.worktreeRoot ?? cwd);
   if (rootPath !== cwd && !(await isDirectory(rootPath))) {
     return null;
   }
   return rootPath;
+}
+
+/**
+ * A folder git no longer reads as a checkout. Archiving a worktree leaves the folder behind when
+ * it still holds files, so they stay recoverable, and git may have pruned the worktree already.
+ * Its `.git` file still names the repository (`gitdir: <main>/.git/worktrees/<name>`), so its
+ * sessions count toward that repository. Any other folder in Paseo's worktrees root is not a
+ * project. A plain folder elsewhere is suggested as itself.
+ */
+async function resolveLeftoverWorktree(
+  cwd: string,
+  paseoWorktreesRoot: string | null,
+): Promise<string | null> {
+  const mainRoot = await readPrunedWorktreeMainRoot(cwd);
+  if (mainRoot && (await isDirectory(mainRoot))) {
+    return mainRoot;
+  }
+  if (paseoWorktreesRoot && isPathInsideRoot(paseoWorktreesRoot, cwd)) {
+    return null;
+  }
+  return cwd;
+}
+
+const WORKTREE_GITDIR = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/m;
+
+async function readPrunedWorktreeMainRoot(cwd: string): Promise<string | null> {
+  const pointer = await readFile(join(cwd, ".git"), "utf8").catch(() => null);
+  const match = pointer ? WORKTREE_GITDIR.exec(pointer) : null;
+  return match?.[1] ? resolve(cwd, match[1]) : null;
 }
 
 /** Active projects are already added; the home directory and filesystem root are not projects. */

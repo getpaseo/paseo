@@ -6,7 +6,11 @@ import { render, screen } from "@testing-library/react";
 import { Text } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SheetBottomInset } from "./adaptive-modal-sheet";
+import {
+  getCompactSheetKeyboardBehavior,
+  getDialogPresentation,
+  SheetBottomInset,
+} from "./adaptive-modal-sheet";
 
 beforeEach(() => vi.stubGlobal("React", React));
 
@@ -29,5 +33,42 @@ describe("SheetBottomInset", () => {
     expect(screen.getByTestId("sheet-body").style.paddingBottom).toBe("34px");
     // Content that pads the inset itself, like the composer dock, must not pad it again.
     expect(screen.getByTestId("content-bottom-inset").textContent).toBe("0");
+  });
+});
+
+describe("getCompactSheetKeyboardBehavior", () => {
+  it("lifts a short single-snap sheet on Android", () => {
+    expect(getCompactSheetKeyboardBehavior(["40%"], "android")).toBe("interactive");
+  });
+
+  it("keeps tall single-snap sheets extending so the handle stays below the status bar", () => {
+    expect(getCompactSheetKeyboardBehavior(["90%"], "android")).toBe("extend");
+    expect(getCompactSheetKeyboardBehavior(["92%"], "android")).toBe("extend");
+  });
+
+  it("keeps multi-snap sheets and other platforms extending", () => {
+    expect(getCompactSheetKeyboardBehavior(["40%", "90%"], "android")).toBe("extend");
+    expect(getCompactSheetKeyboardBehavior(["40%"], "ios")).toBe("extend");
+  });
+});
+
+describe("getDialogPresentation", () => {
+  it("shows a bottom sheet on compact screens and a dialog on wide ones, on every host", () => {
+    for (const hasDom of [true, false]) {
+      expect(getDialogPresentation({ isCompact: true, hasDom }).surface).toBe("sheet");
+      expect(getDialogPresentation({ isCompact: false, hasDom }).surface).toBe("dialog");
+    }
+  });
+
+  it("closes a dialog on Back through its owner so the fade runs, and dismisses a bottom sheet in place", () => {
+    expect(getDialogPresentation({ isCompact: false, hasDom: false }).back).toBe("close");
+    expect(getDialogPresentation({ isCompact: true, hasDom: false }).back).toBe("dismiss");
+  });
+
+  it("keeps the app-wide sheet stack as the host wherever there is no DOM to portal into", () => {
+    expect(getDialogPresentation({ isCompact: false, hasDom: false }).host).toBe("stack");
+    expect(getDialogPresentation({ isCompact: true, hasDom: false }).host).toBe("stack");
+    expect(getDialogPresentation({ isCompact: true, hasDom: true }).host).toBe("stack");
+    expect(getDialogPresentation({ isCompact: false, hasDom: true }).host).toBe("portal");
   });
 });

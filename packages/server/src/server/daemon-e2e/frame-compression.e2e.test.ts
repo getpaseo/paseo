@@ -379,11 +379,13 @@ describe("FrameTransport deflate-raw E2E", () => {
         Object.keys(daemon.daemon.agentManager.getAgent(agent.id)?.labels ?? {}).filter((key) =>
           key.startsWith("attempt-"),
         ).length;
-      await expect.poll(appliedAttempts, { timeout: 10_000 }).toBe(attempts);
+      // Half the requests decode 300 KB on the threadpool; a loaded Windows runner had 19 of 20
+      // applied after 10 s and 6 of 20 on another run.
+      await expect.poll(appliedAttempts, { timeout: 30_000 }).toBe(attempts);
     } finally {
       await daemon.close();
     }
-  }, 60_000);
+  }, 90_000);
 
   test("daemon rejects a decompression bomb with close code 1002 while staying healthy for other clients", async () => {
     const daemon = await createTestPaseoDaemon();
@@ -499,14 +501,15 @@ describe("FrameTransport deflate-raw E2E", () => {
     });
     try {
       await client.connect();
-      await expect.poll(() => closeCodes[0], { timeout: 10_000 }).toBe(4003);
+      // The client inflates ~100 MiB before it hits the limit; a loaded Windows runner took 10.8 s.
+      await expect.poll(() => closeCodes[0], { timeout: 25_000 }).toBe(4003);
       expect(advertised).toEqual([[FRAME_CODEC_DEFLATE_RAW]]);
       expect(hostnames).toContain(validHostname);
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
-  }, 30_000);
+  }, 45_000);
 
   (shouldRunRelayE2e ? test : test.skip)(
     "measures real wire bytes and latency over local E2EE relay (ProtectedChannel Noise_NK) on Paseo-shaped workloads",

@@ -1,39 +1,97 @@
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { z } from "zod";
 import { isNamedBrowserProfileSlug } from "./browser-partition.js";
 import { BROWSER_PROFILE_COLORS, type BrowserProfileColor } from "./browser-profile.js";
 
-const colorSchema = z.enum(BROWSER_PROFILE_COLORS);
-const nameSchema = z.string().trim().min(1).max(80);
-const slugSchema = z.string().min(1);
+const VALID_COLORS = new Set<string>(BROWSER_PROFILE_COLORS);
 
-const createInputSchema = z.strictObject({
-  name: nameSchema,
-  color: colorSchema.optional(),
-});
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const renameInputSchema = z.strictObject({
-  slug: slugSchema,
-  name: nameSchema,
-  color: colorSchema,
-});
+function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
+  for (const key of Object.keys(record)) {
+    if (!allowed.includes(key)) return false;
+  }
+  return true;
+}
 
-const removeInputSchema = z.strictObject({
-  slug: slugSchema,
-});
+function parseColor(value: unknown): BrowserProfileColor | null {
+  return typeof value === "string" && VALID_COLORS.has(value)
+    ? (value as BrowserProfileColor)
+    : null;
+}
 
-const entrySchema = z.strictObject({
-  slug: slugSchema.refine(isNamedBrowserProfileSlug),
-  name: nameSchema,
-  color: colorSchema,
-});
+function parseName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length >= 1 && trimmed.length <= 80 ? trimmed : null;
+}
 
-const catalogSchema = z.strictObject({
-  version: z.literal(1),
-  profiles: z.array(entrySchema),
-});
+export interface BrowserProfileCreateInput {
+  name: string;
+  color?: BrowserProfileColor;
+}
+
+export interface BrowserProfileRenameInput {
+  slug: string;
+  name: string;
+  color: BrowserProfileColor;
+}
+
+export interface BrowserProfileRemoveInput {
+  slug: string;
+}
+
+function parseCreateInput(input: unknown): BrowserProfileCreateInput | null {
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["name", "color"])) return null;
+  const name = parseName(input.name);
+  if (!name) return null;
+  if (input.color === undefined) return { name };
+  const color = parseColor(input.color);
+  return color ? { name, color } : null;
+}
+
+function parseRenameInput(input: unknown): BrowserProfileRenameInput | null {
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug", "name", "color"])) return null;
+  if (typeof input.slug !== "string" || input.slug.length === 0) return null;
+  const name = parseName(input.name);
+  const color = parseColor(input.color);
+  return name && color ? { slug: input.slug, name, color } : null;
+}
+
+function parseRemoveInput(input: unknown): BrowserProfileRemoveInput | null {
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug"])) return null;
+  return typeof input.slug === "string" && input.slug.length > 0 ? { slug: input.slug } : null;
+}
+
+function parseCatalog(input: unknown): BrowserProfileCatalogEntry[] {
+  if (
+    !isRecord(input) ||
+    !hasOnlyAllowedKeys(input, ["version", "profiles"]) ||
+    input.version !== 1 ||
+    !Array.isArray(input.profiles)
+  ) {
+    throw new Error("Invalid browser profiles catalog");
+  }
+  const entries: BrowserProfileCatalogEntry[] = [];
+  for (const row of input.profiles) {
+    if (!isRecord(row) || !hasOnlyAllowedKeys(row, ["slug", "name", "color"])) {
+      throw new Error("Invalid browser profile entry");
+    }
+    if (typeof row.slug !== "string" || !isNamedBrowserProfileSlug(row.slug)) {
+      throw new Error("Invalid browser profile slug");
+    }
+    const name = parseName(row.name);
+    const color = parseColor(row.color);
+    if (!name || !color) {
+      throw new Error("Invalid browser profile fields");
+    }
+    entries.push({ slug: row.slug, name, color });
+  }
+  return entries;
+}
 
 export interface BrowserProfileCatalogEntry {
   slug: string;
@@ -83,7 +141,7 @@ export function createBrowserProfileCatalog(userData: string) {
 
   async function list(): Promise<BrowserProfileCatalogEntry[]> {
     try {
-      return catalogSchema.parse(JSON.parse(await readFile(file, "utf8"))).profiles;
+      return parseCatalog(JSON.parse(await readFile(file, "utf8")));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
@@ -113,9 +171,9 @@ export function createBrowserProfileCatalog(userData: string) {
   }
 
   async function append(input: unknown): Promise<BrowserProfileMutationResult> {
-    const parsed = createInputSchema.safeParse(input);
-    if (!parsed.success) return { ok: false, code: "invalid" };
-    const { name } = parsed.data;
+    const parsed = parseCreateInput(input);
+    if (!parsed) return { ok: false, code: "invalid" };
+    const { name } = parsed;
     if (nameKey(name) === "default") return { ok: false, code: "reserved" };
     const profiles = await list().catch(() => null);
     if (!profiles) return { ok: false, code: "io" };
@@ -132,7 +190,7 @@ export function createBrowserProfileCatalog(userData: string) {
     const profile: BrowserProfileCatalogEntry = {
       slug,
       name,
-      color: parsed.data.color ?? pickNextColor(profiles),
+      color: parsed.color ?? pickNextColor(profiles),
     };
     const saved = await persist([...profiles, profile]);
     if (!saved) return { ok: false, code: "io" };
@@ -140,9 +198,9 @@ export function createBrowserProfileCatalog(userData: string) {
   }
 
   async function update(input: unknown): Promise<BrowserProfileMutationResult> {
-    const parsed = renameInputSchema.safeParse(input);
-    if (!parsed.success) return { ok: false, code: "invalid" };
-    const { slug, name, color } = parsed.data;
+    const parsed = parseRenameInput(input);
+    if (!parsed) return { ok: false, code: "invalid" };
+    const { slug, name, color } = parsed;
     if (slug === "default" || nameKey(name) === "default") {
       return { ok: false, code: "reserved" };
     }
@@ -163,9 +221,9 @@ export function createBrowserProfileCatalog(userData: string) {
   }
 
   async function removeEntry(input: unknown): Promise<BrowserProfileRemoveResult> {
-    const parsed = removeInputSchema.safeParse(input);
-    if (!parsed.success) return { ok: false, code: "invalid" };
-    const { slug } = parsed.data;
+    const parsed = parseRemoveInput(input);
+    if (!parsed) return { ok: false, code: "invalid" };
+    const { slug } = parsed;
     if (slug === "default") return { ok: false, code: "reserved" };
     if (!isNamedBrowserProfileSlug(slug)) return { ok: false, code: "invalid" };
     const profiles = await list().catch(() => null);

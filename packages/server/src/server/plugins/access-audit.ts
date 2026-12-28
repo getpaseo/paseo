@@ -1,0 +1,144 @@
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { PluginAccount, PluginCallOrigin, PluginHookEvents } from "@getpaseo/plugin/server";
+import type { AccessChangeEvent, AccessService } from "../access/index.js";
+import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "../authorization/index.js";
+
+/** Derived directly from `@getpaseo/plugin/server` so daemon audit payloads never drift. */
+export type AccessAuditHookName =
+  | "access.admit.after"
+  | "access.session.close.after"
+  | "access.account.change.after"
+  | "access.invitation.change.after"
+  | "access.policy.change.after"
+  | "access.denied.after";
+
+export type AccessAuditEvents = Pick<PluginHookEvents, AccessAuditHookName>;
+
+/** The single daemon-account to `PluginAccount` mapper at the plugin boundary. */
+export function toPluginAccount(account: {
+  id: string;
+  service: boolean;
+  label: string;
+  permissions: readonly DaemonPermission[];
+  metadata: Readonly<Record<string, JsonValue>>;
+}): PluginAccount {
+  return {
+    id: account.id,
+    service: account.service,
+    label: account.label,
+    permissions: [...account.permissions],
+    metadata: { ...account.metadata },
+  };
+}
+
+/** Resolves an optional actor account ID to a `PluginAccount`, falling back to `SYSTEM_PLUGIN_ACCOUNT`. */
+export function resolvePluginActorAccount(
+  accessService: AccessService | undefined,
+  accountId: string | undefined,
+): PluginAccount {
+  if (!accessService || !accountId) {
+    return SYSTEM_PLUGIN_ACCOUNT;
+  }
+  const resolved = accessService.resolveAccount(accountId);
+  return resolved ? toPluginAccount(resolved) : SYSTEM_PLUGIN_ACCOUNT;
+}
+
+/** Maps a committed `AccessChangeEvent` to an `access.*.after` audit hook emission, if any. */
+export function mapAccessChangeToAuditHook(event: AccessChangeEvent):
+  | {
+      [K in AccessAuditHookName]: {
+        name: K;
+        payload: AccessAuditEvents[K];
+        accountId?: string;
+        origin: PluginCallOrigin;
+      };
+    }[AccessAuditHookName]
+  | null {
+  switch (event.kind) {
+    case "accounts_changed":
+      return null;
+    case "account_created":
+      return {
+        name: "access.account.change.after",
+        payload: {
+          action: "created",
+          accountId: event.accountId,
+          labelChanged: false,
+          permissionsChanged: false,
+        },
+        accountId: event.actor?.accountId,
+        origin: originFromActor(event.actor),
+      };
+    case "account_updated":
+      return {
+        name: "access.account.change.after",
+        payload: {
+          action: "updated",
+          accountId: event.accountId,
+          labelChanged: event.labelChanged,
+          permissionsChanged: event.permissionsChanged,
+        },
+        accountId: event.actor?.accountId,
+        origin: originFromActor(event.actor),
+      };
+    case "account_revoked":
+      return {
+        name: "access.account.change.after",
+        payload: {
+          action: "revoked",
+          accountId: event.accountId,
+        },
+        accountId: event.actor?.accountId,
+        origin: originFromActor(event.actor),
+      };
+    case "credential_revoked":
+      return {
+        name: "access.account.change.after",
+        payload: {
+          action: "credential_revoked",
+          credentialId: event.credentialId,
+          accountId: event.accountId,
+        },
+        accountId: event.actor?.accountId,
+        origin: originFromActor(event.actor),
+      };
+    case "invitation_changed":
+      return {
+        name: "access.invitation.change.after",
+        payload: {
+          action: event.action,
+          invitationId: event.invitationId,
+          targetAccountId: event.targetAccountId,
+        },
+        accountId: event.actor?.accountId,
+        origin: originFromActor(event.actor),
+      };
+    case "policy_changed":
+      return {
+        name: "access.policy.change.after",
+        payload: {
+          previousMode: event.previousPolicy.mode,
+          mode: event.policy.mode,
+          previousRelayRequiresAuth: event.previousPolicy.relayRequiresAuth,
+          relayRequiresAuth: event.policy.relayRequiresAuth,
+          enrolledCredentialId: event.enrolledCredential?.id ?? null,
+        },
+        accountId: event.actor?.accountId,
+        origin: originFromActor(event.actor),
+      };
+  }
+}
+
+function originFromActor(
+  actor:
+    | { sessionId?: string; transport?: "local_ipc" | "direct" | "relay" | "plugin" }
+    | undefined,
+): PluginCallOrigin {
+  if (!actor) return EMPTY_PLUGIN_ORIGIN;
+  const origin: { sessionId?: string; transport?: "local_ipc" | "direct" | "relay" | "plugin" } =
+    {};
+  if (actor.sessionId !== undefined) origin.sessionId = actor.sessionId;
+  if (actor.transport !== undefined) origin.transport = actor.transport;
+  return origin;
+}

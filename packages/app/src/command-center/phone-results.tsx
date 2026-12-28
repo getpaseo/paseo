@@ -2,6 +2,7 @@ import { LegendList, type LegendListRenderItemProps } from "@legendapp/list/reac
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Platform, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import type { CommandCenterResultsFrame } from "./fullscreen";
+import type { CommandCenterListMetrics } from "./list-metrics";
 import type { CommandCenterListRow } from "./results";
 
 /** What the interaction needs to move the list: offsets measured from the near end. */
@@ -36,6 +37,7 @@ function rowKey(row: CommandCenterListRow): string {
 export function CommandCenterPhoneResults({
   listRef,
   rows,
+  listMetrics,
   renderRow,
   empty,
   footer = null,
@@ -46,6 +48,7 @@ export function CommandCenterPhoneResults({
 }: {
   listRef(list: CommandCenterListScroller | null): void;
   rows: readonly CommandCenterListRow[];
+  listMetrics: CommandCenterListMetrics;
   renderRow(row: CommandCenterListRow): ReactElement;
   empty: ReactElement | null;
   footer?: ReactElement | null;
@@ -61,6 +64,7 @@ export function CommandCenterPhoneResults({
     ),
     [renderRow],
   );
+  const extraData = useMemo(() => ({ renderRow, listMetrics }), [renderRow, listMetrics]);
   const flippedEmpty = useMemo(
     () => (empty ? <View style={FLIPPED}>{empty}</View> : null),
     [empty],
@@ -90,8 +94,8 @@ export function CommandCenterPhoneResults({
       ref={listRef}
       data={rows}
       renderItem={renderItem}
-      // Rows re-render on a new render function, as a FlatList's do.
-      extraData={renderRow}
+      // LegendList also invalidates its fixed sizes when extraData changes.
+      extraData={extraData}
       keyExtractor={rowKey}
       getItemType={rowType}
       getFixedItemSize={rowSize}

@@ -17,6 +17,7 @@ export type HostTarget =
       url: string;
       socketPath?: string;
       password?: string;
+      invite?: string;
       offer?: ConnectionOffer;
       description: string;
     };
@@ -26,7 +27,9 @@ export type HostTarget =
  * host routed through the daemon that `via` dials. `originPassword` authenticates
  * the client session to that origin daemon.
  */
-export type HostTransportSpec = string | { via: string; serverId: string; originPassword?: string };
+export type HostTransportSpec =
+  | string
+  | { via: string; serverId: string; originServerId?: string; originPassword?: string };
 
 /** The shared saved-host and CLI grammar. Errors never echo credential-bearing input. */
 export function parseHostTarget(input: string): HostTarget {
@@ -41,20 +44,6 @@ export function parseHostTarget(input: string): HostTarget {
     );
   }
 }
-/**
- * The listen address a daemon on this machine records (`host:port`, `unix://`,
- * `pipe://`) when it serves this target, or null for targets that reach the
- * daemon through SSH or a relay.
- */
-export function localListenOfHostTarget(target: HostTarget): string | null {
-  if (target.kind !== "socket" || target.offer) return null;
-  if (target.socketPath) {
-    return `${target.url.startsWith("ws+unix:") ? "unix" : "pipe"}://${target.socketPath}`;
-  }
-  const url = new URL(target.url);
-  return `${url.hostname}:${url.port || (url.protocol === "wss:" ? 443 : 80)}`;
-}
-
 /**
  * True when the connection's bytes never leave this machine. An SSH target dials a
  * loopback tunnel, and a relay forwards elsewhere, so neither is local.
@@ -108,11 +97,13 @@ function relayTarget(offer: ConnectionOffer, password?: string): HostTarget {
     url: buildRelayWebSocketUrl({
       endpoint,
       serverId: offer.serverId,
+      ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
       role: "client",
       useTls: offer.relay.useTls ?? shouldUseTlsForDefaultHostedRelay(offer.relay.endpoint),
     }),
     offer,
     password,
+    ...(offer.invite ? { invite: offer.invite } : {}),
     description: `relay://${endpoint}/${encodeURIComponent(offer.serverId)}`,
   };
 }
@@ -129,6 +120,7 @@ function tcpTarget(input: string): HostTarget {
     kind: "socket",
     url: buildDaemonWebSocketUrl(endpoint, { useTls: parts.useTls }),
     password: parts.password,
+    ...(parts.invite ? { invite: parts.invite } : {}),
     description: `tcp://${endpoint}`,
   };
 }
@@ -136,10 +128,18 @@ function websocketTarget(input: string): HostTarget {
   const url = new URL(input);
   if (!url.hostname || url.username || url.password || url.hash) throw new Error("invalid url");
   const password = url.searchParams.get("password") ?? undefined;
+  const invite = url.searchParams.get("invite") || undefined;
   // Unknown query parameters may themselves contain credentials; discovery shows only the origin.
   if (url.pathname === "/") url.pathname = "/ws";
   url.searchParams.delete("password");
-  return { kind: "socket", url: url.toString(), password, description: url.origin };
+  url.searchParams.delete("invite");
+  return {
+    kind: "socket",
+    url: url.toString(),
+    password,
+    ...(invite ? { invite } : {}),
+    description: url.origin,
+  };
 }
 
 function sshTarget(input: string): HostTarget {

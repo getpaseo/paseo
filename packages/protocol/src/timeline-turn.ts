@@ -12,6 +12,17 @@ export function continuesTimelineTurn(
   return !nextIsTrigger;
 }
 
+/** Where one assistant message ends: a turn or message ID change starts a new reply. */
+export function continuesAssistantReply(
+  previous: { turnId?: string; messageId?: string },
+  next: { turnId?: string; messageId?: string },
+): boolean {
+  return (
+    previous.turnId === next.turnId &&
+    (next.messageId === undefined || next.messageId === previous.messageId)
+  );
+}
+
 /** Tool calls the daemon projects from prompts it delivered: schedules, messages, notifications. */
 const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "heartbeat",
@@ -32,10 +43,39 @@ export function isTimelineTurnTrigger(item: { type: string; name?: string }): bo
   );
 }
 
+/** Extend a known metrics position through untagged appends, never into another tagged run. */
+export function continuesMetricTurn(
+  originTurnId: string | undefined,
+  nextTurnId: string | undefined,
+  nextIsTrigger: boolean,
+): boolean {
+  if (nextTurnId !== undefined) return nextTurnId === originTurnId;
+  return !nextIsTrigger;
+}
+
+interface TimelineTurnRow {
+  position: number;
+  turnId: string | undefined;
+  isTrigger: boolean;
+  type: string;
+}
+
 /**
- * Providers read a command from the raw start of the prompt: a slash and a name with no
- * second slash in it. A path such as `/tmp/build.log` is plain text.
+ * Scan newest first, stopping at the first reply or runtime turn boundary.
+ * Positions are local to the caller (an array index or a stored sequence).
  */
-export function isLeadingSlashCommand(text: string): boolean {
-  return /^\/[^\s/]+(\s|$)/.test(text.trim());
+export function findTimelineTurnFooter(rows: Iterable<TimelineTurnRow>): number | null {
+  let next: TimelineTurnRow | undefined;
+  let runtimeId: string | undefined;
+  let fallback: number | null = null;
+  for (const row of rows) {
+    if (next && !continuesTimelineTurn(row.turnId, next.turnId, next.isTrigger)) break;
+    const tagged = runtimeId !== undefined && row.turnId !== undefined;
+    if (tagged && row.turnId !== runtimeId) break;
+    runtimeId ??= row.turnId;
+    if (row.type === "assistant_message") return row.position;
+    if (!row.isTrigger) fallback ??= row.position;
+    next = row;
+  }
+  return fallback;
 }

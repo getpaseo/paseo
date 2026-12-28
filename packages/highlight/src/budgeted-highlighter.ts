@@ -14,19 +14,25 @@ const SLICE_MS = 4;
 export async function highlightCodeWithBudget(
   code: string,
   filename: string,
-  options: { yieldToEventLoop: () => Promise<void>; signal?: { readonly aborted: boolean } },
+  options: {
+    yieldToEventLoop: () => Promise<void>;
+    /** Milliseconds on a monotonic clock, `performance.now` unless given. */
+    now?: () => number;
+    signal?: { readonly aborted: boolean };
+  },
 ): Promise<HighlightToken[][] | null> {
   if (options.signal?.aborted || exceedsSourceBudget(code)) return null;
+  const now = options.now ?? (() => performance.now());
   const steps = highlightCodeInSteps(code, filename);
-  let sliceStarted = Date.now();
+  let sliceStarted = now();
   try {
     for (;;) {
       if (options.signal?.aborted) return null;
       const step = steps.next();
       if (step.done) return step.value;
-      if (Date.now() - sliceStarted >= SLICE_MS) {
+      if (now() - sliceStarted >= SLICE_MS) {
         await options.yieldToEventLoop();
-        sliceStarted = Date.now();
+        sliceStarted = now();
       }
     }
   } finally {

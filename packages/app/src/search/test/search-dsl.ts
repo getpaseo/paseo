@@ -1,5 +1,5 @@
 import { expect, vi } from "vitest";
-import { COMMAND_CENTER_LIST_METRICS } from "@/command-center/list-metrics";
+import { getCommandCenterListMetrics } from "@/command-center/list-metrics";
 import {
   projectCommandCenterRows,
   type CommandCenterShowAllResult,
@@ -322,13 +322,14 @@ export function openSearch(...sources: SearchSource<TestScope, TestValue>[]): Op
       }
     },
     layout(direction) {
-      const metrics = COMMAND_CENTER_LIST_METRICS.desktop;
+      const metrics = getCommandCenterListMetrics(14, false);
       const project = () =>
         projectCommandCenterRows(
           buildCommandCenterSections({
             tab: "workspaces",
             query: session.getSnapshot().query,
             rankWorkspaces: createWorkspaceRanker(),
+            visitOrder: [],
             workspaces: [],
             archived: session.getSnapshot().rows.map((row) => ({
               key: row.key,

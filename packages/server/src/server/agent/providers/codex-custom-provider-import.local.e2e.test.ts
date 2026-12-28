@@ -157,7 +157,7 @@ describe("Codex custom provider import list", () => {
       const customCodex = new CodexAppServerAgentClient(
         logger,
         { env: { CODEX_HOME: codexHome, OPENAI_BASE_URL: baseUrl, OPENAI_API_KEY: "test-key" } },
-        { customProvider: { id: providerId, label: "My Codex", extends: "codex" } },
+        { providerInstance: { id: providerId, label: "My Codex", extends: "codex" } },
       );
       const stockCodex = new CodexAppServerAgentClient(logger, { env: { CODEX_HOME: codexHome } });
 

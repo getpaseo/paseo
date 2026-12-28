@@ -1,11 +1,23 @@
-const preferredHosts = new Map<string, string>();
+let preferredHosts = new Map<string, string>();
+const listeners = new Set<() => void>();
+
+export function subscribePluginContributionHosts(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getPluginContributionHosts(): ReadonlyMap<string, string> {
+  return preferredHosts;
+}
 
 export function getPreferredPluginContributionHost(contributionId: string): string | null {
   return preferredHosts.get(contributionId) ?? null;
 }
 
 export function rememberPluginContributionHost(contributionId: string, serverId: string): void {
-  preferredHosts.set(contributionId, serverId);
+  if (preferredHosts.get(contributionId) === serverId) return;
+  preferredHosts = new Map(preferredHosts).set(contributionId, serverId);
+  for (const listener of listeners) listener();
 }
 
 /**

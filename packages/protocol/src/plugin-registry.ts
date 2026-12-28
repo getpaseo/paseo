@@ -230,6 +230,33 @@ export function pluginLocalizedMedia(
   return localized && localized.length > 0 ? localized : plugin.media;
 }
 
+/**
+ * Listing overview in `locale`: exact tag -> base tag -> default English `readme`.
+ * English locales (`en`, `en-*`) always resolve to `readme` with `localized: false`.
+ */
+export function pluginLocalizedOverview(
+  plugin: Pick<PluginListingDetail, "readme" | "overviewTranslations">,
+  locale: string,
+): { overview: string; localized: boolean } {
+  if (isEnglishLocale(locale)) return { overview: plugin.readme, localized: false };
+  const translations = plugin.overviewTranslations;
+  if (!translations) return { overview: plugin.readme, localized: false };
+  if (Object.hasOwn(translations, locale)) {
+    const exact = translations[locale];
+    if (exact !== undefined && exact.trim().length > 0) {
+      return { overview: exact, localized: true };
+    }
+  }
+  const base = translationBaseTag(locale);
+  if (base !== locale && Object.hasOwn(translations, base)) {
+    const baseEntry = translations[base];
+    if (baseEntry !== undefined && baseEntry.trim().length > 0) {
+      return { overview: baseEntry, localized: true };
+    }
+  }
+  return { overview: plugin.readme, localized: false };
+}
+
 export interface PluginFirstMediaImageOptions {
   plugin: Pick<PluginListing, "media" | "translations">;
   locale: string;

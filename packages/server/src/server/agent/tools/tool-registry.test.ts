@@ -7,7 +7,13 @@ import type { AgentStorage } from "../agent-storage.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import { BUILTIN_TOOL_METADATA, isToolAllowedInScope } from "./tool-metadata.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
+import {
+  serializePaseoToolInputParameters,
+  serializePaseoToolOutputSchema,
+} from "./paseo-tool-serialization.js";
 
 function createMinimalDeps(
   overrides: Partial<PaseoToolHostDependencies> = {},
@@ -60,6 +66,7 @@ function createMinimalDeps(
     agentManager,
     agentStorage,
     providerSnapshotManager,
+    projectConfigStore: createTestProjectConfigStore(),
     browserToolsBroker,
     changeRequestWatches,
     logger: pino({ level: "silent" }),
@@ -68,6 +75,35 @@ function createMinimalDeps(
 }
 
 describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
+  test("create_agent describes only agent-scoped creation for agent callers", () => {
+    const catalog = createPaseoToolCatalog(createMinimalDeps({ callerAgentId: "agent-1" }));
+    const tool = catalog.getTool("create_agent")!;
+    expect(tool.description).toContain("defaults to your workspace");
+    expect(tool.description).toContain("detached=true");
+    expect(tool.description).not.toContain("Top-level creation");
+    expect(tool.description).not.toContain("new local workspace");
+    expect(serializePaseoToolInputParameters(tool)).toMatchObject({
+      properties: {
+        workspaceId: { description: "Existing workspace id. Defaults to your workspace." },
+      },
+    });
+  });
+
+  test("create_agent describes only top-level creation for top-level callers", () => {
+    const catalog = createPaseoToolCatalog(createMinimalDeps());
+    const tool = catalog.getTool("create_agent")!;
+    expect(tool.description).toContain("without workspaceId creates a new local workspace");
+    expect(tool.description).not.toContain("Agent-scoped creation");
+    expect(tool.description).not.toContain("detached=true");
+    expect(serializePaseoToolInputParameters(tool)).toMatchObject({
+      properties: {
+        workspaceId: {
+          description: "Existing workspace id. Creates a new local workspace when omitted.",
+        },
+      },
+    });
+  });
+
   test("every registered tool declares a valid group, scope, and semantic permission", () => {
     const validPermissions = new Set<string>(DAEMON_PERMISSIONS);
     const catalog = createPaseoToolCatalog(
@@ -274,5 +310,46 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     for (const tool of readOnlyTopLevel.tools.values()) {
       expect(["daemon.read", "workspace.read"]).toContain(tool.permission);
     }
+  });
+
+  test("every built-in tool (including list_hosts and browser tools) declares a serializable outputSchema while plugin tools omit it", () => {
+    const catalog = createPaseoToolCatalog(
+      createMinimalDeps({
+        callerAgentId: "agent-1",
+        enableVoiceTools: true,
+        browserToolsEnabled: true,
+        toolsConfig: {
+          enabled: true,
+          groups: {
+            orchestration: true,
+            schedules: true,
+            changeRequests: true,
+            browser: true,
+          },
+        },
+      }),
+    );
+
+    const typedBuiltins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
+    const expectedTypedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)
+      .filter(([, meta]) => isToolAllowedInScope(meta.scope, "agent"))
+      .map(([name]) => name)
+      .sort();
+    expect(typedBuiltins.map((tool) => tool.name).sort()).toEqual(expectedTypedBuiltinNames);
+
+    const missingOutputSchema = typedBuiltins
+      .filter((tool) => tool.outputSchema === undefined)
+      .map((tool) => tool.name);
+    expect(missingOutputSchema).toEqual([]);
+
+    for (const tool of typedBuiltins) {
+      const serialized = serializePaseoToolOutputSchema(tool);
+      expect(serialized, `${tool.name} outputSchema`).toMatchObject({ type: "object" });
+    }
+
+    const pluginTool = catalog.getTool("demo_plugin_tool");
+    expect(pluginTool).toBeDefined();
+    expect(pluginTool?.outputSchema).toBeUndefined();
+    expect(serializePaseoToolOutputSchema(pluginTool!)).toBeUndefined();
   });
 });

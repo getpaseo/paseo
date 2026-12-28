@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -29,6 +29,18 @@ export async function createClientProbePlugin(spec: ClientProbePluginSpec): Prom
     path.join(directory, "index.server.ts"),
     `export default function contribute() { return () => {}; }\n`,
   );
+  await writeClientProbeSource(directory, spec);
+  return {
+    directory,
+    cleanup: () => rm(directory, { recursive: true, force: true }),
+  };
+}
+
+/** The plugin's app code records `markerKey` when it runs, so a new key is a new version. */
+async function writeClientProbeSource(
+  directory: string,
+  spec: ClientProbePluginSpec,
+): Promise<void> {
   await writeFile(
     path.join(directory, "index.client.tsx"),
     `import React from "react";
@@ -67,14 +79,12 @@ export default function contribute(client) {
 }
 `,
   );
-  return {
-    directory,
-    cleanup: () => rm(directory, { recursive: true, force: true }),
-  };
 }
 
 export interface InstalledClientPluginsContext {
   install: (spec: ClientProbePluginSpec) => Promise<void>;
+  /** Rewrites the installed plugin's app code from `spec` and reloads it on the host. */
+  changeCode: (spec: ClientProbePluginSpec) => Promise<void>;
 }
 
 export async function withInstalledClientPlugins<T>(
@@ -83,18 +93,24 @@ export async function withInstalledClientPlugins<T>(
 ): Promise<T> {
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previous = await client.getDaemonConfig();
-  const created: Array<{ id: string; cleanup: () => Promise<void> }> = [];
+  const created: Array<{ id: string; directory: string; cleanup: () => Promise<void> }> = [];
   const install = async (spec: ClientProbePluginSpec) => {
     const fixture = await createClientProbePlugin(spec);
-    created.push({ id: spec.id, cleanup: fixture.cleanup });
+    created.push({ id: spec.id, ...fixture });
     await client.installDirectoryPlugin(fixture.directory);
+  };
+  const changeCode = async (spec: ClientProbePluginSpec) => {
+    const installed = created.find((item) => item.id === spec.id);
+    if (!installed) throw new Error(`Plugin ${spec.id} is not installed`);
+    await writeClientProbeSource(installed.directory, spec);
+    await client.reloadPlugin(spec.id);
   };
   try {
     await client.patchDaemonConfig({ pluginsEnabled: true });
     for (const spec of specs) {
       await install(spec);
     }
-    return await run({ install });
+    return await run({ install, changeCode });
   } finally {
     for (const item of created.toReversed()) {
       await client.removePlugin(item.id).catch(() => undefined);
@@ -176,6 +192,23 @@ export async function expectPluginApprovalPrompt(
       expected.progress,
     );
   }
+}
+
+/** The prompt for a plugin that was allowed before and now has different app code. */
+export async function expectChangedPluginCodePrompt(
+  page: Page,
+  expected: { pluginId: string },
+): Promise<void> {
+  await expectPluginApprovalPrompt(page, expected);
+  await expect(
+    page.getByText("Allow changed plugin code in this app?", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "The app code this host sends for this plugin is different from what you allowed. This happens when the plugin is updated, and sometimes when Paseo is updated on the host.",
+      { exact: true },
+    ),
+  ).toBeVisible();
 }
 
 export async function allowPluginExecution(page: Page): Promise<void> {
@@ -275,10 +308,4 @@ export async function reloadKeepingPersistedState(page: Page): Promise<void> {
     localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
   });
   await page.reload();
-}
-
-export async function ensureArtifactsDir(repoRoot: string): Promise<string> {
-  const dir = path.join(repoRoot, ".artifacts");
-  await mkdir(dir, { recursive: true });
-  return dir;
 }

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { workspaceRef } from "@/workspace/ref";
 import { useSubagentSheetTab } from "./sheet-tab";
 import { selectSubagentsForParent, type SubagentRow } from "./select";
 
@@ -70,11 +70,7 @@ const AGENT_DEFAULTS: Agent = {
   projectPlacement: null,
 };
 
-const workspaceKey = buildWorkspaceTabPersistenceKey({
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
-});
-if (!workspaceKey) throw new Error("workspace key");
+const workspaceKey = workspaceRef(SERVER_ID, WORKSPACE_ID).key;
 
 function seedParentWithChild(): SubagentRow {
   const parent: Agent = { ...AGENT_DEFAULTS, id: "parent", title: "Parent" };
