@@ -1,12 +1,16 @@
-import { View, type Animated } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsCard } from "@/components/settings";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 
 const ROWS = [0, 1, 2, 3];
 
-function RowSkeleton({ pulse }: { pulse: Animated.Value }) {
+function RowSkeleton({ pulse }: { pulse: SkeletonPulseHandle }) {
   return (
     <View style={styles.row}>
       <SkeletonPulse pulse={pulse} style={styles.tile} />

@@ -1,15 +1,31 @@
+import { CreationReceiptsTable } from "./receipts-table.js";
 import pino from "pino";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, test, vi } from "vitest";
 import type {
   AgentSnapshotPayload,
   CreationSnapshot,
   WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
-import { CreationService, CreationPermissionError, type CreationInput } from "./index.js";
+import type { DaemonDatabase } from "../database/index.js";
+import { createTempDir } from "../../test-utils/temp-dir.js";
+import { interceptDatabase, type RecordedQuery } from "../test-utils/database.js";
+import {
+  closeAfterTest,
+  createTestMessageReceipts,
+  openTestReceiptDatabase,
+  planFor,
+  recordQueries,
+} from "../test-utils/receipt-stores.js";
+import {
+  CreationService,
+  CreationPermissionError,
+  type CreationInput,
+  type CreationServiceOptions,
+} from "./index.js";
 
 import {
   UnknownBranchError,
@@ -21,11 +37,8 @@ import { WorkspaceProvisioningError } from "../session/workspace-provisioning/wo
 import { WorktreeRequestError } from "../worktree-errors.js";
 
 const silentLogger = pino({ level: "silent" });
-const directories: string[] = [];
-afterEach(async () => {
-  await Promise.all(
-    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
-  );
+afterEach(() => {
+  vi.useRealTimers();
 });
 function deferred() {
   let resolve!: () => void;
@@ -77,10 +90,36 @@ const agent: AgentSnapshotPayload = {
   title: "Start once",
   labels: {},
 };
+function openDatabase(directory: string): DaemonDatabase {
+  return openTestReceiptDatabase(join(directory, "paseo.db"));
+}
+/** What a daemon killed now would find. Copying the files of an open database can tear them. */
+function snapshotReceipts(from: string, to: string): void {
+  const source = new DatabaseSync(join(from, "paseo.db"));
+  source.prepare("VACUUM INTO ?").run(join(to, "paseo.db"));
+  source.close();
+}
+function createService(
+  database: DaemonDatabase,
+  options: Partial<CreationServiceOptions> & { home: string },
+): CreationService {
+  return closeAfterTest(
+    new CreationService({
+      database,
+      legacyDirectory: join(options.home, "creations"),
+      logger: silentLogger,
+      findLegacyAgentCreation: async () => null,
+      ...options,
+    }),
+  );
+}
 async function fixture() {
-  const directory = await mkdtemp(join(tmpdir(), "creation-lifecycle-"));
-  directories.push(directory);
-  const service = new CreationService(directory, silentLogger);
+  const directory = await createTempDir("creation-lifecycle-");
+  const database = openDatabase(directory);
+  /** A service on the same receipts, as after a restart. */
+  const restart = (options: Partial<CreationServiceOptions> = {}) =>
+    createService(database, { home: directory, ...options });
+  const service = restart();
   const provider = deferred();
   const ready = deferred();
   const calls: string[] = [];
@@ -110,7 +149,18 @@ async function fixture() {
     updates.push(snapshot);
     if (snapshot.phase === "workspace_ready") ready.resolve();
   };
-  return { directory, service, input, provider, ready, calls, updates, observe };
+  return {
+    directory,
+    database,
+    restart,
+    service,
+    input,
+    provider,
+    ready,
+    calls,
+    updates,
+    observe,
+  };
 }
 
 test("workspace readiness is observable before provider startup and duplicate requests join the same work", async () => {
@@ -125,7 +175,7 @@ test("workspace readiness is observable before provider startup and duplicate re
   expect(await first).toMatchObject({ phase: "completed", error: null, workspace, agent });
   expect(await duplicate).toEqual(await first);
   expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(await first);
+  expect(await f.restart().create(f.input)).toEqual(await first);
   expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
 });
 
@@ -135,7 +185,7 @@ test("authorization guards an existing creation before joining it or receiving p
   const deniedUpdates: CreationSnapshot[] = [];
   const denied = {
     ...f.input,
-    authorizeExisting: () => {
+    authorizeAdmission: () => {
       throw new CreationPermissionError("Denied by fixture");
     },
   };
@@ -149,6 +199,21 @@ test("authorization guards an existing creation before joining it or receiving p
     await first;
   }
   expect(deniedUpdates).toEqual([]);
+  expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
+});
+
+test("a refused first admission leaves both IDs available to the next request", async () => {
+  const f = await fixture();
+  await f.service.create({
+    ...f.input,
+    authorizeAdmission: () => {
+      throw new CreationPermissionError("Refused");
+    },
+  });
+  expect(f.calls).toEqual([]);
+  f.provider.resolve();
+  const retried = await f.restart().create({ ...f.input, key: "submit-two" });
+  expect(retried).toMatchObject({ phase: "completed", workspace, agent });
   expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
 });
 
@@ -169,7 +234,7 @@ test("a failed agent startup retries only that stage with the reserved IDs", asy
     outcomeUnknown: false,
     workspace,
   });
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toMatchObject({
+  expect(await f.restart().create(f.input)).toMatchObject({
     phase: "completed",
     agent,
   });
@@ -193,7 +258,7 @@ test("an uncertain prompt outcome never resends or removes its workspace and age
     workspace,
     agent,
   });
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(result);
+  expect(await f.restart().create(f.input)).toEqual(result);
   expect(prompts).toBe(1);
 });
 
@@ -207,9 +272,35 @@ test("conflicting intents and resource IDs cannot start more work", async () => 
   await expect(f.service.create({ ...f.input, key: "another-intent" })).rejects.toThrow(
     "workspace_id_conflict",
   );
+  // The rejected admission stored neither a receipt nor a claim.
+  const rejected = await f.service.subscribe("workspace", "another-intent", () => {});
+  expect(rejected.snapshot).toBeNull();
   f.provider.resolve();
   expect(await first).toMatchObject({ phase: "completed", error: null });
   expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
+  // A rejection claims nothing: the free workspace ID it named stays available.
+  const takenAgent = { ...f.input, key: "taken-agent", workspaceId: "wks_free" };
+  await expect(f.service.create(takenAgent)).rejects.toThrow("agent_id_conflict");
+  const freeAgent = { ...takenAgent, key: "free", agentId: "00000000-0000-4000-8000-000000000003" };
+  expect(await f.service.create(freeAgent)).toMatchObject({ phase: "completed" });
+});
+
+test("a claim that fails to save leaves no receipt and no earlier claim", async () => {
+  const f = await fixture();
+  f.provider.resolve();
+  f.database.write((sql) =>
+    sql.exec(`CREATE TRIGGER reject_second_claim BEFORE INSERT ON creation_claims
+      WHEN (SELECT COUNT(*) FROM creation_claims) = 1
+      BEGIN SELECT RAISE(ABORT, 'second claim rejected'); END`),
+  );
+  await expect(f.service.create(f.input)).rejects.toThrow("second claim rejected");
+  expect(storedRows(f.database)).toEqual({ receipts: [], claims: [] });
+  expect(f.calls).toEqual([]);
+
+  f.database.write((sql) => sql.exec("DROP TRIGGER reject_second_claim"));
+  const retry = { ...f.input, key: "another-intent" };
+  expect(await f.service.create(retry)).toMatchObject({ phase: "completed" });
+  expect(storedRows(f.database).claims).toHaveLength(2);
 });
 
 test("late subscribers recover readiness and removing an observer cannot stop creation", async () => {
@@ -225,11 +316,7 @@ test("late subscribers recover readiness and removing an observer cannot stop cr
   f.provider.resolve();
   await first;
   expect(updates).toEqual([]);
-  const completed = await new CreationService(f.directory, silentLogger).subscribe(
-    "workspace",
-    f.input.key,
-    () => {},
-  );
+  const completed = await f.restart().subscribe("workspace", f.input.key, () => {});
   expect(completed.snapshot).toMatchObject({ phase: "completed", agent, workspace });
   completed.unsubscribe();
 });
@@ -249,24 +336,25 @@ test("omitted resource IDs are generated once and preserved on replay", async ()
   expect(result.agentId).toMatch(
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
   );
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(result);
+  expect(await f.restart().create(f.input)).toEqual(result);
 });
 
 test("restart after a committed agent without a prompt completes without recreating the agent", async () => {
   const f = await fixture();
-  const recoveredDirectory = await mkdtemp(join(tmpdir(), "creation-checkpoint-"));
-  directories.push(recoveredDirectory);
+  const recoveredDirectory = await createTempDir("creation-checkpoint-");
   f.input.hasPrompt = false;
   let starts = 0;
   f.input.createAgent = async (_id, _workspace, onReady) => {
     starts++;
     await onReady(agent);
     // Capture the durable state at the exact milestone a process could stop after.
-    await cp(f.directory, recoveredDirectory, { recursive: true });
+    snapshotReceipts(f.directory, recoveredDirectory);
     return { agent, initialPromptStarted: false };
   };
   await f.service.create(f.input);
-  const recovered = await new CreationService(recoveredDirectory, silentLogger).create(f.input);
+  const recovered = await createService(openDatabase(recoveredDirectory), {
+    home: recoveredDirectory,
+  }).create(f.input);
   expect(recovered).toMatchObject({ phase: "completed", workspace, agent });
   expect(starts).toBe(1);
 });
@@ -275,8 +363,7 @@ test.each(["failure", "killed"] as const)(
   "a keyed agent creation without a prompt that stops after the agent is saved completes on retry (%s)",
   async (stop) => {
     const f = await fixture();
-    const recoveredDirectory = await mkdtemp(join(tmpdir(), "creation-agent-saved-"));
-    directories.push(recoveredDirectory);
+    const recoveredDirectory = await createTempDir("creation-agent-saved-");
     let starts = 0;
     const input: CreationInput = {
       kind: "agent",
@@ -291,7 +378,7 @@ test.each(["failure", "killed"] as const)(
       createAgent: async () => {
         starts++;
         if (stop === "killed") {
-          await cp(f.directory, recoveredDirectory, { recursive: true });
+          snapshotReceipts(f.directory, recoveredDirectory);
           return { agent, initialPromptStarted: false };
         }
         throw new Error("Agent manager is shutting down");
@@ -299,8 +386,11 @@ test.each(["failure", "killed"] as const)(
     };
     const first = await f.service.create(input);
     expect(first.phase).toBe(stop === "failure" ? "failed" : "completed");
-    const directory = stop === "failure" ? f.directory : recoveredDirectory;
-    const retried = await new CreationService(directory, silentLogger).create(input);
+    const restarted =
+      stop === "failure"
+        ? f.restart()
+        : createService(openDatabase(recoveredDirectory), { home: recoveredDirectory });
+    const retried = await restarted.create(input);
     expect(retried).toMatchObject({ phase: "completed", error: null, agent });
     expect(starts).toBe(1);
   },
@@ -316,7 +406,7 @@ test("partial provisioning without a registered workspace is not repeated", asyn
   };
   const result = await f.service.create(f.input);
   expect(result).toMatchObject({ phase: "failed", failedStage: "workspace", outcomeUnknown: true });
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(result);
+  expect(await f.restart().create(f.input)).toEqual(result);
   expect(provisions).toBe(1);
 });
 
@@ -324,7 +414,7 @@ test.each(["pending", "completed"])(
   "imports a %s legacy agent receipt without creating another agent",
   async (state) => {
     const f = await fixture();
-    const legacyDirectory = join(f.directory, "legacy");
+    const legacyDirectory = join(f.directory, "agent-requests");
     await mkdir(legacyDirectory);
     const request = { config: { cwd: "/project", provider: "codex" } };
     const hash = (value: unknown) =>
@@ -349,12 +439,15 @@ test.each(["pending", "completed"])(
         throw new Error("Must not create again");
       },
     };
-    const service = new CreationService(f.directory, silentLogger, undefined, legacyDirectory);
+    const receipts = createTestMessageReceipts(f.directory);
+    const service = f.restart({
+      findLegacyAgentCreation: (key) => receipts.findLegacyAgentCreation(key),
+    });
     await expect(
       service.create({ ...input, request: { config: { ...request.config, cwd: "/changed" } } }),
     ).rejects.toThrow("agent_request_key_conflict");
     expect(await service.create(input)).toMatchObject({ phase: "completed", agent });
-    expect(await new CreationService(f.directory, silentLogger).create(input)).toMatchObject({
+    expect(await f.restart().create(input)).toMatchObject({
       phase: "completed",
       agent,
     });
@@ -372,7 +465,7 @@ test("observer failures are logged without failing creation", async () => {
       },
     },
   );
-  const service = new CreationService(f.directory, logger);
+  const service = f.restart({ logger });
   f.provider.resolve();
   const result = await service.create(f.input, () => {
     throw new Error("delivery failed");
@@ -388,6 +481,301 @@ test("observer failures are logged without failing creation", async () => {
       err: expect.objectContaining({ message: "delivery failed" }),
     }),
   );
+});
+
+test("a creation the daemon stopped during reports an unknown outcome and is never rerun", async () => {
+  const f = await fixture();
+  const recoveredDirectory = await createTempDir("creation-killed-");
+  let provisions = 0;
+  f.input.provision = async () => {
+    provisions++;
+    snapshotReceipts(f.directory, recoveredDirectory);
+    return { workspace };
+  };
+  f.provider.resolve();
+  await f.service.create(f.input);
+  const recovered = createService(openDatabase(recoveredDirectory), { home: recoveredDirectory });
+  const unknown = {
+    phase: "failed",
+    failedStage: "workspace",
+    outcomeUnknown: true,
+    error: "workspace_request_outcome_unknown",
+  };
+  const subscription = await recovered.subscribe("workspace", f.input.key, () => {});
+  expect(subscription.snapshot).toMatchObject(unknown);
+  expect(await recovered.create(f.input)).toMatchObject(unknown);
+  expect(provisions).toBe(1);
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+test("finished receipts and their claims are pruned after 14 days, unfinished ones never", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const f = await fixture();
+  f.provider.resolve();
+  await f.service.create(f.input);
+  const stuck: CreationInput = {
+    ...f.input,
+    key: "stuck",
+    workspaceId: "wks_stuck",
+    agentId: "00000000-0000-4000-8000-000000000002",
+    provision: async () => {
+      throw new Error("Git failed after creating the checkout");
+    },
+  };
+  await f.service.create(stuck);
+
+  await vi.advanceTimersByTimeAsync(13 * DAY_MS);
+  const kept = await f.service.subscribe("workspace", f.input.key, () => {});
+  expect(kept.snapshot).toMatchObject({ phase: "completed" });
+
+  await vi.advanceTimersByTimeAsync(2 * DAY_MS);
+  const pruned = await f.service.subscribe("workspace", f.input.key, () => {});
+  expect(pruned.snapshot).toBeNull();
+  const unfinished = await f.service.subscribe("workspace", "stuck", () => {});
+  expect(unfinished.snapshot).toMatchObject({ outcomeUnknown: true });
+  // A live resource stays protected once its claim is gone, and a removed one is free again.
+  const reuse = { ...f.input, key: "reuse" };
+  await expect(f.service.create({ ...reuse, exists: async () => true })).rejects.toThrow(
+    "workspace_id_conflict",
+  );
+  expect(await f.service.create(reuse)).toMatchObject({ phase: "completed" });
+});
+
+test("pruning drains more than one batch and stops at close", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const f = await fixture();
+  f.database.write((sql) => {
+    for (let index = 0; index < 4001; index++) {
+      const snapshot: CreationSnapshot = {
+        kind: "agent",
+        idempotencyKey: `old-${index}`,
+        revision: 1,
+        phase: "completed",
+        error: null,
+        workspaceId: null,
+        agentId: null,
+      };
+      sql.run(
+        `INSERT INTO creation_receipts
+          (identity, kind, fingerprint, in_flight, phase, snapshot_json, created_at_ms, updated_at_ms)
+          VALUES (?, 'agent', 'fingerprint', NULL, 'completed', ?, 0, ?)`,
+        snapshot.idempotencyKey,
+        JSON.stringify(snapshot),
+        Date.now() - 15 * DAY_MS,
+      );
+    }
+  });
+  const warnings: string[] = [];
+  const service = f.restart({
+    logger: pino({ level: "warn" }, { write: (line) => void warnings.push(line) }),
+  });
+  await service.initialize();
+  const remaining = f.database.read((sql) =>
+    sql.get<{ count: number }>("SELECT COUNT(*) AS count FROM creation_receipts"),
+  );
+  expect(remaining?.count).toBe(0);
+  service.close();
+  f.database.close();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(DAY_MS);
+  expect(warnings).toEqual([]);
+});
+
+test("receipt, claim and prune statements use their indexes", async () => {
+  const f = await fixture();
+  const queries: RecordedQuery[] = [];
+  f.provider.resolve();
+  await createService(recordQueries(f.database, queries), { home: f.directory }).create(f.input);
+  expect(planFor(f.database, queries, "SELECT", "creation_receipts")).toMatch(
+    /SEARCH creation_receipts USING/,
+  );
+  expect(planFor(f.database, queries, "SELECT", "creation_claims")).toMatch(
+    /SEARCH creation_claims USING/,
+  );
+  const prune = planFor(f.database, queries, "DELETE", "creation_receipts");
+  expect(prune).toContain("idx_creation_receipts_prune");
+  // The claims each deleted receipt cascades to.
+  expect(prune).toMatch(/SEARCH creation_claims USING .*idx_creation_claims_identity/);
+});
+
+function sha(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function writeLegacyReceipt(
+  home: string,
+  name: string,
+  receipt: { phase: CreationSnapshot["phase"]; inFlight?: "agent" | "prompt"; ageDays: number },
+): Promise<string> {
+  const identity = sha(JSON.stringify(["agent", name]));
+  const directory = join(home, "creations");
+  await mkdir(directory, { recursive: true });
+  const file = join(directory, `${identity}.json`);
+  await writeFile(
+    file,
+    JSON.stringify({
+      fingerprint: "fingerprint",
+      inFlight: receipt.inFlight ?? null,
+      snapshot: {
+        kind: "agent",
+        idempotencyKey: name,
+        revision: 1,
+        phase: receipt.phase,
+        error: null,
+        workspaceId: null,
+        agentId: `agent-of-${name}`,
+      },
+    }),
+  );
+  const modified = new Date(Date.now() - receipt.ageDays * DAY_MS);
+  await utimes(file, modified, modified);
+  const claim = sha(JSON.stringify(["agent", `agent-of-${name}`]));
+  await writeFile(join(directory, `${claim}.claim`), identity);
+  return identity;
+}
+
+function storedRows(database: DaemonDatabase) {
+  return database.read((sql) => ({
+    receipts: sql
+      .all<{ identity: string }>("SELECT identity FROM creation_receipts ORDER BY identity")
+      .map((row) => row.identity),
+    claims: sql
+      .all<{ identity: string }>("SELECT identity FROM creation_claims ORDER BY identity")
+      .map((row) => row.identity),
+  }));
+}
+
+test("imports the JSON receipts once, leaving out expired and unreadable ones", async () => {
+  const f = await fixture();
+  const fresh = await writeLegacyReceipt(f.directory, "fresh", { phase: "completed", ageDays: 1 });
+  const unfinished = await writeLegacyReceipt(f.directory, "unfinished", {
+    phase: "agent_ready",
+    inFlight: "agent",
+    ageDays: 90,
+  });
+  await writeLegacyReceipt(f.directory, "expired", { phase: "failed", ageDays: 15 });
+  await writeFile(join(f.directory, "creations", `${sha("corrupt")}.json`), "{");
+  // Reading this one fails, not parsing it.
+  await mkdir(join(f.directory, "creations", `${sha("unreadable")}.json`));
+
+  await f.service.initialize();
+
+  const kept = [fresh, unfinished].sort();
+  expect(storedRows(f.database)).toEqual({ receipts: kept, claims: kept });
+  expect(await readdir(f.directory)).toContain("creations.migrated");
+  expect(await readdir(f.directory)).not.toContain("creations");
+  // An imported claim holds its ID even when the agent itself is gone.
+  await expect(
+    f.service.create({
+      kind: "agent",
+      key: "another",
+      request: {},
+      agentId: "agent-of-fresh",
+      hasAgent: true,
+      hasPrompt: false,
+      exists: async () => false,
+      readAgent: async () => null,
+    }),
+  ).rejects.toThrow("agent_id_conflict");
+  // An older daemon run on this home writes JSON again. It is never imported.
+  await writeLegacyReceipt(f.directory, "downgraded", { phase: "completed", ageDays: 0 });
+  await f.restart().initialize();
+  expect(storedRows(f.database).receipts).toEqual(kept);
+});
+
+test("import and pruning expire the same receipts", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const states = [
+    { phase: "completed", expires: true },
+    { phase: "failed", expires: true },
+    { phase: "failed", inFlight: "agent", expires: false },
+    { phase: "accepted", expires: false },
+    { phase: "agent_ready", inFlight: "prompt", expires: false },
+    { phase: "prompt_started", expires: false },
+  ] as const;
+  const writeStates = (home: string, ageDays: number) =>
+    Promise.all(
+      states.map((state, index) =>
+        writeLegacyReceipt(home, `state-${index}`, { ...state, ageDays }),
+      ),
+    );
+
+  const old = await fixture();
+  const identities = await writeStates(old.directory, 15);
+  const kept = identities.filter((_, index) => !states[index].expires).sort();
+  await old.service.initialize();
+  expect(storedRows(old.database).receipts).toEqual(kept);
+
+  const aging = await fixture();
+  await writeStates(aging.directory, 0);
+  await aging.service.initialize();
+  await vi.advanceTimersByTimeAsync(15 * DAY_MS);
+  expect(storedRows(aging.database).receipts).toEqual(kept);
+});
+
+test("closing during the import stops further writes and the next start finishes", async () => {
+  const f = await fixture();
+  const identity = await writeLegacyReceipt(f.directory, "one", { phase: "completed", ageDays: 1 });
+  let writes = 0;
+  const closing = interceptDatabase(f.database, {
+    afterWrite: () => {
+      writes += 1;
+      service.close();
+    },
+  });
+  const service = createService(closing, { home: f.directory });
+
+  await expect(service.initialize()).rejects.toThrow("aborted");
+  // The receipts were written; the claims read after the close were not.
+  expect(writes).toBe(1);
+  expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [] });
+
+  await f.service.initialize();
+  expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [identity] });
+});
+
+test("an import interrupted before its claims finishes on the next start", async () => {
+  const f = await fixture();
+  const identity = await writeLegacyReceipt(f.directory, "one", { phase: "completed", ageDays: 1 });
+  const interrupted = interceptDatabase(f.database, {
+    afterWrite: () => {
+      const { receipts, claims } = storedRows(f.database);
+      if (receipts.length > claims.length) throw new Error("killed");
+    },
+  });
+  await expect(createService(interrupted, { home: f.directory }).initialize()).rejects.toThrow(
+    "killed",
+  );
+  expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [] });
+
+  await f.service.initialize();
+  expect(storedRows(f.database)).toEqual({ receipts: [identity], claims: [identity] });
+});
+
+test("a rename interrupted after the import is finished without importing again", async () => {
+  const f = await fixture();
+  await mkdir(join(f.directory, "creations.migrated"));
+  const identity = await writeLegacyReceipt(f.directory, "one", { phase: "accepted", ageDays: 1 });
+  const interrupted = interceptDatabase(f.database, {
+    afterWrite: () => {
+      // The one row here is the import marker.
+      const marker = f.database.read((sql) => sql.get("SELECT key FROM creation_store_meta"));
+      if (marker) throw new Error("killed");
+    },
+  });
+  await expect(createService(interrupted, { home: f.directory }).initialize()).rejects.toThrow(
+    "killed",
+  );
+  expect(await readdir(f.directory)).toContain("creations");
+  // An older daemon run on this home before the next start.
+  await writeLegacyReceipt(f.directory, "late", { phase: "accepted", ageDays: 0 });
+
+  await f.service.initialize();
+
+  expect(storedRows(f.database).receipts).toEqual([identity]);
+  expect(await readdir(f.directory)).toContain("creations.migrated-2");
+  expect(await readdir(f.directory)).not.toContain("creations");
 });
 
 test.each([
@@ -411,16 +799,15 @@ test.each([
       agentId: agent.id,
       ...(phase === "workspace_ready" ? { workspace } : {}),
     };
-    await writeFile(
-      join(f.directory, `${identity}.json`),
-      JSON.stringify({ fingerprint: "persisted", inFlight: null, snapshot }),
-    );
+    new CreationReceiptsTable(f.database).save(identity, {
+      fingerprint: "persisted",
+      inFlight: null,
+      snapshot,
+    });
     const updates: CreationSnapshot[] = [];
-    const subscription = await new CreationService(f.directory, silentLogger).subscribe(
-      kind,
-      f.input.key,
-      (update) => updates.push(update),
-    );
+    const subscription = await f
+      .restart()
+      .subscribe(kind, f.input.key, (update) => updates.push(update));
     expect(subscription.snapshot).toMatchObject({
       kind,
       phase: "failed",
@@ -430,11 +817,7 @@ test.each([
     });
     expect(updates).toEqual([subscription.snapshot]);
     subscription.unsubscribe();
-    const repeated = await new CreationService(f.directory, silentLogger).subscribe(
-      kind,
-      f.input.key,
-      () => {},
-    );
+    const repeated = await f.restart().subscribe(kind, f.input.key, () => {});
     expect(repeated.snapshot).toEqual(subscription.snapshot);
     repeated.unsubscribe();
     expect(f.calls).toEqual([]);
@@ -504,12 +887,12 @@ test.each([
     const identity = createHash("sha256")
       .update(JSON.stringify([input.kind, input.key]))
       .digest("hex");
-    const file = join(f.directory, `${identity}.json`);
-    const record = JSON.parse(await readFile(file, "utf8"));
+    const table = new CreationReceiptsTable(f.database);
+    const record = table.get(identity)!;
     record.inFlight = checkpoint.inFlight;
     record.snapshot = { ...completed, phase: checkpoint.phase, revision: completed.revision - 1 };
-    await writeFile(file, JSON.stringify(record));
-    const restored = new CreationService(f.directory, silentLogger);
+    table.save(identity, record);
+    const restored = f.restart();
     const updates: CreationSnapshot[] = [];
     const subscription = await restored.subscribe(input.kind, input.key, (snapshot) =>
       updates.push(snapshot),
@@ -524,11 +907,7 @@ test.each([
     subscription.unsubscribe();
     expect(await restored.create(input)).toEqual(subscription.snapshot);
     expect(f.calls).toEqual(calls);
-    const replay = await new CreationService(f.directory, silentLogger).subscribe(
-      input.kind,
-      input.key,
-      () => {},
-    );
+    const replay = await f.restart().subscribe(input.kind, input.key, () => {});
     expect(replay.snapshot).toEqual(subscription.snapshot);
     replay.unsubscribe();
   },
@@ -541,19 +920,21 @@ test("validates committed resources before publishing an orphan as completed", a
   const identity = createHash("sha256")
     .update(JSON.stringify([f.input.kind, f.input.key]))
     .digest("hex");
-  const file = join(f.directory, `${identity}.json`);
-  const record = JSON.parse(await readFile(file, "utf8"));
+  const table = new CreationReceiptsTable(f.database);
+  const record = table.get(identity)!;
   record.snapshot.phase = "prompt_started";
-  await writeFile(file, JSON.stringify(record));
+  table.save(identity, record);
   const updates: CreationSnapshot[] = [];
-  const restored = new CreationService(f.directory, silentLogger, async () => {
-    throw new Error("Previously created agent no longer exists");
+  const restored = f.restart({
+    validateCompleted: async () => {
+      throw new Error("Previously created agent no longer exists");
+    },
   });
   await expect(
     restored.subscribe(f.input.kind, f.input.key, (snapshot) => updates.push(snapshot)),
   ).rejects.toThrow("Previously created agent no longer exists");
   expect(updates).toEqual([]);
-  expect(JSON.parse(await readFile(file, "utf8")).snapshot.phase).toBe("prompt_started");
+  expect(table.get(identity)!.snapshot.phase).toBe("prompt_started");
 });
 
 test.each([
@@ -607,7 +988,7 @@ test.each([
       errorCode: code,
     });
     expect(f.calls).toEqual([]);
-    const restored = new CreationService(f.directory, silentLogger);
+    const restored = f.restart();
     const saved = await restored.subscribe(f.input.kind, f.input.key, () => {});
     expect(saved.snapshot).toEqual(failed);
     saved.unsubscribe();
@@ -631,7 +1012,7 @@ test.each(["unknown_branch", "invalid_branch_name", "unknown_project", "archived
     };
     const failed = await f.service.create(f.input);
     expect(failed).toMatchObject({ phase: "failed", outcomeUnknown: true });
-    expect(await new CreationService(f.directory, silentLogger).create(f.input)).toEqual(failed);
+    expect(await f.restart().create(f.input)).toEqual(failed);
     expect(provisions).toBe(1);
   },
 );
@@ -675,7 +1056,7 @@ test("preparation failures persist a conclusive receipt before any workspace is 
     error: "Rejected image",
   });
   expect(f.calls).toEqual([]);
-  const restarted = new CreationService(f.directory, silentLogger);
+  const restarted = f.restart();
   const receipt = await restarted.subscribe("workspace", f.input.key, () => {});
   expect(receipt.snapshot).toEqual(failed);
   receipt.unsubscribe();

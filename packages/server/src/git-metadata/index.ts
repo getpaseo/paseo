@@ -42,11 +42,13 @@ import {
 import { createRefsCache } from "./internal/refs-cache.js";
 import { createRefsSigner } from "./internal/refs-signature.js";
 import { readRepoRefsSnapshot, type RepoRefsSnapshot } from "./internal/refs-snapshot.js";
+import { createMergeBaseCache, type ReadMergeBaseInput } from "./internal/merge-base-cache.js";
 import { createTopologyCache } from "./internal/topology-cache.js";
 
 export type {
   HeadFallbackReason,
   HeadState,
+  ReadMergeBaseInput,
   RefOidResult,
   RepoRefsSnapshot,
   ResolvedGitDirs,
@@ -59,6 +61,7 @@ export {
   hasGitConfigFileEnvOverride,
   hasLegacyGitRemotesDir,
   isSyntheticPrRemote,
+  parseObjectId,
   readGitConfigSnapshot,
   readRebaseHeadBranch,
   readRepoRefsSnapshot,
@@ -89,6 +92,7 @@ export interface GitMetadataReaderOptions {
   readonly maxTopologyEntries?: number;
   readonly maxConfigEntries?: number;
   readonly maxRefsEntries?: number;
+  readonly maxMergeBaseEntries?: number;
 }
 
 export interface GitMetadataReadOptions {
@@ -113,6 +117,7 @@ export interface GitMetadataReader {
     dirs: ValidatedGitDirs,
     options: GitMetadataReadOptions & { readonly config?: GitConfigSnapshot | null },
   ): Promise<RepoRefsSnapshot | null>;
+  readMergeBase(input: ReadMergeBaseInput): Promise<string | null>;
 
   // Watcher & lifecycle integration (called by WorkspaceGitService / RepoGitTarget)
   setRepoWatchActive(
@@ -284,6 +289,13 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
     getRepoWatchState: (commonDir) => repoWatchStates.get(makeRepoKey(commonDir)) ?? null,
     maxEntries: options.maxRefsEntries,
   });
+  const mergeBaseCache = createMergeBaseCache({
+    paseoHome: options.paseoHome,
+    logger,
+    now,
+    getEnv,
+    maxEntries: options.maxMergeBaseEntries,
+  });
 
   return {
     readTopology(cwd: string, readOptions: GitMetadataReadOptions) {
@@ -319,6 +331,10 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       readOptions: GitMetadataReadOptions & { readonly config?: GitConfigSnapshot | null },
     ) {
       return refsCache.readRefsSnapshot(cwd, dirs, readOptions);
+    },
+
+    readMergeBase(input: ReadMergeBaseInput) {
+      return mergeBaseCache.readMergeBase(input);
     },
 
     setRepoWatchActive(
@@ -362,6 +378,7 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       }
       if (scope === "all") {
         topologyCache.invalidateRepo(commonDir);
+        mergeBaseCache.invalidateRepo(commonDir);
       }
     },
 
@@ -392,6 +409,7 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       topologyCache.clear();
       configCache.clear();
       refsCache.clear();
+      mergeBaseCache.clear();
       globalConfigSigner.clear();
       repoWatchStates.clear();
     },

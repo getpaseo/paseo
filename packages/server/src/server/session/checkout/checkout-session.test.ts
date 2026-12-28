@@ -1,6 +1,14 @@
 import { SessionDelivery } from "../owned-subscriptions/index.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -15,7 +23,14 @@ import {
   type GitMutationService,
 } from "../git-mutation/git-mutation-service.js";
 import { WorkspaceGitServiceImpl } from "../../workspace-git-service.js";
-import { renameCurrentBranch } from "../../../utils/checkout-git.js";
+import { GitCommandError } from "../../../utils/run-git-command.js";
+import {
+  CheckoutConflictError,
+  RemoteFetchError,
+  getCheckoutShortstat,
+  getCheckoutSnapshotFacts,
+  renameCurrentBranch,
+} from "../../../utils/checkout-git.js";
 import { createGitHubService } from "../../../services/github-service.js";
 import { ForgeCliMissingError } from "../../../services/forge-cli-command.js";
 import type { ForgeService } from "../../../services/forge-service.js";
@@ -32,6 +47,7 @@ import {
   createNoGitWorkspaceRuntimeSnapshot,
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
+import { createGitFixture } from "../../../test-utils/git-fixture.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
@@ -334,15 +350,15 @@ describe("CheckoutSession", () => {
   });
 
   describe("validate branch", () => {
-    it("validates an existing local branch", async () => {
+    it.each(["feature", "fix/#123-login"])("validates local branch %s", async (name) => {
       const { checkout, emitted } = makeCheckoutSession({
-        git: { validateBranchRef: async () => ({ kind: "local", name: "feature" }) },
+        git: { validateBranchRef: async () => ({ kind: "local", name: name }) },
       });
 
       await checkout.handleValidateBranchRequest({
         type: "validate_branch_request",
         cwd: "/repo",
-        branchName: "feature",
+        branchName: name,
         requestId: "r3",
       });
 
@@ -351,7 +367,7 @@ describe("CheckoutSession", () => {
           type: "validate_branch_response",
           payload: {
             exists: true,
-            resolvedRef: "feature",
+            resolvedRef: name,
             isRemote: false,
             error: null,
             requestId: "r3",
@@ -386,13 +402,11 @@ describe("CheckoutSession", () => {
       ]);
     });
 
-    it("rejects an unsafe branch ref before touching git", async () => {
-      let validateCalls = 0;
+    it("reports an invalid branch from the Git service", async () => {
       const { checkout, emitted } = makeCheckoutSession({
         git: {
           validateBranchRef: async () => {
-            validateCalls += 1;
-            return { kind: "not-found" };
+            throw new Error("Invalid branch: bad ref!");
           },
         },
       });
@@ -404,7 +418,6 @@ describe("CheckoutSession", () => {
         requestId: "r5",
       });
 
-      expect(validateCalls).toBe(0);
       expect(emitted).toEqual([
         {
           type: "validate_branch_response",
@@ -479,7 +492,15 @@ describe("CheckoutSession", () => {
       });
 
       expect(snapshotCalls).toEqual([
-        { cwd: "/repo", options: { force: true, includeForge: true, reason: "manual-refresh" } },
+        {
+          cwd: "/repo",
+          options: {
+            force: true,
+            includeForge: true,
+            reason: "manual-refresh",
+            afterInFlight: true,
+          },
+        },
       ]);
       expect(refreshedCwds).toEqual(["/repo"]);
       expect(emitted).toEqual([
@@ -517,6 +538,77 @@ describe("CheckoutSession", () => {
       expect(snapshotCalls).toEqual([resolvedCwd]);
       expect(refreshedCwds).toEqual([resolvedCwd]);
     });
+
+    it.each(["getCheckoutSnapshotFacts", "getCheckoutShortstat"] as const)(
+      "reports an edit made after a running refresh finished %s",
+      async (heldRead) => {
+        const fixture = await createGitFixture({ withRemote: true });
+        const repo = fixture.dir;
+
+        const readFinished = Promise.withResolvers<void>();
+        const releaseRead = Promise.withResolvers<void>();
+        async function holdRead<T>(read: typeof heldRead, result: Promise<T>): Promise<T> {
+          const value = await result;
+          if (read === heldRead) {
+            readFinished.resolve();
+            await releaseRead.promise;
+          }
+          return value;
+        }
+        const workspaceGitService = new WorkspaceGitServiceImpl({
+          logger: pino({ level: "silent" }),
+          paseoHome: join(repo, "..", ".paseo"),
+          deps: {
+            getCheckoutSnapshotFacts: (...args) =>
+              holdRead("getCheckoutSnapshotFacts", getCheckoutSnapshotFacts(...args)),
+            getCheckoutShortstat: (...args) =>
+              holdRead("getCheckoutShortstat", getCheckoutShortstat(...args)),
+          },
+        });
+        const refreshRequested = Promise.withResolvers<void>();
+        const { checkout, emitted } = makeCheckoutSession({
+          git: {
+            resolveForge: (cwd) => workspaceGitService.resolveForge(cwd),
+            getSnapshot: (cwd, snapshotOptions) => {
+              const snapshot = workspaceGitService.getSnapshot(cwd, snapshotOptions);
+              refreshRequested.resolve();
+              return snapshot;
+            },
+          },
+        });
+
+        try {
+          const openProject = workspaceGitService.getSnapshot(repo, {
+            force: true,
+            includeForge: true,
+            reason: "open_project",
+          });
+          // Racing each signal with its operation reports an early failure instead of a timeout.
+          await Promise.race([readFinished.promise, openProject]);
+          appendFileSync(join(repo, "README.md"), "one\ntwo\n");
+          const refresh = checkout.handleRefreshRequest({
+            type: "checkout.refresh.request",
+            cwd: repo,
+            requestId: "r-in-flight",
+          });
+          await Promise.race([refreshRequested.promise, refresh]);
+          releaseRead.resolve();
+          await Promise.all([openProject, refresh]);
+
+          expect(emitted).toEqual([
+            {
+              type: "checkout.refresh.response",
+              payload: { cwd: repo, success: true, error: null, requestId: "r-in-flight" },
+            },
+          ]);
+          const snapshot = await workspaceGitService.getSnapshot(repo, { includeForge: false });
+          expect(snapshot.git.diffStat).toEqual({ additions: 2, deletions: 0 });
+        } finally {
+          releaseRead.resolve();
+          await workspaceGitService.dispose();
+        }
+      },
+    );
   });
 
   describe("discard changes", () => {
@@ -598,6 +690,83 @@ describe("CheckoutSession", () => {
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("fetch and sync", () => {
+    const summary = { summary: "Fetched new changes.", output: "main -> origin/main" };
+
+    /** Sends the request to a checkout whose Git operation resolves or rejects as given. */
+    async function runOperation(
+      operation: "fetch" | "sync",
+      outcome: typeof summary | Error,
+    ): Promise<{ payload: unknown; refreshed: unknown[]; refreshedDiffs: string[] }> {
+      const { subscriber, refreshedCwds } = createFakeDiffSubscriber({
+        cwd: "",
+        files: [],
+        error: null,
+      });
+      const run = async () => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      };
+      const { checkout, emitted, gitMutationCalls } = makeCheckoutSession({
+        diff: subscriber,
+        git: { fetchRemotes: run, syncCurrentBranch: run },
+      });
+      const request = { cwd: "/repo", requestId: "remote-1" };
+      if (operation === "fetch") {
+        await checkout.handleCheckoutFetchRequest({ type: "checkout.fetch.request", ...request });
+      } else {
+        await checkout.handleCheckoutSyncRequest({ type: "checkout.sync.request", ...request });
+      }
+      expect(emitted.map((message) => message.type)).toEqual([`checkout.${operation}.response`]);
+      return {
+        payload: (emitted[0] as { payload: unknown }).payload,
+        refreshed: gitMutationCalls.notifyGitMutation,
+        refreshedDiffs: refreshedCwds,
+      };
+    }
+
+    it.each(["fetch", "sync"] as const)("%s refreshes the checkout and reports", async (reason) => {
+      expect(await runOperation(reason, summary)).toEqual({
+        payload: { cwd: "/repo", success: true, ...summary, error: null, requestId: "remote-1" },
+        refreshed: [{ cwd: "/repo", reason, options: { invalidateForge: true } }],
+        refreshedDiffs: ["/repo"],
+      });
+    });
+
+    it("sends the Git output of a fetch that failed, leaving any refresh to the Git service", async () => {
+      const cause = new GitCommandError("git fetch failed", {
+        stdout: "",
+        stderr: "\u001b[31mfatal: Could not resolve host\u001b[0m\n",
+      });
+
+      const result = await runOperation(
+        "fetch",
+        new RemoteFetchError("Could not fetch 'origin'.", { cause }),
+      );
+
+      expect(result).toEqual({
+        payload: {
+          cwd: "/repo",
+          success: false,
+          error: {
+            code: "UNKNOWN",
+            message: "Could not fetch 'origin'.",
+            output: "fatal: Could not resolve host",
+          },
+          requestId: "remote-1",
+        },
+        refreshed: [],
+        refreshedDiffs: [],
+      });
+    });
+
+    it("reports a sync that stopped on a conflict", async () => {
+      expect(await runOperation("sync", new CheckoutConflictError("Sync stopped."))).toMatchObject({
+        payload: { success: false, error: { code: "MERGE_CONFLICT", message: "Sync stopped." } },
+      });
     });
   });
 

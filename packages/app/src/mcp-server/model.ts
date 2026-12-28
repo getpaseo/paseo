@@ -34,7 +34,14 @@ interface McpServerAccessWire {
 /** The part of the daemon client MCP Server settings use. */
 export interface McpServerClient {
   getLastServerInfoMessage(): {
+    serverId?: string;
     features?: { mcpServer?: boolean; mcpServerOAuth?: boolean } | null;
+    /** What this device may do on the host. Absent from hosts that grant everything. */
+    permissions?: readonly DaemonPermission[] | null;
+    /** Signed-in account on the host, when the host uses accounts. */
+    currentAccount?: { id: string } | null;
+    /** Admitted device credential on this connection, when present. */
+    currentCredentialId?: string | null;
   } | null;
   observeMcpServerStatus(): McpServerObservation<{ status: McpServerStatus }>;
   observeMcpServerAccess(): McpServerObservation<McpServerAccessWire>;
@@ -65,6 +72,10 @@ export interface McpServerAccess {
 export interface McpServerHost {
   getClient(): McpServerClient | null;
   subscribe(listener: () => void): () => void;
+  /** False once the host is removed from the runtime, clearing any retained snapshot. */
+  hasHost?(): boolean;
+  /** Monotonic connection epoch, so same-client reconnects re-observe cleanly. */
+  getConnectionEpoch?(): number;
 }
 
 export type McpServerLoad<T> =
@@ -72,25 +83,40 @@ export type McpServerLoad<T> =
   | { kind: "ready"; value: T }
   | { kind: "error"; message: string };
 
+/** Access, which only a device that can manage access is allowed to read. */
+export type McpServerAccessLoad = McpServerLoad<McpServerAccess> | { kind: "forbidden" };
+
+export interface McpServerRetained {
+  /** Whether the host lets apps sign in. Hosts from before sign-in only take tokens. */
+  signIn: boolean;
+  status: McpServerLoad<McpServerStatus>;
+  /** Fails on its own when this device may not manage access; status still shows. */
+  access: McpServerAccessLoad;
+}
+
 export type McpServerState =
-  | { host: "offline" }
+  | { host: "offline"; retained?: McpServerRetained }
   | { host: "unsupported" }
-  | {
+  | ({
       host: "online";
-      /** Whether the host lets apps sign in. Hosts from before sign-in only take tokens. */
-      signIn: boolean;
-      status: McpServerLoad<McpServerStatus>;
-      /** Fails on its own when this device may not manage access; status still shows. */
-      access: McpServerLoad<McpServerAccess>;
       /** The sign-in this device asks the owner about now, or null. */
       prompt: McpServerApproval | null;
-    };
+    } & McpServerRetained);
 
 export class McpServerUnavailableError extends Error {
   constructor() {
     super("The host is not connected.");
     this.name = "McpServerUnavailableError";
   }
+}
+
+/**
+ * Whether this device may read who can reach the server. A host that lists no permissions grants
+ * everything. A device without `access.manage` would only be refused, so it never asks.
+ */
+function mayReadAccess(client: McpServerClient): boolean {
+  const permissions = client.getLastServerInfoMessage()?.permissions;
+  return !permissions || permissions.includes("access.manage");
 }
 
 function errorMessage(error: unknown): string {
@@ -100,6 +126,36 @@ function errorMessage(error: unknown): string {
 function toAccess(wire: McpServerAccessWire): McpServerAccess {
   // COMPAT(mcpServerOAuth): added in v0.21.4, remove fallback after 2027-06-14.
   return { credentials: wire.credentials, approvals: wire.approvals ?? [] };
+}
+
+function sessionIdentity(
+  info: NonNullable<ReturnType<McpServerClient["getLastServerInfoMessage"]>>,
+): string {
+  return JSON.stringify([
+    info.serverId ?? null,
+    info.currentAccount?.id ?? null,
+    info.currentCredentialId ?? null,
+  ]);
+}
+
+function retainedFrom(state: McpServerState): McpServerRetained | undefined {
+  if (state.host === "offline") return state.retained;
+  if (state.host === "online" && state.status.kind === "ready") {
+    return { signIn: state.signIn, status: state.status, access: state.access };
+  }
+  return undefined;
+}
+
+function initialAccess(mayRead: boolean, kept: McpServerRetained | undefined): McpServerAccessLoad {
+  if (!mayRead) return { kind: "forbidden" };
+  if (kept?.access.kind === "ready") return kept.access;
+  return { kind: "loading" };
+}
+
+function releaseObservation(observation: McpServerObservation<unknown>): void {
+  void observation
+    .release()
+    .catch((error: unknown) => console.error("MCP Server subscription cleanup failed", error));
 }
 
 const OFFLINE: McpServerState = { host: "offline" };
@@ -113,6 +169,9 @@ const UNSUPPORTED: McpServerState = { host: "unsupported" };
 export function createMcpServerModel(host: McpServerHost) {
   let state: McpServerState = OFFLINE;
   let client: McpServerClient | null = null;
+  let connectedEpoch: number | null = null;
+  let lastIdentity: string | null = null;
+  let accessFresh = false;
   let stopObserving: (() => void) | null = null;
   let stopHost: (() => void) | null = null;
   // Sign-ins the owner closed the prompt for. They stay waiting and listed in settings.
@@ -126,7 +185,18 @@ export function createMcpServerModel(host: McpServerHost) {
     for (const listener of listeners) listener();
   };
 
-  const promptFor = (access: McpServerLoad<McpServerAccess>): McpServerApproval | null => {
+  const resetSession = () => {
+    stopObserving?.();
+    stopObserving = null;
+    client = null;
+    connectedEpoch = null;
+    lastIdentity = null;
+    accessFresh = false;
+    dismissed.clear();
+    reviewing = null;
+  };
+
+  const promptFor = (access: McpServerAccessLoad): McpServerApproval | null => {
     if (access.kind !== "ready") return null;
     const waiting = new Set(access.value.approvals.map((approval) => approval.id));
     for (const id of dismissed) if (!waiting.has(id)) dismissed.delete(id);
@@ -137,7 +207,7 @@ export function createMcpServerModel(host: McpServerHost) {
 
   const update = (change: {
     status?: McpServerLoad<McpServerStatus>;
-    access?: McpServerLoad<McpServerAccess>;
+    access?: McpServerAccessLoad;
   }) => {
     if (state.host !== "online") return;
     const access = change.access ?? state.access;
@@ -146,14 +216,26 @@ export function createMcpServerModel(host: McpServerHost) {
       signIn: state.signIn,
       status: change.status ?? state.status,
       access,
-      prompt: promptFor(access),
+      prompt: accessFresh ? promptFor(access) : null,
     });
   };
 
-  const observe = (observed: McpServerClient): (() => void) => {
-    const current = () => client === observed;
+  const observe = (
+    observed: McpServerClient,
+    epoch: number | null,
+    mayRead: boolean,
+  ): (() => void) => {
+    const current = () => client === observed && connectedEpoch === epoch;
     const status = observed.observeMcpServerStatus();
-    const access = observed.observeMcpServerAccess();
+    let access: McpServerObservation<McpServerAccessWire> | null = null;
+    if (mayRead) {
+      try {
+        access = observed.observeMcpServerAccess();
+      } catch (error) {
+        releaseObservation(status);
+        throw error;
+      }
+    }
     status.subscribe({
       snapshot: (snapshot) => {
         if (current()) update({ status: { kind: "ready", value: snapshot.status } });
@@ -167,64 +249,113 @@ export function createMcpServerModel(host: McpServerHost) {
         if (current()) update({ status: { kind: "error", message: errorMessage(error) } });
       },
     });
-    access.subscribe({
+    access?.subscribe({
       snapshot: (snapshot) => {
-        if (current()) update({ access: { kind: "ready", value: toAccess(snapshot) } });
+        if (!current()) return;
+        accessFresh = true;
+        update({ access: { kind: "ready", value: toAccess(snapshot) } });
       },
       update: (message) => {
-        if (current() && message.type === "mcp_server.access.changed") {
-          update({ access: { kind: "ready", value: toAccess(message.payload) } });
-        }
+        if (!current() || message.type !== "mcp_server.access.changed") return;
+        accessFresh = true;
+        update({ access: { kind: "ready", value: toAccess(message.payload) } });
       },
       error: (error) => {
-        if (current()) update({ access: { kind: "error", message: errorMessage(error) } });
+        if (!current()) return;
+        accessFresh = false;
+        update({ access: { kind: "error", message: errorMessage(error) } });
       },
     });
     return () => {
-      for (const observation of [status, access]) {
-        void observation
-          .release()
-          .catch((error: unknown) =>
-            console.error("MCP Server subscription cleanup failed", error),
-          );
+      for (const observation of access ? [status, access] : [status]) {
+        releaseObservation(observation);
       }
     };
   };
 
-  const sync = () => {
-    const candidate = host.getClient();
-    // The runtime keeps a client across reconnects but clears server info until the handshake.
-    const next = candidate?.getLastServerInfoMessage() ? candidate : null;
-    if (next === client) return;
-    stopObserving?.();
-    stopObserving = null;
-    client = next;
-    if (!next) {
-      publish(OFFLINE);
-      return;
-    }
+  const connectClient = (
+    next: McpServerClient,
+    serverInfo: NonNullable<ReturnType<McpServerClient["getLastServerInfoMessage"]>>,
+    nextEpoch: number | null,
+    previousRetained: McpServerRetained | undefined,
+  ) => {
     // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
-    const features = next.getLastServerInfoMessage()?.features;
+    const features = serverInfo.features;
     if (features?.mcpServer !== true) {
+      lastIdentity = null;
+      dismissed.clear();
+      reviewing = null;
       publish(UNSUPPORTED);
       return;
     }
+    const nextIdentity = sessionIdentity(serverInfo);
+    const sameSession = lastIdentity !== null && lastIdentity === nextIdentity;
+    lastIdentity = nextIdentity;
+    if (!sameSession) {
+      dismissed.clear();
+      reviewing = null;
+    }
+    const kept = sameSession ? previousRetained : undefined;
+    const mayRead = mayReadAccess(next);
+    // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
+    const signIn = features.mcpServerOAuth === true;
     publish({
       host: "online",
-      // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
-      signIn: features.mcpServerOAuth === true,
-      status: { kind: "loading" },
-      access: { kind: "loading" },
+      signIn,
+      status: kept ? kept.status : { kind: "loading" },
+      access: initialAccess(mayRead, kept),
+      // Hold prompt at null until a fresh access snapshot arrives on this connection.
       prompt: null,
     });
     try {
-      stopObserving = observe(next);
+      stopObserving = observe(next, nextEpoch, mayRead);
     } catch (error) {
-      // The client refuses to observe when its connection dropped after the handshake. The host
-      // runtime then reports the change, and the next sync starts over.
+      // The client refuses to observe when its connection dropped after the handshake. Clear
+      // client/epoch so stale data is never locked in as live and the next sync retries cleanly.
+      stopObserving = null;
+      client = null;
+      connectedEpoch = null;
+      accessFresh = false;
       const failed = { kind: "error" as const, message: errorMessage(error) };
-      update({ status: failed, access: failed });
+      publish({
+        host: "online",
+        signIn,
+        status: failed,
+        access: mayRead ? failed : { kind: "forbidden" },
+        prompt: null,
+      });
     }
+  };
+
+  const sync = () => {
+    if (host.hasHost && !host.hasHost()) {
+      resetSession();
+      if (state !== OFFLINE) publish(OFFLINE);
+      return;
+    }
+    const candidate = host.getClient();
+    // The runtime keeps a client across reconnects but clears server info until the handshake.
+    const serverInfo = candidate?.getLastServerInfoMessage() ?? null;
+    const next = candidate && serverInfo ? candidate : null;
+    const nextEpoch = next ? (host.getConnectionEpoch?.() ?? null) : null;
+    if (
+      next === client &&
+      nextEpoch === connectedEpoch &&
+      (next !== null || state.host === "offline")
+    ) {
+      return;
+    }
+    const previousRetained = retainedFrom(state);
+    stopObserving?.();
+    stopObserving = null;
+    client = next;
+    connectedEpoch = nextEpoch;
+    accessFresh = false;
+    if (!next || !serverInfo) {
+      publish(previousRetained ? { host: "offline", retained: previousRetained } : OFFLINE);
+      return;
+    }
+    connectClient(next, serverInfo, nextEpoch, previousRetained);
   };
 
   const start = () => {
@@ -235,9 +366,7 @@ export function createMcpServerModel(host: McpServerHost) {
   const stop = () => {
     stopHost?.();
     stopHost = null;
-    stopObserving?.();
-    stopObserving = null;
-    client = null;
+    resetSession();
     state = OFFLINE;
   };
 

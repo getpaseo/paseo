@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { ReviewDraftComment } from "../state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -90,7 +91,9 @@ function createFeedbackView(
   let state = deriveState(ports.read(), getPhase());
   const listeners = new Set<() => void>();
   function publish() {
-    state = deriveState(ports.read(), getPhase());
+    const next = deriveState(ports.read(), getPhase());
+    if (equal(state, next)) return;
+    state = next;
     listeners.forEach((listener) => listener());
   }
   async function send(agentId: string) {
@@ -125,7 +128,8 @@ function createFeedbackView(
   }
   return {
     getState: () => {
-      if (state.phase !== getPhase()) state = deriveState(ports.read(), getPhase());
+      const nextPhase = getPhase();
+      if (!equal(state.phase, nextPhase)) state = deriveState(ports.read(), nextPhase);
       return state;
     },
     subscribe: (listener: () => void) => {

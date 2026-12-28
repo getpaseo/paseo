@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildDraftStoreKey,
   buildNewWorkspaceDraftKey,
+  buildNewWorkspaceTerminalDraftKey,
   isLegacyNewWorkspaceDraftKey,
 } from "./draft-keys";
 
@@ -61,5 +62,14 @@ describe("project New workspace drafts", () => {
     expect(buildNewWorkspaceDraftKey(undefined, { serverId: "minibox", projectId: "x" })).not.toBe(
       buildNewWorkspaceDraftKey(undefined, { serverId: "minibox", projectId: "y" }),
     );
+  });
+});
+
+describe("buildNewWorkspaceTerminalDraftKey", () => {
+  it.each([undefined, "draft-123"])("names a draft of its own for draft id %s", (draftId) => {
+    const key = buildNewWorkspaceTerminalDraftKey(draftId);
+    expect(key).not.toBe(buildNewWorkspaceDraftKey(draftId));
+    // The store's migration folds legacy keys into the chat draft.
+    expect(isLegacyNewWorkspaceDraftKey(key)).toBe(false);
   });
 });

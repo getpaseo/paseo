@@ -92,8 +92,7 @@ fun AccessibleMarkdownTextView.setupAsMarkdownTextView() {
   setBackgroundColor(Color.TRANSPARENT)
   setSpannableFactory(NoCopySpannableFactory)
   includeFontPadding = false
-  movementMethod = LinkLongPressMovementMethod.createInstance()
-  setTextIsSelectable(true)
+  configureSelectionAndLinks(selectable = true)
   customSelectionActionModeCallback = createSelectionActionModeCallback(this)
   // SmartSelectSprite crashes with "Center point is not inside any of the
   // rectangles!" when Layout.getSelection returns empty rects near an
@@ -116,7 +115,12 @@ fun AccessibleMarkdownTextView.setupAsMarkdownTextView() {
 
 fun AppCompatTextView.applySelectableState(selectable: Boolean) {
   if (isTextSelectable == selectable) return
+  configureSelectionAndLinks(selectable)
+  if (!selectable && !isClickable) isClickable = true
+}
+
+private fun AppCompatTextView.configureSelectionAndLinks(selectable: Boolean) {
+  // Android replaces the movement method when selectability changes.
   setTextIsSelectable(selectable)
   movementMethod = LinkLongPressMovementMethod.createInstance()
-  if (!selectable && !isClickable) isClickable = true
 }

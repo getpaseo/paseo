@@ -1179,6 +1179,7 @@ it("coalesces identical overlapping controller submissions through the legacy SD
   const started = deferredValue<void>();
   let provisions = 0;
   const sdk = new CreationClient({
+    requireHost: () => {},
     supports: () => false,
     requestId: () => "request-id",
     request: async () => {
@@ -1871,6 +1872,7 @@ it("retains an earlier uncertain legacy admission when its replay recovers a wor
   let rejectReplay = false;
   const makeSdk = () =>
     new CreationClient({
+      requireHost: () => {},
       supports: () => false,
       requestId: () => "legacy-replay",
       request: async () => {
@@ -2010,6 +2012,7 @@ it("keeps modern admission across an unsent automatic replay and reload", async 
   });
   let transmissions = 0;
   const sdk = new CreationClient({
+    requireHost: () => {},
     supports: () => true,
     requestId: () => "automatic-replay",
     request: async () => {

@@ -4,6 +4,8 @@ export interface DaemonTransport {
   maxFrameBytes?: number;
   /** True when bytes never leave this machine (loopback TCP, Unix socket, named pipe). */
   local?: boolean;
+  /** True when frames reach the daemon through a relay. A routed channel takes its origin's. */
+  relayed?: boolean;
   /** True when send forwards the callback through another transport queue. */
   ownsWriteStart?: boolean;
   send: (

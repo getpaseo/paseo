@@ -1,12 +1,8 @@
-import { router, usePathname } from "expo-router";
-import { SidebarViewSlot } from "@/plugins/sidebar-view";
+import { CompactSidebarTopChrome } from "./desktop/compact-sidebar-top-chrome";
+import { router } from "expo-router";
+import { SidebarViewSlot, useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
-import type { LucideIcon } from "lucide-react-native";
-import Archive from "lucide-react-native/icons/archive";
-import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
-import Server from "lucide-react-native/icons/server";
-import Settings from "lucide-react-native/icons/settings";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -17,27 +13,25 @@ import {
   useState,
   type ComponentType,
   type ReactNode,
-  type RefObject,
 } from "react";
-import { BackHandler, Platform, Pressable, ScrollView, Text, View } from "react-native";
-import { Gesture, ScrollView as GHScrollView } from "react-native-gesture-handler";
-import { useSharedValue } from "react-native-reanimated";
-import { scheduleOnRN } from "react-native-worklets";
+import { ScrollView, Text, View } from "react-native";
+import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowSidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
-import { useLeadingRegionLayout, useSetLeadingResizeActive } from "@/shell-layout/provider";
-import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
-import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
-  SIDEBAR_RESIZE_ACTIVATION_OFFSET,
-  SIDEBAR_RESIZE_FAIL_OFFSET,
-} from "@/components/sidebar-resize-handle-layout";
+  DOCK_DIVIDER_WIDTH,
+  ResizableDockFrame,
+  useContentArea,
+  useLeadingRegionLayout,
+  useSetLeadingResizeActive,
+} from "@/shell-layout";
 import {
   leadingLineGap,
   SIDEBAR_CONTENT_END_INSET,
+  TRAILING_GLYPH_INSET,
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
@@ -49,18 +43,55 @@ import {
   useOpenNewWorkspace,
   useVisibleSidebarNavItems,
 } from "@/components/sidebar/sidebar-nav-rows";
-import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
+import {
+  FooterIconButton,
+  IconTooltipContent,
+} from "@/components/sidebar/sidebar-footer-icon-button";
 import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
-import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-overflow-menu";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
-import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
-import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
-import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
-import { DensityIcon } from "@/components/ui/density-icon";
-import { Shortcut } from "@/components/ui/shortcut";
+import {
+  SidebarFooterOverflowMenu,
+  type SidebarFooterOverflowEntry,
+} from "@/components/sidebar/sidebar-footer-overflow-menu";
+import {
+  isSidebarFooterAction,
+  resolveSidebarFooterLayout,
+  resolveSidebarFooterMetrics,
+  resolveSidebarFooterPadding,
+  sidebarFooterActions,
+  type SidebarFooterAction,
+} from "@/components/sidebar-footer-layout";
+import {
+  bySizing,
+  ICON_BUTTON_SIZES,
+  iconSizeFor,
+  mapLayout,
+  TOOLBAR_CONTROL_SIZES,
+  type ControlSizing,
+  type SizingValue,
+} from "@/components/ui/control-geometry";
+import {
+  FLOATING_CONTROL_SIZE,
+  FLOATING_GAP,
+  FLOATING_RAIL,
+} from "@/components/ui/floating-control";
+import {
+  iconButtonChromeHang,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeStyle,
+} from "@/components/ui/icon-button-chrome";
+import { PillGroup } from "@/components/ui/pill-surface";
+import {
+  resolveWideTouchTopRowPadding,
+  ToolbarCapsule,
+  ToolbarChrome,
+  ToolbarPill,
+  useToolbarStyle,
+} from "@/components/ui/toolbar-chrome";
+import { useEdgeResize } from "@/components/resize-handle";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
+import { BAR_HEIGHT, HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative as platformIsNative } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
@@ -76,6 +107,7 @@ import {
 } from "@/components/sidebar/workspaces";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
   builtinSidebarNavIcon,
@@ -84,29 +116,62 @@ import {
   shownSidebarItems,
   useSidebarArrangement,
   type BuiltinSidebarItemId,
+  type SidebarNavItem,
+  type PluginSidebarNavItem,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
-import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
+import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
+  buildPluginsRoute,
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
 } from "@/utils/host-routes";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
+import {
+  useGetCurrentRouteLocation,
+  useIsPluginsRoute,
+  useIsSchedulesRoute,
+} from "@/navigation/route-location";
+import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
+import {
+  getSidebarSurfaceStyles,
+  resolveLeadingSidebarSurface,
+  SidebarSurfaceProvider,
+} from "./sidebar-surface";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 
-/** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
-const FOOTER_ROW_PADDING = SPACING[2];
-/** The workspace list pads its rows by this much; the top bar shares its trailing rail. */
+/** The workspace list pads its rows by this much; the top bar and footer share its outer rails. */
 const LIST_INSET = SPACING[2];
+/** The top bar and every list row start their leading `md` glyph this far from the left edge. */
+const LEADING_GLYPH_START = SPACING[4];
+/** The top bar and every list row centre their trailing glyph this far from the inner right edge. */
+const TRAILING_GLYPH_CENTER_INSET = LIST_INSET + SIDEBAR_CONTENT_END_INSET + TRAILING_GLYPH_INSET;
+
+function footerPaddingForSizing(sizing: ControlSizing) {
+  return resolveSidebarFooterPadding({
+    leadingGlyphStart: LEADING_GLYPH_START,
+    trailingGlyphCenterInset: TRAILING_GLYPH_CENTER_INSET,
+    glyphSize: iconSizeFor("md")[sizing],
+    buttonSize: TOOLBAR_CONTROL_SIZES[sizing],
+  });
+}
+
+const FOOTER_PADDING_LEFT: SizingValue = {
+  touch: footerPaddingForSizing("touch").left,
+  pointer: footerPaddingForSizing("pointer").left,
+};
+const FOOTER_PADDING_RIGHT: SizingValue = {
+  touch: footerPaddingForSizing("touch").right,
+  pointer: footerPaddingForSizing("pointer").right,
+};
 
 const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
 
@@ -136,6 +201,7 @@ interface SidebarLabels {
   archived: string;
   hosts: string;
   newWorkspace: string;
+  plugins: string;
   schedules: string;
   search: string;
   settings: string;
@@ -144,25 +210,54 @@ interface SidebarLabels {
   closeSidebar: string;
 }
 
-interface ResizeSession {
-  baseWidth: number;
-  active: boolean;
+export function useCompactSidebarBackHandler(input: {
+  enabled: boolean;
+  closeSidebar: () => void;
+  backPressSource?: BackPressSource;
+}): void {
+  const { enabled, closeSidebar, backPressSource = systemBackPress } = input;
+  const isCompactSidebarOpen = usePanelStore(
+    (state) => enabled && selectPresentedMobilePanel(state) === "agent-list",
+  );
+  useEffect(() => {
+    if (!isCompactSidebarOpen) {
+      return;
+    }
+    return backPressSource.subscribe(() => {
+      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
+        // Consume Back throughout the entire close slide (before and after laidOut()) so it
+        // neither strips the switch cover off already-navigated destination UI nor pops the stack.
+        return true;
+      }
+      closeSidebar();
+      return true;
+    });
+  }, [backPressSource, closeSidebar, isCompactSidebarOpen]);
 }
 
 export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boolean }) {
   const { t } = useTranslation();
   const isCompactLayout = useIsCompactFormFactor();
   const leading = useLeadingRegionLayout();
-  const viewport = useViewportSnapshot();
-  const pathname = usePathname();
-  const activeWorkspace = useActiveWorkspaceSelection();
-  const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
-  const sidebarOriginWorkspace = activeWorkspace ?? settingsSidebarWorkspace;
+  const { width: contentAreaWidth } = useContentArea();
+  const getRouteLocation = useGetCurrentRouteLocation();
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
 
   const openProjectPicker = useOpenAddProject();
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
+
+  const readSidebarSettingsOrigin = useCallback(() => {
+    const location = getRouteLocation();
+    const settingsSidebarWorkspace = getSettingsSidebarWorkspace({
+      isSettingsRoute: location.isSettingsRoute,
+      isCompact: isCompactLayout,
+    });
+    return {
+      pathname: location.pathname,
+      workspace: location.activeWorkspace ?? settingsSidebarWorkspace,
+    };
+  }, [getRouteLocation, isCompactLayout]);
 
   // Workspace destinations close the overlay; Settings retains it for the return journey.
   const handleOpenProject = useCallback(() => {
@@ -170,34 +265,37 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   }, [openProjectPicker]);
 
   const handleSettings = useCallback(() => {
+    const { pathname, workspace } = readSidebarSettingsOrigin();
     openSettingsFromSidebar({
-      workspace: sidebarOriginWorkspace,
+      workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
     });
-  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
+  }, [isCompactLayout, readSidebarSettingsOrigin]);
 
   const handleAddHost = useAddHost();
 
   const handleManageHosts = useCallback(() => {
+    const { pathname, workspace } = readSidebarSettingsOrigin();
     openSettingsFromSidebar({
-      workspace: sidebarOriginWorkspace,
+      workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
       route: buildSettingsSectionRoute("hosts"),
     });
-  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
+  }, [isCompactLayout, readSidebarSettingsOrigin]);
 
   const handleOpenHostSettings = useCallback(
     (serverId: string) => {
+      const { pathname, workspace } = readSidebarSettingsOrigin();
       openSettingsFromSidebar({
-        workspace: sidebarOriginWorkspace,
+        workspace,
         isCompact: isCompactLayout,
         currentPathname: pathname,
         route: buildSettingsHostSectionRoute(serverId, "daemon"),
       });
     },
-    [isCompactLayout, pathname, sidebarOriginWorkspace],
+    [isCompactLayout, readSidebarSettingsOrigin],
   );
 
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
@@ -211,12 +309,18 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     router.push(buildSchedulesRoute());
   }, [closeSidebar]);
 
+  const handlePlugins = useCallback(() => {
+    closeSidebar();
+    router.push(buildPluginsRoute());
+  }, [closeSidebar]);
+
   const labels = useMemo(
     (): SidebarLabels => ({
       addProject: t("sidebar.actions.addProject"),
       archived: t("sidebar.archived.title"),
       hosts: t("sidebar.actions.hosts"),
       newWorkspace: t(builtinSidebarNavLabelKey("new-workspace")),
+      plugins: t("sidebar.plugins.title"),
       schedules: t(builtinSidebarNavLabelKey("schedules")),
       search: t(builtinSidebarNavLabelKey("search")),
       settings: t("sidebar.actions.settings"),
@@ -229,41 +333,37 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
-  const isCompactSidebarOpen = usePanelStore(
-    (state) => isCompactLayout && isOverlay && selectPresentedMobilePanel(state) === "agent-list",
-  );
-  useEffect(() => {
-    if (Platform.OS !== "android" || !isCompactSidebarOpen) {
-      return;
-    }
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) return false;
-      closeSidebar();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [closeSidebar, isCompactSidebarOpen]);
+  const sidebarSurface = resolveLeadingSidebarSurface(leading.placement);
+  const sidebarSurfaceStyles = getSidebarSurfaceStyles(sidebarSurface);
+  useCompactSidebarBackHandler({
+    enabled: isCompactLayout && isOverlay,
+    closeSidebar,
+  });
   const hasDivision = isDocked && !leading.resizable;
-  const viewportWidth = Math.max(
-    0,
-    viewport.width - viewport.safeArea.left - viewport.safeArea.right,
-  );
+  const hasDivider = !isCompactLayout && !hasDivision;
+  // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
+  const showsDefaultView = useIsDefaultSidebarViewShown();
+  const viewportWidth = contentAreaWidth;
 
   const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture(
     leading.placement === "overlay",
   );
 
-  // Strict drag-only Reanimated state: idle width is owned synchronously by React (`leading.width`),
-  // while `dragWidth` drives an ephemeral spacer strictly during an active resize gesture.
-  const startWidth = useSharedValue(leading.width);
-  const dragWidth = useSharedValue(leading.width);
-  const [resizePressed, setResizePressed] = useState(false);
-  const [resizeSession, setResizeSession] = useState<ResizeSession | null>(null);
-  const isDragging =
-    resizeSession !== null &&
-    resizeSession.active &&
-    resizeSession.baseWidth === leading.width &&
-    leading.resizable;
+  const clampSidebarWidth = useCallback(
+    (requestedWidth: number) => {
+      "worklet";
+      return resolveDesktopSidebarWidth({ requestedWidth, viewportWidth });
+    },
+    [viewportWidth],
+  );
+  const resize = useEdgeResize({
+    edge: "right",
+    width: leading.width,
+    enabled: leading.resizable,
+    clampWidth: clampSidebarWidth,
+    onResize: setSidebarWidth,
+  });
+  const isDragging = resize.dragging;
 
   const setLeadingResizeActive = useSetLeadingResizeActive();
   useEffect(() => {
@@ -273,94 +373,27 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     };
   }, [isDragging, setLeadingResizeActive]);
 
-  const markResizePressed = useCallback(() => {
-    setResizePressed(true);
-  }, []);
-
-  const startResize = useCallback((baseWidth: number) => {
-    setResizeSession({ baseWidth, active: true });
-  }, []);
-
-  const commitResize = useCallback(
-    ({ nextWidth, success }: { nextWidth: number; success: boolean }) => {
-      if (success && nextWidth !== leading.width) {
-        setSidebarWidth(nextWidth);
-      }
-      setResizeSession(null);
-    },
-    [leading.width, setSidebarWidth],
-  );
-
-  const finalizeResize = useCallback(() => {
-    setResizePressed(false);
-    setResizeSession(null);
-  }, []);
-
-  const resizeGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .enabled(leading.resizable)
-        .hitSlop({ left: 8, right: 8, top: 0, bottom: 0 })
-        .onBegin(() => {
-          scheduleOnRN(markResizePressed);
-        })
-        // Horizontal intent only, so a finger dragging down the touch grip scrolls
-        // the workspace list instead of resizing. Anchoring the start width to the
-        // activation translation keeps the extra threshold from jumping the edge.
-        .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
-        .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
-        .onStart((event) => {
-          startWidth.value = leading.width - event.translationX;
-          dragWidth.value = leading.width;
-          scheduleOnRN(startResize, leading.width);
-        })
-        .onUpdate((event) => {
-          const newWidth = startWidth.value + event.translationX;
-          dragWidth.value = resolveDesktopSidebarWidth({
-            requestedWidth: newWidth,
-            viewportWidth,
-          });
-        })
-        .onEnd((_event, success) => {
-          scheduleOnRN(commitResize, { nextWidth: dragWidth.value, success });
-        })
-        .onFinalize(() => {
-          scheduleOnRN(finalizeResize);
-        }),
-    [
-      commitResize,
-      dragWidth,
-      finalizeResize,
-      leading.resizable,
-      leading.width,
-      markResizePressed,
-      startResize,
-      startWidth,
-      viewportWidth,
-    ],
-  );
-
   const { finePointer } = usePointerCapabilities();
 
+  // Horizontal safe areas are owned by WindowLayoutSurface (dock) and RegionSlot (overlay).
   // In compact mode, the list runs to the screen's bottom edge under the system navigation area;
-  // PhoneSidebarChrome's floating controls and top capsule clear the bottom and right insets.
+  // PhoneSidebarChrome's floating controls clear the bottom inset.
   const sidebarSurfaceStyle = useMemo(
     () => [
-      styles.sidebarSurface(!isCompactLayout && !hasDivision),
+      styles.sidebarSurface,
+      sidebarSurfaceStyles.base,
+      hasDivider && styles.sidebarSurfaceUnderDivider,
       {
         paddingTop: leading.insets.top,
         paddingBottom: isCompactLayout ? 0 : leading.insets.bottom,
-        paddingLeft: isCompactLayout ? 0 : leading.insets.left,
-        paddingRight: isCompactLayout ? 0 : leading.insets.right,
       },
     ],
     [
-      hasDivision,
+      hasDivider,
       isCompactLayout,
       leading.insets.bottom,
-      leading.insets.left,
-      leading.insets.right,
       leading.insets.top,
+      sidebarSurfaceStyles.base,
     ],
   );
 
@@ -383,17 +416,23 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     ],
   );
 
+  const toolbarStyle = useToolbarStyle();
+  const isWideTouchPill = !isCompactLayout && toolbarStyle === "pill";
   const hasDesktopNavRows = useVisibleSidebarNavItems().length > 0;
   let desktopTopScrimHeight = 0;
   if (!isCompactLayout) {
-    desktopTopScrimHeight = hasDesktopNavRows ? SPACING[2] : SPACING[4];
+    if (hasDesktopNavRows) {
+      desktopTopScrimHeight = SPACING[2];
+    } else {
+      desktopTopScrimHeight = isWideTouchPill ? 0 : SPACING[4];
+    }
   }
 
   const renderSidebarContent = useCallback(
     (phoneListTop: ReactNode) => {
       let listLeading = phoneListTop;
       if (!isCompactLayout) {
-        listLeading = hasDesktopNavRows ? undefined : desktopListTopGapNode;
+        listLeading = hasDesktopNavRows || isWideTouchPill ? undefined : desktopListTopGapNode;
       }
       return (
         <>
@@ -416,6 +455,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             <SidebarFooter
               handleOpenProject={handleOpenProject}
               handleArchived={handleArchived}
+              handlePlugins={handlePlugins}
               handleSchedules={handleSchedules}
               handleSettings={handleSettings}
               labels={labels}
@@ -438,10 +478,12 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       handleManageHosts,
       handleOpenHostSettings,
       handleOpenProject,
+      handlePlugins,
       handleSchedules,
       handleSettings,
       hasDesktopNavRows,
       isCompactLayout,
+      isWideTouchPill,
       labels,
       openImportSession,
     ],
@@ -457,38 +499,32 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
           closeGesture={closeGesture}
         >
           <ResizableDockFrame
-            width={leading.width}
             docked={isDocked}
-            dragging={isDragging}
-            dragWidth={dragWidth}
+            resize={resize}
+            resizeHandleTestID="left-sidebar-resize-handle"
+            divider={hasDivider}
+            scrollbarOnEdge={!showsDefaultView}
           >
-            <View style={sidebarSurfaceStyle}>
-              <SidebarTopChrome
-                isCompact={isCompactLayout}
-                isDocked={isDocked}
-                active={active}
-                closeSidebar={closeSidebar}
-                searchLabel={labels.search}
-                newWorkspaceLabel={labels.newWorkspace}
-              />
-
-              <PhoneSidebarChrome
-                enabled={isCompactLayout}
-                showCloseButton={finePointer}
-                actions={phoneMoreActions}
-              >
-                {renderSidebarContent}
-              </PhoneSidebarChrome>
-
-              {leading.resizable ? (
-                <SidebarResizeHandle
-                  edge="right"
-                  gesture={resizeGesture}
-                  pressed={resizePressed}
-                  testID="left-sidebar-resize-handle"
+            <SidebarSurfaceProvider surface={sidebarSurface}>
+              <View style={sidebarSurfaceStyle}>
+                <SidebarTopChrome
+                  isCompact={isCompactLayout}
+                  isDocked={isDocked}
+                  active={active}
+                  closeSidebar={closeSidebar}
+                  searchLabel={labels.search}
+                  newWorkspaceLabel={labels.newWorkspace}
                 />
-              ) : null}
-            </View>
+
+                <PhoneSidebarChrome
+                  enabled={isCompactLayout}
+                  showCloseButton={finePointer}
+                  actions={phoneMoreActions}
+                >
+                  {renderSidebarContent}
+                </PhoneSidebarChrome>
+              </View>
+            </SidebarSurfaceProvider>
           </ResizableDockFrame>
         </MobilePanelOverlay>
       </RetainedPanelActivity>
@@ -555,7 +591,6 @@ function SidebarWorkspaceBody({
             onImportSession={onImportSession}
             parentGestureRef={parentGestureRef}
             onBeforeCreateNavigate={closeSidebar}
-            dragGestureHostActive={active}
           />
         )}
         <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />
@@ -580,7 +615,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   newWorkspaceLabel: string;
 }) {
   if (isCompact) {
-    return <WindowChromeSafeArea placement="below" />;
+    return <CompactSidebarTopChrome />;
   }
   return (
     <DesktopSidebarTopChrome
@@ -593,7 +628,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   );
 });
 
-function DesktopSidebarTopChrome({
+export function DesktopSidebarTopChrome({
   isDocked,
   active,
   closeSidebar,
@@ -607,6 +642,9 @@ function DesktopSidebarTopChrome({
   newWorkspaceLabel: string;
 }) {
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
+  const leading = useLeadingRegionLayout();
+  const toolbarStyle = useToolbarStyle();
+  const isPill = toolbarStyle === "pill";
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const searchKeys = useShortcutKeys(builtinSidebarNavShortcutAction("search"));
   const newWorkspaceKeys = useShortcutKeys(builtinSidebarNavShortcutAction("new-workspace"));
@@ -616,33 +654,84 @@ function DesktopSidebarTopChrome({
   const handleNewWorkspace = useOpenNewWorkspace(closeSidebar);
   const showSidebarToggle = !hasTopLeftWindowControls && (isDocked || active);
 
-  return (
-    <View style={styles.sidebarDragArea}>
-      <TitlebarDragSurface style={styles.desktopChromeRow}>
-        {showSidebarToggle ? (
-          <WindowSidebarMenuToggle style={styles.topBarLeadingToggle} tooltipSide="bottom" />
-        ) : null}
-        <View style={styles.chromeSpacer} />
-        {DEV_BUILD_LABEL ? <DevBuildBadge label={DEV_BUILD_LABEL} /> : null}
-        <View style={styles.topBarActions}>
-          <TopBarIconButton
-            onPress={handleSearch}
-            testID="sidebar-search"
-            label={searchLabel}
-            icon={builtinSidebarNavIcon("search")}
-            shortcutKeys={searchKeys}
-          />
-          <TopBarIconButton
-            onPress={handleNewWorkspace}
-            testID="sidebar-global-new-workspace"
-            label={newWorkspaceLabel}
-            icon={builtinSidebarNavIcon("new-workspace")}
-            shortcutKeys={newWorkspaceKeys}
-          />
-        </View>
+  // `sidebarSurfaceStyle` already applies `leading.insets.top`, so only the overhang top-guard
+  // (when `topInset < 2`) and the 12pt clearance below pills live on this row's wrapper.
+  const pillDragAreaStyle = useMemo(() => {
+    if (!isPill) return styles.sidebarDragArea;
+    const padding = resolveWideTouchTopRowPadding(leading.insets.top);
+    return [
+      styles.sidebarDragArea,
+      {
+        paddingTop: Math.max(0, padding.paddingTop - leading.insets.top),
+        paddingBottom: padding.paddingBottom,
+      },
+    ];
+  }, [isPill, leading.insets.top]);
+
+  const topBarActions = (
+    <>
+      <TopBarIconButton
+        onPress={handleSearch}
+        testID="sidebar-search"
+        label={searchLabel}
+        icon={builtinSidebarNavIcon("search")}
+        shortcutKeys={searchKeys}
+      />
+      <TopBarIconButton
+        onPress={handleNewWorkspace}
+        testID="sidebar-global-new-workspace"
+        label={newWorkspaceLabel}
+        icon={builtinSidebarNavIcon("new-workspace")}
+        shortcutKeys={newWorkspaceKeys}
+      />
+    </>
+  );
+
+  let leadingToggle: ReactNode = null;
+  if (showSidebarToggle) {
+    leadingToggle = isPill ? (
+      <ToolbarPill floating={false} testID="sidebar-top-menu-pill">
+        <WindowSidebarMenuToggle tooltipSide="bottom" />
+      </ToolbarPill>
+    ) : (
+      <WindowSidebarMenuToggle style={styles.topBarLeadingToggle} tooltipSide="bottom" />
+    );
+  }
+
+  const rowInner = (
+    <>
+      {leadingToggle}
+      <View style={styles.chromeSpacer} />
+      {DEV_BUILD_LABEL ? <DevBuildBadge label={DEV_BUILD_LABEL} /> : null}
+      {isPill ? (
+        <ToolbarCapsule floating={false} testID="sidebar-top-actions-capsule">
+          {topBarActions}
+        </ToolbarCapsule>
+      ) : (
+        <View style={styles.topBarActions}>{topBarActions}</View>
+      )}
+    </>
+  );
+
+  const chrome = (
+    <View style={pillDragAreaStyle} testID="sidebar-top-chrome">
+      <TitlebarDragSurface
+        style={
+          isPill ? [styles.desktopChromeRow, styles.desktopChromeRowPill] : styles.desktopChromeRow
+        }
+      >
+        {isPill ? (
+          <PillGroup spacing={FLOATING_GAP} style={styles.desktopChromePillGroup}>
+            {rowInner}
+          </PillGroup>
+        ) : (
+          rowInner
+        )}
       </TitlebarDragSurface>
     </View>
   );
+
+  return isPill ? <ToolbarChrome toolbarStyle="pill">{chrome}</ToolbarChrome> : chrome;
 }
 
 function TopBarIconButton({
@@ -655,14 +744,16 @@ function TopBarIconButton({
   onPress: () => void;
   testID: string;
   label: string;
-  icon: LucideIcon;
+  icon: IconName;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
 }) {
   const buttonStyle = useIconButtonChromeStyle({ size: "large" });
+  const hitSlop = useIconButtonChromeHitSlop("large");
   return (
     <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
         style={buttonStyle}
+        hitSlop={hitSlop}
         testID={testID}
         nativeID={testID}
         collapsable={false}
@@ -672,9 +763,7 @@ function TopBarIconButton({
         dataSet={WINDOW_NO_DRAG_DATASET}
         onPress={onPress}
       >
-        {({ hovered }) => (
-          <DensityIcon icon={icon} size="md" color={hovered ? "foreground" : "foregroundMuted"} />
-        )}
+        {({ hovered }) => <Icon name={icon} tone={hovered ? "foreground" : undefined} />}
       </TooltipTrigger>
       <TooltipContent side="bottom" align="center" offset={8} testID={`${testID}-tooltip`}>
         <IconTooltipContent label={label} shortcutKeys={shortcutKeys} />
@@ -682,58 +771,6 @@ function TopBarIconButton({
     </Tooltip>
   );
 }
-function FooterIconButton({
-  buttonRef,
-  onPress,
-  testID,
-  label,
-  icon,
-  iconSizeAdjustment = 0,
-  shortcutKeys,
-}: {
-  onPress: () => void;
-  testID: string;
-  label: string;
-  icon: LucideIcon;
-  /** Only for a glyph that reads larger than the others at the same size. */
-  iconSizeAdjustment?: number;
-  shortcutKeys?: ReturnType<typeof useShortcutKeys>;
-  buttonRef?: RefObject<View | null>;
-}) {
-  return (
-    <Tooltip delayDuration={300}>
-      <TooltipTrigger asChild>
-        <Pressable
-          ref={buttonRef}
-          style={styles.footerIconButton}
-          testID={testID}
-          nativeID={testID}
-          collapsable={false}
-          accessible
-          accessibilityLabel={label}
-          accessibilityRole="button"
-          onPress={onPress}
-        >
-          {({ hovered, pressed }) => (
-            <>
-              <SidebarFooterIconHighlight visible={pressed} />
-              <DensityIcon
-                icon={icon}
-                size="md"
-                sizeAdjustment={iconSizeAdjustment}
-                color={hovered ? "foreground" : "foregroundMuted"}
-              />
-            </>
-          )}
-        </Pressable>
-      </TooltipTrigger>
-      <TooltipContent side="top" align="center" offset={8} testID={`${testID}-tooltip`}>
-        <IconTooltipContent label={label} shortcutKeys={shortcutKeys} />
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 function SidebarFooterHostPicker({
   label,
   onAddHost,
@@ -764,7 +801,7 @@ function SidebarFooterHostPicker({
         onPress={handleOpen}
         testID="sidebar-hosts-trigger"
         label={label}
-        icon={Server}
+        icon="hosts"
         // Server's two boxes fill more of the square than the other glyphs.
         iconSizeAdjustment={-1}
       />
@@ -772,24 +809,64 @@ function SidebarFooterHostPicker({
   );
 }
 
-function IconTooltipContent({
-  label,
-  shortcutKeys,
+function SidebarFooterCluster({
+  isPill,
+  testID,
+  children,
 }: {
-  label: string;
-  shortcutKeys?: ReturnType<typeof useShortcutKeys>;
+  isPill: boolean;
+  testID: string;
+  children: ReactNode;
 }) {
+  if (!isPill) return children;
   return (
-    <View style={styles.tooltipRow}>
-      <Text style={styles.tooltipText}>{label}</Text>
-      {shortcutKeys ? <Shortcut chord={shortcutKeys} /> : null}
+    <ToolbarCapsule floating={false} testID={testID}>
+      {children}
+    </ToolbarCapsule>
+  );
+}
+
+function SidebarFooterLineFrame({
+  isPill,
+  insetBottom,
+  iconLineRef,
+  children,
+}: {
+  isPill: boolean;
+  insetBottom: boolean;
+  iconLineRef: React.RefObject<View | null>;
+  children: ReactNode;
+}) {
+  const lineStyle = isPill
+    ? [
+        styles.sidebarFooter,
+        styles.sidebarFooterPill,
+        insetBottom ? styles.sidebarFooterPillInsetBottom : styles.sidebarFooterPillFlushBottom,
+      ]
+    : styles.sidebarFooter;
+  const line = (
+    <View
+      ref={iconLineRef}
+      collapsable={false}
+      style={lineStyle}
+      testID="sidebar-footer-bottom-line"
+    >
+      {isPill ? (
+        <PillGroup spacing={FLOATING_GAP} style={styles.sidebarFooterPillGroup}>
+          {children}
+        </PillGroup>
+      ) : (
+        children
+      )}
     </View>
   );
+  return isPill ? <ToolbarChrome toolbarStyle="pill">{line}</ToolbarChrome> : line;
 }
 
 export function SidebarFooter({
   handleOpenProject,
   handleArchived,
+  handlePlugins,
   handleSchedules,
   handleSettings,
   labels,
@@ -800,12 +877,14 @@ export function SidebarFooter({
 }: {
   handleOpenProject: () => void;
   handleArchived: () => void;
+  handlePlugins: () => void;
   handleSchedules: () => void;
   handleSettings: () => void;
   labels: {
     addProject: string;
     archived: string;
     hosts: string;
+    plugins: string;
     schedules: string;
     settings: string;
     searchHosts: string;
@@ -816,78 +895,162 @@ export function SidebarFooter({
   handleOpenHostSettings: (serverId: string) => void;
   onBeforeNavigate?: () => void;
 }) {
-  const newAgentKeys = useShortcutKeys("paseo/project.open");
-  const settingsKeys = useShortcutKeys("paseo/settings.toggle");
-  const { footerInlineActions: inline, footerOverflowActions: overflow } = useLeadingRegionLayout();
+  const newAgentKeys = useShortcutKeys("paseo.project.open");
+  const settingsKeys = useShortcutKeys("paseo.settings.toggle");
+  const geometry = useLeadingRegionLayout();
+  const toolbarStyle = useToolbarStyle();
+  const isPill = toolbarStyle === "pill";
+  const { arrangement } = useSidebarArrangement("wide");
+  const footerItems = shownSidebarItems(arrangement.footer);
+  const iconItems = footerItems.filter(
+    (item): item is PluginSidebarNavItem<"footer"> =>
+      item.kind === "plugin" && isPluginSidebarFooterIcon(item.group),
+  );
+  const iconKeys = iconItems.map((item) => item.key);
+  const footerPadding = footerPaddingForSizing(geometry.footerSizing);
+  const footerActions = sidebarFooterActions({
+    usageItemShown: footerItems.some((item) => item.kind === "builtin" && item.id === "usage"),
+  });
+  const footerMetrics = resolveSidebarFooterMetrics({
+    toolbarStyle,
+    sizing: geometry.footerSizing,
+    bareRowPadding: footerPadding.rowPadding,
+  });
+  const layout = resolveSidebarFooterLayout({
+    rowWidth: geometry.footerRowWidth,
+    ...footerMetrics,
+    actions: footerActions,
+    pluginActions: iconKeys,
+  });
+  const { inline, overflow }: { inline: readonly string[]; overflow: readonly string[] } = layout;
+  const iconItemsByKey = new Map(iconItems.map((item) => [item.key, item] as const));
+  const overflowEntries: SidebarFooterOverflowEntry[] = [];
+  for (const key of overflow) {
+    const pluginItem = iconItemsByKey.get(key);
+    if (pluginItem) {
+      overflowEntries.push({ kind: "plugin", item: pluginItem });
+    } else if (isSidebarFooterAction(key)) {
+      overflowEntries.push({ kind: "action", action: key });
+    }
+  }
+  const schedulesOpen = useIsSchedulesRoute();
+  const pluginsOpen = useIsPluginsRoute();
+  // Archived is a Command Center tab, not a route.
+  const archivedOpen = useKeyboardShortcutsStore(
+    (state) => state.commandCenterOpen && state.commandCenterTab === "archived",
+  );
+  const iconLineRef = useRef<View | null>(null);
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
   // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts,
-  // Schedules, Archived, then Help and Settings at the end. Actions that don't fit move behind
-  // a caret before Settings.
+  // Schedules, Archived, Plugins, then Help and Settings at the end. Actions that don't fit move
+  // behind a caret before Settings. The one whose screen is open is highlighted.
+  const iconLineContent = (
+    <>
+      <SidebarFooterCluster isPill={isPill} testID="sidebar-footer-leading-capsule">
+        {isInline("add-project") ? (
+          <FooterIconButton
+            onPress={handleOpenProject}
+            testID="sidebar-add-project"
+            label={labels.addProject}
+            icon="add-project"
+            shortcutKeys={newAgentKeys}
+          />
+        ) : null}
+        {isInline("usage") ? <SidebarUsageIcon label={labels.usage} /> : null}
+        {isInline("hosts") ? (
+          <SidebarFooterHostPicker
+            label={labels.hosts}
+            onAddHost={handleAddHost}
+            onManageHosts={handleManageHosts}
+            onOpenHostSettings={handleOpenHostSettings}
+          />
+        ) : null}
+        {isInline("schedules") ? (
+          <FooterIconButton
+            onPress={handleSchedules}
+            testID="sidebar-schedules"
+            label={labels.schedules}
+            icon={builtinSidebarNavIcon("schedules")}
+            active={schedulesOpen}
+          />
+        ) : null}
+        {isInline("archived") ? (
+          <FooterIconButton
+            onPress={handleArchived}
+            testID="sidebar-archived"
+            label={labels.archived}
+            icon="archive"
+            active={archivedOpen}
+          />
+        ) : null}
+        {isInline("plugins") ? (
+          <FooterIconButton
+            onPress={handlePlugins}
+            testID="sidebar-plugins"
+            label={labels.plugins}
+            icon="plugins"
+            active={pluginsOpen}
+          />
+        ) : null}
+        {iconItems.map((item) =>
+          inline.includes(item.key) ? (
+            <PluginSidebarItem
+              key={item.key}
+              group={item.group}
+              section="footer"
+              presentation="icon"
+              fallbackAnchorRef={iconLineRef}
+              onBeforeNavigate={onBeforeNavigate}
+            />
+          ) : null,
+        )}
+      </SidebarFooterCluster>
+      <View style={isPill ? styles.footerSpacerPill : styles.footerSpacer} />
+      <SidebarFooterCluster isPill={isPill} testID="sidebar-footer-trailing-capsule">
+        {isInline("help") ? <SidebarHelpMenu /> : null}
+        {overflowEntries.length > 0 ? (
+          <SidebarFooterOverflowMenu
+            entries={overflowEntries}
+            onBeforePluginNavigate={onBeforeNavigate}
+            labels={labels}
+            onAddProject={handleOpenProject}
+            onArchived={handleArchived}
+            onPlugins={handlePlugins}
+            onSchedules={handleSchedules}
+            onSettings={handleSettings}
+            onAddHost={handleAddHost}
+            onManageHosts={handleManageHosts}
+            onOpenHostSettings={handleOpenHostSettings}
+          />
+        ) : null}
+        {isInline("settings") ? (
+          <FooterIconButton
+            onPress={handleSettings}
+            testID="sidebar-settings"
+            label={labels.settings}
+            icon="settings"
+            shortcutKeys={settingsKeys}
+          />
+        ) : null}
+      </SidebarFooterCluster>
+    </>
+  );
+
   return (
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">
-        <SidebarFooterRows onBeforeNavigate={onBeforeNavigate} />
-        <View style={styles.sidebarFooter} testID="sidebar-footer-bottom-line">
-          {isInline("add-project") ? (
-            <FooterIconButton
-              onPress={handleOpenProject}
-              testID="sidebar-add-project"
-              label={labels.addProject}
-              icon={FolderPlus}
-              shortcutKeys={newAgentKeys}
-            />
-          ) : null}
-          {isInline("usage") ? <SidebarUsageIcon label={labels.usage} /> : null}
-          {isInline("hosts") ? (
-            <SidebarFooterHostPicker
-              label={labels.hosts}
-              onAddHost={handleAddHost}
-              onManageHosts={handleManageHosts}
-              onOpenHostSettings={handleOpenHostSettings}
-            />
-          ) : null}
-          {isInline("schedules") ? (
-            <FooterIconButton
-              onPress={handleSchedules}
-              testID="sidebar-schedules"
-              label={labels.schedules}
-              icon={builtinSidebarNavIcon("schedules")}
-            />
-          ) : null}
-          {isInline("archived") ? (
-            <FooterIconButton
-              onPress={handleArchived}
-              testID="sidebar-archived"
-              label={labels.archived}
-              icon={Archive}
-            />
-          ) : null}
-          <View style={styles.footerSpacer} />
-          {isInline("help") ? <SidebarHelpMenu /> : null}
-          {overflow.length > 0 ? (
-            <SidebarFooterOverflowMenu
-              actions={overflow}
-              labels={labels}
-              onAddProject={handleOpenProject}
-              onArchived={handleArchived}
-              onSchedules={handleSchedules}
-              onSettings={handleSettings}
-              onAddHost={handleAddHost}
-              onManageHosts={handleManageHosts}
-              onOpenHostSettings={handleOpenHostSettings}
-            />
-          ) : null}
-          {isInline("settings") ? (
-            <FooterIconButton
-              onPress={handleSettings}
-              testID="sidebar-settings"
-              label={labels.settings}
-              icon={Settings}
-              shortcutKeys={settingsKeys}
-            />
-          ) : null}
-        </View>
+        <SidebarFooterRows
+          visibleItems={footerItems.filter((item) => !iconKeys.includes(item.key))}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+        <SidebarFooterLineFrame
+          isPill={isPill}
+          insetBottom={geometry.insets.bottom > 0}
+          iconLineRef={iconLineRef}
+        >
+          {iconLineContent}
+        </SidebarFooterLineFrame>
       </View>
     </UsageSidebarRoot>
   );
@@ -914,10 +1077,14 @@ const FOOTER_BUILTIN_ROWS: Record<BuiltinSidebarItemId<"footer">, ComponentType>
  * The footer rows in the user's `sidebarFooterItems` order: the Usage item and plugin rows. Each
  * row the user keeps on is there from the first frame, whatever its data.
  */
-function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { arrangement } = useSidebarArrangement("wide");
+function SidebarFooterRows({
+  visibleItems,
+  onBeforeNavigate,
+}: {
+  visibleItems: readonly SidebarNavItem<"footer">[];
+  onBeforeNavigate?: () => void;
+}) {
   const rowsRef = useRef<View | null>(null);
-  const visibleItems = shownSidebarItems(arrangement.footer);
   if (visibleItems.length === 0) return null;
   return (
     <>
@@ -993,13 +1160,16 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     maxHeight: "50%",
   },
-  sidebarSurface: (hasRightBorder: boolean) => ({
+  sidebarSurface: {
     flex: 1,
     minHeight: 0,
-    borderRightWidth: hasRightBorder ? 1 : 0,
-    borderRightColor: theme.colors.border,
-    backgroundColor: theme.colors.surfaceSidebar,
-  }),
+  },
+  // The dock frame draws its line over this edge. This gives the line its own point, so content
+  // keeps the same inset from the line as from the left edge.
+  sidebarSurfaceUnderDivider: {
+    borderRightWidth: DOCK_DIVIDER_WIDTH,
+    borderRightColor: "transparent",
+  },
   sidebarDragArea: {
     position: "relative",
   },
@@ -1013,10 +1183,23 @@ const styles = StyleSheet.create((theme) => ({
     height: HEADER_INNER_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
-    paddingLeft: theme.spacing[4],
+    paddingLeft: LEADING_GLYPH_START,
     paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     borderBottomWidth: theme.borderWidth[1],
     borderBottomColor: "transparent",
+  },
+  desktopChromeRowPill: {
+    height: BAR_HEIGHT.touch,
+    paddingLeft: FLOATING_RAIL,
+    paddingRight: FLOATING_RAIL,
+    borderBottomWidth: 0,
+    overflow: "visible",
+  },
+  desktopChromePillGroup: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    overflow: "visible",
   },
   topBarLeadingToggle: {
     marginLeft: iconButtonChromeHang("large"),
@@ -1058,12 +1241,34 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     minHeight: mapLayout(density.iconButton, (height) => height + theme.spacing[1.5] * 2),
-    paddingHorizontal: FOOTER_ROW_PADDING,
+    paddingLeft: bySizing(FOOTER_PADDING_LEFT),
+    paddingRight: bySizing(FOOTER_PADDING_RIGHT),
     paddingVertical: theme.spacing[1.5],
+  },
+  sidebarFooterPill: {
+    minHeight: FLOATING_CONTROL_SIZE + theme.spacing[1.5] + theme.spacing[1],
+    paddingLeft: FLOATING_RAIL,
+    paddingRight: FLOATING_RAIL,
+    paddingTop: theme.spacing[1.5],
+  },
+  sidebarFooterPillInsetBottom: {
+    paddingBottom: theme.spacing[1],
+  },
+  sidebarFooterPillFlushBottom: {
+    paddingBottom: FLOATING_GAP,
+  },
+  sidebarFooterPillGroup: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
   },
   // Pushes Help and Settings to the end of the icon line.
   footerSpacer: {
     flex: 1,
+  },
+  footerSpacerPill: {
+    flex: 1,
+    minWidth: FLOATING_GAP,
   },
   // Usage and plugin rows sit above the footer's icon line, spaced like the header nav rows.
   footerRows: {
@@ -1073,22 +1278,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   footerRowsSpacer: {
     height: theme.borderWidth[1],
-  },
-  footerIconButton: {
-    width: density.iconButton,
-    height: density.iconButton,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: theme.spacing[1],
-    paddingHorizontal: theme.spacing[1],
-  },
-  tooltipRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  tooltipText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.popoverForeground,
   },
 }));

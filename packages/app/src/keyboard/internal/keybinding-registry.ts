@@ -5,6 +5,7 @@ import {
   isModifierKeyCode,
   isPrintableKeyCombo,
   type KeyCombo,
+  resolveModifiers,
 } from "../shortcut-string";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
@@ -31,6 +32,12 @@ export interface KeybindingInput {
   actionId: string;
   combo: string;
   when?: When;
+  /**
+   * Optional `when` used only while the shipped default combo is active.
+   * Overrides evaluate `when` instead, so guards tied to the default combo
+   * (such as excluding non-Mac `Ctrl+J` from terminals) do not restrict rebinds.
+   */
+  defaultWhen?: When;
   /** Opaque registrant. Core registers with none (`null`). */
   owner?: string | null;
   repeat?: false;
@@ -43,6 +50,13 @@ export interface KeybindingInput {
    * browser pane, forward the key-up for it.
    */
   holdRelease?: true;
+  /**
+   * Hidden fallback binding that stays out of badges, shortcut lists, and
+   * conflict warnings. Yields to non-silent bindings on the same key and
+   * disables itself while an overlapping non-silent binding for the same
+   * action is overridden.
+   */
+  silent?: true;
 }
 
 export interface EffectiveKeybinding {
@@ -56,6 +70,7 @@ export interface EffectiveKeybinding {
   readonly preventDefault: boolean;
   readonly stopPropagation: boolean;
   readonly holdRelease: boolean;
+  readonly silent: boolean;
   readonly isOverridden: boolean;
   readonly registeredAt: number;
 }
@@ -83,6 +98,12 @@ export interface KeybindingConflictCandidate {
   actionId?: string;
   combo: string;
   when?: When;
+  /**
+   * Optional `when` used only while the shipped default combo is active.
+   * Overrides evaluate `when` instead, so guards tied to the default combo
+   * (such as excluding non-Mac `Ctrl+J` from terminals) do not restrict rebinds.
+   */
+  defaultWhen?: When;
   isOverride?: boolean;
 }
 
@@ -139,7 +160,24 @@ export interface KeybindingRegistry {
 }
 
 /**
- * The keys a badge shows for `actionId`: its first assigned binding on
+ * The bindings for `actionId` that are visible on `platform` (non-silent,
+ * including unassigned rows so Settings can still show and rebind them).
+ */
+export function visibleBindingsFor(
+  bindings: readonly EffectiveKeybinding[],
+  actionId: string,
+  platform: DisplayPlatform,
+): EffectiveKeybinding[] {
+  return bindings.filter(
+    (candidate) =>
+      !candidate.silent &&
+      candidate.actionId === actionId &&
+      whenMatchesPlatform(candidate.when, platform),
+  );
+}
+
+/**
+ * The keys a badge shows for `actionId`: its first assigned visible binding on
  * `platform`, or `null` when it has none.
  */
 export function displayKeysFor(
@@ -147,11 +185,8 @@ export function displayKeysFor(
   actionId: string,
   platform: DisplayPlatform,
 ): ShortcutKey[][] | null {
-  const binding = bindings.find(
-    (candidate) =>
-      candidate.actionId === actionId &&
-      candidate.parsedChord.length > 0 &&
-      whenMatchesPlatform(candidate.when, platform),
+  const binding = visibleBindingsFor(bindings, actionId, platform).find(
+    (candidate) => candidate.parsedChord.length > 0,
   );
   return binding ? chordStringToShortcutKeys(binding.combo) : null;
 }
@@ -267,9 +302,20 @@ function buildEffective(
     preventDefault: input.preventDefault ?? true,
     stopPropagation: input.stopPropagation ?? true,
     holdRelease: input.holdRelease === true,
+    silent: input.silent === true,
     isOverridden: resolved.isOverridden,
     registeredAt: stored.registeredAt,
   };
+}
+
+function effectiveWhen(
+  input: { when?: When; defaultWhen?: When },
+  chord: readonly KeyCombo[],
+  isOverride: boolean,
+): When | undefined {
+  return isOverride
+    ? whenForOverride(input.when, chord)
+    : guardPrintable(input.defaultWhen ?? input.when, chord);
 }
 
 function resolveEffective(
@@ -292,7 +338,7 @@ function resolveEffective(
       return buildEffective(stored, {
         combo: override,
         parsedChord,
-        when: whenForOverride(input.when, parsedChord),
+        when: effectiveWhen(input, parsedChord, true),
         isOverridden: true,
       });
     } catch {
@@ -302,7 +348,7 @@ function resolveEffective(
   return buildEffective(stored, {
     combo: input.combo,
     parsedChord: defaultChord,
-    when: guardPrintable(input.when, defaultChord),
+    when: effectiveWhen(input, defaultChord, false),
     isOverridden: false,
   });
 }
@@ -339,13 +385,11 @@ function usesCodeFallback(combo: KeyCombo): boolean {
 }
 
 function modifiersMatchOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
-  const leftMeta = Boolean(left.meta || (mac && left.mod));
-  const rightMeta = Boolean(right.meta || (mac && right.mod));
-  const leftCtrl = Boolean(left.ctrl || (!mac && left.mod));
-  const rightCtrl = Boolean(right.ctrl || (!mac && right.mod));
+  const leftModifiers = resolveModifiers(left, mac);
+  const rightModifiers = resolveModifiers(right, mac);
   return (
-    leftMeta === rightMeta &&
-    leftCtrl === rightCtrl &&
+    leftModifiers.meta === rightModifiers.meta &&
+    leftModifiers.ctrl === rightModifiers.ctrl &&
     Boolean(left.alt) === Boolean(right.alt) &&
     Boolean(left.shift) === Boolean(right.shift)
   );
@@ -404,12 +448,28 @@ function whenOnPlatform(when: When | undefined, mac: boolean, desktop: boolean |
   return clauses;
 }
 
+function isSuppressedSilentAlias(
+  candidate: EffectiveKeybinding,
+  all: readonly EffectiveKeybinding[],
+): boolean {
+  if (!candidate.silent || candidate.isOverridden) {
+    return false;
+  }
+  return all.some(
+    (other) =>
+      !other.silent &&
+      other.isOverridden &&
+      other.actionId === candidate.actionId &&
+      whenClausesOverlap(candidate.when, other.when),
+  );
+}
+
 function detectConflict(
   left: EffectiveKeybinding,
   right: EffectiveKeybinding,
   options: ConflictQueryOptions | undefined,
 ): KeybindingConflict | null {
-  if (left.id === right.id) {
+  if (left.id === right.id || left.silent || right.silent) {
     return null;
   }
   for (const mac of options?.mac !== undefined ? [options.mac] : [true, false]) {
@@ -437,6 +497,7 @@ export function byPrecedence(left: RankedBinding, right: RankedBinding): number 
   return (
     right.rank - left.rank ||
     Number(right.binding.isOverridden) - Number(left.binding.isOverridden) ||
+    Number(left.binding.silent) - Number(right.binding.silent) ||
     left.binding.registeredAt - right.binding.registeredAt
   );
 }
@@ -509,13 +570,19 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
   function rebuild(): void {
     const previousById = new Map(effectiveById);
     effectiveById.clear();
-    const next: EffectiveKeybinding[] = [];
+    const resolved: EffectiveKeybinding[] = [];
     for (const registrations of registrationsById.values()) {
       const current = registrations[0];
       if (!current) continue;
-      const effective = resolveEffective(current, overrides);
-      effectiveById.set(effective.id, effective);
-      next.push(effective);
+      resolved.push(resolveEffective(current, overrides));
+    }
+    const next: EffectiveKeybinding[] = [];
+    for (const effective of resolved) {
+      const entry = isSuppressedSilentAlias(effective, resolved)
+        ? { ...effective, combo: "", parsedChord: [] }
+        : effective;
+      effectiveById.set(entry.id, entry);
+      next.push(entry);
     }
     effectiveList = next.sort((left, right) => left.registeredAt - right.registeredAt);
 
@@ -610,6 +677,22 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     };
   }
 
+  function resolveSubjectWhen(
+    target: KeybindingConflictCandidate,
+    parsedChord: readonly KeyCombo[],
+    isOverride: boolean,
+  ): When | undefined {
+    const registered = target.id !== undefined ? registrationsById.get(target.id)?.[0] : undefined;
+    return effectiveWhen(
+      {
+        when: target.when ?? registered?.input.when,
+        defaultWhen: target.defaultWhen ?? registered?.input.defaultWhen,
+      },
+      parsedChord,
+      isOverride,
+    );
+  }
+
   /** The binding a conflict query asks about, or `null` when there is nothing to compare. */
   function subjectFor(target: string | KeybindingConflictCandidate): EffectiveKeybinding | null {
     if (typeof target === "string") {
@@ -624,10 +707,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     }
     const existing = target.id !== undefined ? effectiveById.get(target.id) : undefined;
     const isOverride = target.isOverride === true || existing !== undefined;
-    const baseWhen = target.when ?? registrationsById.get(target.id ?? "")?.[0]?.input.when;
-    const when = isOverride
-      ? whenForOverride(baseWhen, parsedChord)
-      : guardPrintable(baseWhen, parsedChord);
+    const when = resolveSubjectWhen(target, parsedChord, isOverride);
     return {
       id: target.id ?? "",
       actionId: target.actionId ?? existing?.actionId ?? "",
@@ -639,6 +719,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
       preventDefault: true,
       stopPropagation: true,
       holdRelease: false,
+      silent: false,
       isOverridden: isOverride,
       registeredAt: 0,
     };

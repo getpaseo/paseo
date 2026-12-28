@@ -1,5 +1,5 @@
+import { appendTranscript } from "@/utils/append-transcript";
 import type { SendShortcut } from "@/hooks/use-settings";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 
@@ -60,6 +60,7 @@ interface SendActionContext {
 }
 
 interface DictationTranscriptContext {
+  isSubmitDisabled: boolean;
   value: string;
   defaultSendBehavior: SendBehavior;
   isAgentRunning: boolean;
@@ -73,15 +74,10 @@ interface DictationTranscriptContext {
 
 export function applyDictationTranscript(text: string, ctx: DictationTranscriptContext): void {
   if (!text) return;
-  const shouldPad = ctx.value.length > 0 && !/\s$/.test(ctx.value);
-  const nextValue = `${ctx.value}${shouldPad ? " " : ""}${text}`;
-
-  if (!ctx.autoSend) {
-    ctx.replaceText(nextValue);
-    return;
-  }
+  const nextValue = appendTranscript(ctx.value, text);
 
   ctx.replaceText(nextValue);
+  if (!ctx.autoSend || ctx.isSubmitDisabled) return;
 
   if (ctx.defaultSendBehavior === "queue" && ctx.isAgentRunning && ctx.onQueue) {
     ctx.onQueue({ text: nextValue, attachments: ctx.attachments, cwd: ctx.cwd });
@@ -111,10 +107,15 @@ export type MessageInputKeyboardActionKind =
   | "effort-cycle";
 
 interface MessageInputKeyboardActions {
+  /** Active when dictation is in a failed or empty state awaiting Retry or Discard. */
+  dictationDecision: {
+    retry: () => void | Promise<void>;
+    discard: () => void;
+  } | null;
   focusInput: () => void;
   isDictationRecording: () => boolean;
-  markTranscriptForSend: () => void;
-  confirmDictation: () => void | Promise<void>;
+  isDictationProcessing?: () => boolean;
+  confirmDictationAndSend: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
   startDictation: () => void | Promise<void>;
   toggleRealtimeVoice: () => void;
@@ -123,15 +124,12 @@ interface MessageInputKeyboardActions {
 }
 
 export function computeCanStartDictation(input: {
-  client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
   disabled: boolean;
   dictationUnavailableMessage: string | null | undefined;
 }): boolean {
-  const socketConnected = input.client?.isConnected ?? false;
-  const readyForDictation = input.isReadyForDictation ?? socketConnected;
   return (
-    socketConnected && readyForDictation && !input.disabled && !input.dictationUnavailableMessage
+    input.isReadyForDictation !== false && !input.disabled && !input.dictationUnavailableMessage
   );
 }
 
@@ -192,18 +190,41 @@ export function resolveMessageInputEnterAction(
   return "default-send";
 }
 
+function runProcessingDictationKeyboardAction(
+  action: MessageInputKeyboardActionKind,
+  cancelDictation: () => void | Promise<void>,
+): boolean | null {
+  if (action === "dictation-cancel") {
+    void cancelDictation();
+    return true;
+  }
+  if (action === "dictation-toggle" || action === "dictation-confirm" || action === "send") {
+    return true;
+  }
+  return null;
+}
+
 export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,
 ): boolean {
+  if (actions.dictationDecision) {
+    if (action === "dictation-confirm") return false;
+    if (action === "dictation-cancel") actions.dictationDecision.discard();
+    if (action === "dictation-toggle") void actions.dictationDecision.retry();
+    return true;
+  }
+  if (actions.isDictationProcessing?.()) {
+    const handled = runProcessingDictationKeyboardAction(action, actions.cancelDictation);
+    if (handled !== null) return handled;
+  }
   if (action === "focus") {
     actions.focusInput();
     return true;
   }
   if (action === "send" || action === "dictation-confirm") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
       return true;
     }
     return false;
@@ -227,8 +248,7 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "dictation-toggle") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
     } else {
       void actions.startDictation();
     }
@@ -269,6 +289,14 @@ export function resolveComposerSurfaceText(
   appliedReplacementKey: string,
 ): string {
   return replacement.key === appliedReplacementKey ? liveText : replacement.text;
+}
+
+/**
+ * The prompt editor's reset key. A loaded draft starts a fresh undo history; a rewrite of the text
+ * the user is editing stays one undo step in it.
+ */
+export function resolvePromptResetKey(currentKey: string, replacement: TextReplacement): string {
+  return replacement.kind === "replace" ? currentKey : replacement.key;
 }
 
 /** A retained caret must fit the text the remounted editor shows. */

@@ -1,8 +1,22 @@
-import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
+import type { Agent } from "@/stores/session-store";
 import { latestArchiveFirst, type ArchivedWorkspace } from "./hosts";
 
 // COMPAT(workspaceArchiveList): added in v0.21.0, remove after 2027-06-07. A host without the
 // capability cannot list archived workspaces, so search infers them from its agent history.
+
+/** What an agent says about the workspace it ran in. */
+type HistoryAgent = Pick<
+  Agent,
+  | "id"
+  | "serverId"
+  | "workspaceId"
+  | "title"
+  | "provider"
+  | "cwd"
+  | "lastActivityAt"
+  | "archivedAt"
+  | "projectPlacement"
+>;
 
 /** Which workspaces each host still lists as active. */
 export type ActiveWorkspaceIdsByServer = ReadonlyMap<string, ReadonlySet<string>>;
@@ -12,7 +26,7 @@ function lastPathSegment(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-function checkoutBranch(agent: AggregatedAgent): string | null {
+function checkoutBranch(agent: HistoryAgent): string | null {
   const checkout = agent.projectPlacement?.checkout;
   return checkout?.isGit ? checkout.currentBranch : null;
 }
@@ -23,7 +37,7 @@ function checkoutBranch(agent: AggregatedAgent): string | null {
  * with no archived agent: the user never put it away (a background workspace, for example).
  */
 export function groupArchivedWorkspaces(input: {
-  agents: readonly AggregatedAgent[];
+  agents: readonly HistoryAgent[];
   activeIds: ActiveWorkspaceIdsByServer;
 }): ArchivedWorkspace[] {
   const byKey = new Map<string, ArchivedWorkspace & { archivedAtOrNull: Date | null }>();

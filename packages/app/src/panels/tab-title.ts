@@ -1,3 +1,4 @@
+import { getProviderSubagentDescriptor } from "@/subagents/provider-index";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
 import { queryClient } from "@/data/query-client";
 import { useBrowserStore } from "@/desktop/browser/store";
@@ -14,8 +15,9 @@ import {
   resolveAgentLabel,
   terminalTabLabel,
 } from "@/panels/tab-labels";
+import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
-import { resolvePluginWorkspacePanel } from "@/plugins/workspace-panels/resolution";
+import { resolvePluginPanelPresentation } from "@/plugins/workspace-panels/resolution";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -43,9 +45,10 @@ export function readTabTitle({ serverId, workspaceId, target }: TabTitleInput): 
       return readAgentTitle(serverId, target.agentId);
     case "provider_subagent":
       return providerSubagentTabLabel(
-        useProviderSubagentStore
-          .getState()
-          .descriptors.get(providerSubagentKey(serverId, target.parentAgentId, target.subagentId)),
+        getProviderSubagentDescriptor(
+          useProviderSubagentStore.getState().descriptors,
+          providerSubagentKey(serverId, target.parentAgentId, target.subagentId),
+        ),
       );
     case "terminal":
       return readTerminalTitle(serverId, workspaceId, target.terminalId);
@@ -85,6 +88,7 @@ export function subscribeTabTitles(listener: () => void): () => void {
     useBrowserStore.subscribe(listener),
     queryClient.getQueryCache().subscribe(listener),
     pluginRegistry.subscribe(listener),
+    pluginExecutionApprovals.subscribe(listener),
     () => {
       i18n.off("languageChanged", listener);
     },
@@ -135,7 +139,6 @@ function readPluginPanelTitle(serverId: string, target: PluginWorkspaceTabTarget
       .getSnapshot()
       .find((candidate) => candidate.serverId === serverId && candidate.id === target.pluginId) ??
     null;
-  const panel = resolvePluginWorkspacePanel(plugin, target);
-  if (!plugin || !panel) return "Plugin unavailable";
-  return plugin.i18n.resolve(panel.title, plugin.locale);
+  const decision = pluginExecutionApprovals.getEffectiveDecision(serverId, target.pluginId);
+  return resolvePluginPanelPresentation(plugin, target, decision, i18n.t).label;
 }

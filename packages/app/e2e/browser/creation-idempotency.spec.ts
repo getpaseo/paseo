@@ -37,6 +37,11 @@ import {
 import { expect, type Page } from "../support/fixtures";
 import { test } from "../support/creation-fixtures";
 import {
+  composerError,
+  dismissComposerError,
+  expectComposerText,
+} from "../support/helpers/composer";
+import {
   delayBrowserWorkspaceCreatedResponse,
   openStartingRefPicker,
   selectBranchInPicker,
@@ -211,20 +216,28 @@ test("an uncertain background agent cannot lose its identity through a terminal 
     ).toHaveLength(0);
     await startup.release();
     await expectWorkspaceOpensWithTerminalTab(page);
-    await creation.returnToWorkspaceForm();
-    await selectLaunchOption(page, "chat");
-    await creation.submitPrompt("Reconcile the original uncertain start", "Create");
-    await creation.expectPromptVisible("Reconcile the original uncertain start");
+    const workspace = created[0]!;
+    await expect(page).toHaveURL(new RegExp(workspace.id));
     expect(
-      (await client.fetchAgents()).entries.filter(
-        (entry) => entry.agent.workspaceId === created[0]!.id,
-      ),
+      (
+        await client.listTerminals(workspace.workspaceDirectory, undefined, {
+          workspaceId: workspace.id,
+        })
+      ).terminals,
     ).toHaveLength(1);
+    const originalAgents = async () =>
+      (await client.fetchAgents()).entries.filter(
+        (entry) => entry.agent.workspaceId === workspace.id,
+      );
+    await expect.poll(originalAgents).toHaveLength(1);
+    const [original] = await originalAgents();
+    await openAgentRoute(page, { workspaceId: workspace.id, agentId: original!.agent.id });
+    await creation.expectPromptVisible("Reconcile the original uncertain start");
     expect(
       (await client.fetchWorkspaces()).entries
         .filter((entry) => !before.has(entry.id))
         .map((entry) => entry.id),
-    ).toEqual([created[0]!.id]);
+    ).toEqual([workspace.id]);
   } finally {
     delay.release();
     await startup.release();
@@ -294,7 +307,7 @@ test("successful empty workspace creation retires its draft identity after a ret
   page,
 }, testInfo) => {
   await creation.openWorkspaceForm("local");
-  const sourceOwnerKey = JSON.stringify([getServerId(), "new-workspace"]);
+  const sourceOwnerKey = JSON.stringify([getServerId(), creation.workspaceDraftKey]);
   await page.evaluate((ownerKey) => {
     const write = Storage.prototype.setItem;
     const warn = console.warn;
@@ -441,7 +454,7 @@ test("reopening a pending new-workspace draft creates one workspace and one agen
     await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
     await openNewWorkspaceComposer(page, project);
     expect(page.url()).toBe(draftUrl);
-    await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveValue(prompt, {
+    await expectComposerText(page.getByRole("textbox", { name: "Message agent..." }), prompt, {
       timeout: 30_000,
     });
     await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
@@ -566,6 +579,40 @@ test("an edited agent draft starts after its first start failed", async ({
   await expect(page.getByText(/request_key_conflict/)).toHaveCount(0);
 });
 
+test("a dismissed agent draft error stays gone and the next failure shows", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  await creation.openAgentDraft();
+
+  await startup.fail();
+  await creation.submitPrompt("Start the original task.");
+  await expect(composerError(page)).toContainText("Creation startup failed for test");
+  await dismissComposerError(page);
+
+  await startup.fail();
+  await creation.submitPrompt("Start the edited task.");
+  await expect(composerError(page)).toContainText("Creation startup failed for test");
+});
+
+test("a dismissed New workspace error stays gone and the next failure shows", async ({
+  creation,
+  workspaceProvision,
+  page,
+}) => {
+  await creation.openWorkspaceForm("local");
+
+  await workspaceProvision.fail();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(composerError(page)).toContainText("Workspace provisioning failed for test");
+  await dismissComposerError(page);
+
+  await workspaceProvision.fail();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(composerError(page)).toContainText("Workspace provisioning failed for test");
+});
+
 test("editing a New workspace with an uncertain provisioning failure cannot create a duplicate", async ({
   page,
 }) => {
@@ -594,8 +641,7 @@ test("editing a New workspace with an uncertain provisioning failure cannot crea
     await fillComposerDraft(page, "Start original worktree task.");
     await page.getByRole("button", { name: "Create", exact: true }).click();
 
-    const composerError = page.getByTestId("composer-error").filter({ visible: true }).first();
-    await expect(composerError).toContainText("Unable to resolve repository default branch");
+    await expect(composerError(page)).toContainText("Unable to resolve repository default branch");
     // The failure renders once in the composer alert, not duplicated in a top toast.
     await expect(page.getByText("Unable to resolve repository default branch")).toHaveCount(1);
 
@@ -603,7 +649,7 @@ test("editing a New workspace with an uncertain provisioning failure cannot crea
     await fillComposerDraft(page, "hi");
     await page.getByRole("button", { name: "Create", exact: true }).click();
 
-    await expect(composerError).toContainText("The previous start may still be running.");
+    await expect(composerError(page)).toContainText("The previous start may still be running.");
     await expect(page.getByText(/request_key_conflict/)).toHaveCount(0);
     expect(
       (await client.fetchWorkspaces()).entries
@@ -754,11 +800,13 @@ for (const outcome of ["completed", "failed"] as const) {
         (entry) => !before.has(entry.id),
       );
       expect(created).toHaveLength(1);
-      expect(
-        (await client.fetchAgents()).entries.filter(
-          (entry) => entry.agent.workspaceId === created[0]!.id,
-        ),
-      ).toHaveLength(1);
+      await expect
+        .poll(async () =>
+          (await client.fetchAgents()).entries.filter(
+            (entry) => entry.agent.workspaceId === created[0]!.id,
+          ),
+        )
+        .toHaveLength(1);
     } finally {
       await startup.release();
       await client.close();
@@ -874,7 +922,7 @@ test("a completed background Chat consumes its original text and image across a 
     await creation.returnToWorkspaceForm();
     await page.reload();
     await expect(composerLocator(page)).toBeVisible();
-    await expect(composerLocator(page)).toHaveValue("");
+    await expectComposerText(page, "");
     await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("background-chat-consumed.png") });
     const created = (await client.fetchWorkspaces()).entries.filter(
@@ -1467,7 +1515,7 @@ test("reloading a pending handed-off image opens the original agent", async ({
     await creation.expectAgentStillStarting();
     await page.reload();
     await expectAttachmentPill(page, "composer-image-attachment-pill");
-    await expect(composerLocator(page)).toHaveValue(prompt);
+    await expectComposerText(page, prompt);
     await startup.release();
     await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
     await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -1507,7 +1555,7 @@ test("a corrected retry from New workspace survives a reload of its handed-off d
     await creation.expectAgentStillStarting();
     expect(await tab.getAttribute("data-testid")).toBe(originalTab);
     await page.reload();
-    await expect(composerLocator(page)).toHaveValue(prompt);
+    await expectComposerText(page, prompt);
     await startup.release();
     await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
     await creation.submitPrompt(prompt);
@@ -1560,7 +1608,7 @@ test("a corrected retry restores its handed-off draft after replacing a missing 
     expect(page.url()).not.toBe(oldUrl);
     expect(await tab.getAttribute("data-testid")).toBe(originalTab);
     await page.reload();
-    await expect(composerLocator(page)).toHaveValue(prompt);
+    await expectComposerText(page, prompt);
     await expectAttachmentPill(page, "composer-image-attachment-pill");
     await startup.release();
     await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
@@ -1674,7 +1722,7 @@ test("New workspace keeps submitted metadata and retires its handed-off identity
     );
     await creation.returnToWorkspaceForm();
     await page.reload();
-    await expect(composerLocator(page)).toHaveValue("A newer workspace idea");
+    await expectComposerText(page, "A newer workspace idea");
     await page.getByRole("button", { name: "Create", exact: true }).click();
     await creation.expectPromptVisible("A newer workspace idea");
     await creation.expectCreatedWorkspaceCount(2);
@@ -1838,7 +1886,7 @@ for (const scenario of ["unchanged options", "newer context"] as const) {
         await expectChatHistoryAttachment(page);
         await page.reload();
         await expectChatHistoryAttachment(page);
-        await expect(composerLocator(page)).toHaveValue("A newer fork task");
+        await expectComposerText(page, "A newer fork task");
       }
     } finally {
       delay.release({ discard: true });
@@ -1861,7 +1909,8 @@ for (const action of ["branch-off", "checkout"] as const) {
     });
     const delay = await delayBrowserWorkspaceCreatedResponse(page);
     try {
-      await gotoAppShell(page);
+      await gotoWorkspace(page, routedProject.workspaceId);
+      const backgroundUrl = page.url();
       await waitForSidebarHydration(page);
       await openNewWorkspaceComposer(page, routedProject);
       await selectNewWorkspaceProject(page, project);
@@ -1874,7 +1923,7 @@ for (const action of ["branch-off", "checkout"] as const) {
       await page.getByRole("button", { name: "Create", exact: true }).click();
       await delay.waitForCreateRequest();
       await page.goBack();
-      await expect(page).not.toHaveURL(/\/new(?:\?.*)?$/);
+      await expect(page).toHaveURL(backgroundUrl);
       await startup.fail();
       delay.release();
       await expect(
@@ -1970,7 +2019,7 @@ test("a workspace draft retains its submitted image and context before dispatch 
       page.getByRole("button", { name: "Open context attachment", exact: true }),
     ).toBeVisible();
     await expectAttachmentPill(page, "composer-image-attachment-pill");
-    await expect(composerLocator(page)).toHaveValue("Recover this workspace-context start");
+    await expectComposerText(page, "Recover this workspace-context start");
     await startup.release();
     await expect.poll(async () => (await project.client.fetchAgents()).entries.length).toBe(1);
     await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -2041,7 +2090,7 @@ test("ordinary new-workspace retries stay gated until saved creation ownership h
       (globalThis as typeof globalThis & { draftStorageReady?: boolean }).draftStorageReady = true;
     });
     await page.getByRole("button", { name: "Retry", exact: true }).click();
-    await expect(composerLocator(page)).toHaveValue(prompt);
+    await expectComposerText(page, prompt);
     delay.release({ discard: true });
     await startup.release();
     await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
@@ -2088,7 +2137,7 @@ test("a second window synchronizes draft text and retains an unresolved creation
     }, ownerKey);
     await creation.submitPrompt("Original cross-window start", "Create");
     await delay.waitForCreateRequest();
-    await expect(composerLocator(peer)).toHaveValue("Original cross-window start");
+    await expectComposerText(peer, "Original cross-window start");
     await page.waitForFunction(
       (key) =>
         typeof JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] ===
@@ -2126,7 +2175,7 @@ test("a second window synchronizes draft text and retains an unresolved creation
       ),
     ).toBe(owner);
     await peer.reload();
-    await expect(composerLocator(peer)).toHaveValue("Edited in the second window");
+    await expectComposerText(peer, "Edited in the second window");
     expect(
       await peer.evaluate(
         (key) => JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key],
@@ -2158,7 +2207,7 @@ test("an ordinary composer autosaves and reloads on a browser without Web Locks"
     localStorage.getItem("paseo-drafts")?.includes("Keep my LAN draft"),
   );
   await page.reload();
-  await expect(composerLocator(page)).toHaveValue("Keep my LAN draft");
+  await expectComposerText(page, "Keep my LAN draft");
 });
 
 for (const correction of [
@@ -2556,16 +2605,14 @@ test("a different project's plus opens a fresh composer after a retained workspa
     ).toBeVisible();
     await openNewWorkspaceComposer(page, other);
     await expectNewWorkspaceProjectSelected(page, other.projectDisplayName);
-    await expect(composerLocator(page)).toHaveValue("");
+    await expectComposerText(page, "");
     await selectWorkspaceIsolation(page, "worktree");
     await fillComposerDraft(page, "Independent task");
     await page.getByRole("button", { name: "Create", exact: true }).click();
     await expectOneWorkspaceWithOneAgentCreated(other);
     await expect(page.getByText(/Workspace placement has changed/)).toHaveCount(0);
     await creation.returnToWorkspaceForm();
-    await expect(composerLocator(page)).toHaveValue(
-      "Keep this failed task in the original project",
-    );
+    await expectComposerText(page, "Keep this failed task in the original project");
   } finally {
     delay.release();
     await startup.release();

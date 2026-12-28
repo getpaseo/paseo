@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
@@ -17,12 +17,9 @@ import {
 } from "./worktree";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { execFileSync } from "child_process";
-import { rm } from "node:fs/promises";
 import {
   cpSync,
-  mkdtempSync,
   mkdirSync,
-  rmSync,
   existsSync,
   readFileSync,
   realpathSync,
@@ -31,8 +28,8 @@ import {
 } from "fs";
 import { join } from "path";
 import { createServer, type AddressInfo, type Socket } from "net";
-import { tmpdir } from "os";
 import { createRealpathAwarePathMatcher } from "./path";
+import { createTempDirSync, removeTempDir, removeTempDirSync } from "../test-utils/temp-dir.js";
 
 function runWorktreeSetupCommands(
   options: Omit<Parameters<typeof runWorktreeSetupCommandsPrimitive>[0], "projectConfigStore">,
@@ -93,7 +90,11 @@ function createLegacyWorktreeForTest(
 }
 
 // A remote that accepts connections and never answers, like a VPN-only host while off the VPN.
-async function startSilentRemote(): Promise<{ url: string; close: () => Promise<void> }> {
+async function startSilentRemote(): Promise<{
+  url: string;
+  connectionCount: () => number;
+  close: () => Promise<void>;
+}> {
   const connections = new Set<Socket>();
   const server = createServer((socket) => {
     connections.add(socket);
@@ -105,6 +106,7 @@ async function startSilentRemote(): Promise<{ url: string; close: () => Promise<
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}/repo.git`,
+    connectionCount: () => connections.size,
     close: () => {
       for (const socket of connections) socket.destroy();
       return new Promise<void>((resolve) => server.close(() => resolve()));
@@ -122,7 +124,7 @@ describe("paseo worktree manager", () => {
 
   function getTemplateRepoDir(): string {
     if (templateRepoDir) return templateRepoDir;
-    templateRoot = realpathSync(mkdtempSync(join(tmpdir(), "worktree-manager-template-")));
+    templateRoot = createTempDirSync("worktree-manager-template-", { cleanup: "manual" });
     templateRepoDir = join(templateRoot, "test-repo");
     mkdirSync(templateRepoDir, { recursive: true });
     execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir });
@@ -141,21 +143,17 @@ describe("paseo worktree manager", () => {
 
   afterAll(async () => {
     if (templateRoot) {
-      await rm(templateRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await removeTempDir(templateRoot);
       templateRoot = null;
       templateRepoDir = null;
     }
   });
 
   beforeEach(() => {
-    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "worktree-manager-test-")));
+    tempDir = createTempDirSync("worktree-manager-test-");
     repoDir = join(tempDir, "test-repo");
     paseoHome = join(tempDir, "paseo-home");
     cpSync(getTemplateRepoDir(), repoDir, { recursive: true });
-  });
-
-  afterEach(async () => {
-    await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   function cloneBareRepository(): string {
@@ -235,10 +233,7 @@ describe("paseo worktree manager", () => {
 
     // Simulate a previous archive attempt that removed git's admin dir but left
     // the working tree on disk (e.g. because file churn prevented full cleanup).
-    rmSync(join(repoDir, ".git", "worktrees", "orphan-admin"), {
-      recursive: true,
-      force: true,
-    });
+    removeTempDirSync(join(repoDir, ".git", "worktrees", "orphan-admin"));
     expect(existsSync(created.worktreePath)).toBe(true);
 
     const ownership = await isPaseoOwnedWorktreeCwd(created.worktreePath, { paseoHome });
@@ -378,7 +373,7 @@ process.exitCode = 1;`,
       worktreeSlug: "inner",
       paseoHome: nestedPaseoHome,
     });
-    rmSync(inner.worktreePath, { recursive: true, force: true });
+    removeTempDirSync(inner.worktreePath);
     execFileSync("git", ["worktree", "prune"], { cwd: repoDir });
 
     await expect(
@@ -579,10 +574,7 @@ process.exitCode = 1;`,
       paseoHome,
     });
 
-    rmSync(join(repoDir, ".git", "worktrees", "orphan-delete"), {
-      recursive: true,
-      force: true,
-    });
+    removeTempDirSync(join(repoDir, ".git", "worktrees", "orphan-delete"));
     expect(existsSync(created.worktreePath)).toBe(true);
 
     await deletePaseoWorktree({
@@ -770,6 +762,9 @@ process.exitCode = 1;`,
 
         // Clients give up on a create request after 60s, so the fallback has to land well before.
         expect(Date.now() - startedAt).toBeLessThan(30_000);
+        // One fetch that was held open until Git's 15s timeout, not an immediate failure.
+        expect(Date.now() - startedAt).toBeGreaterThanOrEqual(14_000);
+        expect(silentRemote.connectionCount()).toBe(1);
         expect(git(["rev-parse", "HEAD"], created.worktreePath)).toBe(cachedTip);
       } finally {
         await silentRemote.close();

@@ -11,8 +11,7 @@ import type {
   SaveAttachmentInput,
 } from "@/attachments/types";
 import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
-import { i18n } from "@/i18n/i18next";
+import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
@@ -175,6 +174,7 @@ function resolveUploadedImageFileName(attachment: AttachmentMetadata): string {
 }
 
 export interface ImageUploadClient {
+  readonly isRelayed: boolean;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
     file: UploadedFileAttachment | null;
@@ -247,9 +247,7 @@ async function uploadImageAttachment(
     });
     return undefined;
   }
-  if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-    throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
-  }
+  assertUploadSize({ fileName, size: bytes.byteLength, maxBytes: getUploadMaxBytes(client) });
   const response = await client.uploadFile({ fileName, mimeType: attachment.mimeType, bytes });
   if (response.error || !response.file) throw new Error(response.error ?? "Upload failed.");
   return { ...response.file, role: "image" };
