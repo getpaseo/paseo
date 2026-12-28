@@ -34,84 +34,85 @@ export interface ViewportWindowModel {
 interface AttachedCell {
   setNear: (near: boolean) => void;
   recordHeight: (height: number) => void;
-  settle: () => void;
+}
+
+interface Reach {
+  top: number;
+  bottom: number;
+}
+
+function isWithin(rect: DOMRect, reach: Reach | null): boolean {
+  return reach !== null && rect.bottom >= reach.top && rect.top <= reach.bottom;
 }
 
 /**
  * Decides which cells of one scroll container mount their contents.
  *
- * An IntersectionObserver is the authority: it sees every way a cell can enter or leave the
- * window, including a reorder or a resize elsewhere in the list, and it reports everything as
- * outside once the container is hidden. It answers a frame late, so the moments that would show
- * empty space for that frame are also measured directly: a cell appearing, and the container
- * coming back on screen or growing.
+ * Cells are measured against the viewport on the next animation frame after anything that can
+ * move them: a scroll, a resize, or elements added, removed, or reordered in the list. The moments
+ * that would show empty space until then are measured at once instead: a cell appearing, and the
+ * container coming back on screen or growing.
+ *
+ * An IntersectionObserver would replace most of this, but while one is observing, Chromium runs a
+ * main-thread frame for every step of a running indicator, and those run for whole agent turns.
  */
 export function createViewportWindowModel(): ViewportWindowModel {
   const cells = new Map<Element, AttachedCell>();
   let viewport: HTMLElement | null = null;
-  let intersections: IntersectionObserver | null = null;
   let sizes: ResizeObserver | null = null;
+  let scheduledUpdate = 0;
 
-  function mountNearCells(nodes: Iterable<Element>): void {
-    if (!viewport) return;
-    const bounds = viewport.getBoundingClientRect();
-    if (bounds.height === 0) return;
+  /** The vertical range contents are mounted in, or null while the container is hidden. */
+  function measureReach(): Reach | null {
+    const bounds = viewport?.getBoundingClientRect();
+    if (!bounds || bounds.height === 0) return null;
     const overscan = bounds.height * OVERSCAN_VIEWPORTS;
-    const near: AttachedCell[] = [];
-    for (const node of nodes) {
-      const cell = cells.get(node);
-      const rect = node.getBoundingClientRect();
-      if (cell && rect.bottom >= bounds.top - overscan && rect.top <= bounds.bottom + overscan) {
-        near.push(cell);
-      }
-    }
-    for (const cell of near) cell.setNear(true);
+    return { top: bounds.top - overscan, bottom: bounds.bottom + overscan };
   }
 
-  function handleIntersections(entries: IntersectionObserverEntry[]): void {
-    for (const entry of entries) cells.get(entry.target)?.setNear(entry.isIntersecting);
+  function updateCells(): void {
+    const reach = measureReach();
+    // Every read comes before the first write, so the browser lays the list out once.
+    const measured = Array.from(cells, ([node, cell]) => {
+      const rect = node.getBoundingClientRect();
+      return { cell, height: rect.height, near: isWithin(rect, reach) };
+    });
+    for (const { cell, height, near } of measured) {
+      cell.recordHeight(height);
+      cell.setNear(near);
+    }
+  }
+
+  function scheduleUpdate(): void {
+    cancelAnimationFrame(scheduledUpdate);
+    scheduledUpdate = requestAnimationFrame(updateCells);
   }
 
   function handleSizes(entries: ResizeObserverEntry[]): void {
-    let viewportResized = false;
-    for (const entry of entries) {
-      if (entry.target === viewport) viewportResized = true;
-      else cells.get(entry.target)?.recordHeight(entry.contentRect.height);
-    }
+    const viewportEntry = entries.find((entry) => entry.target === viewport);
     // Resize callbacks run before paint, so committing here shows no empty frame.
-    if (viewportResized) flushSync(() => mountNearCells(cells.keys()));
+    if (viewportEntry && viewportEntry.contentRect.height > 0) flushSync(updateCells);
+    else scheduleUpdate();
   }
 
   function attachViewport(node: HTMLElement): () => void {
     viewport = node;
-    intersections = new IntersectionObserver(handleIntersections, {
-      root: node,
-      rootMargin: `${OVERSCAN_VIEWPORTS * 100}% 0px`,
-    });
     sizes = new ResizeObserver(handleSizes);
     sizes.observe(node);
-    for (const cell of cells.keys()) {
-      intersections.observe(cell);
-      sizes.observe(cell);
-    }
-    mountNearCells(cells.keys());
-
+    for (const cell of cells.keys()) sizes.observe(cell);
+    const changes = new MutationObserver(scheduleUpdate);
+    changes.observe(node, { childList: true, subtree: true });
+    node.addEventListener("scroll", scheduleUpdate, { passive: true });
     // Focus has reached its next element by the following frame.
-    let settling = 0;
-    const settleAfterFocusMoves = () => {
-      cancelAnimationFrame(settling);
-      settling = requestAnimationFrame(() => {
-        for (const cell of cells.values()) cell.settle();
-      });
-    };
-    node.addEventListener("focusout", settleAfterFocusMoves);
+    node.addEventListener("focusout", scheduleUpdate);
+    updateCells();
 
     return () => {
-      cancelAnimationFrame(settling);
-      node.removeEventListener("focusout", settleAfterFocusMoves);
-      intersections?.disconnect();
+      cancelAnimationFrame(scheduledUpdate);
+      node.removeEventListener("scroll", scheduleUpdate);
+      node.removeEventListener("focusout", scheduleUpdate);
+      changes.disconnect();
       sizes?.disconnect();
-      intersections = null;
       sizes = null;
       viewport = null;
     };
@@ -145,18 +146,15 @@ export function createViewportWindowModel(): ViewportWindowModel {
         if (!snapshot.mounted || height === 0) return;
         snapshot = { ...snapshot, measured: { height, estimate } };
       },
-      settle,
     };
 
     return {
       attach(next) {
         node = next;
         cells.set(next, attached);
-        intersections?.observe(next);
         sizes?.observe(next);
-        mountNearCells([next]);
+        if (isWithin(next.getBoundingClientRect(), measureReach())) attached.setNear(true);
         return () => {
-          intersections?.unobserve(next);
           sizes?.unobserve(next);
           cells.delete(next);
           node = null;

@@ -14,7 +14,7 @@ import { expectAppRoute } from "./route-assertions";
 import { connectSeedClient } from "./seed-client";
 import { getServerId } from "./server-id";
 import { openSettingsHostSection } from "./settings";
-import { openProjectContextMenu } from "./sidebar";
+import { openProjectContextMenu, scrollSidebarTo } from "./sidebar";
 
 /** Wide enough for the list and the open item side by side. */
 export const SPLIT_WINDOW = { width: 1440, height: 900 };
@@ -178,7 +178,7 @@ export async function openProjectSettingsFromSidebar(
   projectKey: string,
 ): Promise<void> {
   const projectViewKey = projectEquivalenceViewKey(projectKey);
-  await page.getByTestId(`sidebar-project-row-${projectViewKey}`).scrollIntoViewIfNeeded();
+  await scrollSidebarTo(page, page.getByTestId(`sidebar-project-row-${projectViewKey}`));
   await openProjectContextMenu(page, projectViewKey);
   await page.getByRole("menuitem", { name: "Open project settings" }).click();
 }

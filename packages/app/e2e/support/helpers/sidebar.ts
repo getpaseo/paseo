@@ -74,6 +74,17 @@ export async function focusWorkspaceRowWithKeyboard(
   await expect(row).toBeFocused();
 }
 
+/** Scrolls down the list until `row` is on screen; a row far from view is not in the page yet. */
+export async function scrollSidebarTo(page: Page, row: Locator): Promise<void> {
+  const list = page.getByTestId("sidebar-project-workspace-list-scroll");
+  await list.evaluate((element) => element.scrollTo({ top: 0 }));
+  await expect(async () => {
+    await list.evaluate((element) => element.scrollBy({ top: element.clientHeight / 2 }));
+    await expect(row).toBeAttached({ timeout: 250 });
+  }).toPass({ timeout: 30_000, intervals: [0] });
+  await row.scrollIntoViewIfNeeded();
+}
+
 export async function scrollWorkspaceList(page: Page): Promise<void> {
   const list = page.getByTestId("sidebar-project-workspace-list-scroll");
   const before = await list.evaluate((element) => element.scrollTop);
