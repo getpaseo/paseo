@@ -15,8 +15,7 @@ import {
   recordPicture,
   type NativeDiffStyle,
 } from "../paint.native";
-import type { DiffDocumentModel } from "../types";
-import type { PaintWindow } from "./paint-window";
+import type { PaintedRegion } from "./painted-region";
 import { paintScene, type DiffScene } from "./scene";
 import { createSceneRecorder } from "./scene-recorder";
 
@@ -24,20 +23,18 @@ const EMPTY_SCENE: DiffScene<SkPicture> = { width: 0, wrapLines: false, files: [
 
 /**
  * Paints the visible part of a diff on one canvas that stays put while the diff scrolls. Pictures
- * of the window around the viewport are recorded on the React Native thread. Each scrolled frame
+ * of the region around the viewport are recorded on the React Native thread. Each scrolled frame
  * only places them, on the UI thread, so no frame waits for React.
  */
 export const ViewportCanvas = memo(function ViewportCanvas({
-  model,
-  window,
+  region,
   style,
   viewportHeight,
   drawnTop,
   horizontalOffsets,
   activePath,
 }: {
-  model: DiffDocumentModel;
-  window: PaintWindow;
+  region: PaintedRegion;
   style: NativeDiffStyle;
   viewportHeight: number;
   drawnTop: SharedValue<number>;
@@ -89,13 +86,13 @@ export const ViewportCanvas = memo(function ViewportCanvas({
 
   // In the layout phase, so the new scene and the scroll offset laid out with it share a frame.
   useLayoutEffect(() => {
-    const { scene: next, retired } = recorder.record({ model, window, style });
+    const { scene: next, retired } = recorder.record({ region, style });
     scheduleOnUI(() => {
       "worklet";
       scene.value = next;
       for (const picture of retired) picture.dispose();
     });
-  }, [model, recorder, scene, style, window]);
+  }, [recorder, region, scene, style]);
 
   // Declared after the frame, so on unmount its updates have stopped before pictures go away.
   useEffect(

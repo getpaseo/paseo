@@ -1,4 +1,4 @@
-import React, { act, useCallback, useState } from "react";
+import React, { act, useCallback, useLayoutEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { useSharedValue, type SharedValue } from "react-native-reanimated";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -29,8 +29,11 @@ function Diff({ documentHeight }: { documentHeight: number }) {
     viewportHeight: VIEWPORT,
     documentHeight,
   });
-  commits += 1;
-  painted = window;
+  // Counted once committed, since React may render without showing the result.
+  useLayoutEffect(() => {
+    commits += 1;
+    painted = window;
+  });
   return null;
 }
 

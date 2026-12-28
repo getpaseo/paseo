@@ -29,7 +29,7 @@ import { InlineReviewThread, type InlineReviewActions } from "@/review";
 import { useKeyboardShift } from "@/keyboard/shift";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { DocumentFileHeader } from "./document-file-header";
-import { pinnedHeaderTop, resolveVisibleFileSections } from "./header-layout";
+import { pinnedHeaderTop } from "./header-layout";
 import { hitTestDiffBodyPoint } from "./native-hit-testing";
 import { useNativeScroll } from "./use-native-scroll";
 import { retainDiffViewport } from "./viewport";
@@ -55,13 +55,13 @@ import type {
   DiffTypography,
   TextMeasurer,
 } from "./types";
-import { MAXIMUM_CHUNK_HEIGHT } from "./viewport-canvas/chunks";
 import {
   EMPTY_PAINT_WINDOW,
   openPaintWindow,
   showsViewport,
   type PaintWindow,
 } from "./viewport-canvas/paint-window";
+import { materializationWindowFor, paintedRegion } from "./viewport-canvas/painted-region";
 import { useAdvancingPaintWindow } from "./viewport-canvas/use-advancing-paint-window";
 import { ViewportCanvas } from "./viewport-canvas/viewport-canvas.native";
 
@@ -157,11 +157,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
           binary: t("workspace.git.diff.binaryFile"),
           tooLarge: t("workspace.git.diff.tooLarge"),
         },
-        // A picture shows whole chunks, including the lines that reach past the window.
-        materializationWindow: {
-          top: window.top - MAXIMUM_CHUNK_HEIGHT,
-          height: window.bottom - window.top + 2 * MAXIMUM_CHUNK_HEIGHT,
-        },
+        materializationWindow: materializationWindowFor(window),
         materializationAnchor,
         reuseFrom: models,
       });
@@ -233,16 +229,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
     [codeText, props.headerTypography, props.palette, typography.lineHeight, viewport.width],
   );
   const activePath = useSharedValue<string | null>(null);
-  const windowFiles = useMemo(
-    () =>
-      resolveVisibleFileSections({
-        files: model.files,
-        scrollTop: paintWindow.top,
-        viewportHeight: paintWindow.bottom - paintWindow.top,
-        overscan: 0,
-      }).files,
-    [model.files, paintWindow],
-  );
+  const region = useMemo(() => paintedRegion(model, paintWindow), [model, paintWindow]);
 
   const layout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -285,8 +272,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   return (
     <View style={[styles.root, { backgroundColor: props.palette.surface }]} onLayout={layout}>
       <ViewportCanvas
-        model={model}
-        window={paintWindow}
+        region={region}
         style={canvasStyle}
         viewportHeight={viewport.height}
         drawnTop={drawnTop}
@@ -305,7 +291,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
         showsVerticalScrollIndicator
         testID="git-diff-scroll"
       >
-        {windowFiles.map((file) => (
+        {region.files.map((file) => (
           <FileHeaderTarget
             key={`${file.path}:header`}
             file={file}
@@ -318,7 +304,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
             onSelectPath={props.onSelectPath}
           />
         ))}
-        {windowFiles.map((file) => (
+        {region.files.map((file) => (
           <NativeFileBody
             key={`${file.path}:body`}
             file={file}

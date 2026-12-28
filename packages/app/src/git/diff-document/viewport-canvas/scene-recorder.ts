@@ -1,6 +1,6 @@
-import type { DiffDocumentModel, DiffFileSection, DiffRow } from "../types";
-import { resolveVisibleFileSections } from "../header-layout";
+import type { DiffFileSection, DiffRow } from "../types";
 import { chunksInWindow, type DiffChunk } from "./chunks";
+import type { PaintedRegion } from "./painted-region";
 import type { ChunkPictures, DiffScene } from "./scene";
 
 /** Draws the pieces of a scene. `Style` is everything their look depends on besides the diff. */
@@ -16,11 +16,7 @@ export interface RecordedScene<Picture> {
 }
 
 export interface SceneRecorder<Picture, Style> {
-  record(input: {
-    model: DiffDocumentModel;
-    window: { top: number; bottom: number };
-    style: Style;
-  }): RecordedScene<Picture>;
+  record(input: { region: PaintedRegion; style: Style }): RecordedScene<Picture>;
   /** Forgets every picture and hands them over to be disposed of. */
   clear(): Picture[];
 }
@@ -41,7 +37,7 @@ interface Recordings<Picture> {
   headers: Map<string, RecordedHeader<Picture>>;
 }
 
-/** Records the part of a diff inside a window, reusing every picture whose content is unchanged. */
+/** Records a region of a diff, reusing every picture whose content is unchanged. */
 export function createSceneRecorder<Picture, Style>(
   painter: ScenePainter<Picture, Style>,
 ): SceneRecorder<Picture, Style> {
@@ -49,17 +45,13 @@ export function createSceneRecorder<Picture, Style>(
   let recordedStyle: Style | null = null;
 
   return {
-    record({ model, window, style }) {
+    record({ region, style }) {
+      const { model, window } = region;
       const previous = recordings;
       const reusable = style === recordedStyle ? previous : emptyRecordings<Picture>();
       const next = emptyRecordings<Picture>();
 
-      const files = resolveVisibleFileSections({
-        files: model.files,
-        scrollTop: window.top,
-        viewportHeight: window.bottom - window.top,
-        overscan: 0,
-      }).files.map((file) => {
+      const files = region.files.map((file) => {
         const knownHeader = reusable.headers.get(file.path);
         const header =
           knownHeader && hasSameHeader(knownHeader.file, file)

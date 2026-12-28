@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { InlineReviewActions } from "@/review";
 import { buildDiffDocumentModel, retainReusableModels } from "../model";
-import { createTestDiffModelInput } from "../testing";
+import { createTestDiffModelInput, createTestReviewActions } from "../testing";
 import type { BuildDiffDocumentModelInput, DiffDocumentModel } from "../types";
+import { paintedRegion } from "./painted-region";
 import type { DiffScene } from "./scene";
 import { createSceneRecorder } from "./scene-recorder";
 import { createTestDiffFileWithLines, monospace } from "./testing";
 
 interface TestPicture {
   name: string;
+  style: string;
+}
+
+interface RecordInput {
+  model: DiffDocumentModel;
+  window: { top: number; bottom: number };
   style: string;
 }
 
@@ -30,7 +37,11 @@ function createTestRecorder() {
     }),
   });
   return {
-    recorder,
+    recorder: {
+      record: ({ model, window, style }: RecordInput) =>
+        recorder.record({ region: paintedRegion(model, window), style }),
+      clear: recorder.clear,
+    },
     takeRecorded: () => recorded.splice(0).map((picture) => picture.name),
   };
 }
@@ -59,16 +70,7 @@ function editing(path: string, lineIndex: number, model: DiffDocumentModel): Inl
   );
   const target = row?.kind === "line" ? row.cells[0]?.reviewTarget : null;
   if (!target) throw new Error(`No reviewable line ${lineIndex} in ${path}`);
-  return {
-    commentsByTarget: new Map(),
-    editor: { target, commentId: null, body: "" },
-    onStartComment: () => {},
-    onEditComment: () => {},
-    onDeleteComment: () => {},
-    onChangeEditorBody: () => {},
-    onCancelEditor: () => {},
-    onSaveEditor: () => {},
-  } as InlineReviewActions;
+  return createTestReviewActions(target);
 }
 
 describe("createSceneRecorder", () => {
