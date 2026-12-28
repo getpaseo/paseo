@@ -9,6 +9,7 @@ import {
   type PluginSidebarGroup,
 } from "@/plugins/sidebar-groups";
 import type { InstalledPlugin, PluginSidebarSection } from "@/plugins/types";
+import { emptyPluginContributions } from "@/plugins/empty-contributions";
 
 /**
  * Registers one sidebar contribution on an `InstalledPlugin` in the requested section and
@@ -27,6 +28,7 @@ function createSidebarPlugin(input: {
     presentation: input.presentation,
   };
   return {
+    ...emptyPluginContributions(),
     id: input.pluginId,
     cleanup: () => undefined,
     serverId: "test-host",
@@ -46,30 +48,10 @@ function createSidebarPlugin(input: {
     subscribe: () => {
       throw new Error("Subscriptions are not used here");
     },
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
     sidebarItems: {
       header: input.section === "header" ? [item] : [],
       footer: input.section === "footer" ? [item] : [],
     },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
   };
 }
 

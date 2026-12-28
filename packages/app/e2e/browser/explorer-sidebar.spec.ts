@@ -9,21 +9,31 @@ import {
   type DaemonWebSocketGate,
 } from "../support/helpers/daemon-websocket-gate";
 import { openFileFromExplorer } from "../support/helpers/file-explorer";
+import { addConnectedHostAndReload } from "../support/helpers/hosts";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { gotoWorkspace, pressNewTabShortcut } from "../support/helpers/launcher";
 import {
   buildAgentRoute,
   openAgentRoute,
   seedMockAgentWorkspace,
 } from "../support/helpers/mock-agent";
+import { openGlobalNewWorkspaceComposer } from "../support/helpers/new-workspace";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
   withInstalledDirectoryPlugins,
   type DirectoryPluginDefinition,
 } from "../support/helpers/plugin-fixture";
+import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
-import { openWorkspaceFromSidebar } from "../support/helpers/sidebar";
+import { openWorkspaceFromSidebar, workspaceRowTestId } from "../support/helpers/sidebar";
+import {
+  pressBeforeSwitchLands,
+  readWorkspaceFrame,
+  recordWorkspaceFrames,
+  type WorkspaceFrame,
+} from "../support/helpers/workspace-switch-frames";
 import {
   savedExplorerDraftTabs,
   seedCorruptedWorkspaceLayout,
@@ -408,7 +418,7 @@ async function expectNewLauncher(page: Page): Promise<void> {
   ).toBeVisible();
   await expect(draftTabChip(page)).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveCount(0);
-  await expect(page.getByText("Paseo ran into a problem.", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Paseo crashed", { exact: true })).toHaveCount(0);
 }
 
 async function openAgentDraftFromLauncher(page: Page): Promise<void> {
@@ -830,6 +840,195 @@ test.describe("Explorer sidebar", () => {
   });
 });
 
+interface SwitchWorkspace {
+  row: Locator;
+  /** Its whole screen at rest: its own chat in its own layout. */
+  screen: WorkspaceFrame;
+}
+
+/** Holds the open Explorer's left edge and moves it by `distance` pixels; negative widens it. */
+async function dragExplorerEdge(page: Page, distance: number): Promise<void> {
+  const handle = visible(page, "workspace-explorer-sidebar-resize-handle");
+  await handle.hover();
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("The Explorer resize handle is not on screen");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + distance, y, { steps: 5 });
+}
+
+async function resizeExplorer(page: Page, distance: number): Promise<void> {
+  await dragExplorerEdge(page, distance);
+  await page.mouse.up();
+}
+
+/** Presses the on-screen workspace's Explorer toggle. */
+async function openExplorer(page: Page): Promise<void> {
+  const toggle = visible(page, "workspace-explorer-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
+/** Opens a workspace from the sidebar, arranges it, and reads what it looks like at rest. */
+async function arrangeWorkspace(
+  page: Page,
+  input: { id: string; title: string; serverId?: string },
+  arrange: () => Promise<void>,
+): Promise<SwitchWorkspace> {
+  const row = page.getByTestId(workspaceRowTestId(input.id, input.serverId));
+  await row.click();
+  await expect(visible(page, "workspace-header-title")).toHaveText(input.title);
+  await expect(
+    page.getByRole("button", { name: "Commit", exact: true }).filter({ visible: true }).first(),
+  ).toBeVisible();
+  await arrange();
+  const screen = await readWorkspaceFrame(page);
+  expect(screen.coveredByToggle).toEqual([]);
+  return { row, screen };
+}
+
+/** Every distinct workspace screen shown while `navigate` runs, until `to` is on screen. */
+async function screensWhile(
+  page: Page,
+  to: SwitchWorkspace,
+  navigate: () => Promise<void>,
+): Promise<WorkspaceFrame[]> {
+  const recording = await recordWorkspaceFrames(page);
+  await navigate();
+  await expect(visible(page, `workspace-deck-entry-${to.screen.workspace}`)).toBeVisible();
+  return recording.stop();
+}
+
+test("switching workspaces changes the chat and the Explorer in the same frame", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const secondHost = await startIsolatedHostDaemon("switch-frames-second-host");
+  const seeded: SeededWorkspace[] = [];
+  // Uncommitted changes put Commit in the header, beside the Explorer toggle.
+  const seed = async (title: string, port?: number) => {
+    const workspace = await seedWorkspace({ repoPrefix: "switch-frames-", title, port });
+    seeded.push(workspace);
+    await writeFile(path.join(workspace.repoPath, "change.txt"), "uncommitted\n");
+    return { id: workspace.workspaceId, title };
+  };
+
+  try {
+    const narrowSeed = await seed("Explorer open");
+    const closedSeed = await seed("Explorer closed");
+    const wideSeed = await seed("Explorer wide");
+    const remoteSeed = await seed("Explorer on second host", secondHost.port);
+    await installLocalDesktopHost(page, seeded[0].repoPath, { platform: "darwin" });
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await gotoWorkspace(page, narrowSeed.id);
+    await addConnectedHostAndReload(page, {
+      serverId: secondHost.serverId,
+      label: "Second host",
+      port: secondHost.port,
+    });
+
+    const narrow = await arrangeWorkspace(page, narrowSeed, () => openExplorer(page));
+    const closed = await arrangeWorkspace(page, closedSeed, async () => {});
+    const remote = await arrangeWorkspace(
+      page,
+      { ...remoteSeed, serverId: secondHost.serverId },
+      async () => {
+        await openExplorer(page);
+        await resizeExplorer(page, -60);
+      },
+    );
+    const wide = await arrangeWorkspace(page, wideSeed, async () => {
+      await openExplorer(page);
+      await resizeExplorer(page, -120);
+    });
+    const explorerWidths = [closed, narrow, remote, wide].map(
+      (workspace) => workspace.screen.explorerWidth,
+    );
+    expect(explorerWidths[0]).toBe(0);
+    expect(new Set(explorerWidths).size).toBe(4);
+
+    await test.step("between open, closed and differently sized Explorers", async () => {
+      expect(await screensWhile(page, closed, () => closed.row.click())).toEqual([
+        wide.screen,
+        closed.screen,
+      ]);
+      expect(await screensWhile(page, narrow, () => narrow.row.click())).toEqual([
+        closed.screen,
+        narrow.screen,
+      ]);
+      expect(await screensWhile(page, wide, () => wide.row.click())).toEqual([
+        narrow.screen,
+        wide.screen,
+      ]);
+    });
+
+    await test.step("between hosts", async () => {
+      expect(await screensWhile(page, remote, () => remote.row.click())).toEqual([
+        wide.screen,
+        remote.screen,
+      ]);
+      expect(await screensWhile(page, closed, () => closed.row.click())).toEqual([
+        remote.screen,
+        closed.screen,
+      ]);
+    });
+
+    await test.step("a second press before the first has landed skips the first", async () => {
+      expect(
+        await screensWhile(page, wide, () => pressBeforeSwitchLands(page, narrow.row, wide.row)),
+      ).toEqual([closed.screen, wide.screen]);
+      expect(
+        await screensWhile(page, wide, () => pressBeforeSwitchLands(page, closed.row, wide.row)),
+      ).toEqual([wide.screen]);
+    });
+
+    await test.step("while the Explorer's edge is held", async () => {
+      await dragExplorerEdge(page, 80);
+      const dragged = await readWorkspaceFrame(page);
+      expect(dragged.explorerWidth).toBeLessThan(wide.screen.explorerWidth);
+      expect(await screensWhile(page, narrow, () => narrow.row.press("Enter"))).toEqual([
+        dragged,
+        narrow.screen,
+      ]);
+      await page.mouse.move(900, 450);
+      await page.mouse.up();
+      expect(await readWorkspaceFrame(page)).toEqual(narrow.screen);
+      expect(await screensWhile(page, wide, () => wide.row.click())).toEqual([
+        narrow.screen,
+        wide.screen,
+      ]);
+    });
+
+    await test.step("back from Settings and from New workspace", async () => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await expect(page.getByTestId("settings-sidebar")).toBeVisible();
+      expect(await screensWhile(page, wide, () => clickSettingsBackToWorkspace(page))).toEqual([
+        wide.screen,
+      ]);
+
+      await openGlobalNewWorkspaceComposer(page);
+      expect(await screensWhile(page, closed, () => closed.row.click())).toEqual([closed.screen]);
+      await openGlobalNewWorkspaceComposer(page);
+      expect(await screensWhile(page, wide, () => wide.row.click())).toEqual([wide.screen]);
+    });
+
+    await test.step("in focus mode", async () => {
+      await page.keyboard.press("Meta+Shift+F");
+      await expect(page.getByRole("button", { name: "Exit focus mode" })).toBeVisible();
+      const focused = await readWorkspaceFrame(page);
+      expect(focused.explorerWidth).toBe(0);
+      expect(focused.chatWidth).toBeGreaterThan(closed.screen.chatWidth);
+      const screens = await screensWhile(page, closed, () => page.keyboard.press("Control+Tab"));
+      expect(screens).toEqual([focused, { ...focused, workspace: closed.screen.workspace }]);
+    });
+  } finally {
+    await Promise.all(seeded.map((workspace) => workspace.cleanup()));
+    await secondHost.close();
+  }
+});
+
 // Reported on 0.5.0-beta.1 desktop: after upgrading, the old docked explorer
 // sidebar and the new explorer pane were both visible, and on Windows the
 // sidebar had no close button because the window controls own that corner.
@@ -1145,5 +1344,74 @@ test.describe("explorer pane tab placement", () => {
     ).toHaveCount(2, { timeout: 10_000 });
     await expect(firstTab).toHaveAttribute("aria-selected", "true");
     await expect(secondTab).toHaveAttribute("aria-selected", "false");
+
+    await test.step("reorders tabs within the main tab strip without changing selection", async () => {
+      const firstBox = await firstTab.boundingBox();
+      if (!firstBox) throw new Error("firstTab has no bounding box");
+      await dragChipTo(page, secondTab, {
+        x: firstBox.x + 4,
+        y: firstBox.y + firstBox.height / 2,
+      });
+      await expectTabIds(mainPane.getByTestId("workspace-tabs-row"), [
+        initialTabs[1]!,
+        initialTabs[0]!,
+      ]);
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    });
+
+    await test.step("Escape mid-drag cancels without splitting or switching selection", async () => {
+      const chipBox = await secondTab.boundingBox();
+      const paneBox = await mainPane.boundingBox();
+      if (!chipBox || !paneBox) throw new Error("Expected secondTab and mainPane bounding boxes");
+
+      await page.mouse.move(chipBox.x + chipBox.width / 2, chipBox.y + chipBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(chipBox.x + chipBox.width / 2 + 12, chipBox.y + chipBox.height / 2 + 4);
+      await page.mouse.move(paneBox.x + paneBox.width * 0.92, paneBox.y + paneBox.height * 0.5, {
+        steps: 15,
+      });
+      await expect(page.getByTestId("split-drop-preview")).toBeVisible();
+
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("split-drop-preview")).toHaveCount(0);
+      await page.mouse.up();
+
+      await expect(
+        page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+      ).toHaveCount(2);
+      await expectTabIds(mainPane.getByTestId("workspace-tabs-row"), [
+        initialTabs[1]!,
+        initialTabs[0]!,
+      ]);
+      await expect(firstTab).toHaveAttribute("aria-selected", "true");
+    });
+
+    await test.step("moves the split file tab back into the main tab strip at slot 0", async () => {
+      const splitFileTab = page
+        .locator(
+          '[data-testid^="workspace-tab-file_"]:not([data-testid^="workspace-tab-context-"])',
+        )
+        .filter({ visible: true })
+        .first();
+      const fileTabId = await splitFileTab.getAttribute("data-testid");
+      expect(fileTabId).not.toBeNull();
+
+      const leadingBox = await secondTab.boundingBox();
+      if (!leadingBox) throw new Error("secondTab has no bounding box");
+      await dragChipTo(page, splitFileTab, {
+        x: leadingBox.x + 4,
+        y: leadingBox.y + leadingBox.height / 2,
+      });
+
+      await expect(
+        page.locator('[data-testid^="workspace-pane-"]').filter({ visible: true }),
+      ).toHaveCount(1, { timeout: 10_000 });
+      await expectTabIds(mainPane.getByTestId("workspace-tabs-row"), [
+        fileTabId,
+        initialTabs[1]!,
+        initialTabs[0]!,
+      ]);
+      await expect(mainPane.getByTestId(fileTabId!)).toHaveAttribute("aria-selected", "true");
+    });
   });
 });

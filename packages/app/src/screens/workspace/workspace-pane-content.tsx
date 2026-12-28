@@ -1,6 +1,5 @@
 import { ComposerEditingScope } from "@/composer/editing-session";
-import React, { useMemo, useState } from "react";
-import equal from "fast-deep-equal";
+import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
@@ -17,15 +16,17 @@ import {
   PaneProvider,
 } from "@/panels/pane-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useUnchangedValue } from "@/hooks/use-unchanged-value";
 import { getPanelRegistration } from "@/panels/panel-registry";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { RenderProfile } from "@/utils/render-profiler";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { createPaneCommands } from "@/screens/workspace/pane-commands";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { supportsDesktopPaneSplits } from "@/constants/layout";
 import { useWorkspaceScreenModel } from "@/workspace/context";
-import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { PluginMarkdownSurface } from "@/plugins/markdown-surface";
 
 export interface WorkspacePaneContentProps {
   tab: WorkspaceTabDescriptor;
@@ -80,18 +81,8 @@ function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => vo
 }
 
 /**
- * The layout rebuilds a tab's target on every write to the tab. Panels get the one they already
- * have until its value differs.
+ * Keys a tab by its target values.
  */
-function useUnchangedTarget(next: WorkspaceTabTarget): WorkspaceTabTarget {
-  const [held, setHeld] = useState(next);
-  if (held !== next && !equal(held, next)) {
-    setHeld(next);
-    return next;
-  }
-  return held;
-}
-
 function encodeOptionalString(value: string | undefined): string {
   return value === undefined ? "0:" : `1:${value.length}:${value}`;
 }
@@ -166,7 +157,8 @@ export function WorkspacePaneContent({
   const model = useWorkspaceScreenModel();
   const { workspace } = model;
   const { tabId, state } = tab;
-  const target = useUnchangedTarget(tab.target);
+  // The layout rebuilds a tab's target on every write to the tab.
+  const target = useUnchangedValue(tab.target);
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
   const Component = registration.component;
@@ -226,7 +218,12 @@ export function WorkspacePaneContent({
               onError={logPanelRenderError}
               renderError={renderPanelError}
             >
-              {panel}
+              <PluginMarkdownSurface
+                serverId={workspace.serverId}
+                workspaceId={workspace.workspaceId}
+              >
+                {panel}
+              </PluginMarkdownSurface>
             </RenderErrorBoundary>
           </ComposerEditingScope>
         </PaneFocusProvider>

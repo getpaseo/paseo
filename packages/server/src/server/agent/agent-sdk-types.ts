@@ -2,24 +2,45 @@ import type { TimelineDelivery } from "./timeline-delivery.js";
 export type { TimelineDelivery } from "./timeline-delivery.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
+  normalizeAgentModelDefinition,
+  type AgentCapabilityFlags as ProtocolAgentCapabilityFlags,
+  type AgentMetadata,
   type AgentMetric,
+  type AgentMode as ProtocolAgentMode,
+  type AgentModelDefinition,
   type AgentModePermissionTier,
   type AgentOptionControl,
   type AgentOptionSelectControl,
   type AgentOptionToggleControl,
+  type AgentPermissionAction,
+  type AgentPermissionRequest,
+  type AgentPermissionRequestKind,
+  type AgentPermissionResponse,
+  type AgentPermissionUpdate,
+  type AgentPersistenceHandle,
+  type AgentPromptContentBlock,
+  type AgentPromptInput,
+  type AgentProvider,
   type AgentProviderNotice,
+  type AgentRunOptions as ProtocolAgentRunOptions,
+  type AgentRunResult,
+  type AgentRuntimeInfo,
+  type AgentSelectOption,
+  type AgentSessionConfig as ProtocolAgentSessionConfig,
   type AgentTaskItem,
-  type JsonValue,
+  type AgentTimelineItem,
+  type AgentUsage,
+  type McpServerConfig,
   type McpToolIdentity,
   type ProviderOptions,
+  type ProviderSnapshotEntry as ProtocolProviderSnapshotEntry,
   type ProviderSwitchContextSummary,
   type ProviderSwitchTimelineItem,
-  type ToolPolicy,
+  type ToolCallDetail,
+  type ToolCallIconName,
+  type ToolCallTimelineItem,
 } from "@getpaseo/protocol/agent-types";
-import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
-import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
-import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type { ProviderInstallationInspection } from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -29,21 +50,39 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
-export { AGENT_MODE_PERMISSION_TIERS };
+export { AGENT_MODE_PERMISSION_TIERS, normalizeAgentModelDefinition };
 export type {
+  AgentMetadata,
   AgentMetric,
+  AgentModelDefinition,
   AgentModePermissionTier,
   AgentOptionControl,
   AgentOptionSelectControl,
   AgentOptionToggleControl,
+  AgentPermissionAction,
+  AgentPermissionRequest,
+  AgentPermissionRequestKind,
+  AgentPermissionResponse,
+  AgentPermissionUpdate,
+  AgentPersistenceHandle,
+  AgentPromptContentBlock,
+  AgentPromptInput,
+  AgentProvider,
   AgentProviderNotice,
+  AgentRunResult,
+  AgentRuntimeInfo,
+  AgentSelectOption,
   AgentTaskItem,
+  AgentTimelineItem,
+  AgentUsage,
+  McpServerConfig,
   McpToolIdentity,
   ProviderSwitchContextSummary,
   ProviderSwitchTimelineItem,
+  ToolCallDetail,
+  ToolCallIconName,
+  ToolCallTimelineItem,
 };
-
-export type AgentProvider = string;
 
 export interface ProviderInstanceIdentity {
   id: string;
@@ -51,103 +90,8 @@ export interface ProviderInstanceIdentity {
   extends: string | null;
 }
 
-export interface AgentMetadata {
-  [key: string]: unknown;
-}
-
-/**
- * Stdio-based MCP server (spawns a subprocess).
- */
-export interface McpStdioServerConfig {
-  type: "stdio";
-  command: string;
-  args?: string[];
-  env?: Record<string, string>;
-  /**
-   * When true, all tools from this server are always included in the prompt
-   * and never deferred behind tool search. Honored by the Claude provider.
-   */
-  alwaysLoad?: boolean;
-}
-
-/**
- * HTTP-based MCP server.
- */
-export interface McpHttpServerConfig {
-  type: "http";
-  url: string;
-  headers?: Record<string, string>;
-  /**
-   * When true, all tools from this server are always included in the prompt
-   * and never deferred behind tool search. Honored by the Claude provider.
-   */
-  alwaysLoad?: boolean;
-}
-
-/**
- * SSE-based MCP server (Server-Sent Events over HTTP).
- */
-export interface McpSseServerConfig {
-  type: "sse";
-  url: string;
-  headers?: Record<string, string>;
-  /**
-   * When true, all tools from this server are always included in the prompt
-   * and never deferred behind tool search. Honored by the Claude provider.
-   */
-  alwaysLoad?: boolean;
-}
-
-/**
- * Canonical MCP server configuration.
- * Discriminated union by `type` field.
- * Each provider normalizes this to their expected format.
- */
-export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig | McpSseServerConfig;
-
-export interface AgentMode {
-  id: string;
-  label: string;
-  description?: string;
-  icon?: string;
-  colorTier?: string;
+export interface AgentMode extends ProtocolAgentMode {
   permissionTier?: AgentModePermissionTier;
-  isUnattended?: boolean;
-}
-
-export type ProviderStatus = "ready" | "loading" | "error" | "unavailable";
-
-export interface AgentModelDefinition {
-  provider: AgentProvider;
-  id: string;
-  aliases?: string[];
-  isSelectable?: boolean;
-  label: string;
-  description?: string;
-  isDefault?: boolean;
-  metadata?: AgentMetadata;
-  contextWindowMaxTokens?: number;
-  thinkingOptions?: AgentSelectOption[];
-  defaultThinkingOptionId?: string;
-  /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
-  legacy?: boolean;
-}
-
-export interface AgentSelectOption {
-  id: string;
-  label: string;
-  description?: string;
-  isDefault?: boolean;
-  metadata?: AgentMetadata;
-}
-
-export function normalizeAgentModelDefinition(model: AgentModelDefinition): AgentModelDefinition {
-  const defaultThinkingOptionId =
-    model.defaultThinkingOptionId ?? model.thinkingOptions?.find((option) => option.isDefault)?.id;
-  if (!defaultThinkingOptionId || defaultThinkingOptionId === model.defaultThinkingOptionId) {
-    return model;
-  }
-  return { ...model, defaultThinkingOptionId };
 }
 
 export function filterSelectableAgentModels(
@@ -156,30 +100,8 @@ export function filterSelectableAgentModels(
   return models?.filter((model) => model.isSelectable !== false) ?? [];
 }
 
-export interface ProviderSnapshotEntry {
-  authentication?: { sourceId: string; credentialType?: string };
-  provider: AgentProvider;
-  status: ProviderStatus;
-  enabled: boolean;
-  source?: "builtin" | "custom";
-  extends?: string;
-  error?: string;
-  models?: AgentModelDefinition[];
+export interface ProviderSnapshotEntry extends ProtocolProviderSnapshotEntry {
   modes?: AgentMode[];
-  fetchedAt?: string;
-  label?: string;
-  description?: string;
-  iconSvg?: string;
-  /** The page that helps users set up and troubleshoot this provider. */
-  docsUrl?: string;
-  defaultModeId?: string | null;
-  launchWrap?: boolean;
-  /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
-  shownModels?: string[];
-  /** Settings schema, non-secret values and secret presence for provider instances. */
-  instanceSettings?: ProviderInstanceSettingsSnapshot;
-  /** A line to paste into a terminal on the host to sign this instance in. Holds no secret. */
-  signInCommand?: string;
 }
 
 export interface AgentCreateConfigParent {
@@ -209,51 +131,15 @@ export interface AgentCreateConfigUnattendedInput {
   availableModes: AgentMode[];
 }
 
-export interface AgentCapabilityFlags {
-  [capability: string]: boolean | undefined;
-  supportsStreaming: boolean;
-  supportsSessionPersistence: boolean;
-  supportsSessionListing?: boolean;
-  supportsDynamicModes: boolean;
-  supportsMcpServers: boolean;
+export interface AgentCapabilityFlags extends ProtocolAgentCapabilityFlags {
   /** When false, HTTP MCP servers (such as Paseo's loopback endpoint) are not supported even if stdio MCP works. */
   supportsHttpMcpServers?: boolean;
   supportsNativePaseoTools?: boolean;
   /** When false, launch-only `pluginAppendSystemPrompt` instructions are ignored by this provider. */
   supportsAppendSystemPrompt?: boolean;
-  supportsReasoningStream: boolean;
-  supportsToolInvocations: boolean;
-  supportsRewindConversation?: boolean;
-  supportsRewindFiles?: boolean;
-  supportsRewindBoth?: boolean;
 }
 
-export interface AgentPersistenceHandle {
-  provider: AgentProvider;
-  sessionId: string;
-  /** Provider specific handle (Codex thread id, Claude resume token, etc). */
-  nativeHandle?: string;
-  metadata?: AgentMetadata;
-}
-
-export type AgentPromptContentBlock =
-  | {
-      type: "text";
-      text: string;
-    }
-  | {
-      type: "image";
-      data: string;
-      mimeType: string;
-    }
-  | AgentAttachment;
-
-export type AgentPromptInput = string | AgentPromptContentBlock[];
-
-export interface AgentRunOptions {
-  outputSchema?: unknown;
-  resumeFrom?: AgentPersistenceHandle;
-  maxThinkingTokens?: number;
+export interface AgentRunOptions extends ProtocolAgentRunOptions {
   clientMessageId?: string;
 }
 
@@ -271,209 +157,6 @@ export type SteerResult =
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
 }
-
-export interface AgentUsage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  outputTokens?: number;
-  totalCostUsd?: number;
-  contextWindowMaxTokens?: number;
-  contextWindowUsedTokens?: number;
-}
-
-export const TOOL_CALL_ICON_NAMES = [
-  "wrench",
-  "square_terminal",
-  "eye",
-  "pencil",
-  "search",
-  "bot",
-  "sparkles",
-  "brain",
-  "mic_vocal",
-] as const;
-
-export type ToolCallIconName = (typeof TOOL_CALL_ICON_NAMES)[number];
-
-export type ToolCallDetail =
-  | {
-      type: "shell";
-      command: string;
-      cwd?: string;
-      output?: string;
-      exitCode?: number | null;
-    }
-  | {
-      type: "read";
-      filePath: string;
-      content?: string;
-      offset?: number;
-      limit?: number;
-    }
-  | {
-      type: "edit";
-      filePath: string;
-      oldString?: string;
-      newString?: string;
-      unifiedDiff?: string;
-    }
-  | {
-      type: "write";
-      filePath: string;
-      content?: string;
-    }
-  | {
-      type: "search";
-      query: string;
-      toolName?: "search" | "grep" | "glob" | "web_search";
-      content?: string;
-      filePaths?: string[];
-      webResults?: Array<{
-        title: string;
-        url: string;
-      }>;
-      annotations?: string[];
-      numFiles?: number;
-      numMatches?: number;
-      durationMs?: number;
-      durationSeconds?: number;
-      truncated?: boolean;
-      mode?: "content" | "files_with_matches" | "count";
-    }
-  | {
-      type: "fetch";
-      url: string;
-      prompt?: string;
-      result?: string;
-      code?: number;
-      codeText?: string;
-      bytes?: number;
-      durationMs?: number;
-    }
-  | {
-      type: "worktree_setup";
-      worktreePath: string;
-      branchName: string;
-      log: string;
-      commands: Array<{
-        index: number;
-        command: string;
-        cwd: string;
-        log: string;
-        status: "running" | "completed" | "failed";
-        exitCode: number | null;
-        durationMs?: number;
-      }>;
-      truncated?: boolean;
-    }
-  | {
-      type: "sub_agent";
-      subAgentType?: string;
-      description?: string;
-      childSessionId?: string;
-      // COMPAT(subagent-log): added in v0.14.1, remove after 2027-04-30. Apps before v0.14.1
-      // require `log`; every producer sends it empty and carries the same tag. Optional here because
-      // protocol timeline items, where `log` is optional, flow into this type.
-      log?: string;
-      actions?: Array<{
-        index: number;
-        toolName: string;
-        summary?: string;
-      }>;
-    }
-  | {
-      type: "plain_text";
-      label?: string;
-      text?: string;
-      icon?: ToolCallIconName;
-    }
-  | {
-      type: "plan";
-      text: string;
-    }
-  | {
-      type: "unknown";
-      input: unknown;
-      output: unknown;
-    };
-
-interface ToolCallBase {
-  [key: string]: unknown;
-  type: "tool_call";
-  callId: string;
-  name: string;
-  mcp?: McpToolIdentity;
-  detail: ToolCallDetail;
-  metadata?: Record<string, unknown>;
-  /** Set when the row is a delivered agent message rather than a provider tool call. */
-  agentMessage?: AgentMessage;
-}
-
-type ToolCallRunningTimelineItem = ToolCallBase & {
-  status: "running";
-  error: null;
-};
-
-type ToolCallCompletedTimelineItem = ToolCallBase & {
-  status: "completed";
-  error: null;
-};
-
-type ToolCallFailedTimelineItem = ToolCallBase & {
-  status: "failed";
-  error: unknown;
-};
-
-type ToolCallCanceledTimelineItem = ToolCallBase & {
-  status: "canceled";
-  error: null;
-};
-
-export type ToolCallTimelineItem =
-  | ToolCallRunningTimelineItem
-  | ToolCallCompletedTimelineItem
-  | ToolCallFailedTimelineItem
-  | ToolCallCanceledTimelineItem;
-
-export interface CompactionTimelineItem {
-  [key: string]: unknown;
-  type: "compaction";
-  status: "loading" | "completed";
-  trigger?: "auto" | "manual";
-  preTokens?: number;
-}
-
-export interface PluginTimelineItem {
-  type: "plugin";
-  id: string;
-  pluginId: string;
-  kind: string;
-  version: number;
-  data: JsonValue;
-}
-
-export type AgentTimelineItem =
-  | {
-      type: "user_message";
-      text: string;
-      messageId?: string;
-      clientMessageId?: string;
-      /** The account that sent it, stamped by the daemon and never taken from a client. */
-      author?: UserMessageAuthor;
-    }
-  | { type: "assistant_message"; text: string; messageId?: string }
-  | { type: "reasoning"; text: string }
-  | ToolCallTimelineItem
-  | { type: "todo"; items: AgentTaskItem[] }
-  | { type: "error"; message: string }
-  | {
-      type: "notification";
-      level: "info" | "warning" | "error";
-      message: string;
-    }
-  | CompactionTimelineItem
-  | PluginTimelineItem
-  | ProviderSwitchTimelineItem;
 
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
@@ -566,6 +249,15 @@ export type AgentStreamEvent =
     }
   | {
       /**
+       * A shell command finished without a tool call of its own in the timeline. The daemon uses
+       * it to refresh workspace state, as it does for a completed shell tool call.
+       */
+      type: "command_finished";
+      provider: AgentProvider;
+      command: string;
+    }
+  | {
+      /**
        * Account usage the provider saw while working. The daemon merges it into the cached report
        * of the account the agent runs under; it never reaches the timeline.
        */
@@ -595,70 +287,12 @@ export function isTurnTerminalEvent(event: AgentStreamEvent): event is TurnTermi
   );
 }
 
-export type AgentPermissionRequestKind = "tool" | "plan" | "question" | "mode" | "other";
-
-export type AgentPermissionUpdate = AgentMetadata;
-
-export interface AgentPermissionAction {
-  id: string;
-  label: string;
-  behavior: "allow" | "deny";
-  variant?: "primary" | "secondary" | "danger";
-  intent?: "implement" | "implement_resume" | "dismiss";
-}
-
-export interface AgentPermissionRequest {
-  id: string;
-  provider: AgentProvider;
-  name: string;
-  mcp?: McpToolIdentity;
-  kind: AgentPermissionRequestKind;
-  title?: string;
-  description?: string;
-  input?: AgentMetadata;
-  detail?: ToolCallDetail;
-  suggestions?: AgentPermissionUpdate[];
-  actions?: AgentPermissionAction[];
-  metadata?: AgentMetadata;
-}
-
-export type AgentPermissionResponse =
-  | {
-      behavior: "allow";
-      selectedActionId?: string;
-      updatedInput?: AgentMetadata;
-      updatedPermissions?: AgentPermissionUpdate[];
-    }
-  | {
-      behavior: "deny";
-      selectedActionId?: string;
-      message?: string;
-      interrupt?: boolean;
-    };
-
 /** A requested turn was canceled before the provider accepted it. */
 export class AgentTurnStartCanceledError extends Error {
   constructor() {
     super("Turn was canceled before starting");
     this.name = "AgentTurnStartCanceledError";
   }
-}
-
-export interface AgentRunResult {
-  sessionId: string;
-  finalText: string;
-  usage?: AgentUsage;
-  timeline: AgentTimelineItem[];
-  canceled?: boolean;
-}
-
-export interface AgentRuntimeInfo {
-  provider: AgentProvider;
-  sessionId: string | null;
-  model?: string | null;
-  thinkingOptionId?: string | null;
-  modeId?: string | null;
-  extra?: AgentMetadata;
 }
 
 export type AgentSlashCommandKind = "command" | "skill";
@@ -783,14 +417,9 @@ export class RewindAppliedError extends Error {
   }
 }
 
-export interface AgentSessionConfig {
-  provider: AgentProvider;
-  cwd: string;
-  /**
-   * Provider-agnostic system/developer instruction string.
-   * Mapped by each provider to its native instruction field.
-   */
-  systemPrompt?: string;
+// COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. The daemon folds the protocol
+// field into `providerOptions` at its edge; drop this `Omit` when the field goes.
+export interface AgentSessionConfig extends Omit<ProtocolAgentSessionConfig, "featureValues"> {
   /**
    * Daemon-level instructions appended at runtime. This is deliberately not
    * persisted into agent config so daemon setting changes apply cleanly.
@@ -798,18 +427,6 @@ export interface AgentSessionConfig {
   daemonAppendSystemPrompt?: string;
   /** Plugin instructions for this launch; never persisted. */
   pluginAppendSystemPrompt?: string[];
-  modeId?: string;
-  model?: string;
-  thinkingOptionId?: string;
-  title?: string | null;
-  providerOptions?: ProviderOptions;
-  toolPolicy?: ToolPolicy;
-  mcpServers?: Record<string, McpServerConfig>;
-  /**
-   * Internal agents are hidden from listings and don't trigger notifications.
-   * They are used for ephemeral system tasks like commit/PR generation.
-   */
-  internal?: boolean;
 }
 
 export interface AgentLaunchContext {
@@ -986,7 +603,11 @@ export interface AgentSession {
     requestId: string,
     response: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void>;
-  /** Null until a new provider process could resume this session; see docs/providers.md. */
+  /**
+   * Null until a new provider process could resume this session. Reload, idle runtime collection
+   * and daemon restart resume whatever handle was stored. With no handle, AgentManager stores
+   * `getRuntimeInfo().sessionId` as one, so that ID follows the same rule.
+   */
   describePersistence(): AgentPersistenceHandle | null;
   /**
    * Resolve once every foreground turn that predates this call can no longer run or become active.

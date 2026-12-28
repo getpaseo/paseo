@@ -784,9 +784,8 @@ describe("bootstrapWorkspaceRegistries", () => {
       labels: {},
       lastStatus: "idle",
     });
-    // The import left a tombstone, which would answer for the database.
     const { filePath, legacyFilePath } = workspaceRegistryFiles(paseoHome);
-    rmSync(filePath);
+    rmSync(`${filePath}.sqlite-migrated`);
     expect([filePath, legacyFilePath].filter((file) => existsSync(file))).toEqual([]);
     const restarted = createTestWorkspaceRegistry({
       paseoHome,

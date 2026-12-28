@@ -56,7 +56,7 @@ describe("submitAgentInput", () => {
 
     expect(result).toBe("failed");
     expect(draft).toBe("hello");
-    expect(sendError).toBe("Connection lost. Paseo could not confirm that your message was sent.");
+    expect(sendError).toBe("Connection lost. Reconnect to check if your message was sent.");
   });
 
   it("restores the draft without copying an error the caller already shows", async () => {

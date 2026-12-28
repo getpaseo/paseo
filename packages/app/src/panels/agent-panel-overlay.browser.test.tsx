@@ -1,11 +1,15 @@
 import { PortalProvider } from "@gorhom/portal";
+import { DragProvider } from "@/dnd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
+import { MessageInput } from "@/composer/input/input";
+import { spyForwardRefRenders } from "@/test/spy-forward-ref-render";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -135,7 +139,9 @@ function AppTestProviders({
         <I18nextProvider i18n={i18n}>
           <CoreActionsProvider>
             <ToastProvider>
-              <PortalProvider>{children}</PortalProvider>
+              <PortalProvider>
+                <DragProvider>{children}</DragProvider>
+              </PortalProvider>
             </ToastProvider>
           </CoreActionsProvider>
         </I18nextProvider>
@@ -319,7 +325,6 @@ function openOfflineTimelines() {
       afterPaint: createManualAfterPaintScheduler(),
       canCheckFreshness: () => false,
       observe: unused,
-      readCursor: () => undefined,
       fetchPage: unused,
       fetchLatestTail: unused,
       reportError: unused,
@@ -383,4 +388,66 @@ it("commits the next agent once when the outgoing pane clears focus", () => {
   act(() => root?.render(<Panel id={AGENT_ID} />));
   act(() => root?.render(<Panel id={next.id} />));
   expect(commits).toEqual([AGENT_ID, next.id]);
+});
+
+it("renders MessageInput once during an AgentPanel switch between ready agents", async () => {
+  const agentBId = "agent-overlay-scope-b";
+  const store = useSessionStore.getState();
+  store.setAgents(
+    SERVER_ID,
+    new Map([
+      [AGENT_ID, makeAgent()],
+      [agentBId, { ...makeAgent(), id: agentBId, title: "Second Ready Agent" }],
+    ]),
+  );
+  store.setViewedTimelineSync(SERVER_ID, {
+    ...PENDING_VIEWED_TIMELINE,
+    getAgentTimelineStatus: () => "ready",
+  });
+  for (const id of [AGENT_ID, agentBId]) {
+    store.applyAgentTimelineResponseState(SERVER_ID, id, {
+      items: [],
+      head: [],
+      range: null,
+      older: "none",
+      newer: false,
+      synchronized: true,
+      acknowledgedClientMessageIds: [],
+    });
+  }
+
+  const renderForAgent = (agentId: string) => (
+    <AppTestProviders queryClient={paneQueryClient} hostRuntime={runtimeStore!}>
+      <WorkspacePaneTestProviders model={workspaceModel!}>
+        <PaneFocusProvider value={PANE_FOCUS_VALUE}>
+          <PaneProvider
+            {...testPane({
+              workspace: WORKSPACE,
+              tabId: "tab-agent-1",
+              target: { kind: "agent", agentId },
+            })}
+          >
+            <RetainedPanelActivity active>
+              <AgentConversationPanel />
+            </RetainedPanelActivity>
+          </PaneProvider>
+        </PaneFocusProvider>
+      </WorkspacePaneTestProviders>
+    </AppTestProviders>
+  );
+
+  await act(async () => {
+    root?.render(renderForAgent(AGENT_ID));
+  });
+
+  const renderSpy = spyForwardRefRenders(MessageInput);
+  try {
+    renderSpy.mockClear();
+    flushSync(() => {
+      root?.render(renderForAgent(agentBId));
+    });
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    renderSpy.mockRestore();
+  }
 });
