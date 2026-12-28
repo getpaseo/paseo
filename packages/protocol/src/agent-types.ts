@@ -417,7 +417,7 @@ export type ToolCallTimelineItem =
 export interface CompactionTimelineItem {
   [key: string]: unknown;
   type: "compaction";
-  status: "loading" | "completed";
+  status: "loading" | "completed" | "cancelled";
   trigger?: "auto" | "manual";
   preTokens?: number;
 }

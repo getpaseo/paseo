@@ -1009,7 +1009,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
   }),
   z.object({
     type: z.literal("compaction"),
-    status: z.enum(["loading", "completed"]),
+    status: z.enum(["loading", "completed", "cancelled"]),
     trigger: z.enum(["auto", "manual"]).optional(),
     preTokens: z.number().optional(),
   }),

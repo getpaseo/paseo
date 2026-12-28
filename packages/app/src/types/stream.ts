@@ -2102,6 +2102,14 @@ function reduceTimelineCompaction(
   turnId?: string,
   contiguousFromSeq?: number,
 ): StreamItem[] {
+  if (item.status === "cancelled") {
+    const loadingIdx = findMatchingLoadingCompactionIndex(state, { turnId, contiguousFromSeq });
+    const existing = state[loadingIdx];
+    if (existing?.kind === "compaction") {
+      return [...state.slice(0, loadingIdx), ...state.slice(loadingIdx + 1)];
+    }
+    return state;
+  }
   if (item.status === "completed") {
     const loadingIdx = findMatchingLoadingCompactionIndex(state, { turnId, contiguousFromSeq });
     const existing = state[loadingIdx];
