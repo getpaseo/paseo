@@ -73,7 +73,10 @@ that host's list.
 Use the receipt with `get_host_instruction_status` or `cancel_host_instruction`. The sending daemon
 retries delivery when the receiver wakes. The receiving daemon waits for a busy conversation to finish
 its current turn. **Stop** holds already queued instructions until a new prompt starts a turn.
-The receiving agent can use `reply_host_instruction` to return an explicit reply.
+During the instruction, the receiving agent can use `reply_host_instruction` once. The sending
+daemon picks up the text with the receipt and queues it in the originating conversation. A busy
+agent gets the reply after its turn. This works with a one-way grant. Requests sent outside an
+agent session have no conversation to wake, so read their replies with `get_host_instruction_status`.
 
 The destination owns the grant and can revoke it while the source is offline. The instruction relay
 uses its own endpoint identity for instruction traffic and separately authorized activity reads. The host policy

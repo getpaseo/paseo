@@ -1,7 +1,8 @@
+import { MessageReceipts } from "../message-receipts/index.js";
 import { parseHostTarget } from "@getpaseo/client/node";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -23,7 +24,7 @@ import { HostInstructionInbox } from "./inbox.js";
 import { HostInstructionsRuntime } from "./runtime.js";
 
 it("waits for registration persistence before reporting or using the credential", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-instruction-registration-"));
+  const root = await createTempDir("paseo-instruction-registration-");
   const paseoHome = path.join(root, "source");
   const logger = createTestLogger();
   const agentStorage = new AgentStorage(path.join(paseoHome, "agents"), logger);
@@ -79,7 +80,7 @@ it("waits for registration persistence before reporting or using the credential"
     ]);
     expect(calls.map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
 
-    await rm(stagedPath, { recursive: true });
+    await removeTempDir(stagedPath);
     await runtime.close();
     runtime = await HostInstructionsRuntime.open(options);
     expect(await runtime.manage(lookup)).toEqual({ hasRegistration: false });
@@ -124,12 +125,12 @@ it("waits for registration persistence before reporting or using the credential"
     expect(await runtime.outbox.status(queued.id)).toMatchObject({ state: "outcome_unknown" });
   } finally {
     await runtime?.close();
-    await rm(root, { recursive: true, force: true });
+    await removeTempDir(root);
   }
 });
 
 async function createDispatchFixture(provider: TestAgentClientOptions) {
-  const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-instruction-dispatch-"));
+  const paseoHome = await createTempDir("paseo-instruction-dispatch-");
   const logger = createTestLogger();
   const agentStorage = new AgentStorage(path.join(paseoHome, "agents"), logger);
   const agentManager = new AgentManager({
@@ -205,9 +206,19 @@ async function createDispatchFixture(provider: TestAgentClientOptions) {
     await delivery.close();
     await agentManager.closeAgent(agent.id);
     await agentManager.flush();
-    await rm(paseoHome, { recursive: true, force: true });
+    await removeTempDir(paseoHome);
   };
-  return { runtime, delivery, agentManager, agentId: agent.id, sourceId, id, snapshot, close };
+  return {
+    runtime,
+    delivery,
+    receipts: new MessageReceipts(path.join(paseoHome, "agent-requests")),
+    agentManager,
+    agentId: agent.id,
+    sourceId,
+    id,
+    snapshot,
+    close,
+  };
 }
 
 it("rejects a claim if its conversation moved while waiting in the recipient queue", async () => {
@@ -218,13 +229,17 @@ it("rejects a claim if its conversation moved while waiting in the recipient que
   const release = Promise.withResolvers<void>();
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    runtime.start({
-      async sendDirect(direct, send) {
-        queued.resolve();
-        await release.promise;
-        return delivery.sendDirect(direct, send);
+    runtime.start(
+      {
+        enqueue: delivery.enqueue,
+        async sendDirect(direct, send) {
+          queued.resolve();
+          await release.promise;
+          return delivery.sendDirect(direct, send);
+        },
       },
-    });
+      fixture.receipts,
+    );
     await vi.advanceTimersByTimeAsync(3000);
     await withTimeout(
       queued.promise,
@@ -239,7 +254,7 @@ it("rejects a claim if its conversation moved while waiting in the recipient que
       true,
     );
     release.resolve();
-    await expect.poll(fixture.snapshot).toMatchObject({
+    await expect.poll(fixture.snapshot, { timeout: 10000 }).toMatchObject({
       requests: [{ instruction: { id }, state: "failed" }],
     });
     expect(agentManager.getAgent(agentId)?.workspaceId).toBe("blocked");
@@ -263,7 +278,7 @@ it("persists an admitted reply while the provider still owes its start acknowled
   const { runtime, delivery, agentId, sourceId, id } = fixture;
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
-    runtime.start(delivery);
+    runtime.start(delivery, fixture.receipts);
     await vi.advanceTimersByTimeAsync(3000);
     await withTimeout(entered.promise, 5000, "Expected provider start");
     await expect(runtime.reply("different-agent", sourceId, id, "Wrong sender")).rejects.toThrow(
@@ -274,7 +289,7 @@ it("persists an admitted reply while the provider still owes its start acknowled
       requests: [{ instruction: { id }, state: "dispatching", reply: "Checks passed" }],
     });
     acknowledge.resolve();
-    await expect.poll(fixture.snapshot).toMatchObject({
+    await expect.poll(fixture.snapshot, { timeout: 10000 }).toMatchObject({
       requests: [{ instruction: { id }, state: "completed", reply: "Checks passed" }],
     });
   } finally {

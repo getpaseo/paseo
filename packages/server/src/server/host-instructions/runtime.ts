@@ -14,6 +14,7 @@ import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
 } from "../agent/agent-prompt.js";
+import { fingerprintRequest, type MessageReceipts } from "../message-receipts/index.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
@@ -162,7 +163,10 @@ export class HostInstructionsRuntime {
     private relayId: string | null,
   ) {}
 
-  start(agentMessages: Pick<AgentMessageDelivery, "sendDirect">): void {
+  start(
+    agentMessages: Pick<AgentMessageDelivery, "sendDirect" | "enqueue">,
+    receipts: MessageReceipts,
+  ): void {
     if (this.stopped || this.timer) return;
     const { agentManager } = this.options;
     this.unsubscribeStop = agentManager.onStop((agentId) => {
@@ -173,7 +177,7 @@ export class HostInstructionsRuntime {
       this.setStopHold(agentId, false),
     );
     this.timer = setInterval(() => {
-      void this.tick(agentMessages).catch(() =>
+      void this.tick(agentMessages, receipts).catch(() =>
         this.options.logger.warn("host_instruction_tick_failed"),
       );
     }, 3000);
@@ -554,11 +558,13 @@ export class HostInstructionsRuntime {
   }
 
   async submit({
+    callerAgentId,
     destinationId,
     agentId,
     prompt,
     workspaceId,
   }: {
+    callerAgentId?: string | null;
     destinationId: string;
     agentId: string;
     prompt: string;
@@ -596,10 +602,14 @@ export class HostInstructionsRuntime {
       throw new Error(
         "Conversation unavailable. List instruction targets first or pass its workspace ID",
       );
-    return this.outbox.submit(deliveryKey(entry), {
-      target: { kind: "conversation", workspaceId: targetWorkspace, agentId },
-      prompt,
-    });
+    return this.outbox.submit(
+      deliveryKey(entry),
+      {
+        target: { kind: "conversation", workspaceId: targetWorkspace, agentId },
+        prompt,
+      },
+      callerAgentId ? { agentId: callerAgentId, destinationId } : undefined,
+    );
   }
 
   async reply(agentId: string, sourceId: string, id: string, text: string) {
@@ -866,13 +876,39 @@ export class HostInstructionsRuntime {
     return paginateTargets(eligible);
   }
 
-  private async tick(agentMessages: Pick<AgentMessageDelivery, "sendDirect">) {
+  private async tick(
+    agentMessages: Pick<AgentMessageDelivery, "sendDirect" | "enqueue">,
+    receipts: MessageReceipts,
+  ) {
     if (this.stopped || this.busy) return;
     this.busy = true;
     void Promise.allSettled(
       this.outbox.pendingRegistrations().map((key) => this.outbox.flush(key, () => !this.stopped)),
     );
     try {
+      await this.outbox
+        .deliverReplies(async ({ agentId, destinationId, id, text }) => {
+          if (this.stopped) throw new AgentManagerShuttingDownError();
+          if (!(await this.resolveConversation(agentId))) return;
+          const messageId = `host-reply-${id}`;
+          const request = { destinationId, id, text };
+          await receipts.accept({
+            agentId,
+            messageId,
+            request,
+            admit: async () => {
+              await agentMessages.enqueue({
+                recipientId: agentId,
+                messageId,
+                fingerprint: fingerprintRequest(request),
+                source: { kind: "host-instruction", serverId: destinationId },
+                text: `Reply to host instruction ${id}:\n\n${text}`,
+                unarchive: false,
+              });
+            },
+          });
+        })
+        .catch(() => this.options.logger.warn("host_instruction_reply_queue_failed"));
       const relayEnabled = this.options.relay().enabled;
       // Previously issued credentials must still receive a permanent rejection after revocation.
       if (relayEnabled && this.relayId) await this.getRelayOffer();

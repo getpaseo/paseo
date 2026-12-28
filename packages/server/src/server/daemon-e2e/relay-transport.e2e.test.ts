@@ -1362,6 +1362,111 @@ async function waitForCapturedLog(
   );
 
   test(
+    "connected hosts return an explicit reply to the initiating agent without a reverse grant",
+    { timeout: 60000 },
+    async () => {
+      const cleanup: (() => Promise<unknown>)[] = [];
+      const received = vi.fn();
+      const finish = Promise.withResolvers<void>();
+      const answering = Promise.withResolvers<void>();
+      try {
+        await startRelay({ useLocalRelay: true });
+        const source = await createTestPaseoDaemon({
+          agentClients: createTestAgentClients({ supportsMcpServers: true, onStartTurn: received }),
+        });
+        cleanup.push(() => source.close());
+        const destination = await createTestPaseoDaemon({
+          relayEnabled: true,
+          relayEndpoint: `127.0.0.1:${relayPort}`,
+          relayUseTls: false,
+          relayPublicUseTls: false,
+          agentClients: createTestAgentClients({
+            supportsMcpServers: true,
+            beforeTurnComplete: async () => {
+              answering.resolve();
+              await finish.promise;
+            },
+          }),
+        });
+        cleanup.push(() => destination.close());
+        async function setup(host: typeof source) {
+          const client = createHostClient(`127.0.0.1:${host.port}`, {
+            clientId: crypto.randomUUID(),
+          });
+          cleanup.push(() => client.close());
+          await client.connect();
+          const api = createPaseoApi(client);
+          cleanup.push(() => api.dispose());
+          const workspace = await api.workspaces.create({
+            source: { kind: "directory", path: host.workDir },
+          });
+          const agent = await workspace.agents.create({
+            config: { provider: "claude/claude-test", modeId: "bypassPermissions" },
+          });
+          const token = host.daemon.agentManager.getAgentMcpToken(agent.id);
+          if (!token) throw new Error("Expected agent session");
+          const mcp = new McpClient({ name: "reply-test", version: "1" });
+          cleanup.push(() => mcp.close());
+          await mcp.connect(
+            new StreamableHTTPClientTransport(
+              new URL(`http://127.0.0.1:${host.port}/_internal/mcp/agents`),
+              { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
+            ),
+          );
+          return { client, mcp, agentId: agent.id, workspaceId: workspace.id };
+        }
+        const sender = await setup(source);
+        const recipient = await setup(destination);
+        const sourceId = source.daemon.getServerId();
+        const serverId = destination.daemon.getServerId();
+        const { registration } = await recipient.client.manageHostInstructions({
+          action: "set_policy",
+          sourceId,
+          policy: "unattended",
+          workspaceOverrides: [],
+        });
+        if (!registration) throw new Error("Expected registration");
+        await sender.client.manageHostInstructions({
+          action: "register",
+          destinationId: serverId,
+          offer: registration.offer,
+          token: registration.token,
+        });
+        const submitted = await sender.mcp.callTool({
+          name: "send_host_instruction",
+          arguments: {
+            serverId,
+            agentId: recipient.agentId,
+            workspaceId: recipient.workspaceId,
+            prompt: "Check the build",
+          },
+        });
+        expect(submitted.isError).not.toBe(true);
+        const id = submitted.structuredContent?.id;
+        await withTimeout(answering.promise, 20000, "Expected remote turn");
+        const response = await recipient.mcp.callTool({
+          name: "reply_host_instruction",
+          arguments: { sourceId, id, text: "Build passed" },
+        });
+        expect(response.isError).not.toBe(true);
+        finish.resolve();
+        await expect.poll(() => received.mock.calls.length, { timeout: 20000 }).toBe(1);
+        expect(parseAgentMessage(received.mock.calls[0]![0])).toMatchObject({
+          source: { kind: "host-instruction", serverId },
+          text: expect.stringContaining("Build passed"),
+        });
+        await expect
+          .poll(() => source.daemon.agentManager.getAgent(sender.agentId)?.lastTurnOutcome)
+          .toBe("completed");
+      } finally {
+        finish.resolve();
+        for (const close of cleanup.toReversed()) await close();
+        await stopRelay();
+      }
+    },
+  );
+
+  test(
     "connected hosts hold a queued instruction after Stop until a new prompt releases held messages",
     { timeout: 60000 },
     async () => {

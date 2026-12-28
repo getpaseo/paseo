@@ -21,6 +21,8 @@ export const HostInstructionReceiptSchema = z.object({
 const Outgoing = z.object({
   registrationId: z.string().min(1).max(256),
   instruction: HostInstructionSchema,
+  origin: z.object({ agentId: z.string().min(1), destinationId: z.string().min(1) }).optional(),
+  replyQueued: z.boolean().optional(),
   attempted: z.boolean(),
   cancellationPending: z.boolean(),
   receipt: HostInstructionReceiptSchema.optional(),
@@ -48,6 +50,10 @@ function terminal(state: InstructionReceipt["state"] | undefined): boolean {
   );
 }
 
+function pendingReply(entry: OutgoingInstruction) {
+  return entry.origin && entry.receipt?.reply && !entry.replyQueued;
+}
+
 /** The daemon's connection scheduler calls flush when a registration is reachable. */
 export class HostInstructionOutbox {
   private readonly flushing = new Map<string, Promise<void>>();
@@ -71,7 +77,7 @@ export class HostInstructionOutbox {
       directory: path.join(path.dirname(file), "outbox-receipts"),
       parse: Outgoing.parse,
       key: (entry) => entry.instruction.id,
-      isTerminal: (entry) => terminal(entry.receipt?.state),
+      isTerminal: (entry) => terminal(entry.receipt?.state) && !pendingReply(entry),
     });
     const outbox = new HostInstructionOutbox(
       requests,
@@ -84,9 +90,14 @@ export class HostInstructionOutbox {
     return outbox;
   }
 
-  async submit(registrationId: string, input: Pick<HostInstruction, "target" | "prompt">) {
+  async submit(
+    registrationId: string,
+    input: Pick<HostInstruction, "target" | "prompt">,
+    origin?: OutgoingInstruction["origin"],
+  ) {
     const request = Outgoing.parse({
       registrationId,
+      origin,
       instruction: {
         ...input,
         id: randomUUID(),
@@ -96,15 +107,16 @@ export class HostInstructionOutbox {
       cancellationPending: false,
     });
     await this.commit([...this.requests, request]);
-    return this.status(request.instruction.id);
+    return this.status(request.instruction.id, origin?.agentId);
   }
 
-  async status(id: string) {
+  async status(id: string, callerAgentId?: string | null) {
     return this.writer.readWithFallback({
       read: () => this.findRequest(id),
       load: () => this.archive.read(id),
       withValue: async (request) => {
-        if (!request) throw new Error("Outgoing instruction does not exist");
+        if (!request || (request.origin && request.origin.agentId !== callerAgentId))
+          throw new Error("Outgoing instruction does not exist");
         if (!request.attempted && !request.receipt && this.now() >= request.instruction.expiresAt) {
           await this.update(id, { receipt: { id, state: "expired" } });
           return { id, state: "expired" as const, cancellationPending: false };
@@ -119,8 +131,8 @@ export class HostInstructionOutbox {
     });
   }
 
-  async cancel(id: string) {
-    const status = await this.status(id);
+  async cancel(id: string, callerAgentId?: string | null) {
+    const status = await this.status(id, callerAgentId);
     const request = this.findRequest(id);
     if (!request || terminal(request.receipt?.state) || request.receipt?.state === "running")
       return status;
@@ -129,7 +141,32 @@ export class HostInstructionOutbox {
     } else {
       await this.update(id, { receipt: { id, state: "cancelled" } });
     }
-    return this.status(id);
+    return this.status(id, callerAgentId);
+  }
+
+  // Keep terminal receipts active until the local queue owns the reply.
+  async deliverReplies(
+    enqueue: (reply: {
+      agentId: string;
+      destinationId: string;
+      id: string;
+      text: string;
+    }) => Promise<void>,
+  ) {
+    const pending = await this.writer.readSettled(() => this.requests.filter(pendingReply));
+    const failures: unknown[] = [];
+    for (const request of pending) {
+      const { origin, receipt } = request;
+      if (!origin || !receipt?.reply) continue;
+      try {
+        await enqueue({ ...origin, id: receipt.id, text: receipt.reply });
+      } catch (error) {
+        failures.push(error);
+        continue;
+      }
+      await this.update(receipt.id, { replyQueued: true });
+    }
+    if (failures.length) throw new AggregateError(failures, "Reply handoff failed");
   }
 
   pendingRegistrations(): string[] {
@@ -161,7 +198,7 @@ export class HostInstructionOutbox {
     )) {
       if (!canContinue()) return;
       const id = request.instruction.id;
-      await this.status(id);
+      await this.status(id, request.origin?.agentId);
       if (!canContinue()) return;
       const current = this.findRequest(id);
       if (!current || terminal(current.receipt?.state)) continue;
@@ -174,6 +211,7 @@ export class HostInstructionOutbox {
         await this.writer.readSettled(() => {
           const saved = this.findRequest(id);
           if (!saved || terminal(saved.receipt?.state)) return;
+          confirmed.reply = saved.receipt?.reply ?? confirmed.reply;
           const cancellationPending =
             saved.cancellationPending &&
             !terminal(confirmed.state) &&
