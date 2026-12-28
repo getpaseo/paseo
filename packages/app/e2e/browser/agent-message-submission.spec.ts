@@ -1,3 +1,4 @@
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test as baseTest } from "../support/fixtures";
@@ -1317,6 +1318,7 @@ test.describe("Agent message submission", () => {
         return () => {};
       }`,
       run: async () => {
+        await approveClientPluginsInUi(page, ["hide-submitted-message"]);
         await submitMessageThatWillBeRejected(page, prompt);
         await expectRejectedSubmissionRestored(page, { prompt, ...rejectionScenario });
         await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(0);

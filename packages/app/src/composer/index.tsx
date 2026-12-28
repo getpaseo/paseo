@@ -653,12 +653,10 @@ function OutboxRow({
         {item.error ? <Text style={styles.sendErrorText}>{item.error}</Text> : null}
       </View>
       <View style={styles.queueActions}>
-        {(item.status === "needs_review" ||
-          item.status === "in_flight" ||
-          item.status === "failed") &&
-        connected &&
-        client ? (
-          <Button size="sm" variant="secondary" onPress={retry}>
+        {item.status === "needs_review" ||
+        item.status === "in_flight" ||
+        item.status === "failed" ? (
+          <Button size="sm" variant="secondary" onPress={retry} disabled={!connected || !client}>
             {t(item.status === "failed" ? "composer.outbox.retry" : "composer.outbox.check")}
           </Button>
         ) : null}
