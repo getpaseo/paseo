@@ -20,8 +20,8 @@ describe("useDiffScrollStateRef", () => {
   });
 
   it("forgets the diffs opened longest ago", () => {
-    openDiff("forgotten").verticalOffset = 120;
     openDiff("reopened").verticalOffset = 80;
+    openDiff("forgotten").verticalOffset = 120;
     for (let index = 0; index < MAX_REMEMBERED_DIFFS - 2; index += 1) openDiff(`closed-${index}`);
     openDiff("reopened");
     openDiff("newest");
