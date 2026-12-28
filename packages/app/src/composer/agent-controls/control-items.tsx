@@ -89,11 +89,11 @@ export function useModelPickerShortcut(disabled: boolean) {
   const action =
     isActiveComposer && !disabled && input
       ? {
-          id: "paseo/message-input.model-toggle",
+          id: "paseo.message-input.model-toggle",
           canOpen: input.isFocused,
         }
       : undefined;
-  const keys = useShortcutKeys(action ? "paseo/message-input.model-toggle" : null);
+  const keys = useShortcutKeys(action ? "paseo.message-input.model-toggle" : null);
   return { action, keys };
 }
 
@@ -103,14 +103,14 @@ export function useEffortCycleShortcut(thinking: ThinkingControl | null, disable
   const nextEffortId = resolveNextChoiceId(thinking?.options ?? [], thinking?.selectedId);
   const canCycleEffort = isActiveComposer && !disabled && nextEffortId !== null && input !== null;
   useActionHandler(
-    "paseo/message-input.effort-cycle",
+    "paseo.message-input.effort-cycle",
     () => {
       if (!thinking || nextEffortId === null) return { handled: false };
       thinking.onSelect(nextEffortId);
     },
     { enabled: () => canCycleEffort && (input?.isFocused() ?? false) },
   );
-  return useShortcutKeys(canCycleEffort ? "paseo/message-input.effort-cycle" : null);
+  return useShortcutKeys(canCycleEffort ? "paseo.message-input.effort-cycle" : null);
 }
 
 /** The thinking select and the option controls, as the data `ComposerControl` draws. */

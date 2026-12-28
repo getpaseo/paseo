@@ -3,7 +3,12 @@ import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import { expect, type Page } from "@playwright/test";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { createTempGitRepo } from "./workspace";
-import { navigateToTerminal, setupDeterministicPrompt } from "./terminal-perf";
+import {
+  getTerminalBufferText,
+  navigateToTerminal,
+  setupDeterministicPrompt,
+} from "./terminal-perf";
+import { clickNewTerminal } from "./launcher";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
 
 interface TempRepo {
@@ -28,12 +33,34 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** The terminal on screen. Inactive tabs keep their surfaces mounted but hidden. */
+export function visibleTerminal(page: Page) {
+  return page.getByTestId("terminal-surface").filter({ visible: true });
+}
+
+export function terminalInput(page: Page) {
+  return visibleTerminal(page).locator(".xterm-helper-textarea");
+}
+
+/** Tab chips have no tab role; the terminal id in their test id survives title loading. */
+export function terminalTab(page: Page, terminalId: string) {
+  return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
+}
+
+export async function expectTerminalBufferLine(page: Page, line: string): Promise<void> {
+  // A whole line, so the echo of the command that prints it cannot satisfy the wait.
+  await expect
+    .poll(async () => (await getTerminalBufferText(page)).split("\n"), { timeout: 10_000 })
+    .toContain(line);
+}
+
 export class TerminalE2EHarness {
   readonly client: SeedDaemonClient;
   readonly tempRepo: TempRepo;
   readonly projectId: string;
   readonly workspaceId: string;
   private readonly otherWorkspaces: TerminalE2EHarness[] = [];
+  private activeTerminalId: string | null = null;
 
   private constructor(input: {
     client: SeedDaemonClient;
@@ -91,6 +118,30 @@ export class TerminalE2EHarness {
     return result.terminal;
   }
 
+  async listTerminalIds(): Promise<string[]> {
+    const listed = await this.client.listTerminals(this.tempRepo.path, undefined, {
+      workspaceId: this.workspaceId,
+    });
+    return listed.terminals.map((terminal) => terminal.id);
+  }
+
+  /** Opens a terminal from the New tab menu and returns the id the daemon gave it. */
+  async openNewTerminal(page: Page): Promise<string> {
+    const known = new Set(await this.listTerminalIds());
+    await clickNewTerminal(page);
+    let created: string[] = [];
+    await expect
+      .poll(
+        async () => {
+          created = (await this.listTerminalIds()).filter((id) => !known.has(id));
+          return created.length;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(1);
+    return created[0]!;
+  }
+
   async waitForTerminalActivity(input: {
     terminalId: string;
     state: TerminalActivityState | null;
@@ -126,7 +177,13 @@ export class TerminalE2EHarness {
     await this.client.killTerminal(terminalId).catch(() => {});
   }
 
+  /** Restarts the daemon in place, which keeps its terminals running. */
+  async restartDaemon(): Promise<void> {
+    await this.client.restartServer("Restart under an open terminal");
+  }
+
   async openTerminal(page: Page, input: { terminalId: string }): Promise<void> {
+    this.activeTerminalId = input.terminalId;
     await navigateToTerminal(page, {
       workspaceId: this.workspaceId,
       terminalId: input.terminalId,
@@ -167,6 +224,7 @@ export class TerminalE2EHarness {
       window.history.pushState(window.history.state, "", window.location.href),
     );
     await other.switchToWorkspaceByShortcut(page);
+    await other.expectTerminalFocused(page);
     await page.getByTestId("sidebar-search").press("Enter");
     const overlay = page.getByTestId("command-center-panel");
     await expect(overlay.getByTestId("command-center-input")).toBeFocused();
@@ -186,7 +244,12 @@ export class TerminalE2EHarness {
     await page.clock.resume();
   }
 
-  async expectTerminalFocused(page: Page): Promise<void> {
+  async expectTerminalFocused(page: Page, terminalId = this.activeTerminalId): Promise<void> {
+    if (terminalId) {
+      // Wait for this workspace's terminal tab to be visible so an unscoped focus check cannot
+      // match the outgoing workspace's terminal before the deferred deck switch commits.
+      await expect(terminalTab(page, terminalId)).toBeVisible();
+    }
     await expect(
       this.terminalSurface(page).filter({ visible: true }).locator(":focus"),
     ).toHaveCount(1);

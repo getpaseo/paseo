@@ -4,8 +4,8 @@ import { StyleSheet } from "react-native-unistyles";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Folder from "lucide-react-native/icons/folder";
 import { Button } from "@/components/ui/button";
-import { useFetchQuery } from "@/data/query";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostQuery } from "@/data/host-query";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { ResultList, type ResultListNotice } from "./result-list";
 
@@ -23,17 +23,16 @@ export function RemoteDirectoryBrowser({
   onConfirm: (directory: string) => void;
 }) {
   const [directory, setDirectory] = useState(initialDirectory);
-  const client = useHostRuntimeClient(hostId);
   const connected = useHostRuntimeIsConnected(hostId);
   const canBrowse = useHostFeature(hostId, "projectBrowseDirectories");
-  const listing = useFetchQuery({
+  const listing = useHostQuery({
+    serverId: hostId,
     queryKey: ["add-project-folder-listing", hostId, directory],
-    enabled: Boolean(client && connected && canBrowse),
-    dataShape: "value",
+    enabled: canBrowse,
+    dataShape: "list",
     staleTimeMs: 0,
     retry: false,
-    queryFn: async () => {
-      if (!client) throw new Error("Host is unavailable");
+    read: async (client) => {
       const result = await client.getDirectorySuggestions({
         query: "",
         cwd: directory,
@@ -45,7 +44,7 @@ export function RemoteDirectoryBrowser({
     },
   });
 
-  const ready = Boolean(client && connected && canBrowse && listing.isSuccess);
+  const ready = Boolean(connected && canBrowse && listing.isSuccess);
   const rows = useMemo(
     () =>
       ready

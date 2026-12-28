@@ -21,25 +21,29 @@ export type FileFilterView =
   | { status: "error"; message: string }
   | { status: "results"; matches: FileFilterMatch[] };
 
-/** What the filtered list shows. Earlier matches stay up until the search answers or fails. */
+/** What the filtered list shows. Earlier matches stay up until the search answers or fails, and across disconnects. */
 export function resolveFileFilterView({
   query,
   response,
   error,
   isFetching,
+  isOffline = false,
   showHiddenFiles,
 }: {
   query: string;
   response: FileFilterResponse | undefined;
   error: string | null;
   isFetching: boolean;
+  isOffline?: boolean;
   showHiddenFiles: boolean;
 }): FileFilterView {
-  if (error !== null && !isFetching) return { status: "error", message: error };
+  const showError = error !== null && !isFetching;
+  if (!isOffline && showError) return { status: "error", message: error };
   const matches = (response?.entries ?? [])
     .filter((entry) => showHiddenFiles || !isHiddenExplorerPath(entry.path))
     .map((entry) => Object.assign(describeWorkspaceFilePath(entry.path), { kind: entry.kind }));
   if (matches.length > 0) return { status: "results", matches };
   if (response?.query === query) return { status: "empty" };
+  if (showError) return { status: "error", message: error };
   return { status: "loading" };
 }

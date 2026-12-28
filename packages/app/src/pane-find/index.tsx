@@ -126,6 +126,9 @@ const FindField = forwardRef<
         placeholder={label}
         autoCapitalize="none"
         autoCorrect={false}
+        // Enter steps through matches, so the input keeps focus. GPUI reads
+        // `submitBehavior`; react-native-web reads `blurOnSubmit`.
+        submitBehavior="submit"
         blurOnSubmit={false}
         returnKeyType={returnKeyType}
         style={styles.input}

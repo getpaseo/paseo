@@ -8,6 +8,8 @@ import {
   type WorkingDiffComparisonState,
 } from "./state";
 
+export type { WorkingDiffComparison } from "./state";
+
 interface WorkingDiffComparisonStore extends WorkingDiffComparisonState {
   select: (
     input: WorkingDiffCheckoutIdentity & {

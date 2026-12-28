@@ -1,13 +1,14 @@
 import { test, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   createDaemonTestContext,
   createTestPaseoDaemon,
   DaemonClient,
 } from "./test-utils/index.js";
+import { createGitFixture } from "../test-utils/git-fixture.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 
 test("inherited literal pathspecs preserve checkout, streamed and commit patches", async () => {
   const { daemon, client, cleanup } = await createDaemonTestContext({ agentClients: {} });
@@ -28,12 +29,10 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
   try {
     vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
     git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     writeFileSync(join(cwd, name), "before\n");
     writeFileSync(join(cwd, "v1.txt"), "sibling\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+    commitInFreshRepo(git, "initial");
 
     writeFileSync(join(cwd, name), "after\n");
     expect((await client.getCheckoutDiff(cwd, { mode: "uncommitted" })).files).toMatchObject([
@@ -55,7 +54,7 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
     expect(git("diff", "--cached", "--name-status")).toBe(`D\t${name}`);
 
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "edit");
+    commitInFreshRepo(git, "edit");
     expect(
       (await client.getCommitFileDiff(cwd, git("rev-parse", "HEAD"), name)).file,
     ).toMatchObject(edit);
@@ -66,14 +65,11 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
 });
 
 test("a rename-only commit returns zero added or deleted lines through the client", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "commit-rename-diff-"));
+  const cwd = (await createGitFixture()).dir;
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const daemon = await createTestPaseoDaemon({ agentClients: {} });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
-    git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     writeFileSync(join(cwd, "old.txt"), "same\n");
     git("add", ".");
     git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
@@ -101,14 +97,13 @@ test("a rename-only commit returns zero added or deleted lines through the clien
   } finally {
     await client.close();
     await daemon.close();
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
 test.skipIf(process.platform === "win32")(
   "checkout and commit diffs preserve filenames that Git quotes",
   async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "git-filename-diffs-"));
+    const cwd = (await createGitFixture()).dir;
     const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
     const names = [
       'report "draft".txt',
@@ -124,9 +119,6 @@ test.skipIf(process.platform === "win32")(
     const daemon = await createTestPaseoDaemon({ agentClients: {} });
     const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     try {
-      git("init", "-b", "main");
-      git("config", "user.name", "Test");
-      git("config", "user.email", "test@example.com");
       git("config", "core.quotepath", "false");
       for (const name of names) writeFileSync(join(cwd, name), "before\n");
       git("add", ".");
@@ -156,13 +148,12 @@ test.skipIf(process.platform === "win32")(
     } finally {
       await client.close();
       await daemon.close();
-      rmSync(cwd, { recursive: true, force: true });
     }
   },
 );
 
 test("streamed Changes preserves BOM-prefixed paths and highlighted content", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "stream-bom-diff-"));
+  const cwd = createTempDirSync("stream-bom-diff-");
   const daemon = await createTestPaseoDaemon({ agentClients: {} });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
@@ -199,12 +190,11 @@ test("streamed Changes preserves BOM-prefixed paths and highlighted content", as
   } finally {
     await client.close();
     await daemon.close();
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
 test("checkout refresh from a subdirectory updates a pinned streamed comparison", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "stream-subdirectory-refresh-"));
+  const cwd = createTempDirSync("stream-subdirectory-refresh-");
   const { mkdirSync } = await import("node:fs");
   const workspace = join(cwd, "workspace");
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -212,12 +202,10 @@ test("checkout refresh from a subdirectory updates a pinned streamed comparison"
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     mkdirSync(workspace);
     writeFileSync(join(cwd, "file.txt"), "committed content\n");
     git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "base");
+    commitInFreshRepo(git, "base");
     const head = git("rev-parse", "HEAD");
     await client.connect();
     const states: import("@getpaseo/client").DiffState[] = [];
@@ -257,20 +245,16 @@ test("checkout refresh from a subdirectory updates a pinned streamed comparison"
   } finally {
     await client.close();
     await daemon.close();
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
 test("refreshing a non-Git workspace succeeds while a Git comparison is open", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "stream-refresh-git-"));
-  const plain = mkdtempSync(join(tmpdir(), "stream-refresh-plain-"));
+  const cwd = (await createGitFixture()).dir;
+  const plain = createTempDirSync("stream-refresh-plain-");
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const daemon = await createTestPaseoDaemon({ agentClients: {} });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
-    git("init", "-b", "main");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.com");
     writeFileSync(join(cwd, "file.txt"), "committed content\n");
     git("add", ".");
     git("-c", "commit.gpgsign=false", "commit", "-m", "base");
@@ -297,7 +281,19 @@ test("refreshing a non-Git workspace succeeds while a Git comparison is open", a
   } finally {
     await client.close();
     await daemon.close();
-    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    rmSync(plain, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+function commitInFreshRepo(git: (...args: string[]) => string, message: string) {
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-m",
+    message,
+  );
+}

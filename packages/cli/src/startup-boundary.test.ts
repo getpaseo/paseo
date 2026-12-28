@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { externalServerExceptThinSubpaths } from "../scripts/build.mjs";
 import { collectStaticImportGraph } from "../../../scripts/test-support/static-import-graph.mts";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -40,17 +41,7 @@ async function analyzeEntryStaticGraph(entryRelPath: string): Promise<string[]> 
     write: false,
     metafile: true,
     external: ["bufferutil", "utf-8-validate"],
-    plugins: [
-      {
-        name: "external-server-except-daemon-files",
-        setup(buildContext) {
-          buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {
-            if (args.path === "@getpaseo/server/daemon-files") return null;
-            return { path: args.path, external: true };
-          });
-        },
-      },
-    ],
+    plugins: [externalServerExceptThinSubpaths],
     logLevel: "silent",
   });
 
@@ -68,7 +59,8 @@ function isForbiddenImport(value: string): boolean {
 
 describe("CLI startup import boundary", () => {
   it.each([
-    ["CLI entrypoint (--version / --help)", "src/index.ts"],
+    ["CLI entrypoint before the compile cache is on", "src/index.ts"],
+    ["CLI program (--version / --help)", "src/run.ts"],
     ["thin agent ls command", "src/commands/agent/ls.ts"],
     ["thin host command", "src/commands/host/index.ts"],
     ["thin provider ls command", "src/commands/provider/ls.ts"],
@@ -137,7 +129,8 @@ describe("CLI startup import boundary", () => {
         .map((line) => line.slice("LOAD:".length))
         .filter((url) => url.startsWith("file://"));
       expect(loadedFileUrls.length).toBeGreaterThan(0);
-      expect(loadedFileUrls.length).toBeLessThan(12);
+      // The entry resolves the Paseo home for the compile cache before it loads run.js.
+      expect(loadedFileUrls.length).toBeLessThan(13);
       const forbiddenLoaded = loadedFileUrls.filter(isForbiddenImport);
       expect(forbiddenLoaded).toEqual([]);
     },

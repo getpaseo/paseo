@@ -1,64 +1,7 @@
 import { expect, test } from "vitest";
+import { fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
 import type { AudioEngineCallbacks } from "./audio-engine-types";
 import { createNativeAudioEngine, type NativeAudioEngineDeps } from "./native-audio-engine";
-
-// In-memory stand-in for `@getpaseo/expo-two-way-audio`, matching its iOS and Android modules:
-// one native engine per app, `initialize()` reuses it, `tearDown()` frees it, and
-// `toggleRecording(true)` / `startDictation()` return false while no engine exists.
-// Session handling follows iOS: recording activates the OS audio session, stopping does not
-// deactivate it, and `releaseAudioSession()` deactivates it only while nothing is recording.
-function fakeTwoWayAudio({
-  captureAvailable = true,
-  permissionRequestError,
-}: { captureAvailable?: boolean; permissionRequestError?: Error } = {}) {
-  let engine: { recording: boolean; sessionActive: boolean } | null = null;
-  const calls = { initialize: 0, tearDown: 0 };
-  const native: NativeAudioEngineDeps["native"] = {
-    async initialize() {
-      calls.initialize += 1;
-      engine ??= { recording: false, sessionActive: false };
-      return true;
-    },
-    tearDown() {
-      calls.tearDown += 1;
-      engine = null;
-    },
-    toggleRecording(value: boolean) {
-      if (!engine) return false;
-      engine.recording = value;
-      if (value) engine.sessionActive = true;
-      return value;
-    },
-    startDictation() {
-      if (!engine || !captureAvailable) return false;
-      engine.recording = true;
-      engine.sessionActive = true;
-      return true;
-    },
-    releaseAudioSession() {
-      if (engine && !engine.recording) engine.sessionActive = false;
-    },
-    playPCMData() {},
-    resumePlayback() {},
-    stopPlayback() {},
-    async getMicrophonePermissionsAsync() {
-      return { granted: !permissionRequestError };
-    },
-    async requestMicrophonePermissionsAsync() {
-      if (permissionRequestError) throw permissionRequestError;
-      return { granted: true };
-    },
-    addExpoTwoWayAudioEventListener() {
-      return { remove() {} };
-    },
-  };
-  return {
-    native,
-    calls,
-    hasEngine: () => engine !== null,
-    sessionActive: () => engine?.sessionActive ?? false,
-  };
-}
 
 const recordingCallbacks: AudioEngineCallbacks = {
   onCaptureData() {},
@@ -185,4 +128,254 @@ test("a failed native permission request retains the permission reason and origi
   });
   expect(fake.hasEngine()).toBe(false);
   await engine.destroy();
+});
+
+test("delivers in-flight microphone frames during non-discard stopCapture while suppressing volume", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const chunks: Uint8Array[] = [];
+  const volumes: number[] = [];
+  const engine = createNativeAudioEngine(
+    deps(fake.native),
+    {
+      onCaptureData: (pcm) => chunks.push(pcm),
+      onVolumeLevel: (level) => volumes.push(level),
+    },
+    { captureMode: "dictation" },
+  );
+
+  await engine.startCapture();
+  fake.emitVolume(0.7);
+
+  let stopSettled = false;
+  const stopBegins = fake.nextStopBegins();
+  const stopping = (async () => {
+    await engine.stopCapture();
+    stopSettled = true;
+  })();
+  await stopBegins;
+
+  expect(volumes.at(-1)).toBe(0);
+  // In-flight drain frames MUST still reach onCaptureData while stopCapture is draining,
+  // whereas late volume events must be suppressed.
+  fake.emitVolume(0.9);
+  fake.emitChunk(new Uint8Array([0x11, 0x22, 0x33, 0x44]));
+  expect(volumes.at(-1)).toBe(0);
+  expect(chunks.map((chunk) => Array.from(chunk))).toEqual([[0x11, 0x22, 0x33, 0x44]]);
+  expect(stopSettled).toBe(false);
+
+  fake.finishStop();
+  await stopping;
+  expect(stopSettled).toBe(true);
+  expect(fake.sessionActive()).toBe(false);
+
+  // Post-stop frames must be ignored.
+  fake.emitChunk(new Uint8Array([0x55, 0x66]));
+  expect(chunks).toHaveLength(1);
+  await engine.destroy();
+});
+
+test("stopCapture({ discard: true }) drops frames synchronously before stop settles and aborts an in-flight stop drain", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const chunks: Uint8Array[] = [];
+  const engine = createNativeAudioEngine(
+    deps(fake.native),
+    {
+      onCaptureData: (pcm) => chunks.push(pcm),
+      onVolumeLevel() {},
+    },
+    { captureMode: "dictation" },
+  );
+
+  // Mid-drain discard: abort the held stop and emit a chunk synchronously BEFORE awaiting cleanup
+  // so capture is still in the stopping state with its AbortSignal aborted.
+  await engine.startCapture();
+  const stopBegins = fake.nextStopBegins();
+  const drainingStop = engine.stopCapture();
+  await stopBegins;
+
+  const midDiscardStop = engine.stopCapture({ discard: true });
+  fake.emitChunk(new Uint8Array([0xaa, 0xbb]));
+  await Promise.all([midDiscardStop, drainingStop]);
+
+  expect(chunks).toEqual([]);
+  expect(fake.isRecording()).toBe(false);
+  expect(fake.sessionActive()).toBe(false);
+
+  // Direct discard: emit a chunk synchronously BEFORE awaiting stopCapture({ discard: true })
+  // while stopRecording is still settling asynchronously.
+  await engine.startCapture();
+  const directDiscardStop = engine.stopCapture({ discard: true });
+  fake.emitChunk(new Uint8Array([0xcc, 0xdd]));
+  await directDiscardStop;
+
+  expect(chunks).toEqual([]);
+  expect(fake.isRecording()).toBe(false);
+  await engine.destroy();
+});
+
+test("reentrant stopCapture from onVolumeLevel(0) awaits the same in-flight stop instead of returning early", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  let reentrantStop: Promise<void> | null = null;
+  let reentrantSettled = false;
+  let engine!: ReturnType<typeof createNativeAudioEngine>;
+
+  engine = createNativeAudioEngine(
+    deps(fake.native),
+    {
+      onCaptureData() {},
+      onVolumeLevel(level) {
+        if (level === 0 && !reentrantStop) {
+          reentrantStop = (async () => {
+            await engine.stopCapture();
+            reentrantSettled = true;
+          })();
+        }
+      },
+    },
+    { captureMode: "dictation" },
+  );
+
+  await engine.startCapture();
+  const stopBegins = fake.nextStopBegins();
+  const primaryStop = engine.stopCapture();
+  await stopBegins;
+  expect(reentrantStop).not.toBeNull();
+  // Drain microtasks across a macrotask boundary while the stop gate is still held so an early
+  // return (e.g. awaiting a null promise) would have already flipped reentrantSettled to true.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(reentrantSettled).toBe(false);
+
+  fake.finishStop();
+  await Promise.all([primaryStop, reentrantStop]);
+  expect(reentrantSettled).toBe(true);
+  await engine.destroy();
+});
+
+test("startCapture serializes behind an in-flight stopCapture without clobbering muted or active state", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const chunks: Uint8Array[] = [];
+  const engine = createNativeAudioEngine(
+    deps(fake.native),
+    {
+      onCaptureData: (pcm) => chunks.push(pcm),
+      onVolumeLevel() {},
+    },
+    { captureMode: "conversation" },
+  );
+
+  await engine.startCapture();
+  const stopBegins = fake.nextStopBegins();
+  const stopping = engine.stopCapture();
+  await stopBegins;
+
+  // Direct caller (e.g. voice-runtime) calls startCapture while stopCapture is still draining.
+  const starting = engine.startCapture();
+  await Promise.resolve();
+  expect(fake.log).toEqual(["start:begin", "start:end", "stop:begin"]);
+
+  fake.finishStop();
+  await Promise.all([stopping, starting]);
+
+  expect(fake.log).toEqual([
+    "start:begin",
+    "start:end",
+    "stop:begin",
+    "stop",
+    "start:begin",
+    "start:end",
+  ]);
+  expect(fake.isRecording()).toBe(true);
+  engine.toggleMute();
+  expect(engine.isMuted()).toBe(true);
+  fake.emitChunk(new Uint8Array([0x01, 0x02]));
+  expect(chunks).toEqual([]);
+
+  engine.toggleMute();
+  fake.emitChunk(new Uint8Array([0x03, 0x04]));
+  expect(chunks.map((chunk) => Array.from(chunk))).toEqual([[0x03, 0x04]]);
+
+  await engine.destroy();
+});
+
+test("playEncodedAudio treats stopping state as capture-active until drain finishes", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const observedCaptureActive: boolean[] = [];
+  const engine = createNativeAudioEngine(
+    {
+      native: fake.native,
+      playEncodedAudio: async (_bytes, _mime, _signal, context) => {
+        observedCaptureActive.push(context.isCaptureActive());
+        return 0;
+      },
+    },
+    recordingCallbacks,
+    { captureMode: "dictation" },
+  );
+
+  await engine.startCapture();
+  const stopBegins = fake.nextStopBegins();
+  const stopping = engine.stopCapture();
+  await stopBegins;
+
+  const wavSource = {
+    arrayBuffer: async () => new ArrayBuffer(4),
+    size: 4,
+    type: "audio/wav",
+  };
+  await engine.play(wavSource);
+  expect(observedCaptureActive).toEqual([true]);
+
+  fake.finishStop();
+  await stopping;
+
+  await engine.play(wavSource);
+  expect(observedCaptureActive).toEqual([true, false]);
+  await engine.destroy();
+});
+
+test("destroy racing an in-flight stopCapture aborts drain, never hangs, and releases listeners and lease", async () => {
+  const fake = fakeTwoWayAudio({ holdStop: true });
+  const chunks: Uint8Array[] = [];
+  const engine = createNativeAudioEngine(
+    deps(fake.native),
+    {
+      onCaptureData: (pcm) => chunks.push(pcm),
+      onVolumeLevel() {},
+    },
+    { captureMode: "dictation" },
+  );
+
+  await engine.startCapture();
+  const stopBegins = fake.nextStopBegins();
+  const stopping = engine.stopCapture();
+  await stopBegins;
+
+  await engine.destroy();
+  await stopping;
+
+  expect(fake.isRecording()).toBe(false);
+  expect(fake.listenerCount()).toBe(0);
+  expect(fake.calls.tearDown).toBe(1);
+  expect(fake.hasEngine()).toBe(false);
+  fake.emitChunk(new Uint8Array([0x77, 0x88]));
+  expect(chunks).toEqual([]);
+});
+
+test("destroy racing an in-flight startCapture does not hang and releases listeners and lease", async () => {
+  const fake = fakeTwoWayAudio({ holdStart: true, holdStop: true });
+  const engine = createNativeAudioEngine(deps(fake.native), recordingCallbacks, {
+    captureMode: "dictation",
+  });
+
+  const startBegins = fake.nextStartBegins();
+  const starting = engine.startCapture();
+  await startBegins;
+
+  await engine.destroy();
+  fake.finishStart();
+
+  await expect(starting).rejects.toThrow("Audio engine destroyed");
+  expect(fake.isRecording()).toBe(false);
+  expect(fake.listenerCount()).toBe(0);
+  expect(fake.hasEngine()).toBe(false);
 });

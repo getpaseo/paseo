@@ -15,8 +15,8 @@ export type SwitcherHudKeyAction =
   | { kind: "none" };
 
 function switcherDelta(actionId: string): 1 | -1 | null {
-  if (actionId === "paseo/workspace.switcher.next") return 1;
-  if (actionId === "paseo/workspace.switcher.previous") return -1;
+  if (actionId === "paseo.workspace.switcher.next") return 1;
+  if (actionId === "paseo.workspace.switcher.previous") return -1;
   return null;
 }
 

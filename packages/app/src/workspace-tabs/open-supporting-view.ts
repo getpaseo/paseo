@@ -1,11 +1,11 @@
-import { supportsDesktopPaneSplits } from "@/constants/layout";
+import { supportingViewsBelongInExplorer } from "@/panels/changes/presentation";
 import { revealWorkspaceTab } from "./navigation";
 import {
   collectAllPanes,
-  collectAllTabs,
   createWorkspaceLayoutWithExplorerSidebar,
   DEFAULT_PANE_ID,
   findPaneContainingTab,
+  findTabMatching,
   resolveExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
@@ -23,7 +23,7 @@ import {
 interface WorkspaceViewInput {
   isCompact: boolean;
   workspaceKey: string;
-  supportsPaneSplits?: boolean;
+  opensSupportingViewsInWorkspace?: boolean;
 }
 
 interface OpenWorkspaceChangesInput extends WorkspaceViewInput {
@@ -32,10 +32,6 @@ interface OpenWorkspaceChangesInput extends WorkspaceViewInput {
 
 interface OpenWorkspacePullRequestInput extends WorkspaceViewInput {
   destination: PullRequestOpenLocation;
-}
-
-function supportingViewsBelongInExplorer(input: WorkspaceViewInput): boolean {
-  return input.isCompact || !(input.supportsPaneSplits ?? supportsDesktopPaneSplits());
 }
 
 function openExplorerView(input: WorkspaceViewInput, view: ExplorerSidebarView): void {
@@ -99,7 +95,7 @@ export function autoOpenWorkspacePullRequest(input: {
     const layout =
       store.layoutByWorkspace[workspaceKey] ?? createWorkspaceLayoutWithExplorerSidebar();
     // A background open finds an existing PR tab wherever the user left it.
-    if (collectAllTabs(layout.root).some((tab) => tab.target.kind === "pull_request")) {
+    if (findTabMatching(layout.root, (tab) => tab.target.kind === "pull_request")) {
       return {};
     }
     const explorerPaneId = resolveExplorerSidebarPaneId(
@@ -118,7 +114,8 @@ export function autoOpenWorkspacePullRequest(input: {
     }
     const changes =
       input.destination === "explorer"
-        ? collectAllTabs(layout.root).find(
+        ? findTabMatching(
+            layout.root,
             (tab) =>
               tab.target.kind === "changes_tree" &&
               findPaneContainingTab(layout.root, tab.tabId)?.id === paneId,

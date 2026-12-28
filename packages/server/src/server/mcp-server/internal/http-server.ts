@@ -1,8 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import express from "express";
 import type { Logger } from "pino";
-import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
-import { toNodeHandler } from "@modelcontextprotocol/node";
+import type { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import type { DaemonPermission, McpServerAuthKind } from "@getpaseo/protocol/messages";
 import { ApprovalLimitError, type Approvals } from "./approvals.js";
 import { CredentialLimitError, type CredentialStore } from "./credential-store.js";
@@ -230,8 +229,10 @@ export function createMcpServerRoutes(
     }
     let handler: ReturnType<typeof createMcpHandler> | null = null;
     try {
+      const mcp = await import("@modelcontextprotocol/server");
+      const { toNodeHandler } = await import("@modelcontextprotocol/node");
       const server = await deps.createMcpServer(access.permissions);
-      handler = createMcpHandler(() => server, {
+      handler = mcp.createMcpHandler(() => server, {
         legacy: "stateless",
         onerror: (err: Error) => deps.logger.warn({ err }, "MCP Server transport error"),
       });

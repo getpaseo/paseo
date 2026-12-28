@@ -20,7 +20,7 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import {
   MenuHint,
@@ -41,7 +41,7 @@ import type { PressHighlightProps } from "@/components/ui/press-highlight.types"
  * than to a trigger box.
  *
  * Everything below the trigger is the shared menu engine — see `@/components/ui/menu` and
- * docs/menus.md. Only the way it opens is different from `dropdown-menu.tsx`.
+ * docs/design.md §6. Only the way it opens is different from `dropdown-menu.tsx`.
  */
 
 export { MenuItem as ContextMenuItem };
@@ -230,8 +230,9 @@ export function ContextMenuTrigger({
   const handleContextMenu = useCallback(
     (event: unknown) => {
       // A trigger with no menu of its own leaves the browser's menu alone, e.g. copy and paste
-      // in a field rendered inside it.
-      if (isNative || !shouldEnableOnThisPlatform) return;
+      // in a field rendered inside it. Touch-first native platforms never fire this event, so
+      // it only arrives from a mouse: the browser, or a desktop renderer such as GPUI.
+      if (!shouldEnableOnThisPlatform) return;
       if (typeof event === "object" && event !== null) {
         const preventDefault = Reflect.get(event, "preventDefault");
         const stopPropagation = Reflect.get(event, "stopPropagation");
