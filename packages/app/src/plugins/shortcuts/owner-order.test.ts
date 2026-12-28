@@ -23,11 +23,11 @@ function order(input: {
   });
 }
 
-const OPEN = "plugin-inbox/open";
+const OPEN = "inbox.open";
 
 describe("createPluginOwnerOrder", () => {
   it("leaves core actions to every owner", () => {
-    const core = action("paseo/theme.cycle", [null]);
+    const core = action("paseo.theme.cycle", [null]);
     expect(order({ activeHost: "laptop" })(core)).toEqual([null]);
   });
 
@@ -48,11 +48,9 @@ describe("createPluginOwnerOrder", () => {
 
   it("runs workspace and agent actions on the active host only", () => {
     const rule = order({ activeHost: "server", preferred: { inbox: "laptop" } });
-    expect(rule(action("plugin-inbox/archive", ["laptop", "desktop"], "workspace"))).toEqual([]);
+    expect(rule(action("inbox.archive", ["laptop", "desktop"], "workspace"))).toEqual([]);
     expect(
-      order({ activeHost: "desktop" })(
-        action("plugin-inbox/reply", ["laptop", "desktop"], "agent"),
-      ),
+      order({ activeHost: "desktop" })(action("inbox.reply", ["laptop", "desktop"], "agent")),
     ).toEqual(["desktop"]);
   });
 });

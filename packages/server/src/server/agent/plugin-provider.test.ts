@@ -478,6 +478,26 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
   }
 });
 
+test("a plugin provider receives the agent, host and plugin prompts composed like any other", async () => {
+  const harness = createProviderHarness();
+  const plugins = new PluginAgentClientRegistry(createTestLogger());
+  plugins.replace([harness.registration]);
+  const session = await plugins.clients()[harness.registration.id]!.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+    systemPrompt: "Saved.\n",
+    daemonAppendSystemPrompt: "Host.",
+    pluginAppendSystemPrompt: ["  Plugin.", " "],
+  });
+  try {
+    const opened = harness.inputs.find((input) => input.type === "session.open");
+    expect(opened?.config.systemPrompt).toBe("Saved.\n\nHost.\n\nPlugin.");
+  } finally {
+    await session.close();
+    await plugins.shutdown();
+  }
+});
+
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
   const harness = createProviderHarness();
   const registry = new PluginAgentClientRegistry(createTestLogger());

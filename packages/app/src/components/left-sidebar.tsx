@@ -895,8 +895,8 @@ export function SidebarFooter({
   handleOpenHostSettings: (serverId: string) => void;
   onBeforeNavigate?: () => void;
 }) {
-  const newAgentKeys = useShortcutKeys("paseo/project.open");
-  const settingsKeys = useShortcutKeys("paseo/settings.toggle");
+  const newAgentKeys = useShortcutKeys("paseo.project.open");
+  const settingsKeys = useShortcutKeys("paseo.settings.toggle");
   const geometry = useLeadingRegionLayout();
   const toolbarStyle = useToolbarStyle();
   const isPill = toolbarStyle === "pill";

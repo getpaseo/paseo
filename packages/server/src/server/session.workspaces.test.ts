@@ -12080,6 +12080,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     comparisonBaseRef: null,
     branchRemoteName: "origin",
     branchMergeRef: "refs/heads/feature",
+    fetchRemotes: ["origin"],
     upstreamStatus: { state: "none" },
     pushTarget: null,
     pullRequestLookupTarget: { headRef: "feature" },
@@ -12140,7 +12141,7 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
       forgeOverrides: { github: githubStub },
       resolveAbsoluteGitDir: async () => path.join(cwd, ".git"),
       hasOriginRemote: async () => false,
-      runGitFetch: async () => ({ changes: [], error: null }),
+      runGitFetch: async () => ({ changes: [], failures: [] }),
       runGitCommand: async () => ({
         stdout: `${cwd}\n`,
         stderr: "",

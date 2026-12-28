@@ -177,6 +177,9 @@ try {
   const next = await command("start_desktop_daemon");
   captured = await readDaemonInstance(home);
   assert.equal(next.ownedByDesktop, true);
+  // This Desktop bundles the daemon it just started, so paseo.pid and its own version must say
+  // exactly what the running daemon reports.
+  assert.deepEqual(next, await command("desktop_daemon_status"));
   await closeDesktop();
   process.kill(captured.pid, 0);
   // A newer Desktop replaces the daemon an older Desktop launched and kept running.

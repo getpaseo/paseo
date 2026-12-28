@@ -405,6 +405,7 @@ describe("translation resources", () => {
         "settings.plugins.gallery.actions.sponsorPlatforms.buymeacoffee",
         "settings.plugins.gallery.details.platformNames.android",
         "settings.plugins.gallery.details.platformNames.ios",
+        "settings.shortcuts.sections.git",
         "settings.voice.openai.keyPlaceholder",
         "settings.voice.providers.openai",
         "sidebar.help.appName",
@@ -428,7 +429,6 @@ describe("translation resources", () => {
     const branchSwitcher = zhCN.branchSwitcher;
     const stashGuidance = [
       unavailable.pullDirty,
-      unavailable.pullAndPushDirty,
       unavailable.mergeDirty,
       unavailable.updateDirty,
       branchSwitcher.uncommittedMessage,

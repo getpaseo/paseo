@@ -269,12 +269,14 @@ async function startRealWorkerManager(
   } = {},
 ): Promise<DaemonTerminalManager> {
   const { paseoHome = createTemporaryHome(), ...rest } = options;
-  return startWorkerTerminalManager({
+  const started = await startWorkerTerminalManager({
     paseoHome,
     paseoVersion: "0.0.0-test",
     logger: pino({ level: "silent" }),
     ...rest,
   });
+  await started.launchWorker();
+  return started;
 }
 
 function createTrackedTempDir(prefix: string): string {
@@ -3462,7 +3464,6 @@ async function withDrainedWorker(
         { level: "warn" },
         { write: (line: string) => warnings.push((JSON.parse(line) as { msg: string }).msg) },
       ),
-      eagerLaunch: false,
       checkRecordAccess,
     });
     await run({ recordPath, warnings });
