@@ -933,12 +933,12 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       null;
     act(() => {
       // Press 1: host-a/ws-1 -> host-b/ws-2 via POP_TO on rootStack.
-      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+      expect(dispatchAction("paseo.workspace.next")).toBe(true);
       // Before React flushes HostRouteLayout's child StackRouter state, the nested hostStack
       // still reflects the outgoing host-a/ws-1.
       locationBetweenPresses = getCurrentRouteLocation().activeWorkspace;
       // Press 2 in the same tick must advance from pending host-b/ws-2 -> host-b/ws-3.
-      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+      expect(dispatchAction("paseo.workspace.next")).toBe(true);
     });
 
     expect(locationBetweenPresses).toEqual({ serverId: "host-a", workspaceId: "ws-1" });
@@ -962,7 +962,7 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
     expect(getCurrentRouteLocation().activeWorkspace).toBeNull();
     // Stepping from /settings starts cleanly from null -> first target (host-a/ws-1), not a leaked jump.
     act(() => {
-      expect(dispatchAction("paseo/workspace.next")).toBe(true);
+      expect(dispatchAction("paseo.workspace.next")).toBe(true);
     });
     expect(getCurrentRouteLocation().activeWorkspace).toEqual({
       serverId: "host-a",
@@ -1345,9 +1345,9 @@ describe("RouteLocationProvider + real StackRouter integration", () => {
       });
 
       // Pin, Rename, and Archive all immediately target ws-2 BEFORE deferred REPLACE_PARAMS runs.
-      expect(dispatchAction("paseo/workspace.pin")).toBe(true);
-      expect(dispatchAction("paseo/workspace.rename")).toBe(true);
-      expect(dispatchAction("paseo/workspace.archive")).toBe(true);
+      expect(dispatchAction("paseo.workspace.pin")).toBe(true);
+      expect(dispatchAction("paseo.workspace.rename")).toBe(true);
+      expect(dispatchAction("paseo.workspace.archive")).toBe(true);
       expect(getCommittedRouteParams(app.navigationRef)).toMatchObject({
         serverId: "srv-1",
         workspaceId: "ws-1",

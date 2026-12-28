@@ -52,7 +52,7 @@ export function useWorkspaceGitMenuPage({
 }): WorkspaceGitMenuPage {
   const { t } = useTranslation();
   const runGitAction = useGitActionRunner();
-  const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
+  const archiveShortcutKeys = useShortcutKeys("paseo.workspace.archive");
   const { gitActions } = useGitActions({
     serverId,
     workspaceId,

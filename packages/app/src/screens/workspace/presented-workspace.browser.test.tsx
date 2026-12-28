@@ -1233,7 +1233,7 @@ describe("narrowed route-commit subscribers", () => {
       // task runs, so dispatching Archive right now must target ws-b (not ws-a).
       store.setPathname("/h/srv/workspace/ws-b");
       expect(latestDeferredId).toBe("ws-a");
-      expect(core.actions.dispatch("paseo/workspace.archive")).toBe(true);
+      expect(core.actions.dispatch("paseo.workspace.archive")).toBe(true);
 
       await flushScheduler();
       expect(startedTargets).toContain("ws-b");

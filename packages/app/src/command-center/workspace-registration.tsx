@@ -288,7 +288,7 @@ export function useWorkspaceCommandCenterActions(): void {
     (actionId: string) => displayKeysFor(bindings, actionId, getDisplayPlatform()) ?? undefined,
     [bindings],
   );
-  const searchFilesKeys = useMemo(() => shortcutKeys("paseo/command-center.files"), [shortcutKeys]);
+  const searchFilesKeys = useMemo(() => shortcutKeys("paseo.command-center.files"), [shortcutKeys]);
   useWorkspaceFileSearchAction(serverId, workspaceId, searchFilesKeys);
 
   const actions = useMemo(
@@ -351,7 +351,7 @@ export function useWorkspaceCommandCenterActions(): void {
         shortcutKeys,
         capabilities: {
           canSplitPanes: supportsDesktopPaneSplits() && !isCompact,
-          canMaximizePane: actionRegistry.canDispatch("paseo/workspace.pane.maximize.toggle"),
+          canMaximizePane: actionRegistry.canDispatch("paseo.workspace.pane.maximize.toggle"),
           canOpenBrowserTabs: getIsElectron(),
           isGit,
           canPin,

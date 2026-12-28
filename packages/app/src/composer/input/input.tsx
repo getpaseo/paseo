@@ -1323,9 +1323,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
     const toast = useToast();
     const voice = useVoiceOptional();
-    const voiceMuteToggleKeys = useShortcutKeys("paseo/message-input.voice-mute-toggle");
-    const dictationToggleKeys = useShortcutKeys("paseo/message-input.dictation-toggle");
-    const focusInputKeys = useShortcutKeys("paseo/message-input.focus");
+    const voiceMuteToggleKeys = useShortcutKeys("paseo.message-input.voice-mute-toggle");
+    const dictationToggleKeys = useShortcutKeys("paseo.message-input.dictation-toggle");
+    const focusInputKeys = useShortcutKeys("paseo.message-input.focus");
     const layoutDeferral = useLayoutCommitDeferral();
     const [isInputFocused, setSessionInputFocused] = useKeyedState(editingSession, false);
     useKeyboardFocusSurface("message-input", isInputFocused && isPaneFocused);
