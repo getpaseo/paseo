@@ -953,6 +953,15 @@ describe.skipIf(process.platform === "win32")("background fetch SSH and credenti
       batchModeFlags: 0,
     },
     {
+      // Git reads any variant it does not list as OpenSSH, and matches names by case.
+      name: "a variant value Git treats as OpenSSH",
+      env: () => ({}),
+      coreSshCommand: (program) => `"${program}"`,
+      sshVariant: "SSH",
+      identity: null,
+      batchModeFlags: 1,
+    },
+    {
       name: "bare GIT_SSH",
       env: (program) => ({ GIT_SSH: program }),
       identity: null,

@@ -10,6 +10,8 @@ const HEADLESS_DBUS_SESSION_BUS_ADDRESS = "unix:path=/dev/null";
 const NON_INTERACTIVE_FETCH_CONFIG = ["-c", "credential.interactive=false", "-c", "core.askPass="];
 // PuTTY's programs do not take OpenSSH's `-o` options.
 const PUTTY_SSH_PROGRAM = /(^|[\\/"'\s])(tortoise)?plink(\.exe)?["']?(\s|$)/i;
+// The `ssh.variant` values that do not take `-o`; Git treats any other value as OpenSSH.
+const NON_OPENSSH_VARIANTS = new Set(["plink", "putty", "tortoiseplink", "simple"]);
 const SSH_BATCH_MODE_SETTING = /(BatchMode(?:\s*=\s*|\s+))(?:yes|no)\b/gi;
 // Matches when the first BatchMode setting, the one OpenSSH keeps, is `yes`.
 const SSH_BATCH_MODE_ENABLED = /^(?:(?!BatchMode).)*BatchMode(?:\s*=\s*|\s+)yes\b/is;
@@ -157,9 +159,8 @@ async function composeBatchModeSshCommand(input: {
   // GIT_SSH names a program, not a command line, so there is nowhere to add an option.
   if (!configured && env.GIT_SSH?.trim()) return null;
   const command = configured || "ssh";
-  // A declared variant other than OpenSSH does not take `-o`.
   const variant = env.GIT_SSH_VARIANT || config.variant;
-  if (PUTTY_SSH_PROGRAM.test(command) || !["", "auto", "ssh"].includes(variant)) return null;
+  if (PUTTY_SSH_PROGRAM.test(command) || NON_OPENSSH_VARIANTS.has(variant)) return null;
   // OpenSSH keeps the first value it reads, so appending cannot override an existing setting.
   if (command.search(SSH_BATCH_MODE_SETTING) !== -1) {
     return command.replace(SSH_BATCH_MODE_SETTING, "$1yes");
