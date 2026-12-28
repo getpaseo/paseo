@@ -26,7 +26,6 @@ import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
-import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import type { PluginWorkspaceTabTarget } from "@/workspace-tabs/model";
 import { BlockedPluginState } from "../blocked-plugin-state";
 import { usePluginExecutionDecision } from "../execution-approval";
@@ -41,6 +40,7 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
 import {
   parseRegisteredPluginPanelParams,
+  hasWorkspacePanelAgent,
   resolvePluginWorkspacePanel,
   resolvePluginPanelPresentation,
   type ParsedPluginPanelParams,
@@ -182,12 +182,7 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const workspaceExists = useWorkspaceExists(serverId, workspaceId);
   const agentExists = useSessionStore((state) => {
     if (target.context !== "agent") return null;
-    const session = state.sessions[serverId];
-    const agent = session?.agents.get(target.agentId) ?? session?.agentDetails.get(target.agentId);
-    return (
-      Boolean(agent) &&
-      normalizeWorkspaceOpaqueId(agent?.workspaceId) === normalizeWorkspaceOpaqueId(workspaceId)
-    );
+    return hasWorkspacePanelAgent(state.sessions[serverId], target.agentId, workspaceId);
   });
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();

@@ -5,6 +5,7 @@ import { pluginRegistry } from "@/plugins/registry";
 import { parsePluginSurfaceRoute } from "@/plugins/routes";
 import { resolvePluginSurfaceContribution } from "@/plugins/surface-contribution";
 import {
+  hasWorkspacePanelAgent,
   parseRegisteredPluginPanelParams,
   resolvePluginWorkspacePanel,
 } from "@/plugins/workspace-panels/resolution";
@@ -13,6 +14,7 @@ import {
   navigateToWorkspace,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
+import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore, type WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
@@ -144,6 +146,12 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
       .getWorkspaceTabs(key)
       .find((tab) => tab.tabId === candidate.tabId)?.target;
     if (target?.kind === "plugin") {
+      if (
+        target.context === "agent" &&
+        !hasWorkspacePanelAgent(session, target.agentId, candidate.workspaceId)
+      ) {
+        return false;
+      }
       const plugin = pluginRegistry
         .getSnapshot()
         .find(({ serverId, id }) => serverId === candidate.serverId && id === target.pluginId);
@@ -250,6 +258,7 @@ async function finishRouteApproval(
 function dispatchReplay(replay: AppVisitReplay): void {
   const { visit, navigateRoute } = replay;
   if (visit.kind === "plugin") {
+    usePanelStore.getState().showMobileAgent();
     router.dismissTo(visit.href);
     return;
   }
