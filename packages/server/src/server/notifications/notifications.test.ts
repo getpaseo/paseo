@@ -382,13 +382,17 @@ describe("a shared host", () => {
     expect(await finish("agent-b")).not.toContain("limited-phone");
   });
 
-  test("a scope that changes while a push is being authorized stops that push", async () => {
+  test("a scope that changes while a push is being authorized stops that push, not the next one", async () => {
     admitHook = async () => {
       notifications.setSessionScope("bob-session", { workspaceIds: ["workspace-a"] });
       return { type: "allow" };
     };
 
-    expect(await finish("agent-b")).toEqual(["owner-phone"]);
+    expect(await finish("agent-b", { at: 1 })).toEqual(["owner-phone"]);
+
+    admitHook = null;
+    notifications.setSessionScope("bob-session", { workspaceIds: ["workspace-b"] });
+    expect(await finish("agent-b", { at: 1 })).toEqual(["bob-phone"]);
   });
 
   test("stops at a revoked account, an evicted session, and an expired login", async () => {

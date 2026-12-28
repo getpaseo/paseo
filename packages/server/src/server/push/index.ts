@@ -40,7 +40,10 @@ export interface PushRegistration {
   readonly token: string;
   /** Null for a token stored by a daemon that did not record who registered it. */
   readonly auth: PushSubscriptionAuth | null;
-  /** Differs whenever the token is registered to another login, or `auth` changes. */
+  /**
+   * Identifies this registration among all of them. Another login on the token, or a change to
+   * `auth`, makes it a new one. Lasts as long as the process.
+   */
   readonly revision: number;
 }
 

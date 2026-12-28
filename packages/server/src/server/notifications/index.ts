@@ -296,12 +296,15 @@ export class Notifications {
     return accounts;
   }
 
+  /** The phones that may be told, without those that changed hands or limits during the check. */
   private async allowedPhones(
     phones: readonly PushRegistration[],
     event: NotificationEvent,
   ): Promise<PushRegistration[]> {
     try {
-      return await this.authorizer.filterAllowed(phones, event);
+      const allowed = await this.authorizer.filterAllowed(phones, event);
+      const current = new Set(this.push.registrations().map(({ revision }) => revision));
+      return allowed.filter(({ revision }) => current.has(revision));
     } catch (err) {
       this.logger.warn({ err, type: event.type }, "Failed to authorize push recipients");
       return [];
