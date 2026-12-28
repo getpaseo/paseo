@@ -6,6 +6,12 @@ export interface BottomSheetController {
 export interface BottomSheetVisibilityInput {
   visible: boolean;
   isEnabled?: boolean;
+  /**
+   * Whether the sheet answers the Back press while it is on screen. A sheet kept up with nothing of
+   * its own to show, such as a dialog holding the dim for one above it, leaves Back to the screen
+   * underneath. Defaults to true.
+   */
+  handlesBack?: boolean;
 }
 
 /**
@@ -45,6 +51,7 @@ export function createBottomSheetVisibilityTracker(opts: {
   let controller: BottomSheetController | null = null;
   let visible = false;
   let isEnabled: boolean | undefined;
+  let handlesBack = true;
   let phase: BottomSheetPhase = "closed";
   let hasNotifiedClose = false;
   let releaseBackPress: (() => void) | null = null;
@@ -56,7 +63,7 @@ export function createBottomSheetVisibilityTracker(opts: {
 
   /** Holds the Back press for exactly the window the sheet is on screen, and no longer. */
   function syncBackPress(): void {
-    const wantsBackPress = phase === "presented" && controller !== null;
+    const wantsBackPress = phase === "presented" && controller !== null && handlesBack;
     if (wantsBackPress === (releaseBackPress !== null)) return;
     if (!wantsBackPress) {
       releaseBackPress?.();
@@ -103,6 +110,8 @@ export function createBottomSheetVisibilityTracker(opts: {
     syncDesired(next) {
       visible = next.visible;
       isEnabled = next.isEnabled;
+      handlesBack = next.handlesBack ?? true;
+      syncBackPress();
       if (isEnabled === false) return;
       if (visible) {
         present();

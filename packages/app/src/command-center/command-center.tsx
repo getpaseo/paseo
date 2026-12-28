@@ -38,7 +38,6 @@ import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import Archive from "lucide-react-native/icons/archive";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
-import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
@@ -46,7 +45,6 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
   openArchivedWorkspace,
-  toArchiveErrorMessage,
   unarchiveWorkspace,
   useHoldArchivedWorkspaceHeads,
   useWorkspaceUnarchiving,
@@ -84,8 +82,10 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Shortcut } from "@/components/ui/shortcut";
 import { FloatingBarRow } from "@/components/ui/floating-bar";
-import { FloatingButton } from "@/components/ui/floating-action-button";
+import { Icon } from "@/components/ui/icon";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
+import { ToolbarChrome, ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
@@ -103,6 +103,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
+  useDeferredActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { ActionScope, useActionRegistry } from "@/actions";
 import {
@@ -160,6 +161,7 @@ import {
 } from "./row-state";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
 import { CommandCenterFullscreen } from "./fullscreen";
+import { toErrorMessage } from "@/utils/error-messages";
 
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
@@ -503,25 +505,28 @@ function resolveEmptyText(input: {
   return input.noMatchesText;
 }
 
-function useCommandCenterFocus(open: boolean, getInputHandle: () => EditingTextInputHandle | null) {
+function useCommandCenterCloseFocusRestore(open: boolean) {
   const actionRegistry = useActionRegistry();
   const previousOpenRef = useRef(open);
   useEffect(() => {
     const wasOpen = previousOpenRef.current;
     previousOpenRef.current = open;
-    if (open) {
-      const timer = setTimeout(() => getInputHandle()?.focus(), 0);
-      return () => clearTimeout(timer);
-    }
-    if (!wasOpen) return;
+    if (open || !wasOpen) return;
     const element = takeCommandCenterFocusRestoreElement();
     if (!element) return;
     return focusWithRetries({
       focus: () => element.focus(),
       isFocused: () => typeof document !== "undefined" && document.activeElement === element,
-      onTimeout: () => actionRegistry.dispatch("paseo/message-input.focus"),
+      onTimeout: () => actionRegistry.dispatch("paseo.message-input.focus"),
     });
-  }, [actionRegistry, getInputHandle, open]);
+  }, [actionRegistry, open]);
+}
+
+function useCommandCenterOpenInputFocus(getInputHandle: () => EditingTextInputHandle | null) {
+  useEffect(() => {
+    const timer = setTimeout(() => getInputHandle()?.focus(), 0);
+    return () => clearTimeout(timer);
+  }, [getInputHandle]);
 }
 
 function handleCommandCenterKey(input: {
@@ -670,6 +675,9 @@ function useCommandCenterNavigation(input: {
 
   const select = useCallback(
     (result: CommandCenterResult) => {
+      if (result.kind === "contribution" && result.contribution.disabled) {
+        return;
+      }
       if (result.kind === "contribution" && result.contribution.sublist) {
         enterSublist(result.contribution.sublist.id);
         return;
@@ -819,7 +827,7 @@ function useShowAllRows(): CommandCenterSectionsInput["showAll"] {
   const bindings = useKeybindings();
   const archivedKeys = useMemo(
     () =>
-      displayKeysFor(bindings, "paseo/command-center.archived", getDisplayPlatform()) ?? undefined,
+      displayKeysFor(bindings, "paseo.command-center.archived", getDisplayPlatform()) ?? undefined,
     [bindings],
   );
   return useMemo(
@@ -903,10 +911,6 @@ function useCommandCenterState(
   const deferredArchive = useDeferredValue(archive);
   const shownArchive = archive.snapshot.query === deferredQuery ? archive : deferredArchive;
   const isDeferred = deferredQuery !== query || shownArchive !== archive;
-  // Keeps every host's archived workspaces and the open workspace's archived agents in memory,
-  // so a search matches them on the keystroke and Archived opens on them without asking.
-  useHoldArchivedWorkspaceHeads();
-  useHoldArchivedAgentHead(activeWorkspace);
   const workspaceRows = useWorkspaceRows(open);
   const [rankWorkspaces] = useState(createWorkspaceRanker);
   const visitOrder = useWorkspaceVisitOrder();
@@ -1058,7 +1062,7 @@ function useCommandCenterState(
     }
   }, [activeSublist, open, requestedSublist, setSublist]);
 
-  useCommandCenterFocus(open, getInputHandle);
+  useCommandCenterOpenInputFocus(getInputHandle);
 
   return {
     open,
@@ -1119,7 +1123,10 @@ export const CommandCenterResultRow = memo(function ResultRow({
 function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   const active = useIsActiveCommandCenterRow(result.id);
   const pointerHoverEnabled = useCommandCenterPointerHover();
-  const press = useCallback(() => onSelect(result), [onSelect, result]);
+  const disabled = result.kind === "contribution" && result.contribution.disabled === true;
+  const press = useCallback(() => {
+    if (!disabled) onSelect(result);
+  }, [disabled, onSelect, result]);
   const presentation = result.kind === "contribution" ? result.contribution.presentation : null;
   const choice = presentation?.kind === "choice" ? presentation : null;
   let accessibilityLabel = choice?.path.join(" › ");
@@ -1128,22 +1135,25 @@ function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   } else if (result.kind === "archived-agent") {
     accessibilityLabel = result.title;
   }
-  const accessibilityState = useMemo(
-    () => (isNative && choice ? { selected: choice.selected } : undefined),
-    [choice],
-  );
+  const accessibilityState = useMemo(() => {
+    if (!disabled && !(isNative && choice)) return undefined;
+    return {
+      ...(disabled ? { disabled: true } : {}),
+      ...(isNative && choice ? { selected: choice.selected } : {}),
+    };
+  }, [choice, disabled]);
   const style = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => {
-      const showHover = pointerHoverEnabled && Boolean(hovered);
+      const showHover = !disabled && pointerHoverEnabled && Boolean(hovered);
       let stateStyle = null;
-      if (active || pressed) {
+      if (active || (!disabled && pressed)) {
         stateStyle = styles.activeRow;
       } else if (showHover) {
         stateStyle = styles.hoveredRow;
       }
-      return [styles.row, { height }, stateStyle];
+      return [styles.row, { height }, stateStyle, disabled && styles.rowDisabled];
     },
-    [active, height, pointerHoverEnabled],
+    [active, disabled, height, pointerHoverEnabled],
   );
   let testID = presentation?.testId;
   if (result.kind === "show-all") {
@@ -1156,6 +1166,7 @@ function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   return (
     <Pressable
       style={style}
+      disabled={disabled}
       onPress={press}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
@@ -1286,7 +1297,7 @@ function ArchivedWorkspaceResultRow({
 
   const handleUnarchive = useCallback(() => {
     void unarchive().catch((error: unknown) => {
-      toast?.error(toArchiveErrorMessage(error));
+      toast?.error(toErrorMessage(error));
     });
   }, [toast, unarchive]);
 
@@ -1342,7 +1353,7 @@ function ArchivedAgentResultRow({
           },
         });
       } catch (error: unknown) {
-        toast?.error(toArchiveErrorMessage(error));
+        toast?.error(toErrorMessage(error));
       }
     })();
   }, [t, toast, unarchive]);
@@ -1436,11 +1447,14 @@ function MatchedAgentLine({
   typoTolerant?: boolean;
 }) {
   const ProviderIcon = useProviderIcon(agent.provider, serverId);
-  const Icon = useMemo(() => withUnistyles(ProviderIcon, providerIconMapping), [ProviderIcon]);
+  const RowProviderIcon = useMemo(
+    () => withUnistyles(ProviderIcon, providerIconMapping),
+    [ProviderIcon],
+  );
   return (
     <View style={styles.agentLine} testID="command-center-workspace-agent">
       <View style={styles.agentLineIcon}>
-        <Icon size={12} />
+        <RowProviderIcon size={12} />
       </View>
       <QueryHighlightedText
         text={agent.title}
@@ -1576,8 +1590,11 @@ function WorkspaceResultMain({
 
 function ArchivedAgentIcon({ provider, serverId }: { provider: string; serverId: string }) {
   const ProviderIcon = useProviderIcon(provider, serverId);
-  const Icon = useMemo(() => withUnistyles(ProviderIcon, providerIconMapping), [ProviderIcon]);
-  return <Icon size={16} />;
+  const RowProviderIcon = useMemo(
+    () => withUnistyles(ProviderIcon, providerIconMapping),
+    [ProviderIcon],
+  );
+  return <RowProviderIcon size={16} />;
 }
 
 function ArchivedAgentMain({ result }: { result: CommandCenterArchivedAgentResult }) {
@@ -1657,7 +1674,7 @@ function ActionRowContent({
   hasSublist: boolean;
 }) {
   const shortcutsAvailable = useHardwareKeyboardPresent();
-  const Icon = presentation.icon;
+  const EntryIcon = presentation.icon;
   const hasSubtitle = Boolean(presentation.subtitle);
   const hasShortcut = Boolean(shortcutsAvailable && presentation.shortcutKeys);
   const hasTrailing = Boolean(presentation.value || hasShortcut);
@@ -1667,9 +1684,9 @@ function ActionRowContent({
       <View
         style={[styles.rowMain, hasSubtitle ? styles.rowMainMultiLine : styles.rowMainSingleLine]}
       >
-        {Icon ? (
+        {EntryIcon ? (
           <View style={[styles.iconSlot, hasSubtitle ? styles.iconSlotMultiLine : null]}>
-            <Icon size={16} />
+            <EntryIcon size={16} />
           </View>
         ) : null}
         <View style={styles.textContent}>
@@ -1725,13 +1742,13 @@ function ChoiceResultContent({
 }) {
   const presentation = result.contribution.presentation;
   if (presentation.kind !== "choice") return null;
-  const Icon = presentation.icon;
+  const EntryIcon = presentation.icon;
   return (
     <View style={styles.rowContent}>
       <View style={[styles.rowMain, styles.rowMainSingleLine]}>
-        {Icon ? (
+        {EntryIcon ? (
           <View style={styles.iconSlot}>
-            <Icon size={16} />
+            <EntryIcon size={16} />
           </View>
         ) : null}
         <View style={styles.breadcrumb}>
@@ -1754,9 +1771,18 @@ function ChoiceResultContent({
           ))}
         </View>
       </View>
-      {presentation.selected ? (
-        <View style={styles.iconSlot}>
-          <ThemedCheck size={16} strokeWidth={2.2} />
+      {presentation.hint || presentation.selected ? (
+        <View style={styles.rowTrailing}>
+          {presentation.hint ? (
+            <Text style={styles.rowValue} numberOfLines={1}>
+              {presentation.hint}
+            </Text>
+          ) : null}
+          {presentation.selected ? (
+            <View style={styles.iconSlot}>
+              <ThemedCheck size={16} strokeWidth={2.2} />
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -1863,12 +1889,41 @@ const TAB_PLACEHOLDER_KEYS = {
   actions: "shell.commandCenter.actionPlaceholder",
 } as const satisfies Record<CommandCenterTab, string>;
 
+function CommandCenterArchiveAgentHeadHold(): null {
+  const activeWorkspace = useDeferredActiveWorkspaceSelection();
+  useHoldArchivedAgentHead(activeWorkspace);
+  return null;
+}
+
 function CommandCenterView({
   baseFontSize,
   compactBottomSheet = usesCompactBottomSheet,
 }: {
   baseFontSize: number;
   compactBottomSheet?: boolean;
+}) {
+  const open = useKeyboardShortcutsStore((state) => state.commandCenterOpen);
+  // Keeps every host's archived workspaces and the open workspace's archived agents in memory,
+  // so a search matches them on the keystroke and Archived opens on them without asking.
+  useHoldArchivedWorkspaceHeads();
+  useCommandCenterCloseFocusRestore(open);
+
+  return (
+    <>
+      <CommandCenterArchiveAgentHeadHold />
+      {open ? (
+        <CommandCenterOpen baseFontSize={baseFontSize} compactBottomSheet={compactBottomSheet} />
+      ) : null}
+    </>
+  );
+}
+
+function CommandCenterOpen({
+  baseFontSize,
+  compactBottomSheet,
+}: {
+  baseFontSize: number;
+  compactBottomSheet: boolean;
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
@@ -2044,18 +2099,25 @@ function CommandCenterView({
     () =>
       state.activeSublist ? (
         <View style={styles.sublistBar} testID="command-center-sublist-header">
-          <Button
-            variant="ghost"
-            size="sm"
-            leftIcon={ArrowLeft}
-            onPress={state.exitSublist}
-            accessibilityHint={t("common.actions.back")}
-            testID="command-center-sublist-back"
-            style={styles.sublistBackButton}
-            textStyle={styles.sublistTitle}
-          >
-            {state.activeSublist.title}
-          </Button>
+          {showFullscreen ? (
+            <CommandCenterFullscreenSublistBack
+              title={state.activeSublist.title}
+              onBack={state.exitSublist}
+            />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={ArrowLeft}
+              onPress={state.exitSublist}
+              accessibilityHint={t("common.actions.back")}
+              testID="command-center-sublist-back"
+              style={styles.sublistBackButton}
+              textStyle={styles.sublistTitle}
+            >
+              {state.activeSublist.title}
+            </Button>
+          )}
         </View>
       ) : (
         <CommandCenterTabPills
@@ -2305,6 +2367,47 @@ function CommandCenterSearchHeader({
   );
 }
 
+function CommandCenterFullscreenSublistBack({
+  title,
+  onBack,
+}: {
+  title: string;
+  onBack: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <ToolbarPill floating={false} testID="command-center-sublist-back-pill">
+        <ToolbarButton
+          size="large"
+          label={t("common.actions.back")}
+          onPress={onBack}
+          testID="command-center-sublist-back"
+        >
+          <Icon name="back" />
+        </ToolbarButton>
+      </ToolbarPill>
+      <Text style={styles.fullscreenSublistTitle} numberOfLines={1}>
+        {title}
+      </Text>
+    </>
+  );
+}
+
+function CommandCenterFullscreenCloseButton({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <ToolbarButton
+      size="large"
+      label={t("common.actions.close")}
+      onPress={onClose}
+      testID="command-center-close"
+    >
+      <Icon name="close" />
+    </ToolbarButton>
+  );
+}
+
 /**
  * The phone's search field and close button, floating above the keyboard. The tabs or the
  * sub-list's Back at the top name the scope, so the field only says Search.
@@ -2346,12 +2449,11 @@ function CommandCenterFullscreenField({
         autoFocus
         trailing={loadingIndicator}
       />
-      <FloatingButton
-        icon={X}
-        accessibilityLabel={t("common.actions.close")}
-        onPress={onClose}
-        testID="command-center-close"
-      />
+      <ToolbarChrome bareChromeScope="header-island">
+        <ToolbarPill testID="command-center-close-pill">
+          <CommandCenterFullscreenCloseButton onClose={onClose} />
+        </ToolbarPill>
+      </ToolbarChrome>
     </FloatingBarRow>
   );
 }
@@ -2417,6 +2519,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: CONTROL_HEIGHTS.sm,
     flexDirection: "row",
     alignItems: "center",
+    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[4],
   },
   // Overhang into the bar's padding so the back arrow's ink lands on the content rail.
@@ -2425,6 +2528,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   sublistTitle: {
     color: theme.colors.foreground,
+  },
+  fullscreenSublistTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    flexShrink: 1,
+    minWidth: 0,
   },
   input: {
     fontSize: theme.fontSize.base,
@@ -2497,6 +2607,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   hoveredRow: { backgroundColor: theme.colors.surfaceHover },
   activeRow: { backgroundColor: theme.colors.surfaceSelected },
+  rowDisabled: { opacity: 0.55 },
   rowContent: {
     flexDirection: "row",
     alignItems: "center",

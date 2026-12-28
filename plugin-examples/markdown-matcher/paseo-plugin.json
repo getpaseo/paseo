@@ -1,0 +1,5 @@
+{
+  "id": "markdown-matcher",
+  "name": "Markdown matcher example",
+  "requirements": { "paseo": ">=0.22.0", "app": ">0.22.4" }
+}

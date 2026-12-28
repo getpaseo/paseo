@@ -75,6 +75,9 @@ describe("WorkspaceSwitcherHud focus and ARIA composite-widget behavior", () => 
     await nextFrame();
 
     const hud = document.querySelector<HTMLElement>('[data-testid="workspace-switcher-hud"]');
+    const backdrop = document.querySelector<HTMLElement>(
+      '[data-testid="workspace-switcher-backdrop"]',
+    );
     const row0 = document.querySelector<HTMLElement>(
       '[data-testid="workspace-switcher-row-srv-local:ws-1"]',
     );
@@ -86,6 +89,8 @@ describe("WorkspaceSwitcherHud focus and ARIA composite-widget behavior", () => 
     );
 
     expect(hud).toBeTruthy();
+    expect(backdrop).toBeTruthy();
+    expect(backdrop?.getAttribute("tabindex")).toBe("-1");
     expect(row0).toBeTruthy();
     expect(row1).toBeTruthy();
     expect(row2).toBeTruthy();

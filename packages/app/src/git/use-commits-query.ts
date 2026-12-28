@@ -1,7 +1,7 @@
 import type { CheckoutCommit } from "@getpaseo/protocol/messages";
 import invariant from "tiny-invariant";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { checkoutCommitsQueryKey } from "@/git/query-keys";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -89,13 +89,11 @@ export function useCheckoutCommitsQuery({
   const canFetch = Boolean(cwd) && Boolean(client) && isConnected;
   const queryEnabled = queryEnabledByCaller && capabilityPresent && canFetch;
 
-  const query = useFetchQuery<CheckoutCommitsData>({
+  const query = useHostQuery<CheckoutCommitsData>({
+    serverId,
     queryKey: checkoutCommitsQueryKey(serverId, cwd),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error("Host disconnected");
-      }
-      const data = await client.listCheckoutCommits(cwd);
+    read: async (hostClient) => {
+      const data = await hostClient.listCheckoutCommits(cwd);
       const commits = data.commits.map((commit) => {
         invariant(commit.isOnBase !== undefined, "Host omitted commit base classification");
         return { ...commit, isOnBase: commit.isOnBase };

@@ -1,9 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { createMockIdleAgent } from "./archive-tab";
-import { daemonWsRoutePattern } from "./daemon-port";
 import { seedWorkspace, type SeedDaemonClient, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { parseWsJsonFrame } from "./ws-frames";
+import { getOrInstallDaemonWebSocketGate, type ClientRequest } from "./daemon-websocket-gate";
 
 export interface SeededRepo extends SeededWorkspace {
   /** Another workspace in the same project, optionally with an agent that has finished. */
@@ -46,107 +45,14 @@ export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promis
   }
 }
 
-interface RequestFrame {
-  message?: {
-    type?: string;
-    requestId?: string;
-    query?: string;
-    workspaceId?: string;
-    filter?: { archivedOnly?: boolean };
-  };
-}
-
-type HostRequest = NonNullable<RequestFrame["message"]>;
-
-type HostAnswer = "answer" | "refuse" | "hold";
-
-interface HostRouteRule {
-  decide: (request: HostRequest) => HostAnswer | null;
-  error: string;
-  /** Requests this rule holds, sent on when it releases them. */
-  held: (() => void)[];
-}
-
-interface HostRouteRouter {
-  rules: HostRouteRule[];
-}
-
-const pageRouters = new WeakMap<Page, HostRouteRouter>();
-
-async function getOrInstallRouter(page: Page): Promise<HostRouteRouter> {
-  const existing = pageRouters.get(page);
-  if (existing) return existing;
-
-  const router: HostRouteRouter = { rules: [] };
-  pageRouters.set(page, router);
-
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => ws.send(message));
-    ws.onMessage((message) => {
-      const request = parseWsJsonFrame<RequestFrame>(message)?.message;
-      let match: { answer: HostAnswer; rule: HostRouteRule } | null = null;
-      if (request) {
-        for (const rule of router.rules) {
-          const answer = rule.decide(request);
-          if (answer && answer !== "answer") {
-            match = { answer, rule };
-            break;
-          }
-        }
-      }
-      if (!match || !request || match.answer === "answer") {
-        server.send(message);
-        return;
-      }
-      if (match.answer === "hold") {
-        match.rule.held.push(() => server.send(message));
-        return;
-      }
-      ws.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "rpc_error",
-            payload: {
-              requestId: request.requestId,
-              requestType: request.type,
-              error: match.rule.error,
-              code: "transport",
-            },
-          },
-        }),
-      );
-    });
-  });
-
-  return router;
-}
-
-/**
- * Installs or appends a rule answering host requests as `decide` says (`null` / `"answer"`
- * passes through, `"refuse"` replies with `error`, `"hold"` buffers until the returned function).
- */
-async function routeHostRequests(
-  page: Page,
-  decide: (request: HostRequest) => HostAnswer | null,
-  error: string,
-): Promise<() => void> {
-  const router = await getOrInstallRouter(page);
-  const rule: HostRouteRule = { decide, error, held: [] };
-  router.rules.push(rule);
-  return () => {
-    for (const send of rule.held.splice(0)) send();
-  };
-}
-
 /** The host answers everything except the requests `fails` picks, which get `error`. */
 async function failHostRequests(
   page: Page,
-  fails: (request: HostRequest) => boolean,
+  fails: (request: ClientRequest) => boolean,
   error: string,
 ): Promise<void> {
-  await routeHostRequests(page, (request) => (fails(request) ? "refuse" : "answer"), error);
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  gate.routeClientRequests((request) => (fails(request) ? "refuse" : "answer"), error);
 }
 
 export async function failArchiveSearch(page: Page, query: string): Promise<void> {
@@ -173,16 +79,16 @@ export async function failArchiveLookup(page: Page, workspaceId: string): Promis
  */
 export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() => void> {
   let unarchives = 0;
-  return routeHostRequests(
-    page,
-    (request) => {
-      if (request.type !== "workspace.recovery.restore.request") return "answer";
-      unarchives += 1;
-      if (unarchives === 1) return "refuse";
-      return unarchives === 2 ? "hold" : "answer";
-    },
-    "Test unarchive failure.",
-  );
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  const route = gate.routeClientRequests((request) => {
+    if (request.type !== "workspace.recovery.restore.request") return "answer";
+    unarchives += 1;
+    if (unarchives === 1) return "refuse";
+    return unarchives === 2 ? "hold" : "answer";
+  }, "Test unarchive failure.");
+  return () => {
+    route.release();
+  };
 }
 
 export interface HeldArchiveAnswers {
@@ -190,6 +96,8 @@ export interface HeldArchiveAnswers {
   hold(): void;
   /** Sends the held requests on, and answers the rest at once again. */
   release(): void;
+  /** Waits for at least one held request, releases it, and awaits all matching replies. */
+  releaseAndWait(): Promise<void>;
 }
 
 /**
@@ -202,7 +110,7 @@ export async function holdArchivedListAnswers(
   list: "archived-agents" | "archived-workspaces",
 ): Promise<HeldArchiveAnswers> {
   let holding = false;
-  const asks = (request: HostRequest) =>
+  const asks = (request: ClientRequest) =>
     list === "archived-agents"
       ? request.type === "agent.archive.sync.request" ||
         (request.type === "fetch_agent_history_request" && request.filter?.archivedOnly === true)
@@ -210,8 +118,8 @@ export async function holdArchivedListAnswers(
         (request.type === "workspace.archive.list.request" &&
           !request.query &&
           !request.workspaceId);
-  const releaseHeld = await routeHostRequests(
-    page,
+  const gate = await getOrInstallDaemonWebSocketGate(page);
+  const route = gate.routeClientRequests(
     (request) => (holding && asks(request) ? "hold" : "answer"),
     "Held archive list answers do not fail.",
   );
@@ -221,7 +129,15 @@ export async function holdArchivedListAnswers(
     },
     release: () => {
       holding = false;
-      releaseHeld();
+      route.release();
+    },
+    releaseAndWait: async () => {
+      await route.waitForHeldRequest({ requireRequestId: true });
+      holding = false;
+      const requestIds = route.release();
+      for (const requestId of requestIds) {
+        await route.waitForResponse(requestId);
+      }
     },
   };
 }
@@ -292,13 +208,4 @@ export async function expectArchivedList(panel: Locator, titles: readonly string
   for (const [index, title] of titles.entries()) {
     await expect(rows.nth(index)).toContainText(title);
   }
-}
-
-/** Each result's time reads in full. Text cut off by an ellipsis still has all of it in the DOM. */
-export async function expectResultTimesUncut(panel: Locator, count: number): Promise<void> {
-  const times = panel.getByTestId("command-center-result-timestamp");
-  await expect(times).toHaveCount(count, { timeout: 30_000 });
-  await expect
-    .poll(() => times.evaluateAll((nodes) => nodes.filter((n) => n.scrollWidth > n.clientWidth)))
-    .toHaveLength(0);
 }

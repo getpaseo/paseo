@@ -8,9 +8,14 @@ export declare function preloadMarkdownParser(): Promise<void>;
 export declare function getLoadedKaTeX(): null;
 export declare function registerKaTeXStyleLoader(_loader: () => Promise<void> | void): void;
 export type { EnrichedMarkdownTextProps, StreamingConfig, MarkdownStyle, Md4cFlags, ContextMenuItem as TextContextMenuItem, SelectionMenuConfig as TextSelectionMenuConfig, SelectionMenuPluralLabels as TextSelectionMenuPluralLabels, } from './native/EnrichedMarkdownText';
-export type { LinkPressEvent, LinkLongPressEvent, ImagePressEvent, TaskListItemPressEvent, CopyPressEvent, LatexErrorEvent, CodeBlockPressEvent, } from './types/events';
+export type { LinkPressEvent, LinkLongPressEvent, LinkContextMenuEvent, ImagePressEvent, TaskListItemPressEvent, CopyPressEvent, LatexErrorEvent, CodeBlockPressEvent, } from './types/events';
 export type { AccessibilityLabels, ResolvedAccessibilityLabels, } from './types/AccessibilityLabels';
 export { DEFAULT_ACCESSIBILITY_LABELS, resolveAccessibilityLabels, } from './accessibilityLabelDefaults';
 export { EnrichedMarkdownTextInput } from './EnrichedMarkdownTextInput';
+import { type CodeHighlighter } from './codeHighlighter';
 export type { EnrichedMarkdownTextInputProps, EnrichedMarkdownTextInputInstance, MarkdownTextInputStyle, StyleState, ContextMenuItem, InputSelectionMenuConfig, FormatMenuConfig, MarkdownShortcutsConfig, OnKeyPressEvent, OnLinkDetected, OnStartMentionEvent, OnChangeMentionEvent, OnEndMentionEvent, CaretRect, HeadingLevel, HeadingStyle, } from './EnrichedMarkdownTextInput';
+export type { CodeHighlighter, CodeHighlightSpan, } from './codeHighlighter';
+export type { CodeHighlightRole } from './codeHighlightRoles';
+/** Rejects in a build that lacks the native module. */
+export declare function loadCodeHighlighter(): Promise<CodeHighlighter>;
 //# sourceMappingURL=index.d.ts.map

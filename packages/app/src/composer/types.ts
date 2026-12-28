@@ -16,5 +16,7 @@ export interface MessagePayload {
 export interface TextReplacement {
   kind: "initial" | "hydrated" | "replace";
   key: string;
+  /** The draft the text belongs to. The editor never carries one draft's input into another. */
+  documentKey: string;
   text: string;
 }

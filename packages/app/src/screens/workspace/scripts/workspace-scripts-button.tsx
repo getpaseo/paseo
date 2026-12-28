@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import {
   invokeWorkspacePortForward,
   resolveWorkspacePortForwardTarget,
@@ -200,7 +200,7 @@ function ServiceForwardControls({ target }: { target: WorkspacePortForwardTarget
   const toast = useToast();
   const client = useQueryClient();
   const key = ["workspace-port-forward", target] as const;
-  const current = useFetchQuery({
+  const current = useLocalQuery({
     queryKey: key,
     queryFn: async () => {
       try {
@@ -590,12 +590,12 @@ function ScriptRow({
   }, [start, script.scriptName]);
 
   const handleStop = useCallback(() => {
-    stop(script.scriptName);
-  }, [stop, script.scriptName]);
+    stop(script);
+  }, [stop, script]);
 
   const handleRestart = useCallback(() => {
-    restart(script.scriptName);
-  }, [restart, script.scriptName]);
+    restart(script);
+  }, [restart, script]);
 
   const scriptNameStyle = useMemo(
     () => (isRunning ? [styles.scriptName, styles.scriptNameActive] : styles.scriptName),
