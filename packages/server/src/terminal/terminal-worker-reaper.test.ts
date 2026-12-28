@@ -899,6 +899,95 @@ describe("terminal worker reaper without process identity", () => {
     );
   });
 
+  it.each([7, 8, 9, 10])(
+    "gracefully shuts down a protocol %i worker socket over its matching frame codec without SIGKILL",
+    async (protocolVersion) => {
+      const home = makeHome();
+      const socketPath =
+        process.platform === "win32"
+          ? `\\\\.\\pipe\\paseo-test-graceful-v${protocolVersion}-${Date.now()}-record-under-test`
+          : path.join(home, `graceful-v${protocolVersion}-record-under-test.sock`);
+      const secret = `secret-v${protocolVersion}`;
+      const worker = spawn(
+        process.execPath,
+        [
+          "-e",
+          `
+            const net = require("node:net");
+            const v8 = require("node:v8");
+            const useNeutral = ${protocolVersion} >= 10;
+            function sendFrame(socket, value) {
+              const payload = useNeutral
+                ? Buffer.concat([Buffer.from([0x01]), Buffer.from(JSON.stringify(value), "utf8")])
+                : v8.serialize(value);
+              const hdr = Buffer.alloc(4);
+              hdr.writeUInt32BE(payload.length, 0);
+              socket.write(Buffer.concat([hdr, payload]));
+            }
+            function decodePayload(payload) {
+              if (!useNeutral) {
+                if (payload[0] !== 0xff) throw new Error("expected legacy v8 payload");
+                return v8.deserialize(payload);
+              }
+              if (payload[0] !== 0x01) throw new Error("expected neutral json payload");
+              return JSON.parse(payload.toString("utf8", 1));
+            }
+            const server = net.createServer((socket) => {
+              socket.on("error", () => {});
+              let buf = Buffer.alloc(0);
+              socket.on("data", (chunk) => {
+                buf = Buffer.concat([buf, chunk]);
+                while (buf.length >= 4) {
+                  const len = buf.readUInt32BE(0);
+                  if (buf.length < 4 + len) break;
+                  const msg = decodePayload(buf.subarray(4, 4 + len));
+                  buf = buf.subarray(4 + len);
+                  if (msg.type === "hello" && msg.secret === ${JSON.stringify(secret)}) {
+                    sendFrame(socket, {
+                      type: "helloAck",
+                      pid: process.pid,
+                      protocolVersion: ${protocolVersion},
+                    });
+                  } else if (msg.type === "shutdown") {
+                    sendFrame(socket, { type: "response", requestId: msg.requestId, ok: true });
+                    server.close(() => process.exit(0));
+                  }
+                }
+              });
+            });
+            server.listen(${JSON.stringify(socketPath)}, () => process.stdout.write("ready\\n"));
+            setInterval(() => {}, 1e9);
+          `,
+          "--",
+          "--paseo-terminal-worker",
+          "record-under-test",
+        ],
+        { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+      );
+      children.push(worker);
+      await new Promise((resolve) => worker.stdout!.once("data", resolve));
+      const recordPath = writeRecord(home, {
+        pid: worker.pid!,
+        protocolVersion,
+        socketPath,
+        secret,
+        identity: undefined,
+      });
+
+      const result = await reapTerminalWorkers({
+        paseoHome: home,
+        inspector: noIdentity,
+        gracefulMs: 5_000,
+      });
+
+      expect(result).toEqual({ records: 1, retired: 1, signaled: [] });
+      await waitUntilGone(worker.pid!);
+      expect(isAlive(worker.pid!)).toBe(false);
+      expect(existsSync(recordPath)).toBe(false);
+      expect(await readUnconfirmedTerminalCleanup(home)).toEqual([]);
+    },
+  );
+
   it.skipIf(isPlatform("win32"))(
     "never signals a live terminal program recorded without a birth time",
     async () => {

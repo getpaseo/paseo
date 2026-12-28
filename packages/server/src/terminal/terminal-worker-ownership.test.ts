@@ -1,4 +1,8 @@
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 import { spawn } from "node:child_process";
+import { createServer, type Server, type Socket } from "node:net";
+import path from "node:path";
+import { deserialize as v8Deserialize, serialize as v8Serialize } from "node:v8";
 import { describe, expect, it } from "vitest";
 import type {
   ManagedProcessCommandRunner,
@@ -55,6 +59,30 @@ function workerRecord(overrides: Partial<TerminalWorkerRecord> = {}): TerminalWo
     terminals: [],
     ...overrides,
   };
+}
+
+function handleLegacyAuthSocket(socket: Socket): void {
+  let buf = Buffer.alloc(0);
+  socket.on("data", (chunk: Buffer) => {
+    buf = Buffer.concat([buf, chunk]);
+    if (buf.length < 4) return;
+    const len = buf.readUInt32BE(0);
+    if (buf.length < 4 + len) return;
+    const payload = buf.subarray(4, 4 + len);
+    expect(payload[0]).toBe(0xff);
+    const msg = v8Deserialize(payload) as { type: string; secret: string };
+    if (msg.type === "hello" && msg.secret === "legacy-secret") {
+      const ack = v8Serialize({ type: "helloAck", pid: process.pid, protocolVersion: 5 });
+      const hdr = Buffer.allocUnsafe(4);
+      hdr.writeUInt32BE(ack.length, 0);
+      socket.write(Buffer.concat([hdr, ack]));
+    }
+  });
+}
+
+function listenLegacyAuthServer(socketPath: string): Promise<Server> {
+  const server = createServer(handleLegacyAuthSocket);
+  return new Promise((resolve) => server.listen(socketPath, () => resolve(server)));
 }
 
 async function deadPid(): Promise<number> {
@@ -385,5 +413,32 @@ describe("terminal worker ownership", () => {
       status: "unverified",
       reason: expect.stringContaining("Get-CimInstance"),
     });
+  });
+
+  it("authenticates an accepting legacy socket over legacy v8 framing before forced termination", async () => {
+    const dir = createTempDirSync("tw-legacy-auth-", { cleanup: "manual" });
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\paseo-legacy-auth-${Date.now()}`
+        : path.join(dir, "legacy-worker.sock");
+    const server = await listenLegacyAuthServer(socketPath);
+    try {
+      const record = workerRecord({
+        protocolVersion: 5,
+        socketPath,
+        secret: "legacy-secret",
+      });
+      const ownership = await authorizeTerminalWorkerTermination(record, {
+        inspector: inspectorReturning({
+          status: "error",
+          error: new Error("should not inspect"),
+        }),
+        probeSocket: async () => "accepting",
+      });
+      expect(ownership).toEqual({ status: "owned" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      removeTempDirSync(dir);
+    }
   });
 });

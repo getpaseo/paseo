@@ -50,7 +50,7 @@ const paseoHome = join(root, "home");
 const cliHome = join(root, "os-home");
 const workDir = join(root, "work");
 for (const dir of [paseoHome, cliHome, workDir]) mkdirSync(dir, { recursive: true });
-const currentProtocolVersion = 9;
+const currentProtocolVersion = 10;
 const zsh = ["/bin/zsh", "/usr/bin/zsh"].find((candidate) => existsSync(candidate)) ?? null;
 
 interface Installation {
@@ -465,8 +465,8 @@ try {
   });
   console.log(`Competing listener owns released port ${releasedPort}`);
 
-  // Protocols 0–7 have no draining adapter. Protocol 8 is the supported previous wire;
-  // its classification is covered by terminal-worker-protocol.test.ts.
+  // Protocols 0–7 have no draining adapter. Protocols 8 (0.23.x) and 9 are the supported previous
+  // wires; their classification is covered by terminal-worker-protocol.test.ts.
   for (const protocolVersion of [0, 1, 2, 3, 4, 5, 6, 7]) {
     console.log(`Test 4: obsolete protocol ${protocolVersion} is closed before serving terminals`);
     const obsolete = await leaveWorkerWithProtocol(

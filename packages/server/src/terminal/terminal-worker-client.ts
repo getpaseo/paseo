@@ -1,7 +1,11 @@
 import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { createConnection } from "node:net";
-import { attachFramedSocket, type FramedSocket } from "./terminal-worker-frames.js";
+import {
+  attachFramedSocket,
+  frameCodecForProtocolVersion,
+  type FramedSocket,
+} from "./terminal-worker-frames.js";
 import {
   TERMINAL_WORKER_PROTOCOL_VERSION,
   type TerminalWorkerHello,
@@ -81,9 +85,11 @@ function isHelloAck(message: unknown): message is TerminalWorkerHelloAck {
 export function connectTerminalWorker(input: {
   socketPath: string;
   secret: string;
+  protocolVersion?: number | string;
   timeoutMs?: number;
 }): Promise<TerminalWorkerConnection> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const codec = frameCodecForProtocolVersion(input.protocolVersion);
   return new Promise((resolve, reject) => {
     const socket = createConnection(input.socketPath);
     let connection: SocketTerminalWorkerConnection | null = null;
@@ -102,20 +108,28 @@ export function connectTerminalWorker(input: {
         ),
       );
     }, timeoutMs);
-    const framed = attachFramedSocket(socket, (message) => {
-      if (connection) {
-        connection.deliver(message as TerminalWorkerToParentMessage);
-        return;
-      }
-      if (!isHelloAck(message)) {
-        fail(new TerminalWorkerConnectError("Terminal worker sent an unexpected first frame"));
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      connection = new SocketTerminalWorkerConnection(framed, message.pid, message.protocolVersion);
-      resolve(connection);
-    });
+    const framed = attachFramedSocket(
+      socket,
+      (message) => {
+        if (connection) {
+          connection.deliver(message as TerminalWorkerToParentMessage);
+          return;
+        }
+        if (!isHelloAck(message)) {
+          fail(new TerminalWorkerConnectError("Terminal worker sent an unexpected first frame"));
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        connection = new SocketTerminalWorkerConnection(
+          framed,
+          message.pid,
+          message.protocolVersion,
+        );
+        resolve(connection);
+      },
+      codec,
+    );
     // `on`, not `once`: an error after authentication must not go unhandled. `close`
     // follows every socket error and ends the connection.
     socket.on("error", (error) => {
