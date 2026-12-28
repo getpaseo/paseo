@@ -37,18 +37,22 @@ describe("SheetBottomInset", () => {
 });
 
 describe("getCompactSheetKeyboardBehavior", () => {
-  it("lifts a short single-snap sheet on Android", () => {
-    expect(getCompactSheetKeyboardBehavior(["40%"], "android")).toBe("interactive");
+  it.each(["android", "ios"] as const)("lifts a short single-snap sheet on %s", (platform) => {
+    expect(getCompactSheetKeyboardBehavior(["40%"], platform)).toBe("interactive");
   });
 
-  it("keeps tall single-snap sheets extending so the handle stays below the status bar", () => {
-    expect(getCompactSheetKeyboardBehavior(["90%"], "android")).toBe("extend");
-    expect(getCompactSheetKeyboardBehavior(["92%"], "android")).toBe("extend");
-  });
+  it.each(["android", "ios"] as const)(
+    "keeps tall single-snap sheets extending on %s so the handle stays below the status bar",
+    (platform) => {
+      expect(getCompactSheetKeyboardBehavior(["90%"], platform)).toBe("extend");
+      expect(getCompactSheetKeyboardBehavior(["92%"], platform)).toBe("extend");
+    },
+  );
 
-  it("keeps multi-snap sheets and other platforms extending", () => {
+  it("keeps multi-snap sheets and web extending", () => {
     expect(getCompactSheetKeyboardBehavior(["40%", "90%"], "android")).toBe("extend");
-    expect(getCompactSheetKeyboardBehavior(["40%"], "ios")).toBe("extend");
+    expect(getCompactSheetKeyboardBehavior(["40%", "90%"], "ios")).toBe("extend");
+    expect(getCompactSheetKeyboardBehavior(["40%"], "web")).toBe("extend");
   });
 });
 
