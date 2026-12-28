@@ -3,12 +3,7 @@ import { decodeString } from "micromark-util-decode-string";
 import type { Code, Definition, Root, RootContent } from "mdast";
 import type { ReactElement } from "react";
 import { endsInOpenFence } from "../streaming-stabilize";
-import {
-  markdownAfterFence,
-  recordCodeColumns,
-  type CutFence,
-  type FenceContainer,
-} from "./after-fence";
+import { markdownAfterFence, type CutFence, type FenceContainer } from "./after-fence";
 import { codeFencePhase, normalizeLanguage, type CodeFenceRegistry } from "./registry";
 
 export type CodeFenceSegment =
@@ -59,7 +54,6 @@ export function splitCodeFences(
   const definitions = new Map<string, Definition>();
   const inOpenFence = streaming && endsInOpenFence(markdown);
   const contentEnd = markdown.trimEnd().length;
-  const codeColumns = new Map<number, number>();
   let previousCut: CutFence | null = null;
   // Keys count every code block and not only the ones cut out, so a mounted renderer keeps its
   // identity when an earlier fence is accepted or declined, or the text around it changes length.
@@ -68,7 +62,7 @@ export function splitCodeFences(
 
   function pushMarkdown(end: number): void {
     const source = previousCut
-      ? markdownAfterFence(markdown, previousCut, end, codeColumns)
+      ? markdownAfterFence(markdown, previousCut, end)
       : markdown.slice(0, end);
     if (source.trim())
       segments.push({ kind: "markdown", key: `markdown:${previousFence}`, source });
@@ -82,7 +76,6 @@ export function splitCodeFences(
       if ("children" in node) node.children.forEach((child) => visit(child, inside));
       return;
     }
-    recordCodeColumns(markdown, node, codeColumns);
     const ordinal = String(codeBlocks++);
     const element = registry.render({
       code: node.value,

@@ -365,6 +365,43 @@ describe("Markdown after a fence in a container", () => {
     expect(drawing(source).at(-1)).toEqual([{ "10.": [{ code: ["all:\n\tcmd"] }, "after"] }]);
   });
 
+  it("ends an unclosed fence where its item or quote ended", () => {
+    expect(
+      drawing(
+        lines(
+          "1. One",
+          "   ~~~mermaid",
+          "   graph TD",
+          "   ~~~",
+          "   ~~~~ts",
+          "   x",
+          "   ~~~",
+          "",
+          "2. Two",
+        ),
+      ).at(-1),
+    ).toEqual([{ code: ["x\n~~~"] }, { "2.": ["Two"] }]);
+    expect(
+      drawing(lines("> - ```mermaid", ">   ```", ">", ">   ```ts", ">", "> - b", "", "After")).at(
+        -1,
+      ),
+    ).toEqual([{ blockquote: [{ code: [""] }, { "-": ["b"] }] }, "After"]);
+  });
+
+  it("keeps tabs in code after the outermost list", () => {
+    const source = lines("- ```mermaid", "  ```", "", "```make", "all:", "\tcmd", "```");
+    expect(drawing(source).at(-1)).toEqual([{ code: ["all:\n\tcmd"] }]);
+  });
+
+  it("adds no fence after one that is closed, or that the document ends in", () => {
+    const item = lines("- ```mermaid", "  ```", "", "  ```ts", "  x");
+    expect(drawing(lines(item, "     ```", "- b")).at(-1)).toEqual([
+      { code: ["x"] },
+      { "-": ["b"] },
+    ]);
+    expect(summarize(split(item)).at(-1)).toEqual({ markdown: "```ts\nx" });
+  });
+
   it("draws no empty quote or fragment beside a fence", () => {
     expect(drawing("> ```mermaid\n> graph TD\n> ```\n\nAfter")).toEqual(["FENCE", ["After"]]);
     expect(drawing(`- a\n\n  \`\`\`mermaid\n  \`\`\`\n\n  \`\`\`mermaid\n  \`\`\``)).toEqual([

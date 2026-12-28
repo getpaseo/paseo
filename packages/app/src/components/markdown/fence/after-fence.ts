@@ -1,4 +1,4 @@
-import type { Blockquote, Code, List, ListItem } from "mdast";
+import type { Blockquote, Code, List, ListItem, RootContent } from "mdast";
 import { matchListMarkerAt } from "../block-scan";
 
 export type FenceContainer = Blockquote | List | ListItem;
@@ -16,6 +16,8 @@ type ContainerPrefix = { kind: "quote" } | { kind: "item"; columns: number };
 interface Part {
   quotes: number;
   lines: string[];
+  /** Closes a fence that only the container's end closed, which `lines` no longer show. */
+  fenceEnd: string | null;
 }
 
 const TAB_STOP = 4;
@@ -99,8 +101,11 @@ function containerEnd(source: string, container: FenceContainer): number {
   return restOfLine.trim() ? offset! - (column - 1) : offset!;
 }
 
-/** Records, by line number, the column where the code of a fenced block starts. */
-export function recordCodeColumns(source: string, node: Code, columns: Map<number, number>): void {
+/** Records, by line number, the column where the code of every fenced block in a node starts. */
+function recordCodeColumns(source: string, node: RootContent, columns: Map<number, number>): void {
+  if ("children" in node)
+    node.children.forEach((child) => recordCodeColumns(source, child, columns));
+  if (node.type !== "code") return;
   const { start, end } = node.position!;
   if (!/[`~]/.test(source[start.offset!])) return;
   const codeColumn = expandTabs(
@@ -150,6 +155,27 @@ function renumberItem(lines: string[], lineCount: number, number: number): strin
   });
 }
 
+/**
+ * The line that closes the fence a container ends in, or `null` if there is none or it has its own.
+ * `lines` run to the container's end, and `startLine` is the number of the first one.
+ */
+function missingFenceEnd(
+  lines: readonly string[],
+  startLine: number,
+  container: FenceContainer,
+  prefixes: readonly ContainerPrefix[],
+): string | null {
+  const last = container.children.at(-1);
+  if (last?.type !== "code" || last.position!.start.line < startLine) return null;
+  const [opening, ...rest] = lines
+    .slice(last.position!.start.line - startLine)
+    .map((line) => unwrapLine(line, prefixes).trimEnd());
+  const fence = opening?.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+  if (!fence) return null;
+  const ending = rest.findLast((line) => line)?.match(/^ {0,3}(`+|~+)$/)?.[1];
+  return ending?.startsWith(fence) ? null : fence;
+}
+
 function trimBlankLines(lines: string[]): string[] {
   const first = lines.findIndex((line) => line.trim());
   if (first < 0) return [];
@@ -167,36 +193,46 @@ function partAfter({
 }: {
   text: string;
   startLine: number;
-  container: FenceContainer | undefined;
+  container: FenceContainer | null;
   child: FenceContainer | Code;
   prefixes: readonly ContainerPrefix[];
   codeColumns: ReadonlyMap<number, number>;
 }): Part {
+  const sourceLines = text.split(LINE_ENDING);
+  if (!container) return { quotes: 0, lines: trimBlankLines(sourceLines), fenceEnd: null };
+
   const quotes = prefixes.filter((prefix) => prefix.kind === "quote").length;
   const lines = trimBlankLines(
-    text
-      .split(LINE_ENDING)
-      .map((line, index) => unwrapLine(line, prefixes, codeColumns.get(startLine + index))),
+    sourceLines.map((line, index) =>
+      unwrapLine(line, prefixes, codeColumns.get(startLine + index)),
+    ),
   );
-  if (container?.type !== "list" || !container.ordered) return { quotes, lines };
+  const fenceEnd = missingFenceEnd(sourceLines, startLine, container, prefixes);
+  if (container.type !== "list" || !container.ordered) return { quotes, lines, fenceEnd };
 
   const index = container.children.indexOf(child as ListItem) + 1;
   const nextItem = container.children.at(index);
-  if (!nextItem || lines.length === 0) return { quotes, lines };
+  if (!nextItem || lines.length === 0) return { quotes, lines, fenceEnd };
   const { start, end } = nextItem.position!;
   return {
     quotes,
     lines: renumberItem(lines, end.line - start.line + 1, (container.start ?? 1) + index),
+    fenceEnd,
   };
 }
 
 function joinParts(parts: readonly Part[]): string {
   const output: string[] = [];
-  for (const { quotes, lines } of parts) {
-    const separated = output.length > 0 ? ["", LIST_BREAK, "", ...lines] : lines;
+  function push(quotes: number, lines: readonly string[]): void {
     const marks = "> ".repeat(quotes);
-    output.push(...separated.map((line) => (line ? marks + line : marks.trimEnd())));
+    output.push(...lines.map((line) => (line ? marks + line : marks.trimEnd())));
   }
+  parts.forEach(({ quotes, lines }, index) => {
+    const previous = parts[index - 1];
+    if (previous?.fenceEnd) push(previous.quotes, [previous.fenceEnd]);
+    if (previous) push(quotes, ["", LIST_BREAK, ""]);
+    push(quotes, lines);
+  });
   return output.join("\n");
 }
 
@@ -211,16 +247,17 @@ export function markdownAfterFence(
   source: string,
   { node, containers }: CutFence,
   end: number,
-  codeColumns: ReadonlyMap<number, number>,
 ): string {
   let from = node.position!.end.offset!;
   if (containers.length === 0) return source.slice(from, end);
 
+  const codeColumns = new Map<number, number>();
+  recordCodeColumns(source, containers[0], codeColumns);
   let startLine = node.position!.end.line;
   const parts: Part[] = [];
   // Innermost first, which is the order they end in. The document is around all of them.
   for (let depth = containers.length; depth >= 0; depth--) {
-    const container = containers[depth - 1];
+    const container = depth > 0 ? containers[depth - 1] : null;
     const to = container ? Math.min(containerEnd(source, container), end) : end;
     const text = source.slice(from, to);
     const part = partAfter({
