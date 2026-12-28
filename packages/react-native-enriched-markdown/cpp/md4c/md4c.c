@@ -5400,6 +5400,7 @@ abort:
 #define MD_BLOCK_CONTAINER          (MD_BLOCK_CONTAINER_OPENER | MD_BLOCK_CONTAINER_CLOSER)
 #define MD_BLOCK_LOOSE_LIST         0x04
 #define MD_BLOCK_SETEXT_HEADER      0x08
+#define MD_BLOCK_CLOSED_FENCE       0x10
 
 struct MD_BLOCK_tag {
     MD_BLOCKTYPE type  :  8;
@@ -5543,6 +5544,7 @@ md_setup_fenced_code_detail(MD_CTX* ctx, const MD_BLOCK* block, MD_BLOCK_CODE_DE
     MD_CHECK(md_build_attribute(ctx, STR(beg), lang_end - beg, 0, &det->lang, lang_build));
 
     det->fence_char = fence_ch;
+    det->is_closed = (block->flags & MD_BLOCK_CLOSED_FENCE) != 0;
 
 abort:
     return ret;
@@ -6712,6 +6714,8 @@ md_analyze_line(MD_CTX* ctx, OFF beg, OFF* p_end,
                 if(md_is_closing_code_fence(ctx, CH(pivot_line->beg), off, &off)) {
                     line->type = MD_LINE_BLANK;
                     ctx->last_line_has_list_loosening_effect = false;
+                    /* The block of the pivot line stays open until this line is processed. */
+                    ctx->current_block->flags |= MD_BLOCK_CLOSED_FENCE;
                     break;
                 }
             }

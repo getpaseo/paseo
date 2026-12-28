@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { resolveSyntaxColors } from "@getpaseo/highlight/themes";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   openFileExplorer,
@@ -9,6 +10,12 @@ import {
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
+
+/** A `#rrggbb` theme color in the form the browser reports a computed color. */
+function cssColor(hex: string): string {
+  const [red, green, blue] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  return `rgb(${red}, ${green}, ${blue})`;
+}
 
 const DIFF_FIXTURE = [
   "Here is a diff block:",
@@ -54,6 +61,16 @@ const DIFF_FIXTURE = [
   "",
   "```sql",
   "SELECT id, name FROM users WHERE active = TRUE;",
+  "```",
+  "",
+  "Zig and a JSX component:",
+  "",
+  "```zig",
+  "comptime var total: u32 = 0;",
+  "```",
+  "",
+  "```tsx",
+  'export const Page = () => <HeaderBadge tone="new" />;',
   "```",
 ].join("\n");
 
@@ -146,6 +163,13 @@ test.describe("diff and patch syntax highlighting", () => {
         await expect(kotlinVal).toHaveCSS("color", expectedKeyword);
         await expect(tomlHost).toHaveCSS("color", expectedProperty);
         await expect(sqlSelect).toHaveCSS("color", expectedKeyword);
+
+        const zigKeyword = message.getByText("comptime", { exact: true });
+        const jsxComponent = message.getByText("HeaderBadge", { exact: true });
+        // "one" is the syntax theme a new install uses.
+        const expectedClass = cssColor(resolveSyntaxColors("one", theme).class);
+        await expect(zigKeyword).toHaveCSS("color", expectedKeyword);
+        await expect(jsxComponent).toHaveCSS("color", expectedClass);
 
         await saveScreenshot(page, `chat-diff-patch-${theme}.png`);
       } finally {

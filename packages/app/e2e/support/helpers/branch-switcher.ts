@@ -33,7 +33,22 @@ export async function switchBranchFromChangesPanel(
   input: { from: string; to: string },
 ): Promise<void> {
   await branchSwitcherTrigger(page, input.from).click();
+  await pickBranch(page, input.to);
+}
 
+export async function switchBranchFromDetachedHead(
+  page: Page,
+  input: { commit: string; to: string },
+): Promise<void> {
+  await page
+    .getByTestId("changes-repository-header")
+    .getByRole("button", { name: `Detached at ${input.commit}. Press to switch branch.` })
+    .filter({ visible: true })
+    .click();
+  await pickBranch(page, input.to);
+}
+
+async function pickBranch(page: Page, branchName: string): Promise<void> {
   const picker = page.getByTestId("combobox-desktop-container");
   await expect(picker).toBeVisible({ timeout: 30_000 });
 
@@ -42,9 +57,9 @@ export async function switchBranchFromChangesPanel(
   // first guarantees a single, unambiguous match.
   const search = page.getByPlaceholder("Filter branches...");
   await expect(search).toBeVisible({ timeout: 30_000 });
-  await search.fill(input.to);
+  await search.fill(branchName);
 
-  const option = picker.getByText(input.to, { exact: true });
+  const option = picker.getByText(branchName, { exact: true });
   await expect(option).toBeVisible({ timeout: 30_000 });
   await option.click();
 

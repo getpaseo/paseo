@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 import type { ShellHeaderVariant } from "@/shell-layout/types";
-import { WorkspaceTabMeasurementScope } from "./workspace-desktop-tabs-row";
 import type { WorkspaceTabDescriptor } from "./workspace-tabs-types";
 
 /**
@@ -20,11 +19,7 @@ export function AdaptiveWorkspaceChrome({
 }) {
   const centerChrome = useCenterChromeLayout();
   const resolvedVariant = headerVariant ?? centerChrome.headerVariant;
-  return (
-    <WorkspaceTabMeasurementScope>
-      {compactHeader === null || resolvedVariant === "full" ? children : compactHeader}
-    </WorkspaceTabMeasurementScope>
-  );
+  return compactHeader === null || resolvedVariant === "full" ? children : compactHeader;
 }
 
 /** One pane's tabs, as its compact tab switcher and pane menu need them. */

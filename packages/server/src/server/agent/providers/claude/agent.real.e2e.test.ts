@@ -18,7 +18,7 @@ import {
 } from "../../../daemon-e2e/real-provider-test-config.js";
 import { findExecutable } from "../../../../executable-resolution/executable-resolution.js";
 import { withTimeout } from "../../../../utils/promise-timeout.js";
-import { claudeQuery } from "./query.js";
+import { claudeQuery, loadClaudeQuery } from "./query.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 
 const logger = pino({ level: "silent" });
@@ -208,14 +208,7 @@ describe("ClaudeAgentSession integration", () => {
         type: "turn_started",
         provider: "claude",
       });
-      expect(
-        events.some(
-          (event) =>
-            event.type === "timeline" &&
-            event.item.type === "assistant_message" &&
-            compactText(event.item.text).includes("hello_world"),
-        ),
-      ).toBe(true);
+      expect(compactText(getAssistantText(events))).toContain("hello_world");
       expect(events.at(-1)).toMatchObject({
         type: "turn_completed",
         provider: "claude",
@@ -254,7 +247,12 @@ describe("ClaudeAgentSession integration", () => {
           pathToClaudeCodeExecutable: claudeBinary,
         },
       },
-      { runtimeSettings: getRealProviderRuntimeSettings("claude") },
+      {
+        runtimeSettings: getRealProviderRuntimeSettings("claude"),
+        launchEnv: undefined,
+        wrap: undefined,
+        queryFactory: await loadClaudeQuery(),
+      },
     );
 
     try {

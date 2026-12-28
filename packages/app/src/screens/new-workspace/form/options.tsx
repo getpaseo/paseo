@@ -102,7 +102,7 @@ export function NoProjectOption({
 
 export function AddProjectOption({ onPress }: { onPress: () => void }): ReactElement {
   const { t } = useTranslation();
-  const openProjectKeys = useShortcutKeys("paseo/project.open");
+  const openProjectKeys = useShortcutKeys("paseo.project.open");
   const shortcut = useMemo(
     () => (openProjectKeys ? <Shortcut chord={openProjectKeys} /> : null),
     [openProjectKeys],

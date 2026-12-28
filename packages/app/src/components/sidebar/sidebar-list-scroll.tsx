@@ -5,15 +5,27 @@ import {
   useEffect,
   useMemo,
   useRef,
-  type ComponentProps,
+  type ComponentType,
   type ReactNode,
+  type Ref,
 } from "react";
-import { ScrollView, View, type CellRendererProps, type ViewStyle } from "react-native";
-import { NestableScrollContainer } from "react-native-draggable-flatlist";
+import {
+  ScrollView,
+  View,
+  type CellRendererProps,
+  type FlatList as RNFlatList,
+  type FlatListProps,
+  type ViewStyle,
+} from "react-native";
+import { FlatList as GHFlatList } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurface } from "@/components/sidebar-surface";
+import { withContentDrag } from "@/components/ui/content-drag";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import { ViewportWindow } from "@/components/viewport-window";
 import { isNative } from "@/constants/platform";
+import { useDragScrollContainer, type ScrollableRef } from "@/dnd";
 
 const RevealContext = createContext<((block: View) => Promise<void>) | null>(null);
 
@@ -27,7 +39,11 @@ function FillingCell({ children, style, onLayout }: CellRendererProps<number>) {
 }
 
 const FILL = { flexGrow: 1 } as const;
-const NATIVE_FILL_PROPS = { CellRendererComponent: FillingCell } as object;
+const CONTENT_CELL: readonly number[] = [0];
+const contentCellKey = () => "content";
+const ContentDragFlatList = withContentDrag<FlatListProps<number>, RNFlatList<number>>(
+  GHFlatList as unknown as ComponentType<FlatListProps<number> & { ref?: Ref<RNFlatList<number>> }>,
+);
 // Web vertical ScrollViews default to touch-action: auto, which makes Chromium
 // fire pointercancel on horizontal swipes instead of letting closeGesture run.
 const WEB_VIEWPORT_TOUCH_STYLE = isNative
@@ -97,80 +113,102 @@ export function SidebarListScroll({
 }) {
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ScrollableRef | null>(null);
+  const { scrollProps, scrollTo, ScrollScope } = useDragScrollContainer({
+    scrollRef,
+    axis: "vertical",
+  });
   const prevScrollResetKeyRef = useRef(scrollResetKey);
   useEffect(() => {
     if (scrollResetKey !== undefined && prevScrollResetKeyRef.current !== scrollResetKey) {
       prevScrollResetKeyRef.current = scrollResetKey;
-      scrollRef.current?.scrollTo({ y: 0, animated: false });
+      scrollTo(0, { animated: false });
     }
-  }, [scrollResetKey]);
+  }, [scrollResetKey, scrollTo]);
   const bottomInsets = useSidebarListBottomInsets();
   const topScrimHeight = useContext(TopScrimHeightContext);
+  const sidebarSurface = useSidebarSurface();
   const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);
   const topScrimStyle = useMemo(
     () => (topScrimHeight > 0 ? [styles.topScrim, { height: topScrimHeight }] : null),
     [topScrimHeight],
   );
 
-  const reveal = useCallback(async (block: View) => {
-    const [viewport, content, group] = await Promise.all([
-      measure(viewportRef.current),
-      measure(contentRef.current),
-      measure(block),
-    ]);
-    if (!viewport || !content || !group) return;
-    // Scroll until the group's end is in view, but never so far that its header leaves the top.
-    const hidden = group.y + group.height - (viewport.y + viewport.height);
-    const distance = Math.min(hidden, group.y - viewport.y);
-    if (distance <= 0) return;
-    const offset = viewport.y - content.y;
-    scrollRef.current?.scrollTo({ y: offset + distance, animated: true });
-  }, []);
-
-  const content = (
-    <View ref={contentRef} style={FILL} collapsable={false}>
-      {leading}
-      <View style={styles.rows}>
-        <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
-      </View>
-      <SidebarToastClearance />
-      {bottomInsets.list > 0 ? <View style={endClearanceStyle} /> : null}
-    </View>
+  const reveal = useCallback(
+    async (block: View) => {
+      const [viewport, content, group] = await Promise.all([
+        measure(viewportRef.current),
+        measure(contentRef.current),
+        measure(block),
+      ]);
+      if (!viewport || !content || !group) return;
+      // Scroll until the group's end is in view, but never so far that its header leaves the top.
+      const hidden = group.y + group.height - (viewport.y + viewport.height);
+      const distance = Math.min(hidden, group.y - viewport.y);
+      if (distance <= 0) return;
+      const offset = viewport.y - content.y;
+      scrollTo(offset + distance, { animated: true });
+    },
+    [scrollTo],
   );
+
+  const content = useMemo(
+    () => (
+      <ScrollScope>
+        <View ref={contentRef} style={FILL} collapsable={false}>
+          {leading}
+          <View style={styles.rows}>
+            <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+          </View>
+          <SidebarToastClearance />
+          {bottomInsets.list > 0 ? <View style={endClearanceStyle} /> : null}
+        </View>
+      </ScrollScope>
+    ),
+    [ScrollScope, bottomInsets.list, children, endClearanceStyle, leading, reveal],
+  );
+  const renderNativeContent = useCallback(() => content, [content]);
 
   return (
     <View ref={viewportRef} style={styles.viewport} collapsable={false}>
       {isNative ? (
-        <NestableScrollContainer
+        <ContentDragFlatList
           // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
           // first cancels the other so slow vertical drift during a close drag never scrolls the list.
-          {...NATIVE_FILL_PROPS}
-          // The container hands out the host scroll view, typed as gesture-handler's.
-          ref={scrollRef as unknown as ComponentProps<typeof NestableScrollContainer>["ref"]}
+          // A one-cell FlatList lets nested virtualized SortableLists window rows against this
+          // container's viewport so a closed sidebar does not mount every offscreen project.
+          ref={scrollRef as unknown as Ref<RNFlatList<number>>}
+          data={CONTENT_CELL}
+          keyExtractor={contentCellKey}
+          renderItem={renderNativeContent}
+          extraData={content}
+          CellRendererComponent={FillingCell}
           style={styles.viewport}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          {...scrollProps}
           testID={testID}
-        >
-          {content}
-        </NestableScrollContainer>
+        />
       ) : (
-        <ScrollView
-          ref={scrollRef}
-          style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID={testID}
-        >
-          {content}
-        </ScrollView>
+        <ViewportWindow scrollRef={scrollRef}>
+          <ScrollView
+            ref={scrollRef as unknown as Ref<ScrollView>}
+            style={[styles.viewport, WEB_VIEWPORT_TOUCH_STYLE]}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            {...scrollProps}
+            testID={testID}
+          >
+            {content}
+          </ScrollView>
+        </ViewportWindow>
       )}
       {topScrimStyle ? (
         <EdgeFade
           edge="top"
           solidFraction={0}
-          backdrop="surfaceSidebar"
+          backdrop={sidebarSurface}
           style={topScrimStyle}
           testID="sidebar-top-scrim"
         />
