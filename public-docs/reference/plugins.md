@@ -6022,6 +6022,12 @@ launch-wrap sandbox plugin. Open the plugin's three-dot menu under **Settings â†
 toggle **Required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
 `plugins` in `config.json`.
 
+To install and require a plugin in one step, run `paseo plugin install <source> --require`. A host
+that cannot require plugins rejects the command before installing anything. If the plugin installs
+but cannot be marked required, for example because `pluginsEnabled` is not `true`, the command exits
+with code `1` and leaves the plugin installed. Fix the reported cause, then run
+`paseo plugin require <id>`.
+
 - **Startup**: The daemon refuses to start if `pluginsEnabled` is not `true` or if any enabled
   required plugin fails to compile, load, or initialize. Schedules wait for plugins to start before
   dispatching.
