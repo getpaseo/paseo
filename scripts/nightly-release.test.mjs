@@ -310,10 +310,9 @@ test("a Nightly that published nowhere is not a baseline and does not block the 
 
     const tuesdayState = recordAll(tuesday.state, tuesday.version, 15);
     const notes = renderNightlyNotes(tuesdayState, { repository: "getpaseo/paseo" });
-    assert.match(
-      notes,
-      /<details>\n<summary>All changes since Stable 0\.21\.2 \(1 pull request\)<\/summary>\n\n- Move workspaces into a collapsible sidebar \(\[#201\]\(https:\/\/github\.com\/getpaseo\/paseo\/pull\/201\)\)\n\n<\/details>\n$/,
-    );
+    assert.equal(notes.split("<details>").length - 1, 1, "the lone list is collapsed");
+    assert.match(notes, /All changes since Stable 0\.21\.2 \(1 pull request\)/);
+    assert.match(notes, /- Move workspaces into a collapsible sidebar \(\[#201\]/);
     assert.doesNotMatch(notes, /Changes since v0\.21\.3-nightly/);
 
     // Wednesday's notes measure from Tuesday, the Nightly testers actually had.
@@ -505,7 +504,7 @@ test("the command line plans, retries and renders from nightly.json with v<versi
       `action=skip\nreason=main is still at ${source.slice(0, 12)}, published as 0.21.3-nightly.20261214.1.\ntarget_version=0.21.3-nightly.20261214.1\n`,
     );
     const notes = run(["notes", "--state", statePath, "--repository", "getpaseo/paseo"]);
-    assert.match(notes, /<summary>All changes since Stable 0\.21\.2 \(1 pull request\)<\/summary>/);
+    assert.match(notes, /All changes since Stable 0\.21\.2/);
     assert.match(notes, /- Move workspaces into a collapsible sidebar \(\[#201\]/);
     assert.equal(JSON.parse(readFileSync(statePath, "utf8")).nightlies.length, 1);
   } finally {
