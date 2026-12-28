@@ -166,7 +166,7 @@ interface Admitted extends QueuedContent {
   immediateAttempt: Promise<AgentMessageReceipt> | null;
   /** Error from the latest failed dispatch attempt for this message. */
   lastDispatchError?: unknown;
-  pendingDirect?: boolean;
+  directState?: "pending" | "rolling_back";
   receipt: AgentMessageReceipt;
   resolve(disposition: PromptDispatchDisposition): void;
   reject(error: unknown): void;
@@ -708,11 +708,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       rearchiveOnLoadFailure: () => {
         // Restoring the archive clears the whole inbox, including later admissions.
         const pending = inboxes.get(recipientId)?.messages;
-        return (
-          pending?.length === 1 &&
-          pending[0]?.pendingDirect === true &&
-          messages.includes(pending[0])
-        );
+        const item = pending?.[0];
+        if (pending?.length !== 1 || item?.directState !== "pending" || !messages.includes(item))
+          return false;
+        // Commit before native archive work can cross the queued reply deadline.
+        item.directState = "rolling_back";
+        return true;
       },
       messageIds: idsOf(messages),
       prompt: formatBatch(batch),
@@ -1819,6 +1820,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     let outcome: WaitOutcome;
     try {
       outcome = await Promise.race([dispatchedWait, doneWait, timeoutWait]);
+      if (outcome.kind === "timeout" && item.directState === "rolling_back") {
+        outcome = await Promise.race([dispatchedWait, doneWait]);
+      }
     } finally {
       cancelTimeout?.();
     }
@@ -1837,7 +1841,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     const receipt = classifyPostAttemptQueuedReceipt(item, outcome.kind === "timeout");
     item.receipt = receipt;
-    if (item.pendingDirect && outcome.kind !== "timeout" && item.lastDispatchError !== undefined) {
+    if (item.directState && outcome.kind !== "timeout" && item.lastDispatchError !== undefined) {
       const result = await withdraw(item.recipientId, item.id);
       if (result.status === "withdrawn") throw item.lastDispatchError;
     }
@@ -1946,16 +1950,22 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       throw new Error("Agent message is empty");
     }
     const id = message.messageId ?? randomUUID();
+    // Restoring the archive clears the inbox. Admit later sends after that clear.
+    const first = inboxes.get(recipientId)?.messages[0];
+    if (first?.directState === "rolling_back" && first.immediateAttempt) {
+      await first.immediateAttempt.catch(() => undefined);
+      return enqueueMessage(message);
+    }
     const duplicate = findDuplicate(recipientId, id, fingerprint);
     if (duplicate) return await awaitDuplicate(duplicate);
 
     const item = buildAdmittedItem(message, id, attachments);
-    item.pendingDirect = message.direct;
+    if (message.direct) item.directState = "pending";
     try {
       return await admitAndWait(item);
     } finally {
-      if (item.pendingDirect) {
-        item.pendingDirect = false;
+      if (item.directState) {
+        item.directState = undefined;
         changed(recipientId);
       }
     }
@@ -2105,7 +2115,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const hidden = new Set(unclearedIds.get(recipientId));
       if (options?.visibleOnly) {
         for (const message of inboxes.get(recipientId)?.messages ?? []) {
-          if (message.pendingDirect) hidden.add(message.id);
+          if (message.directState) hidden.add(message.id);
         }
       }
       const items = records.filter((item) => !hidden.has(item.id));

@@ -138,7 +138,7 @@ test.each([
   },
 );
 
-test.each(["alone", "same chat", "other chat"])(
+test.each(["alone", "slow archive", "same chat", "other chat"])(
   "failed archived load preserves acknowledged messages (%s)",
   async (scenario) => {
     const root = await createTempDir("paseo-send-before-load-archived-", {
@@ -146,8 +146,10 @@ test.each(["alone", "same chat", "other chat"])(
     });
     cleanups.push(() => removeTempDir(root));
     const load = gate();
+    const archive = gate();
     const turn = gate();
     const start = restartFixture(root, () => {
+      archive.release();
       turn.release();
       load.release();
     });
@@ -163,6 +165,9 @@ test.each(["alone", "same chat", "other chat"])(
     await first.close();
 
     const second = await start({
+      archiveNativeSession: async () => {
+        if (scenario === "slow archive") await archive.pass();
+      },
       onStartTurn: async () => {
         await turn.pass();
       },
@@ -179,7 +184,13 @@ test.each(["alone", "same chat", "other chat"])(
     const refused = expect(sent).rejects.toThrow("archived history is broken");
     await load.entered;
     expect(savedMessages(second.paseoHome)).toContain("Wake up");
-    if (scenario !== "alone") {
+    if (scenario === "slow archive") {
+      load.release();
+      await archive.entered;
+      // Keep native archive work in flight past the five-second queued reply deadline.
+      await new Promise((resolve) => setTimeout(resolve, 5500));
+      archive.release();
+    } else if (scenario !== "alone") {
       const sender = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws` });
       cleanups.push(async () => {
         turn.release();
