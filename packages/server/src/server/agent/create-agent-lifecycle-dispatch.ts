@@ -1,4 +1,4 @@
-import type { CreatePaseoWorktreeInput } from "../paseo-worktree-service.js";
+import type { CreatePaseoWorktreeInput, FirstAgentSelection } from "../paseo-worktree-service.js";
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
 
@@ -50,6 +50,7 @@ export class CreateAgentLifecycleDispatch {
     cwd: string;
     target: CreateAgentWorktreeTarget | undefined;
     firstAgentContext: FirstAgentContext;
+    firstAgentSelection?: FirstAgentSelection;
     background?: boolean;
     callerWorkspaceId?: string;
   }): Promise<CreatePaseoWorktreeWorkflowResult | null> {
@@ -75,6 +76,7 @@ export class CreateAgentLifecycleDispatch {
       background: input.background,
       callerWorkspaceId: input.callerWorkspaceId,
       firstAgentContext: input.firstAgentContext,
+      firstAgentSelection: input.firstAgentSelection,
       paseoHome: this.dependencies.paseoHome,
       worktreesRoot: this.dependencies.worktreesRoot,
     });

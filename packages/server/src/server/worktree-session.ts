@@ -1,4 +1,5 @@
 import { commandRunHook } from "./command-run-hook.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { Logger } from "pino";
@@ -33,6 +34,7 @@ import { toCheckoutError } from "./checkout-git-utils.js";
 import type {
   CreatePaseoWorktreeInput,
   CreatePaseoWorktreeResult,
+  FirstAgentSelection,
 } from "./paseo-worktree-service.js";
 import type { WorkspaceArchive } from "./workspace-archive/index.js";
 import type { ArchiveDependencies } from "./workspace-archive-service.js";
@@ -75,6 +77,7 @@ interface CreatePaseoWorktreeWorkflowDependencies extends CreatePaseoWorktreeInB
   autoNameWorkspaceBranchForFirstAgent: (input: {
     workspace: PersistedWorkspaceRecord;
     firstAgentContext: FirstAgentContext;
+    firstAgentSelection?: FirstAgentSelection;
   }) => void;
   startWorkspaceSetup?: (workspaceId: string, operation: WorkspaceSetupOperation) => void;
   assertWorkspaceAutomationAllowed?: (workspaceId: string) => Promise<void>;
@@ -378,6 +381,7 @@ export async function createPaseoWorktreeWorkflow(
       dependencies.autoNameWorkspaceBranchForFirstAgent({
         workspace,
         firstAgentContext: input.firstAgentContext,
+        firstAgentSelection: input.firstAgentSelection,
       });
     }
     void dependencies.warmWorkspaceGitData(workspace).catch((error) => {
@@ -398,6 +402,7 @@ export async function createPaseoWorktreeWorkflow(
           slug,
           worktreePath: createdWorktree.worktree.worktreePath,
           workspaceCwd: workspace.cwd,
+          caller: input.caller,
         },
         signal,
       );
@@ -511,6 +516,7 @@ export async function runWorktreeSetupInBackground(
     slug: string;
     worktreePath: string;
     workspaceCwd?: string;
+    caller?: DaemonCaller;
   },
   signal?: AbortSignal,
 ): Promise<void> {
@@ -581,6 +587,7 @@ export async function runWorktreeSetupInBackground(
               workspaceId,
               cwd: workspaceCwd,
               purpose: "setup",
+              caller: options.caller,
             }),
           });
           emitSetupProgress("completed", null);

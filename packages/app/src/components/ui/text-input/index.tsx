@@ -4,7 +4,7 @@ import type { Theme } from "@/styles/theme";
 import { EditingTextInput as RawEditingTextInput } from "./text-input";
 import type { EditingTextInputHandle, EditingTextInputProps } from "./types";
 
-export type { EditingTextInputHandle, EditingTextInputProps } from "./types";
+export type { EditingTextInputHandle, EditingTextInputProps, ReplaceTextOptions } from "./types";
 
 // Single internal `withUnistyles` wrapper so callers never double-wrap an input
 // (nested `withUnistyles` emits nested `display: contents` wrappers on web and drops box styles).

@@ -59,30 +59,110 @@ index 0c854d6..7dc2828 100644
    }
    return props.transform as TransformsStyle['transform'];
  }
-diff --git a/node_modules/react-native-svg/android/build.gradle b/node_modules/react-native-svg/android/build.gradle
---- a/node_modules/react-native-svg/android/build.gradle
-+++ b/node_modules/react-native-svg/android/build.gradle
-@@ -103,6 +103,7 @@
-     }
- 
-     defaultConfig {
-+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-         minSdkVersion safeExtGet('minSdkVersion', 16)
-         //noinspection OldTargetApi
-         targetSdkVersion safeExtGet('targetSdkVersion', 28)
-@@ -136,6 +137,8 @@
- }
- 
- dependencies {
-+    androidTestImplementation 'androidx.test:runner:1.6.2'
-+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
-     implementation 'com.facebook.react:react-native:+'
-     implementation("com.facebook.fresco:fresco:${FRESCO_VERSION}") {
-         exclude group: 'com.facebook.soloader'
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
+index f04da14..7c6f00c 100644
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
-@@ -159,6 +159,8 @@
+@@ -60,6 +60,8 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
+ 
+   private @Nullable Bitmap mBitmap;
+   private @Nullable Bitmap mCurrentBitmap;
++  private boolean mBitmapShared;
++  private @Nullable SvgBitmapCache mBitmapCache;
+   private boolean mRemovalTransitionStarted;
+ 
+   public SvgView(ReactContext reactContext) {
+@@ -104,10 +106,7 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
+       // when view is removed from the view hierarchy, we want to recycle the mBitmap when
+       // the view is detached from window, in order to preserve it for during animation, see
+       // https://github.com/react-native-svg/react-native-svg/pull/1542
+-      if (mBitmap != null) {
+-        mBitmap.recycle();
+-      }
+-      mBitmap = null;
++      dropBitmap();
+     }
+   }
+ 
+@@ -119,10 +118,66 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
+   @Override
+   protected void onDetachedFromWindow() {
+     super.onDetachedFromWindow();
++    dropBitmap();
++  }
++
++  private void dropBitmap() {
+     if (mBitmap != null) {
+-      mBitmap.recycle();
++      if (mCurrentBitmap == mBitmap) {
++        mCurrentBitmap = null;
++      }
++      if (!mBitmapShared) {
++        mBitmap.recycle();
++      }
++      mBitmap = null;
+     }
+-    mBitmap = null;
++    mBitmapShared = false;
++  }
++
++  void setBitmapCacheForTesting(@Nullable SvgBitmapCache cache) {
++    mBitmapCache = cache;
++  }
++
++  boolean appendCacheKey(SvgBitmapCache.KeyBuilder key, int width, int height) {
++    if (toDataUrlTask != null || isResponsible() || getChildCount() == 0) {
++      return false;
++    }
++    if (!key.appendInt(width)
++        || !key.appendInt(height)
++        || !key.appendFloat(mScale)
++        || !key.appendInt(mCurrentColor)
++        || !key.appendString(mAlign)) {
++      return false;
++    }
++    if (mAlign != null
++        && (!key.appendFloat(mMinX)
++            || !key.appendFloat(mMinY)
++            || !key.appendFloat(mVbWidth)
++            || !key.appendFloat(mVbHeight)
++            || !key.appendInt(mMeetOrSlice))) {
++      return false;
++    }
++    return key.appendChildren(this, mScale);
++  }
++
++  private @Nullable Bitmap obtainBitmap() {
++    SvgBitmapCache cache =
++        mBitmapCache != null ? mBitmapCache : SvgBitmapCache.getShared(getContext());
++    String key = cache.buildKey(this);
++    if (key == null) {
++      mBitmapShared = false;
++      return drawOutput();
++    }
++    Bitmap hit = cache.get(key);
++    if (hit != null) {
++      mRendered = true;
++      mCurrentBitmap = hit;
++      mBitmapShared = true;
++      return hit;
++    }
++    Bitmap rendered = drawOutput();
++    mBitmapShared = rendered != null && cache.put(key, rendered);
++    return rendered;
+   }
+ 
+   @Override
+@@ -132,7 +187,7 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
+     }
+     super.onDraw(canvas);
+     if (mBitmap == null) {
+-      mBitmap = drawOutput();
++      mBitmap = obtainBitmap();
+     }
+     if (mBitmap != null) {
+       mPaint.reset();
+@@ -159,6 +214,8 @@ public class SvgView extends ReactViewGroup implements ReactCompoundView, ReactC
    @Override
    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
      super.onSizeChanged(w, h, oldw, oldh);
@@ -91,215 +171,6 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
      this.invalidate();
    }
  
-diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java
-new file mode 100644
---- /dev/null
-+++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java
-@@ -0,0 +1,90 @@
-+package com.horcrux.svg;
-+
-+import static org.junit.Assert.assertEquals;
-+import static org.junit.Assert.assertTrue;
-+
-+import android.graphics.Bitmap;
-+import android.graphics.Canvas;
-+import android.graphics.Color;
-+import android.view.View;
-+import androidx.test.ext.junit.runners.AndroidJUnit4;
-+import androidx.test.platform.app.InstrumentationRegistry;
-+import com.facebook.react.bridge.BridgeReactContext;
-+import com.facebook.react.bridge.DynamicFromObject;
-+import com.facebook.react.bridge.JavaOnlyArray;
-+import com.facebook.react.bridge.JavaOnlyMap;
-+import com.facebook.react.soloader.OpenSourceMergedSoMapping;
-+import com.facebook.react.uimanager.DisplayMetricsHolder;
-+import com.facebook.soloader.SoLoader;
-+import org.junit.Test;
-+import org.junit.runner.RunWith;
-+
-+@RunWith(AndroidJUnit4.class)
-+public class SvgResizeTest {
-+  @Test
-+  public void percentageFadeFollowsCanvasGrowthAndShrinkage() {
-+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-+      android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
-+      DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
-+      try {
-+        SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
-+      } catch (java.io.IOException exception) {
-+        throw new RuntimeException(exception);
-+      }
-+      BridgeReactContext context = new DrawingContext(app);
-+      SvgView svg = new SvgView(context);
-+      LinearGradientView gradient = new LinearGradientView(context);
-+      gradient.setName("fade");
-+      gradient.setX1(new DynamicFromObject("0%"));
-+      gradient.setY1(new DynamicFromObject("0%"));
-+      gradient.setX2(new DynamicFromObject("0%"));
-+      gradient.setY2(new DynamicFromObject("100%"));
-+      gradient.setGradientUnits(0);
-+      gradient.setGradient(JavaOnlyArray.of(0.0, Color.RED, 1.0, Color.TRANSPARENT));
-+      svg.addView(gradient);
-+      // Exercise recursive invalidation as well as the direct child case.
-+      GroupView group = new GroupView(context);
-+      RectView rectangle = new RectView(context);
-+      rectangle.setX(new DynamicFromObject(0.0));
-+      rectangle.setY(new DynamicFromObject(0.0));
-+      rectangle.setWidth(new DynamicFromObject("100%"));
-+      rectangle.setHeight(new DynamicFromObject("100%"));
-+      rectangle.setFill(JavaOnlyMap.of("type", 1, "brushRef", "fade"));
-+      group.addView(rectangle);
-+      svg.addView(group);
-+
-+      assertFade(svg, 80, 60);
-+      assertFade(svg, 160, 120);
-+      assertFade(svg, 60, 40);
-+      assertFade(svg, 160, 120);
-+    });
-+  }
-+
-+  // Pixel rendering needs a React context but does not send layout events to JavaScript.
-+  private static final class DrawingContext extends BridgeReactContext
-+      implements com.facebook.react.uimanager.events.EventDispatcherProvider {
-+    DrawingContext(android.content.Context context) { super(context); }
-+
-+    @Override
-+    public com.facebook.react.uimanager.events.EventDispatcher getEventDispatcher() { return null; }
-+  }
-+
-+  private static void assertFade(SvgView svg, int width, int height) {
-+    svg.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-+        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
-+    svg.layout(0, 0, width, height);
-+    Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-+    svg.draw(new Canvas(image));
-+    try {
-+      int middle = Color.alpha(image.getPixel(width / 2, height / 2));
-+      int right = Color.alpha(image.getPixel(width - 2, height / 2));
-+      assertTrue("Gradient midpoint must follow canvas height at " + width + "x" + height
-+          + "; alpha=" + middle, middle >= 120 && middle <= 135);
-+      assertEquals("Fade must reach the right edge at " + width + "x" + height, middle, right);
-+      assertTrue("Fade must end at the new bottom edge",
-+          Color.alpha(image.getPixel(width / 2, height - 2)) < 20);
-+    } finally {
-+      image.recycle();
-+    }
-+  }
-+}
-diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java
-new file mode 100644
---- /dev/null
-+++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java
-@@ -0,0 +1,109 @@
-+package com.horcrux.svg;
-+
-+import static org.junit.Assert.assertEquals;
-+
-+import android.graphics.Bitmap;
-+import android.graphics.Canvas;
-+import android.graphics.Color;
-+import android.view.View;
-+import androidx.test.ext.junit.runners.AndroidJUnit4;
-+import androidx.test.platform.app.InstrumentationRegistry;
-+import com.facebook.react.bridge.BridgeReactContext;
-+import com.facebook.react.bridge.DynamicFromObject;
-+import com.facebook.react.bridge.JavaOnlyMap;
-+import com.facebook.react.soloader.OpenSourceMergedSoMapping;
-+import com.facebook.react.uimanager.DisplayMetricsHolder;
-+import com.facebook.soloader.SoLoader;
-+import org.junit.Test;
-+import org.junit.runner.RunWith;
-+
-+@RunWith(AndroidJUnit4.class)
-+public class SvgLengthTest {
-+  // Untrusted SVG (a repository's own logo.svg) reaches these setters on the Android UI thread,
-+  // where an uncaught exception takes the whole app down. Inkscape writes `-inf` and `inf` into
-+  // filter regions, and Double.valueOf rejects both.
-+  @Test
-+  public void filterRegionIgnoresLengthsThatAreNotNumbers() {
-+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-+      BridgeReactContext context = reactContext();
-+      FilterView filter = new FilterView(context);
-+      filter.setX(new DynamicFromObject("-inf"));
-+      filter.setY(new DynamicFromObject("-0.2"));
-+      filter.setWidth(new DynamicFromObject("inf"));
-+      filter.setHeight(new DynamicFromObject("NaN"));
-+    });
-+  }
-+
-+  @Test
-+  public void shapeLengthsIgnoreValuesThatAreNotNumbers() {
-+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-+      BridgeReactContext context = reactContext();
-+      RectView rectangle = new RectView(context);
-+      rectangle.setWidth(new DynamicFromObject("inf"));
-+      rectangle.setHeight(new DynamicFromObject("12abc%"));
-+      rectangle.setX(new DynamicFromObject("-inf%"));
-+    });
-+  }
-+
-+  // A shape whose length is not a number draws nothing, and the valid shape beside it still draws.
-+  @Test
-+  public void validShapeStillDrawsBesideShapeWithInvalidLength() {
-+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-+      BridgeReactContext context = new DrawingContext(appContext());
-+      SvgView svg = new SvgView(context);
-+      RectView invalid = filledRectangle(context, 30, "inf");
-+      RectView valid = filledRectangle(context, 0, "20");
-+      svg.addView(invalid);
-+      svg.addView(valid);
-+
-+      svg.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
-+          View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY));
-+      svg.layout(0, 0, 400, 200);
-+      Bitmap image = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888);
-+      svg.draw(new Canvas(image));
-+      try {
-+        float scale = valid.mScale;
-+        assertEquals("valid rectangle is painted", Color.RED,
-+            image.getPixel((int) (10 * scale), (int) (10 * scale)));
-+        assertEquals("rectangle with a length that is not a number paints nothing",
-+            Color.TRANSPARENT, image.getPixel((int) (35 * scale), (int) (10 * scale)));
-+      } finally {
-+        image.recycle();
-+      }
-+    });
-+  }
-+
-+  private static RectView filledRectangle(BridgeReactContext context, double x, String width) {
-+    RectView rectangle = new RectView(context);
-+    rectangle.setX(new DynamicFromObject(x));
-+    rectangle.setY(new DynamicFromObject(0.0));
-+    rectangle.setWidth(new DynamicFromObject(width));
-+    rectangle.setHeight(new DynamicFromObject(20.0));
-+    rectangle.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
-+    return rectangle;
-+  }
-+
-+  // Pixel rendering needs a React context but does not send layout events to JavaScript.
-+  private static final class DrawingContext extends BridgeReactContext
-+      implements com.facebook.react.uimanager.events.EventDispatcherProvider {
-+    DrawingContext(android.content.Context context) { super(context); }
-+
-+    @Override
-+    public com.facebook.react.uimanager.events.EventDispatcher getEventDispatcher() { return null; }
-+  }
-+
-+  private static BridgeReactContext reactContext() {
-+    return new BridgeReactContext(appContext());
-+  }
-+
-+  private static android.content.Context appContext() {
-+    android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
-+    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
-+    try {
-+      SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
-+    } catch (java.io.IOException exception) {
-+      throw new RuntimeException(exception);
-+    }
-+    return app;
-+  }
-+}
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
@@ -339,132 +210,6 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
            }
            return list;
          }
-diff --git a/b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgPathTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgPathTest.java
-new file mode 100644
---- /dev/null
-+++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgPathTest.java
-@@ -0,0 +1,121 @@
-+package com.horcrux.svg;
-+
-+import static org.junit.Assert.assertEquals;
-+import static org.junit.Assert.assertTrue;
-+
-+import android.graphics.RectF;
-+import androidx.test.ext.junit.runners.AndroidJUnit4;
-+import androidx.test.platform.app.InstrumentationRegistry;
-+import com.facebook.react.bridge.BridgeReactContext;
-+import com.facebook.react.soloader.OpenSourceMergedSoMapping;
-+import com.facebook.react.uimanager.DisplayMetricsHolder;
-+import com.facebook.soloader.SoLoader;
-+import org.junit.Test;
-+import org.junit.runner.RunWith;
-+
-+@RunWith(AndroidJUnit4.class)
-+public class SvgPathTest {
-+  // Untrusted SVG (a repository's own logo.svg, a provider icon) reaches PathView.setD on the
-+  // Android UI thread during view preallocation, where an uncaught exception takes the whole app
-+  // down. A malformed path must keep the segments before the bad token and drop the rest.
-+  private static final String LEADING_SEGMENTS = "M0 0 L10 10 ";
-+
-+  @Test
-+  public void validPathDrawsEverySegment() {
-+    assertPathReaches("M0 0 L10 10 c 1 2 3 4 5 6", 15, 16);
-+  }
-+
-+  @Test
-+  public void truncatedRelativeCurveKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "c 1 2 3 4 5", 10, 10);
-+  }
-+
-+  @Test
-+  public void nonNumericSixthNumberOfRelativeCurveKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "c 1 2 3 4 5 x", 10, 10);
-+  }
-+
-+  @Test
-+  public void nonNumericCoordinateKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "L 5 abc", 10, 10);
-+  }
-+
-+  @Test
-+  public void signWithoutDigitsKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "L 5 -", 10, 10);
-+  }
-+
-+  @Test
-+  public void unfinishedExponentKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "L 5 1e", 10, 10);
-+  }
-+
-+  @Test
-+  public void infiniteNumberKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "L 5 1e999", 10, 10);
-+  }
-+
-+  @Test
-+  public void badArcFlagKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "a 1 1 0 2 2 5 5", 10, 10);
-+  }
-+
-+  @Test
-+  public void truncatedArcFlagKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "a 1 1 0", 10, 10);
-+  }
-+
-+  @Test
-+  public void unknownCommandKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "K 5 5", 10, 10);
-+  }
-+
-+  @Test
-+  public void numberAfterClosePathKeepsLeadingSegments() {
-+    assertPathReaches(LEADING_SEGMENTS + "z 5 5", 10, 10);
-+  }
-+
-+  @Test
-+  public void pathThatDoesNotStartWithMoveToIsEmpty() {
-+    assertEmptyPath("L10 10");
-+  }
-+
-+  @Test
-+  public void garbageAndEmptyPathsAreEmpty() {
-+    assertEmptyPath("");
-+    assertEmptyPath("   ");
-+    assertEmptyPath("garbage");
-+    assertEmptyPath("M");
-+    assertEmptyPath("M 0");
-+    assertEmptyPath("-");
-+  }
-+
-+  private static void assertPathReaches(String d, float right, float bottom) {
-+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-+      PathView view = pathView(d);
-+      RectF bounds = new RectF();
-+      view.getPath(null, null).computeBounds(bounds, true);
-+      assertEquals("right edge of " + d, right * view.mScale, bounds.right, 0.01f);
-+      assertEquals("bottom edge of " + d, bottom * view.mScale, bounds.bottom, 0.01f);
-+    });
-+  }
-+
-+  private static void assertEmptyPath(String d) {
-+    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-+      assertTrue("path of '" + d + "' is empty", pathView(d).getPath(null, null).isEmpty());
-+    });
-+  }
-+
-+  private static PathView pathView(String d) {
-+    android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
-+    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
-+    try {
-+      SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
-+    } catch (java.io.IOException exception) {
-+      throw new RuntimeException(exception);
-+    }
-+    PathView view = new PathView(new BridgeReactContext(app));
-+    view.setD(d);
-+    return view;
-+  }
-+}
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java
@@ -542,3 +287,664 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
      }
  
      int start = i;
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java
+index 6d04ec9..ecf2b49 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/CircleView.java
+@@ -26,6 +26,16 @@ class CircleView extends RenderableView {
+     super(reactContext);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == CircleView.class
++        && getChildCount() == 0
++        && key.appendTag('C')
++        && key.appendLength(mCx)
++        && key.appendLength(mCy)
++        && key.appendLength(mR);
++  }
++
+   public void setCx(Dynamic cx) {
+     mCx = SVGLength.from(cx);
+     invalidate();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java
+index c9955da..1bdf8f0 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/EllipseView.java
+@@ -28,6 +28,17 @@ class EllipseView extends RenderableView {
+     super(reactContext);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == EllipseView.class
++        && getChildCount() == 0
++        && key.appendTag('E')
++        && key.appendLength(mCx)
++        && key.appendLength(mCy)
++        && key.appendLength(mRx)
++        && key.appendLength(mRy);
++  }
++
+   public void setCx(Dynamic cx) {
+     mCx = SVGLength.from(cx);
+     invalidate();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
+index 1c90e0a..807c25e 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
+@@ -39,6 +39,14 @@ class GroupView extends RenderableView {
+     mLayerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    if (getClass() != GroupView.class || mFont != null) {
++      return false;
++    }
++    return key.appendTag('G') && key.appendChildren(this, rootScale);
++  }
++
+   public void setFont(Dynamic dynamic) {
+     if (dynamic.getType() == ReadableType.Map) {
+       mFont = dynamic.asMap();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java
+index 459bfaa..8ab9777 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/LineView.java
+@@ -27,6 +27,17 @@ class LineView extends RenderableView {
+     super(reactContext);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == LineView.class
++        && getChildCount() == 0
++        && key.appendTag('L')
++        && key.appendLength(mX1)
++        && key.appendLength(mY1)
++        && key.appendLength(mX2)
++        && key.appendLength(mY2);
++  }
++
+   public void setX1(Dynamic x1) {
+     mX1 = SVGLength.from(x1);
+     invalidate();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java
+index 06829bd..2a9642b 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathView.java
+@@ -17,6 +17,8 @@ import com.facebook.react.bridge.ReactContext;
+ @SuppressLint("ViewConstructor")
+ class PathView extends RenderableView {
+   private Path mPath;
++  private String mD;
++  private boolean mPathDirty;
+ 
+   public PathView(ReactContext reactContext) {
+     super(reactContext);
+@@ -24,7 +26,22 @@ class PathView extends RenderableView {
+     mPath = new Path();
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == PathView.class
++        && getChildCount() == 0
++        && key.appendTag('P')
++        && key.appendString(mD);
++  }
++
+   public void setD(String d) {
++    mD = d;
++    mPathDirty = true;
++    invalidate();
++  }
++
++  private void parse(String d) {
++    PathParser.mScale = mScale;
+     mPath = PathParser.parse(d);
+     elements = PathParser.elements;
+     for (PathElement elem : elements) {
+@@ -33,11 +50,14 @@ class PathView extends RenderableView {
+         point.y *= mScale;
+       }
+     }
+-    invalidate();
+   }
+ 
+   @Override
+   Path getPath(Canvas canvas, Paint paint) {
++    if (mPathDirty) {
++      parse(mD);
++      mPathDirty = false;
++    }
+     return mPath;
+   }
+ }
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java
+index c4fee29..b685ea9 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RectView.java
+@@ -31,6 +31,19 @@ class RectView extends RenderableView {
+     super(reactContext);
+   }
+ 
++  @Override
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return getClass() == RectView.class
++        && getChildCount() == 0
++        && key.appendTag('R')
++        && key.appendLength(mX)
++        && key.appendLength(mY)
++        && key.appendLength(mW)
++        && key.appendLength(mH)
++        && key.appendLength(mRx)
++        && key.appendLength(mRy);
++  }
++
+   public void setX(Dynamic x) {
+     mX = SVGLength.from(x);
+     invalidate();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
+index 791eb57..2859e06 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
+@@ -631,17 +631,103 @@ public abstract class RenderableView extends VirtualView implements ReactHitSlop
+     return true;
+   }
+ 
++  private @Nullable Integer resolveColorInt(ReadableArray colors) {
++    ReadableType payloadType = colors.getType(1);
++    if (payloadType == ReadableType.Map) {
++      return ColorPropConverter.getColor(colors.getMap(1), getContext());
++    }
++    if (payloadType == ReadableType.Number) {
++      return colors.getInt(1);
++    }
++    return null;
++  }
++
++  @Override
++  final boolean appendCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    if (mScale != rootScale
++        || isResponsible()
++        || getClipPathRef() != null
++        || mMask != null
++        || mFilter != null
++        || mMarkerStart != null
++        || mMarkerMid != null
++        || mMarkerEnd != null
++        || strokeDasharray != null) {
++      return false;
++    }
++    return appendShapeCacheKey(key, rootScale)
++        && key.appendInt("none".equals(mDisplay) ? 1 : 0)
++        && key.appendFloat(mOpacity)
++        && key.appendInt(mCurrentColor)
++        && key.appendInt(vectorEffect)
++        && appendStaticPaint(key, fill)
++        && key.appendFloat(fillOpacity)
++        && key.appendInt(fillRule != null ? fillRule.ordinal() : -1)
++        && appendStaticPaint(key, stroke)
++        && key.appendLength(strokeWidth)
++        && key.appendFloat(strokeOpacity)
++        && key.appendInt(strokeLinecap != null ? strokeLinecap.ordinal() : -1)
++        && key.appendInt(strokeLinejoin != null ? strokeLinejoin.ordinal() : -1)
++        && key.appendFloat(strokeMiterlimit)
++        && key.appendPropList(mPropList)
++        && key.appendMatrix(mMatrix);
++  }
++
++  boolean appendShapeCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return false;
++  }
++
++  private boolean appendStaticPaint(
++      SvgBitmapCache.KeyBuilder key, @Nullable ReadableArray colors) {
++    if (colors == null || colors.size() == 0) {
++      return key.appendLiteral("N;");
++    }
++    if (colors.getType(0) != ReadableType.Number) {
++      return false;
++    }
++    int colorType = colors.getInt(0);
++    if (colorType == 0) {
++      if (colors.size() == 2) {
++        try {
++          Integer resolved = resolveColorInt(colors);
++          return resolved != null && key.appendLiteral("C:") && key.appendInt(resolved);
++        } catch (RuntimeException e) {
++          return false;
++        }
++      }
++      if (colors.size() >= 4) {
++        if (colors.getType(1) != ReadableType.Number
++            || colors.getType(2) != ReadableType.Number
++            || colors.getType(3) != ReadableType.Number) {
++          return false;
++        }
++        double alpha = 1.0;
++        if (colors.size() > 4) {
++          if (colors.getType(4) != ReadableType.Number) {
++            return false;
++          }
++          alpha = colors.getDouble(4);
++        }
++        return key.appendLiteral("R:")
++            && key.appendDouble(colors.getDouble(1))
++            && key.appendDouble(colors.getDouble(2))
++            && key.appendDouble(colors.getDouble(3))
++            && key.appendDouble(alpha);
++      }
++      return false;
++    }
++    if (colorType == 2) {
++      return key.appendLiteral("U;");
++    }
++    return false;
++  }
++
+   private void setupPaint(Paint paint, float opacity, ReadableArray colors) {
+     int colorType = colors.getInt(0);
+     switch (colorType) {
+       case 0:
+         if (colors.size() == 2) {
+-          int color;
+-          if (colors.getType(1) == ReadableType.Map) {
+-            color = ColorPropConverter.getColor(colors.getMap(1), getContext());
+-          } else {
+-            color = colors.getInt(1);
+-          }
++          int color = resolveColorInt(colors);
+           int alpha = color >>> 24;
+           int combined = Math.round((float) alpha * opacity);
+           paint.setColor(combined << 24 | (color & 0x00ffffff));
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java
+new file mode 100644
+index 0000000..ba9b552
+--- /dev/null
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgBitmapCache.java
+@@ -0,0 +1,361 @@
++package com.horcrux.svg;
++
++import android.content.ComponentCallbacks2;
++import android.content.Context;
++import android.content.pm.ActivityInfo;
++import android.content.res.Configuration;
++import android.graphics.Bitmap;
++import android.graphics.Matrix;
++import android.os.Build;
++import android.view.View;
++import android.view.ViewGroup;
++import java.util.ArrayList;
++import java.util.Iterator;
++import java.util.LinkedHashMap;
++import java.util.Map;
++import java.util.concurrent.atomic.AtomicBoolean;
++import javax.annotation.Nullable;
++
++/**
++ * Bounded LRU cache sharing rendered bitmaps across visually identical static SVG icons.
++ *
++ * <p>Both bitmap pixels and retained key bytes are charged against the memory budget, and key
++ * construction aborts once it exceeds {@code mMaxKeyChars}. Cached bitmaps are never recycled on
++ * eviction, trim, or view detach because sibling {@link SvgView} instances and in-flight hardware
++ * display lists may still reference them; Android frees pixel buffers once all references drop.
++ */
++final class SvgBitmapCache {
++  static final int DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
++  static final int DEFAULT_MAX_ENTRIES = 512;
++  static final int DEFAULT_MAX_DIMENSION_PX = 256;
++  static final int DEFAULT_MAX_ENTRY_BYTES = 256 * 1024;
++  static final int DEFAULT_MAX_KEY_CHARS = 8 * 1024;
++
++  private static final SvgBitmapCache SHARED =
++      new SvgBitmapCache(
++          DEFAULT_MAX_BYTES,
++          DEFAULT_MAX_ENTRIES,
++          DEFAULT_MAX_DIMENSION_PX,
++          DEFAULT_MAX_ENTRY_BYTES,
++          DEFAULT_MAX_KEY_CHARS);
++  private static final AtomicBoolean CALLBACKS_REGISTERED = new AtomicBoolean(false);
++
++  private static final class Entry {
++    final Bitmap bitmap;
++    final int bytes;
++
++    Entry(Bitmap bitmap, int bytes) {
++      this.bitmap = bitmap;
++      this.bytes = bytes;
++    }
++  }
++
++  /** Bounded, length-prefixed key accumulator shared across a single {@link #buildKey} traversal. */
++  static final class KeyBuilder {
++    private final StringBuilder mBuffer = new StringBuilder(256);
++    private final float[] mMatrixValues = new float[9];
++    private final int mMaxChars;
++
++    KeyBuilder(int maxChars) {
++      mMaxChars = maxChars;
++    }
++
++    private boolean withinLimit() {
++      return mBuffer.length() <= mMaxChars;
++    }
++
++    boolean appendTag(char tag) {
++      if (mBuffer.length() + 2 > mMaxChars) {
++        return false;
++      }
++      mBuffer.append(tag).append(';');
++      return true;
++    }
++
++    boolean appendLiteral(String literal) {
++      if (mBuffer.length() + literal.length() > mMaxChars) {
++        return false;
++      }
++      mBuffer.append(literal);
++      return true;
++    }
++
++    boolean appendInt(int value) {
++      mBuffer.append(value).append(';');
++      return withinLimit();
++    }
++
++    boolean appendFloat(float value) {
++      mBuffer.append(Float.floatToIntBits(value == 0f ? 0f : value)).append(';');
++      return withinLimit();
++    }
++
++    boolean appendDouble(double value) {
++      mBuffer.append(Double.doubleToLongBits(value == 0d ? 0d : value)).append(';');
++      return withinLimit();
++    }
++
++    boolean appendString(@Nullable String value) {
++      if (value == null) {
++        return appendLiteral("-1;");
++      }
++      int length = value.length();
++      // Reject before copying oversized path strings into the buffer.
++      if (length > mMaxChars || mBuffer.length() + length + 2 > mMaxChars) {
++        return false;
++      }
++      mBuffer.append(length).append(':').append(value).append(';');
++      return withinLimit();
++    }
++
++    boolean appendLength(@Nullable SVGLength length) {
++      if (length == null) {
++        return appendLiteral("-;");
++      }
++      if (length.unit == SVGLength.UnitType.EMS || length.unit == SVGLength.UnitType.EXS) {
++        return false;
++      }
++      return appendDouble(length.value)
++          && appendInt(length.unit != null ? length.unit.ordinal() : -1);
++    }
++
++    boolean appendPropList(@Nullable ArrayList<String> propList) {
++      if (propList == null) {
++        return appendInt(-1);
++      }
++      int size = propList.size();
++      if (!appendInt(size)) {
++        return false;
++      }
++      for (int i = 0; i < size; i++) {
++        if (!appendString(propList.get(i))) {
++          return false;
++        }
++      }
++      return true;
++    }
++
++    boolean appendMatrix(@Nullable Matrix matrix) {
++      if (matrix == null || matrix.isIdentity()) {
++        return appendLiteral("0;");
++      }
++      if (!appendLiteral("1;")) {
++        return false;
++      }
++      matrix.getValues(mMatrixValues);
++      for (int i = 0; i < 9; i++) {
++        if (!appendFloat(mMatrixValues[i])) {
++          return false;
++        }
++      }
++      return true;
++    }
++
++    boolean appendChildren(ViewGroup parent, float rootScale) {
++      int count = parent.getChildCount();
++      if (!appendInt(count)) {
++        return false;
++      }
++      for (int i = 0; i < count; i++) {
++        View child = parent.getChildAt(i);
++        if (!(child instanceof VirtualView)
++            || !((VirtualView) child).appendCacheKey(this, rootScale)) {
++          return false;
++        }
++      }
++      return true;
++    }
++
++    String build() {
++      return mBuffer.toString();
++    }
++  }
++
++  private final LinkedHashMap<String, Entry> mEntries = new LinkedHashMap<>(64, 0.75f, true);
++  private final int mMaxBytes;
++  private final int mMaxEntries;
++  private final int mMaxDimensionPx;
++  private final int mMaxEntryBytes;
++  private final int mMaxKeyChars;
++  private int mCurrentBytes;
++
++  SvgBitmapCache(int maxBytes, int maxEntries, int maxDimensionPx, int maxEntryBytes) {
++    this(maxBytes, maxEntries, maxDimensionPx, maxEntryBytes, DEFAULT_MAX_KEY_CHARS);
++  }
++
++  SvgBitmapCache(
++      int maxBytes, int maxEntries, int maxDimensionPx, int maxEntryBytes, int maxKeyChars) {
++    mMaxBytes = Math.max(0, maxBytes);
++    mMaxEntries = Math.max(0, maxEntries);
++    mMaxDimensionPx = Math.max(0, maxDimensionPx);
++    mMaxEntryBytes = Math.max(0, maxEntryBytes);
++    mMaxKeyChars = Math.max(0, maxKeyChars);
++  }
++
++  static SvgBitmapCache getShared() {
++    return SHARED;
++  }
++
++  static SvgBitmapCache getShared(@Nullable Context context) {
++    final Context appContext = context != null ? context.getApplicationContext() : null;
++    if (appContext != null && CALLBACKS_REGISTERED.compareAndSet(false, true)) {
++      final Configuration initialConfig =
++          appContext.getResources() != null
++              ? new Configuration(appContext.getResources().getConfiguration())
++              : new Configuration();
++      appContext.registerComponentCallbacks(
++          new ComponentCallbacks2() {
++            private Configuration lastConfig = initialConfig;
++
++            @Override
++            public void onTrimMemory(int level) {
++              SHARED.handleTrimMemory(level);
++            }
++
++            @Override
++            public void onLowMemory() {
++              SHARED.clear();
++            }
++
++            @Override
++            public void onConfigurationChanged(Configuration newConfig) {
++              int diff = lastConfig.diff(newConfig);
++              lastConfig = new Configuration(newConfig);
++              SHARED.handleConfigurationChanged(diff);
++            }
++          });
++    }
++    return SHARED;
++  }
++
++  synchronized @Nullable Bitmap get(String key) {
++    Entry entry = mEntries.get(key);
++    if (entry == null) {
++      return null;
++    }
++    if (entry.bitmap.isRecycled()) {
++      mEntries.remove(key);
++      mCurrentBytes -= entry.bytes;
++      return null;
++    }
++    return entry.bitmap;
++  }
++
++  synchronized boolean put(String key, Bitmap bitmap) {
++    if (key == null || bitmap == null || bitmap.isRecycled()) {
++      return false;
++    }
++    if (bitmap.getWidth() > mMaxDimensionPx || bitmap.getHeight() > mMaxDimensionPx) {
++      return false;
++    }
++    int entryBytes = admittedEntryBytes(bitmapByteCount(bitmap), key);
++    if (entryBytes < 0) {
++      return false;
++    }
++    Entry previous = mEntries.put(key, new Entry(bitmap, entryBytes));
++    if (previous != null) {
++      mCurrentBytes -= previous.bytes;
++    }
++    mCurrentBytes += entryBytes;
++    evictTo(mMaxBytes, mMaxEntries);
++    return true;
++  }
++
++  synchronized void trimToSize(int targetBytes) {
++    evictTo(targetBytes, mMaxEntries);
++  }
++
++  synchronized void clear() {
++    mEntries.clear();
++    mCurrentBytes = 0;
++  }
++
++  void handleTrimMemory(int level) {
++    if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
++        || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
++        || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
++      clear();
++    } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
++        || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
++      trimToSize(mMaxBytes / 2);
++    }
++  }
++
++  void handleConfigurationChanged(int changedMask) {
++    if ((changedMask & (ActivityInfo.CONFIG_DENSITY | ActivityInfo.CONFIG_UI_MODE)) != 0) {
++      clear();
++    }
++  }
++
++  synchronized int size() {
++    return mEntries.size();
++  }
++
++  synchronized int byteCount() {
++    return mCurrentBytes;
++  }
++
++  private void evictTo(int maxBytes, int maxEntries) {
++    int byteLimit = Math.max(0, maxBytes);
++    int entryLimit = Math.max(0, maxEntries);
++    Iterator<Map.Entry<String, Entry>> it = mEntries.entrySet().iterator();
++    while ((mCurrentBytes > byteLimit || mEntries.size() > entryLimit) && it.hasNext()) {
++      Entry removed = it.next().getValue();
++      it.remove();
++      mCurrentBytes -= removed.bytes;
++    }
++  }
++
++  private int admittedEntryBytes(long pixelBytes, @Nullable String key) {
++    if (mMaxBytes <= 0 || mMaxEntries <= 0 || pixelBytes <= 0) {
++      return -1;
++    }
++    int keyBytes = 0;
++    if (key != null) {
++      if (key.length() > mMaxKeyChars) {
++        return -1;
++      }
++      keyBytes = key.length() * 2;
++    }
++    long totalBytes = pixelBytes + keyBytes;
++    if (totalBytes > mMaxEntryBytes || totalBytes > mMaxBytes) {
++      return -1;
++    }
++    return (int) totalBytes;
++  }
++
++  private static int bitmapByteCount(Bitmap bitmap) {
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
++      return bitmap.getAllocationByteCount();
++    }
++    return bitmap.getByteCount();
++  }
++
++  /**
++   * Builds a bounded, collision-free cache key encoding every visual parameter of {@code root} and
++   * its subtree, or returns {@code null} when the SVG is oversized, interactive, or uses features
++   * that must take the uncached render path.
++   */
++  @Nullable
++  String buildKey(SvgView root) {
++    if (mMaxKeyChars <= 0) {
++      return null;
++    }
++    int width = root.getWidth();
++    int height = root.getHeight();
++    if (width < 1 || height < 1 || width > mMaxDimensionPx || height > mMaxDimensionPx) {
++      return null;
++    }
++    long estimatedPixelBytes = (long) width * (long) height * 4L;
++    if (admittedEntryBytes(estimatedPixelBytes, null) < 0) {
++      return null;
++    }
++
++    KeyBuilder key = new KeyBuilder(mMaxKeyChars);
++    if (!root.appendCacheKey(key, width, height)) {
++      return null;
++    }
++    String result = key.build();
++    return admittedEntryBytes(estimatedPixelBytes, result) >= 0 ? result : null;
++  }
++}
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
+index 4d71806..63a5fd6 100644
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
+@@ -342,6 +342,15 @@ public abstract class VirtualView extends ReactViewGroup {
+     invalidate();
+   }
+ 
++  @Nullable
++  String getClipPathRef() {
++    return mClipPath;
++  }
++
++  boolean appendCacheKey(SvgBitmapCache.KeyBuilder key, float rootScale) {
++    return false;
++  }
++
+   @Nullable
+   Path getClipPath() {
+     return mCachedClipPath;

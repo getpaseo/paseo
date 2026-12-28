@@ -152,6 +152,10 @@ test("a plain client advertises every protocol capability and no host-owned capa
       projectlessWorkspaces: _projectlessWorkspaces,
       // COMPAT(workspaceArchiveWarnings): opt-in in Phase 1 (CLI opts in; App opts in during Phase 2).
       workspaceArchiveWarnings: _workspaceArchiveWarnings,
+      // COMPAT(providerSubagentArchive): opt-in in Phase 1 until Phases 2/3 handle archivedAt in packages/app.
+      providerSubagentArchive: _providerSubagentArchive,
+      // Resource-backed: DaemonClient advertises deviceAuth when a deviceKeyStore is configured.
+      deviceAuth: _deviceAuth,
       ...protocolCapabilities
     } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.

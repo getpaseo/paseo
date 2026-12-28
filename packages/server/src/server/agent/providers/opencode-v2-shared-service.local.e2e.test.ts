@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 
+import { DaemonClient } from "../../test-utils/daemon-client.js";
+import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentLaunchContext, AgentSession, AgentSessionConfig } from "../agent-sdk-types.js";
 import type { PaseoToolCatalog, PaseoToolDefinition } from "../tools/types.js";
@@ -429,6 +431,95 @@ describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service",
   }, 120_000);
 });
 
+describe("OpenCode v2 discovered concurrent launches", () => {
+  const state = useFixture("discovered");
+
+  test("provisions the managed bridge once across concurrent launches and delivers bridge events to both sessions", async () => {
+    const { cleanups } = state;
+    const fixture = state.fixture!;
+    const { bridge, client: primaryClient, project, service } = fixture;
+    const secondaryClient = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      bridge,
+      settings: { env: service.discoveryEnvironment },
+    });
+    cleanups.push(() => secondaryClient.shutdown());
+
+    const startAllWithCleanup = async <T>(
+      tasks: Array<Promise<T>>,
+      cleanupOf: (value: T) => () => Promise<void>,
+    ): Promise<T[]> => {
+      const results = await Promise.allSettled(tasks);
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          cleanups.push(cleanupOf(result.value));
+        }
+      }
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (rejected) {
+        throw rejected.reason;
+      }
+      return results.map((result) => (result as PromiseFulfilledResult<T>).value);
+    };
+
+    const hubs = await startAllWithCleanup(
+      [1, 2].map((index) =>
+        HttpMcpFixture.start({ token: `concurrent-token-${index}`, marker: `CONCURRENT_${index}` }),
+      ),
+      (hub) => () => hub.close(),
+    );
+
+    const launchInputs = [
+      hubLaunch({
+        cwd: project,
+        agentId: "concurrent-agent-1",
+        hub: hubs[0]!,
+        token: "concurrent-token-1",
+        secret: "concurrent-secret-1",
+      }),
+      hubLaunch({
+        cwd: project,
+        agentId: "concurrent-agent-2",
+        hub: hubs[1]!,
+        token: "concurrent-token-2",
+        secret: "concurrent-secret-2",
+      }),
+    ] as const;
+
+    const [first, second] = await startAllWithCleanup(
+      [
+        primaryClient.createSession(launchInputs[0].config, launchInputs[0].launch, {
+          persistSession: false,
+        }),
+        secondaryClient.createSession(launchInputs[1].config, launchInputs[1].launch, {
+          persistSession: false,
+        }),
+      ],
+      (session) => () => session.close(),
+    );
+
+    const [firstResult, secondResult] = await Promise.all([
+      first.run(`concurrent-1 ${scriptedCall("hub_marker")}`),
+      second.run(`concurrent-2 ${scriptedCall("hub_marker")}`),
+    ]);
+
+    expect(firstResult.finalText).toBe("RESULT CONCURRENT_1");
+    expect(secondResult.finalText).toBe("RESULT CONCURRENT_2");
+    expect(firstResult.timeline).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "tool_call", name: "hub_marker", status: "completed" }),
+      ]),
+    );
+    expect(secondResult.timeline).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "tool_call", name: "hub_marker", status: "completed" }),
+      ]),
+    );
+  }, 120_000);
+});
+
 /** One built-in Paseo tool that records every execution. */
 function echoTool() {
   const executed: unknown[] = [];
@@ -588,3 +679,122 @@ describe("OpenCode v2 server whose configuration denies Paseo tools", () => {
     expect(echo.executed).toEqual([]);
   }, 120_000);
 });
+
+test("v2 opens the parent timeline and accepts prompts after a child working directory is removed", async () => {
+  const fixture = await startFixture("explicit");
+  const { root, project, service, bridge } = fixture;
+  const childDirectory = path.join(root, "child");
+  async function connectToDaemon() {
+    const provider = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      bridge,
+      settings: {
+        env: {
+          [EXTERNAL_SERVER_URL_ENV]: service.url,
+          [EXTERNAL_SERVER_PASSWORD_ENV]: service.password,
+        },
+      },
+    });
+    const daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: path.join(root, "daemon"),
+      staticDir: root,
+      cleanup: false,
+      agentClients: { opencode: provider },
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const close = async () => {
+      await client.close();
+      await daemon.close();
+      await provider.shutdown();
+    };
+    try {
+      await client.connect();
+      return { client, close };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
+  function providerHeaders() {
+    return {
+      Authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString("base64")}`,
+    };
+  }
+  function providerClient() {
+    return OpenCode.make({ baseUrl: service.url, headers: providerHeaders() });
+  }
+  let daemon: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
+  try {
+    await mkdir(childDirectory);
+    daemon = await connectToDaemon();
+    const initialPrompt = scriptedCall("subagent", {
+      agent: "general",
+      description: "Create a child session",
+      prompt: "Say hello",
+    });
+    const parent = await daemon.client.createAgent({
+      cwd: project,
+      provider: "opencode",
+      model: SCRIPTED_MODEL,
+      initialPrompt,
+    });
+    expect((await daemon.client.waitForFinish(parent.id, 30_000)).status).toBe("idle");
+
+    const persistedParent = await daemon.client.fetchAgent(parent.id);
+    const parentSessionId = persistedParent?.agent.persistence?.sessionId;
+    expect(parentSessionId).toBeDefined();
+    const opencode = providerClient();
+    const { data: children } = await opencode.session.list({
+      parentID: parentSessionId,
+      limit: 100,
+    });
+    expect(children).toHaveLength(1);
+    const childId = children[0]!.id;
+    await opencode.session.move({ sessionID: childId, directory: childDirectory });
+    await expect
+      .poll(async () => (await opencode.session.get({ sessionID: childId })).location.directory)
+      .toBe(childDirectory);
+    const readTimeline = (client: DaemonClient) =>
+      client.fetchAgentTimeline(parent.id, {
+        direction: "tail",
+        limit: 0,
+        projection: "canonical",
+      });
+    const before = await readTimeline(daemon.client);
+    expect(
+      before.entries.some(
+        ({ item }) => item.type === "user_message" && item.text === initialPrompt,
+      ),
+    ).toBe(true);
+    await daemon.close();
+    daemon = undefined;
+
+    await rm(childDirectory, { recursive: true });
+    await service.restart();
+    expect((await providerClient().session.get({ sessionID: childId })).id).toBe(childId);
+    const response = await fetch(new URL(`/api/session/${childId}/permission`, service.url), {
+      headers: providerHeaders(),
+    });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ _tag: "LocationNotFoundError" });
+
+    daemon = await connectToDaemon();
+    const after = await readTimeline(daemon.client);
+    expect(after.entries.map(({ item }) => item)).toEqual(before.entries.map(({ item }) => item));
+    const followUp = scriptedCall("shell", {
+      command: "printf parent-resumed",
+      description: "Confirm the parent can run a new turn",
+    });
+    await daemon.client.sendMessage(parent.id, followUp);
+    expect(await daemon.client.waitForFinish(parent.id, 30_000)).toMatchObject({
+      status: "idle",
+      lastMessage: expect.stringContaining("parent-resumed"),
+    });
+    expect(service.agentRequests.some(({ transcript }) => transcript.includes(followUp))).toBe(
+      true,
+    );
+  } finally {
+    await daemon?.close();
+    await stopFixture(fixture);
+  }
+}, 90_000);

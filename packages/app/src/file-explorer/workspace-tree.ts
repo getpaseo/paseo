@@ -1,6 +1,7 @@
 /** One workspace's file tree state, driven from inside and outside React. */
 import {
   loadExplorerDirectory,
+  reloadExplorerDirectoryBatch,
   type DirectoryListingResult,
 } from "@/file-explorer/directory-listings";
 import { clearFileFilter } from "@/file-explorer/filter";
@@ -61,15 +62,43 @@ export function listWorkspaceExplorerDirectory(
     options,
     updateState: (updater) => updateWorkspaceExplorerState(tree.workspace, updater),
     fallbackError: i18n.t("workspace.fileExplorer.errors.failedToListDirectory"),
-    listDirectory: async () => {
-      const workspaceRoot = tree.workspaceRoot?.trim();
-      if (!workspaceRoot) {
-        throw new Error(i18n.t("workspace.fileExplorer.states.unavailable"));
-      }
-      const client = useSessionStore.getState().sessions[tree.workspace.serverId]?.client;
-      if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-      return client.listDirectory(workspaceRoot, normalizedPath);
-    },
+    listDirectory: () => fetchWorkspaceDirectory(tree, normalizedPath),
+  });
+}
+
+async function fetchWorkspaceDirectory(tree: WorkspaceFileTree, path: string) {
+  const workspaceRoot = tree.workspaceRoot?.trim();
+  if (!workspaceRoot) {
+    throw new Error(i18n.t("workspace.fileExplorer.states.unavailable"));
+  }
+  const client = useSessionStore.getState().sessions[tree.workspace.serverId]?.client;
+  if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
+  const directory = await client.listDirectory(workspaceRoot, path);
+  // COMPAT(explorerTrimmedNames): added in v0.22.5, remove after 2027-06-25 once daemon floor >= v0.22.2.
+  // Older daemons trim names, so "\r" is listed as its parent and "..\r" as its grandparent. Such an
+  // entry loops the tree, and deleting it deletes that folder.
+  const childPrefix = directory.path === "." ? "" : `${directory.path}/`;
+  return {
+    ...directory,
+    entries: directory.entries.filter(
+      (entry) => entry.path !== "." && entry.path.startsWith(childPrefix),
+    ),
+  };
+}
+
+export function reloadWorkspaceExplorerDirectoryBatch(
+  tree: WorkspaceFileTree,
+  paths: readonly string[],
+): Promise<void> {
+  return reloadExplorerDirectoryBatch({
+    paths,
+    getState: () =>
+      useSessionStore
+        .getState()
+        .sessions[tree.workspace.serverId]?.fileExplorer.get(tree.workspace.key),
+    updateState: (updater) => updateWorkspaceExplorerState(tree.workspace, updater),
+    listDirectory: (path) => fetchWorkspaceDirectory(tree, path),
+    fallbackError: i18n.t("workspace.fileExplorer.errors.failedToListDirectory"),
   });
 }
 

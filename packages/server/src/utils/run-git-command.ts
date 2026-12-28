@@ -12,6 +12,8 @@ import {
   submitGitCommandTrace,
 } from "./git-command-trace.js";
 import {
+  DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
+  toGitConfigArgs,
   readRepositoryRootGitDir,
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
@@ -61,6 +63,8 @@ export interface GitCommandOptions {
   /** Raise it when a caller reads stderr as data. The default keeps only a diagnostic preview. */
   maxStderrBytes?: number;
   acceptExitCodes?: number[];
+  /** Aborting it before the process spawns rejects the command. A running process is left alone. */
+  signal?: AbortSignal;
 }
 
 export interface GitCommandResult<Output = string> {
@@ -69,6 +73,19 @@ export interface GitCommandResult<Output = string> {
   truncated: boolean;
   exitCode: number | null;
   signal: NodeJS.Signals | null;
+}
+
+/** Git ran and exited with a code the caller did not accept. */
+export class GitCommandError extends Error {
+  readonly stdout: string;
+  readonly stderr: string;
+
+  constructor(message: string, printed: { stdout: string; stderr: string }) {
+    super(message);
+    this.name = "GitCommandError";
+    this.stdout = printed.stdout;
+    this.stderr = printed.stderr;
+  }
 }
 
 export type RunGitCommand = (
@@ -121,6 +138,7 @@ export interface GitCommandSubmissionMetric {
   args: string[];
   cwd: string;
   priority: GitProcessPriority;
+  provenance: string;
 }
 
 interface GitCommandMetricsState {
@@ -237,12 +255,13 @@ function submitGitCommandMetric(
   args: string[],
   cwd: string,
   priority: GitProcessPriority,
+  provenance = "unattributed",
 ): GitCommandMetricsState | null {
   const state = gitCommandMetricsState;
   if (!state) {
     return null;
   }
-  state.submissions.push({ args: [...args], cwd, priority });
+  state.submissions.push({ args: [...args], cwd, priority, provenance });
   state.submitted += 1;
   state.lastSubmittedAtMs = Date.now();
   return state;
@@ -313,7 +332,7 @@ function executeGitCommand<Output>(
   const priority = submission.priority ?? gitCommandPriority.getStore() ?? "normal";
   // Read at submission: the scheduler may start the process from another async context.
   const repositoryRootGitDir = readRepositoryRootGitDir(options.cwd);
-  const metricsState = submitGitCommandMetric(args, options.cwd, priority);
+  const metricsState = submitGitCommandMetric(args, options.cwd, priority, submission.provenance);
   const commandTrace = submitGitCommandTrace(args, options.cwd, {
     active: gitProcessScheduler.activeCount,
     pending: gitProcessScheduler.pendingCount,
@@ -457,6 +476,11 @@ function executeGitCommand<Output>(
         settle(() => reject(processError));
       };
 
+      if (options.signal?.aborted) {
+        rejectSpawnFailure(options.signal.reason);
+        return;
+      }
+
       let child: ReturnType<typeof spawnProcess>;
       try {
         child = spawnProcess("git", [...launch.configArgs, ...args], {
@@ -467,6 +491,10 @@ function executeGitCommand<Output>(
           stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
         spawnGitCommandTrace(commandTrace, child.pid);
+        if (commandTrace && child.pid === undefined) {
+          // A proxied child can close before a promise continuation runs, so listen for spawn.
+          child.once("spawn", () => spawnGitCommandTrace(commandTrace, child.pid));
+        }
       } catch (error) {
         rejectSpawnFailure(error);
         return;
@@ -627,13 +655,15 @@ function executeGitCommand<Output>(
         });
 
         if (!truncated && !acceptExitCodes.includes(exitCode ?? -1)) {
-          const stderrPreview = result.stderr.trim() || "(no stderr)";
+          const stderrPreview =
+            result.stderr.slice(0, DEFAULT_STDERR_LIMIT).trim() || "(no stderr)";
           const truncationNote = result.truncated ? " (stdout truncated)" : "";
 
           settle(() =>
             reject(
-              new Error(
+              new GitCommandError(
                 `Git command failed: ${command}${truncationNote} (exit code: ${String(exitCode)}, signal: ${signal ?? "none"})\n${stderrPreview}`,
+                { stdout: String(result.stdout), stderr: result.stderr },
               ),
             ),
           );
@@ -681,19 +711,25 @@ async function resolveGitLaunch(
     safeBareRepositorySupported: await readSafeBareRepositorySupport(),
   });
   return {
-    configArgs: [
-      "-c",
-      "core.quotepath=false",
-      "-c",
-      "core.fsmonitor=false",
-      ...discovery.configArgs,
-    ],
+    configArgs: [...toGitConfigArgs(DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES), ...discovery.configArgs],
     envOverlay: discovery.envOverlay,
   };
 }
 
 export const runGitCommand: RunGitCommand = (args, options) =>
   executeGitCommand(args, options, decodeUtf8, {});
+
+export function runGitWithLiteralPaths(
+  args: string[],
+  paths: readonly string[],
+  options: GitCommandOptions,
+): Promise<GitCommandResult> {
+  // Inherited literal mode would treat the prefix as part of the filename.
+  return runGitCommand([...args, "--", ...paths.map((path) => `:(literal)${path}`)], {
+    ...options,
+    envOverlay: { ...options.envOverlay, GIT_LITERAL_PATHSPECS: undefined },
+  });
+}
 
 function formatGitCommand(args: string[]): string {
   return ["git", ...args].join(" ");

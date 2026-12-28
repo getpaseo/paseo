@@ -129,7 +129,9 @@ describe("buildAgentStreamRenderModel", () => {
   it("virtualizes a desktop web turn that runs past the mounted cap", () => {
     const length = MAX_MOUNTED_WEB_WINDOW_ITEMS + 80;
     const tail = Array.from({ length }, (_, index) => ({
-      ...userMessage(`row-${index}`, index % 60),
+      ...(index === 0
+        ? userMessage(`row-${index}`, index % 60)
+        : assistantMessage(`row-${index}`, index % 60)),
       turnId: "long-run",
     }));
 
@@ -251,14 +253,15 @@ describe("buildAgentStreamRenderModel", () => {
     });
   });
 
-  it("does not create completed timing for adjacent user messages", () => {
-    const tail = [userMessage("u1", 1), userMessage("u2", 4)];
-
+  it.each([
+    { name: "history", tail: [userMessage("u1", 1), userMessage("u2", 4)], head: [] },
+    { name: "live head", tail: [userMessage("u1", 1)], head: [userMessage("u2", 4)] },
+  ])("does not create completed timing for adjacent user messages ($name)", ({ tail, head }) => {
     const model = buildAgentStreamRenderModel({
       isTurnActive: false,
       activeTurnStartedAt: null,
       tail,
-      head: [],
+      head,
       platform: "web",
       isMobileBreakpoint: false,
     });
