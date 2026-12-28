@@ -9,7 +9,7 @@ test.describe("Composer attachments", () => {
     await withAttachmentSourceFixture(page, info, async (context) => {
       await context.openShortcut();
       await context.expectPickerLabels("desktop");
-      await context.attachDefaultResult();
+      await context.attachDefaultResult("desktop");
       await context.expectAttachmentInDraft();
     });
   });
@@ -21,7 +21,7 @@ test.describe("Composer attachments", () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await context.openShortcut();
       await context.expectPickerLabels("compact");
-      await context.attachDefaultResult();
+      await context.attachDefaultResult("compact");
     });
   });
 
