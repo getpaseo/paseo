@@ -56,10 +56,25 @@ vi.mock("@mattermost/react-native-paste-input", async () => {
   };
 });
 
+/** Carries out `setTextAndSelection` on a DOM input, as iOS does on its text view. */
+function dispatchCommand(
+  this: HTMLInputElement | HTMLTextAreaElement,
+  name: string,
+  args: unknown[],
+) {
+  if (name !== "setTextAndSelection") throw new Error(`Unexpected native command ${name}`);
+  const [, text, start, end] = args as [number, string | null, number, number];
+  if (text !== null) this.value = text;
+  if (start >= 0 && end >= 0) this.setSelectionRange(start, end);
+}
+
+const inputPrototypes = [HTMLInputElement.prototype, HTMLTextAreaElement.prototype];
+
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 beforeEach(() => {
+  for (const prototype of inputPrototypes) Object.assign(prototype, { dispatchCommand });
   bottomSheetTextInputRender.mockClear();
   pasteInputRender.mockClear();
   platform.OS = "ios";
@@ -78,6 +93,7 @@ afterEach(() => {
   }
   root = null;
   container = null;
+  for (const prototype of inputPrototypes) Reflect.deleteProperty(prototype, "dispatchCommand");
 });
 
 function noop() {}
@@ -140,7 +156,7 @@ describe("EditingTextInputNative", () => {
     expect(received).toEqual([handle, null]);
   });
 
-  it("clears text via clear() when replaceText receives an empty string", () => {
+  it("empties the input when replaceText receives an empty string", () => {
     const handleRef = createRef<EditingTextInputHandle>();
 
     act(() => {
@@ -154,6 +170,7 @@ describe("EditingTextInputNative", () => {
     });
 
     expect(handleRef.current?.getText()).toBe("");
+    expect(container?.querySelector("input")?.value).toBe("");
   });
 
   it("replaces the native input when resetting the editor", () => {
@@ -237,21 +254,25 @@ describe("EditingTextInputNative", () => {
     expect(document.activeElement).not.toBe(container?.querySelector("input"));
   });
 
-  it("updates textRef and text when replaceText receives non-empty text", () => {
-    const handleRef = createRef<EditingTextInputHandle>();
+  it.each(["default", "bottom-sheet"] as const)(
+    "shows replaced text and its selection in the %s input",
+    (variant) => {
+      const handleRef = createRef<EditingTextInputHandle>();
+      act(() => {
+        root?.render(<EditingTextInput ref={handleRef} variant={variant} initialValue="hello" />);
+      });
+      const input = container?.querySelector("input");
+      expect(input?.value).toBe("hello");
 
-    act(() => {
-      root?.render(<EditingTextInput ref={handleRef} initialValue="hello" />);
-    });
+      act(() => {
+        handleRef.current?.replaceText("brave world", { start: 6, end: 11 });
+      });
 
-    expect(handleRef.current?.getText()).toBe("hello");
-
-    act(() => {
-      handleRef.current?.replaceText("world", { start: 0, end: 5 });
-    });
-
-    expect(handleRef.current?.getText()).toBe("world");
-  });
+      expect(handleRef.current?.getText()).toBe("brave world");
+      expect(input?.value).toBe("brave world");
+      expect([input?.selectionStart, input?.selectionEnd]).toEqual([6, 11]);
+    },
+  );
 
   function typeIntoPasteInput(text: string) {
     const latestProps = pasteInputRender.mock.calls.at(-1)?.[0] as
