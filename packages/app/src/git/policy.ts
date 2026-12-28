@@ -33,6 +33,11 @@ export type GitActionId =
   | "merge-branch"
   | "merge-from-base";
 
+/** What a menu row says under its label. The moment is worded when the row is drawn. */
+export type GitActionDetail =
+  | { kind: "text"; text: string; tone: "muted" | "warning" }
+  | { kind: "last-fetched"; at: string };
+
 export interface GitAction {
   id: GitActionId;
   /**
@@ -49,6 +54,7 @@ export interface GitAction {
   status: ActionStatus;
   /** Why the action cannot run now. It stays listed, and running it shows this instead. */
   unavailableMessage?: string;
+  detail?: GitActionDetail;
   icon?: ReactElement;
   /** When true, a menu separator should be rendered before this item. */
   startsGroup: boolean;
@@ -69,6 +75,7 @@ export interface GitActionRuntimeState {
 }
 
 type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
+export type CheckoutFetchState = NonNullable<CheckoutStatusPayload["fetchState"]>;
 
 export interface BaseBranchRelation {
   /** The checkout is on its base branch, so it has no feature to merge, update, or open a PR for. */
@@ -204,6 +211,8 @@ export interface BuildGitActionsInput extends SyncRemotes {
   aheadOfOrigin: number | null;
   behindOfOrigin: number | null;
   hasConflicts: boolean;
+  /** Null when the daemon does not fetch for this checkout, or does not report it. */
+  fetchState: CheckoutFetchState | null;
   /** The host can run Fetch, Sync, Pull (Rebase) and Force Push. */
   supportsRemoteOps: boolean;
   shipDefault: "merge" | "pr";
@@ -348,6 +357,7 @@ interface ActionPresentation {
   pendingLabel: string;
   successLabel: string;
   unavailableMessage?: string;
+  detail?: GitActionDetail;
   disabled?: boolean;
 }
 
@@ -386,7 +396,11 @@ function labelsFor(
 function presentAction(input: BuildGitActionsInput, id: GitActionId): ActionPresentation {
   switch (id) {
     case "fetch":
-      return { commandId: "paseo.git.fetch", ...labelsFor(input, "fetch") };
+      return {
+        commandId: "paseo.git.fetch",
+        ...labelsFor(input, "fetch"),
+        detail: getFetchDetail(input.fetchState),
+      };
     case "pull":
       return {
         commandId: "paseo.git.pull",
@@ -422,6 +436,7 @@ function presentAction(input: BuildGitActionsInput, id: GitActionId): ActionPres
         commandId: "paseo.git.commit",
         ...labelsFor(input, "commit"),
         unavailableMessage: getCommitUnavailableMessage(input),
+        detail: getCommitDetail(input),
       };
     case "commit-and-push":
       return {
@@ -537,6 +552,19 @@ function presentDisableAutoMerge(input: BuildGitActionsInput): ActionPresentatio
       ? undefined
       : i18n.t("workspace.git.actions.unavailable.autoMergeCannotDisable"),
   };
+}
+
+function getFetchDetail(fetchState: CheckoutFetchState | null): GitActionDetail | undefined {
+  if (!fetchState) {
+    return undefined;
+  }
+  if (fetchState.lastError !== null) {
+    return { kind: "text", text: fetchState.lastError, tone: "warning" };
+  }
+  if (fetchState.lastFetchedAt !== null) {
+    return { kind: "last-fetched", at: fetchState.lastFetchedAt };
+  }
+  return undefined;
 }
 
 function hasUnpublishedBranch(input: Pick<BuildGitActionsInput, "upstream">): boolean {
@@ -737,6 +765,12 @@ function getCommitUnavailableMessage(input: BuildGitActionsInput): string | unde
     return i18n.t("workspace.git.actions.unavailable.commitNothing");
   }
   return undefined;
+}
+
+/** Conflicts are why the primary button stopped working, so the menu says it without a press. */
+function getCommitDetail(input: BuildGitActionsInput): GitActionDetail | undefined {
+  const message = input.hasConflicts ? getCommitUnavailableMessage(input) : undefined;
+  return message === undefined ? undefined : { kind: "text", text: message, tone: "muted" };
 }
 
 /** Whether the push that follows a commit can land. */

@@ -6,14 +6,11 @@ import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleX from "lucide-react-native/icons/circle-x";
 import Copy from "lucide-react-native/icons/copy";
 import ExternalLink from "lucide-react-native/icons/external-link";
-import GitMerge from "lucide-react-native/icons/git-merge";
-import GitPullRequest from "lucide-react-native/icons/git-pull-request";
-import GitPullRequestClosed from "lucide-react-native/icons/git-pull-request-closed";
-import GitPullRequestDraft from "lucide-react-native/icons/git-pull-request-draft";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
 import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
+import TriangleAlert from "lucide-react-native/icons/triangle-alert";
 import type { PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import { openForgeUrl } from "@/git/open-forge-url";
@@ -43,6 +40,8 @@ import {
 } from "@/components/ui/pane-content-toolbar";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { getForgePresentation } from "@/git/forge";
+import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
+import type { PullRequestState } from "@/git/pull-request-state";
 import { CLIENT_FORGE_VIEW_MODULES } from "@/git/forges/view";
 import type { PaneNativeContribution } from "@/git/client-forge-module";
 import { PrActivitySkeleton } from "./activity-skeleton";
@@ -62,8 +61,8 @@ import {
   canAddPullRequestActivityToChat,
 } from "./context-attachment";
 import { ChecksSection, getCheckIdentity } from "./checks-section";
-import { getActivityVerbKey, getStateLabelKey } from "./data";
-import type { PrPaneActivity, PrPaneCheck, PrPaneData, PrState } from "./data";
+import { getActivityVerbKey } from "./data";
+import type { PrPaneActivity, PrPaneCheck, PrPaneData } from "./data";
 import type { ForgeSpecificStatusFacts } from "@/git/merge-capability";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
 import {
@@ -86,18 +85,14 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedCircleX = withUnistyles(CircleX);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedGitMerge = withUnistyles(GitMerge);
-const ThemedGitPullRequest = withUnistyles(GitPullRequest);
-const ThemedGitPullRequestClosed = withUnistyles(GitPullRequestClosed);
-const ThemedGitPullRequestDraft = withUnistyles(GitPullRequestDraft);
 const ThemedMessageSquare = withUnistyles(MessageSquare);
 const ThemedMessageSquarePlus = withUnistyles(MessageSquarePlus);
 const ThemedMoreHorizontal = withUnistyles(MoreHorizontal);
 const ThemedRotateCw = withUnistyles(RotateCw);
+const ThemedTriangleAlert = withUnistyles(TriangleAlert);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const mergedColorMapping = (theme: Theme) => ({ color: theme.colors.statusMerged });
 
 const CLIENT_PANE_CONTRIBUTIONS: readonly PaneNativeContribution[] =
   CLIENT_FORGE_VIEW_MODULES.flatMap((module) => module.paneContributions ?? []);
@@ -110,20 +105,6 @@ function resolvePaneContribution(
   }
   return CLIENT_PANE_CONTRIBUTIONS.find((contribution) => contribution.guard(facts)) ?? null;
 }
-
-type IconColorMapping = typeof foregroundColorMapping;
-
-interface PrStatePresentation {
-  Icon: typeof ThemedGitPullRequest;
-  iconColor: IconColorMapping;
-}
-
-const PR_STATE_PRESENTATION: Record<PrState, PrStatePresentation> = {
-  open: { Icon: ThemedGitPullRequest, iconColor: successColorMapping },
-  draft: { Icon: ThemedGitPullRequestDraft, iconColor: foregroundMutedColorMapping },
-  merged: { Icon: ThemedGitMerge, iconColor: mergedColorMapping },
-  closed: { Icon: ThemedGitPullRequestClosed, iconColor: dangerColorMapping },
-};
 
 const SUMMARY_COMMENT_ICON = (
   <ThemedMessageSquare size={11} uniProps={foregroundMutedColorMapping} />
@@ -454,8 +435,6 @@ export function PullRequestPane({
     [data.number],
   );
 
-  const statePresentation = PR_STATE_PRESENTATION[data.state];
-  const StateIcon = statePresentation.Icon;
   const forgePresentation = getForgePresentation(data.forge);
   const repoIdentity =
     data.projectPath ??
@@ -540,9 +519,9 @@ export function PullRequestPane({
                 </Text>
               </Text>
               <View style={styles.metaLine}>
-                <StateIcon size={14} uniProps={statePresentation.iconColor} />
+                <PullRequestStateIcon state={data.state} size={14} />
                 <Text style={stateLabelStyle(data.state)} testID="pr-pane-state">
-                  {t(getStateLabelKey(data.state))}
+                  {t(`workspace.git.pr.states.${data.state}`)}
                 </Text>
                 {nativeHeaderMeta}
                 {repoIdentity ? (
@@ -557,6 +536,8 @@ export function PullRequestPane({
             </>
           )}
         </Pressable>
+
+        {data.conflictsWith ? <MergeConflictsNotice baseRef={data.conflictsWith} /> : null}
 
         {nativeChecksSection ?? (
           <ChecksSection
@@ -623,7 +604,25 @@ export function PullRequestPane({
   );
 }
 
-function stateLabelStyle(state: PrState) {
+/** Says what a conflicted pull request needs, ahead of the checks that cannot unblock it. */
+function MergeConflictsNotice({ baseRef }: { baseRef: string }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.conflicts} testID="pr-pane-merge-conflicts">
+      <View style={styles.conflictsIcon}>
+        <ThemedTriangleAlert size={14} uniProps={dangerColorMapping} />
+      </View>
+      <View style={styles.conflictsText}>
+        <Text style={styles.conflictsTitle}>{t("workspace.git.pr.mergeConflicts.title")}</Text>
+        <Text style={styles.conflictsHint}>
+          {t("workspace.git.pr.mergeConflicts.hint", { baseRef })}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function stateLabelStyle(state: PullRequestState) {
   if (state === "open") return styles.stateLabelOpen;
   if (state === "draft") return styles.stateLabelDraft;
   if (state === "merged") return styles.stateLabelMerged;
@@ -1259,6 +1258,31 @@ const styles = StyleSheet.create((theme) => ({
   headerLinkIconHidden: {
     marginLeft: theme.spacing[1],
     opacity: 0,
+  },
+  conflicts: {
+    flexDirection: "row",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[4],
+  },
+  // The first line of the text is the icon's row, whatever the hint wraps to.
+  conflictsIcon: {
+    height: 16,
+    justifyContent: "center",
+  },
+  conflictsText: {
+    flex: 1,
+    minWidth: 0,
+  },
+  conflictsTitle: {
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+    color: theme.colors.statusDanger,
+  },
+  conflictsHint: {
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+    color: theme.colors.foregroundMuted,
   },
   toolbar: {
     flexDirection: "row",

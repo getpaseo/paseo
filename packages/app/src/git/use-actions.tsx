@@ -83,21 +83,6 @@ function openURLInNewTab(url: string): void {
   void openForgeUrl(url);
 }
 
-function resolveBranchLabel(input: {
-  currentBranch: string | null | undefined;
-  notGit: boolean;
-  notRepositoryLabel: string;
-  unknownLabel: string;
-}): string {
-  if (input.currentBranch && input.currentBranch !== "HEAD") {
-    return input.currentBranch;
-  }
-  if (input.notGit) {
-    return input.notRepositoryLabel;
-  }
-  return input.unknownLabel;
-}
-
 function formatBaseRefLabel(baseRef: string | undefined, fallbackLabel: string): string {
   if (!baseRef) return fallbackLabel;
   const trimmed = baseRef.replace(/^refs\/(heads|remotes)\//, "").trim();
@@ -117,6 +102,7 @@ type CheckoutFacts = Pick<
   | "canMergeLocally"
   | "hasUncommittedChanges"
   | "hasConflicts"
+  | "fetchState"
   | "aheadCount"
   | "behindBaseCount"
   | "aheadOfOrigin"
@@ -156,6 +142,7 @@ function readCheckoutFacts(gitStatus: CheckoutStatusPayload | null): CheckoutFac
     isPaseoOwnedWorktree: gitStatus?.isPaseoOwnedWorktree ?? false,
     hasUncommittedChanges: Boolean(gitStatus?.isDirty),
     hasConflicts: gitStatus?.hasConflicts === true,
+    fetchState: gitStatus?.fetchState ?? null,
     aheadCount: gitStatus?.aheadBehind?.ahead ?? 0,
     behindBaseCount: gitStatus?.aheadBehind?.behind ?? 0,
     aheadOfOrigin: gitStatus?.aheadOfOrigin ?? null,
@@ -170,7 +157,6 @@ interface UseGitActionsInput {
 
 interface UseGitActionsResult {
   gitActions: GitActions;
-  branchLabel: string;
   isGit: boolean;
 }
 
@@ -188,7 +174,6 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
   const { status, isLoading: isStatusLoading } = useCheckoutStatusQuery({ serverId, cwd });
   const gitStatus = status && status.isGit ? status : null;
   const isGit = Boolean(gitStatus);
-  const notGit = status !== null && !status.isGit && !status.error;
   const baseRef = gitStatus?.baseRef ?? undefined;
 
   const {
@@ -205,12 +190,6 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
     () => formatBaseRefLabel(baseRef, t("workspace.git.diff.base")),
     [baseRef, t],
   );
-  const branchLabel = resolveBranchLabel({
-    currentBranch: gitStatus?.currentBranch,
-    notGit,
-    notRepositoryLabel: t("workspace.git.diff.notRepository"),
-    unknownLabel: t("workspace.git.diff.branchUnknown"),
-  });
 
   // Ship default persistence
   const shipDefaultStorageKey = useMemo(() => {
@@ -266,7 +245,10 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
       s.sessions[serverId]?.serverInfo?.features?.checkoutGithubSetAutoMerge === true,
   );
 
-  const pushSuccessKey = `${getPushLabelKey(readCheckoutFacts(gitStatus))}.success`;
+  const pushLabelKey = getPushLabelKey(readCheckoutFacts(gitStatus));
+  const pushSuccessKey = `${pushLabelKey}.success`;
+  // Publishing makes the remote branch, so it reads as a cloud action the way fetching does.
+  const pushIcon = pushLabelKey === "push" ? GIT_ACTION_ICONS.push : GIT_ACTION_ICONS.publish;
 
   const handlers = useMemo(() => {
     const store = useCheckoutGitActionsStore.getState();
@@ -402,7 +384,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
       fetch: operation("fetch", GIT_ACTION_ICONS.fetch, handlers.fetch),
       pull: operation("pull", GIT_ACTION_ICONS.pull, handlers.pull),
       "pull-rebase": operation("pull-rebase", GIT_ACTION_ICONS.pull, handlers.pullRebase),
-      push: operation("push", GIT_ACTION_ICONS.push, handlers.push),
+      push: operation("push", pushIcon, handlers.push),
       "force-push": operation("force-push", GIT_ACTION_ICONS.push, handlers.forcePush),
       sync: operation("sync", GIT_ACTION_ICONS.sync, handlers.sync),
       "create-pr": operation("create-pr", prIcon, handlers.createPr),
@@ -437,7 +419,7 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
         handlers.mergeFromBase,
       ),
     };
-  }, [actionsDisabled, handlers, isBusy, prIcon, statuses]);
+  }, [actionsDisabled, handlers, isBusy, prIcon, pushIcon, statuses]);
 
   const gitActions = useMemo<GitActions>(() => {
     const presentation = getForgePresentation(forge);
@@ -470,5 +452,5 @@ export function useGitActions({ serverId, cwd }: UseGitActionsInput): UseGitActi
     supportsRemoteOps,
   ]);
 
-  return { gitActions, branchLabel, isGit };
+  return { gitActions, isGit };
 }
