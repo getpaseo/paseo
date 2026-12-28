@@ -160,6 +160,7 @@ import type { ScriptHealthState } from "./script-health-monitor.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import type { WorkspaceRuntimeEnvironmentService } from "./workspace-runtime-environment.js";
+import { commandRunHook } from "./command-run-hook.js";
 import type { WorkspaceLaunchContext, WorkspaceLaunchService } from "./workspace-launch-manager.js";
 import {
   createWorkspaceScriptsService,
@@ -9818,7 +9819,16 @@ export class Session {
         this.workspaceRegistry,
         request.workspaceId,
       );
-      const launch = await this.workspaceLaunches.start(context, request.launchName);
+      const launch = await this.workspaceLaunches.start(
+        context,
+        request.launchName,
+        commandRunHook(this.commandLifecycle, {
+          workspaceId: context.workspaceId,
+          cwd: context.workspaceDirectory,
+          purpose: "port",
+          caller: this.currentCaller(),
+        }),
+      );
       this.emit({
         type: "workspace.launch.start.response",
         payload: {

@@ -639,6 +639,39 @@ describe("runWorktreeAutoTerminals", () => {
     expect(createTerminalCalls[1]?.env?.COMPOSE_PROJECT_NAME).toBeUndefined();
   });
 
+  it.each(["service", "script"] as const)(
+    "honors the port hook before allocating a workspace block for a %s",
+    async (type) => {
+      commitPaseoConfig({
+        worktree: { servicePorts: { portScript: "allocate-ports", blockSize: 4 } },
+        scripts: { dev: { type, command: "npm run dev" } },
+      });
+      const workspaceId = "workspace-hook-" + type;
+      const environment = new WorkspaceRuntimeEnvironmentService();
+      const calls: CreateTerminalCall[] = [];
+      const seen: string[] = [];
+      await expect(
+        spawnWorkspaceScript({
+          workspaceId,
+          repoRoot: repoDir,
+          branchName: null,
+          scriptName: "dev",
+          projectConfigStore: createTestProjectConfigStore(),
+          terminalManager: createStubTerminalManager(calls),
+          runtimeStore: new WorkspaceScriptRuntimeStore(),
+          workspaceRuntimeEnvironment: environment,
+          prepareCommand: async ({ env }) => {
+            seen.push(env.PASEO_SCRIPTNAME);
+            throw new Error("port policy refused");
+          },
+        }),
+      ).rejects.toThrow("port policy refused");
+      expect(seen).toEqual(["@workspace"]);
+      expect(environment.get(workspaceId)).toBeNull();
+      expect(calls).toEqual([]);
+    },
+  );
+
   it("keeps service allocation outside active launch blocks", async () => {
     const reservedPort = 45_678;
     const isWindows = process.platform === "win32";

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import net from "node:net";
+import type { PrepareWorktreeLifecycleCommand } from "../utils/worktree.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 import { findFreePort } from "./workspace-service-port-allocator.js";
 import { runWithWorkspacePortAllocationLock } from "./workspace-port-allocation-lock.js";
@@ -24,6 +25,7 @@ export interface EnsureWorkspaceRuntimeEnvironmentInput {
   cwd: string;
   branchName: string | null;
   allocation: PaseoServicePortAllocation | undefined;
+  prepareCommand?: PrepareWorktreeLifecycleCommand;
   /** Service ports must remain available outside the block. */
   excludedPorts?: ReadonlySet<number> | (() => ReadonlySet<number>);
 }
@@ -179,6 +181,7 @@ export class WorkspaceRuntimeEnvironmentService {
         allocation,
         cwd: input.cwd,
         scriptName: "@workspace",
+        prepareCommand: input.prepareCommand,
         workspaceId: input.workspaceId,
         branchName: input.branchName,
         reservedPorts: new Set([...this.getReservedPorts(), ...(input.excludedPorts ?? [])]),

@@ -543,6 +543,7 @@ async function resolveWorkspaceScriptRuntimeEnvironment(params: {
   cwd: string;
   branchName: string | null;
   allocation: PaseoServicePortAllocation | undefined;
+  prepareCommand: PrepareWorktreeLifecycleCommand | undefined;
   excludedPorts: (idleServiceNames: ReadonlySet<string>) => ReadonlySet<number>;
 }): Promise<WorkspaceRuntimeEnvironment | null> {
   const unavailableError = params.terminalManager.getUnavailableError?.();
@@ -586,6 +587,7 @@ async function resolveWorkspaceScriptRuntimeEnvironment(params: {
     cwd: params.cwd,
     branchName: params.branchName,
     allocation: params.allocation,
+    prepareCommand: params.prepareCommand,
     excludedPorts: () => params.excludedPorts(new Set(idleServiceNames)),
   });
 }
@@ -654,6 +656,7 @@ export async function spawnWorkspaceScript(
       cwd: repoRoot,
       branchName,
       allocation: servicePortAllocation,
+      prepareCommand,
       excludedPorts: (idleServiceNames) => {
         const ports = getExplicitWorkspaceServicePorts(configResult.config, idleServiceNames);
         for (const reservedPort of getAllReservedWorkspaceServicePorts()) {

@@ -309,6 +309,37 @@ describe("WorkspaceLaunchManager", () => {
     }
   });
 
+  it("honors the port hook before allocating a workspace block for a launch", async () => {
+    const directory = createWorkspaceDirectory("paseo-launch-port-hook-");
+    writeFileSync(
+      join(directory, "paseo.json"),
+      JSON.stringify({ launches: { dev: { command: "./bin/dev" } } }),
+    );
+    const environment = new WorkspaceRuntimeEnvironmentService();
+    const manager = createLaunchManager({
+      terminalManager: createTerminalManager().manager,
+      workspaceRuntimeEnvironment: environment,
+      getGlobalServicePorts: async () => ({ portScript: "allocate-ports", blockSize: 4 }),
+      assertAutomationAllowed: async () => {},
+      logger: pino({ level: "silent" }),
+    });
+    const context = {
+      workspaceId: "launch-hook",
+      workspaceDirectory: directory,
+      projectSlug: "app",
+      branchName: null,
+    };
+    const seen: string[] = [];
+    await expect(
+      manager.start(context, "dev", async ({ env }) => {
+        seen.push(env.PASEO_SCRIPTNAME);
+        throw new Error("port policy refused");
+      }),
+    ).rejects.toThrow("port policy refused");
+    expect(seen).toEqual(["@workspace"]);
+    expect(environment.get(context.workspaceId)).toBeNull();
+  });
+
   it("reads current global policy for new leases while preserving existing workspace blocks", async () => {
     const directory = createWorkspaceDirectory("paseo-launch-live-policy-");
     writeFileSync(

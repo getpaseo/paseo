@@ -15,6 +15,7 @@ import type {
 import { getWorkspaceServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import {
+  type PrepareWorktreeLifecycleCommand,
   getExplicitWorkspaceServicePorts,
   getWorkspaceLaunchConfigs,
   paseoConfigParseError,
@@ -58,7 +59,11 @@ export interface WorkspaceLaunchContext {
 
 export interface WorkspaceLaunchService {
   buildSnapshot(context: WorkspaceLaunchContext): Promise<WorkspaceLaunchPayload[]>;
-  start(context: WorkspaceLaunchContext, launchName: string): Promise<WorkspaceLaunchPayload>;
+  start(
+    context: WorkspaceLaunchContext,
+    launchName: string,
+    prepareCommand?: PrepareWorktreeLifecycleCommand,
+  ): Promise<WorkspaceLaunchPayload>;
   stop(context: WorkspaceLaunchContext, launchName: string): Promise<WorkspaceLaunchPayload>;
   runWorkspaceOperation<T>(workspaceId: string, operation: () => Promise<T>): Promise<T>;
   disposeWorkspace(workspaceId: string): Promise<void>;
@@ -262,6 +267,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   async start(
     context: WorkspaceLaunchContext,
     launchName: string,
+    prepareCommand?: PrepareWorktreeLifecycleCommand,
   ): Promise<WorkspaceLaunchPayload> {
     // Reconcile each sibling before taking this workspace's operation lock.
     // Concurrent sibling launches must never hold one lock while waiting on the other.
@@ -269,7 +275,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     return await this.runExclusive(context.workspaceId, async () => {
       // Archive/disposal can finish while this request waits behind another operation.
       await this.deps.assertAutomationAllowed(context.workspaceId);
-      return await this.startInternal(context, launchName);
+      return await this.startInternal(context, launchName, prepareCommand);
     });
   }
 
@@ -300,6 +306,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   private async startInternal(
     context: WorkspaceLaunchContext,
     launchName: string,
+    prepareCommand?: PrepareWorktreeLifecycleCommand,
   ): Promise<WorkspaceLaunchPayload> {
     const configResult = await this.deps.projectConfigStore.read(this.getConfigDirectory(context));
     if (!configResult.ok) {
@@ -353,6 +360,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
         workspaceId: context.workspaceId,
         cwd: context.workspaceDirectory,
         branchName: context.branchName,
+        prepareCommand,
         allocation:
           getWorkspaceServicePortAllocation(configResult.config?.worktree) ??
           (await this.deps.getGlobalServicePorts?.()),
