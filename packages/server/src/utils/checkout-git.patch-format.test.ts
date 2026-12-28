@@ -415,6 +415,28 @@ describe.each(["diff.mnemonicPrefix=true", "color.diff=always"])(
   },
 );
 
+describe("diff textconv drivers", () => {
+  it("does not run a repository's textconv command for uncommitted, base, and commit diffs", async () => {
+    const cwd = createChangedRepo("diff.shout.textconv=touch .git/textconv-ran && cat");
+    writeFileSync(join(cwd, ".git", "info", "attributes"), "*.txt diff=shout\n");
+    git(cwd, "checkout", "-b", "feature");
+    git(cwd, "add", "file.txt");
+    git(cwd, "-c", "commit.gpgsign=false", "commit", "-m", "edit");
+    const sha = git(cwd, "rev-parse", "HEAD").trim();
+    writeFileSync(join(cwd, "file.txt"), "again\n");
+    const marker = join(cwd, ".git", "textconv-ran");
+    git(cwd, "diff");
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    await getCheckoutDiff(cwd, { mode: "uncommitted", includeStructured: true });
+    await getCheckoutDiff(cwd, { mode: "base", baseRef: "main", includeStructured: true });
+    await getCommitFileDiff({ cwd, sha, path: "file.txt" });
+
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
 describe("diff.suppressBlankEmpty=true", () => {
   it("preserves blank context lines and highlighting in uncommitted, base, and commit diffs", async () => {
     const cwd = createChangedRepo("diff.suppressBlankEmpty=true");

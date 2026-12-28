@@ -4,6 +4,8 @@ export interface DaemonTransport {
   maxFrameBytes?: number;
   /** True when bytes never leave this machine (loopback TCP, Unix socket, named pipe). */
   local?: boolean;
+  /** True when frames reach the daemon through a relay. A routed channel takes its origin's. */
+  relayed?: boolean;
   send: (data: string | Uint8Array | ArrayBuffer) => void | Promise<void>;
   close: (code?: number, reason?: string) => void;
   onMessage: (handler: (data: unknown, isBinary: boolean) => void | Promise<void>) => () => void;

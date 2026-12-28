@@ -4,8 +4,3 @@ export const MOCKUP_STATES = ["orchestrate", "remote", "review", "ship", "extend
 export type MockupStateId = (typeof MOCKUP_STATES)[number];
 
 export const DEFAULT_MOCKUP_STATE: MockupStateId = "orchestrate";
-
-/** Which states keep a panel docked to the right of the workspace. */
-export function hasRightPanel(_state: MockupStateId): boolean {
-  return true;
-}

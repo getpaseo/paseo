@@ -156,6 +156,7 @@ export const HtmlFrame = forwardRef<HtmlFrameHandle, HtmlFrameProps>(
     }
     return (
       // Keyed by document so a changed page loads in a fresh frame (see html-preview.web.tsx).
+      // srcdoc inherits CSP, so a proxy-added CSP header blocks plugin frames.
       <iframe
         key={`${document}${refused ? "#blank" : ""}`}
         ref={iframe}

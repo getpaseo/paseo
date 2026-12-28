@@ -29,8 +29,12 @@ export function isNewAgentSchedule(schedule: ScheduleSummary): boolean {
   return schedule.target.type === "new-agent";
 }
 
+export function isHeartbeatSchedule(schedule: ScheduleSummary): boolean {
+  return schedule.target.type === "agent";
+}
+
 export function scheduleProductName(schedule: ScheduleSummary): "Heartbeat" | "Schedule" {
-  return schedule.target.type === "agent" ? "Heartbeat" : "Schedule";
+  return isHeartbeatSchedule(schedule) ? "Heartbeat" : "Schedule";
 }
 
 export function resolveScheduleTitle(schedule: ScheduleSummary): string {

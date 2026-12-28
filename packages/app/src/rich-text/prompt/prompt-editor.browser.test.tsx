@@ -387,6 +387,7 @@ it("takes back focus and selection after a remount", async () => {
         ref={ref}
         initialText={text}
         resetKey="host"
+        documentKey="host"
         placeholder="Message agent..."
         accessibilityLabel="Message agent"
         editable

@@ -375,7 +375,16 @@ function createConformanceDeps(options?: {
   const agentManager = {
     getAgent: (id) => agents.get(id) ?? null,
     listAgents: () => [...agents.values()],
-    getTimeline: async () => [],
+    describeTimeline: async () => ({
+      epoch: "epoch-conformance",
+      seq: 0,
+      size: 0,
+      retirementCount: 0,
+      activeSegmentStartSeq: 0,
+      rewind: null,
+      providerSwitch: null,
+    }),
+    walkTimelineBack: async function* () {},
     getPluginTools: () => [],
     canSteer: () => true,
     hasInFlightRun: () => false,
@@ -397,14 +406,16 @@ function createConformanceDeps(options?: {
     ensureAgentInitialized: createTestEnsureAgentInitialized((agentId) => agents.get(agentId)),
     effectiveOptionsFor: (_provider, own) => own ?? {},
     resolveCapabilitiesFor: () => null,
-    assertSettingsMutationAllowedDuringSwitch: () => {},
     createAgent: async () => targetAgent,
-    setAgentMode: async () => null,
+    applyAgentConfig: async () => null,
     updateAgentMetadata: async () => {},
     getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
     cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
+    stopPendingResume: async () => {},
+    supersedePendingResume: () => false,
+    hasPendingActivity: () => false,
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
     listProviderSubagentActivity: async () => [],
@@ -412,7 +423,8 @@ function createConformanceDeps(options?: {
     AgentManager,
     | "getAgent"
     | "listAgents"
-    | "getTimeline"
+    | "describeTimeline"
+    | "walkTimelineBack"
     | "getPluginTools"
     | "canSteer"
     | "hasInFlightRun"
@@ -427,14 +439,16 @@ function createConformanceDeps(options?: {
     | "ensureAgentInitialized"
     | "effectiveOptionsFor"
     | "resolveCapabilitiesFor"
-    | "assertSettingsMutationAllowedDuringSwitch"
     | "createAgent"
-    | "setAgentMode"
+    | "applyAgentConfig"
     | "updateAgentMetadata"
     | "getActiveCaller"
     | "archiveAgentForClient"
     | "cancelAgentRun"
     | "closeAgent"
+    | "stopPendingResume"
+    | "supersedePendingResume"
+    | "hasPendingActivity"
     | "respondToPermission"
     | "listDraftControls"
     | "listProviderSubagentActivity"
@@ -470,6 +484,7 @@ function createConformanceDeps(options?: {
     },
   ];
   const providerSnapshotManager = {
+    listRegisteredProviderIds: () => providerEntries.map((entry) => entry.provider),
     listProviders: async () => providerEntries,
     getProvider: async ({ provider }) =>
       providerEntries.find((entry) => entry.provider === provider) ?? providerEntries[0],
@@ -480,7 +495,11 @@ function createConformanceDeps(options?: {
     }),
   } satisfies Pick<
     ProviderSnapshotManager,
-    "listProviders" | "getProvider" | "listModels" | "resolveCreateConfig"
+    | "listRegisteredProviderIds"
+    | "listProviders"
+    | "getProvider"
+    | "listModels"
+    | "resolveCreateConfig"
   > as unknown as ProviderSnapshotManager;
 
   const workspaceRegistry = {

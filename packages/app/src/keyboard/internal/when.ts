@@ -25,7 +25,7 @@ export interface WhenClause {
   terminal?: boolean;
   commandCenter?: boolean;
   focusScope?: KeyboardFocusScope | readonly KeyboardFocusScope[];
-  /** A named action scope that must be active, such as `"inbox/list"`. */
+  /** A named action scope that must be active, such as `"inbox.list"`. */
   scope?: string | readonly string[];
 }
 
