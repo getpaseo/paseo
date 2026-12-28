@@ -28,8 +28,8 @@ describe("classifyTerminalWorkerProtocol", () => {
   });
 });
 
-it("drains v8 terminals while v9 removes legacy activity token plumbing", () => {
-  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(9);
-  expect(classifyTerminalWorkerProtocol(8)).toBe("previous");
-  expect(classifyTerminalWorkerProtocol(7)).toBe("obsolete");
+it("drains v9 terminals while v10 adds workspace launch metadata", () => {
+  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(10);
+  expect(classifyTerminalWorkerProtocol(9)).toBe("previous");
+  expect(classifyTerminalWorkerProtocol(8)).toBe("obsolete");
 });

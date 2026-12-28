@@ -12,6 +12,7 @@ import {
   ToolCallTimelineItemPayloadSchema,
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
+  WorkspaceLaunchPayloadSchema,
 } from "@getpaseo/protocol/messages";
 import { AccessAccountSummarySchema, type AccessAccountSummary } from "@getpaseo/protocol/access";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
@@ -414,6 +415,7 @@ const StoredWorkspaceSchema = z.strictObject({
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
   scripts: z.array(WorkspaceScriptSchema),
+  launches: z.array(WorkspaceLaunchPayloadSchema).optional(),
   gitRuntime: WorkspaceGitRuntimeSchema,
   githubRuntime: WorkspaceGitHubRuntimePayloadSchema,
   forge: z.string().optional(),
@@ -503,9 +505,9 @@ const DirectoryCheckpointSchema = z.strictObject({
 // the app received workspaces with no project: the daemon left them out of those responses but
 // still advanced the cursor past them, so catching up from it would never send them. Version 4 was
 // written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
-// daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
+// daemon persisted asleep modes and capabilities). Version 5 omitted launches. Rejecting them revalidates directory contents
 // once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 5;
+const DIRECTORY_CHECKPOINT_VERSION = 6;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -959,6 +961,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
       exitCode: script.exitCode,
       terminalId: script.terminalId,
     })),
+    launches: workspace.launches,
     gitRuntime: workspace.gitRuntime,
     githubRuntime: workspace.githubRuntime,
     forge: workspace.forge,

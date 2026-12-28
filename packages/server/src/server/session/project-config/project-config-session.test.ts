@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import pino from "pino";
 import { ProjectConfigSession, type ProjectConfigSessionHost } from "./project-config-session.js";
 import { statPaseoConfigPath } from "../../../utils/paseo-config-file.js";
@@ -37,13 +37,17 @@ function projectRecord(rootPath: string, archivedAt: string | null = null): Pers
   };
 }
 
-function makeSubsystem(records: PersistedProjectRecord[]) {
+function makeSubsystem(
+  records: PersistedProjectRecord[],
+  options: { onProjectConfigWritten?: (projectId: string) => Promise<void> } = {},
+) {
   const emitted: SessionOutboundMessage[] = [];
   const host: ProjectConfigSessionHost = { emit: (msg) => emitted.push(msg) };
   const subsystem = new ProjectConfigSession({
     host,
     projectRegistry: { list: async () => records },
     projectConfigStore: createTestProjectConfigStore(),
+    onProjectConfigWritten: options.onProjectConfigWritten,
     logger: pino({ level: "silent" }),
   });
   return { subsystem, emitted };
@@ -106,6 +110,34 @@ describe("ProjectConfigSession", () => {
             size: expect.any(Number),
           }),
         },
+      },
+    ]);
+  });
+
+  test("read moves the block size outside the strict service-port object for older clients", async () => {
+    const repoRoot = makeRoot();
+    writeFileSync(
+      join(repoRoot, "paseo.json"),
+      JSON.stringify({ worktree: { servicePorts: { range: "20000-50000", blockSize: 100 } } }),
+    );
+    const { subsystem, emitted } = makeSubsystem([projectRecord(repoRoot)]);
+
+    await subsystem.handleReadProjectConfigRequest({
+      type: "read_project_config_request",
+      requestId: "read-port-block-size",
+      repoRoot,
+    });
+
+    expect(emitted).toEqual([
+      {
+        type: "read_project_config_response",
+        payload: expect.objectContaining({
+          requestId: "read-port-block-size",
+          ok: true,
+          config: {
+            worktree: { portBlockSize: 100, servicePorts: { range: "20000-50000" } },
+          },
+        }),
       },
     ]);
   });
@@ -215,6 +247,67 @@ describe("ProjectConfigSession", () => {
       },
     ]);
   });
+
+  test("refreshes the affected project after a successful write", async () => {
+    const repoRoot = makeRoot();
+    const project = projectRecord(repoRoot);
+    const onProjectConfigWritten = vi.fn(async () => undefined);
+    const { subsystem } = makeSubsystem([project], { onProjectConfigWritten });
+
+    await subsystem.handleWriteProjectConfigRequest({
+      type: "write_project_config_request",
+      requestId: "write-refresh-project",
+      repoRoot,
+      config: { launches: { dev: { command: "npm run dev" } } },
+      expectedRevision: null,
+    });
+
+    expect(onProjectConfigWritten).toHaveBeenCalledExactlyOnceWith(project.projectId);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "write rejects a symlink when its project becomes archived during resolution",
+    async () => {
+      const repoRoot = makeRoot();
+      const linkRoot = join(makeRoot(), "link");
+      symlinkSync(repoRoot, linkRoot, "dir");
+      const project = projectRecord(repoRoot);
+      const archivedProject: PersistedProjectRecord = {
+        ...project,
+        archivedAt: "2026-01-02T00:00:00.000Z",
+      };
+      const emitted: SessionOutboundMessage[] = [];
+      const subsystem = new ProjectConfigSession({
+        host: { emit: (msg) => emitted.push(msg) },
+        projectRegistry: {
+          list: vi.fn(async () => [archivedProject]).mockResolvedValueOnce([project]),
+        },
+        projectConfigStore: createTestProjectConfigStore(),
+        logger: pino({ level: "silent" }),
+      });
+
+      await subsystem.handleWriteProjectConfigRequest({
+        type: "write_project_config_request",
+        requestId: "write-archived-alias",
+        repoRoot: linkRoot,
+        config: { worktree: { setup: "npm ci" } },
+        expectedRevision: null,
+      });
+
+      expect(emitted).toEqual([
+        {
+          type: "write_project_config_response",
+          payload: {
+            requestId: "write-archived-alias",
+            repoRoot: linkRoot,
+            ok: false,
+            error: { code: "project_not_found" },
+          },
+        },
+      ]);
+      expect(await statPaseoConfigPath(repoRoot)).toBeNull();
+    },
+  );
 
   test("write recomputes the worktree setup commit status", async () => {
     const repoRoot = makeRoot();

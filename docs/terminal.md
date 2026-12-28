@@ -12,6 +12,8 @@ Bump `TERMINAL_WORKER_PROTOCOL_VERSION` when a request, response or event change
 
 The frame format, `hello`/`helloAck`, the `listTerminals` info fields and `shutdown` never change. That lets any daemon close any worker.
 
+Protocol 10 records workspace commands and port reservations so a restarted daemon can restore leases before starting new commands. Keep the reservation until the worker confirms the terminal has stopped, even when the port has no listener. Protocol 9 workers drain without accepting new terminals.
+
 ## Rendering
 
 xterm owns the grid. It decides which column each cell occupies, and font shaping never moves a cell. Cursor, selection, hit-testing and copy depend on that.

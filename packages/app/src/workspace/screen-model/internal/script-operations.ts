@@ -52,6 +52,7 @@ export interface ScriptOperations extends Readable<ScriptOperationsState> {
   closeTunnel(script: ScriptTarget): void;
   /** Shows a script's terminal in the focused pane. Starting a script does the same. */
   viewTerminal(terminalId: string): void;
+  recordStartedTerminal(terminalId: string, scriptName: string): void;
 }
 
 export interface ScriptOperationsOwner extends ScriptOperations {
@@ -255,6 +256,7 @@ export function createScriptOperations(
       });
     },
     viewTerminal,
+    recordStartedTerminal,
     observe(observation) {
       if (isDisposed) {
         return () => {};

@@ -146,6 +146,8 @@ Use `.worktreeinclude` for files that already exist locally. Use a [setup hook](
 
 Place a `paseo.json` file in your repository root to configure worktree hooks, scripts, services, and automatic terminals. When a new worktree checkout already contains a committed `paseo.json`, Paseo keeps and reads that file; if the checkout does not have one, Paseo copies `paseo.json` from the source working directory (including uncommitted changes). See the full schema in [Configuration reference](/docs/reference/configuration#paseojson).
 
+Paseo reads launches from the source checkout, so each workspace uses the launch definitions you edit in Project Settings.
+
 ```json
 {
   "worktree": {
@@ -255,7 +257,26 @@ By default, Paseo requests an available ephemeral port from the operating system
 
 A project `servicePorts` block replaces the global block. An explicit `port` on a service overrides either setting.
 
-To use an external allocator, configure `portScript` instead:
+Set `blockSize` to opt configured scripts and services into a contiguous workspace-wide port
+block. Launches also receive a block; when no size is configured, they use `100` ports. This lets
+an existing Compose wrapper or host dev script choose its own ports without defining every process
+as a Paseo service.
+
+```json
+{
+  "worktree": {
+    "servicePorts": { "range": "20000-50000", "blockSize": 100 }
+  }
+}
+```
+
+Without `blockSize`, scripts and services keep their legacy per-service allocation, and Paseo does
+not invoke `portScript` with `@workspace`. When a block is configured, its lease lasts for the
+daemon lifetime and is reused by every opted-in command in the same workspace. Paseo keeps existing
+`$PASEO_PORT` allocation for individually declared services. Declared explicit service ports stay
+outside the workspace block.
+
+For an external allocator, configure `portScript` instead:
 
 ```json
 {
@@ -268,6 +289,79 @@ To use an external allocator, configure `portScript` instead:
 Paseo executes `portScript` directly without a shell in the workspace directory, passing four positional arguments: service name, workspace ID, branch name (empty string if detached), and worktree path. The same values are set in `PASEO_SCRIPTNAME`, `PASEO_WORKSPACE_ID`, `PASEO_BRANCH_NAME`, and `PASEO_WORKTREE_PATH`. Because no shell is invoked, `portScript` must point to a real executable (a compiled binary or a script with a shebang such as `#!/bin/bash`), not an inline shell command or pipeline.
 
 The executable must print one valid TCP port to stdout. Within the same block, `portScript` takes precedence over `range`. Paseo trusts the returned port even if it is already in use, such as by an existing service you want to attach to.
+
+For a workspace block, Paseo invokes the same allocator once with the service name `@workspace`
+and sets `PASEO_PORT_COUNT` to the requested block size. Print the block's first port. This happens
+when `blockSize` is set for scripts and services, or when a launch starts.
+
+### Workspace launches
+
+Use `launches` for an existing command that starts a whole development configuration, such as a
+Docker Compose wrapper plus host processes. Scripts, services, and launches are named commands
+in the same **Run** menu. Choose the behavior that matches the command:
+
+| Kind    | Use it for                                                                        |
+| ------- | --------------------------------------------------------------------------------- |
+| Script  | An on-demand command, such as tests or migrations.                                |
+| Service | One long-running service with one assigned HTTP port.                             |
+| Launch  | Your existing dev entrypoint, with terminal output and multiple discovered ports. |
+
+A launch reuses your project’s orchestration:
+
+```json
+{
+  "worktree": {
+    "servicePorts": { "range": "20000-50000", "blockSize": 100 }
+  },
+  "launches": {
+    "dev": { "command": "./bin/dev" },
+    "full": { "command": "./bin/dev --full" }
+  }
+}
+```
+
+The command runs with the selected workspace as its working directory. Do not model this command
+as a `scripts` service: services receive one `$PASEO_PORT`, while launches receive the shared
+`$PASEO_PORT_BASE` through `$PASEO_PORT_END` block. A project launch takes precedence over a
+same-named worktree script; Paseo hides the legacy script and stops it before starting the launch.
+
+Only one launch runs per workspace. **Switch** stops the current launch and starts the selected
+one. **Output** opens its terminal tab, including stdout and stderr. The row shows running,
+stopped, or the last exit code; running does not imply every child service is ready.
+
+Paseo probes the leased block for live TCP listeners. Discovery shows HTTP and raw TCP listeners without publishing either one. This works for
+host listeners and Docker-published ports.
+
+Your command owns Docker, dependencies, and restart policy. Launch commands use Bash on Unix
+and PowerShell on Windows, independent of your interactive shell. The launch stops when that
+command exits. Keep it in the foreground so Paseo can stop it; a bare `docker compose up -d` exits
+immediately and is not a useful launch command.
+
+```bash
+paseo launch ls
+paseo launch start dev
+paseo launch stop dev
+```
+
+To try switching in a scratch project with Node.js, set `launches` in `paseo.json` to:
+
+```json
+{
+  "launches": {
+    "dev": {
+      "command": "node -e \"require('node:http').createServer((req, res) => res.end('dev')).listen(Number(process.env.PASEO_PORT_BASE), '127.0.0.1')\""
+    },
+    "full": {
+      "command": "node -e \"require('node:http').createServer((req, res) => res.end('full')).listen(Number(process.env.PASEO_PORT_BASE), '127.0.0.1')\""
+    }
+  }
+}
+```
+
+Start `dev` from **Run** and open its discovered HTTP link. Switch to `full` and open its link.
+The response changes from `dev` to `full` while the port block stays the same.
+On desktop, opening an HTTP endpoint on a supported remote host previews it in the workspace's
+Paseo browser tab through that host's network.
 
 ### Public tunnels
 
@@ -312,7 +406,17 @@ Setup hooks, teardown hooks, plain scripts, and services all receive:
 - `$PASEO_BRANCH_NAME`: the worktree's branch.
 - `$PASEO_WORKTREE_PORT`: legacy per-worktree port (prefer `$PASEO_PORT` inside services).
 
-Services additionally receive:
+Launches, and scripts or services with `servicePorts.blockSize`, additionally see one shared
+workspace runtime environment:
+
+- `$PASEO_WORKSPACE_ID`
+- `$PASEO_PORT_BASE`, `$PASEO_PORT_END` (inclusive), and `$PASEO_PORT_COUNT`
+- `$PASEO_COMPOSE_PROJECT_NAME` and `$COMPOSE_PROJECT_NAME`, a stable name derived from the
+  workspace ID
+
+Launches also receive `$PASEO_LAUNCH_NAME`.
+
+Services additionally get:
 
 - `$PASEO_PORT`: this service's assigned port.
 - `$PASEO_URL`: this service's local URL (`http://localhost:<port>`). Use a [public tunnel](#public-tunnels) to reach the service from another machine.

@@ -920,6 +920,7 @@ function mergeSubscriptionDescriptor(
       id: workspace.id,
       workspaceDirectory: workspace.workspaceDirectory ?? "",
       workspaceKind: workspace.workspaceKind,
+      projectRootPath: workspace.projectRootPath,
       background: workspace.background ?? false,
       pinnedAt: workspace.pinnedAt ?? null,
       status: workspace.status,
@@ -980,6 +981,7 @@ function mergePersistedTarget(
   // before a subscription's last-emitted descriptor catches up.
   existing.pinnedAt = target.pinnedAt;
   existing.background = target.background;
+  existing.projectRootPath = target.projectRootPath;
 }
 
 function mergeCandidateStatus(

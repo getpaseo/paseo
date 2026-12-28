@@ -86,6 +86,7 @@ function CompactHeaderMobileMenuContent({
       onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
       workspace={workspace}
       scripts={scripts}
+      launches={scripts}
       showCreateBrowserTab={commands.create.isBrowserSupported()}
       canReopenClosedTab={canReopenClosedTab}
       onReopenClosedTab={commands.tabs.reopenClosed}

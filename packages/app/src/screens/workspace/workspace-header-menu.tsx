@@ -49,6 +49,11 @@ import {
   useWorkspaceScriptsMenuPages,
   type UseWorkspaceScriptsMenuPagesInput,
 } from "@/screens/workspace/scripts";
+import {
+  useWorkspaceLaunchErrors,
+  WorkspaceLaunchesSection,
+  type WorkspaceLaunchesSectionProps,
+} from "@/screens/workspace/workspace-launches-button";
 import { usePluginWorkspaceMenu } from "@/plugins";
 
 const ThemedArchive = withUnistyles(Archive);
@@ -342,10 +347,16 @@ function HeaderMenuProfileItem({
   );
 }
 
+export type WorkspaceHeaderLaunchesInput = Omit<
+  WorkspaceLaunchesSectionProps,
+  "serverId" | "workspaceId" | "launchErrors" | "onLaunchError" | "onClearLaunchError"
+>;
+
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
   pane?: WorkspaceCompactHeaderActions["pane"];
   onExitFocusMode?: () => void;
   workspace: WorkspaceRef;
+  launches: WorkspaceHeaderLaunchesInput;
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
   canReopenClosedTab: boolean;
@@ -432,6 +443,7 @@ export function WorkspaceHeaderMenuMobileShell({
 
 export function WorkspaceHeaderMenuMobileContent({
   workspace,
+  launches,
   scripts,
   showCreateBrowserTab,
   canReopenClosedTab,
@@ -469,6 +481,8 @@ export function WorkspaceHeaderMenuMobileContent({
     archive();
   }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
+  const { launchErrors, onLaunchError, onClearLaunchError } = useWorkspaceLaunchErrors(workspaceId);
+  const hasLaunches = launches.launches.length > 0;
   const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
   const reopenShortcutKeys = useShortcutKeys("paseo.workspace.tab.reopen-closed");
@@ -529,6 +543,17 @@ export function WorkspaceHeaderMenuMobileContent({
           )}
         </DropdownMenuItem>
       ) : null}
+      {hasLaunches ? (
+        <WorkspaceLaunchesSection
+          {...launches}
+          serverId={serverId}
+          workspaceId={workspaceId}
+          launchErrors={launchErrors}
+          onLaunchError={onLaunchError}
+          onClearLaunchError={onClearLaunchError}
+        />
+      ) : null}
+      {hasLaunches && scriptsMenu.trigger ? <DropdownMenuSeparator /> : null}
       {scriptsMenu.trigger}
       {pluginMenu.rows}
       {pluginMenu.rows.length > 0 ? <DropdownMenuSeparator /> : null}

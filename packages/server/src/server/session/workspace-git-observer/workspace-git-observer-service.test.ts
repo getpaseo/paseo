@@ -22,6 +22,7 @@ const WS2 = resolve("/repo/ws2");
 function makeDescriptor(overrides: {
   id: string;
   workspaceDirectory: string;
+  projectRootPath?: string;
   projectKind?: string;
   workspaceKind?: "directory" | "local_checkout" | "worktree";
   name?: string | null;
@@ -31,6 +32,7 @@ function makeDescriptor(overrides: {
   return {
     id: overrides.id,
     workspaceDirectory: overrides.workspaceDirectory,
+    projectRootPath: overrides.projectRootPath ?? overrides.workspaceDirectory,
     projectKind: overrides.projectKind ?? "git",
     workspaceKind: overrides.workspaceKind ?? "local_checkout",
     name: overrides.name ?? null,
@@ -436,6 +438,82 @@ describe("teardown", () => {
 });
 
 describe("paseo.json observation", () => {
+  const sourceRoot = resolve("/repo/source");
+  const dependent = (id: string, cwd: string, root = sourceRoot) =>
+    makeDescriptor({
+      id,
+      workspaceDirectory: cwd,
+      projectRootPath: root,
+      workspaceKind: "worktree",
+    });
+
+  test("refreshes dependent worktrees when only the source config changes", async () => {
+    const h = buildHarness();
+    h.service.syncObservers([dependent("ws1", WS1), dependent("ws2", WS2)]);
+    expect(h.configWatchCalls).toEqual([WS1, sourceRoot, WS2]);
+    expect(h.registerCalls).toEqual([WS1, WS2]);
+    expect(h.emitCwdCalls).toEqual([]);
+
+    h.changeConfig(sourceRoot);
+    await flushMicrotasks();
+    expect(h.emitCwdCalls).toEqual([WS1, WS2]);
+    expect(h.statusCalls).toEqual([]);
+    h.changeConfig(WS1);
+    await flushMicrotasks();
+    expect(h.emitCwdCalls).toEqual([WS1, WS2, WS1]);
+
+    h.service.removeForWorkspaceId("ws1");
+    expect(h.configUnwatchCalls).toEqual([WS1]);
+    h.changeConfig(sourceRoot);
+    await flushMicrotasks();
+    expect(h.emitCwdCalls).toEqual([WS1, WS2, WS1, WS2]);
+    h.service.removeForWorkspaceId("ws2");
+    expect(h.configUnwatchCalls).toEqual([WS1, WS2, sourceRoot]);
+  });
+
+  test("shares the source watch with its local workspace until the last dependent leaves", async () => {
+    const h = buildHarness();
+    h.service.syncObservers([
+      makeDescriptor({ id: "source", workspaceDirectory: sourceRoot }),
+      dependent("ws1", WS1),
+    ]);
+    expect(h.configWatchCalls).toEqual([sourceRoot, WS1]);
+    h.changeConfig(sourceRoot);
+    await flushMicrotasks();
+    expect(h.emitCwdCalls).toEqual([sourceRoot, WS1]);
+    h.emitCwdCalls.length = 0;
+    h.service.removeForWorkspaceId("source");
+    expect(h.configUnwatchCalls).toEqual([]);
+    expect(h.unsubscribeCalls).toEqual([sourceRoot]);
+    h.changeConfig(sourceRoot);
+    await flushMicrotasks();
+    expect(h.emitCwdCalls).toEqual([WS1]);
+    h.service.dispose();
+    expect(h.configUnwatchCalls).toEqual([sourceRoot, WS1]);
+  });
+
+  test("reconciles source-directory changes without replacing the worktree's own watch", async () => {
+    const h = buildHarness();
+    h.service.syncObservers([dependent("ws1", WS1)]);
+    const nextRoot = resolve("/repo/new-source");
+    h.service.reconcileObservers([dependent("ws1", WS1, nextRoot)]);
+    expect(h.configUnwatchCalls).toEqual([sourceRoot]);
+    expect(h.configWatchCalls).toEqual([WS1, sourceRoot, nextRoot]);
+    expect(h.emitCwdCalls).toEqual([]);
+    h.changeConfig(nextRoot);
+    await flushMicrotasks();
+    expect(h.emitCwdCalls).toEqual([WS1]);
+    expect(() => h.changeConfig(sourceRoot)).toThrow("no paseo.json listener");
+    h.service.dispose();
+  });
+
+  test("releases the worktree and source subscriptions when the workspace leaves", () => {
+    const h = buildHarness();
+    h.service.syncObservers([dependent("ws1", WS1)]);
+    h.service.removeForWorkspaceId("ws1");
+    expect(h.configUnwatchCalls).toEqual([WS1, sourceRoot]);
+  });
+
   const directory = (id: string, workspaceDirectory: string) =>
     makeDescriptor({
       id,
@@ -444,10 +522,16 @@ describe("paseo.json observation", () => {
       workspaceKind: "directory",
     });
 
-  test("observes paseo.json via ProjectConfigStore for Git and directory workspaces without a connect-time refresh burst", async () => {
+  test("observes paseo.json via ProjectConfigStore for Git and projectless workspaces without a connect-time refresh burst", async () => {
     const h = buildHarness();
     h.service.syncObservers([
-      directory("ws1", WS1),
+      {
+        ...directory("ws1", WS1),
+        projectId: null,
+        projectDisplayName: null,
+        projectRootPath: null,
+        projectKind: null,
+      },
       makeDescriptor({ id: "ws2", workspaceDirectory: WS2 }),
     ]);
     expect(h.configWatchCalls).toEqual([WS1, WS2]);

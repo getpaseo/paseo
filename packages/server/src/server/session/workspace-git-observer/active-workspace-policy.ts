@@ -25,6 +25,7 @@ export interface ActiveWorkspaceCandidate extends WorkspaceObservationPriorityIn
   id: string;
   workspaceDirectory: string;
   workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
+  projectRootPath: string | null;
   /**
    * True when any active agent or working terminal in this workspace is currently running,
    * even if a higher-priority display bucket (`needs_input`, `failed`) masks `status`.

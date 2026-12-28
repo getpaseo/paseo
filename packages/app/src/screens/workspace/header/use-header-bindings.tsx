@@ -1,3 +1,4 @@
+import { canManageWorkspaceLaunches } from "../workspace-launches-capability";
 // What the full and compact headers both bind from the enclosing workspace.
 import { useMemo, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -114,16 +115,35 @@ export function useHeaderScriptsForWorkspace({
     client,
     serverId,
   });
-  const workspaceScripts = getWorkspaceScripts(useWorkspace(serverId, workspaceId));
+  const descriptor = useWorkspace(serverId, workspaceId);
+  const available = useSessionStore((state) =>
+    canManageWorkspaceLaunches(state.sessions[serverId]?.serverInfo),
+  );
+  const workspaceScripts = getWorkspaceScripts(descriptor);
   return useMemo(
     () => ({
       actions,
       scripts: workspaceScripts,
+      serverId,
+      workspaceId,
+      launches: available ? (descriptor?.launches ?? []) : [],
+      onScriptTerminalStarted: scripts.recordStartedTerminal,
+      onLaunchTerminalStarted: scripts.recordStartedTerminal,
       liveTerminalIds,
       onViewTerminal: scripts.viewTerminal,
       onOpenUrlInBrowserTab: commands.create.browserUrl,
     }),
-    [actions, workspaceScripts, liveTerminalIds, scripts, commands],
+    [
+      actions,
+      workspaceScripts,
+      liveTerminalIds,
+      scripts,
+      commands,
+      available,
+      descriptor,
+      serverId,
+      workspaceId,
+    ],
   );
 }
 

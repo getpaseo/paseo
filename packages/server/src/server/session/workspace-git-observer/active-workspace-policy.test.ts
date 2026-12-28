@@ -25,6 +25,7 @@ function makeCandidate(
     id,
     workspaceDirectory: resolve(`/repo/worktrees/${id}`),
     workspaceKind: "worktree",
+    projectRootPath: resolve("/repo"),
     background: false,
     pinnedAt: null,
     status: "done",

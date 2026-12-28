@@ -2,6 +2,7 @@ import { resolve } from "path";
 import type pino from "pino";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { ProjectRegistry } from "../../workspace-registry.js";
+import { toPaseoConfigRpcShape } from "@getpaseo/protocol/paseo-config-schema";
 import type {
   ProjectConfigRpcError,
   ProjectConfigStore,
@@ -16,7 +17,13 @@ export interface ProjectConfigSessionOptions {
   host: ProjectConfigSessionHost;
   projectRegistry: Pick<ProjectRegistry, "list">;
   projectConfigStore: Pick<ProjectConfigStore, "resolveRoot" | "readForEdit" | "write">;
+  onProjectConfigWritten?: (projectId: string) => Promise<void>;
   logger: pino.Logger;
+}
+
+interface KnownProjectConfigTarget {
+  projectId: string;
+  repoRoot: string;
 }
 
 /**
@@ -33,23 +40,26 @@ export class ProjectConfigSession {
     ProjectConfigStore,
     "resolveRoot" | "readForEdit" | "write"
   >;
+  private readonly onProjectConfigWritten: ((projectId: string) => Promise<void>) | undefined;
   private readonly logger: pino.Logger;
 
   constructor(options: ProjectConfigSessionOptions) {
     this.host = options.host;
     this.projectRegistry = options.projectRegistry;
     this.projectConfigStore = options.projectConfigStore;
+    this.onProjectConfigWritten = options.onProjectConfigWritten;
     this.logger = options.logger;
   }
 
   async handleReadProjectConfigRequest(
     msg: Extract<SessionInboundMessage, { type: "read_project_config_request" }>,
   ): Promise<void> {
-    const repoRoot = await this.resolveKnownProjectRoot(msg.repoRoot);
-    if (!repoRoot) {
+    const target = await this.resolveKnownProjectConfigTarget(msg.repoRoot);
+    if (!target) {
       this.emitProjectConfigReadFailure(msg, { code: "project_not_found" });
       return;
     }
+    const { repoRoot } = target;
 
     const result = await this.projectConfigStore.readForEdit(repoRoot);
     if (!result.ok) {
@@ -76,7 +86,7 @@ export class ProjectConfigSession {
         requestId: msg.requestId,
         repoRoot,
         ok: true,
-        config: result.config,
+        config: toPaseoConfigRpcShape(result.config),
         revision: result.revision,
         ...(setupCommitStatus === null
           ? {}
@@ -88,11 +98,12 @@ export class ProjectConfigSession {
   async handleWriteProjectConfigRequest(
     msg: Extract<SessionInboundMessage, { type: "write_project_config_request" }>,
   ): Promise<void> {
-    const repoRoot = await this.resolveKnownProjectRoot(msg.repoRoot);
-    if (!repoRoot) {
+    const target = await this.resolveKnownProjectConfigTarget(msg.repoRoot);
+    if (!target) {
       this.emitProjectConfigWriteFailure(msg, { code: "project_not_found" });
       return;
     }
+    const { repoRoot } = target;
 
     this.logger.debug(
       { repoRoot, requestId: msg.requestId, outcome: "write_attempt" },
@@ -116,6 +127,18 @@ export class ProjectConfigSession {
       { repoRoot, requestId: msg.requestId, outcome: "written" },
       "Project config written",
     );
+    if (this.onProjectConfigWritten) {
+      try {
+        await this.onProjectConfigWritten(target.projectId);
+      } catch (error) {
+        // The config is already durable. A subscription refresh is best effort and
+        // must not turn a successful write into a failed RPC.
+        this.logger.warn(
+          { err: error, projectId: target.projectId, repoRoot, requestId: msg.requestId },
+          "Failed to refresh workspaces after project config write",
+        );
+      }
+    }
     const setupCommitStatus = await this.readSetupCommitStatus(repoRoot, result.config);
     this.host.emit({
       type: "write_project_config_response",
@@ -123,7 +146,7 @@ export class ProjectConfigSession {
         requestId: msg.requestId,
         repoRoot,
         ok: true,
-        config: result.config,
+        config: toPaseoConfigRpcShape(result.config),
         revision: result.revision,
         ...(setupCommitStatus === null
           ? {}
@@ -176,7 +199,9 @@ export class ProjectConfigSession {
     });
   }
 
-  private async resolveKnownProjectRoot(repoRoot: string): Promise<string | null> {
+  private async resolveKnownProjectConfigTarget(
+    repoRoot: string,
+  ): Promise<KnownProjectConfigTarget | null> {
     const requestedRoot = resolve(repoRoot);
     const projects = await this.projectRegistry.list();
     const activeRoots = new Set(
@@ -186,13 +211,11 @@ export class ProjectConfigSession {
     );
     const root = await this.projectConfigStore.resolveRoot(requestedRoot, activeRoots);
     if (!root) return null;
-    if (root === requestedRoot) return root;
     // Authorization follows live registry state after alias IO, including archive/removal.
-    const current = await this.projectRegistry.list();
-    return current.some(
-      (project) => project.archivedAt === null && resolve(project.rootPath) === root,
-    )
-      ? root
-      : null;
+    const current = root === requestedRoot ? projects : await this.projectRegistry.list();
+    const project = current.find(
+      (candidate) => candidate.archivedAt === null && resolve(candidate.rootPath) === root,
+    );
+    return project ? { projectId: project.projectId, repoRoot: root } : null;
   }
 }

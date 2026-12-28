@@ -84,6 +84,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
       ))}
     </div>
   ),
+  DropdownMenuLabel: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <div role="separator" />,
   DropdownMenuHint: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="dropdown-menu-hint">{children}</div>
@@ -243,6 +244,8 @@ function ScriptsOwner({
   return (
     <>
       <WorkspaceScriptsButton
+        serverId="host"
+        workspaceId="ws"
         actions={actions}
         scripts={scripts}
         liveTerminalIds={LIVE_TERMINAL_IDS}
