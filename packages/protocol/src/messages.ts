@@ -1944,6 +1944,12 @@ export const DiagnosticsRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const ResourcesSnapshotRequestSchema = z.object({
+  type: z.literal("resources.snapshot.request"),
+  requestId: z.string(),
+  includeFs: z.boolean().optional(),
+});
+
 export const PluginCatalogGetRequestSchema = z.object({
   type: z.literal("plugin.catalog.get.request"),
   requestId: z.string(),
@@ -4418,6 +4424,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   HubManagementDaemonDisconnectRequestSchema,
   HubManagementDaemonPermissionsUpdateRequestSchema,
   DiagnosticsRequestSchema,
+  ResourcesSnapshotRequestSchema,
   PluginCatalogGetRequestSchema,
   PluginListRequestSchema,
   PluginLogsGetRequestSchema,
@@ -6822,6 +6829,118 @@ export const DiagnosticsResponseSchema = z.object({
     .passthrough(),
 });
 
+export const ResourcePsiSchema = z.object({
+  someAvg10: z.number(),
+  someAvg60: z.number(),
+  someAvg300: z.number(),
+  fullAvg10: z.number(),
+  fullAvg60: z.number(),
+  fullAvg300: z.number(),
+});
+
+export const ResourceGpuSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  driver: z.string(),
+  pciSlot: z.string().optional(),
+  utilization: z.number().nullable().optional(),
+  vramUsed: z.number().nullable().optional(),
+  vramTotal: z.number().nullable().optional(),
+});
+
+export const ResourceProcessSchema = z.object({
+  pid: z.number().int(),
+  parent: z.number().int(),
+  started: z.number().int(),
+  name: z.string(),
+  args: z.string(),
+  ownerKind: z.enum(["agent", "terminal", "script", "paseo"]),
+  ownerId: z.string().optional(),
+  ownerCwd: z.string().optional(),
+  ownerWorkspace: z.string().optional(),
+  ownerName: z.string().optional(),
+  cpu: z.number(),
+  memory: z.number(),
+  diskRead: z.number(),
+  diskWrite: z.number(),
+  netRx: z.number().optional(),
+  netTx: z.number().optional(),
+  gpu: z.number().optional(),
+  vram: z.number().optional(),
+  threads: z.number().int().optional(),
+  openFds: z.number().int().optional(),
+  listeningPorts: z.array(z.number().int()).optional(),
+});
+
+export const ResourceMountSchema = z.object({
+  mountPoint: z.string(),
+  fstype: z.string(),
+  source: z.string(),
+  readOnly: z.boolean(),
+  totalBytes: z.number(),
+  availBytes: z.number(),
+  usedBytes: z.number(),
+  filesTotal: z.number().optional(),
+  filesFree: z.number().optional(),
+});
+
+export const ResourceNvmeSchema = z.object({
+  device: z.string(),
+  model: z.string(),
+  tempC: z.number().nullable(),
+  warnC: z.number().nullable(),
+  critC: z.number().nullable(),
+  linkSpeed: z.string(),
+  linkWidth: z.string(),
+});
+
+export const ResourceNetIfaceSchema = z.object({
+  name: z.string(),
+  rxBps: z.number(),
+  txBps: z.number(),
+});
+
+export const ResourcesSnapshotResponseSchema = z.object({
+  type: z.literal("resources.snapshot.response"),
+  payload: z
+    .object({
+      requestId: z.string(),
+      hostname: z.string(),
+      platform: z.string(),
+      sampledAtMs: z.number(),
+      cores: z.number().int(),
+      totalMemory: z.number(),
+      availableMemory: z.number(),
+      swapTotal: z.number(),
+      swapUsed: z.number(),
+      zramOrigBytes: z.number(),
+      zramComprBytes: z.number(),
+      zramCount: z.number().int(),
+      oomKillsDelta: z.number().int(),
+      dirtyBytes: z.number(),
+      writebackBytes: z.number(),
+      pageCacheBytes: z.number(),
+      diskTotal: z.number().nullable(),
+      diskFree: z.number().nullable(),
+      inotifyInstances: z.number().int(),
+      inotifyWatches: z.number().int(),
+      inotifyMaxWatches: z.number().int(),
+      inotifyMaxInstances: z.number().int(),
+      psiCpu: ResourcePsiSchema.nullable(),
+      psiMem: ResourcePsiSchema.nullable(),
+      psiIo: ResourcePsiSchema.nullable(),
+      netTotalRxBps: z.number(),
+      netTotalTxBps: z.number(),
+      netIfaces: z.array(ResourceNetIfaceSchema),
+      hasNetIo: z.boolean().optional(),
+      gpus: z.array(ResourceGpuSchema).optional(),
+      nvme: z.array(ResourceNvmeSchema),
+      mounts: z.array(ResourceMountSchema),
+      processes: z.array(ResourceProcessSchema),
+    })
+    .passthrough(),
+});
+
 export const SetDaemonConfigResponseMessageSchema = z.object({
   type: z.literal("set_daemon_config_response"),
   payload: z
@@ -9206,6 +9325,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   HubManagementDaemonDisconnectResponseSchema,
   HubManagementDaemonPermissionsUpdateResponseSchema,
   DiagnosticsResponseSchema,
+  ResourcesSnapshotResponseSchema,
   GetDaemonConfigResponseMessageSchema,
   SetDaemonConfigResponseMessageSchema,
   ReadProjectConfigResponseMessageSchema,
@@ -9498,6 +9618,8 @@ export type DaemonConfigReloadResponse = z.infer<typeof DaemonConfigReloadRespon
 export type DaemonAuthPasswordSetRequest = z.infer<typeof DaemonAuthPasswordSetRequestSchema>;
 export type DaemonAuthPasswordSetResponse = z.infer<typeof DaemonAuthPasswordSetResponseSchema>;
 export type DiagnosticsResponse = z.infer<typeof DiagnosticsResponseSchema>;
+export type ResourcesSnapshotRequest = z.infer<typeof ResourcesSnapshotRequestSchema>;
+export type ResourcesSnapshotResponse = z.infer<typeof ResourcesSnapshotResponseSchema>;
 export type GetProvidersSnapshotResponseMessage = z.infer<
   typeof GetProvidersSnapshotResponseMessageSchema
 >;
