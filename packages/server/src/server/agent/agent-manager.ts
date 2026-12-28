@@ -5860,6 +5860,16 @@ export class AgentManager {
           provider: agent.provider,
           item: { type: "assistant_message", text: `[Error] ${text}` },
         });
+      } finally {
+        // An out-of-band command from another agent (e.g. Pi /compact) runs outside any
+        // foreground turn, so no provider turn_completed fires to wake subscribed callers.
+        if (agentMessage?.source && agent.lifecycle === "idle" && !agent.activeForegroundTurnId) {
+          dispatch({
+            type: "turn_completed",
+            provider: agent.provider,
+            turnId: `oob-${randomUUID()}`,
+          });
+        }
       }
     });
     return true;

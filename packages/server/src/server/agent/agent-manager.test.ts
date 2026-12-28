@@ -15726,6 +15726,61 @@ test("tryRunOutOfBand gives providers the command another agent sent, not its en
   }
 });
 
+test("tryRunOutOfBand emits turn_completed when an agent command finishes while idle", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-agent-oob-settled-"));
+  const turnCompletedIds: Array<string | undefined> = [];
+  let ran = 0;
+
+  class SlashCommandSession extends TestAgentSession {
+    override tryHandleOutOfBand(prompt: AgentPromptInput) {
+      return prompt === "/compact"
+        ? {
+            run: async () => {
+              ran += 1;
+            },
+          }
+        : null;
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig) {
+      return new SlashCommandSession(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { pi: client }, logger });
+  const agent = await manager.createAgent({ provider: "pi", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_stream" && event.event.type === "turn_completed") {
+        turnCompletedIds.push(event.event.turnId);
+      }
+    },
+    { agentId: agent.id, replayState: false },
+  );
+
+  try {
+    const fromAgent = prepareAgentMessage("/compact", {
+      kind: "agent-message",
+      agentId: "sender",
+    });
+    expect(await manager.tryRunOutOfBand(agent.id, fromAgent.prompt)).toBe(true);
+    await vi.waitFor(() => expect(turnCompletedIds).toHaveLength(1));
+    expect(ran).toBe(1);
+    expect(turnCompletedIds[0]).toMatch(/^oob-/);
+
+    // A person's own out-of-band command does not synthesize a turn_completed event.
+    expect(await manager.tryRunOutOfBand(agent.id, "/compact")).toBe(true);
+    await vi.waitFor(() => expect(ran).toBe(2));
+    expect(turnCompletedIds).toHaveLength(1);
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("replaceAgentRun succeeds when foreground turn terminal event is never delivered", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-fg-"));
   const storagePath = join(workdir, "agents");
