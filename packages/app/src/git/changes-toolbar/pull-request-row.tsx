@@ -93,6 +93,7 @@ function PullRequestLink({
     number: pullRequest.number,
     context: presentation.changeRequestContext,
   });
+  // The green icon shows an open pull request, so only its accessible name spells that out.
   const stateLabel = t(`workspace.git.pr.states.${state}`);
   const statusLabel = status && describeStatus(status, t);
   const linkStyle = useCallback(
@@ -116,7 +117,7 @@ function PullRequestLink({
           {presentation.numberPrefix}
           {pullRequest.number}
         </Text>
-        <Text style={styles.state}>{stateLabel}</Text>
+        {state === "open" ? null : <Text style={styles.state}>{stateLabel}</Text>}
         {status && statusLabel ? (
           <View style={styles.status}>
             {STATUS_ICONS[status]}

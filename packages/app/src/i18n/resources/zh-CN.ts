@@ -1222,7 +1222,6 @@ export const zhCN: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "已是最新",
         notPublished: "未发布",
         upstreamGone: "上游分支已删除",
         detached: "分离状态",

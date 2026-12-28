@@ -1234,7 +1234,6 @@ export const es: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "Actualizada",
         notPublished: "Sin publicar",
         upstreamGone: "Rama remota eliminada",
         detached: "Desacoplada",

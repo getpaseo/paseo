@@ -1248,7 +1248,6 @@ export const ru: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "Актуально",
         notPublished: "Не опубликована",
         upstreamGone: "Ветка на сервере удалена",
         detached: "Отсоединена",

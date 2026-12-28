@@ -16,7 +16,6 @@ import { SPACING } from "@/styles/theme";
 
 /** How far a trigger's highlight reaches past its label on each side. */
 export const TOOLBAR_LABEL_TRIGGER_INSET = SPACING[1];
-const TITLE_LINE_HEIGHT = 20;
 
 export type ToolbarLabelTriggerState = PressableStateCallbackType & {
   hovered?: boolean;
@@ -124,7 +123,8 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
     fontSize: theme.fontSize.base,
-    lineHeight: TITLE_LINE_HEIGHT,
+    // The line of a header button's label, so a title beside one shares its baseline.
+    lineHeight: theme.fontSize.base * 1.5,
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.normal,
   },

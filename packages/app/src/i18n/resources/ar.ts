@@ -1256,7 +1256,6 @@ export const ar: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "محدّث",
         notPublished: "غير منشور",
         upstreamGone: "الفرع البعيد محذوف",
         detached: "منفصل",

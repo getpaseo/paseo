@@ -15,8 +15,7 @@ export type BranchStatus =
   | { kind: "detached" }
   | { kind: "unpublished" }
   | { kind: "upstream-gone" }
-  | { kind: "diverged"; behind: number; ahead: number }
-  | { kind: "up-to-date" };
+  | { kind: "diverged"; behind: number; ahead: number };
 
 export type BranchStatusFacts = Pick<
   GitCheckoutStatus,
@@ -28,7 +27,7 @@ export type BranchStatusFacts = Pick<
   | "isPaseoOwnedWorktree"
 >;
 
-/** Null when the daemon cannot tell how the branch relates to a remote. */
+/** Null when there is nothing to act on, or the daemon cannot tell how the branch relates to a remote. */
 export function readBranchStatus(checkout: BranchStatusFacts): BranchStatus | null {
   return readFetchProblem(checkout.fetchState) ?? readRemoteRelation(checkout);
 }
@@ -69,9 +68,9 @@ function readRemoteRelation(checkout: BranchStatusFacts): BranchStatus | null {
   }
 }
 
-function readDivergence(behind: number, ahead: number): BranchStatus {
+function readDivergence(behind: number, ahead: number): BranchStatus | null {
   if (behind === 0 && ahead === 0) {
-    return { kind: "up-to-date" };
+    return null;
   }
   return { kind: "diverged", behind, ahead };
 }

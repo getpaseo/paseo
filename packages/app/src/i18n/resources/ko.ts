@@ -1229,7 +1229,6 @@ export const ko: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "최신 상태",
         notPublished: "게시되지 않음",
         upstreamGone: "업스트림 없음",
         detached: "분리됨",

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -51,9 +51,7 @@ export function BranchHeader({
           isGitCheckout
           testID="changes-branch-switcher"
         />
-        <View style={styles.status} testID="changes-branch-status">
-          <BranchStatusLine status={readBranchStatus(checkout)} gitActions={gitActions} />
-        </View>
+        <BranchStatusLine status={readBranchStatus(checkout)} gitActions={gitActions} />
       </View>
       <View style={styles.actions}>
         <GitActionsSplitButton gitActions={gitActions} />
@@ -74,6 +72,7 @@ function useToastsBelowHeader(compact: boolean): (event: LayoutChangeEvent) => v
   return useCallback((event: LayoutChangeEvent) => setHeight(event.nativeEvent.layout.height), []);
 }
 
+/** Only there while it has something to say. The branch name has the header to itself otherwise. */
 function BranchStatusLine({
   status,
   gitActions,
@@ -81,14 +80,41 @@ function BranchStatusLine({
   status: BranchStatus | null;
   gitActions: GitActions;
 }) {
-  const { t } = useTranslation();
   const running = findActionRunningFromMenu(gitActions);
   if (running) {
-    return <StatusText>{running.pendingLabel}</StatusText>;
+    return (
+      <StatusLine>
+        <StatusText>{running.pendingLabel}</StatusText>
+      </StatusLine>
+    );
   }
-  switch (status?.kind) {
-    case undefined:
-      return null;
+  if (!status) {
+    return null;
+  }
+  return (
+    <StatusLine>
+      <BranchStatusLabel status={status} gitActions={gitActions} />
+    </StatusLine>
+  );
+}
+
+function StatusLine({ children }: { children: ReactNode }) {
+  return (
+    <View style={styles.status} testID="changes-branch-status">
+      {children}
+    </View>
+  );
+}
+
+function BranchStatusLabel({
+  status,
+  gitActions,
+}: {
+  status: BranchStatus;
+  gitActions: GitActions;
+}) {
+  const { t } = useTranslation();
+  switch (status.kind) {
     case "fetch-failed":
       return <FailedFetchButton failure={status} gitActions={gitActions} />;
     case "fetching":
@@ -99,8 +125,6 @@ function BranchStatusLine({
       return <StatusText>{t("workspace.git.branch.notPublished")}</StatusText>;
     case "upstream-gone":
       return <StatusText>{t("workspace.git.branch.upstreamGone")}</StatusText>;
-    case "up-to-date":
-      return <StatusText>{t("workspace.git.branch.upToDate")}</StatusText>;
     case "diverged":
       return <StatusText>{describeDivergence(status)}</StatusText>;
   }
@@ -183,6 +207,7 @@ function FailedFetchDetail({ failure }: { failure: FailedFetch }) {
   );
 }
 
+const STATUS_LINE_HEIGHT = 16;
 const RETRY_HIT_SLOP = { top: 4, bottom: 12, left: 8, right: 8 };
 
 function retryStyle(state: Parameters<typeof toolbarLabelTriggerStyle>[0]) {
@@ -199,22 +224,25 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: theme.borderWidth[1],
     borderBottomColor: theme.colors.border,
   },
+  // As tall with one line as with two. A background fetch can add the status at any time, and that
+  // must not move the rows below.
   identity: {
     flex: 1,
     minWidth: 0,
+    minHeight: theme.fontSize.base * 1.5 + theme.spacing[0.5] + STATUS_LINE_HEIGHT,
     alignItems: "flex-start",
+    justifyContent: "center",
     gap: theme.spacing[0.5],
   },
-  // The line keeps its height with nothing to say, so the header never moves the rows below it.
   status: {
-    height: 16,
+    height: STATUS_LINE_HEIGHT,
     maxWidth: "100%",
     justifyContent: "center",
   },
   statusText: {
     paddingHorizontal: theme.spacing[1],
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: STATUS_LINE_HEIGHT,
     color: theme.colors.foregroundMuted,
     fontVariant: ["tabular-nums"],
   },
@@ -223,7 +251,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   warningText: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: STATUS_LINE_HEIGHT,
     color: theme.colors.statusWarning,
   },
   // A long action gives way before the branch it acts on.

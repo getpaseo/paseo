@@ -1229,7 +1229,6 @@ export const ptBR: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "Atualizada",
         notPublished: "Não publicada",
         upstreamGone: "Branch remota removida",
         detached: "Desanexada",

@@ -1239,7 +1239,6 @@ export const fr: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "À jour",
         notPublished: "Non publiée",
         upstreamGone: "Branche distante supprimée",
         detached: "Détachée",

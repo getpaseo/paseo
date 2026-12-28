@@ -1226,7 +1226,6 @@ export const en = {
         },
       },
       branch: {
-        upToDate: "Up to date",
         notPublished: "Not published",
         upstreamGone: "Upstream gone",
         detached: "Detached",

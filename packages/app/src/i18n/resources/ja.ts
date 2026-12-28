@@ -1232,7 +1232,6 @@ export const ja: TranslationResources = {
         },
       },
       branch: {
-        upToDate: "最新",
         notPublished: "未公開",
         upstreamGone: "上流ブランチなし",
         detached: "デタッチ状態",

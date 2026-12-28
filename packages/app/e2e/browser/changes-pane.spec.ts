@@ -652,7 +652,7 @@ test("a failed sign-in says so beside the branch, and pressing it fetches again"
   await test.step("pressing it once the remote accepts the user recovers", async () => {
     setRemoteUrl(workspace, workspace.remotePath);
     await tree.getByRole("button", { name: "Sign-in failed" }).click();
-    await expect(status).toHaveText("Up to date", { timeout: 30_000 });
+    await expect(status).toHaveCount(0, { timeout: 30_000 });
   });
 });
 
@@ -684,7 +684,9 @@ test("Changes shows the branch's pull request, which opens in Paseo or on its fo
   });
 
   await test.step("the row opens the pull request tab, which explains the conflicts", async () => {
-    await tree.getByRole("button", { name: "Pull request #128, Open, Merge conflicts" }).click();
+    const row = tree.getByRole("button", { name: "Pull request #128, Open, Merge conflicts" });
+    await expect(row).toHaveText("#128Merge conflicts");
+    await row.click();
     const pullRequest = page.getByTestId("pr-pane").filter({ visible: true });
     await expect(pullRequest).toContainText("Merge conflicts");
     await expect(pullRequest).toContainText("Update from main and resolve them");
@@ -695,7 +697,7 @@ test("Changes shows the branch's pull request, which opens in Paseo or on its fo
     await reopenChangesTree(page);
     await expect(
       tree.getByRole("button", { name: "Pull request #128, Merged", exact: true }),
-    ).toBeVisible({ timeout: 30_000 });
+    ).toHaveText("#128Merged", { timeout: 30_000 });
 
     forge.show(null);
     await tree.getByRole("button", { name: "Diff mode", exact: true }).click();

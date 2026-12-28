@@ -16,8 +16,8 @@ function checkout(overrides: Partial<BranchStatusFacts> = {}): BranchStatusFacts
 }
 
 describe("readBranchStatus", () => {
-  it("says how far the branch and its upstream have moved apart", () => {
-    expect(readBranchStatus(checkout())).toEqual({ kind: "up-to-date" });
+  it("says how far the branch and its upstream have moved apart, and nothing while they match", () => {
+    expect(readBranchStatus(checkout())).toBeNull();
     expect(readBranchStatus(checkout({ behindOfOrigin: 3, aheadOfOrigin: 2 }))).toEqual({
       kind: "diverged",
       behind: 3,
@@ -82,7 +82,7 @@ describe("readBranchStatus", () => {
           fetchState: { status: "fetching", lastFetchedAt: FETCHED_AT, lastError: null },
         }),
       ),
-    ).toEqual({ kind: "up-to-date" });
+    ).toBeNull();
     expect(
       readBranchStatus(
         checkout({
