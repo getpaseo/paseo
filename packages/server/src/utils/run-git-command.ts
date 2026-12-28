@@ -75,6 +75,19 @@ export interface GitCommandResult<Output = string> {
   signal: NodeJS.Signals | null;
 }
 
+/** Git ran and exited with a code the caller did not accept. */
+export class GitCommandError extends Error {
+  readonly stdout: string;
+  readonly stderr: string;
+
+  constructor(message: string, printed: { stdout: string; stderr: string }) {
+    super(message);
+    this.name = "GitCommandError";
+    this.stdout = printed.stdout;
+    this.stderr = printed.stderr;
+  }
+}
+
 export type RunGitCommand = (
   args: string[],
   options: GitCommandOptions,
@@ -642,13 +655,15 @@ function executeGitCommand<Output>(
         });
 
         if (!truncated && !acceptExitCodes.includes(exitCode ?? -1)) {
-          const stderrPreview = result.stderr.trim() || "(no stderr)";
+          const stderrPreview =
+            result.stderr.slice(0, DEFAULT_STDERR_LIMIT).trim() || "(no stderr)";
           const truncationNote = result.truncated ? " (stdout truncated)" : "";
 
           settle(() =>
             reject(
-              new Error(
+              new GitCommandError(
                 `Git command failed: ${command}${truncationNote} (exit code: ${String(exitCode)}, signal: ${signal ?? "none"})\n${stderrPreview}`,
+                { stdout: String(result.stdout), stderr: result.stderr },
               ),
             ),
           );

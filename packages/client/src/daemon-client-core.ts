@@ -1764,6 +1764,9 @@ const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 const SEND_AGENT_MESSAGE_TIMEOUT_MS = 150_000;
 // The daemon allows 90s per provider; retain its result through the delivery margin.
 const RECENT_PROVIDER_SESSIONS_TIMEOUT_MS = 100_000;
+// Matches how long the daemon lets Git run hooks, reach a remote, or wait for someone to approve a
+// credential prompt.
+const CHECKOUT_MUTATION_TIMEOUT_MS = 300_000;
 const PUSH_TOKEN_REVOCATION_TIMEOUT_MS = 2_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_LIVENESS_TIMEOUT_MS = 5000;
@@ -6661,6 +6664,7 @@ export class DaemonClientCore {
         addAll: input.addAll,
       },
       responseType: "checkout_commit_response",
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
     });
   }
 
@@ -6679,6 +6683,7 @@ export class DaemonClientCore {
         requireCleanTarget: input.requireCleanTarget,
       },
       responseType: "checkout_merge_response",
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
     });
   }
 
@@ -6696,28 +6701,67 @@ export class DaemonClientCore {
         requireCleanTarget: input.requireCleanTarget,
       },
       responseType: "checkout_merge_from_base_response",
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
     });
   }
 
-  async checkoutPull(cwd: string, requestId?: string): Promise<CheckoutPullPayload> {
+  /** `rebase` needs `features.checkoutRemoteOps`; a daemon without it runs a plain pull. */
+  async checkoutPull(
+    cwd: string,
+    requestId?: string,
+    options: { rebase?: boolean } = {},
+  ): Promise<CheckoutPullPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "checkout_pull_request",
         cwd,
+        rebase: options.rebase,
       },
       responseType: "checkout_pull_response",
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
     });
   }
 
-  async checkoutPush(cwd: string, requestId?: string): Promise<CheckoutPushPayload> {
+  /** `forceWithLease` needs `features.checkoutRemoteOps`; a daemon without it runs a plain push. */
+  async checkoutPush(
+    cwd: string,
+    requestId?: string,
+    options: { forceWithLease?: boolean } = {},
+  ): Promise<CheckoutPushPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "checkout_push_request",
         cwd,
+        forceWithLease: options.forceWithLease,
       },
       responseType: "checkout_push_response",
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
+    });
+  }
+
+  /** Fetches every remote. Needs `features.checkoutRemoteOps`. */
+  async checkoutFetch(
+    cwd: string,
+    requestId?: string,
+  ): Promise<CorrelatedResponsePayload<"checkout.fetch.response">> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.fetch.response">({
+      requestId,
+      message: { type: "checkout.fetch.request", cwd },
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
+    });
+  }
+
+  /** Fetches, pulls, then pushes the current branch. Needs `features.checkoutRemoteOps`. */
+  async checkoutSync(
+    cwd: string,
+    requestId?: string,
+  ): Promise<CorrelatedResponsePayload<"checkout.sync.response">> {
+    return this.sendNamespacedCorrelatedSessionRequest<"checkout.sync.response">({
+      requestId,
+      message: { type: "checkout.sync.request", cwd },
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
     });
   }
 
@@ -6806,6 +6850,7 @@ export class DaemonClientCore {
         baseRef: input.baseRef,
       },
       responseType: "checkout_pr_create_response",
+      timeout: CHECKOUT_MUTATION_TIMEOUT_MS,
     });
   }
 

@@ -4503,6 +4503,10 @@ export class Session {
         return this.checkoutSession.handleCheckoutPushRequest(msg);
       case "checkout.refresh.request":
         return this.checkoutSession.handleRefreshRequest(msg);
+      case "checkout.fetch.request":
+        return this.checkoutSession.handleCheckoutFetchRequest(msg);
+      case "checkout.sync.request":
+        return this.checkoutSession.handleCheckoutSyncRequest(msg);
       case "checkout.discard_changes.request":
         return this.checkoutSession.handleCheckoutDiscardChangesRequest(msg);
       case "checkout_pr_create_request":

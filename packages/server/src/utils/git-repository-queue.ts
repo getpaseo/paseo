@@ -92,8 +92,9 @@ export function createGitRepositoryQueue(): GitRepositoryQueue {
 // daemon has to line up in the same place.
 const processQueue = createGitRepositoryQueue();
 
-// Long enough to sit behind an ordinary fetch or push, and well inside the 60 seconds after which
-// a client gives up. Running a discard or merge after that would act on work done since.
+// Long enough to sit behind an ordinary fetch or push, and well before the first client gives up:
+// some requests, and all of an older client's, wait only 60 seconds. Running a discard or merge
+// after that would act on work done since.
 const USER_OPERATION_START_LIMIT_MS = 30_000;
 
 /** Serializes a Git write or remote operation that someone is waiting on. */

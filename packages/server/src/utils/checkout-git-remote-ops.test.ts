@@ -1,0 +1,413 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import { toCheckoutError } from "../server/checkout-git-utils.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
+import {
+  commitChanges,
+  fetchCheckoutRemotes,
+  getCheckoutStatus,
+  pullCurrentBranch,
+  pushCurrentBranch,
+  syncCurrentBranch,
+  type RemoteFetchOutcome,
+} from "./checkout-git.js";
+
+const PUSH_REJECTED = "Push rejected: fetch and integrate remote changes before pushing again.";
+const ESCAPE = String.fromCharCode(27);
+
+interface Clones {
+  root: string;
+  remote: string;
+  /** The checkout under test, on `feature`, which tracks origin/feature. */
+  mine: string;
+  /** Someone else's clone of the same remote, on the same branch. */
+  theirs: string;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+}
+
+function clone(remote: string, path: string): string {
+  execFileSync("git", ["clone", "-q", remote, path], { stdio: "pipe" });
+  git(path, "config", "user.email", "test@test.com");
+  git(path, "config", "user.name", "Test");
+  git(path, "config", "commit.gpgsign", "false");
+  return path;
+}
+
+function commit(cwd: string, file: string, content: string): string {
+  writeFileSync(join(cwd, file), content);
+  git(cwd, "add", file);
+  git(cwd, "commit", "-qm", `write ${file}`);
+  return git(cwd, "rev-parse", "HEAD");
+}
+
+function commitAndPush(cwd: string, file: string, content: string): string {
+  const sha = commit(cwd, file, content);
+  git(cwd, "push", "-q");
+  return sha;
+}
+
+function createClones(): Clones {
+  const root = createTempDirSync("checkout-remote-ops-");
+  const remote = join(root, "remote.git");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote], { stdio: "pipe" });
+  const mine = clone(remote, join(root, "mine"));
+  git(mine, "switch", "-qc", "main");
+  commit(mine, "shared.txt", "base\n");
+  git(mine, "push", "-qu", "origin", "main");
+  git(mine, "switch", "-qc", "feature");
+  git(mine, "push", "-qu", "origin", "feature");
+  const theirs = clone(remote, join(root, "theirs"));
+  git(theirs, "switch", "-q", "feature");
+  return { root, remote, mine, theirs };
+}
+
+async function failureOf(operation: Promise<unknown>) {
+  const error = await operation.then(
+    () => {
+      throw new Error("Expected the operation to fail");
+    },
+    (caught: unknown) => caught,
+  );
+  return toCheckoutError(error);
+}
+
+function describeCheckout(cwd: string) {
+  return {
+    head: git(cwd, "rev-parse", "HEAD"),
+    status: git(cwd, "status", "--porcelain"),
+    unmerged: git(cwd, "ls-files", "--unmerged"),
+  };
+}
+
+function startConflictedMerge(cwd: string): void {
+  git(cwd, "switch", "-qc", "other", "main");
+  commit(cwd, "shared.txt", "other\n");
+  git(cwd, "switch", "-q", "feature");
+  commit(cwd, "shared.txt", "feature\n");
+  expect(() => git(cwd, "merge", "other")).toThrow();
+}
+
+let clones: Clones;
+
+beforeEach(() => {
+  clones = createClones();
+});
+
+describe("commit with unresolved conflicts", () => {
+  it("refuses without staging, even from a nested directory, then commits the resolution", async () => {
+    const { mine } = clones;
+    startConflictedMerge(mine);
+    git(mine, "config", "diff.relative", "true");
+    const nested = join(mine, "nested");
+    mkdirSync(nested);
+    writeFileSync(join(nested, "extra.txt"), "extra\n");
+    const before = describeCheckout(mine);
+
+    expect(await failureOf(commitChanges(nested, { message: "oops" }))).toEqual({
+      code: "MERGE_CONFLICT",
+      message: "Resolve merge conflicts before committing.",
+    });
+    expect(describeCheckout(mine)).toEqual(before);
+
+    writeFileSync(join(mine, "shared.txt"), "resolved\n");
+    git(mine, "add", "shared.txt");
+    const committed = await commitChanges(nested, { message: "resolve" });
+    expect(committed.output).toContain("resolve");
+    expect(git(mine, "status", "--porcelain")).toBe("");
+  });
+
+  it("reports conflicts apart from ordinary edits", async () => {
+    const { mine } = clones;
+    writeFileSync(join(mine, "edit.txt"), "edit\n");
+    expect(await getCheckoutStatus(mine)).toMatchObject({ isDirty: true, conflictedCount: 0 });
+
+    startConflictedMerge(mine);
+    expect(await getCheckoutStatus(mine)).toMatchObject({ isDirty: true, conflictedCount: 1 });
+  });
+});
+
+describe("commit output", () => {
+  it.skipIf(process.platform === "win32")(
+    "returns what a failing hook printed, without colors",
+    async () => {
+      const { mine } = clones;
+      const hook = join(mine, ".git", "hooks", "pre-commit");
+      mkdirSync(join(mine, ".git", "hooks"), { recursive: true });
+      writeFileSync(hook, `#!/bin/sh\nprintf '\\033[31mlint failed\\033[0m\\n' >&2\nexit 1\n`);
+      chmodSync(hook, 0o755);
+      writeFileSync(join(mine, "new.txt"), "new\n");
+
+      const failure = await failureOf(commitChanges(mine, { message: "blocked" }));
+      expect(failure.output).toBe("lint failed");
+      expect(failure.output).not.toContain(ESCAPE);
+    },
+  );
+});
+
+describe("fetch", () => {
+  it("fetches and prunes every remote, and reports the outcome", async () => {
+    const { mine, theirs, root } = clones;
+    const forkDir = join(root, "fork.git");
+    execFileSync("git", ["clone", "-q", "--bare", clones.remote, forkDir], { stdio: "pipe" });
+    git(mine, "remote", "add", "fork", forkDir);
+    git(theirs, "push", "-q", "origin", "HEAD:refs/heads/short-lived");
+    git(mine, "fetch", "-q");
+    git(theirs, "push", "-q", "origin", "--delete", "short-lived");
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    const outcomes: RemoteFetchOutcome[] = [];
+
+    const fetched = await fetchCheckoutRemotes(mine, {
+      onFetched: (outcome) => outcomes.push(outcome),
+    });
+
+    expect(outcomes).toEqual([{ attempted: ["fork", "origin"], failures: [] }]);
+    expect(fetched.summary).toBe("Fetched new changes.");
+    expect(fetched.output).toContain("origin/feature");
+    expect(git(mine, "rev-parse", "origin/feature")).toBe(pushed);
+    expect(git(mine, "rev-parse", "fork/main")).toBe(git(mine, "rev-parse", "main"));
+    expect(git(mine, "branch", "-r", "--list", "origin/short-lived")).toBe("");
+    expect(await fetchCheckoutRemotes(mine)).toEqual({ summary: "Already up to date." });
+  });
+
+  it("names the remote that failed and still updates the others", async () => {
+    const { mine, theirs, root } = clones;
+    git(mine, "remote", "add", "gone", join(root, "missing.git"));
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+
+    const failure = await failureOf(fetchCheckoutRemotes(mine));
+
+    expect(failure.message).toBe("Could not fetch 'gone'.");
+    expect(failure.output).toContain("missing.git");
+    expect(git(mine, "rev-parse", "origin/feature")).toBe(pushed);
+  });
+
+  it("leaves out a remote configured with skipFetchAll", async () => {
+    const { mine, root } = clones;
+    git(mine, "remote", "add", "gone.example", join(root, "missing.git"));
+    git(mine, "config", "remote.gone.example.skipFetchAll", "true");
+    expect((await fetchCheckoutRemotes(mine)).summary).toBe("Already up to date.");
+  });
+
+  it("explains that there is nothing to fetch without a remote", async () => {
+    git(clones.mine, "remote", "remove", "origin");
+    expect((await failureOf(fetchCheckoutRemotes(clones.mine))).message).toBe(
+      "This repository has no remotes to fetch.",
+    );
+  });
+});
+
+describe("pull", () => {
+  it("rebases local commits onto the upstream when asked", async () => {
+    const { mine, theirs } = clones;
+    git(mine, "config", "pull.rebase", "false");
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    commit(mine, "mine.txt", "mine\n");
+
+    await pullCurrentBranch(mine, { rebase: true });
+
+    expect(git(mine, "rev-parse", "HEAD~1")).toBe(pushed);
+    expect(git(mine, "log", "-1", "--format=%s")).toBe("write mine.txt");
+  });
+
+  it.each([{ rebase: true }, { rebase: false }])(
+    "leaves the checkout as it was when changes conflict (%o)",
+    async (options) => {
+      const { mine, theirs } = clones;
+      git(mine, "config", "pull.rebase", "false");
+      commitAndPush(theirs, "shared.txt", "theirs\n");
+      commit(mine, "shared.txt", "mine\n");
+      const before = describeCheckout(mine);
+
+      const failure = await failureOf(pullCurrentBranch(mine, options));
+
+      expect(failure.code).toBe("MERGE_CONFLICT");
+      expect(failure.message).toBe("Pull stopped: remote changes conflict with local commits.");
+      expect(failure.output).toContain("CONFLICT (content): Merge conflict in shared.txt");
+      expect(describeCheckout(mine)).toEqual(before);
+    },
+  );
+});
+
+describe("push", () => {
+  it("explains a non-fast-forward rejection and keeps Git's own words", async () => {
+    const { mine, theirs, remote } = clones;
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    commit(mine, "mine.txt", "mine\n");
+
+    const failure = await failureOf(pushCurrentBranch(mine));
+
+    expect(failure).toMatchObject({ code: "UNKNOWN", message: PUSH_REJECTED });
+    expect(failure.output).toContain("[rejected]");
+    expect(git(remote, "rev-parse", "feature")).toBe(pushed);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not blame remote changes when the server refuses the push",
+    async () => {
+      const { mine, remote } = clones;
+      const hook = join(remote, "hooks", "pre-receive");
+      mkdirSync(join(remote, "hooks"), { recursive: true });
+      writeFileSync(hook, "#!/bin/sh\necho 'branch is protected' >&2\nexit 1\n");
+      chmodSync(hook, 0o755);
+      commit(mine, "mine.txt", "mine\n");
+
+      const failure = await failureOf(pushCurrentBranch(mine));
+
+      expect(failure.message).not.toBe(PUSH_REJECTED);
+      expect(failure.output).toContain("branch is protected");
+    },
+  );
+
+  it("force pushes a rewritten branch that nobody else has touched", async () => {
+    const { mine, remote } = clones;
+    commitAndPush(mine, "mine.txt", "first\n");
+    git(mine, "commit", "-q", "--amend", "-m", "rewritten");
+    expect((await failureOf(pushCurrentBranch(mine))).message).toBe(PUSH_REJECTED);
+
+    await pushCurrentBranch(mine, { forceWithLease: true });
+
+    expect(git(remote, "rev-parse", "feature")).toBe(git(mine, "rev-parse", "HEAD"));
+  });
+
+  it.each([{ fetchedInBackground: false }, { fetchedInBackground: true }])(
+    "never force pushes over commits this branch has not seen (%o)",
+    async ({ fetchedInBackground }) => {
+      const { mine, theirs, remote } = clones;
+      const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+      if (fetchedInBackground) git(mine, "fetch", "-q");
+      git(mine, "commit", "-q", "--amend", "-m", "rewritten");
+
+      const failure = await failureOf(pushCurrentBranch(mine, { forceWithLease: true }));
+
+      expect(failure.message).toBe(PUSH_REJECTED);
+      expect(git(remote, "rev-parse", "feature")).toBe(pushed);
+    },
+  );
+
+  it("force pushes a pull request checkout whose push remote has no remote-tracking refs", async () => {
+    const { mine, theirs, remote } = clones;
+    git(mine, "switch", "-qc", "pr-7", "--track", "origin/feature");
+    git(mine, "config", "remote.pr-push.url", remote);
+    git(mine, "config", "remote.pr-push.push", "HEAD:refs/heads/feature");
+    git(mine, "config", "branch.pr-7.pushRemote", "pr-push");
+    commit(mine, "mine.txt", "mine\n");
+    await pushCurrentBranch(mine);
+    git(mine, "commit", "-q", "--amend", "-m", "rewritten");
+
+    await pushCurrentBranch(mine, { forceWithLease: true });
+
+    const forced = git(mine, "rev-parse", "HEAD");
+    expect(git(remote, "rev-parse", "feature")).toBe(forced);
+
+    git(theirs, "fetch", "-q");
+    git(theirs, "reset", "-q", "--hard", "origin/feature");
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    git(mine, "commit", "-q", "--amend", "-m", "rewritten again");
+    expect((await failureOf(pushCurrentBranch(mine, { forceWithLease: true }))).message).toBe(
+      PUSH_REJECTED,
+    );
+    expect(git(remote, "rev-parse", "feature")).toBe(pushed);
+  });
+});
+
+describe("sync", () => {
+  it("pulls, then pushes, honoring the repository's pull.rebase", async () => {
+    const { mine, theirs, remote } = clones;
+    git(mine, "config", "pull.rebase", "true");
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    commit(mine, "mine.txt", "mine\n");
+
+    const synced = await syncCurrentBranch(mine);
+
+    expect(synced.summary).toBe("Pulled 1 commit. Pushed 1 commit.");
+    expect(synced.output).toContain("origin/feature");
+    expect(git(mine, "rev-parse", "HEAD~1")).toBe(pushed);
+    expect(git(remote, "rev-parse", "feature")).toBe(git(mine, "rev-parse", "HEAD"));
+    expect(await syncCurrentBranch(mine)).toEqual({ summary: "Already up to date." });
+  });
+
+  it("publishes a branch that has no upstream", async () => {
+    const { mine, remote } = clones;
+    git(mine, "switch", "-qc", "fresh");
+    commit(mine, "fresh.txt", "fresh\n");
+
+    expect((await syncCurrentBranch(mine)).summary).toBe("Published the branch.");
+    expect(git(remote, "rev-parse", "fresh")).toBe(git(mine, "rev-parse", "HEAD"));
+    expect(git(mine, "rev-parse", "--abbrev-ref", "fresh@{upstream}")).toBe("origin/fresh");
+  });
+
+  it("catches a conflict before the checkout changes", async () => {
+    const { mine, theirs, remote } = clones;
+    git(mine, "config", "pull.rebase", "false");
+    const pushed = commitAndPush(theirs, "shared.txt", "theirs\n");
+    commit(mine, "shared.txt", "mine\n");
+    const before = describeCheckout(mine);
+    const reflog = git(mine, "reflog");
+
+    const failure = await failureOf(syncCurrentBranch(mine));
+
+    expect(failure).toMatchObject({
+      code: "MERGE_CONFLICT",
+      message: "Sync stopped: pulling remote changes would conflict with local commits.",
+    });
+    expect(failure.output).toContain("CONFLICT (content): Merge conflict in shared.txt");
+    expect(describeCheckout(mine)).toEqual(before);
+    expect(git(mine, "reflog")).toBe(reflog);
+    expect(readFileSync(join(mine, "shared.txt"), "utf8")).toBe("mine\n");
+    expect(git(remote, "rev-parse", "feature")).toBe(pushed);
+  });
+
+  it("fetches but goes no further with local changes or unresolved conflicts", async () => {
+    const { mine, theirs } = clones;
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    writeFileSync(join(mine, "edit.txt"), "edit\n");
+    const edited = describeCheckout(mine);
+
+    expect((await failureOf(syncCurrentBranch(mine))).message).toBe(
+      "Commit or discard local changes before syncing.",
+    );
+    expect(describeCheckout(mine)).toEqual(edited);
+    expect(git(mine, "rev-parse", "origin/feature")).toBe(pushed);
+
+    startConflictedMerge(mine);
+    const conflicted = describeCheckout(mine);
+    expect(await failureOf(syncCurrentBranch(mine))).toEqual({
+      code: "MERGE_CONFLICT",
+      message: "Resolve merge conflicts before syncing.",
+    });
+    expect(describeCheckout(mine)).toEqual(conflicted);
+  });
+
+  it("does not bring back a branch that was deleted on the remote", async () => {
+    const { mine, theirs, remote } = clones;
+    git(theirs, "push", "-q", "origin", "--delete", "feature");
+
+    expect((await failureOf(syncCurrentBranch(mine))).message).toBe(
+      "Sync stopped: 'feature' no longer exists on the remote.",
+    );
+    expect(git(remote, "branch", "--list", "feature")).toBe("");
+  });
+
+  it("is held back only by the remotes this branch uses", async () => {
+    const { mine, theirs, root } = clones;
+    git(mine, "remote", "add", "gone", join(root, "missing.git"));
+    const pushed = commitAndPush(theirs, "theirs.txt", "theirs\n");
+    expect((await syncCurrentBranch(mine)).summary).toBe("Pulled 1 commit.");
+    expect(git(mine, "rev-parse", "HEAD")).toBe(pushed);
+
+    git(mine, "remote", "set-url", "origin", join(root, "missing.git"));
+    expect((await failureOf(syncCurrentBranch(mine))).message).toBe("Could not fetch 'origin'.");
+  });
+
+  it("asks for a branch when HEAD is detached", async () => {
+    git(clones.mine, "switch", "-q", "--detach");
+    expect((await failureOf(syncCurrentBranch(clones.mine))).message).toBe(
+      "Check out a branch with at least one commit before syncing.",
+    );
+  });
+});
