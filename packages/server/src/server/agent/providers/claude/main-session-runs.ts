@@ -175,12 +175,12 @@ export class ClaudeMainSessionRuns {
     run.interrupts = (run.interrupts ?? 0) + 1;
     // A retry can overlap the original SDK call. A refusal only retires its own attempt.
     return () => {
-      if (run.interrupts) run.interrupts--;
+      if (run.promptId === promptId && run.interrupts) run.interrupts--;
     };
   }
 
   confirmStop(promptId: string): void {
-    if (this.run?.promptId === promptId && this.run.stopState === "pending") {
+    if (this.run?.promptId === promptId && this.run.interrupts) {
       this.run.stopState = "stopped";
     }
   }
@@ -235,6 +235,7 @@ export class ClaudeMainSessionRuns {
       this.run = { openedBy: messageId, promptId, stopState };
     } else if (promptId) {
       // Claude merged the prompt into the run, and the rest of the run answers it.
+      this.run.interrupts = 0;
       this.run.promptId = promptId;
       this.run.stopState = stopState;
     }
@@ -249,7 +250,11 @@ export class ClaudeMainSessionRuns {
       this.run.interrupts &&
       message.type === "result" &&
       message.subtype === "error_during_execution" &&
-      message.errors.some((error) => /^request was aborted\.?$/i.test(error.trim()))
+      message.errors.some((error) =>
+        /^(?:request was aborted|prompt_check: the turn was stopped before its prompt was checked)\.?$/i.test(
+          error.trim(),
+        ),
+      )
     ) {
       if (this.run.stopState === "running") {
         // The Stop caller timed out. Let the normal dropped-prompt path finish the turn.

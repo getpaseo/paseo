@@ -5769,7 +5769,9 @@ class ClaudeAgentSession implements AgentSession {
         refused?.();
         throw error;
       }
-      if (current && pending) {
+      // Timing out the wait does not cancel an interrupt already sent to Claude.
+      // Both the run and the acknowledgement are scoped to the originating prompt.
+      if (pending && this.query === query) {
         this.runs.confirmStop(pending.promptId);
         pending.acknowledge();
       }
