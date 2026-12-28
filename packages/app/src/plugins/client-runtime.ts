@@ -12,6 +12,8 @@ import type { PluginClientRuntime } from "./evaluate";
 import { createPluginNavigation } from "./navigation";
 import { pluginButtonStore } from "./buttons";
 import type { InstalledPlugin } from "./types";
+import { pluginWorkspaceLayoutSource } from "./workspace-layout";
+import { defaultSidebarViewSelectionStore } from "./sidebar-view/selection";
 
 export function createPluginClientRuntime(
   installation: InstalledPlugin,
@@ -27,12 +29,15 @@ export function createPluginClientRuntime(
     i18n: installation.i18n,
     playAudio: createPlayAudio(audio, installation.lifetime.signal),
     hosts: getPluginClientApi(installation).hosts,
+    lifetimeSignal: installation.lifetime.signal,
+    sidebarViewStore: defaultSidebarViewSelectionStore,
     addComposerPill(contribution) {
       return pluginButtonStore.addComposerPill(installation, contribution);
     },
     addHeaderButton(contribution) {
       return pluginButtonStore.addHeaderButton(installation, contribution);
     },
+    workspaceLayout: (workspaceId) => pluginWorkspaceLayoutSource(installation).layout(workspaceId),
     openPanel(panelId, options) {
       openClientPanel({ installation, state, panelId, options });
     },

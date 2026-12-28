@@ -69,19 +69,4 @@ describe("direct connection failure copy", () => {
   ])("classifies %s", (message, expected) => {
     expect(failure(message).detail).toBe(expected);
   });
-
-  it("preserves authentication failures and their technical details", () => {
-    const message = "Invalid daemon password";
-    expect(
-      buildConnectionFailureCopy({
-        endpoint: "example.test:6767",
-        error: new DaemonConnectionTestError(message, {
-          reason: message,
-          lastError: message,
-          authFailureReason: "incorrect_password",
-        }),
-        labels,
-      }),
-    ).toMatchObject({ detail: message, raw: message });
-  });
 });

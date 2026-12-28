@@ -12,8 +12,7 @@ interface ComposerGeometry {
 export interface ComposerCapacity {
   keyboardReserve: number;
   capacity: number;
-  /** The stationary viewport; a fullscreen composer fills it and lays out the keyboard itself. */
-  viewportHeight: number;
+  centered: boolean;
 }
 
 export function resolveComposerCapacity(input: ComposerGeometry): number {
@@ -73,12 +72,18 @@ export function updateComposerCapacity(
   if (input.height <= 0 && previous) return previous;
   // Closing the keyboard moves the composer; it does not enlarge its editing
   // capacity. A subsequent keyboard opening supplies the next reservation.
-  const keyboardReserve =
-    input.keyboardShift > 0 ? input.keyboardShift : (previous?.keyboardReserve ?? 0);
+  // Crossing centered <-> inline changes orientation or form factor, so a closed
+  // keyboard must not carry a previous portrait reservation into a shorter viewport.
+  let keyboardReserve = 0;
+  if (input.keyboardShift > 0) {
+    keyboardReserve = input.keyboardShift;
+  } else if (previous?.centered === input.centered) {
+    keyboardReserve = previous.keyboardReserve;
+  }
   return {
     keyboardReserve,
     capacity: resolveComposerCapacity({ ...input, keyboardShift: keyboardReserve }),
-    viewportHeight: input.height,
+    centered: input.centered,
   };
 }
 
@@ -92,18 +97,30 @@ export function resolveInlineComposerCapacity(
   return compact ? capacity * 0.6 : capacity;
 }
 
-export interface ComposerSlotLayout {
-  compact: boolean;
-  fullscreen: boolean;
+export interface DockKeyboardTranslation {
+  content: { enabled: boolean; bottomClearance: number; keyboardGap: number };
+  composer: { enabled: boolean; bottomClearance: number; keyboardGap: number };
 }
 
-/** The bound on the composer slot: inline capacity, or the whole viewport in fullscreen. */
-export function resolveComposerSlotCapacity(
-  sizing: ComposerCapacity | undefined,
-  layout: ComposerSlotLayout,
-): number | undefined {
-  "worklet";
-  if (sizing === undefined) return undefined;
-  if (layout.fullscreen) return sizing.viewportHeight;
-  return resolveInlineComposerCapacity(sizing.capacity, layout.compact);
+/** Keyboard lift policy for the dock's shared content and composer translate views. */
+export function resolveDockKeyboardTranslation(input: {
+  centered: boolean;
+  fullscreen: boolean;
+  centeredClearance: number;
+  inlineKeyboardGap: number;
+}): DockKeyboardTranslation {
+  const bottomClearance = input.centered ? input.centeredClearance : 0;
+  const keyboardGap = input.centered ? 0 : input.inlineKeyboardGap;
+  return {
+    content: {
+      enabled: !input.centered || !input.fullscreen,
+      bottomClearance,
+      keyboardGap,
+    },
+    composer: {
+      enabled: !input.fullscreen,
+      bottomClearance,
+      keyboardGap,
+    },
+  };
 }

@@ -1,6 +1,7 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { ExternalLink, Gift } from "lucide-react-native";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Gift from "lucide-react-native/icons/gift";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 
@@ -86,7 +87,7 @@ interface ChangelogBodyProps {
   onRetry: () => void;
 }
 
-function ChangelogBody({ state, shownReleases, onShowMore, onRetry }: ChangelogBodyProps) {
+export function ChangelogBody({ state, shownReleases, onShowMore, onRetry }: ChangelogBodyProps) {
   const { t } = useTranslation();
   const appVersion = useMemo(() => resolveAppVersion()?.replace(/^v/i, "") ?? null, []);
 
@@ -168,7 +169,15 @@ const ReleaseView = memo(function ReleaseView({ release, isCurrent }: ReleaseVie
         <View style={styles.headingSpacer} />
         {date ? <Text style={styles.date}>{date}</Text> : null}
       </View>
-      {hasHighlights ? <MarkdownRenderer text={release.highlights} compact /> : null}
+      {hasHighlights ? (
+        <MarkdownRenderer
+          text={release.highlights}
+          compact
+          destinations="https"
+          forgeShorthand={false}
+          softBreaks="join"
+        />
+      ) : null}
       {hasHighlights && release.sections.length > 0 ? (
         <Button
           variant="ghost"
@@ -188,7 +197,15 @@ function ReleaseSections({ sections }: { sections: readonly ChangelogSection[] }
   return keyChangelogSections(sections).map(({ key, section }) => (
     <View key={key} style={styles.section}>
       {section.title ? <Text style={styles.sectionTitle}>{section.title}</Text> : null}
-      {section.body ? <MarkdownRenderer text={section.body} compact /> : null}
+      {section.body ? (
+        <MarkdownRenderer
+          text={section.body}
+          compact
+          destinations="https"
+          forgeShorthand={false}
+          softBreaks="join"
+        />
+      ) : null}
     </View>
   ));
 }

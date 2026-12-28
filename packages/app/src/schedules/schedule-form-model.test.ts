@@ -6,7 +6,12 @@ import type {
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { describe, expect, it } from "vitest";
-import { buildProjectOptionId, type ScheduleProjectTarget } from "./schedule-project-targets";
+import { buildProjects } from "@/utils/projects";
+import {
+  buildScheduleProjectTargets,
+  buildProjectOptionId,
+  type ScheduleProjectTarget,
+} from "./schedule-project-targets";
 import { openScheduleForm, type ScheduleFormSnapshot } from "./schedule-form-model";
 
 type TestSchedule = ScheduleSummary & { serverId: string; serverName: string };
@@ -96,6 +101,7 @@ function scheduleOnHost(input: {
   serverName: string;
   cwd: string;
   model: string;
+  provider?: string;
   thinkingOptionId?: string | null;
   cadence?: ScheduleSummary["cadence"];
 }): TestSchedule {
@@ -109,7 +115,7 @@ function scheduleOnHost(input: {
     target: {
       type: "new-agent",
       config: {
-        provider: "mock",
+        provider: input.provider ?? "mock",
         cwd: input.cwd,
         model: input.model,
         modeId: "load-test",
@@ -186,6 +192,56 @@ function applyPreferences(form: ReturnType<typeof open>, preferences: FormPrefer
 }
 
 describe("schedule form model", () => {
+  it("keeps Ultra Code available in the schedule effort picker", () => {
+    const model = "claude-opus-4-8";
+    const form = open({
+      mode: "edit",
+      schedule: scheduleOnHost({
+        serverId: "host-a",
+        serverName: "Host A",
+        cwd: "/repo/a",
+        provider: "claude",
+        model,
+        thinkingOptionId: "ultracode",
+      }),
+      defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+    });
+    form.applyProviderSnapshot("host-a", {
+      ...providerSnapshot([]),
+      entries: [
+        {
+          provider: "claude",
+          status: "ready",
+          enabled: true,
+          models: [
+            {
+              provider: "claude",
+              id: model,
+              label: "Opus 4.8",
+              thinkingOptions: [
+                { id: "high", label: "High" },
+                {
+                  id: "xhigh",
+                  label: "Extra high",
+                  metadata: { replacesThinkingOptionId: "ultracode" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(form.getState().selectedThinkingOptionId).toBe("ultracode");
+    expect(form.getState().availableThinkingOptions.map((option) => option.id)).toContain(
+      "ultracode",
+    );
+    form.setThinking("high");
+    expect(form.getState().selectedThinkingOptionId).toBe("high");
+    expect(form.getState().availableThinkingOptions.map((option) => option.id)).toContain(
+      "ultracode",
+    );
+  });
+
   it("opens edit from the schedule host snapshot and completes that host resolution", () => {
     const previous = open({
       mode: "edit",
@@ -380,6 +436,38 @@ describe("schedule form model", () => {
       showIsolationField: true,
       showArchiveOnFinishField: true,
     });
+  });
+
+  it("offers isolation for a Git project before any workspace is opened", () => {
+    const { projects } = buildProjects({
+      hosts: [
+        {
+          serverId: "host-a",
+          serverName: "Host A",
+          isOnline: true,
+          projects: [
+            {
+              projectId: "repo",
+              projectKey: null,
+              projectDisplayName: "Repo",
+              projectCustomName: null,
+              projectRootPath: "/tmp/repo",
+              projectKind: "git",
+            },
+          ],
+          workspaces: [],
+        },
+      ],
+    });
+    const projectTargets = buildScheduleProjectTargets(projects);
+    const form = open({
+      mode: "create",
+      defaults: { serverId: "host-a", projectTargets, preferences: {} },
+    });
+    form.setProject(projectTargets[0]!.optionId, { label: "Repo" });
+    expect(form.getState().disclosure.showIsolationField).toBe(true);
+    form.setIsolation("worktree");
+    expect(form.getState().submitIsolation).toBe("worktree");
   });
 
   it("hides isolation unless the selected project can create a worktree", () => {

@@ -33,14 +33,12 @@ describe("plugin client slash commands", () => {
     expect(
       resolvePluginClientSlashCommand({
         text: "  /review   foo bar  ",
-        hasAttachments: false,
         commands: [command],
       }),
     ).toEqual({ command, args: "foo bar" });
     expect(
       resolvePluginClientSlashCommand({
-        text: "/review foo",
-        hasAttachments: true,
+        text: "/another-command foo",
         commands: [command],
       }),
     ).toBeNull();

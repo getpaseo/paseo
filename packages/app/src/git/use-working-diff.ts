@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   buildWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -14,10 +14,10 @@ import { diffEntryHeaders } from "./diff-snapshot";
 import { useCheckoutDiffQuery } from "@/git/use-diff-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
 import { useWorkingDiffComparison } from "@/git/working-diff-comparison";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 interface UseWorkingDiffOptions {
-  serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef;
   cwd: string;
   ignoreWhitespace: boolean;
   enabled: boolean;
@@ -26,14 +26,14 @@ interface UseWorkingDiffOptions {
 }
 
 export function useWorkingDiff({
-  serverId,
-  workspaceId,
+  workspace,
   cwd,
   ignoreWhitespace,
   enabled,
   queryScope,
   presentation,
 }: UseWorkingDiffOptions) {
+  const { serverId, workspaceId } = workspace;
   const {
     status,
     isLoading: isStatusLoading,
@@ -54,14 +54,11 @@ export function useWorkingDiff({
   const currentBranchName =
     gitStatus?.currentBranch && gitStatus.currentBranch !== "HEAD" ? gitStatus.currentBranch : null;
 
-  const { comparison: diffMode, selectComparison } = useWorkingDiffComparison({
+  const { comparison: diffMode, selectComparison: selectMode } = useWorkingDiffComparison({
     serverId,
     workspaceId,
     cwd,
   });
-  const selectUncommitted = useCallback(() => selectComparison("uncommitted"), [selectComparison]);
-  const selectAll = useCallback(() => selectComparison("all"), [selectComparison]);
-  const selectBase = useCallback(() => selectComparison("base"), [selectComparison]);
 
   const {
     files,
@@ -101,8 +98,7 @@ export function useWorkingDiff({
   });
 
   const reviewFeedback = useReviewFeedback({
-    serverId,
-    workspaceId,
+    workspace,
     reviewDraftKey,
     attachment: reviewAttachment,
   });
@@ -116,9 +112,7 @@ export function useWorkingDiff({
     baseRef,
     currentBranchName,
     diffMode,
-    selectUncommitted,
-    selectBase,
-    selectAll,
+    selectMode,
     files,
     treeFiles,
     diffPayloadError,

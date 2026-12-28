@@ -1,4 +1,4 @@
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { ServerChannel } from "./server-channel";
 import type { PluginFileTransfer, PluginPickedFile } from "@getpaseo/plugin/client";
 import { PLUGIN_FILE_HEADER_MAX_BYTES, PLUGIN_FILE_MAX_BYTES } from "@getpaseo/plugin/client/host";
 import { pickDeviceFile } from "./pick-device-file";
@@ -7,7 +7,7 @@ import type { DeviceFileSelection } from "./pick-device-file.types";
 const HANDLE_TTL_MS = 5 * 60 * 1000;
 
 export function createPluginFileTransfer(
-  client: Pick<DaemonClient, "canSendSensitiveFiles" | "invokePluginRpc">,
+  channel: Pick<ServerChannel, "getClient">,
   pluginId: string,
   signal: AbortSignal,
 ): PluginFileTransfer {
@@ -19,9 +19,11 @@ export function createPluginFileTransfer(
 
   function checkConnection() {
     if (signal.aborted) throw new Error("This plugin session has ended.");
-    if (!client.canSendSensitiveFiles) {
+    const client = channel.getClient();
+    if (!client?.canSendSensitiveFiles) {
       throw new Error("Connect to this host over a protected connection to send a file.");
     }
+    return client;
   }
 
   return {
@@ -64,7 +66,7 @@ export function createPluginFileTransfer(
       const payload = new Uint8Array((metadata?.byteLength ?? 0) + bytes.byteLength);
       try {
         if (bytes.byteLength !== file.size) throw new Error("The file changed. Choose it again.");
-        checkConnection();
+        const client = checkConnection();
         if (metadata) payload.set(metadata);
         payload.set(bytes, metadata?.byteLength ?? 0);
         const result = await client.invokePluginRpc(pluginId, rpc.name, payload);

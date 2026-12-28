@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseHostTarget } from "./host-target.js";
+import { isLocalHostTarget, parseHostTarget } from "./host-target.js";
 
 test.each([
   ["127.0.0.1:6767", "tcp://127.0.0.1:6767"],
@@ -73,4 +73,100 @@ test("pairing offers cannot publish a credential-bearing or malformed relay auth
     const url = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`;
     expect(() => parseHostTarget(url)).toThrow("Invalid host connection");
   }
+});
+
+test("only targets whose bytes never leave this machine are local", () => {
+  const local = (input: string) => isLocalHostTarget(parseHostTarget(input));
+  expect(local("127.0.0.1:6767")).toBe(true);
+  expect(local("6767")).toBe(true);
+  expect(local("localhost:6767")).toBe(true);
+  expect(local("ws://[::1]:6767/ws")).toBe(true);
+  expect(local("unix:///tmp/paseo.sock")).toBe(true);
+  expect(local("pipe://paseo")).toBe(true);
+  expect(local("192.168.1.12:6767")).toBe(false);
+  expect(local("wss://devbox.example.com/ws")).toBe(false);
+  // The SSH tunnel endpoint is loopback, but the bytes cross the SSH connection.
+  expect(local("ssh://devbox.example.com")).toBe(false);
+  // A relay on this machine still forwards to a daemon that may be anywhere.
+  const offer = {
+    v: 2,
+    serverId: "srv_local_relay",
+    daemonPublicKeyB64: "a".repeat(44),
+    relay: { endpoint: "127.0.0.1:8787" },
+  };
+  expect(
+    local(
+      `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`,
+    ),
+  ).toBe(false);
+});
+
+function requireSocketTarget(target: ReturnType<typeof parseHostTarget>) {
+  if (target.kind !== "socket") {
+    throw new Error(`Expected socket target, got ${target.kind}`);
+  }
+  return target;
+}
+
+test("v3 offers and relay://?route= URIs dial routeId while keeping HostTarget.description free of routeId", () => {
+  const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  const v3Offer = {
+    v: 3,
+    serverId: "srv_host",
+    daemonPublicKeyB64: "pk_test",
+    relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+    minimumSecurityMode: "protected",
+  };
+  const offerUrl = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(v3Offer)).toString("base64url")}`;
+  const offerTarget = requireSocketTarget(parseHostTarget(offerUrl));
+  expect(offerTarget).toMatchObject({
+    kind: "socket",
+    offer: v3Offer,
+    description: "relay://relay.paseo.sh:443/srv_host",
+  });
+  expect(new URL(offerTarget.url).searchParams.get("serverId")).toBe(routeId);
+  expect(offerTarget.description).not.toContain(routeId);
+
+  const relayUri = `relay://relay.paseo.sh:443/srv_host?key=pk_test&route=${routeId}&ssl=true&security=protected`;
+  const uriTarget = requireSocketTarget(parseHostTarget(relayUri));
+  expect(uriTarget).toMatchObject({
+    kind: "socket",
+    offer: v3Offer,
+    description: "relay://relay.paseo.sh:443/srv_host",
+  });
+  expect(new URL(uriTarget.url).searchParams.get("serverId")).toBe(routeId);
+  expect(uriTarget.description).not.toContain(routeId);
+});
+
+test("keeps HostTarget.description completely free of invite on tcp://, relay://, and #offer=", () => {
+  const invite = "inv_secret_abc";
+  const tcpTarget = requireSocketTarget(
+    parseHostTarget(`tcp://example.com:6767?ssl=true&invite=${invite}`),
+  );
+  expect(tcpTarget.invite).toBe(invite);
+  expect(tcpTarget.description).toBe("tcp://example.com:6767");
+  expect(tcpTarget.description).not.toContain(invite);
+
+  const relayUri = `relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true&invite=${invite}`;
+  const relayTarget = requireSocketTarget(parseHostTarget(relayUri));
+  expect(relayTarget.invite).toBe(invite);
+  expect(relayTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
+  expect(relayTarget.description).not.toContain(invite);
+
+  const offer = {
+    v: 3,
+    serverId: "srv_host",
+    daemonPublicKeyB64: "pk_test",
+    relay: {
+      endpoint: "relay.paseo.sh:443",
+      useTls: true,
+      routeId: "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
+    },
+    invite,
+  };
+  const offerUrl = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`;
+  const offerTarget = requireSocketTarget(parseHostTarget(offerUrl));
+  expect(offerTarget.invite).toBe(invite);
+  expect(offerTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
+  expect(offerTarget.description).not.toContain(invite);
 });

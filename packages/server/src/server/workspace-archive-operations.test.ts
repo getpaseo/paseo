@@ -21,6 +21,8 @@ function deferred<T = void>(): Deferred<T> {
 
 function archived(agentIds: string[]): ArchiveResult {
   return {
+    status: "archived",
+    archivedAt: "2026-01-01T00:00:00.000Z",
     archivedAgentIds: agentIds,
     archivedWorkspaceIds: ["ws"],
     removedDirectory: false,
@@ -127,6 +129,25 @@ describe("WorkspaceArchiveOperations", () => {
     ]);
     expect(runs).toBe(1);
   });
+
+  test.each([false, true])(
+    "an in-flight archive with force=%s only accepts matching requests",
+    async (force) => {
+      const operations = new WorkspaceArchiveOperations();
+      const archive = parkedArchive(["agent-a"]);
+      const first = operations.archive("ws", archive.run, force);
+      await archive.started;
+
+      try {
+        await expect(operations.archive("ws", archive.run, !force)).rejects.toThrow(
+          "An archive with different force settings is already running.",
+        );
+      } finally {
+        archive.release();
+        await first;
+      }
+    },
+  );
 
   test("an archive requested during an undo runs after the undo, and wins", async () => {
     const operations = new WorkspaceArchiveOperations();
@@ -272,5 +293,216 @@ describe("WorkspaceArchiveOperations", () => {
     await expect(operations.archive("ws", async () => archived([]))).resolves.toMatchObject({
       kind: "archived",
     });
+  });
+
+  test("concurrent restores join the in-flight restore and share its outcome", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+
+    const first = operations.restore("ws", async () => {
+      calls += 1;
+      await gate;
+      throw new Error("restore setup failed");
+    });
+    const second = operations.restore("ws", async () => {
+      calls += 1;
+    });
+
+    release();
+    await expect(first).rejects.toThrow("restore setup failed");
+    await expect(second).rejects.toThrow("restore setup failed");
+    expect(calls).toBe(1);
+
+    await operations.restore("ws", async () => {
+      calls += 1;
+    });
+    expect(calls).toBe(2);
+  });
+
+  test("undo after a restore queued behind a running archive still aborts the archive and shares the undo outcome", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    const archive = parkedArchive(["agent-a"]);
+    const order: string[] = [];
+    let restoreCalls = 0;
+
+    const archiveDone = operations.archive("ws", async (signal) => {
+      try {
+        return await archive.run(signal);
+      } finally {
+        order.push("archive stopped");
+      }
+    });
+    await archive.started;
+
+    const restoreDone = operations.restore("ws", async () => {
+      restoreCalls += 1;
+      order.push("restore");
+    });
+    expect(archive.aborted).toBe(false);
+
+    const undoDone = operations.undo("ws", async ({ archivedAt }) => {
+      order.push(`undo:${archivedAt}`);
+    });
+    expect(archive.aborted).toBe(true);
+
+    archive.release();
+    await expect(archiveDone).resolves.toEqual({ kind: "canceled", archivedAt: "stamp" });
+    await Promise.all([restoreDone, undoDone]);
+
+    expect(restoreCalls).toBe(0);
+    expect(order).toEqual(["archive stopped", "undo:stamp"]);
+  });
+
+  test("restore queued behind a running archive waits without aborting it when no undo arrives", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    const archive = parkedArchive(["agent-a"]);
+    const order: string[] = [];
+
+    const archiveDone = operations.archive("ws", async (signal) => {
+      const result = await archive.run(signal);
+      order.push("archived");
+      return result;
+    });
+    await archive.started;
+
+    const restoreDone = operations.restore("ws", async () => {
+      order.push("restored");
+    });
+    expect(archive.aborted).toBe(false);
+
+    archive.release();
+    await expect(archiveDone).resolves.toMatchObject({ kind: "archived" });
+    await restoreDone;
+    expect(order).toEqual(["archived", "restored"]);
+  });
+
+  test("undo after restore has already started joins the running restore", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    await operations.archive("ws", async () => archived(["agent-a"]));
+
+    const restoreGate = deferred();
+    let restoreCalls = 0;
+    let undoCalls = 0;
+    const restoreDone = operations.restore("ws", async () => {
+      restoreCalls += 1;
+      await restoreGate.promise;
+    });
+    // Flush microtask so restore has moved past any settled archive check.
+    await Promise.resolve();
+
+    const undoDone = operations.undo("ws", async () => {
+      undoCalls += 1;
+    });
+    restoreGate.resolve();
+    await Promise.all([restoreDone, undoDone]);
+
+    expect(restoreCalls).toBe(1);
+    expect(undoCalls).toBe(0);
+  });
+
+  test("withCheckout serializes operations on the same checkout path while allowing independent checkouts in parallel", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    const firstGate = deferred();
+    const firstStarted = deferred();
+    const order: string[] = [];
+
+    const first = operations.withCheckout("/tmp/paseo-checkout-a", async () => {
+      order.push("a1-start");
+      firstStarted.resolve();
+      await firstGate.promise;
+      order.push("a1-end");
+      return "first";
+    });
+    await firstStarted.promise;
+
+    const second = operations.withCheckout("/tmp/paseo-checkout-a/", async () => {
+      order.push("a2");
+      return "second";
+    });
+    const other = operations.withCheckout("/tmp/paseo-checkout-b", async () => {
+      order.push("b");
+      return "other";
+    });
+
+    await expect(other).resolves.toBe("other");
+    expect(order).toEqual(["a1-start", "b"]);
+
+    firstGate.resolve();
+    await expect(first).resolves.toBe("first");
+    await expect(second).resolves.toBe("second");
+    expect(order).toEqual(["a1-start", "b", "a1-end", "a2"]);
+  });
+
+  test("withBacking serializes overlapping ancestor and descendant paths without blocking siblings", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    const childGate = deferred();
+    const childStarted = deferred();
+    const order: string[] = [];
+
+    const child = operations.withBacking("/tmp/workspaces/wks_1/app", async () => {
+      order.push("child-start");
+      childStarted.resolve();
+      await childGate.promise;
+      order.push("child-end");
+    });
+    await childStarted.promise;
+
+    const parent = operations.withBacking("/tmp/workspaces/wks_1", async () => {
+      order.push("parent");
+    });
+    const siblingPrefix = operations.withBacking("/tmp/workspaces/wks_10", async () => {
+      order.push("sibling-prefix");
+    });
+
+    await siblingPrefix;
+    expect(order).toEqual(["child-start", "sibling-prefix"]);
+
+    childGate.resolve();
+    await Promise.all([child, parent]);
+    expect(order).toEqual(["child-start", "sibling-prefix", "child-end", "parent"]);
+  });
+
+  test("waitForPendingRecovery waits for active undo/restore and reports queued recovery without blocking on an in-flight archive", async () => {
+    const operations = new WorkspaceArchiveOperations();
+    expect(await operations.waitForPendingRecovery("ws")).toBe("none");
+
+    const restoreGate = deferred();
+    const undo = operations.undo("ws", async () => {
+      await restoreGate.promise;
+    });
+
+    let waitedResult: string | null = null;
+    const waiting = operations.waitForPendingRecovery("ws").then((waited) => {
+      waitedResult = waited;
+      return waited;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(waitedResult).toBeNull();
+
+    restoreGate.resolve();
+    await undo;
+    expect(await waiting).toBe("settled");
+    expect(await operations.waitForPendingRecovery("ws")).toBe("none");
+
+    // When Undo is queued behind an in-flight archive, waitForPendingRecovery returns "queued"
+    // immediately instead of deadlocking on the prior archive.
+    const archiveGate = deferred();
+    const runningArchive = operations.archive("ws", async () => {
+      await archiveGate.promise;
+      return archived([]);
+    });
+    const queuedUndo = operations.undo("ws", async () => undefined);
+
+    expect(await operations.waitForPendingRecovery("ws")).toBe("queued");
+
+    archiveGate.resolve();
+    await Promise.all([runningArchive, queuedUndo]);
+    expect(await operations.waitForPendingRecovery("ws")).toBe("none");
   });
 });

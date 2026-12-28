@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { seedWorkspace } from "../support/helpers/seed-client";
 
@@ -26,6 +27,7 @@ test("copies a device file after review and includes it in a new worktree", asyn
     await installer.installDirectoryPlugin(example.directory);
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["local-files"]);
     await page.getByRole("button", { name: "Local Files", exact: true }).click();
     await page.getByRole("radio", { name: new RegExp(workspace.projectDisplayName) }).click();
 

@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync } from "fs";
+import { execFileSync } from "child_process";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import {
   findProjectIcon,
   getProjectIcon,
@@ -232,7 +234,9 @@ describe("findProjectIcon", () => {
 
   describe("monorepo package directories", () => {
     it("finds icon in packages/*/public directory", async () => {
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "icon");
 
       const result = await findProjectIcon(tempDir);
@@ -256,7 +260,9 @@ describe("findProjectIcon", () => {
     });
 
     it("finds icon in Phoenix app priv/static directory inside monorepo", async () => {
-      mkdirSync(join(tempDir, "apps", "api", "priv", "static"), { recursive: true });
+      mkdirSync(join(tempDir, "apps", "api", "priv", "static"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "apps", "api", "priv", "static", "favicon.ico"), "icon");
 
       const result = await findProjectIcon(tempDir);
@@ -265,7 +271,9 @@ describe("findProjectIcon", () => {
 
     it("prioritizes root priority dirs over monorepo dirs", async () => {
       mkdirSync(join(tempDir, "public"), { recursive: true });
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "public", "favicon.ico"), "root icon");
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "package icon");
 
@@ -274,7 +282,9 @@ describe("findProjectIcon", () => {
     });
 
     it("prioritizes monorepo dirs over root dir (non-priority)", async () => {
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "logo.png"), "root icon");
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "package icon");
 
@@ -490,8 +500,109 @@ describe("getProjectIcon", () => {
     expect(result).toBeNull();
   });
 
+  it("skips an oversized candidate and uses the next one", async () => {
+    writeFileSync(join(tempDir, "favicon.svg"), Buffer.alloc(33 * 1024, 0x20));
+    writeFileSync(join(tempDir, "favicon.png"), squarePng);
+
+    const result = await getProjectIcon(tempDir);
+    expect(result?.mimeType).toBe("image/png");
+    expect(result?.data).toBe(squarePng.toString("base64"));
+  });
+
+  it("skips a non-square candidate and uses the next one", async () => {
+    writeFileSync(join(tempDir, "favicon.png"), nonSquarePng);
+    writeFileSync(join(tempDir, "logo.png"), squarePng);
+
+    const result = await getProjectIcon(tempDir);
+    expect(result?.data).toBe(squarePng.toString("base64"));
+  });
+
+  it("falls through to a lower-priority directory when every candidate is rejected", async () => {
+    mkdirSync(join(tempDir, "public"));
+    writeFileSync(join(tempDir, "public", "favicon.png"), nonSquarePng);
+    mkdirSync(join(tempDir, "assets"));
+    writeFileSync(join(tempDir, "assets", "favicon.png"), squarePng);
+
+    const result = await getProjectIcon(tempDir);
+    expect(result?.data).toBe(squarePng.toString("base64"));
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "skips a named pipe that matches an icon name",
+    async () => {
+      // Reading a FIFO with no writer blocks forever; it must never be opened.
+      execFileSync("mkfifo", [join(tempDir, "favicon.svg")]);
+      writeFileSync(join(tempDir, "favicon.png"), squarePng);
+
+      const result = await getProjectIcon(tempDir);
+      expect(result?.data).toBe(squarePng.toString("base64"));
+    },
+    2000,
+  );
+
+  it("uses the root SVG when a priority directory icon exceeds 32KB", async () => {
+    mkdirSync(join(tempDir, "assets"));
+    writeFileSync(join(tempDir, "assets", "icon.png"), Buffer.alloc(33 * 1024));
+    const svg = '<svg viewBox="0 0 24 24"></svg>';
+    writeFileSync(join(tempDir, "icon.svg"), svg);
+
+    expect(await getProjectIcon(tempDir)).toEqual({
+      data: Buffer.from(svg).toString("base64"),
+      mimeType: "image/svg+xml",
+    });
+  });
+
   it("returns null when no icon is found", async () => {
     const result = await getProjectIcon(tempDir);
     expect(result).toBeNull();
+  });
+
+  describe("daemonState guard", () => {
+    let paseoHome: string;
+    let externalAssets: string;
+    let daemonState: DaemonStateGuard;
+
+    beforeEach(() => {
+      paseoHome = createTempDir();
+      externalAssets = createTempDir();
+      daemonState = new DaemonStateGuard({ paseoHome });
+      writeFileSync(join(paseoHome, "local-credential"), "secret-credential");
+      writeFileSync(join(paseoHome, "daemon-keypair.json"), '{"secretKey":"k"}');
+      writeFileSync(join(paseoHome, "favicon.svg"), "<svg></svg>");
+    });
+
+    afterEach(() => {
+      rmSync(paseoHome, { recursive: true, force: true });
+      rmSync(externalAssets, { recursive: true, force: true });
+    });
+
+    it("returns null when projectDir itself is inside daemon state", async () => {
+      expect(await findProjectIcon(paseoHome, { daemonState })).toBeNull();
+      expect(await getProjectIcon(paseoHome, { daemonState })).toBeNull();
+    });
+
+    it("skips symlinked icon files and directories pointing into daemon state", async () => {
+      mkdirSync(join(tempDir, "packages"), { recursive: true });
+      symlinkSync(paseoHome, join(tempDir, "public"));
+      symlinkSync(paseoHome, join(tempDir, "packages", "app"));
+      symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "favicon.svg"));
+      symlinkSync(join(paseoHome, "daemon-keypair.json"), join(tempDir, "favicon.ico"));
+      symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "icon.png"));
+
+      expect(await findProjectIcon(tempDir, { daemonState })).toBeNull();
+      expect(await getProjectIcon(tempDir, { daemonState })).toBeNull();
+    });
+
+    it("allows symlinked icons pointing to assets outside daemon state", async () => {
+      writeFileSync(join(externalAssets, "shared.png"), squarePng);
+      symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "favicon.svg"));
+      symlinkSync(join(externalAssets, "shared.png"), join(tempDir, "favicon.png"));
+
+      expect(await findProjectIcon(tempDir, { daemonState })).toBe(join(tempDir, "favicon.png"));
+      expect(await getProjectIcon(tempDir, { daemonState })).toEqual({
+        data: squarePng.toString("base64"),
+        mimeType: "image/png",
+      });
+    });
   });
 });

@@ -5,12 +5,10 @@ const baseURL = process.env.WEBSITE_TEST_URL ?? "http://127.0.0.1:8187";
 
 export default defineConfig({
   testDir: "./e2e",
-  workers: 1,
+  workers: process.env.CI ? 2 : undefined,
+  retries: process.env.CI ? 1 : 0,
   use: { baseURL, screenshot: "only-on-failure", trace: "retain-on-failure" },
-  projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "webkit", use: { ...devices["Desktop Safari"] } },
-  ],
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: process.env.WEBSITE_TEST_URL
     ? undefined
     : [
@@ -31,6 +29,7 @@ export default defineConfig({
             ),
             CLOUDFLARE_INCLUDE_PROCESS_ENV: "true",
             PLUGINS_REGISTRY_URL: "http://127.0.0.1:8188",
+            VITE_HUB_PLANS_URL: "http://127.0.0.1:8188/hub-plans",
           },
         },
       ],

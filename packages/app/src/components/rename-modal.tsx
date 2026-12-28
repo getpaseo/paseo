@@ -1,15 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import {
-  AdaptiveModalSheet,
-  AdaptiveTextInput,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { isWeb } from "@/constants/platform";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
+import { useSelectOnOpen } from "@/hooks/use-select-on-open";
 
 export interface AdaptiveRenameModalProps {
   visible: boolean;
@@ -40,29 +36,13 @@ export function AdaptiveRenameModal({
   const [draft, setDraft] = useState(initialValue);
   const [error, setError] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
-  const inputRef = useRef<EditingTextInputHandle>(null);
+  const selectOnOpen = useSelectOnOpen(visible, initialValue);
 
   useEffect(() => {
     if (!visible) return;
     setDraft(initialValue);
     setError(null);
     setIsPending(false);
-  }, [visible, initialValue]);
-
-  useEffect(() => {
-    if (!visible) return;
-    const length = initialValue.length;
-    const timeout = setTimeout(() => {
-      const node = inputRef.current;
-      if (!node) return;
-      node.focus();
-      if (isWeb && node instanceof HTMLInputElement) {
-        node.setSelectionRange(0, length);
-      } else if (!isWeb && length > 0) {
-        node.replaceText(node.getText(), { start: 0, end: length });
-      }
-    }, 50);
-    return () => clearTimeout(timeout);
   }, [visible, initialValue]);
 
   const computeError = useCallback(
@@ -124,8 +104,8 @@ export function AdaptiveRenameModal({
       testID={testID}
     >
       <View style={styles.body}>
-        <AdaptiveTextInput
-          ref={inputRef}
+        <FormTextInput
+          {...selectOnOpen}
           initialValue={initialValue}
           onChangeText={handleChange}
           placeholder={placeholder}
@@ -134,7 +114,7 @@ export function AdaptiveRenameModal({
           editable={!isPending}
           maxLength={maxLength}
           onSubmitEditing={handleSubmitVoid}
-          style={styles.input}
+          invalid={error !== null}
           testID={inputTestID}
         />
         {error ? (
@@ -172,19 +152,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     paddingBottom: theme.spacing[2],
   },
-  input: {
-    backgroundColor: theme.colors.surface0,
-    color: theme.colors.foreground,
-    paddingVertical: theme.spacing[3],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    fontSize: theme.fontSize.base,
-  },
   errorText: {
-    color: theme.colors.palette.red[300],
-    fontSize: theme.fontSize.base,
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.sm,
   },
   actions: {
     flexDirection: "row",

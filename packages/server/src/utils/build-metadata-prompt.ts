@@ -1,4 +1,4 @@
-import { readPaseoConfig } from "./paseo-config-file.js";
+import type { ProjectConfigStore } from "./paseo-config-file.js";
 import { type PaseoMetadataGeneration } from "@getpaseo/protocol/paseo-config-schema";
 
 export type MetadataConfigKey = "title" | "branchName" | "commitMessage" | "pullRequest";
@@ -24,15 +24,28 @@ export interface BuildMetadataPromptOptions {
   styles: MetadataStyleSection[];
   after: string;
   trailing?: string;
+  hostInstructions?: string;
   workspaceGitService?: RepoRootResolver;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
 }
 
 export async function buildMetadataPrompt(options: BuildMetadataPromptOptions): Promise<string> {
   const overrides = await readProjectMetadataOverrides(options);
-  const styleBlocks = options.styles.map((section) =>
-    renderStyleSection(section, overrides?.[section.configKey]?.instructions),
-  );
-  const head = [options.contract, ...styleBlocks, options.after].join("\n\n");
+  let hasProjectOverride = false;
+  const styleBlocks = options.styles.map((section) => {
+    const override = overrides?.[section.configKey]?.instructions;
+    if (isNonEmptyString(override)) {
+      hasProjectOverride = true;
+    }
+    return renderStyleSection(section, override);
+  });
+  const hostBlock = renderHostInstructions(options.hostInstructions, hasProjectOverride);
+  const head = [
+    options.contract,
+    ...styleBlocks,
+    ...(hostBlock ? [hostBlock] : []),
+    options.after,
+  ].join("\n\n");
   return options.trailing ? `${head}\n\n${options.trailing}` : head;
 }
 
@@ -41,15 +54,28 @@ function renderStyleSection(section: MetadataStyleSection, override: string | un
   return section.label ? `${section.label}:\n${body}` : body;
 }
 
+function renderHostInstructions(
+  hostInstructions: string | undefined,
+  hasProjectOverride: boolean,
+): string | null {
+  if (!isNonEmptyString(hostInstructions)) {
+    return null;
+  }
+  const label = hasProjectOverride
+    ? "Additional host instructions (follow these too, unless the style above says otherwise)"
+    : "Additional instructions";
+  return `${label}:\n${hostInstructions.trim()}`;
+}
+
 async function readProjectMetadataOverrides(
-  options: Pick<BuildMetadataPromptOptions, "cwd" | "workspaceGitService">,
+  options: Pick<BuildMetadataPromptOptions, "cwd" | "workspaceGitService" | "projectConfigStore">,
 ): Promise<PaseoMetadataGeneration | undefined> {
   if (!options.workspaceGitService) {
     return undefined;
   }
   try {
     const repoRoot = await options.workspaceGitService.resolveRepoRoot(options.cwd);
-    const result = await readPaseoConfig(repoRoot);
+    const result = await options.projectConfigStore.read(repoRoot);
     return result.ok ? result.config?.metadataGeneration : undefined;
   } catch {
     return undefined;

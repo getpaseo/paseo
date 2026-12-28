@@ -4,12 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { PortalProvider } from "@gorhom/portal";
 import { View } from "react-native";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaInsetsContext, SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RetainedPanel } from "@/components/retained-panel";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
-import type { AutocompleteOption } from "./autocomplete";
-import { AutocompletePopover } from "./autocomplete-popover";
+import { WindowLayoutProvider, WindowLayoutSurface } from "@/window-layout";
+import type { AutocompleteOption, AutocompleteStatus } from "./autocomplete";
+import {
+  AutocompleteAnchor,
+  AutocompletePopover,
+  AutocompletePopoverOverlay,
+} from "./autocomplete-popover";
 import { FloatingPanelPortalHost } from "./floating-panel-portal";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -86,6 +91,7 @@ interface ScreenProps {
   inputHeight?: number;
   composerWidth?: number;
   options?: AutocompleteOption[];
+  status?: AutocompleteStatus;
   /** Counted up from the best match, which is the last option. */
   selectedFromBest?: number;
 }
@@ -96,6 +102,7 @@ function Screen({
   inputHeight = 120,
   composerWidth = 358,
   options = OPTIONS,
+  status,
   selectedFromBest = 0,
 }: ScreenProps): ReactNode {
   return (
@@ -106,6 +113,7 @@ function Screen({
             <AutocompletePopover
               visible={visible}
               options={options}
+              status={status}
               selectedIndex={options.length - 1 - selectedFromBest}
               onSelect={ignoreSelection}
             >
@@ -571,4 +579,128 @@ it("scrolls towards rows further from the composer when the wheel turns up", asy
   expect(bestMatchAgainstPopoverBottom("/skill-1")).toBe(LIST_PADDING_AND_BORDER - 120);
   expect(isRowInView("/skill-7")).toBe(true);
   expect(popover.getBoundingClientRect().bottom).toBe(rectOf("composer-input")!.top - 12);
+});
+
+const STATUS_BAR_INSETS = { top: 32, left: 0, right: 0, bottom: 0 };
+const SURFACE_STYLE = { flex: 1 };
+const COMPOSER_NEAR_TOP_STYLE = { position: "absolute" as const, top: 60, left: 16, width: 358 };
+
+/**
+ * A wide browser layout surface pads the status bar and gives its content a top inset of 0. The
+ * root portal host sits outside that surface, against the window's top edge, so a composer inside
+ * the surface that portals there still has to keep the popover below the status bar.
+ */
+function ComposerNearTop(): ReactNode {
+  return (
+    <View style={COMPOSER_NEAR_TOP_STYLE}>
+      <AutocompletePopover
+        visible
+        options={OPTIONS}
+        selectedIndex={OPTIONS.length - 1}
+        onSelect={ignoreSelection}
+      >
+        <View testID="composer-input" style={inputStyle(40)} />
+      </AutocompletePopover>
+    </View>
+  );
+}
+
+/** A composer near the top of a wide surface, portalling into the root host outside it. */
+function WideSurfaceScreen(): ReactNode {
+  return (
+    <View style={SCREEN_STYLE}>
+      <WindowLayoutSurface compact={false} style={SURFACE_STYLE}>
+        <ComposerNearTop />
+      </WindowLayoutSurface>
+      <FloatingPanelPortalHost />
+    </View>
+  );
+}
+
+function WideSurfaceWindow(): ReactNode {
+  return (
+    <Providers>
+      <SafeAreaInsetsContext.Provider value={STATUS_BAR_INSETS}>
+        <WindowLayoutProvider>
+          <RetainedPanel active>
+            <WideSurfaceScreen />
+          </RetainedPanel>
+        </WindowLayoutProvider>
+      </SafeAreaInsetsContext.Provider>
+    </Providers>
+  );
+}
+
+it("keeps its top below the status bar when it portals out of a wide layout surface", async () => {
+  render(<WideSurfaceWindow />);
+  const popover = await waitForPopover();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  const screenTop = container!.getBoundingClientRect().top;
+  expect(popover.getBoundingClientRect().top - screenTop).toBeGreaterThanOrEqual(
+    STATUS_BAR_INSETS.top,
+  );
+});
+
+it("names the status row in every status", async () => {
+  const statuses: AutocompleteStatus[] = [
+    { kind: "loading", message: "Searching" },
+    { kind: "empty", message: "No files" },
+    { kind: "error", title: "Couldn't search files" },
+  ];
+  for (const status of statuses) {
+    render(<Screen visible options={[]} status={status} />);
+    await waitForPopover();
+    expect(rectOf(`composer-autocomplete-${status.kind}`)).not.toBeNull();
+  }
+});
+
+function DeferredOverlayScreen({
+  mountOverlay,
+  visible,
+  inputHeight = 120,
+}: {
+  mountOverlay: boolean;
+  visible: boolean;
+  inputHeight?: number;
+}): ReactNode {
+  return (
+    <Providers>
+      <RetainedPanel active>
+        <View style={SCREEN_STYLE}>
+          <View style={composerStyle(358)}>
+            <AutocompleteAnchor>
+              <View testID="composer-input" style={inputStyle(inputHeight)} />
+              {mountOverlay ? (
+                <AutocompletePopoverOverlay
+                  visible={visible}
+                  options={OPTIONS}
+                  selectedIndex={OPTIONS.length - 1}
+                  onSelect={ignoreSelection}
+                />
+              ) : null}
+            </AutocompleteAnchor>
+          </View>
+          <FloatingPanelPortalHost />
+        </View>
+      </RetainedPanel>
+    </Providers>
+  );
+}
+
+it("anchors and tracks layout when AutocompletePopoverOverlay mounts lazily inside AutocompleteAnchor", async () => {
+  render(<DeferredOverlayScreen mountOverlay={false} visible={false} />);
+  const inputNode = document.querySelector('[data-testid="composer-input"]');
+  expect(inputNode).not.toBeNull();
+  expect(rectOf("composer-autocomplete-popover")).toBeNull();
+
+  render(<DeferredOverlayScreen mountOverlay visible />);
+  await waitForPopover();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  expect(document.querySelector('[data-testid="composer-input"]')).toBe(inputNode);
+  expect(placementAgainstComposer()).toEqual({ gap: OFFSET_FROM_ANCHOR, x: 0, width: 0 });
+
+  await changeAndPaint(<DeferredOverlayScreen mountOverlay visible inputHeight={160} />);
+  expect(placementAgainstComposer()).toEqual({ gap: OFFSET_FROM_ANCHOR, x: 0, width: 0 });
 });

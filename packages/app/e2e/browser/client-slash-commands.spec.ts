@@ -1,11 +1,19 @@
 import { expect, test, type Page } from "../support/fixtures";
-import { composerLocator, expectComposerVisible, submitMessage } from "../support/helpers/composer";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
+import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
+import {
+  attachImageFromMenu,
+  composerLocator,
+  expectComposerVisible,
+  submitMessage,
+  expectComposerText,
+  typeInComposerAndPressBeforeRender,
+} from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
-  expectSessionRowArchived,
   expectWorkspaceTabHidden,
   expectWorkspaceTabVisible,
-  openSessions,
+  openArchivedAgent,
 } from "../support/helpers/archive-tab";
 
 interface SlashCommandScenario {
@@ -47,7 +55,7 @@ async function runClientSlashCommand(page: Page, command: "/quit" | "/clear"): P
   const input = composerLocator(page);
   await expect(input).toBeEditable({ timeout: 30_000 });
   await input.fill(command);
-  await expect(input).toHaveValue(command);
+  await expectComposerText(page, command);
   await input.press("Enter");
 }
 
@@ -59,9 +67,18 @@ async function selectClientSlashCommand(page: Page, query: string, label: string
   await input.press("Enter");
 }
 
-async function expectAgentArchivedInSessions(page: Page, title: string): Promise<void> {
-  await openSessions(page);
-  await expectSessionRowArchived(page, title);
+async function showExitSuggestion(page: Page, query: string): Promise<void> {
+  await composerLocator(page).fill(query);
+  await expect(page.getByText("/exit", { exact: true }).first()).toBeVisible();
+}
+
+async function expectOpenAgentWithInput(page: Page, agentId: string, text: string): Promise<void> {
+  await expectComposerText(page, text);
+  await expectWorkspaceTabVisible(page, agentId);
+}
+
+async function expectAgentArchived(page: Page, agentId: string): Promise<void> {
+  await openArchivedAgent(page, { agentId });
 }
 
 async function expectReplacementDraftMatchesPreviousSetup(page: Page): Promise<void> {
@@ -111,11 +128,53 @@ async function waitForReplacementAgentId(page: Page, oldAgentId: string): Promis
 }
 
 test.describe("Client slash commands", () => {
+  test("keeps the draft when a typed plugin slash command has an attachment", async ({ page }) => {
+    test.setTimeout(90_000);
+    await withDirectoryPlugin({
+      pluginId: "attachment-slash-e2e",
+      source: `
+      export default function contribute(client) {
+        client.addSlashCommand({name:"picture", description:"Review an attached picture", argumentHint:"<question>", context:"agent",
+          onSubmit(){throw new Error("Plugin handler unexpectedly received this command");}});
+        return () => {};
+      }`,
+      run: async () => {
+        await withOpenReadyMockAgent(page, { title: "Attached slash command" }, async () => {
+          await approveClientPluginsInUi(page, ["attachment-slash-e2e"]);
+          const input = composerLocator(page);
+          await input.fill("/pict");
+          await expect(
+            page.getByText("Review an attached picture", { exact: true }).first(),
+          ).toBeVisible();
+          await input.fill("");
+          await attachImageFromMenu(page, {
+            name: "picture.png",
+            mimeType: "image/png",
+            buffer: Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+              "base64",
+            ),
+          });
+          await input.fill("/picture what is this?");
+          await input.press("Enter");
+          await expect(
+            page.getByRole("alert").filter({ hasText: "Remove attachments to run /picture." }),
+          ).toBeVisible();
+          await expectComposerText(page, "/picture what is this?");
+          await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
+          await expect(
+            page.getByTestId("user-message").filter({ hasText: "/picture what is this?" }),
+          ).toHaveCount(0);
+        });
+      },
+    });
+  });
+
   test("slash quit archives the active agent and removes its tab", async ({ page }) => {
-    await withOpenReadyMockAgent(page, { title: "Slash quit e2e" }, async ({ agentId, title }) => {
+    await withOpenReadyMockAgent(page, { title: "Slash quit e2e" }, async ({ agentId }) => {
       await runClientSlashCommand(page, "/quit");
       await expectWorkspaceTabHidden(page, agentId);
-      await expectAgentArchivedInSessions(page, title);
+      await expectAgentArchived(page, agentId);
     });
   });
 
@@ -123,25 +182,35 @@ test.describe("Client slash commands", () => {
     await withOpenReadyMockAgent(
       page,
       { title: "Slash quit autocomplete e2e" },
-      async ({ agentId, title }) => {
+      async ({ agentId }) => {
         await selectClientSlashCommand(page, "/qu", "/exit");
         await expectWorkspaceTabHidden(page, agentId);
-        await expectAgentArchivedInSessions(page, title);
+        await expectAgentArchived(page, agentId);
       },
     );
   });
+
+  for (const key of ["Tab", "Enter"] as const) {
+    test(`${key} ignores an exit suggestion for an earlier query`, async ({ page }) => {
+      await withOpenReadyMockAgent(page, { title: "Stale slash command" }, async ({ agentId }) => {
+        await showExitSuggestion(page, "/e");
+        await typeInComposerAndPressBeforeRender(page, { text: "/co", key });
+        await expectOpenAgentWithInput(page, agentId, "/co");
+      });
+    });
+  }
 
   test("slash clear replaces the active agent with a matching draft", async ({ page }) => {
     await withOpenReadyMockAgent(
       page,
       { title: "Slash clear e2e", model: "ten-second-stream", modeId: "load-test" },
-      async ({ agentId, title }) => {
+      async ({ agentId }) => {
         await runClientSlashCommand(page, "/clear");
         await expectWorkspaceTabHidden(page, agentId);
         await expectReplacementDraftMatchesPreviousSetup(page);
         await createAgentFromReplacementDraft(page);
         await waitForReplacementAgentId(page, agentId);
-        await expectAgentArchivedInSessions(page, title);
+        await expectAgentArchived(page, agentId);
       },
     );
   });
