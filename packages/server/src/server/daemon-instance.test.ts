@@ -17,24 +17,19 @@ function bootedAt(): number {
   return Date.now() - uptime() * 1000;
 }
 
-// Fixtures record their PID in `spawned.pid` before anything else, so cleanup finds them even
-// when a start fails. Windows cannot remove their directory until they have exited.
-async function killSpawnedFixture(home: string): Promise<void> {
+// A fixture records its PID in `spawned.pid` before anything else, so cleanup finds it even when
+// a start fails. Windows reports a killed process gone before it releases its working directory,
+// and only the asynchronous `rm` retries that.
+async function removeFixtureHome(home: string): Promise<void> {
   const pid = Number(await readFile(join(home, "spawned.pid"), "utf8").catch(() => ""));
-  if (!pid) return;
-  while (isProcessAlive(pid)) {
-    process.kill(pid, "SIGKILL");
-    await new Promise((resolve) => setImmediate(resolve));
+  if (pid) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // It already exited.
+    }
   }
-}
-
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 async function writeLock(paseoHome: string, lock: PidLockInfo): Promise<void> {
@@ -270,8 +265,7 @@ describe("waiting for a started daemon to become ready", () => {
 
   afterEach(async () => {
     setPromiseTimer(originalWait);
-    await killSpawnedFixture(paseoHome);
-    await rm(paseoHome, { recursive: true, force: true });
+    await removeFixtureHome(paseoHome);
   });
 
   // Vitest's fake timers do not reach `node:timers/promises`, which the poll waits on.

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -408,28 +409,20 @@ describe("starting the built-in daemon", () => {
     } else {
       process.env.PASEO_HOME = originalPaseoHome;
     }
-    await killFakeSupervisor();
-    rmSync(fixtureRoot, { recursive: true, force: true });
+    killFakeSupervisor();
+    // Windows reports a killed process gone before it releases its working directory, and only
+    // the asynchronous `rm` retries that.
+    await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   // The fake records its PID before anything else, so cleanup finds it even when a start fails.
-  // Windows cannot remove its directory until it has exited.
-  async function killFakeSupervisor(): Promise<void> {
+  function killFakeSupervisor(): void {
     const pidPath = path.join(home, "spawned.pid");
     if (!existsSync(pidPath)) return;
-    const pid = Number(readFileSync(pidPath, "utf8"));
-    while (isAlive(pid)) {
-      process.kill(pid, "SIGKILL");
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-  }
-
-  function isAlive(pid: number): boolean {
     try {
-      process.kill(pid, 0);
-      return true;
+      process.kill(Number(readFileSync(pidPath, "utf8")), "SIGKILL");
     } catch {
-      return false;
+      // It already exited.
     }
   }
 
