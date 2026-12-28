@@ -27,43 +27,36 @@ describe("resolveStickyFileHeader", () => {
     expect(resolveStickyFileHeader(GEOMETRY, 261)).toBeNull();
   });
 
-  it("pins the scrolled expanded file at offsetY 0 until the next file pushes it out", () => {
-    expect(resolveStickyFileHeader(GEOMETRY, 1)).toEqual({ fileIndex: 0, offsetY: 0 });
-    expect(resolveStickyFileHeader(GEOMETRY, 201)).toEqual({ fileIndex: 0, offsetY: 0 });
-    expect(resolveStickyFileHeader(GEOMETRY, 211)).toEqual({ fileIndex: 0, offsetY: -10 });
-    expect(resolveStickyFileHeader(GEOMETRY, 230)).toEqual({ fileIndex: 0, offsetY: -29 });
+  it("keeps the scrolled expanded file pinned until the next file boundary swaps it out", () => {
+    expect(resolveStickyFileHeader(GEOMETRY, 1)).toEqual({ fileIndex: 0 });
+    expect(resolveStickyFileHeader(GEOMETRY, 201)).toEqual({ fileIndex: 0 });
+    expect(resolveStickyFileHeader(GEOMETRY, 211)).toEqual({ fileIndex: 0 });
+    expect(resolveStickyFileHeader(GEOMETRY, 230)).toEqual({ fileIndex: 0 });
   });
 
   it("skips collapsed files and pins the next expanded file once scrolled past its header", () => {
     expect(resolveStickyFileHeader(GEOMETRY, 231)).toBeNull();
     expect(resolveStickyFileHeader(GEOMETRY, 245)).toBeNull();
-    expect(resolveStickyFileHeader(GEOMETRY, 262)).toEqual({ fileIndex: 2, offsetY: 0 });
-    expect(resolveStickyFileHeader(GEOMETRY, 572)).toEqual({ fileIndex: 2, offsetY: -10 });
+    expect(resolveStickyFileHeader(GEOMETRY, 262)).toEqual({ fileIndex: 2 });
+    expect(resolveStickyFileHeader(GEOMETRY, 572)).toEqual({ fileIndex: 2 });
     expect(resolveStickyFileHeader(GEOMETRY, 600)).toBeNull();
   });
 
-  it("treats sub-pixel offsetY changes on the same file as equal", () => {
+  it("compares sticky headers by fileIndex", () => {
     expect(stickyHeadersEqual(null, null)).toBe(true);
-    expect(stickyHeadersEqual({ fileIndex: 0, offsetY: 0 }, null)).toBe(false);
-    expect(
-      stickyHeadersEqual({ fileIndex: 0, offsetY: -10.1 }, { fileIndex: 0, offsetY: -10.4 }),
-    ).toBe(true);
-    expect(stickyHeadersEqual({ fileIndex: 0, offsetY: -10 }, { fileIndex: 0, offsetY: -11 })).toBe(
-      false,
-    );
-    expect(stickyHeadersEqual({ fileIndex: 0, offsetY: 0 }, { fileIndex: 1, offsetY: 0 })).toBe(
-      false,
-    );
+    expect(stickyHeadersEqual({ fileIndex: 0 }, null)).toBe(false);
+    expect(stickyHeadersEqual({ fileIndex: 0 }, { fileIndex: 0 })).toBe(true);
+    expect(stickyHeadersEqual({ fileIndex: 0 }, { fileIndex: 1 })).toBe(false);
   });
 
   it("derives anchor and sticky header together in locateRowAt", () => {
     expect(locateRowAt(GEOMETRY, 50)).toEqual({
       anchor: { fileIndex: 0, rowIndex: 0, into: 19 },
-      sticky: { fileIndex: 0, offsetY: 0 },
+      sticky: { fileIndex: 0 },
     });
     expect(locateRowAt(GEOMETRY, 211)).toEqual({
       anchor: { fileIndex: 0, rowIndex: 1, into: 80 },
-      sticky: { fileIndex: 0, offsetY: -10 },
+      sticky: { fileIndex: 0 },
     });
   });
 
