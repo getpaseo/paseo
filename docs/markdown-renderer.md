@@ -9,6 +9,7 @@ All Markdown surfaces use one engine, `MarkdownRenderer`. Callers supply Markdow
 - Both engines reparse the whole `markdown` prop on each update. A streaming reply must seal closed blocks and grow only a tail, or it gets quadratic.
 - On web, a row must have content in its first commit, or list measurement breaks. Preload the WASM parser or gate on `useMarkdownParserReady()`.
 - Workspace images are read over session RPC. Relay, SSH and local sockets expose no HTTP endpoint.
+- Workspace file previews use `softBreaks="join"` to reflow paragraphs. Explicit line breaks still render, and chat keeps the default `"break"` behavior.
 - Keep native link variants color-only. Other styles stop paths from wrapping.
 
 ## Native selection limits
