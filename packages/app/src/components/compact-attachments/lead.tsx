@@ -41,7 +41,13 @@ function ImageLead({
   if (!source) {
     return <ImageLeadPlaceholder size={size} radius={radius} />;
   }
-  return <Image source={source} style={[{ width: size, height: size, borderRadius: radius }]} />;
+  return (
+    <Image
+      source={source}
+      resizeMode="cover"
+      style={[styles.image, { width: size, height: size, borderRadius: radius }]}
+    />
+  );
 }
 
 /** The image source of a stored attachment, null until its preview URL resolves. */
@@ -57,5 +63,6 @@ function ImageLeadPlaceholder({ size, radius }: { size: number; radius: number }
 
 const styles = StyleSheet.create((theme) => ({
   square: { alignItems: "center", justifyContent: "center" },
+  image: { overflow: "hidden" },
   placeholder: { backgroundColor: theme.colors.surface2 },
 }));

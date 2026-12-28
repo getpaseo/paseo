@@ -10,7 +10,8 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@/components/setting
 import { useSettingsRowLayout } from "@/components/settings/row-density";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
-import { useFetchQuery } from "@/data/query";
+import { useRetainedValue } from "@/hooks/use-retained-value";
+import { useHostQuery } from "@/data/host-query";
 import { useHostFeature, useHostFeatureAvailability } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -37,8 +38,17 @@ export function HostInstructionsSection({ host }: { host: HostProfile }) {
   const client = useHostRuntimeClient(host.serverId);
   const connected = useHostRuntimeIsConnected(host.serverId);
   const supported = useHostFeature(host.serverId, "hostInstructionWorkspacePolicies");
-  if (client && connected && supported) {
-    return <HostInstructionsForm key={host.serverId} host={host} client={client} />;
+  const lastClient = useRetainedValue(client, Boolean(client && connected));
+  const available = useRetainedValue(supported, connected);
+  if (lastClient && available) {
+    return (
+      <HostInstructionsForm
+        key={host.serverId}
+        host={host}
+        client={lastClient}
+        offline={!connected || !client}
+      />
+    );
   }
   return (
     <SettingsSection title={t("settings.host.instructions.title")}>
@@ -115,7 +125,7 @@ function instructionErrorKey(errors: {
   return null;
 }
 
-function useInstructionDirectory(serverId: string, client: DaemonClient) {
+function useInstructionDirectory(serverId: string, offline: boolean) {
   const queryClient = useQueryClient();
   const queryKey = ["host-instructions", serverId] as const;
   const {
@@ -131,24 +141,26 @@ function useInstructionDirectory(serverId: string, client: DaemonClient) {
       await queryClient.invalidateQueries({ queryKey });
     },
   });
-  const { data: directory, error: directoryError } = useFetchQuery({
+  const { data: directory, error: directoryError } = useHostQuery({
+    serverId,
     queryKey,
-    queryFn: () => client.manageHostInstructions({ action: "list" }),
+    read: (client) => client.manageHostInstructions({ action: "list" }),
     dataShape: "value",
     staleTimeMs: 0,
     gcTime: 0,
     refetchInterval: busy ? false : 4000,
   });
-  const { data: workspaces = emptyWorkspaces, error: workspaceError } = useFetchQuery({
+  const { data: workspaces = emptyWorkspaces, error: workspaceError } = useHostQuery({
+    serverId,
     queryKey: ["host-instruction-workspaces", serverId],
-    queryFn: () => loadInstructionWorkspaces(client),
+    read: (client) => loadInstructionWorkspaces(client),
     dataShape: "list",
     staleTimeMs: 0,
   });
   return {
     directory,
     workspaces,
-    busy,
+    busy: offline || busy,
     errorKey: instructionErrorKey({
       mutation: mutationError,
       directory: directoryError,
@@ -159,7 +171,15 @@ function useInstructionDirectory(serverId: string, client: DaemonClient) {
   };
 }
 
-function HostInstructionsForm({ host, client }: { host: HostProfile; client: DaemonClient }) {
+function HostInstructionsForm({
+  host,
+  client,
+  offline,
+}: {
+  host: HostProfile;
+  client: DaemonClient;
+  offline: boolean;
+}) {
   const { t } = useTranslation();
   const hosts = useHosts();
   const sources = useMemo(
@@ -171,9 +191,12 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
   );
   const { directory, workspaces, busy, errorKey, mutate, reset } = useInstructionDirectory(
     host.serverId,
-    client,
+    offline,
   );
-  const summarySupported = useHostFeature(host.serverId, "hostActivitySummary");
+  const summarySupported = useRetainedValue(
+    useHostFeature(host.serverId, "hostActivitySummary"),
+    !offline,
+  );
   const [sourceId, setSourceId] = useState<string>();
   const [draftPolicy, setDraftPolicy] = useState<"ask" | "unattended">();
   const [draftOverrides, setDraftOverrides] = useState<HostInstructionWorkspaceOverrides>();

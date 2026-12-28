@@ -36,6 +36,7 @@ import {
 } from "./activity-summary.js";
 import { HostInstructionInbox, HostInstructionSchema, type InboxRequest } from "./inbox.js";
 import { HostInstructionOutbox, HostInstructionReceiptSchema } from "./outbox.js";
+import { HostInstructionConversationTarget as ConversationTarget } from "./tool-output-schemas.js";
 import {
   InstructionFileWriter,
   InstructionPersistenceError,
@@ -56,13 +57,6 @@ type ManagementResult = Omit<
   "requestId"
 >;
 
-const ConversationTarget = z.object({
-  agentId: z.string(),
-  workspaceId: z.string(),
-  workspaceName: z.string().optional(),
-  title: z.string().optional(),
-});
-type ConversationTarget = z.infer<typeof ConversationTarget>;
 const ListRequest = z.object({
   action: z.literal("list"),
   afterAgentId: z.string().min(1).max(256).optional(),
@@ -142,7 +136,7 @@ interface ActiveInstruction {
 
 export class HostInstructionsRuntime {
   private relay: RelayRuntime | undefined;
-  private relayOffer: Promise<string> | undefined;
+  private relayReady: Promise<string> | undefined;
   private credentialKey: Promise<string> | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribeStop: (() => void) | undefined;
@@ -672,11 +666,22 @@ export class HostInstructionsRuntime {
   private async getRelayOffer(): Promise<string> {
     const config = this.options.relay();
     if (!config.enabled) throw new Error("Enable relay on the receiving host first");
-    this.relayOffer ??= this.startRelay(config).catch((error: unknown) => {
-      this.relayOffer = undefined;
+    this.relayReady ??= this.startRelay(config).catch((error: unknown) => {
+      this.relayReady = undefined;
       throw error;
     });
-    return this.relayOffer;
+    const daemonPublicKeyB64 = await this.relayReady;
+    const current = this.options.relay();
+    if (!current.enabled || this.stopped || !this.relayId)
+      throw new Error("Instruction channel is unavailable");
+    this.relay?.reconfigure(current);
+    const offer = await createConnectionOfferV2({
+      serverId: this.relayId,
+      daemonPublicKeyB64,
+      relay: { endpoint: current.publicEndpoint, useTls: current.publicUseTls },
+      minimumSecurityMode: "protected",
+    });
+    return encodeOfferToFragmentUrl({ offer, appBaseUrl: "https://app.paseo.sh" });
   }
 
   private async startRelay(config: RelayRuntimeConfig) {
@@ -689,16 +694,18 @@ export class HostInstructionsRuntime {
       );
       this.relayId = routeId;
     }
-    const offer = await createConnectionOfferV2({
-      serverId: routeId,
-      daemonPublicKeyB64: key.publicKeyB64,
-      relay: { endpoint: config.publicEndpoint, useTls: config.publicUseTls },
-      minimumSecurityMode: "protected",
-    });
+    const clients = new Set<() => void>();
     if (this.stopped) throw new Error("Host instructions stopped");
     this.relay = createRelayRuntime({
       config,
       logger: this.options.logger,
+      clients: {
+        count: () => clients.size,
+        disconnect: () => {
+          for (const close of clients) close();
+          clients.clear();
+        },
+      },
       serverId: routeId,
       attachSocket: (socket) =>
         admitSecuredRelaySocket(
@@ -709,6 +716,9 @@ export class HostInstructionsRuntime {
             logger: this.options.logger,
           },
           async ({ socket: secured }) => {
+            const close = () => secured.terminate();
+            clients.add(close);
+            secured.once("close", () => clients.delete(close));
             let received = false;
             const timer = setTimeout(() => secured.terminate(), 8000);
             timer.unref();
@@ -733,7 +743,8 @@ export class HostInstructionsRuntime {
           },
         ),
     });
-    return encodeOfferToFragmentUrl({ offer, appBaseUrl: "https://app.paseo.sh" });
+    this.relay.start();
+    return key.publicKeyB64;
   }
 
   private async receive(value: unknown): Promise<z.infer<typeof Reply>> {
@@ -913,7 +924,7 @@ export class HostInstructionsRuntime {
       // Previously issued credentials must still receive a permanent rejection after revocation.
       if (relayEnabled && this.relayId) await this.getRelayOffer();
       if (this.stopped) return;
-      this.relay?.setEnabled(relayEnabled);
+      this.relay?.reconfigure(this.options.relay());
       const requests = await this.inbox.list("queued");
       if (this.stopped) return;
       for (const { sourceId, instruction, heldAfterStop } of requests) {
@@ -1018,7 +1029,7 @@ export class HostInstructionsRuntime {
           ]);
         },
       );
-      if (result.disposition === "queued") {
+      if (result.disposition !== "turn_started") {
         // Only the restricted inbox can authorize and cancel a host instruction before admission.
         throw new Error("Host instruction did not start its own turn");
       }

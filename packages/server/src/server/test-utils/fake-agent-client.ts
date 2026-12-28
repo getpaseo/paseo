@@ -105,9 +105,23 @@ interface Deferred<T> {
   reject: (err: unknown) => void;
 }
 
+type TestModesSource =
+  | AgentMode[]
+  | ((context: { resumePurpose?: string }) => Promise<AgentMode[]>);
+
+type TestCommandsSource =
+  | AgentSlashCommand[]
+  | "unsupported"
+  | ((context: { resumePurpose?: string }) => Promise<AgentSlashCommand[]>);
+
 interface FakeAgentSessionOptions {
   providerName: string;
   config: AgentSessionConfig;
+  capabilities?: AgentCapabilityFlags;
+  availableModes?: TestModesSource;
+  commands?: TestCommandsSource;
+  onListCommands?: (context: { resumePurpose?: string }) => void;
+  resumePurpose?: string;
   supportsMcpServers?: boolean;
   sessionId?: string;
   memoryMarker?: string | null;
@@ -115,6 +129,8 @@ interface FakeAgentSessionOptions {
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeStartAcknowledged?: () => Promise<void>;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
+  beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
+  onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
@@ -122,16 +138,30 @@ interface FakeAgentSessionOptions {
 }
 
 export interface TestAgentClientOptions {
+  capabilities?: Partial<AgentCapabilityFlags>;
+  availableModes?: TestModesSource;
+  commands?: TestCommandsSource;
+  onListCommands?: (context: { resumePurpose?: string }) => void;
+  sessionId?: string;
+  onSession?: (session: { id: string; emit: (event: AgentStreamEvent) => void }) => void;
   beforeCreateSession?: (config: AgentSessionConfig) => Promise<void>;
   beforeResumeSession?: (handle: AgentPersistenceHandle) => Promise<void>;
   closeSession?: () => Promise<void>;
   onStartTurn?: (prompt: AgentPromptInput, config: AgentSessionConfig) => void;
   beforeStartAcknowledged?: () => Promise<void>;
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
+  beforePermissionResolve?: (requestId: string, response: AgentPermissionResponse) => Promise<void>;
+  onPermissionResolvedDelivered?: (requestId: string) => void;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
   beforeSetMode?: (modeId: string) => Promise<void>;
   supportsMcpServers?: boolean;
+  supportsLaunchWrap?: boolean;
+  onLaunch?: (launch: {
+    provider: string;
+    config: AgentSessionConfig;
+    context?: AgentLaunchContext;
+  }) => void;
   historyEvents?: readonly AgentStreamEvent[];
 }
 
@@ -410,13 +440,28 @@ export class FakeAgentSession implements AgentSession {
   private readonly onStartTurn: TestAgentClientOptions["onStartTurn"];
   private readonly beforeStartAcknowledged: TestAgentClientOptions["beforeStartAcknowledged"];
   private readonly beforeTurnComplete: ((prompt: AgentPromptInput) => Promise<void>) | undefined;
+  private readonly beforePermissionResolve:
+    | ((requestId: string, response: AgentPermissionResponse) => Promise<void>)
+    | undefined;
+  private readonly onPermissionResolvedDelivered: ((requestId: string) => void) | undefined;
+  private readonly availableModes: TestModesSource | undefined;
+  private readonly commands: TestCommandsSource | undefined;
+  private readonly onListCommands: ((context: { resumePurpose?: string }) => void) | undefined;
+  private readonly resumePurpose: string | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
 
   constructor(options: FakeAgentSessionOptions) {
-    this.capabilities = {
+    this.capabilities = options.capabilities ?? {
       ...TEST_CAPABILITIES,
       supportsMcpServers: options.supportsMcpServers === true,
     };
+    this.availableModes = options.availableModes;
+    this.commands = options.commands;
+    this.onListCommands = options.onListCommands;
+    this.resumePurpose = options.resumePurpose;
+    if (options.commands === "unsupported") {
+      this.listCommands = undefined;
+    }
     this.providerName = options.providerName;
     this.config = options.config;
     this.id = options.sessionId ?? randomUUID();
@@ -428,6 +473,8 @@ export class FakeAgentSession implements AgentSession {
     this.onStartTurn = options.onStartTurn;
     this.beforeStartAcknowledged = options.beforeStartAcknowledged;
     this.beforeTurnComplete = options.beforeTurnComplete;
+    this.beforePermissionResolve = options.beforePermissionResolve;
+    this.onPermissionResolvedDelivered = options.onPermissionResolvedDelivered;
     this.historyEvents = options.historyEvents;
     this.historyPath = path.join(
       tmpdir(),
@@ -488,7 +535,7 @@ export class FakeAgentSession implements AgentSession {
     if (!parsed) {
       return null;
     }
-    const commands = await this.listCommands();
+    const commands = this.listCommands ? await this.listCommands() : [];
     return commands.some((command) => command.name === parsed.commandName) ? parsed : null;
   }
 
@@ -517,9 +564,10 @@ export class FakeAgentSession implements AgentSession {
     }
 
     const turnId = `fake-turn-${this.nextTurnOrdinal++}`;
-    this.activeForegroundTurnId = turnId;
+    // A hook that throws stands for a provider refusing the turn, which leaves none active.
     this.onStartTurn?.(prompt, this.config);
     if (this.beforeStartAcknowledged) await this.beforeStartAcknowledged();
+    this.activeForegroundTurnId = turnId;
 
     void this.emitTurnEvents(prompt);
 
@@ -719,6 +767,7 @@ export class FakeAgentSession implements AgentSession {
     };
     await this.appendHistoryEvent(permissionResolved);
     this.notifySubscribers(permissionResolved);
+    this.onPermissionResolvedDelivered?.(request.id);
 
     return {
       denied: response.behavior === "deny",
@@ -726,16 +775,19 @@ export class FakeAgentSession implements AgentSession {
     };
   }
 
+  private async emitCanceledTurn(reason: string): Promise<void> {
+    const canceled: AgentStreamEvent = {
+      type: "turn_canceled",
+      provider: this.providerName,
+      reason,
+    };
+    await this.appendHistoryEvent(canceled);
+    this.notifySubscribers(canceled);
+  }
+
   private async emitDeniedToolTurn(interrupted: boolean): Promise<void> {
     if (interrupted) {
-      const canceled: AgentStreamEvent = {
-        type: "turn_canceled",
-        provider: this.providerName,
-        reason: "permission denied",
-      };
-      await this.appendHistoryEvent(canceled);
-      this.notifySubscribers(canceled);
-      return;
+      return this.emitCanceledTurn("permission denied");
     }
 
     const deniedCompleted: AgentStreamEvent = {
@@ -874,6 +926,12 @@ export class FakeAgentSession implements AgentSession {
         return;
       }
 
+      if (textPrompt.toLowerCase().includes("wait until interrupted")) {
+        await this.interruptSignal.promise;
+        await this.emitCanceledTurn("interrupted");
+        return;
+      }
+
       if (textPrompt.toLowerCase().includes("emit a turn failure")) {
         const failed: AgentStreamEvent = {
           type: "turn_failed",
@@ -972,8 +1030,15 @@ export class FakeAgentSession implements AgentSession {
     };
   }
 
+  emit(event: AgentStreamEvent): void {
+    this.notifySubscribers(event);
+  }
+
   async getAvailableModes(): Promise<AgentMode[]> {
-    return TEST_MODES;
+    if (typeof this.availableModes === "function") {
+      return this.availableModes({ resumePurpose: this.resumePurpose });
+    }
+    return this.availableModes ?? TEST_MODES;
   }
 
   async getCurrentMode(): Promise<string | null> {
@@ -993,12 +1058,13 @@ export class FakeAgentSession implements AgentSession {
     return this.pendingPermissions;
   }
 
-  async respondToPermission(_requestId: string, response: AgentPermissionResponse): Promise<void> {
+  async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
     if (!this.permissionGate) {
       return;
     }
     this.permissionGate.resolve(response);
     this.permissionGate = null;
+    await this.beforePermissionResolve?.(requestId, response);
   }
 
   describePersistence(): AgentPersistenceHandle | null {
@@ -1022,7 +1088,14 @@ export class FakeAgentSession implements AgentSession {
     await this.closeSession?.();
   }
 
-  async listCommands(): Promise<AgentSlashCommand[]> {
+  listCommands?: () => Promise<AgentSlashCommand[]> = async () => {
+    this.onListCommands?.({ resumePurpose: this.resumePurpose });
+    if (typeof this.commands === "function") {
+      return this.commands({ resumePurpose: this.resumePurpose });
+    }
+    if (Array.isArray(this.commands)) {
+      return this.commands;
+    }
     if (this.providerName === "codex") {
       const codexHome = process.env.CODEX_HOME ?? path.join(process.env.HOME ?? "/tmp", ".codex");
 
@@ -1078,7 +1151,7 @@ export class FakeAgentSession implements AgentSession {
       { name: "help", description: "Help", argumentHint: "" },
       { name: "context", description: "Context", argumentHint: "" },
     ];
-  }
+  };
 
   private async runSlashCommand(
     commandName: string,
@@ -1331,6 +1404,8 @@ export class FakeAgentSession implements AgentSession {
 
 class FakeAgentClient implements AgentClient {
   readonly capabilities: AgentCapabilityFlags;
+  readonly supportsLaunchWrap?: boolean;
+
   constructor(
     public readonly provider: string,
     private readonly options: TestAgentClientOptions,
@@ -1338,33 +1413,60 @@ class FakeAgentClient implements AgentClient {
     this.capabilities = {
       ...TEST_CAPABILITIES,
       supportsMcpServers: options.supportsMcpServers === true,
+      ...options.capabilities,
     };
+    this.supportsLaunchWrap = options.supportsLaunchWrap;
   }
 
-  async createSession(
-    config: AgentSessionConfig,
-    _launchContext?: AgentLaunchContext,
-  ): Promise<AgentSession> {
-    await this.options.beforeCreateSession?.(config);
-    return new FakeAgentSession({
+  private createTrackedSession(params: {
+    config: AgentSessionConfig;
+    sessionId?: string;
+    memoryMarker?: string | null;
+    resumePurpose?: string;
+  }): FakeAgentSession {
+    const session = new FakeAgentSession({
       providerName: this.provider,
-      config: { ...config },
+      config: params.config,
+      capabilities: this.capabilities,
+      availableModes: this.options.availableModes,
+      commands: this.options.commands,
+      onListCommands: this.options.onListCommands,
+      resumePurpose: params.resumePurpose,
       supportsMcpServers: this.options.supportsMcpServers,
+      sessionId: params.sessionId,
+      memoryMarker: params.memoryMarker,
       closeSession: this.options.closeSession,
       onStartTurn: this.options.onStartTurn,
       beforeStartAcknowledged: this.options.beforeStartAcknowledged,
       beforeTurnComplete: this.options.beforeTurnComplete,
+      beforePermissionResolve: this.options.beforePermissionResolve,
+      onPermissionResolvedDelivered: this.options.onPermissionResolvedDelivered,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
       beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
+    });
+    this.options.onSession?.(session);
+    return session;
+  }
+
+  async createSession(
+    config: AgentSessionConfig,
+    launchContext?: AgentLaunchContext,
+  ): Promise<AgentSession> {
+    this.options.onLaunch?.({ provider: this.provider, config, context: launchContext });
+    await this.options.beforeCreateSession?.(config);
+    return this.createTrackedSession({
+      config: { ...config },
+      sessionId: this.options.sessionId,
     });
   }
 
   async resumeSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
-    _launchContext?: AgentLaunchContext,
+    launchContext?: AgentLaunchContext,
+    resumeOptions?: { purpose?: string },
   ): Promise<AgentSession> {
     await this.options.beforeResumeSession?.(handle);
     const cfg: AgentSessionConfig = {
@@ -1372,24 +1474,16 @@ class FakeAgentClient implements AgentClient {
       cwd: overrides?.cwd ?? process.cwd(),
       ...overrides,
     };
+    this.options.onLaunch?.({ provider: this.provider, config: cfg, context: launchContext });
     const marker =
       (handle.metadata as Record<string, unknown> | undefined)?.marker ??
       (handle.metadata as Record<string, unknown> | undefined)?.conversationId ??
       null;
-    return new FakeAgentSession({
-      providerName: this.provider,
+    return this.createTrackedSession({
       config: cfg,
-      supportsMcpServers: this.options.supportsMcpServers,
       sessionId: handle.sessionId,
       memoryMarker: typeof marker === "string" ? marker : null,
-      closeSession: this.options.closeSession,
-      onStartTurn: this.options.onStartTurn,
-      beforeStartAcknowledged: this.options.beforeStartAcknowledged,
-      beforeTurnComplete: this.options.beforeTurnComplete,
-      steerActiveTurn: this.options.steerActiveTurn,
-      onInterrupt: this.options.onInterrupt,
-      beforeSetMode: this.options.beforeSetMode,
-      historyEvents: this.options.historyEvents,
+      resumePurpose: resumeOptions?.purpose,
     });
   }
 

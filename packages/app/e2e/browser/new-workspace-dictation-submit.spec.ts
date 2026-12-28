@@ -1,9 +1,20 @@
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import {
+  expectDictationToast,
+  expectNoDictationToast,
+  installSyntheticMicrophone,
+  sessionMessage,
+} from "../support/helpers/dictation";
+import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
+  checkOutStartingRef,
   openNewWorkspaceComposer,
+  selectExistingWorktree,
   selectWorkspaceIsolation,
 } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -15,11 +26,14 @@ import {
   enterComposerFullscreen,
   resizeComposerViewport,
   expectComposerFullscreenControls,
+  expectComposerText,
 } from "../support/helpers/composer";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
   seedTerminalProfiles,
+  selectChatLaunch,
   selectLaunchOption,
+  terminalCommandPreview,
   terminalPromptInput,
 } from "../support/helpers/new-workspace-launch";
 
@@ -29,17 +43,19 @@ type WebSocketMessage = string | Buffer;
 
 const TRANSCRIPT = "Keep this spoken prompt visible while creating the workspace";
 const CREATE_FAILURE = "Synthetic workspace creation failure";
+const PROMPT_PROFILE = {
+  id: "echo-prompt",
+  name: "Echo prompt",
+  command: "echo",
+  args: ["{{{prompt}}}"],
+};
+const BARE_PROFILE = { id: "echo-bare", name: "Echo bare", command: "echo", args: ["bare"] };
 
 function parseEnvelope(message: WebSocketMessage): {
   type?: unknown;
   message?: Record<string, unknown>;
 } | null {
   return parseWsJsonFrame<{ type?: unknown; message?: Record<string, unknown> }>(message);
-}
-
-function sessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const envelope = parseEnvelope(message);
-  return envelope?.type === "session" && envelope.message ? envelope.message : null;
 }
 
 function sendSessionMessage(
@@ -70,29 +86,10 @@ function enableDictationCapability(message: WebSocketMessage): WebSocketMessage 
   return JSON.stringify(envelope);
 }
 
-async function installSyntheticMicrophone(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const mediaDevices = navigator.mediaDevices;
-    Object.defineProperty(mediaDevices, "getUserMedia", {
-      configurable: true,
-      value: async () => {
-        const context = new AudioContext();
-        const oscillator = context.createOscillator();
-        const destination = context.createMediaStreamDestination();
-        oscillator.connect(destination);
-        oscillator.start();
-        return destination.stream;
-      },
-    });
-  });
-}
-
-async function installDictationFailureHarness(page: Page) {
-  let resolveAudioChunk!: () => void;
+async function installDictationFailureHarness(page: Page, beforeFinal?: () => Promise<void>) {
+  // The dictations whose audio arrived, oldest first.
+  const heardDictationIds = new Set<string>();
   let resolveCreateRequest!: () => void;
-  const audioChunk = new Promise<void>((resolve) => {
-    resolveAudioChunk = resolve;
-  });
   const createRequest = new Promise<void>((resolve) => {
     resolveCreateRequest = resolve;
   });
@@ -101,7 +98,7 @@ async function installDictationFailureHarness(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
 
-    ws.onMessage((message) => {
+    ws.onMessage(async (message) => {
       const request = sessionMessage(message);
       const type = request?.type;
       const dictationId = typeof request?.dictationId === "string" ? request.dictationId : null;
@@ -119,7 +116,7 @@ async function installDictationFailureHarness(page: Page) {
           type: "dictation_stream_ack",
           payload: { dictationId, ackSeq: seq },
         });
-        resolveAudioChunk();
+        heardDictationIds.add(dictationId);
         return;
       }
       if (type === "dictation_stream_finish" && dictationId) {
@@ -127,6 +124,7 @@ async function installDictationFailureHarness(page: Page) {
           type: "dictation_stream_finish_accepted",
           payload: { dictationId, timeoutMs: 5_000 },
         });
+        await beforeFinal?.();
         sendSessionMessage(ws, {
           type: "dictation_stream_final",
           payload: { dictationId, text: TRANSCRIPT },
@@ -157,7 +155,9 @@ async function installDictationFailureHarness(page: Page) {
   });
 
   return {
-    waitForAudio: () => audioChunk,
+    /** Resolves once `count` dictations have each delivered audio. */
+    waitForAudio: (count = 1) =>
+      expect.poll(() => heardDictationIds.size).toBeGreaterThanOrEqual(count),
     waitForCreateRequest: () => createRequest,
     failWorkspaceCreation: () => {
       if (!failCreate) {
@@ -168,9 +168,22 @@ async function installDictationFailureHarness(page: Page) {
   };
 }
 
-async function dictateAndSend(page: Page, waitForAudio: () => Promise<void>): Promise<void> {
+/** Made with git, not Paseo: the picker lists every git worktree of the repository. */
+function addWorktree(repoPath: string, branch: string): void {
+  execFileSync("git", ["worktree", "add", "-b", branch, path.join(repoPath, branch)], {
+    cwd: repoPath,
+    stdio: "ignore",
+  });
+}
+
+/** `count` is how many dictations this page has made, this one included. */
+async function dictateAndSend(
+  page: Page,
+  harness: { waitForAudio(count: number): Promise<void> },
+  count = 1,
+): Promise<void> {
   await page.getByRole("button", { name: "Start dictation" }).click();
-  await waitForAudio();
+  await harness.waitForAudio(count);
   await page.getByRole("button", { name: "Insert transcription and send" }).click();
 }
 
@@ -191,23 +204,125 @@ test.describe("New Workspace dictation submit", () => {
       });
       await selectWorkspaceIsolation(page, "local");
 
-      await dictateAndSend(page, harness.waitForAudio);
+      await dictateAndSend(page, harness);
       await harness.waitForCreateRequest();
 
       const composer = page.getByRole("textbox", { name: "Message agent..." });
-      await expect(composer).toHaveValue(TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(composer).not.toBeEditable();
 
       harness.failWorkspaceCreation();
 
       await expect(composer).toBeEditable();
-      await expect(composer).toHaveValue(TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(page.getByText(CREATE_FAILURE).first()).toBeVisible();
     } finally {
       await seeded.cleanup();
     }
   });
+
+  test("does not send to a checkout chosen after Insert & Send", async ({ page, onCleanup }) => {
+    const seeded = await seedWorkspace({ repoPrefix: "dictation-checkout-switch-" });
+    onCleanup(seeded.cleanup);
+    addWorktree(seeded.repoPath, "spoken-for");
+    addWorktree(seeded.repoPath, "chosen-later");
+    await installSyntheticMicrophone(page);
+    let beforeFinal = () => selectExistingWorktree(page, "chosen-later");
+    const harness = await installDictationFailureHarness(page, () => beforeFinal());
+    const expectSavedToDraft = async () => {
+      await expectDictationToast(page, "Transcription saved to draft");
+      await expectComposerText(composerLocator(page), TRANSCRIPT);
+      await expect(composerLocator(page)).toBeEditable();
+      await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+    };
+
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, seeded);
+
+    await test.step("another existing worktree", async () => {
+      await selectWorkspaceIsolation(page, "existing");
+      await selectExistingWorktree(page, "spoken-for");
+      await dictateAndSend(page, harness);
+      await expectSavedToDraft();
+    });
+
+    await test.step("the default branch itself instead of a new branch from it", async () => {
+      await expectNoDictationToast(page);
+      await fillComposerDraft(page, "");
+      await selectWorkspaceIsolation(page, "worktree");
+      beforeFinal = () => checkOutStartingRef(page);
+      await dictateAndSend(page, harness, 2);
+      await expectSavedToDraft();
+    });
+  });
+
+  test("keeps each spoken prompt with the input it was spoken into", async ({
+    page,
+    onCleanup,
+  }) => {
+    const seeded = await seedWorkspace({ repoPrefix: "dictation-launch-switch-" });
+    onCleanup(seeded.cleanup);
+    const profiles = await seedTerminalProfiles([PROMPT_PROFILE, BARE_PROFILE]);
+    onCleanup(profiles.restore);
+    await installSyntheticMicrophone(page);
+    let beforeFinal: () => Promise<void> = async () => {};
+    const harness = await installDictationFailureHarness(page, () => beforeFinal());
+    const pill = page.getByTestId("dictation-pill");
+
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, seeded);
+
+    await test.step("a terminal chosen meanwhile does not take the chat's", async () => {
+      beforeFinal = () => selectLaunchOption(page, PROMPT_PROFILE.id);
+      await dictateAndSend(page, harness);
+      await expectDictationToast(page, "Transcription saved to draft");
+      await expectComposerText(terminalPromptInput(page), "");
+      await expect(page).toHaveURL(/\/new(?:\?.*)?$/);
+
+      await selectChatLaunch(page);
+      await expectComposerText(composerLocator(page), TRANSCRIPT);
+      await expect(composerLocator(page)).toBeEditable();
+    });
+
+    await test.step("Chat chosen meanwhile does not take the terminal's", async () => {
+      beforeFinal = async () => {};
+      await fillComposerDraft(page, "Only for the chat");
+      await selectLaunchOption(page, PROMPT_PROFILE.id);
+      await terminalPromptInput(page).press("Control+d");
+      await expect(page.getByTestId("dictation-bar")).toBeVisible();
+      await harness.waitForAudio(2);
+      await selectChatLaunch(page);
+      await insertFromPill(pill);
+      await expectComposerText(composerLocator(page), "Only for the chat");
+      await selectLaunchOption(page, PROMPT_PROFILE.id);
+      await expectComposerText(terminalPromptInput(page), TRANSCRIPT);
+    });
+
+    await test.step("a profile that takes no prompt does not take it either", async () => {
+      await terminalPromptInput(page).fill("");
+      await terminalPromptInput(page).press("Control+d");
+      await expect(page.getByTestId("dictation-bar")).toBeVisible();
+      await harness.waitForAudio(3);
+      await selectLaunchOption(page, BARE_PROFILE.id);
+      await expect(terminalCommandPreview(page)).toHaveText("echo bare");
+      // Cancels the dictation of the composer in use, which this one does not have.
+      await page.keyboard.press("Escape");
+      await insertFromPill(pill);
+      await expect(terminalCommandPreview(page)).toHaveText("echo bare");
+      await selectLaunchOption(page, PROMPT_PROFILE.id);
+      await expectComposerText(terminalPromptInput(page), TRANSCRIPT);
+    });
+  });
 });
+
+/** Give the recording audio first. The pill leaves only once the transcript has been delivered. */
+async function insertFromPill(pill: Locator): Promise<void> {
+  await expect(pill).toBeVisible();
+  await pill.getByRole("button", { name: "Insert transcription", exact: true }).click();
+  await expect(pill).toHaveCount(0);
+}
 
 async function startDictationWithShortcut(page: Page): Promise<void> {
   await composerLocator(page).press("Control+d");
@@ -243,7 +358,7 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     ).toBeVisible();
     await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
     await expect(composerLocator(page)).toBeEditable();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
     await resizeComposerViewport(page, "portrait");
     await enterComposerFullscreen(page);
     await resizeComposerViewport(page, "landscape");
@@ -252,7 +367,7 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await expect(
       page.getByText("Realtime voice is disabled in this test.", { exact: true }),
     ).toBeVisible();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
   } finally {
     await agent.cleanup();
   }
@@ -298,14 +413,14 @@ test("keeps the draft and retries from the mic after access is restored", async 
     await setMicrophonePermission("denied");
     await startDictationByMic(page);
     await expectDictationPermissionError(page);
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
 
     await setMicrophonePermission("granted");
     await startDictationByMic(page);
     await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
     await expect(page.getByText("Allow microphone access and try again.")).toHaveCount(0);
     await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
   } finally {
     await agent.cleanup();
   }
@@ -313,19 +428,13 @@ test("keeps the draft and retries from the mic after access is restored", async 
 
 test("shows dictation failure when the terminal prompt starts it by shortcut", async ({ page }) => {
   const workspace = await seedWorkspace({ repoPrefix: "terminal-dictation-permission-" });
-  const profile = {
-    id: "echo-prompt",
-    name: "Echo prompt",
-    command: "echo",
-    args: ["{{{prompt}}}"],
-  };
-  const profiles = await seedTerminalProfiles([profile]);
+  const profiles = await seedTerminalProfiles([PROMPT_PROFILE]);
   await installDictationFailureHarness(page);
   try {
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
     await openNewWorkspaceComposer(page, workspace);
-    await selectLaunchOption(page, profile.id);
+    await selectLaunchOption(page, PROMPT_PROFILE.id);
 
     const setMicrophonePermission = await controlMicrophonePermission(page);
     await setMicrophonePermission("denied");
@@ -334,5 +443,29 @@ test("shows dictation failure when the terminal prompt starts it by shortcut", a
   } finally {
     await profiles.restore();
     await workspace.cleanup();
+  }
+});
+
+test("keeps Find focused when dictation finishes", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "dictation-find-",
+    title: "Dictation Find",
+  });
+  const find = page.getByRole("textbox", { name: "Find in pane", exact: true });
+  await installSyntheticMicrophone(page);
+  const harness = await installDictationFailureHarness(page, async () => {
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(find).toBeFocused();
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await composerLocator(page).press("ControlOrMeta+d");
+    await harness.waitForAudio();
+    await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+    await expectComposerText(page, TRANSCRIPT);
+    await expect(find).toBeFocused();
+  } finally {
+    await agent.cleanup();
   }
 });

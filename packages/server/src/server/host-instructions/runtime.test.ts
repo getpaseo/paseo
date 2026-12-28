@@ -1,4 +1,4 @@
-import { MessageReceipts } from "../message-receipts/index.js";
+import { createMessageReceiptsStub } from "../test-utils/session-stubs.js";
 import { parseHostTarget } from "@getpaseo/client/node";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
@@ -8,7 +8,8 @@ import { expect, it, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { AgentManager } from "../agent/agent-manager.js";
-import { AgentStorage } from "../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import { createTestWorkspaceRegistry } from "../test-utils/workspace-registry.js";
 import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
 import { createTestAgentMessages } from "../test-utils/agent-messages.js";
@@ -16,15 +17,12 @@ import {
   createTestAgentClients,
   type TestAgentClientOptions,
 } from "../test-utils/fake-agent-client.js";
-import {
-  createPersistedWorkspaceRecord,
-  FileBackedWorkspaceRegistry,
-} from "../workspace-registry.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { HostInstructionInbox } from "./inbox.js";
 import { HostInstructionsRuntime } from "./runtime.js";
 
 it("waits for registration persistence before reporting or using the credential", async () => {
-  const root = await createTempDir("paseo-instruction-registration-");
+  const root = await createTempDir("paseo-instruction-registration-", { cleanup: "manual" });
   const paseoHome = path.join(root, "source");
   const logger = createTestLogger();
   const agentStorage = new AgentStorage(path.join(paseoHome, "agents"), logger);
@@ -34,10 +32,7 @@ it("waits for registration persistence before reporting or using the credential"
     logger,
     agentManager: new AgentManager({ clients: {}, registry: agentStorage, logger }),
     agentStorage,
-    workspaceRegistry: new FileBackedWorkspaceRegistry(
-      path.join(paseoHome, "workspaces.json"),
-      logger,
-    ),
+    workspaceRegistry: createTestWorkspaceRegistry({ paseoHome, logger }),
     relay: () => ({
       enabled: false,
       endpoint: "",
@@ -130,7 +125,7 @@ it("waits for registration persistence before reporting or using the credential"
 });
 
 async function createDispatchFixture(provider: TestAgentClientOptions) {
-  const paseoHome = await createTempDir("paseo-instruction-dispatch-");
+  const paseoHome = await createTempDir("paseo-instruction-dispatch-", { cleanup: "manual" });
   const logger = createTestLogger();
   const agentStorage = new AgentStorage(path.join(paseoHome, "agents"), logger);
   const agentManager = new AgentManager({
@@ -138,10 +133,7 @@ async function createDispatchFixture(provider: TestAgentClientOptions) {
     registry: agentStorage,
     logger,
   });
-  const workspaceRegistry = new FileBackedWorkspaceRegistry(
-    path.join(paseoHome, "workspaces.json"),
-    logger,
-  );
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome, logger });
   const createdAt = new Date().toISOString();
   for (const workspaceId of ["original", "blocked"]) {
     await workspaceRegistry.upsert(
@@ -211,7 +203,7 @@ async function createDispatchFixture(provider: TestAgentClientOptions) {
   return {
     runtime,
     delivery,
-    receipts: new MessageReceipts(path.join(paseoHome, "agent-requests")),
+    receipts: createMessageReceiptsStub(),
     agentManager,
     agentId: agent.id,
     sourceId,
@@ -254,7 +246,7 @@ it("rejects a claim if its conversation moved while waiting in the recipient que
       true,
     );
     release.resolve();
-    await expect.poll(fixture.snapshot, { timeout: 10000 }).toMatchObject({
+    await expect.poll(fixture.snapshot, { timeout: 10_000 }).toMatchObject({
       requests: [{ instruction: { id }, state: "failed" }],
     });
     expect(agentManager.getAgent(agentId)?.workspaceId).toBe("blocked");
@@ -289,7 +281,7 @@ it("persists an admitted reply while the provider still owes its start acknowled
       requests: [{ instruction: { id }, state: "dispatching", reply: "Checks passed" }],
     });
     acknowledge.resolve();
-    await expect.poll(fixture.snapshot, { timeout: 10000 }).toMatchObject({
+    await expect.poll(fixture.snapshot, { timeout: 10_000 }).toMatchObject({
       requests: [{ instruction: { id }, state: "completed", reply: "Checks passed" }],
     });
   } finally {

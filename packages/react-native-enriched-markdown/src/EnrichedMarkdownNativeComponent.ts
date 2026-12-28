@@ -60,19 +60,27 @@ interface ListStyleInternal extends BaseBlockStyleInternal {
 
 interface CodeBlockSyntaxColorsInternal {
   keyword: ColorValue;
-  operatorColor: ColorValue;
-  punctuation: ColorValue;
+  comment: ColorValue;
   string: ColorValue;
   number: ColorValue;
-  constant: ColorValue;
-  comment: ColorValue;
+  literal: ColorValue;
   function: ColorValue;
+  definition: ColorValue;
+  classColor: ColorValue;
   type: ColorValue;
-  variable: ColorValue;
-  property: ColorValue;
   tag: ColorValue;
   attribute: ColorValue;
-  embedded: ColorValue;
+  property: ColorValue;
+  variable: ColorValue;
+  operatorColor: ColorValue;
+  punctuation: ColorValue;
+  regexp: ColorValue;
+  escape: ColorValue;
+  meta: ColorValue;
+  heading: ColorValue;
+  link: ColorValue;
+  diffAddition: ColorValue;
+  diffDeletion: ColorValue;
 }
 
 interface CodeBlockStyleInternal extends BaseBlockStyleInternal {
@@ -283,6 +291,13 @@ export interface LinkLongPressEvent {
   url: string;
 }
 
+export interface LinkContextMenuEvent {
+  url: string;
+  sourceType: string;
+  pageX: CodegenTypes.Double;
+  pageY: CodegenTypes.Double;
+}
+
 export interface ImagePressEvent {
   url: string;
   altText: string;
@@ -480,6 +495,11 @@ export interface NativeProps extends ViewProps {
    * - Android: Handles long press gestures on links.
    */
   onLinkLongPress?: CodegenTypes.BubblingEventHandler<LinkLongPressEvent>;
+  /**
+   * Fired when a link is right-clicked, with the pointer in window coordinates.
+   * Only the GPUI desktop renderer emits it.
+   */
+  onLinkContextMenu?: CodegenTypes.BubblingEventHandler<LinkContextMenuEvent>;
   /**
    * Callback fired when a rendered image is tapped.
    * Receives the image URL and its alt text (empty string when the image has

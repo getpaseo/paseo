@@ -18,6 +18,11 @@ export const HostInstructionReceiptSchema = z.object({
   state: HostInstructionStateSchema,
   reply: z.string().max(32_768).optional(),
 });
+export const HostInstructionOutboxStatusSchema = HostInstructionReceiptSchema.extend({
+  state: HostInstructionStateSchema.or(z.literal("waiting_for_host")),
+  cancellationPending: z.boolean(),
+});
+
 const Outgoing = z.object({
   registrationId: z.string().min(1).max(256),
   instruction: HostInstructionSchema,

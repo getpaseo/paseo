@@ -3,6 +3,9 @@ import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentPersistenceHandle, AgentSession } from "../../agent-sdk-types.js";
 import { withStoredClaudePromptSnapshot } from "../../../persistence-hooks.js";
+import { AgentManager } from "../../agent-manager.js";
+import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import { buildDefaultPaseoSystemPrompt } from "../../system-prompt.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeQueryInput } from "./query.js";
 import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
@@ -31,7 +34,7 @@ interface Harness {
 }
 
 /** A Claude query that stays open and answers every prompt, like a running Claude Code process. */
-function createHarness(): Harness {
+function createHarness(runtimeSettings?: ProviderRuntimeSettings): Harness {
   const harness = {
     launches: [] as Launch[],
     userMessageIds: [] as string[],
@@ -135,6 +138,7 @@ function createHarness(): Harness {
   });
   harness.client = new ClaudeAgentClient({
     logger: createTestLogger(),
+    runtimeSettings,
     queryFactory: queryFactory as never,
     resolveBinary: async () => {
       if (harness.failNextBinaryResolution) {
@@ -284,6 +288,31 @@ describe("Claude prompt snapshot on resume", () => {
     await resumeAndRun(harness, unchanged, { plugin: ["Plugin A"] });
 
     expect(launchPrompts(harness)).toEqual([kept(""), kept(""), rerendered("Plugin A")]);
+  });
+
+  test("a host opting into the default system prompt detaches an existing conversation", async () => {
+    // The manager checks that Claude is installed; any executable stands in for it.
+    const harness = createHarness({ command: { mode: "replace", argv: [process.execPath] } });
+    const manager = new AgentManager({
+      clients: { claude: harness.client },
+      logger: createTestLogger(),
+    });
+    const agent = await manager.createAgent({ provider: "claude", cwd: process.cwd() }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      await manager.runAgent(agent.id, "first");
+      manager.setDefaultSystemPromptEnabled(true);
+      await manager.reloadAgentSession(agent.id);
+      await manager.runAgent(agent.id, "after opting in");
+
+      expect(launchPrompts(harness)).toEqual([
+        kept(""),
+        rerendered(buildDefaultPaseoSystemPrompt({ orchestration: false, browser: false })),
+      ]);
+    } finally {
+      await manager.closeAgent(agent.id);
+    }
   });
 
   test("a changed daemon append detaches the session", async () => {

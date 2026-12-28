@@ -2942,6 +2942,68 @@ describe("PiRpcAgentSession", () => {
     }
   });
 
+  test.each([false, true])(
+    "closing Pi releases an active turn without publishing a terminal outcome (autonomous=%s)",
+    async (autonomous) => {
+      const { pi, session, events } = await createSession();
+      if (autonomous) {
+        pi.latestSession().emit({ type: "agent_start" });
+        pi.latestSession().emit({ type: "turn_start" });
+      } else {
+        await session.startTurn("keep working");
+      }
+      const before = events.turnLifecycleEvents();
+
+      await session.close();
+
+      expect(pi.latestSession().closeCalls).toBe(1);
+      expect(events.turnLifecycleEvents()).toEqual(before);
+    },
+  );
+
+  test("Pi reports cancellation when shutdown joins a timed-out Stop", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("stop working");
+    pi.latestSession().closeOutcome = "stopped";
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_canceled", turnId });
+  });
+
+  test("Pi reports a turn that finishes during shutdown", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("finish working");
+    pi.latestSession().closeOutcome = "completed";
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_completed", turnId });
+  });
+
+  test("closing Pi before prompt acknowledgement preserves the unfinished turn", async () => {
+    const { pi, session, events } = await createSession();
+    pi.latestSession().holdNextPrompt();
+    await session.startTurn("keep working");
+    expect(pi.latestSession().prompts).toHaveLength(1);
+    const before = events.turnLifecycleEvents();
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents()).toEqual(before);
+  });
+
+  test("a rejected prompt still fails an open Pi session", async () => {
+    const { pi, session, events } = await createSession();
+    pi.latestSession().holdNextPrompt();
+    await session.startTurn("keep working");
+
+    await pi.latestSession().failHeldPrompt(new Error("Prompt rejected"));
+
+    await expect(events.nextTurnFailure()).resolves.toMatchObject({ error: "Prompt rejected" });
+    await session.close();
+  });
+
   test("fails the active turn when the Pi process exits mid-turn", async () => {
     const { pi, session, events } = await createSession();
 
@@ -5704,5 +5766,34 @@ describe("Pi native Paseo tools", () => {
     await resumed.close();
     expect(existsSync(resumedExtensionPath)).toBe(false);
     await expect(resumedRegistered[0]!.execute("call-4", {})).rejects.toThrow();
+  });
+});
+
+test("live Pi grep shows a multiline diagnostic once as plain text", async () => {
+  const { pi, session, events } = await createSession();
+  onTestFinished(() => session.close());
+  const native = pi.latestSession();
+  await session.startTurn("search");
+  native.emit({
+    type: "tool_execution_start",
+    toolCallId: "missing",
+    toolName: "grep",
+    args: { pattern: "needle" },
+  });
+  const result = { content: [{ type: "text" as const, text: "Missing path\nCheck directory" }] };
+  native.emit({
+    type: "tool_execution_end",
+    toolCallId: "missing",
+    toolName: "grep",
+    result,
+    isError: true,
+  });
+  native.finishTurn();
+  await events.nextTurnCompletion();
+  expect(
+    events.timelineItems().find((item) => item.type === "tool_call" && item.status === "failed"),
+  ).toMatchObject({
+    error: "Missing path\nCheck directory",
+    detail: { type: "search", query: "needle", content: undefined },
   });
 });

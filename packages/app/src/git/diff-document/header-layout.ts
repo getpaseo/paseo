@@ -21,6 +21,24 @@ export function diffMaterializationWindow(
   };
 }
 
+/** Vertical offset of a sticky file header: 0 while pinned, negative as the next file pushes it out. */
+export function stickyHeaderOffsetY(input: {
+  fileBottom: number;
+  scrollOffset: number;
+  headerHeight: number;
+}): number {
+  return Math.min(0, input.fileBottom - input.scrollOffset - input.headerHeight);
+}
+
+/** Where a file's header sits in the document: at the viewport top while the file is behind it. */
+export function pinnedHeaderTop(
+  file: Pick<DiffFileSection, "top" | "bottom" | "headerHeight">,
+  scrollTop: number,
+): number {
+  "worklet";
+  return Math.max(file.top, Math.min(scrollTop, file.bottom - file.headerHeight));
+}
+
 export function resolveVisibleFileSections(input: {
   files: readonly DiffFileSection[];
   scrollTop: number;
@@ -43,7 +61,11 @@ export function resolveVisibleFileSections(input: {
   const sticky = stickyFile
     ? {
         file: stickyFile,
-        y: Math.min(0, stickyFile.bottom - input.scrollTop - stickyFile.headerHeight),
+        y: stickyHeaderOffsetY({
+          fileBottom: stickyFile.bottom,
+          scrollOffset: input.scrollTop,
+          headerHeight: stickyFile.headerHeight,
+        }),
       }
     : null;
   return { files, sticky };

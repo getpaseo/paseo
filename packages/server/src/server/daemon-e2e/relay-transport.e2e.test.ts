@@ -38,7 +38,7 @@ import {
   projectAgentMessages,
 } from "../agent/agent-messages/index.js";
 import { HostInstructionInbox } from "../host-instructions/inbox.js";
-import * as atomicFile from "../atomic-file.js";
+
 import * as privateFiles from "../private-files.js";
 import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
@@ -681,16 +681,19 @@ async function waitForCapturedLog(
         });
         const writing = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
-        const write = atomicFile.writeJsonFileAtomic;
-        const blocked = vi
-          .spyOn(atomicFile, "writeJsonFileAtomic")
-          .mockImplementationOnce(async (...args) => {
-            writing.resolve();
-            await release.promise;
-            await write(...args);
-          });
+        const save = agentStorage.upsert.bind(agentStorage);
+        const pending = vi.spyOn(agentStorage, "upsert").mockImplementationOnce(async (row) => {
+          writing.resolve();
+          await release.promise;
+          await save(row);
+        });
         const clear = agentManager.clearAgentAttention(ids[0]!);
-        const flush = vi.spyOn(agentStorage, "flush");
+        // SQLite writes synchronously. Hold the queued change across the read boundary.
+        const drain = agentStorage.flush.bind(agentStorage);
+        const flush = vi.spyOn(agentStorage, "flush").mockImplementationOnce(async () => {
+          await clear;
+          await drain();
+        });
         try {
           await withTimeout(writing.promise, 5000, "Expected pending attention write");
           const poll = read({ since: second?.checkpoint });
@@ -700,7 +703,7 @@ async function waitForCapturedLog(
         } finally {
           release.resolve();
           await clear;
-          blocked.mockRestore();
+          pending.mockRestore();
           flush.mockRestore();
         }
         const changedAt = new Date().toISOString();

@@ -12,7 +12,7 @@ import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type {
   AgentClient,

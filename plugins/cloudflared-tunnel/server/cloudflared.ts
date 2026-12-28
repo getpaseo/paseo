@@ -100,6 +100,7 @@ export function createCloudflaredTunnelProvider(
 
       report({ type: "connecting" });
 
+      // Named tunnels are unsupported because the Cloudflare dashboard sets their routing.
       const child = spawnProcess(binary, ["tunnel", "--no-autoupdate", "--url", targetUrl], {
         env,
         shell: false,

@@ -3,30 +3,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import {
-  DEFAULT_NOTIFICATION_PREFERENCES,
-  type NotificationKind,
-} from "@getpaseo/protocol/notification-preferences";
+import { DEFAULT_NOTIFICATION_PREFERENCES } from "@getpaseo/protocol/notification-preferences";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { AgentSnapshotPayload } from "./messages.js";
-import {
-  createPushNotifications,
-  type PushNotificationSender,
-  type PushPayload,
-} from "./push/index.js";
+import { createPushNotifications, type PushPayload } from "./push/index.js";
+import { RecordingPushNotifications } from "./test-utils/recording-push-notifications.js";
 import { PRESENCE_THRESHOLD_MS } from "./agent-attention-policy.js";
-
-class RecordingPushNotificationSender implements PushNotificationSender {
-  readonly sent: PushPayload[] = [];
-  readonly sentWithKind: Array<{ payload: PushPayload; kind?: NotificationKind }> = [];
-
-  async send(payload: PushPayload, kind?: NotificationKind): Promise<void> {
-    this.sent.push(payload);
-    this.sentWithKind.push({ payload, kind });
-  }
-}
 
 /**
  * Tests for client activity tracking and smart notifications.
@@ -52,11 +36,11 @@ describe("client activity tracking", () => {
   let daemon: TestPaseoDaemon;
   let client1: DaemonClient;
   let client2: DaemonClient;
-  let pushNotifications: RecordingPushNotificationSender;
+  let pushNotifications: RecordingPushNotifications;
 
   beforeEach(async () => {
-    pushNotifications = new RecordingPushNotificationSender();
-    daemon = await createTestPaseoDaemon({ pushNotificationSender: pushNotifications });
+    pushNotifications = new RecordingPushNotifications();
+    daemon = await createTestPaseoDaemon({ pushNotifications });
   });
 
   afterEach(async () => {
@@ -106,6 +90,10 @@ describe("client activity tracking", () => {
         resolve({ type: "attention_required", ...notification });
       });
     });
+  }
+
+  function waitForRunning(client: DaemonClient, agentId: string): Promise<AgentSnapshotPayload> {
+    return client.waitForAgentUpsert(agentId, (snapshot) => snapshot.status === "running");
   }
 
   function waitForAssistantTimeline(
@@ -264,6 +252,29 @@ describe("client activity tracking", () => {
       expect(attention.reason).toBe("finished");
       expect(attention.shouldNotify).toBe(false);
       expect(pushNotifications.sent).toHaveLength(1);
+    }, 120000);
+
+    test("no push when the user cancels a running turn", async () => {
+      client1 = await createClient();
+
+      const agent = await createAgent({
+        client: client1,
+        title: "Cancel Push Test",
+      });
+
+      await client1.sendMessage(agent.id, "Wait until interrupted");
+      await waitForRunning(client1, agent.id);
+      await client1.cancelAgent(agent.id);
+      expect((await client1.waitForFinish(agent.id, 10000)).status).toBe("idle");
+      expect((await client1.fetchAgent(agent.id))?.agent.requiresAttention).toBe(false);
+      expect(pushNotifications.sent).toHaveLength(0);
+
+      // A turn that runs to its end afterwards still pushes, and its push is the only one.
+      const attention = waitForAttentionRequired(client1, agent.id);
+      await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
+      expect((await attention).reason).toBe("finished");
+      expect(pushNotifications.sent).toHaveLength(1);
+      expect((await client1.fetchAgent(agent.id))?.agent.attentionReason).toBe("finished");
     }, 120000);
   });
 

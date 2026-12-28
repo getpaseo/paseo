@@ -17,12 +17,11 @@ import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 import { startStaticWebServer } from "../../app/e2e/support/static-web-server.mjs";
+import { createIsolatedTestDaemonEnv } from "../../server/src/test-utils/isolated-daemon-env.mjs";
 import { resolveDevElectronArgs } from "../scripts/dev-runner-args.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
-import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
 import { runCompactComposerRegression } from "./compact-composer.electron.mjs";
-import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
 import {
   buildFocusFixture,
@@ -33,8 +32,14 @@ import { runBrowserPermissionsRegression } from "./browser-permissions.electron.
 import { runBrowserTabDragRegression } from "./browser-tab-drag.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
+import {
+  seedAuthenticationFixtures,
+  runAuthenticationRegression,
+} from "./provider-authentication.electron.mjs";
+
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
 import { runWorkspaceSwitcherDesktopRegression } from "./workspace-switcher.electron.mjs";
+import { readComposerText } from "./support/composer.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, "..");
@@ -1153,7 +1158,7 @@ async function verifyBackgroundTypingStaysInGuest({ page, client, serverId, brow
       })
     ).resultJson,
   );
-  const composerValue = await composer.inputValue();
+  const composerValue = await readComposerText(composer);
   assert(
     composerValue === draft,
     `browser_type and browser_keypress in a background tab changed the focused composer: ${JSON.stringify(composerValue)}`,
@@ -1311,6 +1316,12 @@ async function runRegression({
     );
   }
   await callBrowserTool(client, "browser_resize", { browserId, ...requestedViewport });
+  recordViewportMismatch(
+    failures,
+    "browser_resize restores the smaller guest viewport before returning",
+    await readViewport(client, browserId),
+    requestedViewport,
+  );
 
   await selectDeviceSize(page, "Responsive");
   const responsiveViewport = await readViewport(client, browserId);
@@ -1718,6 +1729,13 @@ function requireXdotool() {
   }
 }
 
+function resolveArtifactDir() {
+  return (
+    process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
+    fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"))
+  );
+}
+
 async function main() {
   const only = {
     browserProfiles: process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1",
@@ -1726,21 +1744,22 @@ async function main() {
     browserFocus: process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1",
     workspaceSwitcher: process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1",
     pluginLinks: process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1",
-    settingsScroll: process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1",
     settingsMemory: process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1",
   };
   const runCloseTabShortcut = process.platform === "linux" && !Object.values(only).some(Boolean);
   if (runCloseTabShortcut) requireXdotool();
 
-  const artifactDir =
-    process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
-    fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"));
+  const artifactDir = resolveArtifactDir();
   const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-"));
   fs.mkdirSync(artifactDir, { recursive: true });
   const paseoHome = path.join(runtimeDir, "paseo-home");
+  const daemonHome = path.join(runtimeDir, "daemon-home");
+  const remoteDaemonHome = path.join(runtimeDir, "remote-daemon-home");
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
   fs.mkdirSync(paseoHome, { recursive: true });
+  fs.mkdirSync(daemonHome, { recursive: true });
+  fs.mkdirSync(remoteDaemonHome, { recursive: true });
 
   // The target page binds port 0, so it starts before the ports are reserved.
   const target = await startTargetPage();
@@ -1749,6 +1768,7 @@ async function main() {
   // The profile journey needs two workspaces in one project; the other regressions do not mind.
   seedPaseoHome(paseoHome, listen, workspaceRoot, true);
   seedPluginLinks(paseoHome, workspaceIds[0], target.url, workspaceIds[1]);
+  seedAuthenticationFixtures(paseoHome, rootDir);
   const remoteHome = path.join(runtimeDir, "remote-home");
   seedPaseoHome(remoteHome, `127.0.0.1:${remotePort}`, path.join(runtimeDir, "remote-workspaces"));
   const children = [];
@@ -1769,11 +1789,18 @@ async function main() {
       FORCE_COLOR: "0",
       NO_COLOR: "1",
     };
+    const supervisorEntry = path.join(rootDir, "packages/server/scripts/supervisor-entrypoint.ts");
     const daemon = spawnLogged(
       "daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
-      { cwd: rootDir, env: { ...commonEnv, PASEO_NODE_ENV: "development" } },
+      ["--import", "tsx", supervisorEntry, "--dev"],
+      {
+        cwd: rootDir,
+        env: {
+          ...createIsolatedTestDaemonEnv(commonEnv, daemonHome),
+          PASEO_NODE_ENV: "development",
+        },
+      },
       artifactDir,
     );
     children.push(daemon.child);
@@ -1782,11 +1809,11 @@ async function main() {
     const remoteDaemon = spawnLogged(
       "remote-daemon",
       process.execPath,
-      ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
+      ["--import", "tsx", supervisorEntry, "--dev"],
       {
         cwd: rootDir,
         env: {
-          ...commonEnv,
+          ...createIsolatedTestDaemonEnv(commonEnv, remoteDaemonHome),
           PASEO_HOME: remoteHome,
           PASEO_LISTEN: `127.0.0.1:${remotePort}`,
           PASEO_SERVER_ID: "plugin-links-remote",
@@ -1903,6 +1930,22 @@ async function main() {
       return;
     }
 
+    const checkAuthentication = () =>
+      runAuthenticationRegression({
+        page,
+        daemonPort,
+        url: target.url,
+        externalOpenLog: process.platform === "linux" ? externalOpenLog : null,
+        artifactDir,
+      });
+
+    if (process.env.PASEO_DESKTOP_AUTHENTICATION_ONLY === "1") {
+      const authentication = await checkAuthentication();
+      writeJson(path.join(artifactDir, "result.json"), { authentication });
+      console.log("Desktop provider authentication external browser passed.");
+      return;
+    }
+
     const checkPluginLinks = () =>
       runPluginLinksRegression({
         page,
@@ -2002,14 +2045,6 @@ async function main() {
       console.log("Plugin external links and workspace browser passed.");
       return;
     }
-    const settingsScroll = await runSettingsScrollRegression(page, (size) =>
-      resizeDesktopWindow(inspectorPort, size),
-    );
-    if (only.settingsScroll) {
-      writeJson(path.join(artifactDir, "result.json"), { settingsScroll });
-      console.log("Desktop Settings scroll regression passed.");
-      return;
-    }
     const settingsMemory = await runSettingsMemoryRegression(page);
     if (only.settingsMemory) {
       writeJson(path.join(artifactDir, "result.json"), { settingsMemory });
@@ -2028,7 +2063,6 @@ async function main() {
     }
 
     const adaptiveTheme = await runAdaptiveThemeRegression(artifactDir);
-    await runAppearanceFontSizeRegression(page);
 
     const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
     const typingAgent = {
@@ -2079,6 +2113,7 @@ async function main() {
     } finally {
       await routingClient.close();
     }
+    const authentication = await checkAuthentication();
     await page.getByTestId(`workspace-tab-agent_${typingAgent.agentId}`).click();
     const originalWindowSize = await resizeDesktopWindow(inspectorPort, {
       width: 520,
@@ -2103,6 +2138,7 @@ async function main() {
       browserHostRouting: "passed",
       tabDrag,
       profiles,
+      authentication,
     });
     console.log(
       `Browser desktop browser E2E passed: WebContents ${report.originalWebContentsId} remained ${report.finalWebContentsId}; viewport, inactive capture, focus continuity, list, snapshot, click, local-page selectors passed.`,

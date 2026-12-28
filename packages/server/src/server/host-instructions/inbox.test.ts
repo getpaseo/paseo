@@ -1,14 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
-import os from "node:os";
+import { mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privateFiles from "../private-files.js";
@@ -30,7 +22,7 @@ describe("host instruction inbox", () => {
   };
 
   beforeEach(async () => {
-    home = mkdtempSync(path.join(os.tmpdir(), "paseo-instruction-test-"));
+    home = createTempDirSync("paseo-instruction-test-", { cleanup: "manual" });
     now = 100_000;
     inbox = await HostInstructionInbox.open(home, () => now);
     instruction = {
@@ -41,7 +33,7 @@ describe("host instruction inbox", () => {
     };
   });
 
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  afterEach(() => removeTempDirSync(home));
 
   it("authenticates a scoped source across restart and invalidates it on revocation", async () => {
     const grant = await inbox.createGrant(grantConfig);
@@ -505,7 +497,7 @@ describe("host instruction inbox", () => {
       const acknowledgments = await Promise.allSettled([sendReply(), sendReply()]);
       expect(acknowledgments.map((result) => result.status)).toEqual(["rejected", "rejected"]);
     } finally {
-      rmdirSync(file);
+      removeTempDirSync(file);
       renameSync(saved, file);
     }
     const restarted = await HostInstructionInbox.open(home, () => now);
