@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import {
+  acknowledgeDeferredRefresh,
   applyPushedReport,
   nextUsagePollDelayMs,
   resolveUsageReport,
@@ -9,12 +10,13 @@ import {
   resolveAgentUsageView,
   replaceReport,
   resolveUsageRefresh,
+  isUsageHostPending,
   resolveUsageHostId,
   resolveUsageModalHostId,
   resolveUsageView,
   settleReports,
   upsertReport,
-  usageWindowRowLabel,
+  usagePinRowLabel,
   type UsageHost,
   type UsageQueryState,
 } from "./model";
@@ -94,6 +96,37 @@ describe("resolveUsageView", () => {
     ).toEqual({ kind: "error", message: "boom" });
   });
 
+  it("keeps cached reports when the host disconnects and shows unavailable only without cache", () => {
+    const reports = [entry({})];
+    expect(
+      resolveUsageView({
+        hostLabel: "Laptop",
+        isConnected: false,
+        supportsUsage: true,
+        query: ready(reports),
+      }),
+    ).toEqual({ kind: "ready", reports, isRefreshing: false, refreshFailed: false });
+
+    expect(
+      resolveUsageView({
+        hostLabel: "Laptop",
+        isConnected: false,
+        supportsUsage: true,
+        query: { data: undefined, error: null, isFetching: false },
+      }),
+    ).toEqual({ kind: "unavailable", message: "Connect to Laptop to see usage" });
+
+    expect(
+      resolveUsageView({
+        hostLabel: "Laptop",
+        isConnected: false,
+        supportsUsage: true,
+        enabled: false,
+        query: ready(reports),
+      }),
+    ).toMatchObject({ kind: "off" });
+  });
+
   it("shows a failed Refresh all alongside the reports still on screen", () => {
     const reports = [entry({})];
     expect(
@@ -113,11 +146,50 @@ afterEach(async () => {
 });
 
 const hosts: UsageHost[] = [
-  { serverId: "offline", label: "Offline", isConnected: false, supportsUsage: true },
-  { serverId: "old", label: "Old", isConnected: true, supportsUsage: false },
-  { serverId: "a", label: "Alpha", isConnected: true, supportsUsage: true },
-  { serverId: "b", label: "Beta", isConnected: true, supportsUsage: true },
+  {
+    serverId: "offline",
+    label: "Offline",
+    isConnected: false,
+    isConnecting: false,
+    supportsUsage: true,
+  },
+  { serverId: "old", label: "Old", isConnected: true, isConnecting: false, supportsUsage: false },
+  { serverId: "a", label: "Alpha", isConnected: true, isConnecting: false, supportsUsage: true },
+  { serverId: "b", label: "Beta", isConnected: true, isConnecting: false, supportsUsage: true },
 ];
+
+describe("isUsageHostPending", () => {
+  const connecting: UsageHost = {
+    serverId: "connecting",
+    label: "Connecting",
+    isConnected: false,
+    isConnecting: true,
+    supportsUsage: false,
+  };
+
+  it("waits while no host reports usage yet and one is still connecting", () => {
+    expect(
+      isUsageHostPending({
+        pickedServerId: null,
+        activeServerId: null,
+        hosts: [hosts[1]!, connecting],
+      }),
+    ).toBe(true);
+  });
+
+  it("stops waiting once a host reports usage, or once no host is left connecting", () => {
+    expect(
+      isUsageHostPending({
+        pickedServerId: null,
+        activeServerId: null,
+        hosts: [...hosts, connecting],
+      }),
+    ).toBe(false);
+    expect(
+      isUsageHostPending({ pickedServerId: null, activeServerId: null, hosts: hosts.slice(0, 2) }),
+    ).toBe(false);
+  });
+});
 
 describe("resolveUsageHostId", () => {
   const choose = (pickedServerId: string | null, activeServerId: string | null) =>
@@ -139,12 +211,23 @@ describe("resolveUsageHostId", () => {
     expect(choose(null, "old")).toBe("a");
   });
 
+  it("keeps a disconnected host that reports usage while no connected host does", () => {
+    const away = hosts.map((host) => ({ ...host, isConnected: false }));
+    expect(resolveUsageHostId({ pickedServerId: "b", activeServerId: "a", hosts: away })).toBe("b");
+    expect(resolveUsageHostId({ pickedServerId: null, activeServerId: "a", hosts: away })).toBe(
+      "a",
+    );
+    expect(resolveUsageHostId({ pickedServerId: null, activeServerId: null, hosts: away })).toBe(
+      "offline",
+    );
+  });
+
   it("has no host when none reports usage", () => {
     expect(
       resolveUsageHostId({
         pickedServerId: "old",
         activeServerId: "old",
-        hosts: hosts.slice(0, 2),
+        hosts: [hosts[1]!],
       }),
     ).toBeNull();
   });
@@ -181,18 +264,28 @@ describe("resolveUsageModalHostId", () => {
       resolveUsageModalHostId({ pickedServerId: null, activeServerId: null, hosts: [] }),
     ).toBeNull();
   });
+
+  it("keeps an away host that reports usage when no connected host is available", () => {
+    const away = hosts.map((host) => Object.assign({}, host, { isConnected: false }));
+    expect(resolveUsageModalHostId({ pickedServerId: "b", activeServerId: "a", hosts: away })).toBe(
+      "b",
+    );
+    expect(
+      resolveUsageModalHostId({ pickedServerId: null, activeServerId: "a", hosts: away }),
+    ).toBe("a");
+  });
 });
 
-describe("usageWindowRowLabel", () => {
+describe("usagePinRowLabel", () => {
   it("names the window, its percent and its reset after what pinning it pins", () => {
     expect(
-      usageWindowRowLabel({
+      usagePinRowLabel({
         pinLabel: "Pin Claude Session",
         value: "31%",
         trailing: "resets in 2h",
       }),
     ).toBe("Pin Claude Session, 31% · resets in 2h");
-    expect(usageWindowRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
+    expect(usagePinRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
       "Pin Codex Weekly, —",
     );
   });
@@ -338,6 +431,38 @@ describe("nextUsagePollDelayMs", () => {
       nextUsagePollDelayMs({ ...schedule, reports: [manualFailed], updatedAt: 0, now: 5 }),
     ).toBe(300_000);
   });
+
+  it("keeps transient deferred reports out of 60s error polling and waits for retryAt when sooner", () => {
+    const deferred: UsageReportEntry = {
+      ...entry({}),
+      refreshDeferred: {
+        reason: "Rate limited by Claude.",
+        retryAt: new Date(3_600_000).toISOString(),
+      },
+    };
+    // Far retryAt stays on normal 5m interval.
+    expect(nextUsagePollDelayMs({ ...schedule, reports: [deferred], updatedAt: 0, now: 5 })).toBe(
+      300_000,
+    );
+    // Sooner retryAt wakes up at retryAt, not before.
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [deferred],
+        updatedAt: 3_500_000,
+        now: 3_500_000,
+      }),
+    ).toBe(100_000);
+    // Past retryAt on an available deferred report still stays on normal 5m interval (not 60s error polling).
+    expect(
+      nextUsagePollDelayMs({
+        ...schedule,
+        reports: [deferred],
+        updatedAt: 3_600_000,
+        now: 3_600_000,
+      }),
+    ).toBe(300_000);
+  });
 });
 
 describe("upsertReport", () => {
@@ -444,6 +569,37 @@ describe("resolveAgentUsageView", () => {
       }),
     ).toEqual({ kind: "error", message: "Unable to load usage: Unknown agent" });
   });
+
+  it("keeps cached agent reports across disconnect and shows nothing when disconnected without cache", () => {
+    expect(
+      resolveAgentUsageView({
+        canReport: true,
+        isConnected: false,
+        query: { data: [report], error: null, isFetching: false },
+      }),
+    ).toEqual({ kind: "ready", reports: [report] });
+    expect(
+      resolveAgentUsageView({
+        canReport: true,
+        isConnected: false,
+        query: { data: [report], error: new Error("Host is not connected"), isFetching: false },
+      }),
+    ).toEqual({ kind: "ready", reports: [report] });
+    expect(
+      resolveAgentUsageView({
+        canReport: true,
+        isConnected: false,
+        query: idle,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      resolveAgentUsageView({
+        canReport: false,
+        isConnected: false,
+        query: { data: [report], error: null, isFetching: false },
+      }),
+    ).toEqual({ kind: "none" });
+  });
 });
 
 it("resolves retained usage and successful time without inventing old-daemon history", () => {
@@ -466,6 +622,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: true,
     messages: ["Rate limited"],
+    deferredRetryAt: null,
     notice: null,
   });
   expect(resolveUsageReport({ ...failure, lastSuccessful: undefined }, i18n.t)).toEqual({
@@ -477,6 +634,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: null,
     retained: false,
     messages: ["Rate limited"],
+    deferredRetryAt: null,
     notice: null,
   });
   expect(resolveUsageReport(success, i18n.t)).toEqual({
@@ -488,6 +646,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     forecastAt: success.fetchedAt,
     retained: false,
     messages: [],
+    deferredRetryAt: null,
     notice: null,
   });
 });
@@ -613,4 +772,60 @@ it("disabled host shows off even with cached reports", () => {
       query: { data: [], error: null, isFetching: false },
     }),
   ).toMatchObject({ kind: "off" });
+});
+
+it("keeps transient deferred reports calm until explicitly refreshed, then shows a muted retry notice until cooldown clears", () => {
+  const retryAt = "2026-01-01T00:22:00.000Z";
+  const now = Date.parse("2026-01-01T00:12:00.000Z");
+  const deferred: UsageReportEntry = {
+    ...entry({ windows: [{ id: "weekly", label: "Weekly", usedPct: 34 }] }),
+    fetchedAt: "2026-01-01T00:12:00.000Z",
+    successfulAt: "2026-01-01T00:00:00.000Z",
+    refreshDeferred: { reason: "Rate limited by Claude.", retryAt },
+  };
+
+  // Passive transient backoff: no error messages, no inline notice, honest successfulAt, retryAt available for tooltip.
+  expect(resolveUsageReport(deferred, i18n.t, now)).toMatchObject({
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 34 }],
+    successfulAt: "2026-01-01T00:00:00.000Z",
+    retained: false,
+    messages: [],
+    notice: null,
+    deferredRetryAt: retryAt,
+  });
+
+  // After explicit Refresh during cooldown: subtle muted inline notice with live countdown.
+  const acknowledged = acknowledgeDeferredRefresh(deferred);
+  expect(acknowledged.deferredRefreshAcknowledged).toBe(true);
+  expect(acknowledgeDeferredRefresh(entry({})).deferredRefreshAcknowledged).toBeUndefined();
+  expect(resolveUsageReport(acknowledged, i18n.t, now)).toMatchObject({
+    messages: [],
+    notice: "Rate limited · retrying in 10m",
+    deferredRetryAt: retryAt,
+  });
+  // Once retryAt passes, notice clears.
+  expect(resolveUsageReport(acknowledged, i18n.t, Date.parse(retryAt)).notice).toBeNull();
+
+  // Live push during cooldown preserves acknowledgement; recovery clears it.
+  const pushedDuringCooldown: UsageReportEntry = {
+    ...deferred,
+    fetchedAt: "2026-01-01T00:15:00.000Z",
+    successfulAt: "2026-01-01T00:15:00.000Z",
+  };
+  const updated = applyPushedReport([acknowledged], pushedDuringCooldown);
+  expect(updated?.[0]?.deferredRefreshAcknowledged).toBe(true);
+
+  const recovered: UsageReportEntry = {
+    ...entry({ windows: [{ id: "weekly", label: "Weekly", usedPct: 36 }] }),
+    fetchedAt: "2026-01-01T00:23:00.000Z",
+    successfulAt: "2026-01-01T00:23:00.000Z",
+  };
+  const settled = settleReports(updated, [recovered]);
+  expect(settled[0]?.deferredRefreshAcknowledged).toBeUndefined();
+  expect(
+    resolveUsageReport(settled[0]!, i18n.t, Date.parse("2026-01-01T00:23:00.000Z")),
+  ).toMatchObject({
+    notice: null,
+    deferredRetryAt: null,
+  });
 });

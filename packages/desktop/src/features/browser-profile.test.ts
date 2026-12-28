@@ -2,24 +2,27 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { getBrowserPartition, PASEO_BROWSER_PROFILE_PARTITION } from "./browser-partition.js";
 import {
   clearPaseoBrowserProfile,
-  deleteBrowserProfilePartitionDirectory,
-  getBrowserProfilePartition,
+  deleteBrowserProfilePartitionDirectories,
   getLegacyPaseoBrowserProfileSession,
   getPaseoBrowserProfileSession,
   getPaseoBrowserProfileSessions,
-  isNamedBrowserProfileSlug,
-  isPaseoBrowserProfilePartition,
   listBrowserPartitionDirectories,
-  listDiskHostBrowserProxyPartitions,
   listPaseoBrowserProfileGuests,
-  PASEO_BROWSER_PROFILE_PARTITION,
   pruneOrphanedBrowserProfilePartitions,
   readHostBrowserProxyPartitions,
   readLegacyPaseoBrowserIds,
 } from "./browser-profile.js";
-import { getHostBrowserProxyPartition } from "./browser-proxy/partition.js";
+
+function getHostBrowserProxyPartition(serverId: string, profileSlug = "default"): string {
+  return getBrowserPartition({ kind: "host", serverId }, profileSlug);
+}
+
+function directoryOf(partition: string): string {
+  return partition.slice("persist:".length);
+}
 
 function createFakeSession() {
   return {
@@ -29,34 +32,37 @@ function createFakeSession() {
   };
 }
 
-describe("browser profile partition naming", () => {
-  it("maps default and named slugs to persistent partitions", () => {
-    expect(getBrowserProfilePartition("default")).toBe(PASEO_BROWSER_PROFILE_PARTITION);
-    expect(getBrowserProfilePartition("work")).toBe("persist:paseo-profile-work");
-    expect(isNamedBrowserProfileSlug("work")).toBe(true);
-    expect(isNamedBrowserProfileSlug("default")).toBe(false);
-    expect(isNamedBrowserProfileSlug("Work")).toBe(false);
-    expect(isNamedBrowserProfileSlug("a--b")).toBe(false);
-    expect(isPaseoBrowserProfilePartition(PASEO_BROWSER_PROFILE_PARTITION)).toBe(true);
-    expect(isPaseoBrowserProfilePartition("persist:paseo-profile-work")).toBe(true);
-    expect(isPaseoBrowserProfilePartition("persist:paseo-profile-default")).toBe(false);
-    expect(isPaseoBrowserProfilePartition("persist:other")).toBe(false);
-  });
-
-  it("deletes a named profile partition directory and refuses default", async () => {
+describe("browser profile partition directories", () => {
+  it("deletes a named profile's local and host-proxied directories and refuses default", async () => {
     const userData = await mkdtemp(path.join(os.tmpdir(), "paseo-partitions-"));
     try {
-      const workDir = path.join(userData, "Partitions", "paseo-profile-work");
-      const defaultDir = path.join(userData, "Partitions", "paseo-browser");
-      await mkdir(workDir, { recursive: true });
-      await mkdir(defaultDir, { recursive: true });
+      const partitions = (name: string) => path.join(userData, "Partitions", name);
+      const workDir = partitions("paseo-profile-work");
+      const hostWorkDir = partitions(directoryOf(getHostBrowserProxyPartition("remote-a", "work")));
+      const otherHostWorkDir = partitions(
+        directoryOf(getHostBrowserProxyPartition("remote-b", "work")),
+      );
+      const kept = [
+        partitions("paseo-browser"),
+        partitions(directoryOf(getHostBrowserProxyPartition("remote-a"))),
+        partitions(directoryOf(getHostBrowserProxyPartition("remote-a", "customer"))),
+        partitions("paseo-profile-customer"),
+      ];
+      for (const dir of [workDir, hostWorkDir, otherHostWorkDir, ...kept]) {
+        await mkdir(dir, { recursive: true });
+      }
       await writeFile(path.join(workDir, "Cookies"), "alice");
+      await writeFile(path.join(hostWorkDir, "Cookies"), "alice-on-host");
 
-      await deleteBrowserProfilePartitionDirectory(userData, "work");
+      await deleteBrowserProfilePartitionDirectories(userData, "work");
 
-      await expect(stat(workDir)).rejects.toThrow();
-      expect((await stat(defaultDir)).isDirectory()).toBe(true);
-      await expect(deleteBrowserProfilePartitionDirectory(userData, "default")).rejects.toThrow();
+      for (const dir of [workDir, hostWorkDir, otherHostWorkDir]) {
+        await expect(stat(dir)).rejects.toThrow();
+      }
+      for (const dir of kept) {
+        expect((await stat(dir)).isDirectory()).toBe(true);
+      }
+      await expect(deleteBrowserProfilePartitionDirectories(userData, "default")).rejects.toThrow();
     } finally {
       await rm(userData, { recursive: true, force: true });
     }
@@ -109,9 +115,9 @@ describe("listPaseoBrowserProfileGuests", () => {
 });
 
 describe("getPaseoBrowserProfileSessions", () => {
-  it("scopes single-profile clearing to only that profile session", () => {
+  function createSessions() {
     const byPartition = new Map<string, ReturnType<typeof createFakeSession>>();
-    const sessions = {
+    return {
       fromPartition: vi.fn((partition: string) => {
         let existing = byPartition.get(partition);
         if (!existing) {
@@ -121,44 +127,80 @@ describe("getPaseoBrowserProfileSessions", () => {
         return existing;
       }),
     };
+  }
+  const openedPartitions = (sessions: ReturnType<typeof createSessions>) =>
+    sessions.fromPartition.mock.calls.map(([partition]) => partition);
 
-    const directories = [
-      "paseo-profile-work",
-      "paseo-profile-customer",
-      "paseo-browser-11111111-1111-4111-8111-111111111111",
-    ];
+  const hostDefault = getHostBrowserProxyPartition("remote-host-1");
+  const hostWork = getHostBrowserProxyPartition("remote-host-1", "work");
+  const otherHostWork = getHostBrowserProxyPartition("remote-host-2", "work");
+  const hostCustomer = getHostBrowserProxyPartition("remote-host-1", "customer");
+  const legacy = "paseo-browser-11111111-1111-4111-8111-111111111111";
+  const directories = [
+    "paseo-profile-work",
+    "paseo-profile-customer",
+    legacy,
+    directoryOf(hostDefault),
+    directoryOf(otherHostWork),
+    directoryOf(hostCustomer),
+    "unrelated",
+  ];
 
-    const workOnly = getPaseoBrowserProfileSessions(sessions, directories, { slug: "work" });
-    expect(workOnly).toHaveLength(1);
-    expect(sessions.fromPartition).toHaveBeenCalledWith("persist:paseo-profile-work");
-
-    sessions.fromPartition.mockClear();
-    const hostPartition = getHostBrowserProxyPartition("remote-host-1");
-    const defaultWithHost = getPaseoBrowserProfileSessions(sessions, directories, {
-      slug: "default",
-      hostPartitions: [hostPartition],
+  it("clears a named profile across the local route and every host route", () => {
+    const sessions = createSessions();
+    const work = getPaseoBrowserProfileSessions(sessions, directories, {
+      slug: "work",
+      hostPartitions: [hostWork, hostDefault],
     });
-    expect(defaultWithHost).toHaveLength(3);
-    expect(sessions.fromPartition.mock.calls.map(([p]) => p)).toEqual([
-      PASEO_BROWSER_PROFILE_PARTITION,
-      "persist:paseo-browser-11111111-1111-4111-8111-111111111111",
-      hostPartition,
+    expect(work).toHaveLength(3);
+    expect(openedPartitions(sessions)).toEqual([
+      "persist:paseo-profile-work",
+      otherHostWork,
+      hostWork,
     ]);
+  });
 
-    sessions.fromPartition.mockClear();
+  it("clears Default across the local route, legacy tabs, and every host route", () => {
+    const sessions = createSessions();
+    const defaults = getPaseoBrowserProfileSessions(sessions, directories, {
+      slug: "default",
+      hostPartitions: [hostWork, getHostBrowserProxyPartition("remote-host-3")],
+    });
+    expect(defaults).toHaveLength(4);
+    expect(openedPartitions(sessions)).toEqual([
+      PASEO_BROWSER_PROFILE_PARTITION,
+      `persist:${legacy}`,
+      hostDefault,
+      getHostBrowserProxyPartition("remote-host-3"),
+    ]);
+  });
+
+  it("clears every profile and route, including live sessions, without a slug", () => {
+    const sessions = createSessions();
     const liveSession = createFakeSession();
     const all = getPaseoBrowserProfileSessions(sessions, directories, {
-      hostPartitions: [hostPartition],
+      hostPartitions: [hostWork],
       liveSessions: [liveSession],
     });
     expect(all).toContain(liveSession);
-    expect(sessions.fromPartition.mock.calls.map(([p]) => p)).toEqual([
+    expect(openedPartitions(sessions)).toEqual([
       PASEO_BROWSER_PROFILE_PARTITION,
       "persist:paseo-profile-work",
       "persist:paseo-profile-customer",
-      "persist:paseo-browser-11111111-1111-4111-8111-111111111111",
-      hostPartition,
+      `persist:${legacy}`,
+      hostDefault,
+      otherHostWork,
+      hostCustomer,
+      hostWork,
     ]);
+  });
+
+  it("opens nothing for an invalid slug", () => {
+    const sessions = createSessions();
+    expect(getPaseoBrowserProfileSessions(sessions, directories, { slug: "Not Valid" })).toEqual(
+      [],
+    );
+    expect(sessions.fromPartition).not.toHaveBeenCalled();
   });
 
   it("reads host proxy and legacy browser IDs safely", () => {
@@ -220,30 +262,30 @@ describe("clearPaseoBrowserProfile", () => {
 });
 
 describe("partition directory discovery", () => {
-  it("lists partition directories and host proxy partitions on disk", async () => {
+  it("lists partition directories and prunes orphaned profiles on every route", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "paseo-partitions-list-"));
     try {
       expect(await listBrowserPartitionDirectories(directory)).toEqual([]);
-      expect(listDiskHostBrowserProxyPartitions(directory)).toEqual([]);
 
-      const hostDir = getHostBrowserProxyPartition("remote-a").slice("persist:".length);
-      for (const name of ["paseo-profile-work", hostDir, "unrelated"]) {
+      const hostDefaultDir = directoryOf(getHostBrowserProxyPartition("remote-a"));
+      const hostWorkDir = directoryOf(getHostBrowserProxyPartition("remote-a", "work"));
+      const hostOrphanDir = directoryOf(getHostBrowserProxyPartition("remote-a", "orphaned"));
+      for (const name of [
+        "paseo-profile-work",
+        "paseo-profile-orphaned",
+        hostDefaultDir,
+        hostWorkDir,
+        hostOrphanDir,
+        "unrelated",
+      ]) {
         await mkdir(path.join(directory, "Partitions", name), { recursive: true });
       }
       await writeFile(path.join(directory, "Partitions", "paseo-profile-file"), "");
 
-      expect((await listBrowserPartitionDirectories(directory)).sort()).toEqual(
-        ["paseo-profile-work", hostDir, "unrelated"].sort(),
-      );
-      expect(listDiskHostBrowserProxyPartitions(directory)).toEqual([`persist:${hostDir}`]);
-
-      await mkdir(path.join(directory, "Partitions", "paseo-profile-orphaned"), {
-        recursive: true,
-      });
       const pruned = await pruneOrphanedBrowserProfilePartitions(directory, new Set(["work"]));
       expect(pruned).toEqual(["orphaned"]);
       expect((await listBrowserPartitionDirectories(directory)).sort()).toEqual(
-        ["paseo-profile-work", hostDir, "unrelated"].sort(),
+        ["paseo-profile-work", hostDefaultDir, hostWorkDir, "unrelated"].sort(),
       );
     } finally {
       await rm(directory, { recursive: true, force: true });

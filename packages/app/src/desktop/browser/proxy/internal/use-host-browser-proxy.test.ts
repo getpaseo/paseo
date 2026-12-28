@@ -9,7 +9,7 @@ describe("resolveBrowserProxyPaneState", () => {
       resolveBrowserProxyPaneState({
         routing: { kind: "remote", support: "host_connecting" },
         effectiveRoutingMode: "host",
-        localPartition: "persist:paseo-browser",
+        profileSlug: "default",
         hostLabel: "devbox",
         proxyStatusSnapshot: null,
         ensureError: null,
@@ -27,11 +27,11 @@ describe("resolveBrowserProxyPaneState", () => {
       resolveBrowserProxyPaneState({
         routing: { kind: "remote", support: "host_offline" },
         effectiveRoutingMode: "host",
-        localPartition: "persist:paseo-browser",
+        profileSlug: "default",
         hostLabel: "devbox",
         proxyStatusSnapshot: {
           serverId: "srv-remote",
-          partition: "persist:paseo-browser-host-0123456789abcdef",
+          profilePartitions: { default: "persist:paseo-browser-host-0123456789abcdef" },
           status: "connecting",
           error: null,
           socksPort: null,
@@ -50,7 +50,7 @@ describe("resolveBrowserProxyPaneState", () => {
   it("keeps the prepared host partition mounted across transient host disconnects and reconnects", () => {
     const preparedSnapshot = {
       serverId: "srv-remote",
-      partition: "persist:paseo-browser-host-0123456789abcdef",
+      profilePartitions: { default: "persist:paseo-browser-host-0123456789abcdef" },
       status: "ready" as const,
       error: null,
       socksPort: 41234,
@@ -60,7 +60,7 @@ describe("resolveBrowserProxyPaneState", () => {
       resolveBrowserProxyPaneState({
         routing: { kind: "remote", support: "host_offline" },
         effectiveRoutingMode: "host",
-        localPartition: "persist:paseo-browser",
+        profileSlug: "default",
         hostLabel: "devbox",
         proxyStatusSnapshot: preparedSnapshot,
         ensureError: null,
@@ -68,7 +68,7 @@ describe("resolveBrowserProxyPaneState", () => {
       }),
     ).toEqual({
       kind: "ready",
-      partition: preparedSnapshot.partition,
+      partition: preparedSnapshot.profilePartitions.default,
       isRemoteHost: true,
       effectiveRoutingMode: "host",
       hostLabel: "devbox",
@@ -79,7 +79,7 @@ describe("resolveBrowserProxyPaneState", () => {
       resolveBrowserProxyPaneState({
         routing: { kind: "remote", support: "host_connecting" },
         effectiveRoutingMode: "host",
-        localPartition: "persist:paseo-browser",
+        profileSlug: "default",
         hostLabel: "devbox",
         proxyStatusSnapshot: preparedSnapshot,
         ensureError: null,
@@ -87,7 +87,7 @@ describe("resolveBrowserProxyPaneState", () => {
       }),
     ).toEqual({
       kind: "ready",
-      partition: preparedSnapshot.partition,
+      partition: preparedSnapshot.profilePartitions.default,
       isRemoteHost: true,
       effectiveRoutingMode: "host",
       hostLabel: "devbox",
@@ -106,11 +106,11 @@ describe("resolveBrowserProxyPaneState", () => {
       resolveBrowserProxyPaneState({
         routing: supportedRouting,
         effectiveRoutingMode: "host",
-        localPartition: "persist:paseo-browser",
+        profileSlug: "default",
         hostLabel: "devbox",
         proxyStatusSnapshot: {
           serverId: "srv-remote",
-          partition: "persist:paseo-browser-host-0123456789abcdef",
+          profilePartitions: { default: "persist:paseo-browser-host-0123456789abcdef" },
           status: "error",
           error: "Host disconnected",
           socksPort: 41234,
@@ -133,11 +133,11 @@ describe("resolveBrowserProxyPaneState", () => {
       resolveBrowserProxyPaneState({
         routing: supportedRouting,
         effectiveRoutingMode: "host",
-        localPartition: "persist:paseo-browser",
+        profileSlug: "default",
         hostLabel: "devbox",
         proxyStatusSnapshot: {
           serverId: "srv-remote",
-          partition: "persist:paseo-browser-host-0123456789abcdef",
+          profilePartitions: { default: "persist:paseo-browser-host-0123456789abcdef" },
           status: "ready",
           error: null,
           socksPort: 41234,
@@ -159,11 +159,11 @@ describe("resolveBrowserProxyPaneState", () => {
       resolveBrowserProxyPaneState({
         routing: supportedRouting,
         effectiveRoutingMode: "host",
-        localPartition: "persist:paseo-browser",
+        profileSlug: "default",
         hostLabel: "devbox",
         proxyStatusSnapshot: {
           serverId: "srv-remote",
-          partition: "persist:paseo-browser-host-0123456789abcdef",
+          profilePartitions: { default: "persist:paseo-browser-host-0123456789abcdef" },
           status: "error",
           error: "Unable to create ticket",
           socksPort: null,
@@ -185,7 +185,7 @@ describe("resolveBrowserProxyPaneState", () => {
     const routedTarget = { via: "unix:///tmp/paseo.sock", serverId: "srv-dev" };
     const input = {
       effectiveRoutingMode: "host" as const,
-      localPartition: "persist:paseo-browser",
+      profileSlug: "default",
       hostLabel: "dev",
       ensureError: null,
       onRetry: noop,
@@ -212,7 +212,7 @@ describe("resolveBrowserProxyPaneState", () => {
           routing,
           proxyStatusSnapshot: {
             serverId: "srv-dev",
-            partition: "persist:paseo-browser-host-dev",
+            profilePartitions: { default: "persist:paseo-browser-host-dev" },
             status: "ready",
             error: null,
             socksPort: 41000,
@@ -250,13 +250,111 @@ describe("resolveBrowserProxyPaneState", () => {
           routing: { kind: "remote", support: "host_connecting" },
           proxyStatusSnapshot: {
             serverId: "srv-dev",
-            partition: "persist:paseo-browser-host-dev",
+            profilePartitions: { default: "persist:paseo-browser-host-dev" },
             status: "ready",
             error: null,
             socksPort: 41000,
           },
         }),
       ).toMatchObject({ kind: "ready", proxyStatus: "reconnecting" });
+    });
+  });
+
+  describe("browser profiles", () => {
+    const hostDefault = "persist:paseo-browser-host-0123456789abcdef";
+    const hostWork = `${hostDefault}-profile-work`;
+    const supportedRouting = {
+      kind: "remote" as const,
+      support: "supported" as const,
+      target: "tcp://10.0.0.5:6767",
+    };
+    const base = {
+      hostLabel: "devbox",
+      ensureError: null,
+      onRetry: noop,
+    };
+
+    it("mounts the local partition of the tab's profile when routing locally", () => {
+      expect(
+        resolveBrowserProxyPaneState({
+          ...base,
+          routing: supportedRouting,
+          effectiveRoutingMode: "local",
+          profileSlug: "work",
+          proxyStatusSnapshot: null,
+        }),
+      ).toMatchObject({ kind: "ready", partition: "persist:paseo-profile-work" });
+    });
+
+    it("waits for the host to bind the profile's session instead of mounting another profile", () => {
+      expect(
+        resolveBrowserProxyPaneState({
+          ...base,
+          routing: supportedRouting,
+          effectiveRoutingMode: "host",
+          profileSlug: "work",
+          proxyStatusSnapshot: {
+            serverId: "srv-remote",
+            profilePartitions: { default: hostDefault },
+            status: "ready",
+            error: null,
+            socksPort: 41234,
+          },
+        }),
+      ).toMatchObject({ kind: "connecting", effectiveRoutingMode: "host" });
+    });
+
+    it("waits for a profile whose slug matches an Object property name", () => {
+      expect(
+        resolveBrowserProxyPaneState({
+          ...base,
+          routing: supportedRouting,
+          effectiveRoutingMode: "host",
+          profileSlug: "constructor",
+          proxyStatusSnapshot: {
+            serverId: "srv-remote",
+            profilePartitions: { default: hostDefault },
+            status: "ready",
+            error: null,
+            socksPort: 41234,
+          },
+        }),
+      ).toMatchObject({ kind: "connecting", effectiveRoutingMode: "host" });
+    });
+
+    it("mounts the host partition of the tab's profile once it is bound", () => {
+      const snapshot = {
+        serverId: "srv-remote",
+        profilePartitions: { default: hostDefault, work: hostWork },
+        status: "ready" as const,
+        error: null,
+        socksPort: 41234,
+      };
+      expect(
+        resolveBrowserProxyPaneState({
+          ...base,
+          routing: supportedRouting,
+          effectiveRoutingMode: "host",
+          profileSlug: "work",
+          proxyStatusSnapshot: snapshot,
+        }),
+      ).toEqual({
+        kind: "ready",
+        partition: hostWork,
+        isRemoteHost: true,
+        effectiveRoutingMode: "host",
+        hostLabel: "devbox",
+        proxyStatus: "ready",
+      });
+      expect(
+        resolveBrowserProxyPaneState({
+          ...base,
+          routing: { kind: "remote", support: "host_offline" },
+          effectiveRoutingMode: "host",
+          profileSlug: "work",
+          proxyStatusSnapshot: snapshot,
+        }),
+      ).toMatchObject({ kind: "ready", partition: hostWork, proxyStatus: "reconnecting" });
     });
   });
 });

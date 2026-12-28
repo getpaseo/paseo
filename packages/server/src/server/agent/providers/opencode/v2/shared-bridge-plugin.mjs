@@ -16,8 +16,9 @@ export async function registerSharedBridge(context) {
   const adopted = new Set();
   // Same-named tools that OpenCode registered before Paseo's MCP tools, by tool name.
   const natives = new Map();
-  // MCP tools run only after OpenCode's own permission check, which older servers lack.
-  const runsMcpTools = typeof context.permission?.assert === "function";
+  // OpenCode leaves permission checks to plugin tools. Older servers have no check to call:
+  // they keep running Paseo tools, and they do not get Paseo-hosted MCP tools.
+  const checksPermissions = typeof context.permission?.assert === "function";
   let updating = Promise.resolve();
   async function request(binding, pathname, body, allowMissing = false, signal) {
     const requestSignal = signal ?? (body === undefined ? AbortSignal.timeout(5_000) : undefined);
@@ -74,7 +75,7 @@ export async function registerSharedBridge(context) {
     });
     if (conflicts.length > 0) await retireUnusedDefinitions(conflicts);
     for (const definition of manifest.tools) await installDefinition(definition);
-    if (runsMcpTools)
+    if (checksPermissions)
       for (const definition of manifest.mcpTools ?? []) await installMcpTool(definition.name);
   }
   // One registration serves every session that has an MCP tool of this name. The context hook
@@ -104,15 +105,7 @@ export async function registerSharedBridge(context) {
                 : "OpenCode session is not bound to a Paseo agent",
             );
           }
-          await context.permission.assert({
-            sessionID: call.sessionID,
-            agent: call.agent,
-            action: name,
-            resources: ["*"],
-            save: ["*"],
-            metadata: { input: input ?? {} },
-            source: { type: "tool", messageID: call.messageID, id: call.id },
-          });
+          await assertPermission(name, input, call);
           const result = await request(
             scope,
             `/sessions/${encodeURIComponent(scope.sessionID)}/mcp-tools/${encodeURIComponent(name)}`,
@@ -136,6 +129,17 @@ export async function registerSharedBridge(context) {
     });
     registrations.set(key, registration);
     definitions.set(key, { mcpTool: name });
+  }
+  async function assertPermission(action, input, call) {
+    await context.permission.assert({
+      sessionID: call.sessionID,
+      agent: call.agent,
+      action,
+      resources: ["*"],
+      save: ["*"],
+      metadata: { input: input ?? {} },
+      source: { type: "tool", messageID: call.messageID, id: call.id },
+    });
   }
   async function ownsMcpTool(scope, name) {
     const own = await request(
@@ -190,6 +194,7 @@ export async function registerSharedBridge(context) {
         async execute(input, call) {
           const scope = await find(call.sessionID);
           if (!scope) throw new Error("OpenCode session is not bound to a Paseo agent");
+          if (checksPermissions) await assertPermission(`paseo_${definition.name}`, input, call);
           const result = await request(
             scope,
             `/sessions/${encodeURIComponent(scope.sessionID)}/tools/${encodeURIComponent(definition.name)}`,
@@ -217,7 +222,7 @@ export async function registerSharedBridge(context) {
   // Definitions are kept in memory, so unavailable owners cannot delay reload.
   for (const definition of definitions.values())
     if (definition.mcpTool === undefined) await installDefinition(definition);
-    else if (runsMcpTools) await installMcpTool(definition.mcpTool);
+    else if (checksPermissions) await installMcpTool(definition.mcpTool);
   const object = { type: "object", additionalProperties: true };
   const rpc = await context.rpc.register(
     {
@@ -253,7 +258,7 @@ export async function registerSharedBridge(context) {
             }
             await install(input);
             bindings.set(input.sessionID, { baseUrl: input.baseUrl, token: input.token });
-            return { features: { mcpTools: runsMcpTools } };
+            return { features: { mcpTools: checksPermissions } };
           });
         updating = next;
         return await next;
@@ -282,12 +287,7 @@ export async function registerSharedBridge(context) {
       },
     },
   );
-  const filter = await context.session.hook("context", async (input) => {
-    const binding = await find(input.sessionID);
-    if (binding) await adopt(binding, input.sessionID);
-    const scope =
-      binding &&
-      (await request(binding, `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`));
+  function filterTools(input, scope) {
     const allowed = new Set((scope?.tools ?? []).map((name) => `paseo_${name}`));
     const mcpTools = new Map((scope?.mcpTools ?? []).map((tool) => [tool.name, tool]));
     for (const name of Object.keys(input.tools)) {
@@ -303,12 +303,32 @@ export async function registerSharedBridge(context) {
       if (name.startsWith("paseo_") && name !== STRUCTURED_OUTPUT_TOOL && !allowed.has(name))
         delete input.tools[name];
     }
-    // The instructions of Paseo-hosted MCP servers go with every request of the session and its
+  }
+  const filter = await context.session.hook("context", async (input) => {
+    const binding = await find(input.sessionID);
+    if (binding) await adopt(binding, input.sessionID);
+    const scope =
+      binding &&
+      (await request(binding, `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`));
+    filterTools(input, scope);
+    // The instructions of Paseo-hosted MCP servers go with every turn request of the session and its
     // descendants. OpenCode loads instruction entries before this hook runs, so an entry written
     // when a child is adopted would miss the child's first request.
     if (scope?.mcpInstructions) input.system.push({ type: "text", text: scope.mcpInstructions });
   });
+  const compaction = await context.session.hook("compaction", async (input) => {
+    const binding = await find(input.sessionID);
+    // A missing catalog does not prevent OpenCode from summarizing stored history.
+    const scope =
+      binding &&
+      (await request(
+        binding,
+        `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`,
+      ).catch(() => null));
+    filterTools(input, scope);
+  });
   return async () => {
+    await compaction.dispose();
     await filter.dispose();
     await rpc.dispose();
     await Promise.all([...registrations.values()].map((registration) => registration.dispose()));

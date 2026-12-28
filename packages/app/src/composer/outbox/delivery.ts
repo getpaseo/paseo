@@ -17,7 +17,7 @@ import {
 } from "./store";
 
 export type OutboxDeliveryClient = Pick<ComposerSendClient, "sendAgentMessage"> &
-  Partial<Pick<DaemonClient, "getAgentMessageDeliveryStatus" | "uploadFile">> & {
+  Partial<Pick<DaemonClient, "getAgentMessageDeliveryStatus" | "uploadFile" | "isRelayed">> & {
     getLastServerInfoMessage?: () => {
       features?: { agentMessageQueue?: boolean; uploadedImageAttachments?: boolean };
     } | null;
@@ -123,7 +123,7 @@ export async function checkOutboxItem(input: {
       ...requestOptions(item),
     });
     if (result.status === "accepted") {
-      createMessageSubmissionWriter(item.serverId).accept(item.agentId, item.id);
+      settleOutboxSubmission(createMessageSubmissionWriter(item.serverId), item, result);
       await removeOutboxItem(item.id);
     } else {
       const checks = (item.statusChecks ?? 0) + 1;
@@ -171,6 +171,7 @@ async function prepareDelivery(item: OutboxItem, input: DeliveryInput) {
     ) {
       const payload = await prepareImageAttachmentsForSend({
         client: {
+          isRelayed: client.isRelayed ?? true,
           uploadFile: client.uploadFile.bind(client),
           getLastServerInfoMessage: client.getLastServerInfoMessage.bind(client),
         },

@@ -6,6 +6,7 @@ import appPackage from "../../../package.json";
 import { expect, test as base, type Page } from "../fixtures";
 import { gotoAppShell } from "./app";
 import { addConnectedHostAndReload } from "./hosts";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 const pluginId = "builtin-settings";
@@ -69,6 +70,7 @@ export async function openBuiltinPluginSettings(
     label: "Built-in settings host",
     destination: `/settings/hosts/${host.serverId}/plugins/${pluginId}/${screenId}`,
   });
+  await approveClientPluginsInUi(page, [pluginId]);
 }
 
 export async function expectBuiltinPluginSettings(page: Page) {

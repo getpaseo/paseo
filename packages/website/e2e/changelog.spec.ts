@@ -60,6 +60,16 @@ test("shows each release's highlights and opens its sections on request", async 
   });
 });
 
+test("keeps a long code line inside a phone's screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openChangelog(page);
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBe(0);
+});
+
 test("opens a release from a deep link with its highlights in view", async ({ page }) => {
   await openChangelog(page);
   const anchor = await releaseWithHighlights(page)

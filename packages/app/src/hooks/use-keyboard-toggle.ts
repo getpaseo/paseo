@@ -1,10 +1,8 @@
-import { useId } from "react";
+import { useActionHandler } from "@/actions";
 import { hasFocusedTextInput } from "@/keyboard";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 
 export interface KeyboardToggleAction {
-  id: KeyboardActionId;
+  id: string;
   canOpen: () => boolean;
 }
 
@@ -22,17 +20,25 @@ export function useKeyboardToggle({
   searchFocused: boolean;
   onToggle: () => void;
 }) {
-  const handlerId = useId();
-  useKeyboardActionHandler({
-    handlerId,
-    actions: action ? [action.id] : [],
-    enabled: action !== undefined && !disabled,
-    priority: 200,
-    isActive: () =>
-      action?.canOpen() === true || (open && (searchFocused || !hasFocusedTextInput())),
-    handle: () => {
-      onToggle();
-      return true;
-    },
+  useActionHandler(action ? action.id : [], onToggle, {
+    enabled: () =>
+      action !== undefined &&
+      !disabled &&
+      (action.canOpen() || (open && (searchFocused || !hasFocusedTextInput()))),
   });
+}
+
+/**
+ * Mount inside an open popover or dialog: the keyboard action that opened it closes it. The open
+ * overlay covers its trigger, so the trigger's `useKeyboardToggle` handler cannot.
+ */
+export function KeyboardToggleClose({
+  actionId,
+  onClose,
+}: {
+  actionId: string | undefined;
+  onClose: () => void;
+}): null {
+  useActionHandler(actionId ?? [], onClose);
+  return null;
 }

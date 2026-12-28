@@ -1,18 +1,27 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { MessageDeliveryError } from "./outcome.js";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
+import type { RecordedQuery } from "../test-utils/database.js";
+import {
+  closeAfterTest,
+  createTestMessageReceipts,
+  openTestReceiptDatabase,
+  planFor,
+  recordQueries,
+} from "../test-utils/receipt-stores.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 import { fingerprintRequest, MessageReceipts } from "./index.js";
 
-const directories: string[] = [];
-afterEach(async () => {
-  await Promise.all(
-    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
-  );
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 test("status reconciles a host queue entry and completed receipt without dispatch", async () => {
-  const { requests, directory } = await fixture();
+  const directory = await createTempDir("status-recovery-");
+  const { requests, shutDown } = startDaemon(directory);
   const request = { prompt: "queued" };
   const fingerprint = fingerprintRequest(request);
   let queued: string | undefined;
@@ -26,12 +35,13 @@ test("status reconciles a host queue entry and completed receipt without dispatc
   queued = "different";
   await expect(requests.getStatus(input)).rejects.toThrow("agent_request_key_conflict");
   queued = fingerprint;
-  expect(await requests.getStatus(input)).toEqual({ status: "accepted" });
+  expect(await requests.getStatus(input)).toEqual({ status: "accepted", deliveryStatus: "queued" });
   queued = undefined;
   expect(await requests.getStatus(input)).toEqual({ status: "unknown" });
   await requests.complete({ ...input, fingerprint });
+  shutDown();
   expect(
-    await new MessageReceipts(directory).getStatus({
+    await startDaemon(directory).requests.getStatus({
       ...input,
       queuedFingerprint: async () => {
         throw Error("must not inspect queue");
@@ -40,13 +50,30 @@ test("status reconciles a host queue entry and completed receipt without dispatc
   ).toEqual({ status: "accepted" });
 });
 async function fixture() {
-  const directory = await mkdtemp(path.join(tmpdir(), "agent-requests-"));
-  directories.push(directory);
-  return { directory, requests: new MessageReceipts(directory) };
+  const directory = await createTempDir("agent-requests-");
+  return { directory, requests: createTestMessageReceipts(directory) };
 }
 
-test("message retries survive reconstruction without submitting twice", async () => {
-  const { requests, directory } = await fixture();
+/** Receipts in a database file, which `shutDown` closes so the next call reads it from disk. */
+function startDaemon(directory: string) {
+  const database = openTestReceiptDatabase(path.join(directory, "paseo.db"));
+  const requests = closeAfterTest(
+    new MessageReceipts({
+      database,
+      legacyDirectory: path.join(directory, "agent-requests"),
+      logger: createTestLogger(),
+    }),
+  );
+  function shutDown(): void {
+    requests.close();
+    database.close();
+  }
+  return { requests, shutDown };
+}
+
+test("message retries survive a restart without submitting twice", async () => {
+  const directory = await createTempDir("agent-requests-");
+  const daemon = startDaemon(directory);
   let deliveries = 0;
   const input = {
     agentId: "agent",
@@ -57,15 +84,18 @@ test("message retries survive reconstruction without submitting twice", async ()
       deliveries++;
     },
   };
-  await Promise.all([requests.send(input), requests.send(input)]);
-  await new MessageReceipts(directory).send(input);
+  await Promise.all([daemon.requests.send(input), daemon.requests.send(input)]);
+  daemon.shutDown();
+  const restarted = startDaemon(directory);
+  await restarted.requests.send(input);
   expect(deliveries).toBe(1);
-  await requests.send({ ...input, agentId: "another" });
+  await restarted.requests.send({ ...input, agentId: "another" });
   expect(deliveries).toBe(2);
 });
 
 test("ambiguous provider delivery is never blindly replayed after restart", async () => {
-  const { requests, directory } = await fixture();
+  const directory = await createTempDir("agent-requests-");
+  const daemon = startDaemon(directory);
   let deliveries = 0;
   const input = {
     agentId: "agent",
@@ -77,8 +107,9 @@ test("ambiguous provider delivery is never blindly replayed after restart", asyn
       throw new Error("connection lost");
     },
   };
-  await expect(requests.send(input)).rejects.toThrow("connection lost");
-  await expect(new MessageReceipts(directory).send(input)).rejects.toThrow(
+  await expect(daemon.requests.send(input)).rejects.toThrow("connection lost");
+  daemon.shutDown();
+  await expect(startDaemon(directory).requests.send(input)).rejects.toThrow(
     "agent_request_outcome_unknown",
   );
   expect(deliveries).toBe(1);
@@ -100,7 +131,7 @@ test("a send that fails before beforeDispatch can be retried with the same messa
   };
   await expect(requests.send(input)).rejects.toThrow("mode change failed");
   available = true;
-  await new MessageReceipts(directory).send(input);
+  await createTestMessageReceipts(directory).send(input);
   available = false;
   await requests.send(input);
   expect(sends).toBe(1);
@@ -121,7 +152,7 @@ test("a send that defers to the queue does not write a completed receipt until c
   };
   await requests.send(input);
   // Retrying before delivery completes is not suppressed by a premature completed receipt.
-  await new MessageReceipts(directory).send(input);
+  await createTestMessageReceipts(directory).send(input);
   expect(attempts).toBe(2);
 
   // Once the queue completes delivery, retries observe the completed receipt.
@@ -130,6 +161,145 @@ test("a send that defers to the queue does not write a completed receipt until c
     messageId: "deferred",
     fingerprint: fingerprintRequest(request),
   });
-  await new MessageReceipts(directory).send(input);
+  await createTestMessageReceipts(directory).send(input);
   expect(attempts).toBe(2);
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function deliveringInput(messageId: string, deliveries: string[]) {
+  return {
+    agentId: "agent",
+    messageId,
+    request: {},
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
+      deliveries.push(messageId);
+    },
+  };
+}
+
+function lostInput(messageId: string) {
+  return {
+    agentId: "agent",
+    messageId,
+    request: {},
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
+      throw new Error("connection lost");
+    },
+  };
+}
+
+test("completed receipts are pruned after 14 days, pending ones never", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const { requests } = await fixture();
+  const deliveries: string[] = [];
+  await requests.send(deliveringInput("done", deliveries));
+  await expect(requests.send(lostInput("lost"))).rejects.toThrow("connection lost");
+
+  await vi.advanceTimersByTimeAsync(13 * DAY_MS);
+  await requests.send(deliveringInput("done", deliveries));
+  expect(deliveries).toEqual(["done"]);
+
+  await vi.advanceTimersByTimeAsync(2 * DAY_MS);
+  await requests.send(deliveringInput("done", deliveries));
+  expect(deliveries).toEqual(["done", "done"]);
+  await expect(requests.send(lostInput("lost"))).rejects.toThrow("agent_request_outcome_unknown");
+  requests.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("imports the JSON receipts, keeping every pending one and recent completed ones", async () => {
+  const { requests, directory } = await fixture();
+  const legacy = path.join(directory, "agent-requests");
+  await mkdir(legacy);
+  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  async function writeReceipt(messageId: string, state: string, ageDays: number) {
+    const file = path.join(legacy, `${hash(["send", "agent", messageId])}.json`);
+    const receipt = { fingerprint: fingerprintRequest({}), agentId: "agent", state };
+    await writeFile(file, JSON.stringify(receipt));
+    const modified = new Date(Date.now() - ageDays * DAY_MS);
+    await utimes(file, modified, modified);
+  }
+  await writeReceipt("done", "completed", 1);
+  await writeReceipt("expired", "completed", 15);
+  await writeReceipt("lost", "pending", 90);
+  await writeFile(path.join(legacy, `${hash("corrupt")}.json`), "{");
+
+  const deliveries: string[] = [];
+  await requests.send(deliveringInput("done", deliveries));
+  await requests.send(deliveringInput("expired", deliveries));
+  await expect(requests.send(lostInput("lost"))).rejects.toThrow("agent_request_outcome_unknown");
+
+  expect(deliveries).toEqual(["expired"]);
+  expect(await readdir(directory)).toEqual(["agent-requests.migrated"]);
+});
+
+test("receipt lookups and pruning use their indexes", async () => {
+  const { directory } = await fixture();
+  const database = openTestReceiptDatabase();
+  const queries: RecordedQuery[] = [];
+  const requests = new MessageReceipts({
+    database: recordQueries(database, queries),
+    legacyDirectory: path.join(directory, "agent-requests"),
+    logger: createTestLogger(),
+  });
+  await requests.send(deliveringInput("done", []));
+  requests.close();
+  expect(planFor(database, queries, "SELECT", "message_receipts")).toMatch(
+    /SEARCH message_receipts USING/,
+  );
+  expect(planFor(database, queries, "DELETE", "message_receipts")).toContain(
+    "idx_message_receipts_prune",
+  );
+});
+
+test("a refused start remains retryable after restart and newer evidence takes precedence", async () => {
+  const directory = await createTempDir("refused-start-");
+  const first = startDaemon(directory);
+  const input = {
+    agentId: "agent",
+    messageId: "refused",
+    request: { prompt: "first" },
+    queuedFingerprint: async () => undefined,
+  };
+  await expect(
+    first.requests.send({
+      ...input,
+      send: async () => {
+        throw new MessageDeliveryError({ outcome: "not_submitted", message: "Not ready" });
+      },
+    }),
+  ).rejects.toThrow("Not ready");
+  first.shutDown();
+  const second = startDaemon(directory);
+  expect(await second.requests.getStatus(input)).toMatchObject({
+    status: "rejected",
+    failure: { outcome: "not_submitted" },
+  });
+  await expect(
+    second.requests.getStatus({ ...input, request: { prompt: "different" } }),
+  ).rejects.toThrow("agent_request_key_conflict");
+  await second.requests.send({
+    ...input,
+    send: async (before) => {
+      await before();
+    },
+  });
+  expect(await second.requests.getStatus(input)).toEqual({ status: "accepted" });
+});
+
+test("status rechecks the identity of any receipt stored during a queue lookup", async () => {
+  const { requests } = await fixture();
+  const input = { agentId: "agent", messageId: "concurrent", request: { prompt: "first" } };
+  await expect(
+    requests.getStatus({
+      ...input,
+      queuedFingerprint: async () => {
+        await requests.complete({ ...input, fingerprint: "different" });
+        return undefined;
+      },
+    }),
+  ).rejects.toThrow("agent_request_key_conflict");
 });

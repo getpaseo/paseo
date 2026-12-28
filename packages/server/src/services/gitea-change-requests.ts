@@ -9,6 +9,7 @@ import {
   parseRetryAfterMs,
 } from "./change-request-poller.js";
 import type { ChangeRequestSnapshot, ChangeRequestSource } from "./change-request-source.js";
+import { parseCliJsonOutput, type ForgeCommandFailureParams } from "./forge-cli-command.js";
 import {
   findTeaLoginNameForBaseUrl,
   getGiteaActionTaskName,
@@ -363,7 +364,7 @@ function isSubmittedGiteaReview(review: GiteaReview): boolean {
   return state !== "PENDING" && state !== "REQUEST_REVIEW";
 }
 
-function parseTeaHttpStreams(
+export function parseTeaHttpStreams(
   stdout: string,
   stderr: string,
 ): {
@@ -375,7 +376,9 @@ function parseTeaHttpStreams(
   if (fromStdout.status !== null) {
     return fromStdout;
   }
-  const fromStderr = parseCliHttpResponse(stderr);
+  // Proxy startup diagnostics can precede Tea's HTTP headers on stderr.
+  const statusLine = stderr.search(/^HTTP\/\d(?:\.\d)?[ \t]+\d{3}\b/m);
+  const fromStderr = parseCliHttpResponse(statusLine === -1 ? stderr : stderr.slice(statusLine));
   if (fromStderr.status !== null) {
     return { status: fromStderr.status, headers: fromStderr.headers, body: stdout.trim() };
   }
@@ -423,13 +426,7 @@ export interface CreateGiteaChangeRequestSourceOptions {
     options: { cwd: string; envOverlay?: Record<string, string> },
   ): Promise<{ stdout: string; stderr: string }>;
   createAuthError(stderr: string): Error;
-  createCommandError(params: {
-    args: string[];
-    cwd: string;
-    exitCode: number | null;
-    stderr: string;
-    stdout?: string;
-  }): Error;
+  createCommandError(params: ForgeCommandFailureParams): Error;
   now?: () => number;
   pollIntervalMs?: number;
   initialDelayMs?: number;
@@ -451,35 +448,6 @@ export function createGiteaChangeRequestSource(
       throw options.createAuthError(`No tea login configured for ${baseUrl}`);
     }
     return loginName;
-  }
-
-  function parseJsonBody<T>(params: {
-    args: string[];
-    cwd: string;
-    body: string;
-    schema: z.ZodType<T>;
-  }): T {
-    let data: unknown;
-    try {
-      data = JSON.parse(params.body);
-    } catch {
-      throw options.createCommandError({
-        args: params.args,
-        cwd: params.cwd,
-        exitCode: null,
-        stderr: `tea did not return valid JSON (${params.body.length} bytes)`,
-      });
-    }
-    const parsed = params.schema.safeParse(data);
-    if (!parsed.success) {
-      throw options.createCommandError({
-        args: params.args,
-        cwd: params.cwd,
-        exitCode: null,
-        stderr: `tea JSON did not match the expected schema: ${parsed.error.message}`,
-      });
-    }
-    return parsed.data;
   }
 
   function bindTeaApi(context: PerHostReadContext, loginName: string): TeaPollApi {
@@ -525,7 +493,14 @@ export function createGiteaChangeRequestSource(
       const proactivePause = parseRetryAfterMs(parsed.headers, nowMs);
       if (proactivePause !== null) context.deferPollsUntil(proactivePause);
 
-      const data = parseJsonBody({ args, cwd, body: parsed.body, schema });
+      const data = parseCliJsonOutput({
+        commandName: "tea",
+        args,
+        cwd,
+        stdout: parsed.body,
+        schema,
+        createCommandError: options.createCommandError,
+      });
       return { data, headers: parsed.headers };
     };
 

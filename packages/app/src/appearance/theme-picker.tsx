@@ -4,24 +4,10 @@ import { useTranslation } from "react-i18next";
 import { View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { DEFAULT_THEME_PREFERENCE, useAppSettings, type AppSettings } from "@/hooks/use-settings";
-import type { PluginThemeOption } from "@/plugins/themes";
-import {
-  THEME_OPTIONS,
-  PLUGIN_THEME_PREFERENCE,
-  darkTheme,
-  lightTheme,
-  type Theme,
-} from "@/styles/theme";
-import { useContributedThemes } from "./provider";
-
-type BuiltInThemePreference = Exclude<AppSettings["theme"], typeof PLUGIN_THEME_PREFERENCE>;
-
-// System leads the grid because it is the default.
-const PICKER_THEME_OPTIONS = [
-  ...THEME_OPTIONS.filter((option) => option.name === "auto"),
-  ...THEME_OPTIONS.filter((option) => option.name !== "auto"),
-];
+import { useIsCompactFormFactor } from "@/constants/layout";
+import type { Theme } from "@/styles/theme";
+import type { SystemThemePreview } from "./theme-catalog";
+import { useThemeOptions } from "./theme-options";
 
 const PREVIEW_ASPECT_RATIO = 16 / 9;
 
@@ -31,18 +17,7 @@ const PREVIEW_ASPECT_RATIO = 16 / 9;
  */
 export function ThemePicker() {
   const { t } = useTranslation();
-  const { settings, updateSettings } = useAppSettings();
-  const { options: pluginThemes, selected: selectedPluginTheme, select } = useContributedThemes();
-  // A selected contribution that is no longer installed shows the fallback the app renders.
-  const builtInValue =
-    settings.theme === PLUGIN_THEME_PREFERENCE ? DEFAULT_THEME_PREFERENCE : settings.theme;
-
-  const selectBuiltIn = useCallback(
-    (theme: BuiltInThemePreference) => {
-      void updateSettings({ theme });
-    },
-    [updateSettings],
-  );
+  const options = useThemeOptions();
 
   return (
     <View
@@ -50,65 +25,16 @@ export function ThemePicker() {
       accessibilityRole="radiogroup"
       accessibilityLabel={t("settings.appearance.theme.title")}
     >
-      {PICKER_THEME_OPTIONS.map((option) => (
-        <BuiltInThemeTile
-          key={option.name}
-          value={option.name}
-          selected={selectedPluginTheme === null && builtInValue === option.name}
-          onSelect={selectBuiltIn}
-        />
-      ))}
-      {pluginThemes.map((option) => (
-        <PluginThemeTile
-          key={option.id}
-          option={option}
-          selected={selectedPluginTheme?.id === option.id}
-          onSelect={select}
+      {options.map((option) => (
+        <ThemeTile
+          key={option.key}
+          label={option.label}
+          selected={option.selected}
+          onPress={option.select}
+          previewTheme={option.previewTheme}
         />
       ))}
     </View>
-  );
-}
-
-function BuiltInThemeTile({
-  value,
-  selected,
-  onSelect,
-}: {
-  value: BuiltInThemePreference;
-  selected: boolean;
-  onSelect: (value: BuiltInThemePreference) => void;
-}) {
-  const { t } = useTranslation();
-  const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
-  const option = THEME_OPTIONS.find((candidate) => candidate.name === value);
-  return (
-    <ThemeTile
-      label={t(`settings.appearance.theme.options.${value}`)}
-      selected={selected}
-      onPress={handlePress}
-      previewTheme={option && "theme" in option ? option.theme : "system"}
-    />
-  );
-}
-
-function PluginThemeTile({
-  option,
-  selected,
-  onSelect,
-}: {
-  option: PluginThemeOption;
-  selected: boolean;
-  onSelect: (option: PluginThemeOption) => void;
-}) {
-  const handlePress = useCallback(() => onSelect(option), [onSelect, option]);
-  return (
-    <ThemeTile
-      label={option.name}
-      selected={selected}
-      onPress={handlePress}
-      previewTheme={option.theme}
-    />
   );
 }
 
@@ -121,9 +47,9 @@ function ThemeTile({
   label: string;
   selected: boolean;
   onPress: () => void;
-  /** "system" follows the OS, so its preview shows both halves. */
-  previewTheme: Theme | "system";
+  previewTheme: Theme | SystemThemePreview;
 }) {
+  const isCompact = useIsCompactFormFactor();
   const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
   const tileStyle = useCallback(
     ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
@@ -134,7 +60,7 @@ function ThemeTile({
     [selected],
   );
   return (
-    <View style={styles.cell}>
+    <View style={isCompact ? styles.cellCompact : styles.cellWide}>
       <PressHighlight
         style={tileStyle}
         onPress={onPress}
@@ -144,13 +70,13 @@ function ThemeTile({
         aria-checked={selected}
       >
         <View style={styles.previewFrame}>
-          {previewTheme === "system" ? (
-            <SystemThemePreview />
-          ) : (
+          {"colorScheme" in previewTheme ? (
             <ThemePreview theme={previewTheme} />
+          ) : (
+            <SplitThemePreview light={previewTheme.light} dark={previewTheme.dark} />
           )}
         </View>
-        <Text style={styles.label} numberOfLines={1}>
+        <Text style={styles.label} numberOfLines={2}>
           {label}
         </Text>
       </PressHighlight>
@@ -189,13 +115,13 @@ function ThemePreview({ theme }: { theme: Theme }) {
 }
 
 /** "System" follows the OS: light on the left half, dark on the right. */
-function SystemThemePreview() {
+function SplitThemePreview({ light, dark }: SystemThemePreview) {
   return (
     <View style={styles.preview}>
-      <ThemePreview theme={lightTheme} />
+      <ThemePreview theme={light} />
       <View style={styles.systemDarkHalf}>
         <View style={styles.systemDarkOffset}>
-          <ThemePreview theme={darkTheme} />
+          <ThemePreview theme={dark} />
         </View>
       </View>
     </View>
@@ -208,11 +134,15 @@ const styles = StyleSheet.create((theme) => ({
   grid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    margin: -theme.spacing[3] / 2,
+    margin: -theme.spacing[2] / 2,
   },
-  cell: {
-    width: { xs: "50%", md: "25%" },
-    padding: theme.spacing[3] / 2,
+  cellCompact: {
+    width: "33.3333%",
+    padding: theme.spacing[2] / 2,
+  },
+  cellWide: {
+    width: "20%",
+    padding: theme.spacing[2] / 2,
   },
   tile: {
     padding: theme.spacing[1],
@@ -245,24 +175,24 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   previewSidebar: {
-    width: 36,
-    paddingHorizontal: 6,
-    paddingVertical: 8,
-    gap: 5,
+    width: 24,
+    paddingHorizontal: 4,
+    paddingVertical: 5,
+    gap: 3,
   },
   previewMain: {
     flex: 1,
-    padding: 8,
-    gap: 5,
+    padding: 5,
+    gap: 3,
   },
   previewLine: {
-    height: 4,
-    borderRadius: 2,
+    height: 3,
+    borderRadius: 1.5,
     opacity: 0.6,
   },
   previewTitle: {
     width: "55%",
-    height: 5,
+    height: 4,
     borderRadius: 2,
   },
   sidebarLineWide: { width: "100%" },
@@ -274,8 +204,8 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: "auto",
     alignSelf: "flex-end",
     width: "45%",
-    height: 10,
-    borderRadius: 5,
+    height: 7,
+    borderRadius: 3.5,
   },
   systemDarkHalf: {
     position: "absolute",

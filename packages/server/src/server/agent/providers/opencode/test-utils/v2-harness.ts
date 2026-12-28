@@ -3,6 +3,7 @@ import type {
   SessionInfo,
   SessionMessageInfo,
   SessionCreateInput,
+  SessionUpdateInput,
 } from "@opencode/client";
 import type { V2Api } from "../v2/api.js";
 import type { V2Connection } from "../v2/runtime.js";
@@ -16,6 +17,15 @@ export type HarnessSessionInfo = SessionInfo & {
 };
 
 export class V2Harness {
+  private heldRead?: { started: PromiseWithResolvers<void>; release: Promise<void> };
+
+  holdNextSessionRead() {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    this.heldRead = { started, release: release.promise };
+    return { started: started.promise, release: release.resolve };
+  }
+
   readonly info: HarnessSessionInfo = {
     id: "session",
     projectID: "project",
@@ -28,6 +38,7 @@ export class V2Harness {
   };
   readonly history: SessionMessageInfo[] = [];
   readonly creates: SessionCreateInput[] = [];
+  readonly updates: SessionUpdateInput[] = [];
   readonly prompts: string[] = [];
   readonly environments: Array<{ sessionID: string; variables: Record<string, string> }> = [];
   readonly instructions = new Map<string, string>();
@@ -36,6 +47,9 @@ export class V2Harness {
   active = false;
   activeReads = 0;
   autoComplete = true;
+  readonly agentSwitches: Parameters<V2Api["session"]["switchAgent"]>[0][] = [];
+  readonly modelSwitches: Parameters<V2Api["session"]["switchModel"]>[0][] = [];
+  switchModelError: Error | null = null;
   sessionGetError: Error | null = null;
   private clock = 1;
   private readonly activityListeners = new Set<() => void>();
@@ -72,7 +86,7 @@ export class V2Harness {
   finishExecution(
     outcome: "succeeded" | "interrupted" | "failed" = "succeeded",
     publish = true,
-    error?: { type?: string; message: string },
+    error?: { type?: string; message: string; status?: number },
   ) {
     this.active = false;
     const now = this.tick();
@@ -86,7 +100,7 @@ export class V2Harness {
         outcome,
         time: { created: now },
         ...(outcome === "failed" && error
-          ? { error: { type: error.type ?? "provider", message: error.message } }
+          ? { error: { ...error, type: error.type ?? "provider" } }
           : {}),
       } as SessionMessageInfo);
     }
@@ -106,6 +120,7 @@ export class V2Harness {
           sessionID: this.info.id,
           error: {
             type: error?.type ?? "provider",
+            status: error?.status,
             message: error?.message ?? "OpenCode execution failed",
           },
         },
@@ -201,11 +216,24 @@ export class V2Harness {
       form: { list: async () => [], reply: unexpected, cancel: unexpected },
       create: async (input = {}) => {
         this.creates.push(input);
-        return this.info;
+        return structuredClone(this.info);
       },
       get: async () => {
-        if (this.sessionGetError) throw this.sessionGetError;
-        return this.info;
+        const held = this.heldRead;
+        this.heldRead = undefined;
+        if (this.sessionGetError) {
+          held?.started.reject(this.sessionGetError);
+          throw this.sessionGetError;
+        }
+        const snapshot = structuredClone(this.info);
+        if (held) {
+          held.started.resolve();
+          await held.release;
+        }
+        return snapshot;
+      },
+      update: async (input) => {
+        this.updates.push(input);
       },
       list: async () => ({ data: [], cursor: {} }),
       active: async () => {
@@ -213,8 +241,15 @@ export class V2Harness {
         return this.active ? { [this.info.id]: { type: "running" as const } } : {};
       },
       remove: async () => undefined,
-      switchAgent: unexpected,
-      switchModel: unexpected,
+      switchAgent: async (input) => {
+        this.agentSwitches.push(input);
+        this.info.agent = input.agent;
+      },
+      switchModel: async (input) => {
+        this.modelSwitches.push(input);
+        if (this.switchModelError) throw this.switchModelError;
+        this.info.model = input.model;
+      },
       environment: async (input) => {
         this.environments.push(input);
       },

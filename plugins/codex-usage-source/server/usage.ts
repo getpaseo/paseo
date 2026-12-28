@@ -1,5 +1,4 @@
 import {
-  discoverOmp,
   opencodeStorePaths,
   piAuthPath,
   readHarness,
@@ -7,11 +6,13 @@ import {
   readOpencodeOauth,
   type StoreLookup,
 } from "./stores.js";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   balanceToneFromRemaining,
   hashAccountKey,
+  isWrapperLaunch,
   unavailable,
   type UsageAccount,
   type UsageBalance,
@@ -24,6 +25,7 @@ import {
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 import type { CodexUsageInput } from "../shared/input.js";
+import type { CodexKeyringLogins, CodexLaunch, KeyringUsage } from "./keyring-login.js";
 
 const authSchema = z.object({
   tokens: z
@@ -84,6 +86,20 @@ const responseSchema = z.object({
   credits: z.object({ balance: optionalNumber }).nullish(),
 });
 
+/** A usage response before it is read; a keyring reading is converted into it. */
+export type CodexUsageResponse = z.input<typeof responseSchema>;
+
+export interface CodexLookup extends StoreLookup {
+  /** Reads logins Codex keeps outside `auth.json`; without it only files are read. */
+  keyring?: CodexKeyringLogins;
+}
+
+/** The login stores a scope reads, and the home the Codex it launches would sign in from. */
+interface Routes {
+  routes: CodexUsageInput[];
+  codexHome?: string;
+}
+
 interface Auth {
   token: string;
   accountId?: string;
@@ -93,7 +109,7 @@ interface Auth {
 
 export async function discover(
   scope: UsageScope,
-  lookup: StoreLookup = {},
+  lookup: CodexLookup = {},
 ): Promise<UsageAccount[]> {
   if (scope.kind === "session")
     lookup = {
@@ -101,10 +117,11 @@ export async function discover(
       env: scope.env,
       home: scope.env.HOME || scope.env.USERPROFILE || homedir(),
     };
-  const candidates =
+  const { routes, codexHome } =
     scope.kind === "global" ? globalRoutes(scope, lookup) : sessionRoutes(scope, lookup);
-  const present: UsageAccount[] = [];
-  for (const input of candidates) {
+  const keyring = codexHome ? await keyringAccount(scope, codexHome, lookup) : null;
+  const present: UsageAccount[] = keyring ? [keyring] : [];
+  for (const input of routes) {
     const auth = await readAuth(input, lookup);
     if (auth)
       present.push({
@@ -117,30 +134,58 @@ export async function discover(
   return present;
 }
 
-function globalRoutes(
-  scope: Extract<UsageScope, { kind: "global" }>,
-  lookup: StoreLookup,
-): CodexUsageInput[] {
+// `auth.json` is Codex's default store. Without it the login may be in the keyring, which only
+// Codex reads.
+async function keyringAccount(
+  scope: UsageScope,
+  codexHome: string,
+  { keyring }: CodexLookup,
+): Promise<UsageAccount | null> {
+  if (!keyring || !existsSync(codexHome) || existsSync(join(codexHome, "auth.json"))) return null;
+  const login = await keyring.find(codexHome, keyringLaunch(scope), {
+    offline: scope.kind === "session" && scope.offline === true,
+  });
+  if (!login) return null;
+  return {
+    key: login.key,
+    ...(login.label ? { label: login.label } : {}),
+    harness: "Codex",
+    provider: "codex",
+    input: { route: { store: "codex-app-server", launch: login.launch, accountKey: login.key } },
+    ...("usage" in login || "error" in login ? { report: keyringReport(login) } : {}),
+  };
+}
+
+function keyringLaunch(scope: UsageScope): CodexLaunch {
+  // A launch carries the provider's whole env; adding the daemon's back would undo what it unset.
+  const env =
+    scope.launch?.env ??
+    (scope.kind === "session" ? { ...process.env, ...scope.env } : process.env);
+  return { command: scope.launch?.command ?? "codex", args: scope.launch?.args ?? [], env };
+}
+
+function keyringReport(reading: KeyringUsage): UsageReport {
+  if ("error" in reading) return { status: "error", error: reading.error };
+  return reportFromUsage(responseSchema.parse(reading.usage));
+}
+
+function globalRoutes(scope: Extract<UsageScope, { kind: "global" }>, lookup: StoreLookup): Routes {
   const env = lookup.env ?? process.env;
   const home = lookup.home ?? homedir();
   const codexEnv = scope.launch ? { ...lookup.env, ...scope.launch.env } : env;
-  const codexHome = scope.launch ? codexEnv.HOME || codexEnv.USERPROFILE || home : home;
-  const candidates: CodexUsageInput[] = [];
+  const userHome = scope.launch ? codexEnv.HOME || codexEnv.USERPROFILE || home : home;
+  const routes: CodexUsageInput[] = [];
+  let codexHome: string | undefined;
   if (!shouldSuppressLocalCodexAuth(codexEnv, scope.launch)) {
-    const paths = [
-      ...(codexEnv.CODEX_HOME ? [join(codexEnv.CODEX_HOME, "auth.json")] : []),
-      join(codexHome, ".codex", "auth.json"),
-    ];
+    codexHome = codexEnv.CODEX_HOME || join(userHome, ".codex");
+    const paths = [join(codexHome, "auth.json"), join(userHome, ".codex", "auth.json")];
     for (const path of new Set(paths)) {
-      candidates.push({ route: { store: "codex", path } });
+      routes.push({ route: { store: "codex", path } });
     }
   }
-  candidates.push(...opencodeRoutes(env, home, lookup));
-  candidates.push(
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
-  );
-  return candidates;
+  routes.push(...opencodeRoutes(env, home, lookup));
+  routes.push({ route: { store: "pi", path: piAuthPath(lookup) } });
+  return { routes, codexHome };
 }
 
 /**
@@ -165,55 +210,63 @@ function opencodeRoutes(
 function sessionRoutes(
   scope: Extract<UsageScope, { kind: "session" }>,
   lookup: StoreLookup,
-): CodexUsageInput[] {
+): Routes {
   const env = scope.env;
   const home = lookup.home ?? homedir();
   if (scope.provider === "codex") {
-    if (shouldSuppressLocalCodexAuth(env, scope.launch)) return [];
-    return [
-      {
-        route: { store: "codex", path: join(env.CODEX_HOME || join(home, ".codex"), "auth.json") },
-      },
-    ];
+    const codexEnv = scope.launch ? { ...env, ...scope.launch.env } : env;
+    const userHome = scope.launch ? codexEnv.HOME || codexEnv.USERPROFILE || home : home;
+    if (shouldSuppressLocalCodexAuth(codexEnv, scope.launch)) return { routes: [] };
+    const codexHome = codexEnv.CODEX_HOME || join(userHome, ".codex");
+    return {
+      routes: [{ route: { store: "codex", path: join(codexHome, "auth.json") } }],
+      codexHome,
+    };
   }
-  if (!scope.model?.startsWith("openai/")) return [];
-  if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
-  if (scope.provider === "omp") return discoverOmp(lookup).map((route) => ({ route }));
-  if (scope.provider === "opencode")
-    return opencodeRoutes(scope.env, lookup.home ?? homedir(), lookup);
-  return [];
+  if (scope.model && !scope.model.startsWith("openai/")) return { routes: [] };
+  if (scope.provider === "pi")
+    return { routes: [{ route: { store: "pi", path: piAuthPath(lookup) } }] };
+  if (scope.provider === "opencode") return { routes: opencodeRoutes(scope.env, home, lookup) };
+  return { routes: [] };
 }
 
 function hasNonEmpty(value: string | undefined): boolean {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function isWrapperLaunch(
-  launch: UsageScope["launch"] | undefined,
-  expectedBinary: string,
-): boolean {
-  if (!launch) return false;
-  if (launch.args.length > 0) return true;
-  const command = launch.command.trim();
-  if (!command) return false;
-  const base = command.replaceAll("\\", "/").split("/").pop()?.toLowerCase() ?? "";
-  const stem = base.replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  return stem !== expectedBinary;
-}
+export const CODEX_ISOLATING_FLAGS = [
+  "-c",
+  "--config",
+  "-p",
+  "--profile",
+  "--oss",
+  "--local-provider",
+  "--remote",
+  "--remote-auth-token-env",
+  "--startup-sign-out",
+] as const;
 
 /**
  * Suppresses reading default local `~/.codex/auth.json` credentials when the provider or session
  * authenticates through `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, a custom `OPENAI_BASE_URL`, or a
- * wrapper command. Plain `OPENAI_API_KEY` is intentionally ignored because Codex login does not
- * select an account from `OPENAI_API_KEY` (custom OpenAI-compatible providers only opt into it
+ * wrapper/isolated launch. Plain `OPENAI_API_KEY` is intentionally ignored because Codex login does
+ * not select an account from `OPENAI_API_KEY` (custom OpenAI-compatible providers only opt into it
  * alongside `OPENAI_BASE_URL`), so exporting `OPENAI_API_KEY` in a shell must not hide a ChatGPT
- * login in `auth.json`. Custom `CODEX_HOME` profiles on the default CLI binary are unaffected.
+ * login in `auth.json`. Custom `CODEX_HOME` profiles and harmless flags on the stock CLI binary are
+ * unaffected.
  */
 function shouldSuppressLocalCodexAuth(
   env: NodeJS.ProcessEnv,
   launch: UsageScope["launch"] | undefined,
 ): boolean {
-  if (isWrapperLaunch(launch, "codex")) return true;
+  if (
+    isWrapperLaunch({
+      launch,
+      expectedBinary: "codex",
+      isolatingFlags: CODEX_ISOLATING_FLAGS,
+    })
+  )
+    return true;
   return (
     hasNonEmpty(env.CODEX_API_KEY) ||
     hasNonEmpty(env.CODEX_ACCESS_TOKEN) ||
@@ -226,6 +279,8 @@ export async function readAuth(
   lookup: StoreLookup = {},
 ): Promise<Auth | null> {
   const route = input.route;
+  // Codex holds these; there is no token to read.
+  if (route.store === "codex-app-server") return null;
   if (route.store === "opencode-db") {
     const login = readOpencodeOauth(route.path, lookup).find(
       (candidate) => candidate.id === route.credentialId,
@@ -235,7 +290,7 @@ export async function readAuth(
       : null;
   }
   if (route.store !== "codex") {
-    const oauth = await readHarness(route, lookup);
+    const oauth = await readHarness(route);
     return oauth
       ? { token: oauth.access, accountId: oauth.accountId, expires: oauth.expires }
       : null;
@@ -285,13 +340,18 @@ function usageWindows({
 
 function spendBalanceIdentity(
   unit: string | null | undefined,
-): Pick<UsageBalance, "id" | "label" | "unit"> | null {
+): Pick<UsageBalance, "id" | "label" | "shortLabel" | "unit"> | null {
   switch (unit?.trim().toLowerCase()) {
     case "credit":
     case "credits":
-      return { id: "individual_limit_credits", label: "Spend credits", unit: "credits" };
+      return {
+        id: "individual_limit_credits",
+        label: "Spend credits",
+        shortLabel: "spend",
+        unit: "credits",
+      };
     case "usd":
-      return { id: "individual_limit_usd", label: "Spend limit", unit: "usd" };
+      return { id: "individual_limit_usd", label: "Spend limit", shortLabel: "spend", unit: "usd" };
     default:
       return null;
   }
@@ -324,8 +384,12 @@ function individualLimitBalance(
 export async function fetchUsage(
   input: CodexUsageInput,
   fetchApi: typeof fetch = fetch,
-  lookup: StoreLookup = {},
+  lookup: CodexLookup = {},
 ): Promise<UsageReport> {
+  if (input.route.store === "codex-app-server") {
+    if (!lookup.keyring) throw new Error("Codex login store cannot be read");
+    return keyringReport(await lookup.keyring.read(input.route.launch, input.route.accountKey));
+  }
   const auth = await readAuth(input, lookup);
   if (!auth) throw new Error("Codex login store no longer exists");
   const refreshedBy = providerId(input.route.store);
@@ -350,7 +414,10 @@ export async function fetchUsage(
   if (!response.ok) throw new Error(`Codex usage API returned ${response.status}`);
   const text = await response.text();
   if (text.trim().startsWith("<")) throw new Error("Codex usage API returned HTML");
-  const usage = responseSchema.parse(JSON.parse(text));
+  return reportFromUsage(responseSchema.parse(JSON.parse(text)));
+}
+
+function reportFromUsage(usage: z.infer<typeof responseSchema>): UsageReport {
   const windows = [
     ...usageWindows({ rateLimit: usage.rate_limit, summary: true }),
     ...(usage.additional_rate_limits ?? []).flatMap((limit) => {
@@ -403,6 +470,7 @@ export async function fetchUsage(
             {
               id: "credits",
               label: "Credits",
+              shortLabel: "cr",
               remaining: balance,
               unit: "credits" as const,
               tone: balanceToneFromRemaining(balance),
@@ -463,12 +531,13 @@ function harnessLabel(input: CodexUsageInput): string {
     opencode: "OpenCode",
     "opencode-db": "OpenCode",
     pi: "Pi",
-    omp: "OMP",
+    "codex-app-server": "Codex",
   };
   return labels[input.route.store];
 }
 
 /** The canonical provider and CLI behind each credential store. */
 function providerId(store: CodexUsageInput["route"]["store"]): string {
+  if (store === "codex-app-server") return "codex";
   return store === "opencode-db" ? "opencode" : store;
 }

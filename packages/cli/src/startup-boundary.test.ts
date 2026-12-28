@@ -2,8 +2,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build, type Metafile } from "esbuild";
+import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { externalServerExceptThinSubpaths } from "../scripts/build.mjs";
+import { collectStaticImportGraph } from "../../../scripts/test-support/static-import-graph.mts";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8")) as {
@@ -27,33 +29,6 @@ const FORBIDDEN_PATTERNS = [
   /persisted-config\.[jt]s$/,
 ];
 
-function collectStaticInputs(metafile: Metafile, outputKey: string): string[] {
-  const visitedOutputs = new Set<string>();
-  const collectedInputs = new Set<string>();
-  const queue = [outputKey];
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (visitedOutputs.has(current)) continue;
-    visitedOutputs.add(current);
-    const output = metafile.outputs[current];
-    if (!output) continue;
-    for (const input of Object.keys(output.inputs)) {
-      collectedInputs.add(input);
-    }
-    for (const imp of output.imports) {
-      if (imp.kind === "dynamic-import") continue;
-      if (imp.external) {
-        collectedInputs.add(imp.path);
-        continue;
-      }
-      queue.push(imp.path);
-    }
-  }
-
-  return [...collectedInputs];
-}
-
 async function analyzeEntryStaticGraph(entryRelPath: string): Promise<string[]> {
   const result = await build({
     entryPoints: { entry: path.join(packageRoot, entryRelPath) },
@@ -66,17 +41,7 @@ async function analyzeEntryStaticGraph(entryRelPath: string): Promise<string[]> 
     write: false,
     metafile: true,
     external: ["bufferutil", "utf-8-validate"],
-    plugins: [
-      {
-        name: "external-server-except-daemon-files",
-        setup(buildContext) {
-          buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {
-            if (args.path === "@getpaseo/server/daemon-files") return null;
-            return { path: args.path, external: true };
-          });
-        },
-      },
-    ],
+    plugins: [externalServerExceptThinSubpaths],
     logLevel: "silent",
   });
 
@@ -84,7 +49,8 @@ async function analyzeEntryStaticGraph(entryRelPath: string): Promise<string[]> 
     key.endsWith("/entry.js"),
   );
   if (!entryOutputKey) throw new Error(`Entry output not found for ${entryRelPath}`);
-  return collectStaticInputs(result.metafile, entryOutputKey);
+  const graph = collectStaticImportGraph(result.metafile, entryOutputKey);
+  return [...graph.inputs, ...graph.externals];
 }
 
 function isForbiddenImport(value: string): boolean {
@@ -93,11 +59,14 @@ function isForbiddenImport(value: string): boolean {
 
 describe("CLI startup import boundary", () => {
   it.each([
-    ["CLI entrypoint (--version / --help)", "src/index.ts"],
+    ["CLI entrypoint before the compile cache is on", "src/index.ts"],
+    ["CLI program (--version / --help)", "src/run.ts"],
     ["thin agent ls command", "src/commands/agent/ls.ts"],
     ["thin host command", "src/commands/host/index.ts"],
     ["thin provider ls command", "src/commands/provider/ls.ts"],
     ["thin workspace ls command", "src/commands/workspace/ls.ts"],
+    ["daemon root command", "src/commands/daemon/index.ts"],
+    ["daemon status command", "src/commands/daemon/status.ts"],
   ])(
     "%s does not statically pull forbidden heavy dependencies",
     async (_label, entryRelPath) => {
@@ -160,7 +129,8 @@ describe("CLI startup import boundary", () => {
         .map((line) => line.slice("LOAD:".length))
         .filter((url) => url.startsWith("file://"));
       expect(loadedFileUrls.length).toBeGreaterThan(0);
-      expect(loadedFileUrls.length).toBeLessThan(12);
+      // The entry resolves the Paseo home for the compile cache before it loads run.js.
+      expect(loadedFileUrls.length).toBeLessThan(13);
       const forbiddenLoaded = loadedFileUrls.filter(isForbiddenImport);
       expect(forbiddenLoaded).toEqual([]);
     },

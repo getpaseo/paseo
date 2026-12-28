@@ -181,14 +181,8 @@ export class WorkspaceDirectoryReplica {
     batch: WorkspaceDeltaBatchState,
   ): void {
     this.applySetupStatus(workspace);
-    const previous = this.workspaces.get(workspace.id);
-    if (previous?.projectId !== workspace.projectId) {
-      this.workspaceIdsByProject.get(previous?.projectId ?? "")?.delete(workspace.id);
-    }
+    this.reindexWorkspace(this.workspaces.get(workspace.id), workspace);
     this.workspaces.set(workspace.id, workspace);
-    const projectWorkspaces = this.workspaceIdsByProject.get(workspace.projectId) ?? new Set();
-    projectWorkspaces.add(workspace.id);
-    this.workspaceIdsByProject.set(workspace.projectId, projectWorkspaces);
     batch.removedWorkspaceIds.delete(workspace.id);
     batch.upsertedWorkspaces.set(workspace.id, workspace);
     batch.mutationsByKey.set(`workspace:${workspace.id}`, {
@@ -201,7 +195,9 @@ export class WorkspaceDirectoryReplica {
 
   private recordBatchWorkspaceDelete(workspaceId: string, batch: WorkspaceDeltaBatchState): void {
     const workspace = this.workspaces.get(workspaceId);
-    if (workspace) this.workspaceIdsByProject.get(workspace.projectId)?.delete(workspaceId);
+    if (workspace) {
+      this.unindexWorkspace(workspace);
+    }
     this.workspaces.delete(workspaceId);
     batch.upsertedWorkspaces.delete(workspaceId);
     batch.removedWorkspaceIds.add(workspaceId);
@@ -336,20 +332,16 @@ export class WorkspaceDirectoryReplica {
 
   private setWorkspace(workspace: WorkspaceDescriptor): void {
     this.applySetupStatus(workspace);
-    const previous = this.workspaces.get(workspace.id);
-    if (previous?.projectId !== workspace.projectId) {
-      this.workspaceIdsByProject.get(previous?.projectId ?? "")?.delete(workspace.id);
-    }
+    this.reindexWorkspace(this.workspaces.get(workspace.id), workspace);
     this.workspaces.set(workspace.id, workspace);
-    const projectWorkspaces = this.workspaceIdsByProject.get(workspace.projectId) ?? new Set();
-    projectWorkspaces.add(workspace.id);
-    this.workspaceIdsByProject.set(workspace.projectId, projectWorkspaces);
     useSessionStore.getState().mergeWorkspaces(this.serverId, [workspace]);
   }
 
   private deleteWorkspace(workspaceId: string): void {
     const workspace = this.workspaces.get(workspaceId);
-    if (workspace) this.workspaceIdsByProject.get(workspace.projectId)?.delete(workspaceId);
+    if (workspace) {
+      this.unindexWorkspace(workspace);
+    }
     this.workspaces.delete(workspaceId);
     useSessionStore.getState().removeWorkspace(this.serverId, workspaceId);
   }
@@ -362,9 +354,39 @@ export class WorkspaceDirectoryReplica {
   private rebuildProjectIndex(): void {
     this.workspaceIdsByProject = new Map();
     for (const workspace of this.workspaces.values()) {
-      const workspaceIds = this.workspaceIdsByProject.get(workspace.projectId) ?? new Set();
-      workspaceIds.add(workspace.id);
-      this.workspaceIdsByProject.set(workspace.projectId, workspaceIds);
+      this.indexWorkspace(workspace);
     }
+  }
+
+  // Leaves the index untouched while the project stays the same: callers iterate a project's set
+  // while upserting its workspaces, and re-adding an id during that iteration revisits it forever.
+  private reindexWorkspace(
+    previous: WorkspaceDescriptor | undefined,
+    workspace: WorkspaceDescriptor,
+  ): void {
+    if (previous?.projectId === workspace.projectId) {
+      return;
+    }
+    if (previous) {
+      this.unindexWorkspace(previous);
+    }
+    this.indexWorkspace(workspace);
+  }
+
+  // A workspace with no project has no entry in the project index.
+  private indexWorkspace(workspace: WorkspaceDescriptor): void {
+    if (workspace.projectId === null) {
+      return;
+    }
+    const workspaceIds = this.workspaceIdsByProject.get(workspace.projectId) ?? new Set();
+    workspaceIds.add(workspace.id);
+    this.workspaceIdsByProject.set(workspace.projectId, workspaceIds);
+  }
+
+  private unindexWorkspace(workspace: WorkspaceDescriptor): void {
+    if (workspace.projectId === null) {
+      return;
+    }
+    this.workspaceIdsByProject.get(workspace.projectId)?.delete(workspace.id);
   }
 }

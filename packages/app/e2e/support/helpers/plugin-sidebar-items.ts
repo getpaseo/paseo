@@ -2,17 +2,32 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { openCommandCenter } from "./command-center";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 export const SHOWCASE_PLUGIN_ID = "sidebar-showcase";
 export const LEGACY_PLUGIN_ID = "legacy-sidebar";
 export const BOTS_PLUGIN_ID = "sidebar-bots";
+
+export async function approveSidebarPluginsInUi(
+  page: Page,
+  extraPluginIds: readonly string[] = [],
+): Promise<void> {
+  await approveClientPluginsInUi(page, [
+    SHOWCASE_PLUGIN_ID,
+    LEGACY_PLUGIN_ID,
+    BOTS_PLUGIN_ID,
+    ...extraPluginIds,
+  ]);
+}
 export const WIDE = { width: 1440, height: 900 };
 export const COMPACT = { width: 390, height: 844 };
 
-/** A plugin written against the current API: a screen, header and footer items, a command. */
+/**
+ * A plugin written against the current API: a screen, header and footer items, a command. The
+ * footer popover opens each workspace through `navigation`.
+ */
 const SHOWCASE_SOURCE = `import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { useWorkspaces } from "@getpaseo/plugin/client";
@@ -52,12 +67,14 @@ function DeploysItem({ theme, currentScreen, openScreen }) {
   );
 }
 
-function SyncDetails({ theme, layout, close, openScreen }) {
+function SyncDetails({ theme, layout, close, openScreen, navigation }) {
+  const workspaces = useWorkspaces();
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Sync details</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>Presentation: {layout.compact ? "compact" : "wide"}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Open deploys from popover" onPress={() => openScreen({ screenId: "deploys" })}><Text style={{ color: theme.colors.foreground }}>Open deploys</Text></Pressable>
+      {navigation ? workspaces.map((ref) => <Pressable key={ref.id} accessibilityRole="button" accessibilityLabel={"Open workspace " + ref.id + " from popover"} onPress={() => navigation.openWorkspace({ workspaceId: ref.id })}><Text style={{ color: theme.colors.foreground }}>{"Open workspace " + ref.id}</Text></Pressable>) : null}
       <Pressable accessibilityRole="button" accessibilityLabel="Close sync details" onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
     </View>
   );
@@ -97,6 +114,7 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { SidebarRow, SidebarSeparator } from "@getpaseo/plugin/client/ui";
 
 const BOTS = [
+  { id: "bot-0", name: "Bot 0" },
   { id: "bot-1", name: "Bot 1" },
   { id: "bot-2", name: "Bot 2" },
 ];
@@ -119,7 +137,7 @@ const botMenus = {};
 function botMenu(bot) {
   botMenus[bot.id] ??= function BotMenu({ theme, close }) {
     return (
-      <View style={{ gap: 8 }}>
+      <View style={{ padding: 12, gap: 8 }}>
         <Text style={{ color: theme.colors.foreground }}>{bot.name + " options"}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={"Close " + bot.name + " options"} onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
       </View>
@@ -138,7 +156,7 @@ function MoreButton({ theme, bot, onPress }) {
 
 function BotStatus({ theme, close }) {
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ padding: 12, gap: 8 }}>
       <Text style={{ color: theme.colors.foreground }}>Bot status details</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Close bot status" onPress={close}><Text style={{ color: theme.colors.foreground }}>Done</Text></Pressable>
     </View>
@@ -240,6 +258,42 @@ export async function installSidebarPlugins() {
   };
 }
 
+export async function installExtraHeaderPlugin(id = "extra-sidebar-nav") {
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const directory = await mkdtemp(path.join(tmpdir(), `paseo-${id}-`));
+  const source = `import React from "react";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+const EXTRA_ROWS = ["Extra 1", "Extra 2", "Extra 3", "Extra 4"];
+function ExtraItems() {
+  return (
+    <>
+      {EXTRA_ROWS.map((title, index) => (
+        <SidebarRow key={title} id={"extra-" + (index + 1)} icon="Blocks" label={title} onPress={() => {}} />
+      ))}
+    </>
+  );
+}
+export default function contribute(client) {
+  client.addSidebarHeaderItem({ id: "extra", title: "Extra nav", Component: ExtraItems });
+  return () => {};
+}
+`;
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id, requirements: pluginRequirements }),
+  );
+  await writeFile(path.join(directory, "index.client.tsx"), source);
+  await client.installDirectoryPlugin(directory);
+  return {
+    id,
+    async cleanup() {
+      await client.removePlugin(id);
+      await client.close();
+      await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
 /** The first visible match: the shell keeps a compact copy of the sidebar mounted. */
 export function visibleTestId(page: Page, testID: string): Locator {
   return page.locator(`[data-testid="${testID}"]:visible`).first();
@@ -258,12 +312,7 @@ export async function expectRowActive(row: Locator, active: boolean): Promise<vo
   else await expect(row).not.toHaveAttribute("aria-selected", "true");
 }
 
-export async function runCommand(page: Page, title: string): Promise<void> {
-  const panel = await openCommandCenter(page);
-  await panel.getByTestId("command-center-input").fill(title);
-  await panel.getByRole("button", { name: title, exact: true }).click();
-  await expect(panel).not.toBeVisible();
-}
+export { runCommand } from "./command-center";
 
 export async function closeScreen(page: Page): Promise<void> {
   await page.getByTestId("plugin-surface-close").click();

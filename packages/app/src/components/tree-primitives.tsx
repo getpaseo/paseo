@@ -1,6 +1,6 @@
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { SPACING, type Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
@@ -75,9 +75,6 @@ export const workspaceTreeRowStyles = StyleSheet.create((theme: Theme) => ({
     justifyContent: "space-between",
     paddingVertical: WORKSPACE_FILE_ROW_VERTICAL_PADDING,
     paddingRight: WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
-  },
-  active: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   name: { color: theme.colors.foreground, opacity: 0.76 },
   nameHovered: { opacity: 1 },

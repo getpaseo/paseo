@@ -1,7 +1,9 @@
 import { useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Folder, FolderOpen, Search } from "lucide-react-native";
+import Folder from "lucide-react-native/icons/folder";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Search from "lucide-react-native/icons/search";
 import { buildProjectPickerOptions } from "@/components/project-picker-options";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";

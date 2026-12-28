@@ -4,7 +4,7 @@ import { MessagePort } from "node:worker_threads";
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { measureMainThreadWork } from "../../test-utils/main-thread-work.js";
-import { readPaseoConfigForEdit } from "../paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 
 // The parent bundles this fixture before launching plain Node, keeping test
 // runner callbacks and runtime loader messages outside the measured thread.
@@ -23,8 +23,9 @@ const activity = createHook({
     if (executionAsyncResource() instanceof MessagePort) workerMessages++;
   },
 }).enable();
+const store = createTestProjectConfigStore();
 const measured = await measureMainThreadWork("project config main-thread work", () =>
-  readPaseoConfigForEdit(directory),
+  store.readForEdit(directory),
 );
 activity.disable();
 process.stdout.write(JSON.stringify({ ...measured, workerMessages }));

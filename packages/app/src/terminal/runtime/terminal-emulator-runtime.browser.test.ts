@@ -52,10 +52,12 @@ interface MountedTerminal {
 
 class FakeClipboard implements TerminalClipboard {
   text = "";
+  textReads = 0;
   image: { mimeType: string; bytes: number[] } | null = null;
   imageReads = 0;
 
   async readText(): Promise<string> {
+    this.textReads += 1;
     return this.text;
   }
 
@@ -475,6 +477,47 @@ describe("terminal emulator runtime in a real browser", () => {
     expect(mounted.inputs).toEqual(["legacy renderer paste"]);
   });
 
+  it.skipIf(!navigator.platform.includes("Linux")).each([
+    {
+      mode: "mouse tracking",
+      sequence: "\x1b[?1000h\x1b[?1006h",
+      shiftKey: false,
+      reportsMouse: true,
+    },
+    { mode: "shell", sequence: "", shiftKey: false, reportsMouse: false },
+    {
+      mode: "forced selection",
+      sequence: "\x1b[?1000h\x1b[?1006h",
+      shiftKey: true,
+      reportsMouse: false,
+    },
+  ])(
+    "routes a middle click in $mode to one input path",
+    async ({ sequence, shiftKey, reportsMouse }) => {
+      const mounted = createTerminalHost({ width: 720, height: 360 });
+      await new Promise<void>((resolve) =>
+        mounted.runtime.write({ data: terminalOutput(sequence + "ready"), onCommitted: resolve }),
+      );
+      const screen = mounted.host.querySelector(".xterm-screen")!;
+      const bounds = screen.getBoundingClientRect();
+      const mouse = {
+        button: 1,
+        bubbles: true,
+        cancelable: true,
+        shiftKey,
+        clientX: bounds.x + 2,
+        clientY: bounds.y + 2,
+      };
+
+      screen.dispatchEvent(new MouseEvent("mousedown", { ...mouse, buttons: 4 }));
+      const release = new MouseEvent("mouseup", mouse);
+      screen.dispatchEvent(release);
+
+      expect(mounted.inputs).toEqual(reportsMouse ? ["\x1b[<1;1;1M", "\x1b[<1;1;1m"] : []);
+      expect(release.defaultPrevented).toBe(reportsMouse);
+    },
+  );
+
   it("pastes clipboard text on Ctrl+V without reading the clipboard image", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360, isMac: false });
     await waitFor({ predicate: () => mounted.sizes.length > 0 });
@@ -749,6 +792,7 @@ describe("terminal emulator runtime in a real browser", () => {
     { name: "OSC-10-foreground-color", bytes: "\x1b]10;?\x07" },
     { name: "OSC-11-background-color", bytes: "\x1b]11;?\x07" },
     { name: "OSC-12-cursor-color", bytes: "\x1b]12;?\x07" },
+    { name: "OSC-4-palette-color", bytes: "\x1b]4;0;?\x07\x1b]4;15;?\x07" },
   ])("does not emit a PTY input reply for $name", async ({ bytes }) => {
     await page.viewport(900, 600);
     const mounted = createTerminalHost({ width: 720, height: 360 });
@@ -855,18 +899,18 @@ describe("incremental replay lifecycle", () => {
   it("suppresses generated replies until queued replay chunks commit after end", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360 });
     mounted.runtime.replay({ type: "begin" });
-    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b]4;1;?\x07") });
-    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b]4;1;?\x07") });
+    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b[18t") });
+    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b[18t") });
     mounted.runtime.replay({ type: "end" });
     await new Promise<void>((resolve) =>
       mounted.runtime.write({ data: terminalOutput("committed"), onCommitted: resolve }),
     );
     expect(mounted.inputs).toEqual([]);
     await new Promise<void>((resolve) =>
-      mounted.runtime.write({ data: terminalOutput("\x1b]4;1;?\x07"), onCommitted: resolve }),
+      mounted.runtime.write({ data: terminalOutput("\x1b[18t"), onCommitted: resolve }),
     );
     expect(mounted.inputs).toHaveLength(1);
-    expect(mounted.inputs[0]?.startsWith("\x1b]4;1;rgb:")).toBe(true);
+    expect(mounted.inputs[0]?.startsWith("\x1b[8;")).toBe(true);
   });
 
   it("keeps what the user types, but not pastes, while a replay is still parsing", async () => {
@@ -884,6 +928,39 @@ describe("incremental replay lifecycle", () => {
     );
 
     expect(mounted.inputs).toEqual(["a", "f"]);
+  });
+
+  it("suppresses DOM, shortcut, and imperative pastes while allowPaste is false, while keeping typed keys", async () => {
+    const mounted = createTerminalHost({
+      width: 720,
+      height: 360,
+      isMac: false,
+    });
+    mounted.clipboard.text = "echo from-clipboard\nrm -rf /tmp/nope\n";
+    await waitFor({ predicate: () => mounted.sizes.length > 0 });
+
+    mounted.runtime.setAllowPaste(false);
+    typeText(mounted, "a");
+    pasteText(mounted, "echo one\necho two\n");
+    mounted.runtime.paste("echo imperative\n");
+    const textarea = mounted.host.querySelector(".xterm-helper-textarea");
+    expect(textarea).not.toBeNull();
+    const ctrlV = new KeyboardEvent("keydown", {
+      key: "v",
+      code: "KeyV",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    textarea!.dispatchEvent(ctrlV);
+    expect(ctrlV.defaultPrevented).toBe(true);
+    expect(mounted.clipboard.textReads).toBe(0);
+    typeText(mounted, "b");
+    expect(mounted.inputs).toEqual(["a", "b"]);
+
+    mounted.runtime.setAllowPaste(true);
+    pasteText(mounted, "echo live\n");
+    expect(mounted.inputs).toEqual(["a", "b", "echo live\r"]);
   });
 
   it("measures emoji clusters with the daemon's grapheme widths and copies them intact", async () => {
@@ -969,14 +1046,8 @@ it("defers layout fit until all replay chunks commit", async () => {
   const mounted = createTerminalHost({ width: 720, height: 360 });
   await settleMountRefits();
   mounted.runtime.replay({ type: "begin", rows: 30, cols: 120 });
-  await new Promise<void>((resolve) =>
-    mounted.runtime.write({
-      data: terminalOutput("first"),
-      suppressInput: true,
-      onCommitted: resolve,
-    }),
-  );
-  expect(getBrowserTerminal().cols).toBe(120);
+  mounted.runtime.replay({ type: "data", data: terminalOutput("first") });
+  await waitFor({ predicate: () => getBrowserTerminal().cols === 120 });
   mounted.root.style.width = "360px";
   mounted.runtime.resize({ shouldClaim: true, forceClaim: true, forceRefresh: true });
   await nextFrame();

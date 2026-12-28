@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { AdaptiveModalSheet, SheetFooter } from "@/components/adaptive-modal-sheet";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { Button } from "@/components/ui/button";
@@ -284,7 +284,7 @@ const styles = StyleSheet.create((theme) => ({
     width: 200,
     padding: theme.spacing[3],
     borderRightWidth: theme.borderWidth[1],
-    borderRightColor: theme.colors.surface2,
+    borderRightColor: theme.colors.border,
     backgroundColor: theme.colors.surface1,
   },
   // Inset like a rail item, so the logo sits on the badges' column.

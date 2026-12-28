@@ -1,18 +1,16 @@
 import type { ComponentType } from "react";
-import {
-  Bot,
-  Brain,
-  ListTodo,
-  Settings2,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
-  ShieldEllipsis,
-  ShieldOff,
-  ShieldPlus,
-  ShieldQuestionMark,
-  Zap,
-} from "lucide-react-native";
+import Bot from "lucide-react-native/icons/bot";
+import Brain from "lucide-react-native/icons/brain";
+import ListTodo from "lucide-react-native/icons/list-todo";
+import Settings2 from "lucide-react-native/icons/settings-2";
+import Shield from "lucide-react-native/icons/shield";
+import ShieldAlert from "lucide-react-native/icons/shield-alert";
+import ShieldCheck from "lucide-react-native/icons/shield-check";
+import ShieldEllipsis from "lucide-react-native/icons/shield-ellipsis";
+import ShieldOff from "lucide-react-native/icons/shield-off";
+import ShieldPlus from "lucide-react-native/icons/shield-plus";
+import ShieldQuestionMark from "lucide-react-native/icons/shield-question-mark";
+import Zap from "lucide-react-native/icons/zap";
 import { isLucideIconName, pluginIconComponent } from "@/plugins/icons";
 import { getModeVisuals, type AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 

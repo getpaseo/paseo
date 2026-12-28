@@ -151,6 +151,38 @@ describe("diff hit testing", () => {
     ).toBeNull();
   });
 
+  it("hits the pinned file header, not the line it covers", () => {
+    const content = "covered line that wraps below the pinned header";
+    const model = buildModel(content, {
+      reviewActions: { ...reviewActionsForFirstAddition(), editor: null },
+    });
+    const file = model.files[0]!;
+    const covered = model.rows.find(
+      (row) => row.kind === "line" && row.cells[0]?.content === content,
+    );
+    const visible = model.rows.find(
+      (row) => row.kind === "line" && row.cells[0]?.content === "tail",
+    );
+    expect(covered?.kind).toBe("line");
+    expect(visible?.kind).toBe("line");
+    const scrollTop = covered!.top;
+    expect(scrollTop + file.headerHeight).toBeLessThanOrEqual(file.bottom);
+    expect(visible!.top).toBeGreaterThanOrEqual(scrollTop + file.headerHeight);
+    const coveredPoint = { model, x: 20, documentY: covered!.top + 1, horizontalOffset: 0 };
+
+    expect(hitTestDiffDocument(coveredPoint)).toMatchObject({
+      kind: "cell",
+      target: { filePath: file.path },
+    });
+    expect(hitTestDiffDocument({ ...coveredPoint, scrollTop })).toEqual({
+      kind: "header",
+      path: file.path,
+    });
+    expect(
+      hitTestDiffDocument({ ...coveredPoint, documentY: visible!.top + 1, scrollTop }),
+    ).toMatchObject({ kind: "cell", position: { rowIndex: visible!.index } });
+  });
+
   it("selects one source line for context-menu copy", () => {
     const model = buildModel("copy this", { wrapLines: false });
     const cell = changedCell(model);

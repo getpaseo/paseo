@@ -140,7 +140,10 @@ describe("resolveUpdateCalloutDescriptor", () => {
     const descriptor = resolveUpdateCalloutDescriptor(
       input({ status: "error", errorMessage: null, availableUpdate: null }),
     );
-    expect(descriptor?.body).toEqual({ kind: "error", message: "Something went wrong." });
+    expect(descriptor?.body).toEqual({
+      kind: "error",
+      message: "Couldn't update Paseo. Try again.",
+    });
   });
 
   it("encodes status and version into the dismissal key", () => {

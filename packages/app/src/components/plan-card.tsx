@@ -1,8 +1,13 @@
 import { useDisclosureHold } from "@/agent-stream/disclosure";
+import {
+  MarkdownOccurrenceContext,
+  useMarkdownOccurrenceContext,
+} from "@/components/markdown/occurrence-context";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
-import { ChevronRight } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
@@ -18,9 +23,12 @@ interface PlanCardProps {
   footer?: ReactNode;
   disableOuterSpacing?: boolean;
   testID?: string;
+  occurrenceKey?: string;
+  itemTimestampMs?: number;
 }
 
-const ThemedChevron = withUnistyles(ChevronRight);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedChevronDown = withUnistyles(ChevronDown);
 const chevronColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export function PlanCard(props: PlanCardProps) {
@@ -36,9 +44,24 @@ function PlanCardContent({
   footer,
   disableOuterSpacing = false,
   testID,
+  occurrenceKey,
+  itemTimestampMs,
 }: PlanCardProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(outcome !== "rejected" && outcome !== "canceled");
+  const outerOccurrence = useMarkdownOccurrenceContext();
+  const occurrenceValue = useMemo(
+    () => ({
+      occurrenceKey: occurrenceKey ?? outerOccurrence.occurrenceKey,
+      itemTimestampMs: itemTimestampMs ?? outerOccurrence.itemTimestampMs,
+    }),
+    [
+      itemTimestampMs,
+      occurrenceKey,
+      outerOccurrence.itemTimestampMs,
+      outerOccurrence.occurrenceKey,
+    ],
+  );
   const labels = {
     pending: title ?? t("agentStream.permission.plan"),
     rejected: t("agentStream.permission.rejectedPlan"),
@@ -57,10 +80,7 @@ function PlanCardContent({
     () => [styles.container, disableOuterSpacing && styles.containerCompact],
     [disableOuterSpacing],
   );
-  const chevronStyle = useMemo(
-    () => [styles.chevron, expanded && styles.chevronExpanded],
-    [expanded],
-  );
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
 
   return (
     <View testID={testID} style={containerStyle}>
@@ -72,15 +92,17 @@ function PlanCardContent({
         onPress={toggleExpanded}
         style={styles.header}
       >
-        <View style={chevronStyle}>
-          <ThemedChevron size={16} uniProps={chevronColor} />
+        <View>
+          <Chevron size={16} uniProps={chevronColor} />
         </View>
         <Text style={styles.title}>{resolvedTitle}</Text>
       </Pressable>
       {expanded ? (
         <View style={styles.body}>
           {description ? <Text style={styles.description}>{description}</Text> : null}
-          <MarkdownRenderer text={text} />
+          <MarkdownOccurrenceContext.Provider value={occurrenceValue}>
+            <MarkdownRenderer text={text} />
+          </MarkdownOccurrenceContext.Provider>
         </View>
       ) : null}
       {footer ? <View style={styles.footer}>{footer}</View> : null}
@@ -107,8 +129,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     minHeight: 24,
   },
-  chevron: {},
-  chevronExpanded: { transform: [{ rotate: "90deg" }] },
   body: { gap: theme.spacing[2] },
   title: {
     color: theme.colors.foreground,

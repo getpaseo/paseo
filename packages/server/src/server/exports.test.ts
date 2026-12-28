@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { collectStaticImportGraph } from "../../../../scripts/test-support/static-import-graph.mts";
 
 test("keeps daemon-client APIs out of the server public entry", async () => {
   const serverExports = await import("./exports.js");
@@ -31,13 +32,43 @@ test.each([
   expect(inputs.filter((file) => /\/(?:bootstrap|messages)\.[jt]s$/.test(file))).toEqual([]);
 });
 
-test("daemon-files stays zero-Zod and excludes persisted-config schemas", async () => {
-  const inputs = await runtimeDependencies("@getpaseo/server/daemon-files");
-  expect(inputs.filter((file) => /(?:persisted-config|tree-kill|\/zod\/)/.test(file))).toEqual([]);
-  const result = await runtimeImports("@getpaseo/server/daemon-files");
-  expect(result.filter((specifier) => specifier === "zod" || specifier.startsWith("zod/"))).toEqual(
-    [],
-  );
+test("daemon-files stays zero-Zod at startup and excludes runtime internals", async () => {
+  const staticGraph = await runtimeGraph("@getpaseo/server/daemon-files", {
+    staticOnly: true,
+  });
+  expect(
+    staticGraph.inputs.filter((file) => /(?:persisted-config|tree-kill|\/zod\/)/.test(file)),
+  ).toEqual([]);
+  expect(
+    staticGraph.externals.filter(
+      (specifier) =>
+        specifier === "zod" || specifier.startsWith("zod/") || specifier === "tree-kill",
+    ),
+  ).toEqual([]);
+
+  const runtimeInputs = await runtimeDependencies("@getpaseo/server/daemon-files");
+  expect(
+    runtimeInputs.filter((file) =>
+      /\/(?:bootstrap|messages|terminal-worker-reaper)\.ts$/.test(file),
+    ),
+  ).toEqual([]);
+});
+
+test("daemon-control stays zero-Zod and excludes persisted-config and terminal-worker-reaper", async () => {
+  const { inputs, externals } = await runtimeGraph("@getpaseo/server/daemon-control", {
+    staticOnly: true,
+  });
+  expect(
+    inputs.filter((file) =>
+      /(?:persisted-config|terminal-worker-reaper|tree-kill|\/zod\/)/.test(file),
+    ),
+  ).toEqual([]);
+  expect(
+    externals.filter(
+      (specifier) =>
+        specifier === "zod" || specifier.startsWith("zod/") || specifier === "tree-kill",
+    ),
+  ).toEqual([]);
 });
 
 test("CLI command registration does not load the daemon implementation", async () => {
@@ -47,7 +78,10 @@ test("CLI command registration does not load the daemon implementation", async (
   ).toEqual([]);
 });
 
-async function runtimeGraph(entry: string): Promise<{ inputs: string[]; externals: string[] }> {
+async function runtimeGraph(
+  entry: string,
+  options: { staticOnly?: boolean } = {},
+): Promise<{ inputs: string[]; externals: string[] }> {
   const { build } = await import("esbuild");
   const { fileURLToPath } = await import("node:url");
   const { isAbsolute } = await import("node:path");
@@ -57,6 +91,8 @@ async function runtimeGraph(entry: string): Promise<{ inputs: string[]; external
       contents: `import ${JSON.stringify(entry.startsWith("@") ? entry : fileURLToPath(new URL(entry, import.meta.url)))};`,
       resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     },
+    outdir: options.staticOnly ? "/tmp/paseo-exports-graph-check" : undefined,
+    splitting: options.staticOnly ?? false,
     bundle: true,
     write: false,
     metafile: true,
@@ -80,6 +116,15 @@ async function runtimeGraph(entry: string): Promise<{ inputs: string[]; external
       },
     ],
   });
+  if (options.staticOnly) {
+    const entryOutKey = Object.keys(result.metafile.outputs).find((key) =>
+      key.endsWith("stdin.js"),
+    );
+    if (!entryOutKey) throw new Error("stdin.js output missing");
+    const graph = collectStaticImportGraph(result.metafile, entryOutKey);
+    expect(graph.inputs.length).toBeGreaterThan(1);
+    return graph;
+  }
   const inputs = Object.keys(result.metafile.inputs);
   expect(inputs.length).toBeGreaterThan(1);
   return { inputs, externals: [...externals] };
@@ -87,8 +132,4 @@ async function runtimeGraph(entry: string): Promise<{ inputs: string[]; external
 
 async function runtimeDependencies(entry: string): Promise<string[]> {
   return (await runtimeGraph(entry)).inputs;
-}
-
-async function runtimeImports(entry: string): Promise<string[]> {
-  return (await runtimeGraph(entry)).externals;
 }

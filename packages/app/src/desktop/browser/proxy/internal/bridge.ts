@@ -1,4 +1,5 @@
 import { getIsElectron } from "@/constants/platform";
+import { DEFAULT_BROWSER_PROFILE_SLUG } from "@/desktop/browser/profiles";
 import {
   getDesktopHost,
   type DesktopBrowserProxyStatusSnapshot,
@@ -35,13 +36,18 @@ function notifyStatusListeners(serverId: string): void {
   }
 }
 
+function hasSameProfilePartitions(a: Record<string, string>, b: Record<string, string>): boolean {
+  const slugs = Object.keys(a);
+  return slugs.length === Object.keys(b).length && slugs.every((slug) => a[slug] === b[slug]);
+}
+
 function setCachedStatus(snapshot: DesktopBrowserProxyStatusSnapshot): void {
   const existing = statusByServerId.get(snapshot.serverId);
   if (
     existing &&
     existing.status === snapshot.status &&
     existing.error === snapshot.error &&
-    existing.partition === snapshot.partition &&
+    hasSameProfilePartitions(existing.profilePartitions, snapshot.profilePartitions) &&
     existing.socksPort === snapshot.socksPort
   ) {
     return;
@@ -53,9 +59,12 @@ function setCachedStatus(snapshot: DesktopBrowserProxyStatusSnapshot): void {
 function isStatusSnapshot(value: unknown): value is DesktopBrowserProxyStatusSnapshot {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
+  const profilePartitions = record.profilePartitions;
   return (
     typeof record.serverId === "string" &&
-    typeof record.partition === "string" &&
+    typeof profilePartitions === "object" &&
+    profilePartitions !== null &&
+    Object.values(profilePartitions).every((partition) => typeof partition === "string") &&
     typeof record.status === "string"
   );
 }
@@ -268,6 +277,7 @@ export function subscribeBrowserProxyStatus(serverId: string, listener: () => vo
 export async function ensureHostBrowserProxy(input: {
   serverId: string;
   target: SupportedTarget;
+  profileSlug?: string;
   forceReconnect?: boolean;
 }): Promise<DesktopBrowserProxyStatusSnapshot | null> {
   installBrowserProxyRendererBridge();
@@ -345,14 +355,15 @@ export async function prepareHostBrowserPartition(
         message: "Browser proxy bridge is unavailable in this desktop build.",
       };
     }
-    if (status.status !== "ready") {
+    const partition = status.profilePartitions[DEFAULT_BROWSER_PROFILE_SLUG];
+    if (status.status !== "ready" || !partition) {
       return {
         ok: false,
         reason: "proxy_error",
         message: status.error ?? "Unable to connect browser proxy.",
       };
     }
-    return { ok: true, partition: status.partition, isRemoteHost: true };
+    return { ok: true, partition, isRemoteHost: true };
   } catch (error) {
     return {
       ok: false,

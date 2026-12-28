@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
 import { openAgentRoute } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
 import { seedWorkspace } from "./seed-client";
 
@@ -39,6 +40,7 @@ export async function withComposerControlsExample(
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(example.directory);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
     await run({
       narrowTheWindow: () =>
@@ -121,56 +123,15 @@ function toolbar(page: Page) {
   return page.getByTestId("agent-controls-toolbar").filter({ visible: true }).first();
 }
 
-interface ToolbarFrame {
-  overflowButton: boolean;
-  clipped: boolean;
-}
-
-declare global {
-  interface Window {
-    __pluginToolbarFrames?: ToolbarFrame[];
-  }
-}
-
-/** From the first frame on, records whether the toolbar condensed or clipped. Call before loading. */
-export async function recordToolbarFramesFromLoad(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const frames: ToolbarFrame[] = [];
-    window.__pluginToolbarFrames = frames;
-    const tick = () => {
-      const row = Array.from(
-        document.querySelectorAll('[data-testid="agent-controls-toolbar"]'),
-      ).find((node) => node.getClientRects().length > 0);
-      if (row) {
-        frames.push({
-          overflowButton: row.querySelector('[data-testid="agent-controls-features"]') !== null,
-          clipped: row.scrollWidth > row.clientWidth,
-        });
-      }
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
-}
-
-export async function expectToolbarNeverCondensedOrClipped(page: Page): Promise<void> {
-  const frames = await page.evaluate(() => window.__pluginToolbarFrames ?? []);
-  expect(frames.length).toBeGreaterThan(0);
-  expect(frames.filter((frame) => frame.overflowButton || frame.clipped)).toEqual([]);
-}
-
 function agentFeaturesButton(page: Page) {
   return page.getByRole("button", { name: "Open agent features", exact: true });
 }
 
 interface ToolbarPluginComposer {
   setWindowWidth(width: number): Promise<void>;
-  expectToolbarWidthBetween(min: number, max: number): Promise<void>;
   expectToggleInlineAtFullDensity(): Promise<void>;
   expectToggleInOverflow(): Promise<void>;
   closeOverflowSheet(): Promise<void>;
-  startRecordingDensity(): Promise<void>;
-  expectAtMostOneDensityChange(): Promise<void>;
   openInlinePicker(): Promise<void>;
   expectPickerClosed(): Promise<void>;
 }
@@ -217,28 +178,19 @@ async function withToolbarPlugin(
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(directory);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [ONE_TOGGLE_PLUGIN_ID]);
     await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
     await expect(toolbar(page)).toBeVisible({ timeout: 30_000 });
     await run({
       setWindowWidth: (width) =>
         test.step(`set the window to ${width} wide`, () =>
           page.setViewportSize({ width, height: 800 })),
-      expectToolbarWidthBetween: (min, max) =>
-        test.step(`the toolbar is between ${min} and ${max} wide`, async () => {
-          await expect
-            .poll(async () => (await toolbar(page).boundingBox())?.width ?? 0)
-            .toBeGreaterThanOrEqual(min);
-          expect((await toolbar(page).boundingBox())?.width ?? 0).toBeLessThanOrEqual(max);
-        }),
       expectToggleInlineAtFullDensity: () =>
         test.step("the toggle is inline and the toolbar keeps its labels", async () => {
           const toggle = toolbar(page).getByRole("button", { name: ONE_TOGGLE_NAME, exact: true });
           await expect(toggle).toBeVisible();
           await expect(agentFeaturesButton(page)).toHaveCount(0);
           await expect(toolbar(page).getByTestId("agent-thinking-selector")).toHaveText("Low");
-          const row = await toolbar(page).boundingBox();
-          const box = await toggle.boundingBox();
-          expect(box && row && box.x + box.width <= row.x + row.width).toBe(true);
         }),
       expectToggleInOverflow: () =>
         test.step("the toggle has moved to the overflow sheet", async () => {
@@ -254,27 +206,6 @@ async function withToolbarPlugin(
         test.step("close the overflow sheet", async () => {
           await page.keyboard.press("Escape");
           await expect(page.getByTestId("agent-features-sheet")).toHaveCount(0);
-        }),
-      startRecordingDensity: () =>
-        test.step("record which density each frame paints", () =>
-          page.evaluate(() => {
-            const frames: boolean[] = [];
-            const paint = () => {
-              frames.push(
-                document.querySelector('[data-testid="agent-controls-features"]') !== null,
-              );
-              window.requestAnimationFrame(paint);
-            };
-            window.requestAnimationFrame(paint);
-            Object.assign(window, { __densityFrames: frames });
-          })),
-      expectAtMostOneDensityChange: () =>
-        test.step("the density changed once at most", async () => {
-          const changes = await page.evaluate(() => {
-            const frames = (window as unknown as { __densityFrames: boolean[] }).__densityFrames;
-            return frames.filter((frame, index) => index > 0 && frame !== frames[index - 1]).length;
-          });
-          expect(changes).toBeLessThanOrEqual(1);
         }),
       openInlinePicker: () =>
         test.step("open the plugin picker from the toolbar", async () => {

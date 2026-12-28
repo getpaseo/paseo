@@ -1,5 +1,6 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { PortalProvider } from "@gorhom/portal";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import { i18n } from "@/i18n/i18next";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
 import { createNativeStreamStrategy } from "./strategy-native";
-import { CompletedTurnFooterRow } from "./turn-footer";
+import { CompletedTurnFooterRow, type AssistantTurnForkHandler } from "./turn-footer";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -26,7 +27,7 @@ beforeEach(() => {
   host = document.createElement("div");
   host.style.width = "880px";
   document.body.appendChild(host);
-  root = createRoot(host);
+  root = createRegistriesRoot(host);
 });
 
 afterEach(async () => {
@@ -187,7 +188,42 @@ it("renders copy, fork, and duration for a plugin-projected assistant reply", ()
     ),
   );
 
-  expect(host.querySelector('[aria-label="Copy turn"]')).not.toBeNull();
-  expect(host.querySelector('[aria-label="Fork chat from here"]')).not.toBeNull();
+  expect(page.getByRole("button", { name: "Copy turn" }).elements()).toHaveLength(1);
+  expect(page.getByRole("button", { name: "Fork chat from here" }).elements()).toHaveLength(1);
   expect(host.textContent).toContain("Worked for 26s");
+});
+
+it("forks at the closing thought and offers no Copy action without a reply", async () => {
+  const fork = Promise.withResolvers<Parameters<AssistantTurnForkHandler>[0]>();
+  const thought: StreamItem = {
+    kind: "thought",
+    id: "after",
+    text: "finished",
+    status: "ready",
+    timestamp: FRIDAY_NIGHT,
+    timelineCursor: { epoch: "e", seq: 4, anchorSeq: 4 },
+  };
+  act(() =>
+    root.render(
+      <PortalProvider>
+        <CompletedTurnFooterRow
+          strategy={createNativeStreamStrategy()}
+          items={[thought]}
+          timing={COMPLETED_TIMING}
+          startIndex={0}
+          supportsTimelineCursor
+          onForkAssistantTurn={fork.resolve}
+        />
+        <FloatingPanelPortalHost />
+      </PortalProvider>,
+    ),
+  );
+  expect(host.textContent).toContain("Worked for 26s");
+  expect(page.getByRole("button", { name: "Copy turn" }).elements()).toHaveLength(0);
+  await page.getByRole("button", { name: "Fork chat from here" }).click();
+  await page.getByRole("menuitem", { name: "Fork in a new tab" }).click();
+  expect(await fork.promise).toEqual({
+    target: "tab",
+    boundary: { boundaryCursor: { epoch: "e", seq: 4 } },
+  });
 });
