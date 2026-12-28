@@ -480,8 +480,12 @@ try {
       () => "the obsolete worker or its terminal survived",
     );
     assert(!(await terminalIds(b)).includes(obsolete.terminal.id), "its terminal is gone");
+    // The daemon is ready before its worker is: no terminal has waited for it here.
+    await waitFor(
+      () => workerRecords().length === 1,
+      () => "no current worker started",
+    );
     const [current] = workerRecords();
-    assert.equal(workerRecords().length, 1, "one current worker runs");
     assert(current);
     assert.equal(current.protocolVersion, currentProtocolVersion);
     assert.match(current.runtime ?? "", /^0\.99\.0-/);

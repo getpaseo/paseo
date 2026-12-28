@@ -64,11 +64,20 @@ export interface TerminalWorkerPoolOptions {
   closeAll: () => Promise<void>;
   /** A draining worker's last terminal exited and the pool let it go. */
   onDrained?: (member: TerminalWorkerPoolMember) => void;
+  /** A start asked for by `launchWorker` failed. */
+  onLaunchFailed?: (error: unknown) => void;
 }
 
-export function createTerminalWorkerPool(
-  options: TerminalWorkerPoolOptions,
-): DaemonTerminalManager {
+export interface TerminalWorkerPool extends DaemonTerminalManager {
+  /**
+   * Starts the current worker ahead of the first terminal, unless one is already running. A
+   * terminal created meanwhile waits for this start. Never rejects: a failure goes to
+   * `onLaunchFailed`, and the next terminal creation tries again.
+   */
+  launchWorker(): Promise<void>;
+}
+
+export function createTerminalWorkerPool(options: TerminalWorkerPoolOptions): TerminalWorkerPool {
   let current = options.current;
   const draining = new Set(options.draining);
   const terminalsChangedListeners = new Set<TerminalsChangedListener>();
@@ -199,6 +208,17 @@ export function createTerminalWorkerPool(
       }
       const manager = await currentManager();
       return manager.createTerminal(createOptions);
+    },
+
+    async launchWorker() {
+      // A newer Paseo's worker holds this home: none of ours may start.
+      if (options.incompatible) return;
+      try {
+        await currentManager();
+      } catch (error) {
+        // Shutdown turning a worker away is not a failed start.
+        if (!closePromise && !detached) options.onLaunchFailed?.(error);
+      }
     },
 
     registerCwdEnv(registration) {
