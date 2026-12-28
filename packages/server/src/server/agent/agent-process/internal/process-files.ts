@@ -53,7 +53,7 @@ const NotesSchema = z.record(z.string(), z.unknown());
 /** What a provider's adapter needs back that the replayed output does not tell it. */
 export type ProcessNotes = z.infer<typeof NotesSchema>;
 
-/** The files that outlive the daemon for one agent process. See docs/agent-process-survival.md. */
+/** The files that outlive the daemon for one agent process. */
 export class ProcessFiles {
   private readonly input: string;
   private readonly output: string;

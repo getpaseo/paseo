@@ -468,7 +468,7 @@ export interface AgentLaunchContext {
   /**
    * Runs the provider process so that it survives a daemon crash, or takes over the one an
    * earlier daemon left running. Absent where processes cannot survive, and for agents that must
-   * leave nothing behind. See docs/agent-process-survival.md.
+   * leave nothing behind.
    */
   processHost?: import("./agent-process/agent-process-host.js").AgentProcessHost;
 }
